@@ -81,7 +81,7 @@ func ReadChosenModels() ([]string, error) {
 }
 
 // OnlyProvenNPU drops NPU builds GAIA has not run its evals on: an NPU entry
-// stays only when it is recommended (the NPU ladder), added from a link, or in
+// stays only when it is recommended (GAIA's NPU models), added from a link, or in
 // keep, the models the user already chose, so an earlier choice still loads.
 func OnlyProvenNPU(entries []Entry, keep []string) []Entry {
 	out := entries[:0:0]
@@ -155,4 +155,21 @@ func SameLocalID(a, b string) bool {
 		return strings.TrimPrefix(s, "user.")
 	}
 	return a != "" && b != "" && trim(a) == trim(b)
+}
+
+// SameModelID tells whether two ids, local or cloud, name one model: case,
+// surrounding space and a `user.` prefix don't matter, and Fireworks lists
+// `fireworks.x` as `fireworks.accounts/fireworks/models/x` too.
+func SameModelID(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	key := func(id string) string {
+		id = strings.TrimPrefix(strings.TrimSpace(id), "user.")
+		if IsCloudID(id) {
+			return rankKey(id)
+		}
+		return id
+	}
+	return strings.EqualFold(key(a), key(b))
 }

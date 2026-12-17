@@ -27,6 +27,7 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    LOOM_DEFAULT_MODEL_NAME,
     NPU_DEFAULT_MODEL_NAME,
     RETIRED_LARGE_DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
@@ -958,6 +959,51 @@ def test_a_user_prefixed_retired_default_moves_too(lemonade, home):
     _saved(home, default_model="user." + RETIRED_LARGE_DEFAULT_MODEL_NAME)
     choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
     assert choice.model_id == LARGE_DEFAULT_MODEL_NAME and not choice.user_set
+
+
+@pytest.mark.parametrize(
+    "loom_downloaded, want, replaces",
+    [
+        # The pick here is Qwen4's Loom build, and the move still happens.
+        (False, LOOM_DEFAULT_MODEL_NAME, RETIRED_LARGE_DEFAULT_MODEL_NAME),
+        # Either Qwen4 build on disk means the move has happened already.
+        (True, RETIRED_LARGE_DEFAULT_MODEL_NAME, None),
+    ],
+)
+def test_a_saved_retired_default_moves_to_qwen4_on_loom_where_loom_is_the_pick(
+    lemonade, home, monkeypatch, loom_downloaded, want, replaces
+):
+    from gaia.installer.init_command import resolve_init_chat_model
+
+    loom = (LOOM_DEFAULT_MODEL_NAME, 38.2, ["vision"], "loom")
+    downloaded = [RETIRED_LARGE_DEFAULT_MODEL_NAME]
+    if loom_downloaded:
+        downloaded.append(LOOM_DEFAULT_MODEL_NAME)
+    fake = lemonade(extra=[RETIRED, loom], downloaded=downloaded)
+    # A 128 GB Strix Halo on the first Lemonade that serves Loom.
+    halo = {
+        "Physical Memory": "128 GB",
+        "devices": {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "vram_gb": 96.0,
+                    "virtual_mem_gb": 15.8,
+                }
+            ]
+        },
+        "model_storage": {"free_bytes": 900 * GB, "path": fake.store},
+        "recipes": {"loom": {"backends": {"hrx": {"state": "installable"}}}},
+    }
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: halo)
+    monkeypatch.setattr(
+        fake, "health_check", lambda: {"status": "ok", "version": "2026.50.10"}
+    )
+    _saved(home, default_model=RETIRED_LARGE_DEFAULT_MODEL_NAME)
+    choice = resolve_init_chat_model(fake, reset_corrupt=False, enforce_fit=False)
+    assert (choice.model_id, choice.replaces) == (want, replaces)
+    assert choice.user_set is loom_downloaded
 
 
 @pytest.mark.parametrize(

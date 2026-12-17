@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SkillInfo } from '../types';
 import { readInstalledSkills, useInstalledSkills } from '../utils/installedSkills';
-import { commandAtCaret, type TypedCommand } from '../utils/skillCommand';
+import { commandAtCaret, filterSkillCommands, type TypedCommand } from '../utils/skillCommand';
 import { matchBuiltinCommands } from '../utils/builtinCommands';
 import { browserPaneApi } from '../stores/browserPaneStore';
 import { useT } from '../i18n/useT';
@@ -16,7 +16,7 @@ export interface SkillCommands {
     open: boolean;
     status: Status;
     error: string | null;
-    /** Installed skills whose /name starts with what is typed. */
+    /** Installed skills matching what is typed after `/`, ranked best-first. */
     matches: SkillInfo[];
     selected: number;
     select: (index: number) => void;
@@ -71,7 +71,7 @@ export function useSkillCommands(value: string, caret: number | null): SkillComm
     // An always-on skill (GAIA's voice) shapes every answer; there is nothing to run.
     const skillMatches = typed === null || !skills
         ? []
-        : Array.from(skills.values()).filter((s) => !s.always_on && !builtinNames.has(s.name) && `/${s.name}`.toLowerCase().startsWith(typed));
+        : filterSkillCommands(Array.from(skills.values()).filter((s) => !s.always_on && !builtinNames.has(s.name)), typed);
     const matches = [...builtins, ...skillMatches];
     const effectiveStatus: Status = builtins.length > 0 ? 'ready' : status;
     const open = typing && dismissedAt !== value && (effectiveStatus !== 'ready' || matches.length > 0);

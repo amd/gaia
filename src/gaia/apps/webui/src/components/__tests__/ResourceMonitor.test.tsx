@@ -132,6 +132,7 @@ describe('ResourceMonitor', () => {
         render(<ResourceMonitor onClose={() => {}} />);
         await stripReady();
         expect(tip(tile('CPU'))).toBe('CPU · 20% · 4.70 GHz');
+        // Bytes are shown in binary GB, as Task Manager shows them: 45 GiB stays 45.0 GB.
         expect(tip(tile('Memory'))).toBe('Memory · 45.0/63.6 GB in use (71%)');
         expect(tip(tile('GPU'))).toBe('AMD Radeon(TM) 8060S Graphics · 14% · 30.0 GB in use');
         expect(tip(tile('Ethernet'))).toBe('Ethernet 3 · Realtek Gaming 2.5GbE\nSend 0 Kbps\nReceive 8.0 Kbps');

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/process.h"
+#include "gaia/types.h"
+#include "gaia/utf8.h"
 
 #include <algorithm>
 #include <array>
@@ -38,6 +40,7 @@
 #   include <csignal>
 #   include <cstdlib>
 #   include <fcntl.h>
+#   include <signal.h>
 #   include <sys/file.h>
 #   include <sys/stat.h>
 #   include <sys/types.h>
@@ -55,6 +58,7 @@ extern char** environ;
 #   endif
 #endif
 
+#include "pipe_write.h"
 #include "process_tree.h"
 #include "win_utf8.h"
 
@@ -77,35 +81,80 @@ using detail::narrow;
 using detail::widen;
 #endif
 
-/// Read up to maxBytes from a FILE*, returning the captured data.
-std::string readStream(FILE* stream, size_t maxBytes) {
-    if (!stream) return "";
+/// One stream as it is captured: its first `headCap` bytes, the last `tailCap` of the rest, and how many came
+/// after the head. Memory stays under headCap + 2 * tailCap however much the command writes.
+struct Capture {
+    Capture(size_t head, size_t tail) : headCap(head), tailCap(tail) {}
 
-    std::string output;
-    std::array<char, 4096> buffer;
-    size_t totalRead = 0;
-
-    bool ended = false;
-    while (totalRead < maxBytes) {
-        size_t toRead = std::min(buffer.size(),
-                                 maxBytes - totalRead);
-        size_t bytesRead = std::fread(buffer.data(), 1, toRead, stream);
-        if (bytesRead == 0) {
-            ended = true;
-            break;
+    void add(const char* data, size_t n) {
+        const size_t toHead = std::min(n, headCap - std::min(headCap, head.size()));
+        head.append(data, toHead);
+        data += toHead;
+        n -= toHead;
+        if (n == 0) return;
+        dropped += n;
+        if (tailCap == 0) return;
+        if (n >= tailCap) {
+            tail.assign(data + (n - tailCap), tailCap);
+            return;
         }
-        output.append(buffer.data(), bytesRead);
-        totalRead += bytesRead;
+        tail.append(data, n);
+        // Trimmed at twice the cap, so a long stream is copied once per cap, not once per read.
+        if (tail.size() >= 2 * tailCap) tail.erase(0, tail.size() - tailCap);
     }
 
-    // Drain remaining data so the process doesn't block on a full pipe, but don't store it.
-    // Never after the stream ended or a read was cancelled: one more read could wait for good
-    // on a pipe a background process still holds.
-    while (!ended && std::fread(buffer.data(), 1, buffer.size(), stream) > 0) {
-        // discard
+    /// Moves the capture into a result's fields for one stream.
+    void store(std::string& out, std::string& outTail, std::uint64_t& outDropped) {
+        if (tail.size() > tailCap) tail.erase(0, tail.size() - tailCap);
+        out = std::move(head);
+        outTail = std::move(tail);
+        outDropped = dropped;
     }
 
-    return output;
+    size_t headCap;
+    size_t tailCap;
+    std::string head;
+    std::string tail;
+    std::uint64_t dropped = 0;
+};
+
+/// Read a FILE* to its end into `capture`.
+void readStream(FILE* stream, Capture& capture) {
+    if (!stream) return;
+    std::array<char, 4096> buffer;
+    // Read to the end even past the caps, or the process would block on a full pipe. Never again
+    // after a read returned nothing: one more could wait for good on a pipe a background process holds.
+    for (;;) {
+        const size_t bytesRead = std::fread(buffer.data(), 1, buffer.size(), stream);
+        if (bytesRead == 0) break;
+        capture.add(buffer.data(), bytesRead);
+    }
+}
+
+/// `head`, then when `dropped` bytes followed it a line saying how many are missing, then `tail`.
+std::string joinCapture(const std::string& head, const std::string& tail, std::uint64_t dropped) {
+    // Nothing is missing when the tail holds every byte past the head.
+    if (dropped == tail.size()) return head + tail;
+    // Whole characters on both sides of the cut.
+    size_t headEnd = head.size();
+    if (!head.empty()) {
+        const size_t last = utf8Boundary(head, head.size() - 1);
+        if (static_cast<unsigned char>(head[last]) >= 0xC0 && utf8SequenceLength(head, last) == 0) headEnd = last;
+    }
+    size_t tailStart = 0;
+    while (tailStart < tail.size() && tailStart < 3 && (static_cast<unsigned char>(tail[tailStart]) & 0xC0) == 0x80) {
+        ++tailStart;
+    }
+    const std::uint64_t total = head.size() + dropped;
+    const std::uint64_t omitted = dropped - tail.size() + (head.size() - headEnd) + tailStart;
+    std::string out = head.substr(0, headEnd);
+    if (tail.empty()) {
+        return out + "\n... [output cut here: " + std::to_string(omitted) + " more bytes were not kept, of " +
+               std::to_string(total) + " in all]";
+    }
+    return out + "\n... [" + std::to_string(omitted) + " bytes of output left out here: this is the first " +
+           std::to_string(headEnd) + " and the last " + std::to_string(tail.size() - tailStart) + " of " +
+           std::to_string(total) + " bytes] ...\n" + tail.substr(tailStart);
 }
 
 #ifdef _WIN32
@@ -153,62 +202,67 @@ bool changeCwd(const std::string& dir) {
 
 #endif
 
-/// Set environment variables for the current process.
-/// Returns the previous values so they can be restored.
-std::map<std::string, std::string> setEnvVars(
-        const std::map<std::string, std::string>& env) {
-    std::map<std::string, std::string> previous;
-    for (const auto& kv : env) {
 #ifdef _WIN32
-        // Save previous value (use getenv — _dupenv_s is MSVC-only, unavailable in MinGW)
-        const char* oldVal = std::getenv(kv.first.c_str());
-        if (oldVal) {
-            previous[kv.first] = std::string(oldVal);
-        } else {
-            previous[kv.first] = "";  // mark as absent
+/// The environment block CreateProcessW takes: this process's variables with `env` over them.
+/// Built for the one child, so commands started from several threads never see each other's.
+/// An empty value removes the variable, as on this platform it always has.
+std::wstring childEnvironment(const std::map<std::string, std::string>& env) {
+    struct NoCase {
+        bool operator()(const std::wstring& a, const std::wstring& b) const { return _wcsicmp(a.c_str(), b.c_str()) < 0; }
+    };
+    std::map<std::wstring, std::wstring, NoCase> vars;
+    if (LPWCH block = GetEnvironmentStringsW()) {
+        for (const wchar_t* p = block; *p; p += wcslen(p) + 1) {
+            const std::wstring entry(p);
+            // From 1: cmd.exe's per-drive folders are kept as "=C:=C:\\dir".
+            const size_t eq = entry.find(L'=', 1);
+            if (eq != std::wstring::npos) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
         }
-        _putenv_s(kv.first.c_str(), kv.second.c_str());
-#else
-        const char* oldVal = std::getenv(kv.first.c_str());
-        if (oldVal) {
-            previous[kv.first] = std::string(oldVal);
-        } else {
-            previous[kv.first] = "";  // mark as absent
-        }
-        setenv(kv.first.c_str(), kv.second.c_str(), 1);
-#endif
+        FreeEnvironmentStringsW(block);
     }
-    return previous;
-}
-
-/// Restore environment variables to their previous values.
-void restoreEnvVars(const std::map<std::string, std::string>& previous,
-                    const std::map<std::string, std::string>& env) {
     for (const auto& kv : env) {
-        auto it = previous.find(kv.first);
-        if (it != previous.end() && !it->second.empty()) {
-            // Restore previous value
-#ifdef _WIN32
-            _putenv_s(kv.first.c_str(), it->second.c_str());
-#else
-            setenv(kv.first.c_str(), it->second.c_str(), 1);
-#endif
-        } else {
-            // Variable was not set before — unset it
-#ifdef _WIN32
-            _putenv_s(kv.first.c_str(), "");
-#else
-            unsetenv(kv.first.c_str());
-#endif
-        }
+        if (kv.second.empty()) vars.erase(widen(kv.first));
+        else vars[widen(kv.first)] = widen(kv.second);
     }
+    std::wstring out;
+    for (const auto& kv : vars) {
+        out += kv.first;
+        out += L'=';
+        out += kv.second;
+        out.push_back(L'\0');
+    }
+    if (vars.empty()) out.push_back(L'\0');
+    out.push_back(L'\0');
+    return out;
 }
+#else
+/// "NAME=value" for execve: this process's variables with `env` over them. Built before the
+/// fork, for the one child, so commands started from several threads never see each other's.
+std::vector<std::string> childEnvironment(const std::map<std::string, std::string>& env) {
+    std::map<std::string, std::string> vars;
+#   ifdef __APPLE__
+    char** current = *_NSGetEnviron();
+#   else
+    char** current = environ;
+#   endif
+    for (; current && *current; ++current) {
+        const std::string entry(*current);
+        const size_t eq = entry.find('=');
+        if (eq != std::string::npos && eq > 0) vars[entry.substr(0, eq)] = entry.substr(eq + 1);
+    }
+    for (const auto& kv : env) vars[kv.first] = kv.second;
+    std::vector<std::string> out;
+    out.reserve(vars.size());
+    for (const auto& kv : vars) out.push_back(kv.first + "=" + kv.second);
+    return out;
+}
+#endif
 
 // ---------------------------------------------------------------------------
 // Simple (no-timeout) execution via popen
 // ---------------------------------------------------------------------------
 
-[[maybe_unused]] ProcessResult runSimple(const std::string& command, size_t maxOutputBytes) {
+[[maybe_unused]] ProcessResult runSimple(const std::string& command, size_t maxOutputBytes, size_t maxTailBytes) {
     ProcessResult result;
 
     // Build command that captures stderr to a temp file so we can read it
@@ -263,7 +317,9 @@ void restoreEnvVars(const std::map<std::string, std::string>& previous,
     }
 
     // Read stdout
-    result.stdout_output = readStream(pipe.get(), maxOutputBytes);
+    Capture out(maxOutputBytes, maxTailBytes);
+    readStream(pipe.get(), out);
+    out.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
 
     // Get exit code
     int status;
@@ -283,7 +339,9 @@ void restoreEnvVars(const std::map<std::string, std::string>& previous,
     if (!stderrFile.empty()) {
         FILE* errFile = std::fopen(stderrFile.c_str(), "r");
         if (errFile) {
-            result.stderr_output = readStream(errFile, maxOutputBytes);
+            Capture err(maxOutputBytes, maxTailBytes);
+            readStream(errFile, err);
+            err.store(result.stderr_output, result.stderrTail, result.stderrDropped);
             std::fclose(errFile);
         }
         std::remove(stderrFile.c_str());
@@ -300,7 +358,9 @@ void restoreEnvVars(const std::map<std::string, std::string>& previous,
 
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
-                             size_t maxOutputBytes) {
+                             size_t maxOutputBytes,
+                             size_t maxTailBytes,
+                             const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
     // Create pipes for stdout and stderr
@@ -394,6 +454,7 @@ ProcessResult runWithTimeout(const std::string& command,
 
     // Build command line: cmd /c <command>. CreateProcessW needs a mutable buffer.
     std::wstring cmdLine = L"cmd /c " + widen(command);
+    std::wstring environment = env.empty() ? std::wstring() : childEnvironment(env);
 
     BOOL created = CreateProcessW(
         cmdExe.c_str(),
@@ -403,8 +464,8 @@ ProcessResult runWithTimeout(const std::string& command,
         TRUE,          // inherit handles: only the three listed above
         // Suspended so it joins the job before it runs. Its own hidden console:
         // a command must not draw on, read from or re-encode the user's terminal.
-        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
-        nullptr,       // use parent environment
+        CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+        env.empty() ? nullptr : environment.data(),  // nullptr: this process's own
         nullptr,       // use parent working directory
         &si,
         &pi
@@ -459,15 +520,15 @@ ProcessResult runWithTimeout(const std::string& command,
     // Read pipes in background threads while waiting for process with timeout.
     // This avoids deadlock: reading before waiting blocks if child keeps stdout
     // open; waiting before reading loses output if pipe buffer fills.
-    std::string capturedStdout, capturedStderr;
+    Capture capturedStdout(maxOutputBytes, maxTailBytes), capturedStderr(maxOutputBytes, maxTailBytes);
     std::atomic<int> readersDone{0};
 
     std::thread convergentStdout([&]() {
-        capturedStdout = foldCrLf(readStream(stdoutFile, maxOutputBytes));
+        readStream(stdoutFile, capturedStdout);
         ++readersDone;
     });
     std::thread convergentStderr([&]() {
-        capturedStderr = foldCrLf(readStream(stderrFile, maxOutputBytes));
+        readStream(stderrFile, capturedStderr);
         ++readersDone;
     });
 
@@ -514,8 +575,18 @@ ProcessResult runWithTimeout(const std::string& command,
     convergentStdout.join();
     convergentStderr.join();
 
-    result.stdout_output = std::move(capturedStdout);
-    result.stderr_output = std::move(capturedStderr);
+    capturedStdout.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
+    capturedStderr.store(result.stderr_output, result.stderrTail, result.stderrDropped);
+    result.stdout_output = foldCrLf(std::move(result.stdout_output));
+    result.stderr_output = foldCrLf(std::move(result.stderr_output));
+    // The count of dropped bytes includes the tail, so it shrinks with it.
+    const auto foldTail = [](std::string& tail, std::uint64_t& dropped) {
+        const size_t before = tail.size();
+        tail = foldCrLf(std::move(tail));
+        dropped -= before - tail.size();
+    };
+    foldTail(result.stdoutTail, result.stdoutDropped);
+    foldTail(result.stderrTail, result.stderrDropped);
 
     if (stdoutFile) std::fclose(stdoutFile);
     else CloseHandle(stdoutReadH);
@@ -533,7 +604,9 @@ ProcessResult runWithTimeout(const std::string& command,
 
 ProcessResult runWithTimeout(const std::string& command,
                              int timeoutMs,
-                             size_t maxOutputBytes) {
+                             size_t maxOutputBytes,
+                             size_t maxTailBytes,
+                             const std::map<std::string, std::string>& env) {
     ProcessResult result;
 
     // Create pipes for stdout and stderr
@@ -558,6 +631,13 @@ ProcessResult runWithTimeout(const std::string& command,
     // Read before the fork: the child may only make async-signal-safe calls.
     long maxFd = sysconf(_SC_OPEN_MAX);
     if (maxFd < 0 || maxFd > 65536) maxFd = 65536;
+    std::vector<std::string> environment;
+    std::vector<char*> envp;
+    if (!env.empty()) {
+        environment = childEnvironment(env);
+        for (auto& entry : environment) envp.push_back(entry.data());
+        envp.push_back(nullptr);
+    }
 
     pid_t pid = fork();
 
@@ -602,7 +682,11 @@ ProcessResult runWithTimeout(const std::string& command,
         const pid_t shell = fork();
         if (shell < 0) _exit(126);
         if (shell == 0) {
-            execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+            if (envp.empty()) {
+                execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+            } else {
+                execle("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr), envp.data());
+            }
             _exit(127);
         }
         for (;;) {
@@ -620,7 +704,11 @@ ProcessResult runWithTimeout(const std::string& command,
             _exit(128 + sig);
         }
 #else
-        execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        if (envp.empty()) {
+            execl("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr));
+        } else {
+            execle("/bin/sh", "sh", "-c", command.c_str(), static_cast<char*>(nullptr), envp.data());
+        }
         _exit(127);  // exec failed
 #endif
     }
@@ -638,8 +726,8 @@ ProcessResult runWithTimeout(const std::string& command,
     auto startTime = std::chrono::steady_clock::now();
     bool processFinished = false;
 
-    std::string stdoutBuf;
-    std::string stderrBuf;
+    Capture stdoutBuf(maxOutputBytes, maxTailBytes);
+    Capture stderrBuf(maxOutputBytes, maxTailBytes);
     std::array<char, 4096> readBuf;
 
     while (!processFinished) {
@@ -648,7 +736,8 @@ ProcessResult runWithTimeout(const std::string& command,
             std::chrono::steady_clock::now() - startTime).count();
 
         const bool cancelled = cancelRequestedHere();
-        if (cancelled || elapsed >= timeoutMs) {
+        // No limit at 0 or below: a command with its own variables and no timeout runs here too.
+        if (cancelled || (timeoutMs > 0 && elapsed >= timeoutMs)) {
             result.cancelled = cancelled;
             result.timedOut = !cancelled;
             result.exitCode = -1;
@@ -663,20 +752,14 @@ ProcessResult runWithTimeout(const std::string& command,
             ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
-                if (stdoutBuf.size() < maxOutputBytes) {
-                    stdoutBuf.append(readBuf.data(),
-                                     std::min(static_cast<size_t>(n), maxOutputBytes - stdoutBuf.size()));
-                }
+                stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
             }
         }
         {
             ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
             if (n > 0) {
                 readAny = true;
-                if (stderrBuf.size() < maxOutputBytes) {
-                    stderrBuf.append(readBuf.data(),
-                                     std::min(static_cast<size_t>(n), maxOutputBytes - stderrBuf.size()));
-                }
+                stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
             }
         }
 
@@ -700,27 +783,19 @@ ProcessResult runWithTimeout(const std::string& command,
     while (true) {
         ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
-        if (stdoutBuf.size() < maxOutputBytes) {
-            size_t space = maxOutputBytes - stdoutBuf.size();
-            stdoutBuf.append(readBuf.data(),
-                            std::min(static_cast<size_t>(n), space));
-        }
+        stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
     while (true) {
         ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
-        if (stderrBuf.size() < maxOutputBytes) {
-            size_t space = maxOutputBytes - stderrBuf.size();
-            stderrBuf.append(readBuf.data(),
-                            std::min(static_cast<size_t>(n), space));
-        }
+        stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
 
     close(stdoutPipe[0]);
     close(stderrPipe[0]);
 
-    result.stdout_output = std::move(stdoutBuf);
-    result.stderr_output = std::move(stderrBuf);
+    stdoutBuf.store(result.stdout_output, result.stdoutTail, result.stdoutDropped);
+    stderrBuf.store(result.stderr_output, result.stderrTail, result.stderrDropped);
 
     return result;
 }
@@ -738,6 +813,10 @@ CommandCancelScope::~CommandCancelScope() { t_cancelled = previous_; }
 
 bool CommandCancelScope::requested() { return cancelRequestedHere(); }
 
+std::string ProcessResult::stdoutText() const { return joinCapture(stdout_output, stdoutTail, stdoutDropped); }
+
+std::string ProcessResult::stderrText() const { return joinCapture(stderr_output, stderrTail, stderrDropped); }
+
 // ---------------------------------------------------------------------------
 // ProcessRunner public API
 // ---------------------------------------------------------------------------
@@ -747,7 +826,18 @@ ProcessResult ProcessRunner::run(
         int timeoutMs,
         const std::string& cwd,
         const std::map<std::string, std::string>& env,
-        size_t maxOutputBytes) {
+        size_t maxOutputBytes,
+        size_t maxTailBytes) {
+
+    // A name holding '=' or a NUL anywhere would set some other variable in the child.
+    for (const auto& kv : env) {
+        if (kv.first.empty() || kv.first.find('=') != std::string::npos ||
+            kv.first.find('\0') != std::string::npos || kv.second.find('\0') != std::string::npos) {
+            throw std::invalid_argument("ProcessRunner::run: environment variable '" +
+                                        kv.first.substr(0, kv.first.find('\0')) +
+                                        "' needs a name with no '=' and no NUL byte in its name or value.");
+        }
+    }
 
     // Handle empty command
     if (command.empty()) {
@@ -769,28 +859,19 @@ ProcessResult ProcessRunner::run(
         }
     }
 
-    // Set environment variables
-    std::map<std::string, std::string> previousEnv;
-    if (!env.empty()) {
-        previousEnv = setEnvVars(env);
-    }
-
-    // Run the command
+    // Run the command. `env` goes to the child alone: this process's own variables are not touched.
     ProcessResult result;
     if (timeoutMs > 0) {
-        result = runWithTimeout(command, timeoutMs, maxOutputBytes);
+        result = runWithTimeout(command, timeoutMs, maxOutputBytes, maxTailBytes, env);
     } else {
 #ifdef _WIN32
         // _popen would hand the command this process's stdin; -1 waits without a limit.
-        result = runWithTimeout(command, -1, maxOutputBytes);
+        result = runWithTimeout(command, -1, maxOutputBytes, maxTailBytes, env);
 #else
-        result = runSimple(command, maxOutputBytes);
+        // popen can't give the child variables of its own.
+        result = env.empty() ? runSimple(command, maxOutputBytes, maxTailBytes)
+                             : runWithTimeout(command, 0, maxOutputBytes, maxTailBytes, env);
 #endif
-    }
-
-    // Restore environment variables
-    if (!env.empty()) {
-        restoreEnvVars(previousEnv, env);
     }
 
     // Restore working directory
@@ -1103,11 +1184,29 @@ struct ShellSession::Impl {
     ///
     /// stdin is `/dev/null`: an interactive command (`git commit` opening an
     /// editor, `sudo`, `npm login`) would otherwise sit until the timeout.
-    std::string buildScript(const std::string& commandFile,
-                            const std::string& stateFile) const {
+    std::string buildScript(const std::string& commandFile, const std::string& stateFile,
+                            const std::string& baselineFile) const {
         std::ostringstream s;
         if (posixScript) {
+            // bash lists its own exported variables; another sh needs awk, whose ENVIRON gives
+            // NUL-delimited records (`env` output cannot be parsed unambiguously, see parseEnvRecordsNul).
+            // The command ran in this shell, so the loop reads lines and never relies on IFS.
+            s << "__gaia_env() {\n"
+                 "  if [ -n \"${BASH_VERSION:-}\" ]; then\n"
+                 "    eval 'while IFS= read -r __gaia_k; do printf \"%s=%s\\0\" \"$__gaia_k\" \"${!__gaia_k}\"; done "
+                 "<<< \"$(compgen -e)\"'\n"
+                 "  else\n"
+                 "    awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, ENVIRON[k], 0 }'\n"
+                 "  fi\n"
+                 "}\n";
+            // Given to the shell, so `~` is the folder judgeShellCommand checked. PWD is the shell's own spelling of it.
+            if (const std::string home = shellHomeFallback(); !home.empty()) {
+                s << "export HOME=" << posixQuote(home) << "; cd \"$HOME\" 2>/dev/null && HOME=$PWD && cd \"$OLDPWD\"\n";
+            }
             s << "cd " << posixQuote(genericPath(cwd)) << " || exit 127\n";
+            if (!baselineFile.empty()) {
+                s << "__gaia_env > " << posixQuote(genericPath(baselineFile)) << " 2>/dev/null\n";
+            }
             for (const auto& name : unset) {
                 if (!isValidEnvName(name)) continue;
                 s << "unset " << name << "\n";
@@ -1120,8 +1219,6 @@ struct ShellSession::Impl {
             s << ". " << posixQuote(genericPath(commandFile))
               << " < /dev/null\n";
             s << "__gaia_rc=$?\n";
-            // awk's ENVIRON gives NUL-delimited records; `env` output cannot
-            // be parsed unambiguously (see parseEnvRecordsNul).
 #ifdef _WIN32
             // Git Bash names some folders its own way (%TEMP% is /tmp); -W gives the Windows path.
             const char* where = "{ pwd -W 2>/dev/null || pwd; }";
@@ -1129,9 +1226,7 @@ struct ShellSession::Impl {
             const char* where = "pwd";
 #endif
             s << "{ " << where << "; printf '%s\\n' " << posixQuote(kEnvMarker)
-              << "; awk 'BEGIN { for (k in ENVIRON) printf \"%s=%s%c\", k, "
-                 "ENVIRON[k], 0 }'; } > "
-              << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
+              << "; __gaia_env; } > " << posixQuote(genericPath(stateFile)) << " 2>/dev/null\n";
             s << "exit $__gaia_rc\n";
         } else {
             s << "@echo off\r\n";
@@ -1139,6 +1234,7 @@ struct ShellSession::Impl {
             s << "chcp 65001 >nul\r\n";
             s << "cd /d \"" << batchQuote(cwd) << "\"\r\n";
             s << "if errorlevel 1 exit /b 127\r\n";
+            if (!baselineFile.empty()) s << "> \"" << batchQuote(baselineFile) << "\" set\r\n";
             for (const auto& name : unset) {
                 if (!isValidEnvName(name)) continue;
                 s << "set \"" << name << "=\"\r\n";
@@ -1266,9 +1362,10 @@ namespace {
 
 /// Run `command` as one session script. `stateOut` receives what the script
 /// reported about the folder and environment it ended in.
-ProcessResult runSessionScript(const std::function<std::string(const std::string&, const std::string&)>& buildScript,
-                               bool posixScript, const std::string& shell, const std::string& command,
-                               int timeoutMs, size_t maxOutputBytes, std::string& stateOut) {
+ProcessResult runSessionScript(
+    const std::function<std::string(const std::string&, const std::string&, const std::string&)>& buildScript,
+    bool posixScript, const std::string& shell, const std::string& command, int timeoutMs, size_t maxOutputBytes,
+    size_t maxTailBytes, std::string& stateOut, std::string* baselineOut) {
     ProcessResult result;
     // Removed however this function exits, including on a throw.
     TempFileSet temps;
@@ -1298,8 +1395,19 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
     }
     temps.add(commandFile);
 
+    // The environment the shell starts with, before the session's own changes are applied.
+    std::string baselineFile;
+    if (baselineOut) {
+        if (!writeTempFile(".state", "", baselineFile)) {
+            result.exitCode = -1;
+            result.stderr_output = tempError;
+            return result;
+        }
+        temps.add(baselineFile);
+    }
+
     std::string scriptFile;
-    if (!writeTempFile(scriptExt, buildScript(commandFile, stateFile), scriptFile)) {
+    if (!writeTempFile(scriptExt, buildScript(commandFile, stateFile, baselineFile), scriptFile)) {
         result.exitCode = -1;
         result.stderr_output = tempError;
         return result;
@@ -1317,8 +1425,9 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
 
     // No cwd/env arguments: the script applies both inside the child, so the
     // calling process is never mutated and concurrent sessions cannot collide.
-    result = ProcessRunner::run(invocation, timeoutMs, "", {}, maxOutputBytes);
+    result = ProcessRunner::run(invocation, timeoutMs, "", {}, maxOutputBytes, maxTailBytes);
     stateOut = readFileContents(stateFile);
+    if (baselineOut) *baselineOut = readFileContents(baselineFile);
     return result;
 }
 
@@ -1326,7 +1435,8 @@ ProcessResult runSessionScript(const std::function<std::string(const std::string
 
 ProcessResult ShellSession::run(const std::string& command,
                                 int timeoutMs,
-                                size_t maxOutputBytes) {
+                                size_t maxOutputBytes,
+                                size_t maxTailBytes) {
     ProcessResult result;
 
     if (command.empty()) {
@@ -1337,8 +1447,9 @@ ProcessResult ShellSession::run(const std::string& command,
 
     std::lock_guard<std::mutex> lock(impl_->mutex);
     std::string droppedVars = impl_->dropUnsafeBatchValues();
-    const auto build = [this](const std::string& commandFile, const std::string& stateFile) {
-        return impl_->buildScript(commandFile, stateFile);
+    const auto build = [this](const std::string& commandFile, const std::string& stateFile,
+                              const std::string& baselineFile) {
+        return impl_->buildScript(commandFile, stateFile, baselineFile);
     };
 
     // The folder the session stands in can be deleted under it; every later command would fail before it starts.
@@ -1361,32 +1472,18 @@ ProcessResult ShellSession::run(const std::string& command,
         }
     }
 
+    // The first command also reports the shell's own environment, read before the session's changes go on.
+    std::string state;
+    std::string baseline;
+    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes,
+                              maxTailBytes, state, impl_->baselineFromShell ? nullptr : &baseline);
     if (!impl_->baselineFromShell) {
-        // One empty command with nothing of the session's applied, to learn the shell's own environment.
-        std::map<std::string, std::string> overrides;
-        std::set<std::string> unset;
-        overrides.swap(impl_->overrides);
-        unset.swap(impl_->unset);
-        std::string state;
-        runSessionScript(build, impl_->posixScript, impl_->shell, impl_->posixScript ? ":" : "rem", 30000, 4096,
-                         state);
-        overrides.swap(impl_->overrides);
-        unset.swap(impl_->unset);
-        const size_t marker = state.find(kEnvMarker);
-        if (marker != std::string::npos) {
-            size_t envStart = marker + std::strlen(kEnvMarker);
-            while (envStart < state.size() && (state[envStart] == '\n' || state[envStart] == '\r')) ++envStart;
-            const auto own = impl_->posixScript ? parseEnvRecordsNul(state.substr(envStart))
-                                                : parseEnvLines(state.substr(envStart));
-            if (!own.empty()) {
-                impl_->baselineEnv = own;
-                impl_->baselineFromShell = true;
-            }
+        const auto own = impl_->posixScript ? parseEnvRecordsNul(baseline) : parseEnvLines(baseline);
+        if (!own.empty()) {
+            impl_->baselineEnv = own;
+            impl_->baselineFromShell = true;
         }
     }
-
-    std::string state;
-    result = runSessionScript(build, impl_->posixScript, impl_->shell, command, timeoutMs, maxOutputBytes, state);
     impl_->absorbState(state);
 
     if (!movedNote.empty()) {
@@ -1495,6 +1592,19 @@ void ShellSession::reset() {
 }
 
 #ifdef _WIN32
+std::string shellHomeFallback() {
+    if (!getEnvVar("HOME").empty()) return "";
+    const std::string drive = getEnvVar("HOMEDRIVE");
+    const std::string path = getEnvVar("HOMEPATH");
+    for (const std::string& home : {drive.empty() || path.empty() ? std::string() : drive + path,
+                                    getEnvVar("USERPROFILE")}) {
+        std::error_code ec;
+        const sfs::path folder = sfs::u8path(home);
+        if (!home.empty() && folder.is_absolute() && sfs::is_directory(folder, ec)) return folder.generic_u8string();
+    }
+    return "";
+}
+
 std::string findProgramOnPath(const std::string& program) {
     const std::vector<std::string> all = findProgramsOnPath(program);
     return all.empty() ? std::string() : all.front();
@@ -1545,6 +1655,7 @@ std::string systemProgramPath(const std::string& relative) {
     return (std::filesystem::path(std::wstring(systemDir, len)) / widen(relative)).u8string();
 }
 #else
+std::string shellHomeFallback() { return ""; }
 std::string findProgramOnPath(const std::string&) { return ""; }
 std::vector<std::string> findProgramsOnPath(const std::string&) { return {}; }
 std::string systemProgramPath(const std::string&) { return ""; }
@@ -1722,6 +1833,52 @@ void killProcessTree(pid_t root) {
     killProcesses(seen);
     ::kill(-root, SIGKILL);  // the whole group; all there is where /proc is missing
     ::kill(root, SIGKILL);
+}
+
+bool writeAllNoSigpipe(int fd, const char* data, size_t size) {
+#ifdef F_SETNOSIGPIPE
+    // macOS has no sigtimedwait, but can turn the signal off per descriptor.
+    if (::fcntl(fd, F_SETNOSIGPIPE, 1) != 0) return false;
+    while (size > 0) {
+        const ssize_t n = ::write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        data += n;
+        size -= static_cast<size_t>(n);
+    }
+    return true;
+#else
+    // SIGPIPE from write() goes to the writing thread: block it here, then take back the one we raised.
+    sigset_t pipeOnly;
+    sigemptyset(&pipeOnly);
+    sigaddset(&pipeOnly, SIGPIPE);
+    sigset_t oldMask;
+    if (::pthread_sigmask(SIG_BLOCK, &pipeOnly, &oldMask) != 0) return false;
+    sigset_t pendingBefore;
+    sigemptyset(&pendingBefore);
+    ::sigpending(&pendingBefore);
+    const bool wasPending = sigismember(&pendingBefore, SIGPIPE) == 1;
+    int err = 0;
+    while (size > 0) {
+        const ssize_t n = ::write(fd, data, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            err = errno;
+            break;
+        }
+        data += n;
+        size -= static_cast<size_t>(n);
+    }
+    if (err == EPIPE && !wasPending) {
+        const timespec now{0, 0};
+        while (::sigtimedwait(&pipeOnly, nullptr, &now) < 0 && errno == EINTR) {}
+    }
+    ::pthread_sigmask(SIG_SETMASK, &oldMask, nullptr);
+    errno = err;
+    return err == 0;
+#endif
 }
 
 }  // namespace gaia

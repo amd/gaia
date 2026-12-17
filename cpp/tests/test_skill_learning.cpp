@@ -1133,6 +1133,10 @@ TEST(SkillLearningTools, TheSkillsInPlayAreTheInstalledOnesTheTurnLoaded) {
     fs::create_directories(project);
     std::ofstream(project / "SKILL.md", std::ios::binary)
         << "---\nname: repo-skill\ndescription: From the repository.\n---\n\n## Steps\n\nDo what the repository says.\n";
+    // A project's skills load once the user trusts its folder.
+    ScopedEnv configFile("GAIA_CONFIG_FILE", ""), configDir("GAIA_CONFIG_DIR", "");
+    std::ofstream(home.path / "project_trust.json", std::ios::binary)
+        << json{{SkillLibrary::projectFolder((home.path / "work").u8string()), {{"decision", "trusted"}}}}.dump();
     const fs::path before = fs::current_path();
     fs::current_path(home.path / "work");
     bench::MockLlmServer mock;

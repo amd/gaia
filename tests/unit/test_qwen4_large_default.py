@@ -80,13 +80,16 @@ def _cpu_only(ram_gb: float) -> dict:
     }
 
 
-def _recommend(info, version="2026.50.3"):
+def _recommend(info, version="2026.50.3", downloaded=()):
     class FakeClient:
         def get_system_info(self, timeout=None):
             return info
 
         def health_check(self):
             return {"version": version} if version else {}
+
+        def check_model_available(self, model_id):
+            return model_id in downloaded
 
     model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
     return model_id, dict(skipped)
@@ -166,8 +169,9 @@ class TestRegistration:
         """Vision on the chat model means no second model is loaded for images."""
         from gaia.installer import model_choice
 
-        assert lc.LARGE_DEFAULT_MODEL_NAME in lc.VISION_CHAT_MODELS
-        assert model_choice.reads_images(lc.LARGE_DEFAULT_MODEL_NAME)
+        for model in (lc.LARGE_DEFAULT_MODEL_NAME, lc.LOOM_DEFAULT_MODEL_NAME):
+            assert model in lc.VISION_CHAT_MODELS
+            assert model_choice.reads_images(model)
 
     def test_size_is_what_lemonade_lists(self):
         # 24,719,106,144 + 11,520,258,240 B of shards + 899,283,200 B projector.
@@ -325,8 +329,15 @@ class TestDefaultPick:
         assert model_id != lc.LARGE_DEFAULT_MODEL_NAME
         assert "disk" in skipped[lc.LARGE_DEFAULT_MODEL_NAME]
 
+    def test_a_small_disk_keeps_it_when_already_downloaded(self):
+        info = _strix_halo_linux(128, 96, 15.8)
+        info["model_storage"] = {"free_bytes": 30e9}
+        model_id, _ = _recommend(info, downloaded={lc.LARGE_DEFAULT_MODEL_NAME})
+        assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
+
     def test_ladder_is_largest_first(self):
-        assert lc.DEFAULT_MODEL_LADDER[:2] == (
+        assert lc.DEFAULT_MODEL_LADDER[:3] == (
+            lc.LOOM_DEFAULT_MODEL_NAME,
             lc.LARGE_DEFAULT_MODEL_NAME,
             lc.DEFAULT_MODEL_NAME,
         )
@@ -434,9 +445,8 @@ class TestTuiCopy:
                 REPO_ROOT / "tui" / "internal" / "lemonade" / "recommended_models.json"
             ).read_text(encoding="utf-8")
         )
-        local = [m for m in doc["models"] if m["provider"] == "local"]
-        assert local[0]["id"] == lc.LARGE_DEFAULT_MODEL_NAME
-        return local[0]
+        local = {m["id"]: m for m in doc["models"] if m["provider"] == "local"}
+        return local[lc.LARGE_DEFAULT_MODEL_NAME]
 
     def test_fit_inputs_match(self, entry):
         assert entry["size_gb"] == QWEN4.size_gb

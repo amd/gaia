@@ -39,6 +39,9 @@ log = get_logger(__name__)
 try:
     from bs4 import BeautifulSoup
 
+    # pylint: disable-next=ungrouped-imports
+    from gaia.utils.html_text import inline_text, page_text
+
     BS4_AVAILABLE = True
 except ImportError:
     BS4_AVAILABLE = False
@@ -53,6 +56,17 @@ BLOCKED_PORTS = {22, 23, 25, 445, 3306, 5432, 6379, 27017}
 #: Carrier-grade NAT (RFC 6598). ``ipaddress`` does not call it private, but
 #: Tailscale addresses every machine on the user's mesh from it.
 CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+
+#: Deprecated IPv6 site-local (RFC 3879). ``ipaddress`` calls it global, but
+#: older networks still route it to the LAN.
+SITE_LOCAL_V6_NETWORK = ipaddress.ip_network("fec0::/10")
+
+#: Cloud metadata services outside link-local, refused even when private
+#: addresses are allowed: Alibaba, Azure's wire server, Oracle, AWS over IPv6.
+CLOUD_METADATA_ADDRESSES = frozenset(
+    ipaddress.ip_address(a)
+    for a in ("100.100.100.200", "168.63.129.16", "192.0.0.192", "fd00:ec2::254")
+)
 
 
 def _shutdown_socket(sock) -> None:
@@ -340,14 +354,83 @@ def _is_blocked_ip(ip: "ipaddress._BaseAddress") -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    # 6to4 reaches the IPv4 it carries; older Pythons call all of 2002::/16 global.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return True
     return (
-        ip.is_private
+        ip in CLOUD_METADATA_ADDRESSES
+        or ip.is_private
         or ip.is_loopback
         or ip.is_link_local
         or ip.is_reserved
         or ip.is_multicast
         or (ip.version == 4 and ip in CGNAT_NETWORK)
+        or (ip.version == 6 and ip in SITE_LOCAL_V6_NETWORK)
     )
+
+
+#: 0.0.0.0/8 — "this network"; several stacks route it to the local host.
+_THIS_NETWORK = ipaddress.ip_network("0.0.0.0/8")
+
+
+def is_private_range_ip(ip: "ipaddress._BaseAddress") -> bool:
+    """Whether ``ip`` is loopback or a private LAN range (10/8, 172.16/12, 192.168/16, fc00::/7, fec0::/10, CGNAT).
+
+    Never link-local (cloud metadata lives at 169.254.169.254), a
+    :data:`CLOUD_METADATA_ADDRESSES` entry, multicast, reserved, unspecified or
+    0.0.0.0/8, all of which ``is_private`` also covers.
+    """
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    # 6to4 of 169.254.169.254 is no LAN address, though 2002::/16 counts as private.
+    sixtofour = getattr(ip, "sixtofour", None)
+    if sixtofour is not None and _is_blocked_ip(sixtofour):
+        return is_private_range_ip(sixtofour)
+    if ip in CLOUD_METADATA_ADDRESSES:
+        return False
+    # ::1 sits inside IPv6's reserved ::/8, so loopback is decided first.
+    if ip.is_loopback:
+        return True
+    if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        return False
+    if ip.version == 4 and ip in _THIS_NETWORK:
+        return False
+    return (
+        ip.is_private
+        or (ip.version == 4 and ip in CGNAT_NETWORK)
+        or (ip.version == 6 and ip in SITE_LOCAL_V6_NETWORK)
+    )
+
+
+def _numeric_ipv4(hostname: str) -> Optional[str]:
+    """*hostname* as dotted IPv4 when it is one in a form browsers accept.
+
+    ``1684301000``, ``0x646464c8`` and ``0144.0144.0144.0310`` all reach
+    100.100.100.200; resolvers differ on whether they parse these, browsers don't.
+    """
+    parts = hostname.lower().split(".")
+    if not 1 <= len(parts) <= 4:
+        return None
+    numbers = []
+    for part in parts:
+        try:
+            if part.startswith("0x"):
+                numbers.append(int(part[2:] or "0", 16))
+            elif len(part) > 1 and part.startswith("0"):
+                numbers.append(int(part, 8))
+            else:
+                numbers.append(int(part, 10))
+        except ValueError:
+            return None
+    *head, last = numbers
+    if any(n > 255 for n in head) or last >= 256 ** (4 - len(head)):
+        return None
+    value = last
+    for index, number in enumerate(head):
+        value |= number << (24 - 8 * index)
+    return str(ipaddress.IPv4Address(value))
 
 
 def _loopback_allowed_hosts() -> frozenset:
@@ -397,7 +480,7 @@ def _assert_ip_allowed(ip_str: str, hostname: str) -> None:
         )
 
 
-# Tags to remove during text extraction
+# Tags to remove during text extraction. Not "form": it can hold the whole page.
 REMOVE_TAGS = [
     "script",
     "style",
@@ -408,14 +491,17 @@ REMOVE_TAGS = [
     "noscript",
     "iframe",
     "svg",
-    "form",
     "button",
     "input",
     "select",
+    "datalist",
     "textarea",
     "meta",
     "link",
 ]
+
+#: Site furniture marked by role rather than by tag.
+REMOVE_ROLES = ["navigation", "search"]
 
 
 class PinnedIPAdapter(HTTPAdapter):
@@ -829,13 +915,16 @@ class WebClient:
 
     # -- URL Validation (SSRF Prevention) ------------------------------------
 
-    def validate_url(self, url: str) -> str:
+    def validate_url(self, url: str, *, allow_private: bool = False) -> str:
         """Validate URL is safe to fetch. Raises ValueError if not.
 
         Checks:
         1. Scheme is http or https only
         2. Port is not in blocked set
         3. Resolved IP is not private/loopback/link-local/reserved
+
+        ``allow_private`` admits loopback and private LAN addresses only
+        (:func:`is_private_range_ip`); every other check still applies.
         """
         parsed = urlparse(url)
 
@@ -853,20 +942,24 @@ class WebClient:
             raise ValueError(f"Blocked port: {port}")
 
         # Resolve and validate IP
-        self._validate_host_ip(hostname)
+        self._validate_host_ip(hostname, allow_private=allow_private)
 
         return url
 
-    def _validate_host_ip(self, hostname: str) -> None:
+    def _validate_host_ip(self, hostname: str, *, allow_private: bool = False) -> None:
         """Resolve hostname and check IP is not private/internal."""
         allowed = hostname in _loopback_allowed_hosts()
-        try:
-            results = socket.getaddrinfo(hostname, None)
-        except socket.gaierror:
-            raise ValueError(f"Cannot resolve hostname: {hostname}")
+        numeric = _numeric_ipv4(hostname)
+        if numeric:
+            addresses = [numeric]
+        else:
+            try:
+                results = socket.getaddrinfo(hostname, None)
+            except socket.gaierror:
+                raise ValueError(f"Cannot resolve hostname: {hostname}")
+            addresses = [sockaddr[0] for *_, sockaddr in results]
 
-        for _family, _, _, _, sockaddr in results:
-            ip_str = sockaddr[0]
+        for ip_str in addresses:
             try:
                 ip = ipaddress.ip_address(ip_str)
             except ValueError:
@@ -875,6 +968,8 @@ class WebClient:
             # Opt-in affordance: loopback ONLY, for a named host (see
             # ``_assert_ip_allowed`` for why not ``is_private``).
             if allowed and ip.is_loopback:
+                continue
+            if allow_private and is_private_range_ip(ip):
                 continue
 
             if _is_blocked_ip(ip):
@@ -1126,60 +1221,20 @@ class WebClient:
     def extract_text(self, soup: "BeautifulSoup", max_length: int | None = 5000) -> str:
         """Extract readable text from parsed HTML.
 
-        Removes script/style/nav/footer tags, preserves heading hierarchy,
-        paragraph breaks, and list structure. Collapses whitespace.
+        Leaves out scripts, navigation and form controls. Keeps headings,
+        paragraphs, lists, code as written, and table rows as ``a | b``.
         Set max_length=None when the caller archives the complete extraction.
         """
         # Remove unwanted tags
         for tag_name in REMOVE_TAGS:
             for tag in soup.find_all(tag_name):
                 tag.decompose()
+        for tag in soup.find_all(attrs={"role": REMOVE_ROLES}):
+            tag.decompose()
 
-        lines = []
-
-        for element in soup.find_all(
-            [
-                "h1",
-                "h2",
-                "h3",
-                "h4",
-                "h5",
-                "h6",
-                "p",
-                "li",
-                "td",
-                "th",
-                "pre",
-                "blockquote",
-            ]
-        ):
-            text = element.get_text(strip=True)
-            if not text:
-                continue
-
-            tag_name = element.name
-            if tag_name == "h1":
-                lines.append(f"\n{text}")
-                lines.append("=" * min(len(text), 60))
-            elif tag_name == "h2":
-                lines.append(f"\n{text}")
-                lines.append("-" * min(len(text), 60))
-            elif tag_name in ("h3", "h4", "h5", "h6"):
-                lines.append(f"\n### {text}")
-            elif tag_name == "li":
-                lines.append(f"  - {text}")
-            elif tag_name in ("td", "th"):
-                continue  # Tables handled separately
-            else:
-                lines.append(text)
-
-        # If structured extraction got too little, fall back to get_text
-        result = "\n".join(lines).strip()
+        result = page_text(soup)
         if len(result) < 100:
-            result = soup.get_text(separator="\n", strip=True)
-
-        # Collapse multiple blank lines
-        result = re.sub(r"\n{3,}", "\n\n", result)
+            result = page_text(soup, whole_page=True)
 
         # Truncate at word boundary
         if max_length is not None and len(result) > max_length:
@@ -1214,7 +1269,7 @@ class WebClient:
 
             headers = []
             for cell in header_row.find_all(["th", "td"]):
-                headers.append(cell.get_text(strip=True))
+                headers.append(inline_text(cell))
 
             if not headers:
                 continue
@@ -1237,7 +1292,7 @@ class WebClient:
                 row_dict = {}
                 for i, cell in enumerate(cells):
                     key = headers[i] if i < len(headers) else f"col_{i}"
-                    row_dict[key] = cell.get_text(strip=True)
+                    row_dict[key] = inline_text(cell)
                 if row_dict:
                     table_data.append(row_dict)
 
@@ -1245,9 +1300,7 @@ class WebClient:
                 # Try to get table caption/name
                 caption = table.find("caption")
                 table_name = (
-                    caption.get_text(strip=True)
-                    if caption
-                    else f"Table {table_idx + 1}"
+                    inline_text(caption) if caption else f"Table {table_idx + 1}"
                 )
 
                 results.append(
@@ -1269,7 +1322,7 @@ class WebClient:
 
         for a_tag in soup.find_all("a", href=True):
             href = a_tag["href"]
-            text = a_tag.get_text(strip=True)
+            text = inline_text(a_tag)
 
             # Skip empty, anchor-only, and javascript links
             if not href or href.startswith("#") or href.startswith("javascript:"):
@@ -1587,7 +1640,7 @@ class WebClient:
                     ["a", "td"], class_=["result-link", "result-snippet"]
                 )
                 snippet = (
-                    after.get_text(strip=True)
+                    inline_text(after)
                     if after is not None and after.name == "td"
                     else ""
                 )
@@ -1598,12 +1651,12 @@ class WebClient:
                 if not title_el:
                     continue
                 snippet_el = result_div.select_one(".result__snippet")
-                snippet = snippet_el.get_text(strip=True) if snippet_el else ""
+                snippet = inline_text(snippet_el) if snippet_el else ""
                 results.append((title_el, snippet))
 
         parsed = []
         for title_el, snippet in results:
-            title = title_el.get_text(strip=True)
+            title = inline_text(title_el)
             href = _unwrap_ddg_href(title_el.get("href", ""))
             if title and href:
                 parsed.append({"title": title, "url": href, "snippet": snippet})

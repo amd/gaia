@@ -527,3 +527,109 @@ def test_changed_settings_rebuild_the_agent_with_its_skills(monkeypatch):
     assert set(new.loaded_skills) == {"coding"}
     session.run_lock.release()
     reg.clear()
+
+
+class _FakeManager:
+    def __init__(self, on_pause=None):
+        self.running = True
+        self.on_pause = on_pause
+
+    def pause_all(self):
+        if self.on_pause:
+            self.on_pause()
+        was, self.running = self.running, False
+        return ["notes"] if was else []
+
+
+def _age(registry, session_id, seconds):
+    registry._last_used[session_id] -= seconds
+
+
+def test_an_unused_chat_stops_its_mcp_servers_and_keeps_its_agent(registry):
+    old = registry.get_or_create("old")
+    recent = registry.get_or_create("recent")
+    old.agent._mcp_manager, recent.agent._mcp_manager = _FakeManager(), _FakeManager()
+    _age(registry, "old", 1000)
+
+    assert registry.pause_idle_mcp(900) == ["old"]
+
+    assert not old.agent._mcp_manager.running
+    assert recent.agent._mcp_manager.running
+    assert registry.get("old") is old and not old.agent.closed
+    assert old.run_lock.acquire(blocking=False), "the chat stayed locked"
+    old.run_lock.release()
+    assert registry.pause_idle_mcp(900) == []
+
+
+def test_a_long_turn_counts_as_use_until_it_ends(registry):
+    session = registry.get_or_create("long")
+    session.agent._mcp_manager = _FakeManager()
+    session.run_lock.acquire()
+    _age(registry, "long", 5000)
+    assert registry.pause_idle_mcp(900) == []
+    session.run_lock.release()
+
+    assert registry.pause_idle_mcp(900) == []
+    assert session.agent._mcp_manager.running
+
+
+def test_a_message_during_the_stop_waits_instead_of_being_refused(
+    registry, monkeypatch
+):
+    from gaiapy import server
+
+    monkeypatch.setattr(server, "session_registry", registry)
+    session = registry.get_or_create("s")
+    got = []
+    started = threading.Event()
+
+    def send():
+        started.set()
+        got.append(server._checkout_turn("s"))
+
+    turn = threading.Thread(target=send)
+
+    def message_arrives():
+        turn.start()
+        started.wait(5)
+        turn.join(0.3)
+
+    session.agent._mcp_manager = _FakeManager(message_arrives)
+    _age(registry, "s", 1000)
+    assert registry.pause_idle_mcp(900) == ["s"]
+    turn.join(10)
+    assert got == [(session, True)]
+
+
+def test_the_sweep_clears_idle_chats_without_a_new_message(monkeypatch):
+    monkeypatch.setattr(sr, "build_session_agent", lambda **kw: _FakeAgent(**kw))
+    monkeypatch.setattr(sr, "_SWEEP_SECONDS", 0.01)
+    registry = sr._SessionRegistry(idle_ttl_seconds=0.05)
+    session = registry.get_or_create("night")
+    stop = threading.Event()
+    sweep = threading.Thread(target=registry.sweep_until, args=(stop, 900))
+    sweep.start()
+    try:
+        for _ in range(500):
+            if session.agent.closed:
+                break
+            stop.wait(0.01)
+        assert session.agent.closed
+        assert registry.get("night") is None
+    finally:
+        stop.set()
+        sweep.join(5)
+
+
+@pytest.mark.parametrize("bad", ["0", "-5", "soon", "1.5"])
+def test_a_wrong_mcp_idle_setting_is_refused_by_name(monkeypatch, bad):
+    monkeypatch.setenv(sr.MCP_IDLE_ENV, bad)
+    with pytest.raises(ValueError, match=sr.MCP_IDLE_ENV):
+        sr.mcp_idle_seconds()
+
+
+def test_the_mcp_idle_setting_defaults_to_15_minutes(monkeypatch):
+    monkeypatch.delenv(sr.MCP_IDLE_ENV, raising=False)
+    assert sr.mcp_idle_seconds() == 900
+    monkeypatch.setenv(sr.MCP_IDLE_ENV, "60")
+    assert sr.mcp_idle_seconds() == 60

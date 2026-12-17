@@ -23,6 +23,16 @@ static std::string fixturePath(const std::string& name) {
     return std::string(GAIA_TEST_FIXTURES_DIR) + "/" + name;
 }
 
+// FastFlowLM 1.0.15 answers 400 to GIF and BMP.
+TEST(ImageTest, AnNpuModelIsNotSentAGifOrBmp) {
+    EXPECT_NE(npuImageRefusal("gemma4-it-e4b-FLM", "image/gif"), "");
+    EXPECT_NE(npuImageRefusal("QWEN4-35B-A3B-flm", "image/bmp"), "");
+    for (const char* ok : {"image/png", "image/jpeg", "image/webp"}) {
+        EXPECT_EQ(npuImageRefusal("gemma4-it-e4b-FLM", ok), "") << ok;
+    }
+    EXPECT_EQ(npuImageRefusal("Gemma-4-E4B-it-GGUF", "image/gif"), "");
+}
+
 // ---- Base64 (AC-5) ----
 
 TEST(ImageTest, Base64EncodeEmpty) {

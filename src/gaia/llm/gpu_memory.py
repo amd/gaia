@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -651,7 +652,7 @@ def _save_state(state: Optional[Dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(state, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_retrying(tmp, path)
 
 
 def _pending(
@@ -754,6 +755,12 @@ def _machine(info: Dict[str, Any], os_name: str):
         return None, (
             f"This PC's GPU ({capacity.memory_source}) has its own memory, so "
             "there is nothing to split."
+        )
+    if capacity.memory_source != "AMD iGPU":
+        gpu = f" ({capacity.gpu_name})" if capacity.gpu_name else ""
+        return None, (
+            f"Models run on this PC's discrete GPU{gpu}, which has its own "
+            "memory, so the integrated GPU's share doesn't change what fits."
         )
     if os_name not in ("linux", "windows"):
         return None, "GAIA can only show this on Windows and Linux."

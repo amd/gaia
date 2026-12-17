@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useCallback } from 'react';
+import { useEffect, useCallback, useState } from 'react';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -25,6 +25,11 @@ import {
 import type { GaiaNotification, NotificationType } from '../types/agent';
 import { dateLocale, useT, type Translate } from '../i18n/useT';
 import { MarkedText, markLtr } from './MarkedText';
+import { ApiError } from '../services/api';
+import { removeDevice } from '../services/devicesApi';
+import { useDeviceStore } from '../stores/deviceStore';
+import { useChatStore } from '../stores/chatStore';
+import { log } from '../utils/logger';
 import './NotificationCenter.css';
 import { visibleStrict, visibleText } from './CalendarApproval';
 
@@ -134,6 +139,46 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
     },
     [respondToPermission]
   );
+
+  // A device pairing notice: Review opens the device list; Deny unpairs it. Allowing happens only in Settings.
+  const handleDeviceReview = useCallback(() => {
+    onClose();
+    useChatStore.getState().openSettings('devices');
+  }, [onClose]);
+
+  // Notices whose Deny failed, so the panel says the device is still paired.
+  const [denyFailed, setDenyFailed] = useState<ReadonlySet<string>>(() => new Set());
+
+  const handleDeviceDeny = useCallback((notif: GaiaNotification) => {
+    if (!notif.deviceId) return;
+    const markFailed = (failed: boolean) =>
+      setDenyFailed((prev) => {
+        if (prev.has(notif.id) === failed) return prev;
+        const next = new Set(prev);
+        if (failed) next.add(notif.id);
+        else next.delete(notif.id);
+        return next;
+      });
+    const answered = () => {
+      markFailed(false);
+      useNotificationStore.setState((s) => ({
+        notifications: s.notifications.map((n) => (n.id === notif.id ? { ...n, response: 'deny', respondedAt: Date.now() } : n)),
+      }));
+    };
+    markFailed(false);
+    removeDevice(notif.deviceId)
+      .then(answered)
+      .catch((err) => {
+        // 404: already unpaired or expired, which is what Deny asks for.
+        if (err instanceof ApiError && err.httpStatus === 404) {
+          answered();
+          return;
+        }
+        log.ui.error('Denying the paired device failed', err);
+        markFailed(true);
+      })
+      .finally(() => void useDeviceStore.getState().refresh());
+  }, []);
 
   useEscapeToClose(true, onClose);
 
@@ -295,6 +340,52 @@ export function NotificationCenter({ onClose, onOpenChat }: NotificationCenterPr
                         {t('notifications.deny')}
                       </button>
                     </div>
+                  )}
+
+                  {n.deviceId && !n.response && (
+                    <div className="notification-actions">
+                      <button
+                        className="notification-action-btn notification-action-allow"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeviceReview();
+                        }}
+                      >
+                        {t('notifications.devices.review')}
+                      </button>
+                      <button
+                        className="notification-action-btn notification-action-deny"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeviceDeny(n);
+                        }}
+                      >
+                        <X size={14} />
+                        {t('notifications.deny')}
+                      </button>
+                    </div>
+                  )}
+                  {n.deviceId && !n.response && denyFailed.has(n.id) && (
+                    <span className="notification-action-error" role="alert">
+                      {t('notifications.devices.denyFailed')}
+                    </span>
+                  )}
+                  {n.sessionId && n.actions?.includes('open_chat') && (
+                    <div className="notification-actions">
+                      <button
+                        className="notification-action-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleClick(n);
+                          onClose();
+                        }}
+                      >
+                        {t('notifications.devices.openChat')}
+                      </button>
+                    </div>
+                  )}
+                  {n.deviceId && n.response === 'deny' && (
+                    <span className="notification-response-badge response-deny">{t('notifications.denied')}</span>
                   )}
 
                   {/* Permission response badge */}

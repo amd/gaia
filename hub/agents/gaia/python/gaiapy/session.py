@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from gaia import config as gaia_config
+from gaia.utils.file_lock import replace_retrying
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,15 @@ _SESSION_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 class SessionCorruptError(RuntimeError):
     """A session file exists but cannot be parsed into a ChatSession."""
+
+
+def _saved_by_gaiacpp(data: Any) -> bool:
+    """Whether *data* is gaiacpp's session shape: a ``messages`` list, no ``chat_history``."""
+    return (
+        isinstance(data, dict)
+        and isinstance(data.get("messages"), list)
+        and "chat_history" not in data
+    )
 
 
 def validate_session_id(session_id: Any) -> None:
@@ -158,7 +168,7 @@ class SessionManager:
                     json.dump(session.to_dict(), f, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
-                os.replace(tmp_name, session_file)
+                replace_retrying(tmp_name, session_file)
             except BaseException:
                 Path(tmp_name).unlink(missing_ok=True)
                 raise
@@ -190,11 +200,18 @@ class SessionManager:
             logger.warning(f"Session not found: {session_id}")
             return None
 
+        data = None
         try:
             with open(session_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
             session = ChatSession.from_dict(data)
         except (OSError, ValueError, TypeError, AttributeError) as e:
+            if _saved_by_gaiacpp(data):
+                raise SessionCorruptError(
+                    f"Session file {session_file} was saved by the native agent "
+                    "(gaiacpp), which this agent cannot resume. Resume it in the "
+                    "native agent; it was left untouched."
+                ) from e
             raise SessionCorruptError(
                 f"Session file {session_file} is unreadable or corrupt ({e}). "
                 "Move or delete it to start a fresh session with this id; it "

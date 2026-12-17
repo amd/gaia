@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { Fragment, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Cloud, Cpu, Download, HelpCircle, KeyRound, Loader2, SlidersHorizontal } from 'lucide-react';
+import { AlertCircle, ArrowRight, Check, ChevronDown, ChevronRight, Download, HelpCircle, KeyRound, Loader2, SlidersHorizontal } from 'lucide-react';
 import { Popover } from './Popover';
 import './ModelPicker.css';
 import './setup/setup.css';
@@ -12,12 +12,13 @@ import { useChatStore } from '../stores/chatStore';
 import {
     useModelStore, useInferencePlace, selectChipModel, displayModelName, distinctModelLabels, sameModelId, UNKNOWN_PLACE_TITLE,
 } from '../stores/modelStore';
-import { RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
+import { MODE_ICONS, RECOMMENDED_NOTES, STATE_LABELS, isDownloading, modelState, placementText, sameListedModel } from './modelMeta';
 import { InfoBubble } from './InfoBubble';
 import { SupportTag } from './SupportTag';
+import { UntestedBackendTag } from './UntestedBackendTag';
 import { formatPrice } from './settings/cloudPrice';
 import { useT, type Translate } from '../i18n/useT';
-import { providerName, providerNotice } from '../utils/providerText';
+import { providerName, providerNotice, runModeOfModelId, runModeOfProvider, shownInModelMenus } from '../utils/providerText';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import { MarkedText, markLtr } from './MarkedText';
 import type { ProviderInfo, ProviderModel, RunModeId, RunModesView } from '../types';
@@ -121,9 +122,10 @@ function StateMark({ m, onDownload, busy }: { m: ProviderModel; onDownload: () =
     return <span className="model-state is-ready" title={STATE_LABELS.downloaded}>{t('modelMenu.ready')}</span>;
 }
 
-const MODES: RunModeId[] = ['local', 'cloud'];
+const MODES: RunModeId[] = ['local', 'gateway', 'cloud'];
+const NO_MODE_EXPANDED: Record<RunModeId, boolean> = { local: false, gateway: false, cloud: false };
 
-/** Where GAIA runs, Local or Cloud, with a menu to switch and to pick each mode's chat model. */
+/** Where GAIA runs, Local, AMD LLM Gateway or Cloud, with a menu to switch and to pick each mode's chat model. */
 export function RunModeChip() {
     const t = useT();
     const active = useModelStore((s) => s.active);
@@ -143,7 +145,7 @@ export function RunModeChip() {
     const [groups, setGroups] = useState<ProviderModels[] | null>(null);
     // Each mode's chat model, so a mode can be switched to without opening its list.
     const [view, setView] = useState<RunModesView | null>(null);
-    const [expanded, setExpanded] = useState<Record<RunModeId, boolean>>({ local: false, cloud: false });
+    const [expanded, setExpanded] = useState<Record<RunModeId, boolean>>(NO_MODE_EXPANDED);
     const [showAllFireworksModels, setShowAllFireworksModels] = useState(false);
     const [unavailable, setUnavailable] = useState(0);
     const [error, setError] = useState<string | null>(null);
@@ -185,8 +187,7 @@ export function RunModeChip() {
             const [{ providers, lemonade_error }, modes] = await Promise.all([api.listProviders(), api.getRunModes()]);
             if (lemonade_error) throw new Error(lemonade_error);
             setView(modes);
-            // Fireworks is always offered (with "Add your key"); the gateway once registered.
-            const shown = providers.filter((p) => !p.remote || p.models_discovered || p.id === 'fireworks' || p.registered);
+            const shown = providers.filter(shownInModelMenus);
             const lists = await Promise.all(shown.map(async (provider) => {
                 if (provider.blocked) return { provider, models: [], error: t('settings.privacy.localOnlyBlocked') };
                 if (provider.remote && !provider.models_discovered) return { provider, models: [] };
@@ -222,7 +223,7 @@ export function RunModeChip() {
             setPendingCloud(null);
             setPendingDownload(null);
             setShowAllFireworksModels(false);
-            setExpanded({ local: false, cloud: false });
+            setExpanded(NO_MODE_EXPANDED);
             setActiveRow(null);
             setInfoRow(null);
             void load();
@@ -405,7 +406,7 @@ export function RunModeChip() {
         });
     }, [groups, pickAfterDownload, requestsPending, choose, t]);
 
-    const modeOf = (g: ProviderModels): RunModeId => (g.provider.remote ? 'cloud' : 'local');
+    const modeOf = (g: ProviderModels): RunModeId => runModeOfProvider(g.provider);
     const chatOf = (mode: RunModeId) => view?.modes.find((m) => m.id === mode)?.chat.model ?? null;
     const cloudChat = chatOf('cloud');
     // Rows a collapsed Fireworks list still shows: the model in use and the one Cloud is set to.
@@ -423,9 +424,13 @@ export function RunModeChip() {
     const groupsIn = (mode: RunModeId) => (shownGroups ?? []).filter((g) => modeOf(g) === mode);
     const queuedGroup = queued ? groups?.find((g) => g.models.some((m) => sameModelId(queued, m.id))) : undefined;
     // The mode new messages run in: a queued pick already counts.
-    const currentMode: RunModeId | null = queuedGroup ? modeOf(queuedGroup) : active?.model ? (active.remote ? 'cloud' : 'local') : null;
+    const activeMode: RunModeId | null = active?.model ? runModeOfProvider({ id: active.provider, remote: !!active.remote }) : null;
+    const currentMode: RunModeId | null = queuedGroup ? modeOf(queuedGroup) : activeMode;
+    // The gateway shows only where its menus would list it, or while it is the one in use.
+    const shownModes = MODES.filter((mode) => mode !== 'gateway'
+        || groupsIn('gateway').length > 0 || currentMode === 'gateway' || activeMode === 'gateway');
     // The row Tab lands on: the last one focused, else the mode in use, else the first.
-    const pickable = MODES.flatMap((mode) => [
+    const pickable = shownModes.flatMap((mode) => [
         `mode:${mode}`,
         ...(expanded[mode] ? groupsIn(mode).flatMap(({ provider, models }) => [
             ...(provider.key_state === KEY_LOCKED ? [`unlock:${provider.id}`] : []),
@@ -490,9 +495,12 @@ export function RunModeChip() {
         const inMode = groupsIn(mode);
         const target = chatOf(mode);
         const name = target ? displayModelName(target) : null;
-        if (mode === 'cloud') {
+        if (mode !== 'local') {
             if (inMode.some((g) => g.provider.blocked)) return { text: t('settings.privacy.localOnlyBlocked'), warning: true };
             const connected = inMode.filter((g) => g.provider.models_discovered);
+            if (connected.length === 0 && mode === 'gateway') {
+                return { text: t('runMode.gatewayNotConnected'), warning: currentMode === 'gateway' };
+            }
             if (connected.length === 0) {
                 // A key that found no models was rejected, or the provider is listing none.
                 const keyed = inMode.some((g) => g.provider.key_source);
@@ -510,15 +518,15 @@ export function RunModeChip() {
         return name ? { text: name, warning: false } : null;
     };
 
-    const chipMode: RunModeId | null = place ? (place.remote ? 'cloud' : 'local') : null;
-    const Icon = chipMode === 'cloud' ? Cloud : chipMode ? Cpu : HelpCircle;
+    const chipMode: RunModeId | null = place ? (place.gateway ? 'gateway' : place.remote ? 'cloud' : 'local') : null;
+    const Icon = chipMode ? MODE_ICONS[chipMode] : HelpCircle;
     const name = chipModel ? displayModelName(chipModel) : t('runMode.noModel');
     const label = chipMode ? t(`runMode.${chipMode}`) : t('runMode.unknown');
     const rowLabels = Object.fromEntries((groups ?? []).map((g) => [g.provider.id, distinctModelLabels(g.models)]));
     // A queued switch to the other mode is named by the mode; within a mode, by the model.
     const queuedMode: RunModeId | null = !queued ? null
         : queuedGroup ? modeOf(queuedGroup)
-        : /^(fireworks|amd)\./.test(queued) ? 'cloud' : null;
+        : runModeOfModelId(queued);
     const queuedCrossesMode = !!queuedMode && queuedMode !== chipMode;
     const notDownloaded = active?.downloaded === false && chipModel === active.model;
     const title = autoSwitchError
@@ -566,7 +574,7 @@ export function RunModeChip() {
             <button
                 type="button"
                 className="composer-chip run-mode-customize"
-                onClick={() => openSettings('mode')}
+                onClick={() => openSettings('model')}
                 aria-label={t('runMode.customize')}
                 title={t('runMode.customize')}
             >
@@ -588,9 +596,9 @@ export function RunModeChip() {
                 )}
                 {groups && (
                 <div ref={list} role="listbox" aria-label={t('runMode.menuLabel')} onKeyDown={onListKey}>
-                {MODES.map((mode) => {
+                {shownModes.map((mode) => {
                     const state = modeState(mode);
-                    const ModeIcon = mode === 'cloud' ? Cloud : Cpu;
+                    const ModeIcon = MODE_ICONS[mode];
                     const modeName = t(`runMode.${mode}`);
                     return (
                     <div key={mode} role="group" aria-label={modeName} className="run-mode-group">
@@ -635,7 +643,7 @@ export function RunModeChip() {
                     </div>
                     {expanded[mode] && groupsIn(mode).map(({ provider, models, error: groupError }) => (
                     <div key={provider.id} role="group" aria-label={providerName(t, provider)} className="run-mode-models">
-                        {provider.remote && <div className="popover-heading">{providerName(t, provider)}</div>}
+                        {mode === 'cloud' && <div className="popover-heading">{providerName(t, provider)}</div>}
                         {groupError && <div className="popover-message is-error">{groupError}</div>}
                         {provider.key_state === KEY_WAITING ? (
                             <div className="popover-message" role="status">
@@ -702,6 +710,7 @@ export function RunModeChip() {
                                             <span className="popover-item-body is-inline">
                                                 <span className="popover-item-title is-model">{modelName}</span>
                                                 {!provider.remote && <SupportTag support={m.support} />}
+                                                <UntestedBackendTag show={!provider.remote && !!m.backend_untested} />
                                                 {!provider.remote && m.size_gb ? (
                                                     <span className="popover-item-meta"><bdi dir="ltr">{m.size_gb} GB</bdi></span>
                                                 ) : null}
@@ -813,12 +822,11 @@ export function RunModeChip() {
                 <button
                     type="button"
                     className="popover-item"
-                    onClick={() => { setOpen(false); openSettings('mode'); }}
+                    onClick={() => { setOpen(false); openSettings('model'); }}
                 >
                     <span className="popover-item-check"><SlidersHorizontal size={13} aria-hidden="true" /></span>
                     <span className="popover-item-body">
                         <span className="popover-item-title">{t('runMode.customizeMenu')}</span>
-                        <span className="popover-item-note">{t('runMode.customizeNote')}</span>
                     </span>
                 </button>
             </Popover>

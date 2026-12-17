@@ -19,6 +19,9 @@ const NAME = 'gaiacpp';
 export function NativeAgentFailedNotice() {
     const t = useT();
     const openSettings = useChatStore((s) => s.openSettings);
+    // A stopped model server fails Full-featured too, and the panel beside the chat already says so.
+    const serverDown = useChatStore((s) => s.systemStatus?.lemonade_running === false
+        && !s.systemStatus.default_model_is_cloud);
     const [switching, setSwitching] = useState(false);
     const [switched, setSwitched] = useState(false);
     const [error, setError] = useState<Param | null>(null);
@@ -49,6 +52,7 @@ export function NativeAgentFailedNotice() {
         }
     };
 
+    if (serverDown && !switched) return null;
     if (switched) {
         return (
             <div className="server-down-notice server-down-notice--ok native-agent-notice" role="status">
@@ -64,8 +68,8 @@ export function NativeAgentFailedNotice() {
                 <button type="button" className="btn-secondary" disabled={switching} onClick={() => void usePython()}>
                     {switching && <Loader2 size={13} className="btn-spinner" aria-hidden="true" />} {t('newChat.agent.usePython')}
                 </button>
-                <button type="button" className="link-btn native-agent-notice__settings" disabled={switching} onClick={() => openSettings('model')}>
-                    <Settings size={12} aria-hidden="true" /> {t.compose((say) => say('failedTurn.openSettings', { tab: say('settings.section.model') }))}
+                <button type="button" className="link-btn native-agent-notice__settings" disabled={switching} onClick={() => openSettings('agent')}>
+                    <Settings size={12} aria-hidden="true" /> {t.compose((say) => say('failedTurn.openSettings', { tab: say('settings.section.agent') }))}
                 </button>
             </div>
         </div>

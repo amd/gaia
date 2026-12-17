@@ -15,9 +15,9 @@
 # nothing said the model was unreachable, and Lemonade shows the model loaded
 # with the flm recipe.
 #
-# Not covered: the Electron shell, and the agent source in this checkout. The
-# sidecar is the published gaia-agent binary `gaia init` installs from the hub,
-# the one a user's install gets.
+# Not covered: the Electron shell. The gaiacpp `gaia init` installs is the one
+# build_agents.yml built (a tag's own build, else main's newest), served to init
+# as a release folder, since a tag's run starts before Publish Release attaches it.
 #
 # Windows runs on PRs touching the agent's LLM path; Linux runs on tags, the
 # weekly schedule and dispatch, like the other jobs on that persistent pool
@@ -37,6 +37,7 @@ on:
       - '.github/workflows/test_npu_agent_chat.yml'
       - '.github/actions/setup-venv/**'
       - 'util/check_npu_agent_chat.py'
+      - 'util/fetch_ci_gaiacpp.py'
       - 'setup.py'
       - 'pyproject.toml'
       - 'src/gaia/version.py'
@@ -62,6 +63,8 @@ on:
       - 'src/gaia/ui/routers/chat.py'
       - 'src/gaia/ui/routers/sessions.py'
       - 'src/gaia/ui/routers/system.py'
+      # The model list check_npu_agent_chat.py reads for the untested NPU models.
+      - 'src/gaia/ui/routers/providers.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/daemon/sidecars/**'
       - 'src/gaia/daemon/lemonade.py'
@@ -72,6 +75,7 @@ on:
       - '.github/workflows/test_npu_agent_chat.yml'
       - '.github/actions/setup-venv/**'
       - 'util/check_npu_agent_chat.py'
+      - 'util/fetch_ci_gaiacpp.py'
       - 'setup.py'
       - 'pyproject.toml'
       - 'src/gaia/version.py'
@@ -97,6 +101,8 @@ on:
       - 'src/gaia/ui/routers/chat.py'
       - 'src/gaia/ui/routers/sessions.py'
       - 'src/gaia/ui/routers/system.py'
+      # The model list check_npu_agent_chat.py reads for the untested NPU models.
+      - 'src/gaia/ui/routers/providers.py'
       - 'src/gaia/ui/sidecar/**'
       - 'src/gaia/daemon/sidecars/**'
       - 'src/gaia/daemon/lemonade.py'
@@ -113,14 +119,64 @@ env:
   NPU_MODEL: gemma4-it-e4b-FLM
 
 jobs:
-  windows:
-    name: NPU agent chat (Windows, cold)
-    # Same-repo PRs only: fork code must never run on the lab pool.
+  # A tag's run starts before Publish Release attaches gaiacpp, so init takes
+  # the one build_agents.yml built, laid out as a release: a tag its own build,
+  # anything else main's newest. Hosted, so the wait holds no lab machine.
+  gaiacpp:
+    name: gaiacpp under test
     if: >-
       github.event_name != 'pull_request' ||
       (github.event.pull_request.head.repo.full_name == github.repository &&
       (github.event.pull_request.draft == false ||
       contains(github.event.pull_request.labels.*.name, 'ready_for_ci')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch gaiacpp and lay it out as a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_SHA: ${{ github.ref_type == 'tag' && github.sha || '' }}
+        run: |
+          set -euo pipefail
+          from=()
+          if [ -n "$TAG_SHA" ]; then from=(--sha "$TAG_SHA" --wait-minutes 120); fi
+          out="$RUNNER_TEMP/gaiacpp-release"
+          mkdir -p "$out"
+          win="$(python3 util/fetch_ci_gaiacpp.py --platform win-x64 --out "$RUNNER_TEMP/fetched-win" "${from[@]}")"
+          linux="$(python3 util/fetch_ci_gaiacpp.py --platform linux-x64 --out "$RUNNER_TEMP/fetched-linux" "${from[@]}")"
+          cp "$win" "$out/gaiacpp-windows-x64.exe"
+          cp "$linux" "$out/gaiacpp-linux-x64"
+          version="$(sed -n 's/^__version__ = "\([0-9][0-9.]*\)"$/\1/p' src/gaia/version.py)"
+          [ -n "$version" ] || { echo "::error::could not read an X.Y.Z __version__ from src/gaia/version.py"; exit 1; }
+          for f in gaiacpp-windows-x64.exe gaiacpp-linux-x64; do
+            python3 -c 'import sys; sys.path.insert(0, "util"); from pathlib import Path; from gaiacpp_release_assets import is_stamped; sys.exit(0 if is_stamped(Path(sys.argv[1]), sys.argv[2]) else 1)' "$out/$f" "$version" \
+              || { echo "::error::$f is not stamped 'gaiacpp $version', so setup would refuse it. The build_agents.yml run it came from built another version; dispatch build_agents.yml on main, then re-run this."; exit 1; }
+          done
+          (cd "$out" && sha256sum gaiacpp-windows-x64.exe gaiacpp-linux-x64 > gaiacpp-SHA256SUMS.txt)
+          cat "$out/gaiacpp-SHA256SUMS.txt"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-release
+          path: ${{ runner.temp }}/gaiacpp-release
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    name: NPU agent chat (Windows, cold)
+    needs: gaiacpp
+    # Same-repo PRs only: fork code must never run on the lab pool.
+    if: >-
+      !cancelled() && needs.gaiacpp.result == 'success' &&
+      (github.event_name != 'pull_request' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.draft == false ||
+      contains(github.event.pull_request.labels.*.name, 'ready_for_ci'))))
     # `Windows` is load-bearing: most of the pool's Halos are Linux. The pool
     # hands out a fresh machine per job, so two runs never share an NPU.
     runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
@@ -136,6 +192,11 @@ jobs:
           python-version: '3.12'
           install-package: '.[ui]'
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-release
+          path: ${{ runner.temp }}\gaiacpp-release
+
       - name: Cold init, then one agent turn on the NPU
         shell: powershell
         env:
@@ -143,6 +204,8 @@ jobs:
           HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
           HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
         run: |
+          # Init still downloads, checks and installs gaiacpp; only the source differs.
+          $env:GAIA_GAIACPP_ASSETS_URL = 'file:///' + ((Join-Path $env:RUNNER_TEMP 'gaiacpp-release') -replace '\\', '/')
           # The machine is fresh, but FLM keeps its models outside GAIA_HOME and
           # the image may carry them: --force-models pulls them again.
           python util/check_npu_agent_chat.py `
@@ -161,10 +224,12 @@ jobs:
 
   linux:
     name: NPU agent chat (Linux, cold)
+    needs: gaiacpp
     if: >-
-      github.event_name == 'schedule' ||
+      !cancelled() && needs.gaiacpp.result == 'success' &&
+      (github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch' ||
-      startsWith(github.ref, 'refs/tags/')
+      startsWith(github.ref, 'refs/tags/'))
     runs-on: [self-hosted, Linux, xsj-dispatch, strix-halo]
     timeout-minutes: 150
     # A persistent pool: never two of these on its NPUs at once.
@@ -194,6 +259,11 @@ jobs:
           "$NPU_WORKDIR/uv-bin/uv" venv "$VENV" --python 3.12 --seed
           "$NPU_WORKDIR/uv-bin/uv" pip install --python "$VENV/bin/python" ".[ui]"
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-release
+          path: ${{ env.NPU_WORKDIR }}/gaiacpp-release
+
       # An empty HOME and HF_HOME make the pull cold without --force-models,
       # which would delete models other jobs on this box share.
       - name: Cold init, then one agent turn on the NPU
@@ -205,6 +275,7 @@ jobs:
           export HOME="$NPU_WORKDIR/home"
           export GAIA_HOME="$HOME/.gaia"
           export HF_HOME="$HOME/hf"
+          export GAIA_GAIACPP_ASSETS_URL="file://$NPU_WORKDIR/gaiacpp-release"
           mkdir -p "$HOME"
           "$VENV/bin/python" util/check_npu_agent_chat.py \
             --model "$NPU_MODEL" \

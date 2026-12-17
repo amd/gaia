@@ -13,8 +13,11 @@ it, appends a synthetic recovery prompt to the conversation, and continues
 the loop so the model can retry with cleaner arguments.
 """
 
+import asyncio
 import json
 import logging
+import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1129,3 +1132,209 @@ class TestParseRetriesHaveTheirOwnBudget:
         assert chat.send_messages.call_count == 6
         assert "all checks ran." in result["result"]
         assert "trouble formatting" not in result["result"]
+
+
+class TestGiveUpAnswersFromWhatWasFound:
+    """#5023: a document follow-up found its passages, then three replies
+    couldn't be parsed and the user got "please rephrase". The turn now
+    answers from the results it already has."""
+
+    _BAD = '{"__tool_calls__": [{"function": {"name": "x", "arguments": "{'
+    _PASSAGE = "Section 4.2: the late fee is 40 dollars per month."
+
+    def _agent(self, result):
+        with patch("gaia.agents.base.agent.AgentSDK"):
+            a = _DummyAgent(silent_mode=True, skip_lemonade=True)
+        a.streaming = False
+        a._instance_tools = {
+            "query_specific_file": {
+                "name": "query_specific_file",
+                "description": "stub",
+                "parameters": {"query": {"type": "string", "required": False}},
+                "function": lambda query="", _r=result: _r,
+                "atomic": True,
+            }
+        }
+        return a
+
+    def _search(self):
+        return json.dumps(
+            {"tool": "query_specific_file", "tool_args": {"query": "late fee"}}
+        )
+
+    def _run(self, agent, *replies):
+        chat = TestProcessQueryRecoversOnParseError._stub_chat(None, agent, *replies)
+        result = agent.process_query("And what's the late fee?", max_steps=10)
+        return chat, result["result"]
+
+    def test_found_passages_are_answered_not_rephrase(self):
+        agent = self._agent({"status": "success", "chunks": [self._PASSAGE]})
+        closing = json.dumps({"answer": "The late fee is 40 dollars a month."})
+        chat, text = self._run(
+            agent, self._search(), self._BAD, self._BAD, self._BAD, closing
+        )
+
+        assert "40 dollars a month" in text
+        assert "rephrase" not in text
+        assert chat.send_messages.call_count == 5
+        sent = chat.send_messages.call_args_list[-1].kwargs["messages"]
+        flat = json.dumps(sent)
+        assert self._PASSAGE in flat
+        assert "could not be read as tool calls" in flat
+
+    def test_only_failed_results_keep_the_rephrase_message(self):
+        agent = self._agent({"status": "error", "error": "index missing"})
+        chat, text = self._run(
+            agent, self._search(), self._BAD, self._BAD, self._BAD, "unused"
+        )
+
+        assert "trouble formatting" in text
+        assert chat.send_messages.call_count == 4
+
+    def test_no_results_keep_the_rephrase_message(self):
+        agent = self._agent({"status": "success"})
+        chat, text = self._run(agent, self._BAD, self._BAD, self._BAD, "unused")
+
+        assert "trouble formatting" in text
+        assert chat.send_messages.call_count == 3
+
+    def test_a_failed_closing_call_says_why(self):
+        agent = self._agent({"status": "success", "chunks": [self._PASSAGE]})
+        replies = [self._search(), self._BAD, self._BAD, self._BAD]
+        chat = MagicMock()
+
+        def _send(*_, **__):
+            if not replies:
+                raise RuntimeError("model service went away")
+            resp = MagicMock()
+            resp.text = replies.pop(0)
+            resp.stats = {}
+            return resp
+
+        chat.send_messages = MagicMock(side_effect=_send)
+        agent.chat = chat
+
+        text = agent.process_query("And what's the late fee?", max_steps=10)["result"]
+
+        assert "trouble formatting" in text
+        assert "An answer from what I found couldn't be written" in text
+
+    def test_a_closing_reply_that_is_another_bad_call_is_not_shown(self):
+        agent = self._agent({"status": "success", "chunks": [self._PASSAGE]})
+        chat, text = self._run(
+            agent,
+            self._search(),
+            self._BAD,
+            self._BAD,
+            self._BAD,
+            self._BAD,
+            self._BAD,
+        )
+
+        assert '"__tool_calls__"' not in text
+        assert "trouble formatting" in text
+
+    def test_a_bad_plan_after_found_passages_is_answered_too(self):
+        agent = self._agent({"status": "success", "chunks": [self._PASSAGE]})
+        bad_plan = '{"plan": [{"description": "buy milk"}]}'
+        closing = json.dumps({"answer": "The late fee is 40 dollars a month."})
+        _, text = self._run(
+            agent, self._search(), bad_plan, bad_plan, bad_plan, closing
+        )
+
+        assert "40 dollars a month" in text
+        assert "trouble formatting my plan" not in text
+
+    def test_stop_during_the_closing_answer_ends_the_turn_cancelled(self):
+        agent = self._agent({"status": "success", "chunks": [self._PASSAGE]})
+        stop = threading.Event()
+        agent.console.cancelled = stop
+        replies = [self._search(), self._BAD, self._BAD, self._BAD]
+        chat = MagicMock()
+
+        def _send(*_, **__):
+            resp = MagicMock()
+            resp.text = replies.pop(0)
+            resp.stats = {}
+            if not replies:
+                # Stop lands after the last unreadable reply, before the answer.
+                stop.set()
+            return resp
+
+        chat.send_messages = MagicMock(side_effect=_send)
+        agent.chat = chat
+
+        result = agent.process_query("And what's the late fee?", max_steps=10)
+
+        assert result["status"] == "cancelled", result["result"]
+        assert result["result"] == ""
+        assert chat.send_messages.call_count == 4
+
+
+class TestGiveUpAnswerIsDeliveredOnce:
+    """Every console shows the give-up answer, exactly once: the API's stream
+    carried the steps of the turn and never its answer."""
+
+    _BAD_CALL = '{"__tool_calls__": [{"function": {"name": "x", "arguments": "{'
+
+    @pytest.fixture(params=[False, True], ids=["non-streaming", "streaming"])
+    def streaming(self, request):
+        return request.param
+
+    @pytest.fixture(
+        params=[
+            (_BAD_CALL, "trouble formatting my tool call"),
+            ('{"thought": "x", "plan": "look it up"}', "trouble formatting my plan"),
+            ('{"plan": [{"description": "x"}]}', "trouble formatting my plan"),
+        ],
+        ids=["tool-call", "plan-not-a-list", "plan-steps"],
+    )
+    def stuck(self, request, streaming):
+        """An agent whose model repeats one unreadable reply, and its answer."""
+        reply, answer = request.param
+        with patch("gaia.agents.base.agent.AgentSDK"):
+            a = _DummyAgent(silent_mode=True, skip_lemonade=True)
+        a.streaming = streaming
+        a.chat = MagicMock()
+        a.chat.get_stats = MagicMock(return_value={})
+        a.chat.send_messages = lambda *_, **__: SimpleNamespace(text=reply, stats={})
+        a.chat.send_messages_stream = lambda *_, **__: iter(
+            [
+                SimpleNamespace(text=reply, is_complete=False, stats=None),
+                SimpleNamespace(text="", is_complete=True, stats={}),
+            ]
+        )
+        return a, answer
+
+    def test_in_the_api_stream(self, stuck):
+        from gaia.api.openai_server import create_sse_stream
+        from gaia.api.sse_handler import SSEOutputHandler
+
+        agent, answer = stuck
+        agent.console = SSEOutputHandler()
+
+        async def _collect():
+            return [c async for c in create_sse_stream(agent, "read a.txt", "gaia")]
+
+        sent = "".join(asyncio.run(_collect()))
+
+        assert sent.count(answer) == 1
+
+    def test_in_the_agent_ui_stream(self, stuck):
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        agent, answer = stuck
+        agent.console = SSEOutputHandler()
+
+        agent.process_query("read a.txt", max_steps=10)
+
+        events = list(agent.console.event_queue.queue)
+        assert sum(answer in json.dumps(e) for e in events) == 1
+
+    def test_in_the_terminal(self, stuck, capsys):
+        agent, answer = stuck
+
+        agent.process_query("read a.txt", max_steps=10)
+
+        # Collapsed, so a line the terminal wraps still counts.
+        assert " ".join(capsys.readouterr().out.split()).count(answer) == 1

@@ -308,6 +308,12 @@ class SkillLibraryToolsMixin:
         if callable(activate):
             activate(skill_name)
         self._announce_skill(skill.name, how)
+        # The user typed /<name> and knows; a load the model chose is shown.
+        granted = (
+            self._announce_skill_grants(skill.name)
+            if how != "user" and not already_loaded
+            else []
+        )
 
         # Captured-but-unpromoted code never registered (gaia.skills.capture)
         # — report that honestly instead of listing tools that do not exist.
@@ -341,6 +347,8 @@ class SkillLibraryToolsMixin:
                 self.get_skills_system_prompt()
             ),
         }
+        if granted:
+            payload["command_grants"] = granted
         from gaia.agents.base.skill_catalog import companions
 
         unloaded_companions = [
@@ -486,6 +494,16 @@ class SkillLibraryToolsMixin:
                     f"{len(invalid)} skill folder(s) failed to parse and were "
                     "skipped — they are listed under 'invalid'. Tell the user; "
                     "a broken skill is missing, not absent."
+                )
+            folder = manager.withheld_project_folder()
+            withheld = manager.withheld_project_skills(folder) if folder else []
+            if withheld:
+                from gaia.skills.manager import untrusted_project_remedy
+
+                payload["project_skills_withheld"] = (
+                    f"{len(withheld)} skill(s) in {folder} are not listed: the "
+                    "user has not trusted that folder. If they ask for one, "
+                    f"tell them so; {untrusted_project_remedy(folder)}"
                 )
             hub_offered = getattr(agent, "model_features", FULL).skill_hub
             if not skills and hub_offered:

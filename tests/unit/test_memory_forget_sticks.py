@@ -182,7 +182,7 @@ class TestStoreLevel:
         db = MemoryStore(db_path=path)
         try:
             version = db._conn.execute("SELECT version FROM schema_version").fetchone()
-            assert version[0] == 8
+            assert version[0] == 9
             db.forget(db.store(category="fact", content="User has a cat named Miso"))
             assert db.is_forgotten("User has a cat named Miso")
         finally:
@@ -328,6 +328,27 @@ class TestMatching:
         assert "PIN" not in kept and "birthday" not in kept
         assert store.get_forgotten() == []  # never put in a prompt
         assert store.is_forgotten(secret)
+
+    def test_a_sensitive_tombstone_blocks_relearning_after_reopening(self, tmp_path):
+        secret = "User's bank PIN hint is the dog's birthday"
+        path = tmp_path / "memory.db"
+        store = MemoryStore(db_path=path)
+        store.forget(store.store(category="fact", content=secret, sensitive=True))
+        kept = store._conn.execute(
+            "SELECT content, category, sensitive FROM forgotten"
+        ).fetchone()
+        # The same stems gaiacpp stores, asserted in its MemoryStoreTest suite.
+        assert kept == ("bank birt dog' hint pin", "fact", 1)
+        store.close()
+
+        reopened = MemoryStore(db_path=path)
+        try:
+            assert reopened.is_forgotten(secret)
+            assert reopened.is_forgotten("The dog's birthday is the bank PIN hint")
+            assert not reopened.is_forgotten("User's favourite colour is teal")
+            assert reopened.get_forgotten() == []
+        finally:
+            reopened.close()
 
 
 class TestForgetInTheSameChat:

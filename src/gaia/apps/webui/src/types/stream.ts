@@ -28,7 +28,6 @@ export type StreamEventType =
     | 'needs_input' // Mid-run question (#2595) — answerable; the run blocks until POST /chat/user-input
     | 'policy_alert' // Governance policy blocked a tool
     | 'mcp_status'   // MCP server connection status update
-    | 'agent_created' // New agent created — triggers agent list refresh
     | 'followup_taken'    // The running turn took a message sent mid-turn
     | 'followup_returned' // The turn ended without taking these mid-turn messages
     | 'followup_unavailable' // The running turn can't take a message mid-turn
@@ -56,15 +55,23 @@ export interface StreamEvent {
     failure?: 'model_server_down' | string;
     /** On a failed `done`: `gaiacpp` when the turn ran on the native agent. */
     agent_program?: string;
+    /** On a failed `done`: whether asking again could succeed, when classified. */
+    retryable?: boolean;
     /** On `followup_taken`: the message the running turn took. */
     text?: string;
     /** On `draft`: the file the text is for, when the tool names one. */
     target?: string;
+    /** On `draft`: true when the write adds to the end of the file, so `text` is only the new part. */
+    append?: boolean;
     /** On `followup_returned`: messages the turn ended without taking. */
     texts?: string[];
     // Agent-specific fields
     status?: string;
     message?: string;
+    /** On a structured `status` warning: the locale key to render instead of `message` (#7116). */
+    key?: string;
+    /** Interpolation params for `key`, as the backend sent them. */
+    params?: Record<string, string>;
     /** Model phase on a status event: reading, loading_tools, loading_model, reasoning, tool_call, … */
     phase?: string;
     /** On a `reasoning` phase: words of reasoning streamed so far. */
@@ -138,8 +145,6 @@ export interface StreamEvent {
         duration_seconds?: number;
         truncated?: boolean;
     };
-    /** Agent ID of the newly created agent (for agent_created events). */
-    agent_id?: string;
     /** Confirmation ID (for permission_request events). */
     confirm_id?: string;
     /** What "always allow" would grant for this call; absent means it is not offered. */
@@ -148,8 +153,16 @@ export interface StreamEvent {
     always_label?: string;
     /** The tool in plain words, e.g. "writing file" (for permission_request events). */
     tool_label?: string;
+    /** A re-run of a call the user declined: what the card asks (#9855). */
+    rerun_question?: string;
     /** What the call does: read, write, execute, or destructive (for permission_request events). */
     risk?: string;
+    /** Why Auto mode asked about this call instead of running it (for permission_request events). */
+    auto_reason?: string;
+    /** Which kind of reason: always_asked, too_long, no_model, check_failed, flagged or flagged_blank. */
+    auto_reason_code?: string;
+    /** For check_failed, what went wrong. */
+    auto_reason_detail?: string;
     /** Machine tool name a confirmation is about (for needs_confirmation events). */
     action?: string;
     /** Question id to echo back on POST /chat/user-input (for needs_input events). */

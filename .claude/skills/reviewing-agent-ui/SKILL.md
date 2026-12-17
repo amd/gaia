@@ -1,6 +1,6 @@
 ---
 name: reviewing-agent-ui
-description: Review the Agent UI by looking at it, in English and Arabic, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in a right-to-left layout, the automated checks, and the false passes that let visible bugs ship.
+description: Review the Agent UI by looking at it, in English first, on the real desktop app when it matters. Use before calling any change to src/gaia/apps/webui, the Electron shell, or user-facing backend strings done, and when asked to test, polish or check the UI. Covers which screens to open, what to look for in each UI language, the automated checks, and the false passes that let visible bugs ship.
 ---
 
 # Reviewing the Agent UI
@@ -13,6 +13,9 @@ audit only asked two questions, and the bugs were answers to questions it never 
 Testing a whole release or RC rather than one change? Use the
 `testing-agent-ui-release` skill; it runs this review on every screen it touches.
 
+A change users can see also needs its user guide section: see the
+`maintaining-agent-ui-guide` skill.
+
 ## 1. Run the checks
 
 ```bash
@@ -20,7 +23,13 @@ cd src/gaia/apps/webui
 npm test            # components
 npm run test:rtl    # right-to-left layout rules, no baselines, runs in CI
 npm run test:visual # pixel baselines, Windows, local only
+npm run perf        # interaction speed on a 400-chat, 160-message profile, local only
 ```
+
+`perf` times real clicks and keystrokes with the CPU slowed 4× and writes
+`visual/perf-results/<PERF_LABEL>.json`. Timings swing with machine load, so compare
+two builds in alternating runs (`PERF_DIST=<other dist>` serves another build), never
+one run against an old number.
 
 `test:rtl` lives in `visual/rtl.visual.ts`. **When a review finds a bug it missed, add
 the rule there first and watch it fail**, then fix the bug. **Every top-level screen,
@@ -43,10 +52,10 @@ setting the user can pick is a promise; list only what passed evals on that hard
 and the setup journey, never what the server merely reports it can run. See
 [Offer users only what GAIA has proven](../../../CLAUDE.md#important-offer-users-only-what-gaia-has-proven).
 
-## 2. Look at every screen you touched, in both languages
+## 2. Look at every screen you touched, in English
 
-Take a screenshot with real data, then open the image and read it. Switch language
-in Settings → General. Cover the states, not just the happy one:
+**English is the primary language.** Take a screenshot with real data, then open the
+image and read it. Cover the states, not just the happy one:
 
 - empty, loading, running, failed and long content
 - a long filename, a long English model name, a 7-document library
@@ -54,7 +63,20 @@ in Settings → General. Cover the states, not just the happy one:
 - light and dark
 - phone width (390 px)
 
-## 3. What to look for in Arabic
+## 3. Other languages, when the change calls for it
+
+The UI ships English, German, Spanish (Latin America), Brazilian Portuguese and Arabic
+(`src/gaia/apps/webui/src/i18n/locales/`). English comes first; the other four share a lower priority, and
+Arabic is not ahead of the rest. An ordinary fix needs no screenshots in any of them.
+Switch language in Settings → General and look by hand only when the change adds or
+reworks translations, touches layout direction (`dir`, logical CSS, `<bdi>`), or adds
+a new screen. Pick the language the change risks:
+
+- **German** for length: its labels and buttons often run much longer than English, so check
+  for clipped buttons, wrapped tabs and truncated menu items.
+- **Spanish and Portuguese** for the same overflow, plus no English left behind.
+- **Arabic** for direction, the only right-to-left language. `npm run test:rtl` checks
+  it on every scene in CI. When you look at it by hand:
 
 | Check | Wrong looks like |
 |---|---|
@@ -72,7 +94,7 @@ The mirror bites in English: a `dir="auto"` label holding an Arabic filename sit
 the far right of its row unless it is pinned left. Check the English UI with an
 Arabic-named file too.
 
-Backend strings are a real source of English in Arabic mode: banners, step lines,
+Backend strings are a real source of leftover English in every language: banners, step lines,
 chat titles and error messages. Check them, not just the labels in the locale file.
 
 ## 4. Use the real app when the shell is involved
@@ -87,7 +109,7 @@ To test a build without touching the user's install:
    `build-installers.yml` run, and `gaia-agent-win32-x64` from `build_gaiapy.yml`.
 2. Unpack the installer into a scratch folder, and point `USERPROFILE`, `HOME`, `APPDATA`
    and `LOCALAPPDATA` at an empty profile.
-3. Set `GAIA_LOCAL_WHEEL` to the wheel and launch `gaia-desktop.exe --remote-debugging-port=9333`.
+3. Set `GAIA_LOCAL_WHEEL` to the wheel and launch `gaia-ui.exe --remote-debugging-port=9333`.
 4. Attach with Playwright's `connectOverCDP`.
 
 **Never put a test window in front of the person without saying so, and never call
@@ -95,7 +117,7 @@ something tested in the real app when the run was a browser preview.**
 
 ## 5. Report what you saw
 
-List the screens and states you looked at, the languages, and whether it was the
-browser preview or the packaged app. Say what you didn't look at. If the person spots
+List the screens and states you looked at, which languages you looked at, and whether
+it was the browser preview or the packaged app. Say what you didn't look at. If the person spots
 a bug you passed, treat it as a gap in this checklist or in `test:rtl` and close it in
 the same change.
