@@ -39,6 +39,7 @@ SCANNED_JOBS = HARDENED_JOBS[:2]
 
 PROC_DENY = "Read(//proc/**)"
 SETTINGS_REF = "${{ env.CLAUDE_SETTINGS }}"
+REQUIRED_ENDPOINTS = {"api.anthropic.com:443", "api.github.com:443"}
 EXFIL_HOSTS = ("webhook.site", "requestbin", "pipedream.net", "interact.sh")
 
 
@@ -83,7 +84,7 @@ def test_egress_is_blocked_before_anything_else_runs(file, name):
 @pytest.mark.parametrize("file,name", HARDENED_JOBS)
 def test_allowlist_names_exact_hosts_and_no_collection_host(file, name):
     endpoints = _endpoints(_job(file, name))
-    assert "api.anthropic.com:443" in endpoints and "api.github.com:443" in endpoints
+    assert REQUIRED_ENDPOINTS <= set(endpoints)
     for endpoint in endpoints:
         assert re.fullmatch(r"[a-z0-9.-]+:(443|80)", endpoint), endpoint
         assert not any(host in endpoint for host in EXFIL_HOSTS), endpoint
@@ -301,7 +302,9 @@ def test_the_issue_triage_shell_is_limited_to_the_gh_issue_commands_it_uses():
 
 def test_every_claude_run_caller_open_to_outsiders_posts_through_the_check():
     """A job anyone can start must let claude-run.yml post its reply, after the check."""
-    jobs = yaml.safe_load((WORKFLOWS / "claude.yml").read_text(encoding="utf-8"))["jobs"]
+    jobs = yaml.safe_load((WORKFLOWS / "claude.yml").read_text(encoding="utf-8"))[
+        "jobs"
+    ]
     open_jobs = {
         name: job
         for name, job in jobs.items()
@@ -309,7 +312,9 @@ def test_every_claude_run_caller_open_to_outsiders_posts_through_the_check():
         and job.get("with", {}).get("allowed_non_write_users") == "*"
     }
     assert "issue-triage" in open_jobs
-    missing = sorted(n for n, j in open_jobs.items() if not j["with"].get("comment_file"))
+    missing = sorted(
+        n for n, j in open_jobs.items() if not j["with"].get("comment_file")
+    )
     assert missing == []
 
 
