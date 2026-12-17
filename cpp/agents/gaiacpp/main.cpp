@@ -178,6 +178,7 @@ struct Cli {
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
+    bool noFullModelServer = false;
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
@@ -309,6 +310,8 @@ void printUsage() {
         "                            and code search, and never load the embedding model\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
+        "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
+        "                            frees about 1 GB (GAIA's light and balanced modes)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
         "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
         "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
@@ -612,6 +615,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
+        else if (a == "--no-full-model-server") cli.noFullModelServer = true;
         else if (a == "--screenshots") cli.screenshots = true;
         else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a), a);
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
@@ -2231,6 +2235,7 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        if (cli.noFullModelServer) gaia::setFullModelServerOff(true);
         // Chats, memory and logs readable by this account only, older installs included.
         try {
             gaia::hardenGaiaHome();
