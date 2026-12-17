@@ -987,6 +987,7 @@ private:
         s.launchCtx = agent->config().contextSize;
         agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
+        agent->setGrantedPathOpener([this, raw](const std::string& path) { return openGrantedPath(*raw, path); });
         auto console = std::make_unique<SidecarConsole>();
         SidecarConsole* consolePtr = console.get();
         agent->setOutputHandler(std::move(console));
@@ -1052,6 +1053,34 @@ private:
         s.indexed.clear();  // a new agent has a new document index
     }
 
+    // Whether the user said no to `path`, or to a place it is in, in this turn.
+    bool declinedThisTurn(Session& s, const std::string& path) {
+        std::string runId;
+        {
+            std::lock_guard<std::mutex> lock(s.currentMu);
+            if (s.current) runId = s.current->id;
+        }
+        if (runId != s.declinedRun) {
+            s.declinedRun = runId;
+            s.declined.clear();
+        }
+        return std::any_of(s.declined.begin(), s.declined.end(),
+                           [&](const std::string& d) { return sameOrInside(path, d); });
+    }
+
+    // The user took this file, or the folder it is in, off the chat themselves.
+    static bool removedByUser(const Session& s, const std::string& path) {
+        return std::any_of(s.detached.begin(), s.detached.end(),
+                           [&](const std::string& d) { return sameOrInside(path, d); });
+    }
+
+    // A new file the user's standing answer covers: true once `path` is open, with no card.
+    bool openGrantedPath(Session& s, const std::string& path) {
+        if (declinedThisTurn(s, path) || removedByUser(s, path)) return false;
+        s.approved.insert(path);
+        return true;
+    }
+
     // Makes `run` this chat's turn. A turn the user stopped is waited out, since it winds down after
     // Stop has answered; one still going is refused at once.
     static bool takeTurn(Session& s, const std::shared_ptr<Run>& run) {
@@ -1077,28 +1106,14 @@ private:
         // Full access opens outside paths without asking, as it does on the Python agent.
         bool granted = s.bypass.load();
         if (!granted) {
-            std::string runId;
-            {
-                std::lock_guard<std::mutex> lock(s.currentMu);
-                if (s.current) runId = s.current->id;
-            }
-            if (runId != s.declinedRun) {
-                s.declinedRun = runId;
-                s.declined.clear();
-            }
             // One card per place per turn: a no is not asked again for what is inside it.
-            for (const auto& d : s.declined) {
-                if (sameOrInside(path, d)) return false;
-            }
+            if (declinedThisTurn(s, path)) return false;
             json args = {{"path", path}};
             std::error_code ec;
             if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
             else if (fs::is_regular_file(fs::u8path(path), ec)) args["kind"] = "file";
             // The card says so when the user took this file off the chat themselves.
-            if (std::any_of(s.detached.begin(), s.detached.end(),
-                            [&](const std::string& d) { return sameOrInside(path, d); })) {
-                args["removed"] = true;
-            }
+            if (removedByUser(s, path)) args["removed"] = true;
             granted = confirm(s, kPathAccessPrompt, args) == ToolConfirmResult::ALLOW_ONCE;
             if (!granted) s.declined.insert(path);
         }

@@ -92,6 +92,10 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
+    /// Consulted before that prompt for a new file in a folder the user already answered "always
+    /// allow changing files in" for: `open` returns true to let it in with no second question.
+    void setGrantedPathOpener(std::function<bool(const std::string& path)> open);
+
     /// GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it: while `active` returns true, a
     /// gated call runs without the confirm callback, except installs and learned-skill changes
     /// (needsPersonToApprove) and folder requests, which go to the host as before. The shell
@@ -608,6 +612,7 @@ private:
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
+    std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
