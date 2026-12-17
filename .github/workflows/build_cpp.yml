@@ -199,7 +199,6 @@ jobs:
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
           py=python
           [ "${RUNNER_OS}" = "macOS" ] && py=python3
-          echo "chaos seeds 1..200 (replay one: ${py} cpp/tests/chaos/chaos_gaiacpp.py --binary <gaiacpp> --seed N)"
           "${py}" cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 200 --jobs 4 --replay-failures 1
 
   # Verify cmake --install + find_package round-trip works
