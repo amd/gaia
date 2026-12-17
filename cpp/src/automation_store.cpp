@@ -969,7 +969,17 @@ AutomationStore::CheckResult runCheckArgv(const std::string& command, const std:
     std::thread tOut([&]() { outBuf = readWinPipe(outR, kCheckCaptureBytes); });
     std::thread tErr([&]() { errBuf = readWinPipe(errR, kCheckCaptureBytes); });
 
-    const DWORD waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout.count()));
+    // A wait's millisecond timeout can return a little before the clock the caller
+    // measures with, so keep waiting until the deadline has really passed.
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    DWORD waitRes = WAIT_TIMEOUT;
+    for (;;) {
+        const auto left = deadline - std::chrono::steady_clock::now();
+        if (left <= std::chrono::steady_clock::duration::zero()) break;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count() + 1;
+        waitRes = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(ms));
+        if (waitRes != WAIT_TIMEOUT) break;
+    }
     bool timedOut = false;
     int exitCode = -1;
     if (waitRes == WAIT_TIMEOUT) {
