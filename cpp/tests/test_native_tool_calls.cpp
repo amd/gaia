@@ -701,6 +701,7 @@ TEST(NativeToolCallsTest, Qwen35_2BThinksOnceOnFirstToolFailureOnly) {
 
 TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     // 1) Stage gate reply -> 3 stages
     mock.pushResponse(R"({
         "id":"gate-1","object":"chat.completion",
@@ -769,6 +770,7 @@ TEST(NativeToolCallsTest, Qwen35_2BSeedsStagePlanOnMultiStepAndAdvancesStages) {
 
 TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstReplyThinking) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     // Stage gate says null -> simple prompt
     mock.pushResponse(R"({
         "id":"gate-1","object":"chat.completion",
@@ -828,6 +830,7 @@ const char* kTwoStageGate = R"({"id":"gate-1","object":"chat.completion","choice
 
 TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     mock.pushResponse(kTwoStageGate);
     mock.pushResponse(kPlainAnswer);
     std::vector<json> plans;
@@ -846,6 +849,7 @@ TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
 
 TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     mock.setModelsList(
         R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
     mock.pushResponse(kTwoStageGate);
@@ -865,6 +869,7 @@ TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
 TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
     for (const char* model : {"fireworks.deepseek-v4", "amd.deepseek-v4"}) {
         bench::MockLlmServer mock;
+        mock.passStageGateToQueue(true);
         mock.pushResponse(kPlainAnswer);
         std::vector<json> plans;
         AgentConfig cfg = makeCfg(mock.baseUrl(), model);
@@ -881,6 +886,7 @@ TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
 
 TEST(NativeToolCallsTest, ASimpleRequestGetsNoStagesOnAnyModel) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     mock.pushResponse(R"({"id":"gate-1","object":"chat.completion",
         "choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})");
     mock.pushResponse(kPlainAnswer);

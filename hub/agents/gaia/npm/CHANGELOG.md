@@ -13,7 +13,8 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   writing about 1.6 times as fast, on a PC whose Lemonade (2026.50.10+) runs Loom and has
   ~49 GB to spare beside other apps, such as a 128 GB Strix Halo. Elsewhere
   the pick is unchanged, and it is never offered where Lemonade reports no
-  Loom backend.
+  Loom backend. Setup installs Loom's engine before the download; when
+  Lemonade can't install it, setup says so and uses `Qwen4-35B-A3B-GGUF`.
 - **`GET /health` reports `active_runs`.** The number of turns running or
   waiting on an answer, so GAIA's background service never restarts the agent
   on another program in the middle of someone's answer.
@@ -33,6 +34,11 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Over stdio the `workspace` control verb and `--workspace` do the same for
   the folder the session was opened in, and the status ping lists the modes the
   agent offers in `permission_modes`.
+- **Warnings can be shown in the user's language.** A warning `status` event
+  (`level: "warning"`) may now carry `key`, a locale message key, and
+  `params`, its string values, for the memory-unavailable and dropped-MCP-server
+  warnings. `message` keeps the English sentence for clients that don't know
+  the key.
 Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Changed

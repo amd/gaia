@@ -2629,6 +2629,13 @@ TEST_F(GaiacppCli, AHeadlessRunTalksOnlyToChatCompletionsOnAPlainEndpoint) {
                                        withUsage(finalAnswer("it says hello"), 100, 0, 5)};
     // Every method on every path is logged, so a request to anything but chat completions shows.
     const auto handle = [&](const httplib::Request& req, httplib::Response& res) {
+        if (req.method == "POST" && req.path == "/v1/chat/completions" &&
+            bench::MockLlmServer::isStageGateRequest(req.body)) {
+            res.set_content(
+                R"({"id":"mock-stage-gate","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})",
+                "application/json");
+            return;
+        }
         std::lock_guard<std::mutex> lk(mu);
         seen.push_back(req.method + " " + req.path);
         keys.push_back(req.get_header_value("Authorization"));

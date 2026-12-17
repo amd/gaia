@@ -570,6 +570,12 @@ change; each replaces the last, and the call's `tool_result` ends them. A
 command that prints nothing sends none, and neither does the Python agent on
 Windows, whose readers hand over output only at the end.
 
+A warning `status` (`level: "warning"`, for example configured MCP servers
+that were dropped or memory that is unavailable) may also carry `key`, a locale
+message key, and `params`, its string-valued interpolations, so a client can
+show the warning in its own language. A client that doesn't know the key shows
+`message`, the English sentence, as before.
+
 ```json
 {
   "query": "What's in this directory?",

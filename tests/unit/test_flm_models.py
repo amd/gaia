@@ -172,6 +172,13 @@ def test_a_qwen4_npu_link_does_not_claim_the_model_is_listed(web, config_file):
     assert [c["id"] for c in _failed(small)] == ["fit"]
     assert "45.0 GB" in small["error"]
 
+    # Just under what the picker needs once the KV cache is counted.
+    near = _inspect(
+        "https://huggingface.co/FastFlowLM/Qwen4-35B-A3B-NPU2",
+        _system_info(**{"Physical Memory": "49.50 GB"}),
+    )
+    assert [c["id"] for c in _failed(near)] == ["fit"]
+
 
 def test_e2b_is_not_offered_so_its_link_adds_it(web, config_file):
     report = _inspect("FastFlowLM/Gemma4-E2B-IT-NPU2")

@@ -655,6 +655,7 @@ TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
 
 TEST(AgentTest, AutoStagesParsesThinkTagWrappedJson) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     const std::string gateContent =
         "<think>This task needs three distinct steps.</think>\n"
         R"({"stages": ["Gather prices", "Compare trends", "Give verdict"]})";
@@ -686,6 +687,7 @@ TEST(AgentTest, AutoStagesParsesThinkTagWrappedJson) {
 
 TEST(AgentTest, AutoStagesParsesProseWrappedJson) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     const std::string gateContent =
         "Sure, here are the stages:\n"
         R"({"stages": ["Inspect files", "Summarize findings"]})"
@@ -717,6 +719,7 @@ TEST(AgentTest, AutoStagesParsesProseWrappedJson) {
 
 TEST(AgentTest, AutoStagesParsesJsonWithTrailingBraces) {
     bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
     const std::string gateContent =
         R"({"stages": ["Inspect files", "Summarize findings"]})"
         "\nFormat was {\"stages\": ...}";

@@ -175,3 +175,48 @@ TEST(UpdatePlanTest, StaysOnForACompactModelAndWithFullAccess) {
     for (const auto& t : body["tools"]) sent = sent || t["function"].value("name", "") == "update_plan";
     EXPECT_TRUE(sent) << "update_plan must reach a compact model too";
 }
+
+TEST(UpdatePlanTest, GaiaAgentRunsStageGateAndSeedsPlanOnMultiStepPrompt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    mock.pushResponse(
+        R"({"id":"gate-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant",)"
+        R"("content":"{\"stages\":[\"Look up the files\",\"Summarize what changed\"]}"},"finish_reason":"stop"}]})");
+    mock.pushResponse(
+        json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", "Summary ready."}}}}})}}.dump());
+
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.workspaceRoots = {w.path.u8string()};
+    o.memoryPath = ":memory:";
+    AgentConfig c;
+    c.baseUrl = mock.baseUrl();
+    c.modelId = "Gemma-4-E4B-it-GGUF";
+    c.silentMode = true;
+    c.streaming = false;
+    GaiaAgent agent(c, o);
+
+    const json res = agent.processQuery("Look up all the source files in this workspace and summarize what changed.");
+    EXPECT_EQ(res.value("status", ""), "success") << res.dump();
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json gateBody = json::parse(mock.receivedBodies()[0]);
+    EXPECT_EQ(gateBody["response_format"], (json{{"type", "json_object"}}));
+
+    const json mainBody = json::parse(mock.receivedBodies()[1]);
+    json seededPlan;
+    for (const auto& m : mainBody["messages"]) {
+        if (m.value("role", "") == "assistant" && m.contains("tool_calls")) {
+            for (const auto& tc : m["tool_calls"]) {
+                if (tc["function"].value("name", "") == "update_plan") {
+                    seededPlan = json::parse(tc["function"]["arguments"].get<std::string>());
+                }
+            }
+        }
+    }
+    ASSERT_TRUE(seededPlan.is_object()) << "GaiaAgent should have seeded update_plan from stage gate";
+    ASSERT_EQ(seededPlan["items"].size(), 2u);
+    EXPECT_EQ(seededPlan["items"][0]["content"], "Look up the files");
+    EXPECT_EQ(seededPlan["items"][1]["content"], "Summarize what changed");
+}

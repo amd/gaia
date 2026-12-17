@@ -69,7 +69,9 @@ type AgentChoice struct {
 	Pin     string
 }
 
-func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *control.Options, fullAccess, fullAccessSaved bool, useClaude bool, claudeModel string, trace *event.TraceWriter, resume Resume) error {
+// started is process start, captured by the CLI entry point: the first
+// chat's ready line counts the gate and agent spawn from it.
+func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *control.Options, fullAccess, fullAccessSaved bool, useClaude bool, claudeModel string, trace *event.TraceWriter, resume Resume, started time.Time) error {
 	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, catalog.FlagshipID)
 	if why, detail, ok := savedNativeBroken(agentChoice, err); ok {
 		cat, agentNotice, err = recoverSavedAgent(why, detail, err, dev, ctrl)
@@ -116,6 +118,7 @@ func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *cont
 		WithFullAccess(fullAccess).
 		WithFullAccessNotice(joinNotices(notice, agentNotice)).
 		WithClaude(useClaude, claudeModel).
+		WithLaunchTime(started).
 		WithTerminalVersion(update.Current)).
 		WithTrace(trace).
 		WithUpdateCheck().
@@ -396,8 +399,9 @@ func beforeExit(m tea.Model) {
 // not only on the bare launch, because `run` launches an agent too — a flag
 // that overrode the binary for one entry point and not the other let a test
 // spawn the real agent while believing it had substituted a stand-in.
+// started is process start, for the interactive path's ready-time clock.
 // Returns the process exit code.
-func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent string, agentChoice AgentChoice, trace *event.TraceWriter) (int, error) {
+func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctrl *control.Options, fullAccess bool, useClaude bool, claudeModel, mockAgent string, agentChoice AgentChoice, trace *event.TraceWriter, started time.Time) (int, error) {
 	cat, agentNotice, err := loadCatalog(mockAgent, agentChoice.Program, agentID)
 	if err != nil {
 		return 1, err
@@ -531,6 +535,7 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 		WithFullAccess(fullAccess).
 		WithFullAccessNotice(agentNotice).
 		WithClaude(useClaude, claudeModel).
+		WithLaunchTime(started).
 		WithModel(model).
 		WithTerminalVersion(update.Current)).
 		WithTrace(trace)

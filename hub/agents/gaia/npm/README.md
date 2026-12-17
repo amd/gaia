@@ -328,6 +328,11 @@ answer. A check that keeps the answer sends no retraction.
 one. Each replaces the one before, and the call's `tool_result` ends them. Show
 them on the running call's row, not as the live line.
 
+**Showing warnings in the user's language?** A warning `status`
+(`level: "warning"`) may carry `key`, a locale message key, and `params`, its
+string values. Render the key in your own language and show `message`, the
+English sentence, for a key you don't know.
+
 **Showing how full the model's window is?** From contract 2.21 the `final`
 event carries `context`: the window size, the tokens the next call will take,
 and what takes them (prompt, tools, documents, history). Older binaries leave

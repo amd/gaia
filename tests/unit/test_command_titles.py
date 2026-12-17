@@ -99,7 +99,7 @@ def test_every_title_is_one_the_ui_can_translate():
 class TestModelWrittenTitle:
     def test_the_description_is_the_title(self):
         args = {
-            "command": "ls -la ~/.gemini/antigravity/conversations",
+            "command": "ls -la .gemini/antigravity/conversations",
             "description": "reading Antigravity's saved chats.",
         }
         assert (
