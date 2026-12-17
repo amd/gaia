@@ -170,7 +170,15 @@ describe('PermissionsSettings', () => {
             Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
             act(() => { document.dispatchEvent(new Event('visibilitychange')); });
             Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
-            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status');
+            expect(mockedApi.revokeGrants).toHaveBeenCalledExactlyOnceWith('chat-1', 'shell:git status', { keepalive: true });
+        });
+
+        it('sends a held saved-grant removal with keepalive when the page is hidden', async () => {
+            show();
+            await ready();
+            fireEvent.click(screen.getByRole('button', { name: 'Remove all' }));
+            act(() => { window.dispatchEvent(new Event('pagehide')); });
+            expect(mockedApi.removeSavedGrants).toHaveBeenCalledExactlyOnceWith(undefined, { keepalive: true });
         });
 
         it('puts the row back and says why when the revoke fails', async () => {

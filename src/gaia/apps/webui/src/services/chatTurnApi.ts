@@ -107,10 +107,10 @@ export async function listAllPermissions(): Promise<{ default_mode: DefaultPermi
     return apiFetch('GET', '/chat/permissions');
 }
 
-/** Remove one "always allow" kept for every chat, or all of them when `key` is omitted. */
-export async function removeSavedGrants(key?: string): Promise<{ saved: SavedGrant[] }> {
+/** Remove one "always allow" kept for every chat, or all of them when `key` is omitted. `keepalive` lets it finish while the page closes. */
+export async function removeSavedGrants(key?: string, options?: { keepalive?: boolean }): Promise<{ saved: SavedGrant[] }> {
     const q = key ? `?key=${encodeURIComponent(key)}` : '';
-    return apiFetch('DELETE', `/chat/permissions/saved${q}`);
+    return apiFetch('DELETE', `/chat/permissions/saved${q}`, undefined, undefined, undefined, options?.keepalive);
 }
 
 /** Set the mode new chats start in (`full_access` and `auto_mode` in the config). */
@@ -122,8 +122,8 @@ export async function setPermissionMode(sessionId: string, mode: PermissionMode)
     return apiFetch('PUT', `/chat/permissions/${encodeURIComponent(sessionId)}`, { mode });
 }
 
-/** Revoke one "always allow" grant, or all of them when `key` is omitted. */
-export async function revokeGrants(sessionId: string, key?: string): Promise<SessionPermissions> {
+/** Revoke one "always allow" grant, or all of them when `key` is omitted. `keepalive` lets it finish while the page closes. */
+export async function revokeGrants(sessionId: string, key?: string, options?: { keepalive?: boolean }): Promise<SessionPermissions> {
     const q = key ? `?key=${encodeURIComponent(key)}` : '';
-    return apiFetch('DELETE', `/chat/permissions/${encodeURIComponent(sessionId)}/grants${q}`);
+    return apiFetch('DELETE', `/chat/permissions/${encodeURIComponent(sessionId)}/grants${q}`, undefined, undefined, undefined, options?.keepalive);
 }

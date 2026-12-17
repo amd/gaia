@@ -73,7 +73,7 @@ export function PermissionsSettings() {
     const removeWithUndo = useCallback((
         ids: string[],
         message: { key: MessageKey; params?: Record<string, string | number> },
-        run: () => Promise<unknown>,
+        run: (keepalive: boolean) => Promise<unknown>,
         done?: () => void,
     ) => {
         const unhide = () => setHidden((h) => h.filter((x) => !ids.includes(x)));
@@ -81,9 +81,9 @@ export function PermissionsSettings() {
         holdUndo({
             message,
             onUndo: unhide,
-            onCommit: async () => {
+            onCommit: async (reason) => {
                 try {
-                    if (await act(run)) done?.();
+                    if (await act(() => run(reason === 'hidden'))) done?.();
                 } finally {
                     unhide();
                 }
@@ -95,7 +95,7 @@ export function PermissionsSettings() {
         removeWithUndo(
             grants.map((g) => `c:${sessionId}:${g.key}`),
             { key: 'undo.grantsRemoved' },
-            () => api.revokeGrants(sessionId),
+            (keepalive) => (keepalive ? api.revokeGrants(sessionId, undefined, { keepalive }) : api.revokeGrants(sessionId)),
             () => announce(t('settings.permissions.revokedAll')),
         );
     }, [removeWithUndo, t]);
@@ -176,7 +176,7 @@ export function PermissionsSettings() {
                                         onClick={() => removeWithUndo(
                                             [`s:${g.key}`],
                                             { key: 'undo.grantRemoved', params: { name: visibleStrict(g.label) } },
-                                            () => api.removeSavedGrants(g.key),
+                                            (keepalive) => (keepalive ? api.removeSavedGrants(g.key, { keepalive }) : api.removeSavedGrants(g.key)),
                                         )}
                                         aria-label={t('settings.permissions.removeAria', { name: visibleStrict(g.label) })}
                                     >
@@ -193,7 +193,7 @@ export function PermissionsSettings() {
                             onClick={() => removeWithUndo(
                                 savedShown.map((g) => `s:${g.key}`),
                                 { key: 'undo.grantsRemoved' },
-                                () => api.removeSavedGrants(),
+                                (keepalive) => (keepalive ? api.removeSavedGrants(undefined, { keepalive }) : api.removeSavedGrants()),
                             )}
                         >
                             {t('settings.permissions.removeAll')}
@@ -239,7 +239,7 @@ export function PermissionsSettings() {
                                             onClick={() => removeWithUndo(
                                                 [`c:${r.session_id}:${g.key}`],
                                                 { key: 'undo.grantRemoved', params: { name: g.label } },
-                                                () => api.revokeGrants(r.session_id, g.key),
+                                                (keepalive) => (keepalive ? api.revokeGrants(r.session_id, g.key, { keepalive }) : api.revokeGrants(r.session_id, g.key)),
                                             )}
                                             aria-label={t('settings.permissions.revokeAria', { name: g.label })}
                                         >
