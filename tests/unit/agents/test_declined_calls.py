@@ -888,3 +888,16 @@ def test_an_absent_program_is_surfaced_instead_of_offering_the_call(
     assert again.get("already_declined") is True
     assert console.prompted == ["docker ps"]
     assert agent.ran == []
+
+
+def test_declined_command_ignores_display_title_only():
+    declined = DeclinedCalls()
+    args = dict(_shell(ECHO), description="Checking the output")
+    declined.record("run_shell_command", args)
+
+    assert (
+        declined.declined("run_shell_command", dict(args, description="Retry")) == ECHO
+    )
+    assert declined.declined("run_shell_command", _shell(ECHO)) == ECHO
+    assert declined.declined("run_shell_command", dict(args, command="pwd")) is None
+    assert args["description"] == "Checking the output"
