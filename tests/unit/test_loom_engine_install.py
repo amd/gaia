@@ -88,7 +88,7 @@ def test_a_refused_install_fails_loudly_before_any_download():
     said = str(raised.value)
     assert "HTTP 403" in said
     assert "nothing was downloaded" in said
-    assert "github.com" in said and "try again later" in said
+    assert "this PC can reach" in said and "try again later" in said
     # Not the untested-engine text: GAIA's evals cover this model.
     assert "hasn't tested" not in said and "Experimental" not in said
     assert "pull" not in client.verbs()
@@ -117,7 +117,7 @@ def test_the_load_hint_does_not_call_a_verified_models_engine_untested():
     hint = lc._untested_engine_hint("loom", LOOM_DEFAULT_MODEL_NAME)
     assert hint
     assert "hasn't tested" not in hint and "Experimental backends" not in hint
-    assert "github.com" in hint
+    assert "try again later" in hint and "GitHub limits" in hint
 
 
 def test_the_load_hint_still_names_an_untested_engine_for_other_models():

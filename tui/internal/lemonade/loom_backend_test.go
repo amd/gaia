@@ -90,7 +90,7 @@ func TestPullStopsBeforeTheDownloadWhenLoomWontInstall(t *testing.T) {
 			t.Fatalf("the model downloaded after its engine failed to install: %v", *calls)
 		}
 	}
-	for _, want := range []string{"nothing was downloaded", "github.com"} {
+	for _, want := range []string{"nothing was downloaded", "try again later"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not say %q", err, want)
 		}
