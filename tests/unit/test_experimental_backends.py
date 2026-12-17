@@ -18,6 +18,7 @@ from gaia.llm import lemonade_client
 from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
+    NPU_LARGE_MODEL_NAME,
     LemonadeClient,
     LemonadeClientError,
 )
@@ -26,6 +27,8 @@ from gaia.ui import setup_plan as sp
 from gaia.ui.routers import providers
 
 LOOM = "Qwen3-8B-Loom"
+NPU_OFFERED = NPU_LARGE_MODEL_NAME
+NPU_FOLDER = "gemma4-it-e2b-FLM"
 GUFO = "Llama-3.2-3B-gufo"
 SYSINFO = {
     "recipes": {
@@ -59,6 +62,21 @@ MODELS = [
     },
     {"id": LOOM, "recipe": "loom", "labels": ["chat"], "downloaded": True, "size": 5},
     {"id": GUFO, "recipe": "gufo", "labels": [], "downloaded": True, "size": 2.1},
+    # Two NPU builds in the user's FastFlowLM folder: one GAIA offers, one it doesn't.
+    {
+        "id": NPU_OFFERED,
+        "recipe": "flm",
+        "labels": ["chat"],
+        "downloaded": True,
+        "size": 45,
+    },
+    {
+        "id": NPU_FOLDER,
+        "recipe": "flm",
+        "labels": ["chat"],
+        "downloaded": True,
+        "size": 3.2,
+    },
 ]
 
 
@@ -206,6 +224,40 @@ def test_off_still_lists_the_model_the_user_chose_tagged(lemonade, config_file):
     assert _engine_models(setup) == _engine_models(settings) == {LOOM}
     assert setup[LOOM]["backend_untested"] and setup[LOOM]["chat_choice"]
     assert settings[LOOM]["backend_untested"]
+
+
+# ── NPU builds GAIA hasn't evaluated (#10947) ──────────────────────────────
+
+
+def _npu_models(rows):
+    return {i for i in rows if i in (NPU_OFFERED, NPU_FOLDER)}
+
+
+def test_an_npu_build_gaia_does_not_offer_is_in_neither_list(lemonade):
+    setup, settings = _setup_rows(), _settings_rows()
+    assert _npu_models(setup) == _npu_models(settings) == {NPU_OFFERED}
+    assert setup[NPU_OFFERED]["chat_choice"] is True
+    assert (
+        setup[NPU_OFFERED]["support"] == settings[NPU_OFFERED]["support"] == "untested"
+    )
+
+
+def test_the_experimental_switch_does_not_offer_it_either(lemonade, config_file):
+    _save(config_file, experimental_backends=True)
+    assert _npu_models(_setup_rows()) == _npu_models(_settings_rows()) == {NPU_OFFERED}
+
+
+def test_the_npu_build_the_user_chose_stays_listed(lemonade, config_file):
+    _save(config_file, default_model=NPU_FOLDER, last_model=NPU_FOLDER)
+    setup, settings = _setup_rows(), _settings_rows()
+    assert _npu_models(setup) == _npu_models(settings) == {NPU_OFFERED, NPU_FOLDER}
+    assert setup[NPU_FOLDER]["chat_choice"] is True
+    assert setup[NPU_FOLDER]["support"] == "untested"
+
+
+def test_choosing_an_unoffered_npu_build_is_refused_with_a_reason(lemonade):
+    with pytest.raises(sp.UnknownModel, match="hasn't evaluated"):
+        sp.choose_chat_model(NPU_FOLDER, save=False)
 
 
 # ── the switch endpoint ────────────────────────────────────────────────────

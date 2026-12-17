@@ -144,9 +144,18 @@ export function moreRows(catalog: SetupCatalogEntry[]): SetupCatalogEntry[] {
     return catalog.filter((e) => e.gaia_model && !main.has(e.id));
 }
 
-/** Chat models already in Lemonade that GAIA didn't plan (FLM, NPU, the user's own). */
+/** Chat models already in Lemonade that GAIA didn't plan (FLM, NPU, the user's own):
+ *  only the ones the plan lets be the chat model, as Settings' Models panel lists them. */
 export function installedOnlyRows(catalog: SetupCatalogEntry[]): SetupCatalogEntry[] {
-    return catalog.filter((e) => !e.gaia_model && e.downloaded);
+    return catalog.filter((e) => !e.gaia_model && e.downloaded && e.chat_choice);
+}
+
+/** " · Untested", " · Untested backend": the tags a plain-text option carries. */
+export function untestedSuffix(e: SetupCatalogEntry, t: { bare: (key: 'setup.label.untested' | 'setup.label.untestedBackend') => string }): string {
+    const tags: string[] = [];
+    if (e.support === 'untested') tags.push(t.bare('setup.label.untested'));
+    if (e.backend_untested) tags.push(t.bare('setup.label.untestedBackend'));
+    return tags.map((tag) => ` · ${tag}`).join('');
 }
 
 /** What setup downloads now, plus GAIA's models already on disk. */

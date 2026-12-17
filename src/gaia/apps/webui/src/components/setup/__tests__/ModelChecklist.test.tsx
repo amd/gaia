@@ -5,7 +5,7 @@ import { render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ModelChecklist } from '../ModelChecklist';
 import { initialSelection } from '../selection';
-import { GEMMA, entry, plan } from './fixtures';
+import { FLM, GEMMA, QWEN, entry, plan } from './fixtures';
 
 const QWEN_VL = entry({
     id: 'Qwen3-VL-4B-Instruct-GGUF', name: 'Qwen3 VL 4B', roles: ['vision'], size_gb: 3.3, full_size_gb: 3.3,
@@ -52,5 +52,29 @@ describe('a model whose files are on this PC but not yet registered', () => {
         renderSettings([{ ...GEMMA, downloaded: false, size_gb: 0, partial: false }]);
         expect(screen.getByText('On this PC, checked during setup')).toBeInTheDocument();
         expect(screen.queryByText(/Download 0/)).not.toBeInTheDocument();
+    });
+});
+
+describe('models GAIA has not proven (#10947)', () => {
+    const notOffered = { ...FLM, id: 'lfm2-1.2b-FLM', name: 'LFM2 1.2B (NPU)', chat_choice: false };
+    const untested = { ...FLM, support: 'untested' as const };
+    const qwenNpu = entry({ id: 'qwen4-35b-a3b-FLM', name: 'Qwen4 35B A3B (NPU)', recipe: 'flm', support: 'untested', fits: null, need_gb: null, capacity_gb: null });
+
+    it('offers as the default only what the plan lets be the chat model', () => {
+        renderSettings([QWEN, untested, notOffered]);
+        const options = screen.getByRole('combobox', { name: 'Default chat model' }).querySelectorAll('option');
+        expect([...options].map((o) => o.value)).toEqual([QWEN.id, FLM.id]);
+        expect(screen.queryByText(notOffered.name)).not.toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: /Gemma 4 E2B/ })).toBeInTheDocument();
+        expect(screen.queryByRole('radio', { name: /LFM2/ })).not.toBeInTheDocument();
+    });
+
+    it('tags every untested option and row, in the select and in the lists', () => {
+        renderSettings([QWEN, untested, qwenNpu]);
+        const options = [...screen.getByRole('combobox', { name: 'Default chat model' }).querySelectorAll('option')];
+        expect(options.find((o) => o.value === FLM.id)?.textContent).toBe('Gemma 4 E2B (NPU) (NPU) · Untested');
+        expect(options.find((o) => o.value === QWEN.id)?.textContent).toBe(QWEN.name);
+        // The installed radio row and Qwen4's checklist row both carry the chip.
+        expect(screen.getAllByText('Untested')).toHaveLength(2);
     });
 });

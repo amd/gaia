@@ -9,9 +9,10 @@ import type { SetupCatalogEntry, SetupModelProgress, SetupPlan } from '../../typ
 import { formatBytes, formatFitGb, formatSize } from './format';
 import { useDebounced, useTweened } from './motion';
 import { Reveal } from './Reveal';
+import { UntestedBackendTag } from '../UntestedBackendTag';
 import {
     catalogOf, chatCandidates, installedOnlyRows, isEmbedding, isNpu, isVision, mainRows, moreRows,
-    roundTotal, shortfall, totals, type Selection,
+    roundTotal, shortfall, totals, untestedSuffix, type Selection,
 } from './selection';
 
 const SEARCH_ABOVE = 6;
@@ -26,6 +27,17 @@ function purposeChips(e: SetupCatalogEntry, t: Translate): string[] {
     if (e.roles.includes('voice')) chips.push(t('setup.models.purpose.voice'));
     if (e.roles.includes('image_creation')) chips.push(t('setup.models.purpose.imageCreation'));
     return chips;
+}
+
+/** Setup's Untested tag, and the engine's: never a Verified chip, which every main row would carry. */
+function UntestedChips({ entry: e }: { entry: SetupCatalogEntry }) {
+    const t = useT();
+    return (
+        <>
+            {e.support === 'untested' && <span className="mc-chip is-untested">{t('setup.label.untested')}</span>}
+            <UntestedBackendTag show={!!e.backend_untested} />
+        </>
+    );
 }
 
 /** One line on what the model gives the user. */
@@ -123,6 +135,7 @@ function ModelRow({ entry: e, ticked, onToggle, disabled, progress, actions, pla
                             <span className="mc-chips">
                                 {purposeChips(e, t).map((c) => <span key={c} className="mc-chip">{c}</span>)}
                                 {isNpu(e) && <span className="mc-chip is-npu">{t('setup.models.npu')}</span>}
+                                <UntestedChips entry={e} />
                             </span>
                         </span>
                         <span className="mc-status" id={`${id}-status`}>
@@ -324,6 +337,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
                                             <span className="mc-chips">
                                                 <span className="mc-chip">{t('setup.models.purpose.chat')}</span>
                                                 {isNpu(e) && <span className="mc-chip is-npu">{t('setup.models.npu')}</span>}
+                                                <UntestedChips entry={e} />
                                             </span>
                                         </span>
                                         <span className="mc-status">{t('setup.models.status.onPc')} · {t('setup.models.useAsDefault')}</span>
@@ -348,7 +362,7 @@ export function ModelChecklist({ plan, selection, onToggle, onDefaultChat, label
                         {candidates.length === 0 && <option value="">{t.bare('setup.models.noChat')}</option>}
                         {candidates.map((e) => (
                             <option key={e.id} value={e.id}>
-                                {e.name}{isNpu(e) ? ` (${t('setup.models.npu')})` : ''}
+                                {e.name}{isNpu(e) ? ` (${t('setup.models.npu')})` : ''}{untestedSuffix(e, t)}
                             </option>
                         ))}
                     </select>

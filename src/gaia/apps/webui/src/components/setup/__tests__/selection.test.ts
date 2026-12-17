@@ -34,6 +34,13 @@ describe('the selection a plan starts from', () => {
         expect(moreRows(catalog).map((e) => e.id)).toEqual([GPT_OSS.id]);
         expect(installedOnlyRows(catalog).map((e) => e.id)).toEqual([FLM.id]);
     });
+
+    it('lists an installed model only when the plan lets it be the chat model', () => {
+        const notOffered = { ...FLM, id: 'lfm2-1.2b-FLM', chat_choice: false };
+        const catalog = [QWEN, FLM, notOffered];
+        expect(installedOnlyRows(catalog).map((e) => e.id)).toEqual([FLM.id]);
+        expect(chatCandidates(catalog, new Set()).map((e) => e.id)).toEqual([FLM.id]);
+    });
 });
 
 describe('totals against the model drive', () => {

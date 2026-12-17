@@ -426,6 +426,7 @@ def _catalog(
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
+        NPU_OFFERED_MODELS,
         is_cloud_model_entry,
         runs_on_npu,
     )
@@ -444,8 +445,18 @@ def _catalog(
         return any(same(model_id, m) for m in ids)
 
     def chat_entry(entry: Dict[str, Any]) -> bool:
-        offered = experimental or listed(entry.get("id") or "", saved)
-        return model_choice.is_chat_catalog_entry(entry, experimental=offered)
+        model_id = entry.get("id") or ""
+        chosen = listed(model_id, saved)
+        # Settings' Models panel rule: an NPU build only when GAIA offers it or the user chose it.
+        if (
+            runs_on_npu(model_id)
+            and not chosen
+            and not listed(model_id, NPU_OFFERED_MODELS)
+        ):
+            return False
+        return model_choice.is_chat_catalog_entry(
+            entry, experimental=experimental or chosen
+        )
 
     order: List[str] = []
     offered = [
@@ -895,6 +906,16 @@ def choose_chat_model(
             f"{_display_name(model_id)} can't be the chat model on this PC: it needs "
             "a Ryzen AI NPU with the memory to hold it and a Lemonade Server that "
             "lists it. Choose another chat model."
+        )
+    if (
+        entry is None
+        and runs_on_npu(model_id)
+        and client.check_model_available(model_id)
+    ):
+        # Downloaded, but not an NPU build GAIA offers: never a default it sets.
+        raise UnknownModel(
+            f"{_display_name(model_id)} is an NPU model GAIA hasn't evaluated, so it "
+            "can't be the default chat model. Choose another chat model."
         )
     if entry is None and runs_on_npu(model_id):
         # The plan lists NPU models only on a PC whose NPU can run them.
