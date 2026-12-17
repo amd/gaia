@@ -1017,6 +1017,12 @@ HARD_PAGES = {
         '"<p>Serial: SHADOW-9021</p><button id=b>Reboot device</button>"'
         "</script></body>"
     ),
+    "shadow_blocks.html": (
+        "<!doctype html><title>Panel</title><body><div id=h></div>"
+        '<script>h.attachShadow({mode:"open"}).innerHTML='
+        '"<style>p{color:red}</style><p>Serial</p><p>v<b>2</b>.1</p>'
+        '<p hidden>HIDDEN-1</p>"</script></body>'
+    ),
     "dupe.html": (
         "<!doctype html><title>Accounts</title><body>"
         "<div>Account A balance $10<button>Select</button></div>"
@@ -1100,6 +1106,13 @@ def test_text_inside_a_shadow_root_is_readable(driver, hard_url):
     snap = driver.goto(f"{hard_url}/shadow.html")
     assert "SHADOW-9021" in (snap.get("text") or "")
     assert driver.find("SHADOW-9021")["matches"], "find cannot see shadow text"
+
+
+def test_shadow_root_text_keeps_its_blocks_apart(driver, hard_url):
+    """``textContent`` ran "Serial" into "v2.1" and read the stylesheet out."""
+    snap = driver.goto(f"{hard_url}/shadow_blocks.html")
+    assert snap["text"] == "Serial v2.1"
+    assert driver.find("v2.1")["matches"] == ["Serial v2.1"]
 
 
 def test_repeated_labels_carry_enough_context_to_tell_apart(driver, hard_url):
