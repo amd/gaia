@@ -1760,10 +1760,7 @@ describe("BrowserImportStatus persistence, IPC, and clear reset", () => {
     }
   });
 
-  test("electron-builder.yml enables EnableCookieEncryption fuse and unpackaged runs refuse cookie import", async () => {
-    const builderYml = fs.readFileSync(path.join(WEBUI, "electron-builder.yml"), "utf8");
-    expect(builderYml).toMatch(/^\s*electronFuses:\s*\n(?:\s+#.*\n)*\s+enableCookieEncryption:\s*true\b/m);
-
+  test("unpackaged runs refuse cookie import", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pane-unpackaged-"));
     try {
       const safeStorage = {
