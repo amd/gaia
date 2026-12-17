@@ -13,7 +13,10 @@ import io
 
 _ALPHA_MODES = ("RGBA", "LA", "PA", "RGBa", "La")
 # What every local vision backend GAIA runs accepts (llama.cpp and FastFlowLM).
-_SENT_AS_IS = ("PNG", "JPEG", "WEBP")
+# MPO is a JPEG with a second picture after it (phone HDR photos).
+_SENT_AS_IS = ("PNG", "JPEG", "MPO", "WEBP")
+# Pillow turns these into a blank image when it converts them to 8-bit.
+_HIGH_DEPTH_MODES = ("I", "F", "I;16", "I;16L", "I;16B", "I;16N")
 
 
 class UnreadableImageError(ValueError):
@@ -59,6 +62,12 @@ def flatten_image_bytes(image_bytes: bytes) -> bytes:
             if not declares_transparency(img):
                 if sent_as_is:
                     return image_bytes
+                if img.mode in _HIGH_DEPTH_MODES:
+                    raise UnreadableImageError(
+                        f"Could not read the image: it is a {img.format} with "
+                        "16-bit or floating-point pixels, which a vision model "
+                        "can't take. Re-export it as an 8-bit PNG or JPEG and try again."
+                    )
                 flat = img.convert("RGB")
             else:
                 rgba = img.convert("RGBA")

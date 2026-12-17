@@ -164,6 +164,14 @@ def test_a_qwen4_npu_link_does_not_claim_the_model_is_listed(web, config_file):
     assert "one of GAIA's own models" in report["error"]
     assert "already in your model list" not in report["error"]
 
+    # FastFlowLM's 25 GB is what it loads; GAIA checks the 45 GB it offers by.
+    small = _inspect(
+        "https://huggingface.co/FastFlowLM/Qwen4-35B-A3B-NPU2",
+        _system_info(**{"Physical Memory": "32.00 GB"}),
+    )
+    assert [c["id"] for c in _failed(small)] == ["fit"]
+    assert "45.0 GB" in small["error"]
+
 
 def test_e2b_is_not_offered_so_its_link_adds_it(web, config_file):
     report = _inspect("FastFlowLM/Gemma4-E2B-IT-NPU2")

@@ -207,6 +207,14 @@ class TestOffered:
             lc.NPU_DEFAULT_MODEL_NAME
         ]
 
+    def test_qwen4_npu_loads_against_the_25gb_it_holds_in_ram(self):
+        """Half the download is read from disk, so a busy 64 GB PC still loads it."""
+        mr = lc.find_model_requirement(lc.NPU_LARGE_MODEL_NAME)
+        assert (mr.size_gb, mr.loaded_gb) == (45.0, 25.0)
+        assert lc._footprint_gb(mr, 65536) < 30
+        gemma = lc.find_model_requirement(lc.NPU_DEFAULT_MODEL_NAME)
+        assert gemma.loaded_gb == gemma.size_gb
+
     def test_qwen4_npu_needs_disk_for_its_45gb_download(self):
         cap = MachineCapacity(16.0, "AMD iGPU", 30.0, npu_memory_gb=62.4)
         assert lc.NPU_LARGE_MODEL_NAME not in lc.npu_chat_models_that_fit(

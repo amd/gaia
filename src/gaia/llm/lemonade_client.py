@@ -1526,7 +1526,7 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
     from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
     return required_memory_gb(
-        requirement.size_gb or 0.0,
+        requirement.loaded_gb or 0.0,
         kv_cache_gb(requirement.kv_bytes_per_token, ctx),
     )
 
@@ -1584,7 +1584,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         return None
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
-        requirement.size_gb or 0.0,
+        requirement.loaded_gb or 0.0,
         kv_cache_gb(requirement.kv_bytes_per_token, window),
         free.limit_gb,
     )
@@ -1746,7 +1746,7 @@ def fit_ctx_to_free_memory(
             ):
                 reserve += required_memory_gb(co.size_gb)
         fitted = context_for_free_memory(
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             kv_bytes_per_token=requirement.kv_bytes_per_token,
             ctx=ctx,
             free_gb=free.free_gb,
@@ -2298,6 +2298,9 @@ class ModelRequirement:
     # Download size in GB, vision projector included, for the fit check and
     # memory sizing (gaia.llm.model_fit).
     size_gb: Optional[float] = None
+    # RAM the loaded model holds, where it is less than the download (part of
+    # the model is read from disk). Unset: ``size_gb``.
+    ram_gb: Optional[float] = None
     # The model's native context. With ``kv_bytes_per_token`` and ``size_gb``
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
@@ -2326,6 +2329,11 @@ class ModelRequirement:
     # A capability of the model, not the device: Gemma gets "compact" on the
     # GPU and the NPU alike.
     feature_tier: str = "full"
+
+    @property
+    def loaded_gb(self) -> Optional[float]:
+        """Memory the weights hold once loaded, for the free-memory checks."""
+        return self.ram_gb or self.size_gb
 
     @property
     def scales_with_memory(self) -> bool:
@@ -2674,8 +2682,8 @@ MODELS = {
         feature_tier="compact",
     ),
     # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
-    # 45 GB on disk: 22 GB the NPU loads and a 22 GB token table it reads from
-    # disk. Budgeting RAM for both keeps it to the 64 GB PCs FastFlowLM asks for.
+    # 45 GB on disk: FastFlowLM loads about 25 GB and reads a 22 GB token table
+    # from disk. Offering it by the 45 keeps it to the 64 GB PCs FastFlowLM asks for.
     "qwen4-35b-a3b-npu": ModelRequirement(
         model_type=ModelType.LLM,
         model_id=NPU_LARGE_MODEL_NAME,
@@ -2688,6 +2696,7 @@ MODELS = {
         reasoning=True,
         thinking=True,
         size_gb=45.0,
+        ram_gb=25.0,
     ),
     # --- Legacy Qwen models: kept so existing pinned sessions/configs don't break ---
     "qwen3.5-35b": ModelRequirement(

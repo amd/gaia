@@ -846,6 +846,11 @@ def _inspect_npu_repo(
             "https://github.com/amd/gaia/issues.",
         )
     tool_calling = "tool-calling" in build["labels"]
+    offered = next(
+        (m for m in NPU_OFFERED_MODELS if _model_ids_match(m, build["model_id"])), None
+    )
+    # GAIA's own figure counts what the model reads from disk as well.
+    size = (find_model_requirement(offered).size_gb if offered else None) or size
     report.update(
         {
             "model_id": build["model_id"],
@@ -880,9 +885,6 @@ def _inspect_npu_repo(
             "tools can fill on their own, so its answers may fail or cut off."
         )
 
-    offered = next(
-        (m for m in NPU_OFFERED_MODELS if _model_ids_match(m, build["model_id"])), None
-    )
     name = (
         find_model_requirement(offered).display_name
         if offered

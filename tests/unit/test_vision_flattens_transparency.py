@@ -100,6 +100,24 @@ def test_a_format_fastflowlm_refuses_is_sent_as_png(fmt):
     assert out.getpixel((0, 0)) == WHITE and out.getpixel((15, 10)) == BLACK
 
 
+def test_a_phone_photo_with_a_second_picture_is_sent_unchanged():
+    """Pillow calls a multi-picture JPEG "MPO"; as PNG it grows several times over."""
+    buf = io.BytesIO()
+    first = Image.new("RGB", (40, 20), (200, 30, 30))
+    first.save(buf, format="MPO", save_all=True, append_images=[first.copy()])
+    raw = buf.getvalue()
+    assert Image.open(io.BytesIO(raw)).format == "MPO"
+    assert flatten_image_bytes(raw) is raw
+
+
+@pytest.mark.parametrize("mode", ["I;16", "F"])
+def test_a_high_depth_tiff_is_refused_not_sent_blank(mode):
+    buf = io.BytesIO()
+    Image.new(mode, (40, 20), 30000).save(buf, format="TIFF")
+    with pytest.raises(UnreadableImageError, match="8-bit PNG or JPEG"):
+        flatten_image_bytes(buf.getvalue())
+
+
 def test_a_transparent_gif_is_sent_as_png_on_white():
     img = Image.new("P", (40, 20), 0)
     img.putpalette([0, 0, 0, 255, 255, 255] + [0] * 762)
