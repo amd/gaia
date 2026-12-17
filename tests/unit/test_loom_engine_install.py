@@ -114,10 +114,9 @@ def test_a_lemonade_with_no_installable_loom_backend_is_an_error():
 
 
 def test_the_load_hint_does_not_call_a_verified_models_engine_untested():
-    hint = lc._untested_engine_hint("loom", LOOM_DEFAULT_MODEL_NAME)
-    assert hint
-    assert "hasn't tested" not in hint and "Experimental backends" not in hint
-    assert "try again later" in hint and "GitHub limits" in hint
+    # The engine installs before the download, so a later load failure is
+    # neither an untested engine nor a GitHub refusal.
+    assert lc._untested_engine_hint("loom", LOOM_DEFAULT_MODEL_NAME) == ""
 
 
 def test_the_load_hint_still_names_an_untested_engine_for_other_models():

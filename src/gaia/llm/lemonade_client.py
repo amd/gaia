@@ -4756,15 +4756,15 @@ def _untested_engine_hint(
 ) -> str:
     """Names an engine GAIA hasn't tested, appended to a failed load on it.
 
-    A model GAIA's evals cover is tested on its own engine (Qwen4 on Loom), so
-    its failure points at the engine's download instead.
+    A model GAIA's evals cover is tested on its own engine (Qwen4 on Loom),
+    so its failure names no engine.
     """
     from gaia.llm.backend_support import TESTED_CHAT_RECIPES
 
     if not recipe or recipe.lower() in TESTED_CHAT_RECIPES or recipe == CLOUD_RECIPE:
         return ""
     if any(_model_ids_match(m, model_name) for m in VERIFIED_MODELS):
-        return f" {engine_download_hint(recipe)}"
+        return ""
     return (
         f" This model runs on Lemonade's {recipe} backend, which GAIA hasn't "
         "tested (it is offered under Settings → Advanced → Model server → "
@@ -9967,7 +9967,7 @@ class LemonadeClient:
         name = next(
             (
                 n
-                for n, b in backends.items()
+                for n, b in sorted(backends.items())
                 if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
             ),
             None,
