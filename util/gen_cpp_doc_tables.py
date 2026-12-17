@@ -103,9 +103,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_AUTO_APPROVE_TOOLS": EnvVar(
         "off",
-        "`1`, `true`, `yes` or `on` runs gated tools without asking, except installs, "
-        "learned-skill changes, folders outside the allowed ones and shell commands "
-        "that change anything",
+        "`1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, "
+        "except installs, learned-skill changes and folders outside the allowed ones. "
+        "A person in the Agent UI or terminal UI is no longer asked about shell "
+        "commands, including ones GAIA can't check; `--mcp` still refuses those "
+        "without `--full-access`",
     ),
     "GAIA_BASE_URL": EnvVar(
         "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
