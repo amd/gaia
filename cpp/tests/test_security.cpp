@@ -208,6 +208,10 @@ TEST(ShellCommandScopeTest, ProgramOrSubcommandOrExact) {
     }
     EXPECT_EQ(shellCommandScope("npm test -- --watch"), "cmd:npm test");
     EXPECT_EQ(shellCommandScope("mkdir -p out"), "cmd:mkdir");
+    // gh's grant is for one verb: "always" for a comment is not one for closing the issue.
+    EXPECT_EQ(shellCommandScope("gh issue comment 1 --body hi"), "cmd:gh issue comment");
+    EXPECT_NE(shellCommandScope("gh issue close 1"), shellCommandScope("gh issue comment 1 --body hi"));
+    EXPECT_EQ(shellCommandScope("gh issue --body x close 1"), "exact:gh issue --body x close 1");
 }
 
 // The shape a coding turn sends over and over: cd into the project, one command, 2>&1.

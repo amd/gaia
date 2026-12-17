@@ -1026,6 +1026,25 @@ std::vector<std::string> SkillLibrary::loadedDirectories() const {
     return out;
 }
 
+bool SkillLibrary::grantsBinary(const std::string& binary) const {
+    const std::string wanted = "shell:execute:" + binary;
+    const auto grants = [&wanted](const Skill& s) {
+        if (s.readOnly || (s.root != "agent-bundled" && s.root != "user") || s.securityTier() == "experimental") {
+            return false;
+        }
+        return std::any_of(s.gaia.permissions.begin(), s.gaia.permissions.end(),
+                           [&wanted](const std::string& p) { return gaia::detail::trimAllSpace(p) == wanted; });
+    };
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [name, skill] : loaded_) {
+        if (grants(skill)) return true;
+    }
+    for (const auto& [name, skill] : skills_) {
+        if (opened_.count(skill.directory()) && grants(skill)) return true;
+    }
+    return false;
+}
+
 std::string SkillLibrary::loadedVersion(const std::string& name) const {
     std::lock_guard<std::mutex> lock(loadedMutex_);
     auto it = loaded_.find(name);
