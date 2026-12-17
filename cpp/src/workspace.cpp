@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -20,10 +21,13 @@
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <map>
+#include <mutex>
 #include <random>
 #include <regex>
 #include <set>
 #include <sstream>
+#include <stdexcept>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -518,6 +522,141 @@ std::string stableScratchDir(const std::string& anchor) {
     std::cerr << "gaiacpp: scratch directory " << candidate.u8string() << " is unusable (" << err
               << ") and no fallback scratch directory could be created\n";
     return "";
+}
+
+namespace {
+
+constexpr const char* kScratchDirPrefix = "gaia-scratch-";
+
+std::mutex& scratchMu() {
+    static std::mutex mu;
+    return mu;
+}
+
+// How many agents in this process hold each scratch folder, keyed by spelled().
+std::map<std::string, int>& scratchHolders() {
+    static std::map<std::string, int> holders;
+    return holders;
+}
+
+bool scratchSwept = false;
+
+bool isScratchFolderName(const fs::path& dir) {
+    return dir.filename().u8string().rfind(kScratchDirPrefix, 0) == 0;
+}
+
+void touchFolder(const fs::path& dir) {
+    std::error_code ec;
+    fs::last_write_time(dir, fs::file_time_type::clock::now(), ec);
+    if (ec) std::cerr << "gaiacpp: could not mark scratch folder " << dir.u8string() << " in use: " << ec.message() << "\n";
+}
+
+// The newest change time of @p dir and the entries directly in it.
+fs::file_time_type lastActivity(const fs::path& dir, std::error_code& ec) {
+    fs::file_time_type newest = fs::last_write_time(dir, ec);
+    if (ec) return newest;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code entryEc;
+        const fs::file_time_type t = fs::last_write_time(it->path(), entryEc);
+        if (!entryEc && t > newest) newest = t;
+    }
+    return newest;
+}
+
+}  // namespace
+
+int sweepStaleScratchDirs(std::chrono::seconds staleAfter) {
+    std::error_code ec;
+    const fs::path tempRoot = fs::temp_directory_path(ec);
+    if (ec || tempRoot.empty()) return 0;
+    const fs::file_time_type cutoff = fs::file_time_type::clock::now() - staleAfter;
+    std::vector<fs::path> candidates;
+    for (fs::directory_iterator it(tempRoot, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code stEc;
+        const fs::file_status st = it->symlink_status(stEc);
+        if (!stEc && st.type() == fs::file_type::directory && isScratchFolderName(it->path())) {
+            candidates.push_back(it->path());
+        }
+    }
+    int removed = 0;
+    for (const fs::path& dir : candidates) {
+        {
+            std::lock_guard<std::mutex> lock(scratchMu());
+            if (scratchHolders().count(spelled(dir)) || scratchHolders().count(spelled(fs::u8path(canonicalOrRaw(dir))))) {
+                continue;
+            }
+        }
+#ifndef _WIN32
+        struct stat st {};
+        if (::lstat(dir.c_str(), &st) != 0 || st.st_uid != ::getuid()) continue;
+#endif
+        std::error_code ageEc;
+        const fs::file_time_type last = lastActivity(dir, ageEc);
+        if (ageEc || last > cutoff) continue;
+        std::error_code rmEc;
+        fs::remove_all(dir, rmEc);
+        if (rmEc) {
+            std::cerr << "gaiacpp: could not remove stale scratch folder " << dir.u8string() << ": " << rmEc.message()
+                      << "\n";
+        } else {
+            ++removed;
+        }
+    }
+    return removed;
+}
+
+std::string acquireScratchDir(const std::string& anchor) {
+    const std::string dir = stableScratchDir(anchor);
+    if (dir.empty()) return dir;
+    // A folder in use must not look stale to another process's sweep.
+    touchFolder(fs::u8path(dir));
+    bool sweep = false;
+    {
+        std::lock_guard<std::mutex> lock(scratchMu());
+        ++scratchHolders()[spelled(fs::u8path(dir))];
+        sweep = !scratchSwept;
+        scratchSwept = true;
+    }
+    if (sweep) sweepStaleScratchDirs(std::chrono::hours(24));
+    return dir;
+}
+
+bool releaseScratchDir(const std::string& dir) {
+    if (dir.empty()) return false;
+    const fs::path path = fs::u8path(dir);
+    {
+        std::lock_guard<std::mutex> lock(scratchMu());
+        auto& holders = scratchHolders();
+        const auto it = holders.find(spelled(path));
+        if (it != holders.end() && it->second > 1) {
+            --it->second;
+            return false;
+        }
+        if (it != holders.end()) holders.erase(it);
+    }
+    // Only ever a folder this code made in temp, whatever the caller passed.
+    if (!isScratchFolderName(path)) return false;
+    std::error_code ec;
+    fs::remove_all(path, ec);
+    if (ec) {
+        std::cerr << "gaiacpp: could not remove scratch folder " << dir << ": " << ec.message() << "\n";
+        return false;
+    }
+    return true;
+}
+
+bool ensureScratchDir(const std::string& dir) {
+    if (dir.empty()) return false;
+    const fs::path path = fs::u8path(dir);
+    std::error_code ec;
+    const fs::file_status st = fs::symlink_status(path, ec);
+    if (!ec && st.type() == fs::file_type::directory) return false;
+    std::string err;
+    if (!makePrivateDir(path, err)) {
+        throw std::runtime_error("scratch folder " + dir + " was deleted and could not be re-created: " + err);
+    }
+    std::cerr << "gaiacpp: scratch folder " << dir << " had been deleted; re-created it\n";
+    return true;
 }
 
 // The folder of the virtual environment whose python `path` is (<venv>/bin/python* or, on
