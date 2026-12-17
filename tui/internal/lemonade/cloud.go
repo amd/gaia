@@ -46,7 +46,7 @@ type Recommendation struct {
 	Evidence string
 }
 
-// RecommendedModels is ranked by the agent task benchmark (September 2026); refresh it as models change.
+// RecommendedModels is ranked by the agent task benchmark (December 2026); refresh it as models change.
 //
 // Every Evidence figure is transcribed from the GAIA-harness rows of the
 // harness × model table published in amd/gaia#4335, over the `everyday` suite
@@ -58,17 +58,17 @@ type Recommendation struct {
 // and update EvidenceSource below in the same edit; TestEvidenceIsTranscribed
 // fails when a figure here drifts from it.
 var RecommendedModels = []Recommendation{
+	{ID: "fireworks.hy4-flash", Note: "best quality, cheapest"},
 	{
 		ID:       "fireworks.deepseek-v4p1-flash",
-		Note:     "best overall, fastest",
+		Note:     "fastest",
 		Evidence: "14/14 tasks · quality 4.92/5 · $0.10 per 14-task run",
 	},
 	{
 		ID:       "fireworks.glm-5p3-flash",
-		Note:     "cheapest",
+		Note:     "fast and low-cost",
 		Evidence: "14/14 tasks · quality 4.89/5 · $0.09 per 14-task run",
 	},
-	{ID: "fireworks.deepseek-v4-pro-0813", Note: "most truthful"},
 }
 
 // EvidenceSource is the published cell each Evidence figure was read from, keyed

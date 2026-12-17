@@ -81,12 +81,14 @@ OpenAI-compatible server through `--base-url` and `-m`.
   required and decides who may run them: have the app start the server, keep the
   key in memory, never commit it. It listens on `127.0.0.1` and prints its
   address as a JSON line on stdout.
-- **`gaiacpp -p` and `gaiacpp --mcp` refuse tools that need approval** (shell
-  commands that change something, file writes) unless started with
-  `--dangerously-skip-permissions`. A command GAIA cannot check, such as `python`
-  or `make`, also needs `--full-access`. Say so, and do not add either flag
+- **`gaiacpp -p` runs with full access by default**: every tool runs without
+  asking and nothing is held to the working folder. Say so. `--allow-dir <folder>`
+  holds it to the working folder plus those folders, and `--accept-edits`
+  restricts it to file edits in the working folder. **`gaiacpp --mcp`
+  refuses them** unless started with `--dangerously-skip-permissions`, and a
+  command GAIA cannot check also needs `--full-access`; do not add either flag
   unprompted.
-- **Keep the agent in one folder.** `--cwd` sets it; `--allow-dir` adds more.
+- **Keep the agent in one folder.** `--cwd` sets where it works; `--allow-dir` holds a `-p` run to that folder plus the ones named (`--allow-dir .` for just the working folder). `--mcp` is confined to `--cwd`.
 - **The npm package downloads the Python agent on first use,** about 160 MB,
   checked against a SHA-256 list in the package. Its bearer token is new at each
   start: read it from what `startSidecar` returns. Its approvals arrive as events

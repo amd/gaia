@@ -20,7 +20,7 @@ import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQu
 export type SettingsSection =
     | 'general'
     | 'setup'
-    | 'mode'
+    | 'agent'
     | 'model'
     | 'features'
     | 'images'

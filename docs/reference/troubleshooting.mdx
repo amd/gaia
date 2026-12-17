@@ -122,12 +122,13 @@ icon: "bug"
   </Accordion>
 
   <Accordion title="Connecting a cloud provider fails while GAIA uses my Lemonade" icon="plug-circle-xmark">
-    While GAIA uses a Lemonade you run, it never changes that server's setup, so it
-    won't register Fireworks AI or the AMD LLM Gateway there or hand it a key. The
-    error says your server has no working provider. Set the provider up on your
-    server yourself, with its key (`LEMONADE_FIREWORKS_API_KEY` or
-    `LEMONADE_AMD_API_KEY`) in your server's environment, then connect again. Or go
-    back to GAIA's own server with `gaia config set lemonade_mode gaia`.
+    While GAIA uses a Lemonade you run, it changes that server's setup only with
+    your yes. Connect the provider in Settings or setup; when your server doesn't
+    have it, GAIA asks before adding it there and keeping its key. If you say no,
+    set the provider up on your server yourself, with its key
+    (`LEMONADE_FIREWORKS_API_KEY` or `LEMONADE_AMD_API_KEY`) in your server's
+    environment, then connect again. Or go back to GAIA's own server with
+    `gaia config set lemonade_mode gaia`.
   </Accordion>
 
   <Accordion title="Fireworks AI can't list its models" icon="cloud-exclamation">
@@ -144,7 +145,7 @@ icon: "bug"
     asks before letting GAIA read it. Look for the system dialog (it can open behind
     other windows) and click **Always Allow**. The model list updates once you
     answer. If you click **Deny**, GAIA can't use the saved key; paste it again under
-    **Settings → Agent & model**.
+    **Settings → Model provider**.
 
     You only need to answer this once for each saved key. On a Mac, the GAIA daemon
     reads the keychain for the agent, so updating the agent doesn't ask again. The
@@ -159,7 +160,7 @@ icon: "bug"
     "Unlock keyring" or "Choose password for new keyring"), so GAIA can't read a
     saved key. GAIA waits five minutes before asking again, so the prompt doesn't
     keep coming back. To use a saved key sooner, choose **Try again** in the
-    model list or under **Settings → Agent & model**, then unlock or create the keyring
+    model list or under **Settings → Model provider**, then unlock or create the keyring
     in the prompt that opens. Connecting or testing a connector asks again too.
     Until then a connector reads as unavailable and the new-chat inbox card stays
     hidden.
@@ -485,10 +486,12 @@ What GAIA does on a small PC:
 - **`gaia init` picks the chat model by free memory too.** A PC that could hold
   Qwen4-35B-A3B but is short on free memory at setup gets Gemma-4-E4B, and setup
   says why. Close other apps and re-run `gaia init` to get Qwen4.
-- **Under 24 GB of RAM, the Agent UI loads the model with your first message**,
-  not at startup. That first answer takes longer.
-- **A new chat's first answer takes minutes on a small GPU.** At startup GAIA
-  reads its instructions into the model once, and each new chat reuses that
+- **The Agent UI loads the model when you pick it or send your first message**,
+  never at startup, so an open app holds no model memory until you use it. The
+  chat says "Loading … into memory" while it waits, and that first answer takes
+  longer.
+- **A new chat's first answer takes minutes on a small GPU.** The first message
+  reads GAIA's instructions into the model once, and later chats reuse that
   read. Search `~/.gaia/gaia.log` for `PROMPT_PREFIX`: each chat's first request
   logs how many prompt tokens the model reused. A `WARNING` line there means a
   chat could not reuse them and names the prompt section or tools that changed
@@ -497,6 +500,14 @@ What GAIA does on a small PC:
   server you started yourself keeps its models loaded beside GAIA's. To have GAIA
   use that server instead, set `LEMONADE_BASE_URL` (see
   [`gaia init`](/reference/cli#init-command), "Another Lemonade Server").
+- **Other programs' graphics memory counts too.** On a Ryzen PC with built-in
+  graphics, a game or another AI app that holds graphics memory leaves less for
+  the model, so GAIA loads it with a smaller window.
+- **On Windows, graphics memory counts against the paging file too.** Windows
+  allows RAM plus the paging file in total, and a model on the GPU uses that up
+  like any other program. With a small fixed paging file, none at all, or a
+  nearly full disk, GAIA loads the model with a smaller window. Free disk space,
+  or let Windows manage the paging file's size, to get the full window.
 - **Each GAIA process gives its math library 2 threads.** The OpenBLAS that
   numpy bundles otherwise reserves memory for every CPU thread when it loads:
   about 5 GB per process on a 32-thread PC, enough for a dozen GAIA processes to
@@ -573,9 +584,8 @@ error. To run the chat model in the cloud instead, see
     --slot-prompt-similarity 0.5 --ctx-checkpoints 16 --no-warmup --cache-type-k q8_0
     --cache-type-v q8_0`), so side work such as titles and
     memory doesn't evict the conversation, and a long chat doesn't keep growing the model
-    server's memory. On the Vulkan backend GAIA also keeps the model's token-embedding tables
-    in GPU memory (`--override-tensor token_embd=Vulkan0`, for chat models and the
-    embedder) instead of system RAM. It does that only on its own server on this PC with one
+    server's memory. On the Vulkan backend GAIA also keeps a chat model's token-embedding tables
+    in GPU memory (`--override-tensor token_embd=Vulkan0`) instead of system RAM. It does that only on its own server on this PC with one
     GPU: with two GPUs, or on your own server or one on another PC, llama.cpp places them.
     Some models and llama.cpp builds can't start with
     those flags: Gemma 4 with an MTP draft model aborts on llama.cpp b12020, for example

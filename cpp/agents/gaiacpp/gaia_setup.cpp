@@ -449,7 +449,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
     const json cfg = readJsonObject(path);
     const auto levels = cfg.find("thinking_levels");
     if (levels == cfg.end() || levels->is_null() || modelId.empty()) return "";
-    const std::string fix = " Choose a thinking level under Settings > Agent & model, or remove \"thinking_levels\" "
+    const std::string fix = " Choose a thinking level under Settings > Agent, or remove \"thinking_levels\" "
                             "from the file.";
     if (!levels->is_object()) {
         throw std::runtime_error("GAIA's settings at " + path.u8string() +
@@ -469,7 +469,7 @@ std::string savedThinkingLevel(const std::string& modelId) {
             for (const auto& l : taken) list += (list.empty() ? "" : ", ") + l;
             throw std::runtime_error("The thinking level saved for " + name + " (\"" + chosen +
                                      "\") is not one it takes (" + (list.empty() ? "it offers no choice" : list) +
-                                     "). Reset it, or choose another level, in Settings > Agent & model.");
+                                     "). Reset it, or choose another level, in Settings > Agent.");
         }
         return chosen;
     }

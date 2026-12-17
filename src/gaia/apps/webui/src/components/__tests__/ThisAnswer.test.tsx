@@ -190,7 +190,9 @@ describe('ThisAnswer', () => {
         render(<Host messages={turn(summary({ model: null, cost: { kind: 'unknown' } }))} />);
         expect(screen.getByText('Not reported')).toBeInTheDocument();
         expect(screen.queryByText('This PC')).not.toBeInTheDocument();
-        expect(screen.getByText('Not known')).toBeInTheDocument();
+        // A cost GAIA doesn't know gets no row, not a "Not known".
+        expect(screen.queryByText('Cost')).not.toBeInTheDocument();
+        expect(screen.queryByText(/Not known/)).not.toBeInTheDocument();
     });
 
     it("says a stopped answer's cost wasn't reported, without blaming the model (#6541)", () => {

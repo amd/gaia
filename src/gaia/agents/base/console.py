@@ -197,8 +197,13 @@ class Denial(NamedTuple):
 
 
 def user_denial_message(tool_name: str) -> str:
-    """Denial text for a human who was asked and said no."""
-    return f"Tool '{tool_name}' was denied by the user."
+    """Denial text for a human who was asked and said no.
+
+    Worded as the person's own choice, never as something that failed or
+    was refused: the model relays this wording, and "denied" taught it to
+    report a user's no as an error.
+    """
+    return f"Tool '{tool_name}' was declined by the user, so it did not run."
 
 
 def timeout_denial_message(tool_name: str, waited: str) -> str:

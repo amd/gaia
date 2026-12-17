@@ -217,13 +217,14 @@ on:
         type: choice
         options: [smoke, full, backlog]
         default: smoke
-      # Qwen4 is what a 64 GB+ Strix Halo runs. Gemma compares against the
+      # Qwen4 is what a 64 GB+ Strix Halo runs, on Loom where Loom runs and it
+      # fits (a 128 GB Strix Halo). Gemma compares against the
       # Gemma-on-Halo baseline: use it to re-run part of a Gemma tag run.
       model:
         description: 'Local model under test. Each compares only against its own baseline (eval/ci_tiers.json).'
         required: false
         type: choice
-        options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
+        options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
         description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'
@@ -1694,6 +1695,7 @@ jobs:
           # against (tests/fixtures/gaia/README.md), set before any backend
           # starts so the agents it spawns inherit them.
           $fixture = $null
+          $providerFault = $null
           $backend = $null
           $extraArgs = @()
           # The backend's working directory is a session's file scope when
@@ -1734,9 +1736,21 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py - the gaia_* web and skill-hub scenarios depend on it."
               exit 1
             }
-            # live: hits a real external service. local_blocked_win_shim: kept off
-            # until a CI run confirms the staged gh.exe answers (#4427).
-            $extraArgs = @('--exclude-tag', 'live', '--exclude-tag', 'local_blocked_win_shim')
+            # The provider fault proxy fronts Lemonade for the gaia_resilience
+            # scenarios, which arm it per scenario (src/gaia/eval/provider_fault.py).
+            # Forwarding is transparent until armed, so pointing this lane's
+            # backend at it changes nothing for the other gaia_* scenarios.
+            $lemonadeUpstream = $env:LEMONADE_BASE_URL
+            $env:LEMONADE_BASE_URL = "http://127.0.0.1:13306"
+            $env:GAIA_PROVIDER_FAULT_URL = "http://127.0.0.1:13306"
+            $providerFault = Start-Isolated @("src/gaia/eval/provider_fault.py","--port","13306","--upstream","$lemonadeUpstream") "$PWD" `
+              (Join-Path $PWD "eval-out\provider-fault.log") (Join-Path $PWD "eval-out\provider-fault.err.log")
+            if (-not $providerFault) {
+              Write-Host "::error::Could not start src/gaia/eval/provider_fault.py - the gaia_resilience provider fault scenarios depend on it."
+              exit 1
+            }
+            # live: hits a real external service.
+            $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {
@@ -1753,6 +1767,20 @@ jobs:
                 exit 1
               }
               Write-Host "Fixture server healthy."
+            }
+            if ($providerFault) {
+              $faultServed = $false
+              foreach ($attempt in 1..6) {
+                if ($providerFault.HasExited) { break }
+                try { Invoke-RestMethod -Uri "http://127.0.0.1:13306/__provider_fault__/state" -TimeoutSec 10 | Out-Null; $faultServed = $true; break }
+                catch { Start-Sleep -Seconds 5 }
+              }
+              if (-not $faultServed) {
+                Write-Host "::error::Provider fault proxy not serving on port 13306 - see eval-out\provider-fault*.log. The gaia_resilience provider fault scenarios depend on it."
+                Get-Content (Join-Path $PWD "eval-out\provider-fault.err.log") -ErrorAction SilentlyContinue
+                exit 1
+              }
+              Write-Host "Provider fault proxy healthy."
             }
 
             # Deliberately not asserting a literal "gaia": the id is read from
@@ -2110,6 +2138,10 @@ jobs:
             if ($fixture -and -not $fixture.HasExited) {
               Write-Host "Stopping fixture server pid $($fixture.Id)..."
               Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue
+            }
+            if ($providerFault -and -not $providerFault.HasExited) {
+              Write-Host "Stopping provider fault proxy pid $($providerFault.Id)..."
+              Stop-Process -Id $providerFault.Id -Force -ErrorAction SilentlyContinue
             }
           }
           if ($stoppedAt) {

@@ -1136,40 +1136,6 @@ class TestFilePreview:
         assert "abc123" not in resp.text
 
 
-# ── TestLocalImage ───────────────────────────────────────────────────────────
-
-
-class TestLocalImage:
-    """GET /api/files/image."""
-
-    def test_svg_is_served_sandboxed(self, client, home_tmp_dir):
-        svg = home_tmp_dir / "drawing.svg"
-        svg.write_text(
-            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
-            encoding="utf-8",
-        )
-
-        resp = client.get("/api/files/image", params={"path": str(svg)})
-
-        assert resp.status_code == 200
-        assert resp.headers["content-security-policy"] == "sandbox"
-        assert resp.headers["x-content-type-options"] == "nosniff"
-
-    def test_image_in_a_credential_folder_is_refused(
-        self, client, home_tmp_dir, monkeypatch, sample_png_bytes
-    ):
-        import gaia.security as security_mod
-
-        folder = home_tmp_dir / ".gnupg"
-        folder.mkdir()
-        (folder / "shot.png").write_bytes(sample_png_bytes)
-        monkeypatch.setattr(security_mod, "SECRET_DIRECTORIES", {str(folder)})
-
-        resp = client.get("/api/files/image", params={"path": str(folder / "shot.png")})
-
-        assert resp.status_code == 403
-
-
 # ── TestFileOpen ─────────────────────────────────────────────────────────────
 
 

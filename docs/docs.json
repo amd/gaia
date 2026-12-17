@@ -484,7 +484,8 @@
               "plans/nightly-benchmarks",
               "plans/eval-hillclimbing",
               "plans/release-train",
-              "plans/release-eval-hardening"
+              "plans/release-eval-hardening",
+              "plans/kv-cache-offload"
             ]
           },
           {
@@ -581,7 +582,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.28.1 \u00b7 Lemonade 2026.50.3",
+        "label": "v0.28.1 \u00b7 Lemonade 2026.51.5",
         "href": "https://github.com/amd/gaia/releases"
       },
       {

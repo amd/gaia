@@ -931,12 +931,6 @@ def _where_text(connectors, hand_added, config_path: Path) -> str:
     return " ".join(where)
 
 
-def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
-    """Where the user fixes each of *names*: Settings for a connector, else the file."""
-    connectors, hand_added = _mcp_failed_where_parts(names)
-    return _where_text(connectors, hand_added, config_path)
-
-
 def _mcp_failed_key(connectors, hand_added):
     """The frontend key for a could-not-start notice, by where each server is fixed."""
     if connectors and hand_added:
@@ -1785,6 +1779,7 @@ class ChatAgent(
             embed_batch_fn=self._embed_texts_batch,
             mode=tool_list_mode(),
             triggers=profile_config.triggers,
+            companions=profile_config.companions,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
@@ -3864,17 +3859,15 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     resp = self._inline_web_client().get(url)
                     resp.raise_for_status()
                     if extract_text:
-                        try:
-                            from bs4 import BeautifulSoup
+                        from bs4 import BeautifulSoup
 
-                            text = BeautifulSoup(resp.text, "html.parser").get_text(
-                                separator="\n", strip=True
-                            )
-                        except ImportError:
-                            import re
+                        from gaia.utils.html_text import page_text
 
-                            text = re.sub(r"<[^>]+>", "", resp.text)
-                            text = re.sub(r"\s{3,}", "\n\n", text).strip()
+                        soup = BeautifulSoup(resp.text, "html.parser")
+                        if "html" in resp.headers.get("Content-Type", "").lower():
+                            text = page_text(soup, whole_page=True)
+                        else:
+                            text = soup.get_text(separator="\n", strip=True)
                         return {
                             "status": "success",
                             "url": url,

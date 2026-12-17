@@ -46,9 +46,11 @@ endif()
 if(CMAKE_PROJECT_NAME STREQUAL PROJECT_NAME)
     option(GAIA_BUILD_TESTS    "Build gaia_core tests"   ON)
     option(GAIA_BUILD_EXAMPLES "Build gaia_core examples" ON)
+    option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 else()
     option(GAIA_BUILD_TESTS    "Build gaia_core tests"   OFF)
     option(GAIA_BUILD_EXAMPLES "Build gaia_core examples" OFF)
+    option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" OFF)
 endif()
 
 # Integration tests require a running Lemonade server -- always OFF by default.
@@ -296,6 +298,7 @@ add_library(gaia_core
     src/mcp_registry.cpp
     src/security.cpp
     src/shell_private_fetch.cpp
+    src/gh_policy.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
@@ -511,7 +514,6 @@ endif()
 # ---------------------------------------------------------------------------
 # gaiacpp: the general-purpose GAIA agent (headless, serve, interactive)
 # ---------------------------------------------------------------------------
-option(GAIA_BUILD_GAIA_AGENT "Build the gaiacpp agent" ON)
 if(GAIA_BUILD_GAIA_AGENT OR GAIA_BUILD_TESTS)
     # GAIA's voice rules: the Python agent's always-on gaia-voice skill, compiled in.
     set(GAIA_VOICE_SKILL "${CMAKE_CURRENT_SOURCE_DIR}/../hub/agents/gaia/python/gaiapy/skills/gaia-voice/SKILL.md")
@@ -540,9 +542,11 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/stdio_server.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
+        agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/plan_tool.cpp
         agents/gaiacpp/cli_setup.cpp
+        agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
         agents/gaiacpp/result_schema.cpp
         agents/gaiacpp/embedded_skills.cpp
@@ -722,6 +726,8 @@ if(GAIA_BUILD_TESTS)
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         tests/test_tool_search.cpp
+        agents/gaiacpp/app_help.cpp
+        tests/test_app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
         agents/gaiacpp/plan_tool.cpp
@@ -739,6 +745,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_gh_policy.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp

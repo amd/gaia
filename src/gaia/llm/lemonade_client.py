@@ -483,6 +483,12 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
+# The same Qwen4 compiled for Loom, AMD's HRX runtime: the pick above the GGUF
+# build where Lemonade runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB
+# it holds fits beside other apps, which takes a 128 GB Strix Halo. Lemonade
+# 2026.50.10 is the first to serve it.
+LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
+
 # The large default before Qwen4: out of the ladder, still offered as an
 # option. `gaia init` moves a saved ``default_model`` of it to Qwen4 once, where
 # Qwen4 is the pick (``gaia.installer.init_command._retired_default_upgrade``).
@@ -516,6 +522,10 @@ FLASH_OPTION_MODEL_NAME = "user.Qwen3.8-Flash-Next-GGUF"
 # that RAM (``model_fit.npu_capacity``). Qwen3.6's FLM build was too slow per
 # agent turn to ship.
 NPU_DEFAULT_MODEL_NAME = "gemma4-it-e4b-FLM"
+
+# Qwen4 built for the NPU, in FastFlowLM 1.0.15 (Lemonade 2026.51.5). An option
+# beside Gemma, never the NPU pick: no agent evals have run on it yet.
+NPU_LARGE_MODEL_NAME = "qwen4-35b-a3b-FLM"
 
 # Meta's agent-tuned 30B: dense, so it decodes slower than a 3B-active MoE such
 # as Qwen4 on Strix Halo, but needs ~24 GB where Qwen4 needs ~42. A Lemonade built-in
@@ -575,12 +585,14 @@ VISION_CHAT_MODELS = frozenset(
     {
         DEFAULT_MODEL_NAME,
         LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         FLASH_OPTION_MODEL_NAME,
         MUSE_GLIMMER_MODEL_NAME,
         SMALL_DEFAULT_MODEL_NAME,
         TINY_DEFAULT_MODEL_NAME,
         NPU_DEFAULT_MODEL_NAME,
+        NPU_LARGE_MODEL_NAME,
     }
 )
 
@@ -589,14 +601,14 @@ VISION_CHAT_MODELS = frozenset(
 VISION_OFF_ON_NPU = (
     "GAIA can't read images with this chat model: it runs on the NPU and "
     "doesn't read images. To read images, pick Gemma 4 E4B NPU, or a model on "
-    "the GPU, as the chat model in Settings > Agent & model."
+    "the GPU, as the chat model in Settings > Model provider."
 )
 
 #: Why there is no vision model on the NPU when none that reads images is downloaded.
 VISION_NOT_INSTALLED = (
     "No image-reading model is installed on this PC, and the chat model runs on "
     "the NPU and doesn't read images. To read images, pick Gemma 4 E4B as the "
-    "chat model in Settings > Agent & model (GAIA offers to download it), then ask again."
+    "chat model in Settings > Model provider (GAIA offers to download it), then ask again."
 )
 
 
@@ -639,9 +651,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     (:func:`vision_off_reason` says why). A cloud chat leaves the NPU idle, so
     images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
-    model chat reopens on, then the default chat model, whichever reads
-    images first, because those are already downloaded; else
-    :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
+    active cloud chat model when Lemonade's cached catalog marks it with the
+    ``vision`` label; else the model chat reopens on, then the default chat
+    model, whichever reads images first, because those are already downloaded;
+    else :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
     reads with :func:`downloaded_vision_model` instead.
     """
     from gaia.config import GaiaConfig
@@ -660,6 +673,10 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     chosen = config.vision_model
     if chosen:
         return chosen
+    if cloud:
+        info = cloud_model_info(current)
+        if info and "vision" in (info.get("labels") or []):
+            return current
     if not cloud and current in VISION_CHAT_MODELS:
         return current
     return model if model in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
@@ -710,6 +727,7 @@ def downloaded_vision_model(
         for name in (
             DEFAULT_MODEL_NAME,
             LARGE_DEFAULT_MODEL_NAME,
+            LOOM_DEFAULT_MODEL_NAME,
             RETIRED_LARGE_DEFAULT_MODEL_NAME,
             FLASH_OPTION_MODEL_NAME,
             MUSE_GLIMMER_MODEL_NAME,
@@ -752,7 +770,38 @@ def vision_reader(
     that says ``downloaded: false`` refuses, as in the VLM client; a catalog
     that can't be read leaves the request to report what fails.
     """
+    from gaia.config import GaiaConfig
     from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
+
+    # If the user is chatting on a cloud model whose Lemonade catalog entry
+    # carries the "vision" label and didn't pin a separate vision_model in
+    # config, let the cloud model read images directly instead of cold-loading
+    # a local VLM.
+    config = GaiaConfig.load()
+    effective_chat = chat_model or config.last_model
+    if effective_chat and not config.vision_model:
+        is_cloud = bool(
+            cloud_model_provider(effective_chat) or is_cloud_model(effective_chat)
+        )
+        if is_cloud:
+            try:
+                catalog = client.list_models(show_all=True)
+                entries = catalog.get("data", []) if isinstance(catalog, dict) else []
+                entry = next(
+                    (
+                        m
+                        for m in entries
+                        if isinstance(m, dict)
+                        and _model_ids_match(m.get("id"), effective_chat)
+                    ),
+                    None,
+                )
+                if entry and "vision" in (entry.get("labels") or []):
+                    return effective_chat, None
+            except LemonadeClientError as e:
+                log.warning(
+                    "Could not check vision labels for %s: %s", effective_chat, e
+                )
 
     picked = resolve_default_vision_model(chat_model)
     if picked is None:
@@ -1080,6 +1129,17 @@ _GAIA_SAVED_CHAT_ARGS = frozenset(
 )
 
 
+def saved_llamacpp_backend(catalog_entry: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The llama.cpp backend saved for a model in Lemonade, if any."""
+    options = (catalog_entry or {}).get("recipe_options")
+    if not isinstance(options, dict):
+        return None
+    backend = options.get("llamacpp_backend")
+    if not isinstance(backend, str) or not backend.strip():
+        return None
+    return backend.strip().lower()
+
+
 def users_llamacpp_args(catalog_entry: Optional[Dict[str, Any]]) -> Optional[str]:
     """The llama.cpp args saved for a model in Lemonade by someone other than GAIA.
 
@@ -1151,7 +1211,10 @@ def _recent_crash(key: tuple) -> Optional[Tuple[float, str]]:
 
 def _load_args_hint(sent_args: Optional[str], users_args: Optional[str]) -> str:
     """Which llama.cpp args the failed load used, and how the user changes them."""
-    if sent_args and without_gpu_token_embd(sent_args) == CHAT_LLAMACPP_ARGS:
+    if sent_args and without_gpu_token_embd(sent_args) in (
+        CHAT_LLAMACPP_ARGS,
+        COMPACT_LLAMACPP_ARGS,
+    ):
         return (
             f" GAIA started it with its chat flags (llamacpp_args "
             f"'{sent_args}'), which some models and llama.cpp builds "
@@ -1493,10 +1556,13 @@ def _free_memory_snapshot(url: str):
             if leaving is not None and leaving.size_gb and runs_on_npu(name):
                 npu_gb += _footprint_gb(leaving, resident[name] or leaving.min_ctx_size)
         if npu_gb and free is not None:
+            room = os_memory.commit_room_gb
             resident.free_without_npu_chat = free_memory(
                 _system_info(url),
                 dataclasses.replace(
-                    os_memory, ram_available_gb=os_memory.ram_available_gb + npu_gb
+                    os_memory,
+                    ram_available_gb=os_memory.ram_available_gb + npu_gb,
+                    commit_room_gb=None if room is None else room + npu_gb,
                 ),
             )
     return free, resident
@@ -1507,8 +1573,8 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
     from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
     return required_memory_gb(
-        requirement.size_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, ctx),
+        requirement.loaded_gb or 0.0,
+        kv_cache_gb(requirement.kv_bytes_per_token, ctx) + requirement.engine_extra_gb,
     )
 
 
@@ -1565,8 +1631,9 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         return None
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
-        requirement.size_gb or 0.0,
-        kv_cache_gb(requirement.kv_bytes_per_token, window),
+        requirement.loaded_gb or 0.0,
+        kv_cache_gb(requirement.kv_bytes_per_token, window)
+        + requirement.engine_extra_gb,
         free.limit_gb,
     )
 
@@ -1725,9 +1792,9 @@ def fit_ctx_to_free_memory(
                 and not _model_ids_match(co.model_id, requirement.model_id)
                 and not any(_model_ids_match(n, co.model_id) for n in resident)
             ):
-                reserve += required_memory_gb(co.size_gb)
+                reserve += required_memory_gb(co.size_gb, co.engine_extra_gb)
         fitted = context_for_free_memory(
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             kv_bytes_per_token=requirement.kv_bytes_per_token,
             ctx=ctx,
             free_gb=free.free_gb,
@@ -1808,19 +1875,24 @@ def co_resident_reserve_gb(_capacity) -> float:
     for model_id in CO_RESIDENT_MODELS:
         mr = find_model_requirement(model_id)
         if mr is not None and mr.size_gb:
-            total += required_memory_gb(mr.size_gb)
+            total += required_memory_gb(mr.size_gb, mr.engine_extra_gb)
     return total
 
 
 def kv_cache_for(requirement: "ModelRequirement", capacity) -> float:
-    """KV cache, in GB, at the window *requirement*'s model loads with here.
+    """KV cache, in GB, at the window *requirement*'s model loads with here,
+    plus what its engine holds beyond that (``engine_extra_gb``).
 
     What the fit check charges, so a model is judged at the window it gets.
     """
     from gaia.llm.model_fit import kv_cache_gb
 
-    return kv_cache_gb(
-        requirement.kv_bytes_per_token, context_for_capacity(requirement, capacity)
+    return (
+        kv_cache_gb(
+            requirement.kv_bytes_per_token,
+            context_for_capacity(requirement, capacity),
+        )
+        + requirement.engine_extra_gb
     )
 
 
@@ -1908,7 +1980,7 @@ def _chosen_ctx_size(model: str, base_url: Optional[str]) -> Optional[int]:
         raise LemonadeClientError(
             f"GAIA can't read this PC's memory ({e}), so it can't check that the "
             f"{tokens // 1024}K context size you chose for {model} fits, and won't "
-            "load it unchecked. Choose Automatic in Settings › Agent & model, or set "
+            "load it unchecked. Choose Automatic in Settings › Agent, or set "
             "GAIA_CTX_SIZE to pin a size yourself."
         ) from e
     try:
@@ -2279,6 +2351,9 @@ class ModelRequirement:
     # Download size in GB, vision projector included, for the fit check and
     # memory sizing (gaia.llm.model_fit).
     size_gb: Optional[float] = None
+    # RAM the loaded model holds, where it is less than the download (part of
+    # the model is read from disk). Unset: ``size_gb``.
+    ram_gb: Optional[float] = None
     # The model's native context. With ``kv_bytes_per_token`` and ``size_gb``
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
@@ -2307,6 +2382,18 @@ class ModelRequirement:
     # A capability of the model, not the device: Gemma gets "compact" on the
     # GPU and the NPU alike.
     feature_tier: str = "full"
+
+    @property
+    def engine_extra_gb(self) -> float:
+        """Memory the engine holds beyond the weights and window (Loom's runtime)."""
+        from gaia.llm.model_fit import runtime_extra_gb
+
+        return runtime_extra_gb(self.recipe, self.size_gb or 0.0)
+
+    @property
+    def loaded_gb(self) -> Optional[float]:
+        """Memory the weights hold once loaded, for the free-memory checks."""
+        return self.ram_gb or self.size_gb
 
     @property
     def scales_with_memory(self) -> bool:
@@ -2518,6 +2605,23 @@ MODELS = {
         # 1.7 GB at 64K, 6.7 GB at 256K.
         kv_bytes_per_token=25600,
     ),
+    # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
+    # The same model as above, compiled for Loom and pulled by name. Its bundle
+    # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
+    # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
+    # (model_fit.runtime_extra_gb).
+    "qwen4-35b-a3b-loom": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=LOOM_DEFAULT_MODEL_NAME,
+        display_name="Qwen4 35B A3B on Loom (Multimodal)",
+        min_ctx_size=GPU_CTX_SIZE,
+        tool_calling=True,
+        thinking=True,
+        thinking_levels=("low", "high", "xhigh"),
+        recipe="loom",
+        # As Lemonade lists it.
+        size_gb=38.2,
+    ),
     # --- Qwen3.6 35B A3B: the retired large default, never picked now ---
     # 35B MoE (3B active), a Lemonade built-in on llama.cpp (UD-Q4_K_XL +
     # vision projector), so it is pulled by name. The "-MTP" variant is left
@@ -2653,6 +2757,23 @@ MODELS = {
         vision=True,
         size_gb=9.1,
         feature_tier="compact",
+    ),
+    # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
+    # 45 GB on disk: FastFlowLM loads about 25 GB and reads a 22 GB token table
+    # from disk. Offering it by the 45 keeps it to the 64 GB PCs FastFlowLM asks for.
+    "qwen4-35b-a3b-npu": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=NPU_LARGE_MODEL_NAME,
+        display_name="Qwen4 35B A3B NPU",
+        min_ctx_size=GPU_CTX_SIZE,
+        max_ctx_size=131072,
+        kv_bytes_per_token=25600,
+        tool_calling=True,
+        vision=True,
+        reasoning=True,
+        thinking=True,
+        size_gb=45.0,
+        ram_gb=25.0,
     ),
     # --- Legacy Qwen models: kept so existing pinned sessions/configs don't break ---
     "qwen3.5-35b": ModelRequirement(
@@ -2912,6 +3033,7 @@ MODEL_SAMPLING_PROFILES: Dict[str, CardSampling] = {
         },
     ),
     LARGE_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
+    LOOM_DEFAULT_MODEL_NAME: _QWEN4_35B_A3B,
     # The MTP build is the same weights plus a speculative-decoding head.
     "Qwen3.6-35B-A3B-GGUF": _QWEN3_6_35B_A3B,
     "Qwen3.6-35B-A3B-MTP-GGUF": _QWEN3_6_35B_A3B,
@@ -2984,8 +3106,12 @@ def requested_thinking(
     return mr.thinking
 
 
-#: Cloud providers known to accept ``chat_template_kwargs.enable_thinking``.
-_THINKING_SWITCH_PROVIDERS = frozenset({"fireworks", "amd"})
+#: Cloud models known to accept ``chat_template_kwargs.enable_thinking``: a part
+#: of the model id, and the providers it was tried on. Others can answer HTTP 400.
+_THINKING_SWITCH_MODELS = {
+    "deepseek": frozenset({"fireworks", "amd"}),
+    "hy4-flash": frozenset({"fireworks"}),
+}
 
 
 def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
@@ -2996,17 +3122,19 @@ def no_thinking_kwargs(model_id: Optional[str]) -> Dict[str, Any]:
     returns nothing. Empty for local models whose template has no thinking switch
     (``requested_thinking`` is None). A cloud model gets ``reasoning_effort=None``
     so no configured effort is added and it runs in its provider's own mode;
-    DeepSeek on Fireworks or the AMD gateway also gets the thinking switch off,
-    since it reasons hard by default (7,274 of 8,192 tokens on one reply) and
-    both accept the switch. Other providers, such as an added OpenAI-compatible one, may
-    reject the unknown ``chat_template_kwargs`` field (HTTP 400), so they never
-    get it.
+    the models in ``_THINKING_SWITCH_MODELS`` also get the thinking switch off,
+    since they reason hard by default (DeepSeek spent 7,274 of 8,192 tokens on
+    one reply). Other models and providers may reject the unknown
+    ``chat_template_kwargs`` field (HTTP 400), so they never get it.
     """
     if not isinstance(model_id, str):
         return {}
     provider = cloud_model_provider(model_id)
     if provider:
-        if provider in _THINKING_SWITCH_PROVIDERS and "deepseek" in model_id.lower():
+        if any(
+            name in model_id.lower() and provider in providers
+            for name, providers in _THINKING_SWITCH_MODELS.items()
+        ):
             return {
                 "chat_template_kwargs": {"enable_thinking": False},
                 "reasoning_effort": None,
@@ -3269,7 +3397,10 @@ def lemonade_server_version(client: "LemonadeClient") -> Optional[str]:
 
 #: The oldest Lemonade that can download and load each ladder model it names.
 #: An older server is not offered it, so setup never fails at the download.
-MIN_LEMONADE_FOR_MODEL = {LARGE_DEFAULT_MODEL_NAME: "2026.50.3"}
+MIN_LEMONADE_FOR_MODEL = {
+    LARGE_DEFAULT_MODEL_NAME: "2026.50.3",
+    LOOM_DEFAULT_MODEL_NAME: "2026.50.10",
+}
 
 
 def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
@@ -3296,6 +3427,7 @@ def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
 
 #: Largest-first default chat models; the last is the floor every machine gets.
 DEFAULT_MODEL_LADDER = (
+    LOOM_DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
@@ -3305,6 +3437,13 @@ DEFAULT_MODEL_LADDER = (
 #: NPU chat models the pickers offer. Only models whose agent evals ran on the
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
+
+#: NPU chat models offered beside the ladder, labelled Untested until their
+#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
+
+#: Every NPU chat model the pickers may offer, the pick first.
+NPU_OFFERED_MODELS = (*NPU_MODEL_LADDER, *NPU_OPTIONAL_CHAT_MODELS)
 
 #: Models GAIA's evals cover; setup labels every other chat or vision model Untested.
 VERIFIED_MODELS = frozenset(
@@ -3369,9 +3508,12 @@ def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
     )
 
 
-def optional_chat_models_that_fit(capacity: Any) -> List[str]:
+def optional_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory."""
+    included, then the NPU models that fit its NPU memory. *listed* is the ids
+    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3380,12 +3522,18 @@ def optional_chat_models_that_fit(capacity: Any) -> List[str]:
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity)
+    return out + npu_chat_models_that_fit(capacity, listed)
 
 
-def npu_chat_models_that_fit(capacity: Any) -> List[str]:
-    """``NPU_MODEL_LADDER`` models this PC's NPU memory holds, KV cache at their
-    floor included; none without an NPU, or one not set up to run them yet."""
+def npu_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
+    """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
+    floor included; none without an NPU, or one not set up to run them yet.
+
+    An optional one needs its id in *listed*, the ids Lemonade lists: an older
+    Lemonade cannot pull it. A ladder model is offered unlisted, since its
+    download installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3396,8 +3544,13 @@ def npu_chat_models_that_fit(capacity: Any) -> List[str]:
     npu = npu_capacity(capacity)
     if npu is None or npu_not_ready_reason(npu):
         return []
+    listed = list(listed or ())
     out = []
-    for model_id in NPU_MODEL_LADDER:
+    for model_id in NPU_OFFERED_MODELS:
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
+            _model_ids_match(model_id, m) for m in listed
+        ):
+            continue
         mr = find_model_requirement(model_id)
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, npu, kv).fits:
@@ -3489,6 +3642,39 @@ def free_memory_shortfall(client, requirement, capacity) -> Optional[str]:
     )
 
 
+def _engine_unavailable_for(client, requirement) -> Optional[str]:
+    """Why this PC can't run *requirement*'s engine, for a ladder model off llama.cpp.
+
+    Lemonade's ``/system-info`` says which GPUs each engine runs on; Loom's
+    lists Strix Halo and Radeon gfx120X only. A default needs a backend
+    Lemonade reports as usable here, not merely none reported as unusable.
+    """
+    from gaia.llm.model_device import recipe_unavailable_reason
+    from gaia.llm.model_server_info import _USABLE_STATES
+
+    recipe = requirement.recipe if requirement else None
+    if recipe in (None, "llamacpp"):
+        return None
+    if client is None:
+        return f"Lemonade has not said whether this PC runs {recipe} models"
+    try:
+        info = client.get_system_info()
+    except LemonadeClientError as e:
+        return f"Lemonade did not say whether this PC runs {recipe} models: {e}"
+    reason = recipe_unavailable_reason(recipe, info)
+    if reason:
+        return reason
+    recipes = info.get("recipes") if isinstance(info, dict) else None
+    entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+    backends = entry.get("backends") if isinstance(entry, dict) else None
+    if isinstance(backends, dict) and any(
+        isinstance(b, dict) and b.get("state") in _USABLE_STATES
+        for b in backends.values()
+    ):
+        return None
+    return f"this Lemonade reports no {recipe} backend for this PC"
+
+
 def ladder_verdict(
     client, model_id: str, capacity, judge_free_memory: bool = True
 ) -> Tuple[Optional[bool], Optional[str]]:
@@ -3511,6 +3697,9 @@ def ladder_verdict(
     too_old = lemonade_too_old_for(client, model_id)
     if too_old:
         return False, too_old
+    engine = _engine_unavailable_for(client, mr)
+    if engine:
+        return False, engine
     if above_gemma(model_id) and not capacity.on_gpu:
         # A product rule, not a fit rule: a CPU-only PC could hold it in RAM
         # but runs it too slowly to be the default.
@@ -4298,7 +4487,7 @@ def _unknown_user_model_message(model_id: str) -> str:
     return (
         f"Can't download '{model_id}': GAIA doesn't know where it comes from. "
         "Add it from its Hugging Face link, then download it: in the Agent UI "
-        "use Settings > Agent & model > Add a model from Hugging Face; in the terminal "
+        "use Settings > Model provider > Add a model from Hugging Face; in the terminal "
         "app use /provider, choose Local, then ctrl+a."
     )
 
@@ -6302,7 +6491,7 @@ class LemonadeClient:
             self.log.warning(
                 f"The restarted Lemonade Server still lists no {provider} models; "
                 f"reconnect {provider} in the TUI's /provider panel or the Agent "
-                "UI's Settings > Agent & model."
+                "UI's Settings > Model provider."
             )
         return bool(usable)
 
@@ -6582,8 +6771,10 @@ class LemonadeClient:
                 return model.get("recipe")
         return None
 
-    def _users_llamacpp_args(self, model_name: str) -> Optional[str]:
-        """The llama.cpp args the user saved for *model_name*, read fresh.
+    def _saved_llamacpp_options(
+        self, model_name: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """The user's saved llama.cpp args and backend for *model_name*, read fresh.
 
         Fresh because the user may have saved them since this client last
         listed the catalog. Sending args replaces the saved ones for the load.
@@ -6604,8 +6795,8 @@ class LemonadeClient:
             ) from e
         for entry in catalog.get("data", []):
             if _model_ids_match(entry.get("id"), model_name):
-                return users_llamacpp_args(entry)
-        return None
+                return users_llamacpp_args(entry), saved_llamacpp_backend(entry)
+        return None, None
 
     def slot_count(self, model_name: str) -> int:
         """How many llama.cpp slots the loaded *model_name* serves.
@@ -6916,14 +7107,27 @@ class LemonadeClient:
 
         return any(phrase in error_message for phrase in self._CORRUPT_DOWNLOAD_PHRASES)
 
+    # Phrases that signal a deterministic CLI argument rejection by llama-server
+    # (e.g. ``--override-tensor token_embd=Vulkan0`` when no Vulkan0 buffer exists).
+    # Never transient: retrying the same flags wastes backoff time.
+    _CLI_ARG_LOAD_PHRASES = (
+        "error while handling argument",
+        "unknown buffer type",
+    )
+
+    def _is_cli_arg_load_error(self, error: Union[str, Dict, Exception]) -> bool:
+        """Check whether llama-server rejected a CLI argument deterministically."""
+        error_info = self._extract_error_info(error)
+        error_message = (error_info.get("message") or "").lower()
+        return any(phrase in error_message for phrase in self._CLI_ARG_LOAD_PHRASES)
+
     def _is_transient_load_error(self, error: Union[str, Dict, Exception]) -> bool:
         """Check whether a load failure is a transient backend-startup fault.
 
-        See :attr:`_TRANSIENT_LOAD_PHRASES`. A corrupt-download failure is
-        explicitly excluded so the destructive repair path always wins over a
-        plain retry.
+        See :attr:`_TRANSIENT_LOAD_PHRASES`. Corrupt-download and deterministic
+        CLI argument errors are explicitly excluded so they never waste retries.
         """
-        if self._is_corrupt_download_error(error):
+        if self._is_corrupt_download_error(error) or self._is_cli_arg_load_error(error):
             return False
         error_info = self._extract_error_info(error)
         error_message = (error_info.get("message") or "").lower()
@@ -7292,6 +7496,8 @@ class LemonadeClient:
                 url, request_data, timeout, model_name, min(load_retries, 1)
             )
         except Exception as e:
+            # Deterministic CLI arg errors are not transient and raise immediately;
+            # GAIA no longer adds Vulkan0 to embedders, so only explicit caller args reach here.
             if not self._is_transient_load_error(e):
                 raise
             backend = request_data.get("llamacpp_backend") or "default"
@@ -10939,7 +11145,7 @@ class LemonadeClient:
         call_ledger.note_memory_check(
             model_name,
             window=window,
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             fits=None if verdict is None else verdict.fits,
             reason=None if verdict is None else verdict.reason,
         )
@@ -11087,6 +11293,7 @@ class LemonadeClient:
 
         managed_embedder = manages_embedder_backend(model_name)
         users_args: Optional[str] = None
+        saved_backend: Optional[str] = None
         recipe: Optional[str] = None
         gaia_chat_args = False
         # An embedder load saves its options; never save the chat flags.
@@ -11112,7 +11319,7 @@ class LemonadeClient:
             if recipe == "llamacpp":
                 # Unlike the recipe, this read failing raises: guessing could
                 # send GAIA's flags over the user's own.
-                users_args = self._users_llamacpp_args(model_name)
+                users_args, saved_backend = self._saved_llamacpp_options(model_name)
                 if users_args:
                     self.log.info(
                         f"Loading {model_name} with the llama.cpp arguments saved "
@@ -11164,11 +11371,11 @@ class LemonadeClient:
             # A save replaces the model's whole entry, so one the user
             # configured is left alone whatever the caller asked for.
             save_options = False
-        # Only GAIA's own flag sets: a caller's explicit args are sent unchanged.
-        if not users_args and (
-            gaia_chat_args or llamacpp_args == EMBEDDER_LLAMACPP_ARGS
-        ):
-            backend = request_data.get("llamacpp_backend")
+        # Only GAIA's own chat flag sets: embedders are tiny and never need
+        # --override-tensor token_embd=Vulkan0 (which fails with unknown buffer
+        # type when Vulkan0 isn't exposed), and callers' explicit args stay as-is.
+        if not users_args and gaia_chat_args:
+            backend = request_data.get("llamacpp_backend") or saved_backend
             if (
                 (backend is None or backend == "vulkan")
                 and model_name.lower().removeprefix("user.")
@@ -11343,6 +11550,24 @@ class LemonadeClient:
                         f"Failed to load {model_name}: {original_error}. "
                         f"{_embedder_on_cpu_remedy(model_name)}"
                     ) from e
+                if not isinstance(e, LemonadeAuthError) and self._is_cli_arg_load_error(
+                    e
+                ):
+                    # Deterministic CLI arg rejection: lead with the flag hint, not GPU-crash advice.
+                    engine_hint = _untested_engine_hint(
+                        recipe or self._known_recipe(model_name)
+                    )
+                    message = (
+                        f"Failed to load {model_name}: {original_error}."
+                        f"{_load_args_hint(llamacpp_args, users_args)}"
+                        f"{_chosen_backend_hint(chosen_backend)}"
+                        f"{engine_hint}"
+                    )
+                    _remember_crashed_load(
+                        _crashed_load_key(self.base_url, request_data, users_args),
+                        message,
+                    )
+                    raise LemonadeClientError(message) from e
                 if self._is_transient_load_error(e):
                     # Outlived any retries, so name the likely cause.
                     engine_hint = _untested_engine_hint(

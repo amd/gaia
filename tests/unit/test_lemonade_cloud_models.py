@@ -815,6 +815,23 @@ def test_side_request_reaches_lemonade_with_thinking_off(monkeypatch, stream):
                 "reasoning_effort": None,
             },
         ),
+        # So does HY4 Flash, by its short or its listed id.
+        (
+            "fireworks.hy4-flash",
+            {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": None,
+            },
+        ),
+        (
+            "fireworks.accounts/fireworks/models/hy4-flash",
+            {
+                "chat_template_kwargs": {"enable_thinking": False},
+                "reasoning_effort": None,
+            },
+        ),
+        # HY4 on the AMD gateway is untried: an unknown field could be a 400.
+        ("amd.HY4-Flash", {"reasoning_effort": None}),
         # The AMD gateway's DeepSeek is the default cheap model: keep it off too.
         (
             "amd.DeepSeek-V4.1-Flash",
@@ -858,14 +875,19 @@ def test_side_request_to_an_added_provider_carries_no_template_kwargs(
 
 
 @pytest.mark.parametrize(
-    "model", ["fireworks.deepseek-v4p1-flash", "amd.DeepSeek-V4.1-Flash"]
+    "model",
+    [
+        "fireworks.deepseek-v4p1-flash",
+        "amd.DeepSeek-V4.1-Flash",
+        "fireworks.hy4-flash",
+    ],
 )
 @pytest.mark.parametrize("stream", [False, True])
-def test_side_request_to_a_known_deepseek_turns_thinking_off(
+def test_side_request_to_a_model_with_the_switch_turns_thinking_off(
     monkeypatch, stream, model
 ):
-    """Fireworks and the AMD gateway accept the switch; the gateway's DeepSeek
-    is the default cheap model, so its side calls must keep thinking off."""
+    """Left on, a chat title can spend its whole budget thinking and come back
+    empty, which Lemonade answers with HTTP 500."""
     body = _sent_body(monkeypatch, model, stream, **no_thinking_kwargs(model))
     assert body["chat_template_kwargs"] == {"enable_thinking": False}
     assert "reasoning_effort" not in body

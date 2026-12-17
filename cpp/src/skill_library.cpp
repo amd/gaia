@@ -39,14 +39,20 @@ namespace gaia {
 
 namespace {
 
-// Mirrors Python's skill_catalog.CATALOG_HEADER in intent.
+// Python's skill_catalog.CATALOG_HEADER; loaded skills follow it as "==== SKILL: <name> ..." blocks.
 constexpr const char* kCatalogHeader =
     "==== SKILLS ====\n"
-    "Installed skills. Each carries instructions for a kind of work. Call load_skill "
-    "for every skill whose description matches any part of the request before you "
-    "start that part, then follow its instructions.";
+    "Installed skills. Each carries instructions for a kind of work; some "
+    "pre-approve a CLI (such as gh). Never refuse its commands as unloaded or "
+    "missing: load the skill and check. Skills combine: "
+    "call load_skill for EVERY skill whose description matches any part of the "
+    "request — what it reads (files, data, logs, notes, the web) and what it "
+    "produces (a deck, workbook, document, report). When several match, load "
+    "each one before starting, even if they overlap — also when you realise it "
+    "partway through. A skill whose instructions follow below is loaded; do not load it again.";
 
-constexpr size_t kCatalogDescriptionChars = 240;
+// Same number as Python's CATALOG_DESCRIPTION_CHARS, but counted in bytes: non-ASCII text cuts sooner.
+constexpr size_t kCatalogDescriptionChars = 480;
 
 std::string executableDir() {
 #ifdef _WIN32
@@ -634,6 +640,30 @@ void SkillLibrary::refresh() {
     }
 }
 
+std::string SkillLibrary::toolsNotice(const Skill& skill) const {
+    // Skills name the Python agent's tools; these do the same job here under another name.
+    static const std::set<std::string> kRenamed = {
+        "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
+        "run_python", "search_web", "fetch_page", "search_code_index"};
+    std::string names;
+    if (registry_) {
+        for (const auto& tool : skill.gaia.toolsRequired) {
+            if (kRenamed.count(tool) || registry_->hasTool(tool)) continue;
+            names += (names.empty() ? "" : ", ") + tool;
+        }
+    }
+    std::string notice = skill.missingToolsNotice();
+    if (names.empty()) return notice;
+    if (!notice.empty()) notice += "\n\n";
+    return notice + "IMPORTANT: these instructions name tools that do not exist in this agent: " + names +
+           ". If one of your own tools does the same job, use it. Otherwise that step can't run: don't look "
+           "on this computer for the tool or for another program to stand in for it, and don't install one. "
+           "Do the part you can. If the request itself needs a missing tool, stop there and say in a "
+           "sentence or two what you can't do here, and that GAIA's Full-featured agent may be able to: they "
+           "can switch to it from the agent menu under the message box in the app, or with /agent in the "
+           "terminal app.";
+}
+
 std::string SkillLibrary::renderPrompt() const {
     std::ostringstream out;
     bool any = false;
@@ -653,6 +683,8 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
+        const std::string notice = toolsNotice(skill);
+        if (!notice.empty()) out << notice << "\n\n";
         out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
@@ -698,12 +730,14 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
+    registry_ = &registry;
     ToolInfo list;
     list.name = "list_skills";
     list.description =
         "List the skills installed on this machine (name, description, where it is installed, "
         "loaded or not), plus any SKILL.md that failed to parse.";
     list.policy = ToolPolicy::ALLOW;
+    list.usesWorkingFolder = false;
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
@@ -726,6 +760,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         "the skill covers, then follow the instructions.";
     load.parameters = {{"name", ToolParamType::STRING, true, "Skill name, as listed."}};
     load.policy = ToolPolicy::ALLOW;
+    load.usesWorkingFolder = false;
     load.callback = [this](const json& args) -> json {
         const std::string name = args.value("name", "");
         Skill s;
@@ -739,18 +774,14 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             std::lock_guard<std::mutex> lock(loadedMutex_);
             opened_.insert(s.directory());
         }
+        // Ahead of the instructions, so "call X first" is not read as an order to follow.
+        const std::string notice = toolsNotice(s);
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
-                    {"instructions", s.body}};
+                    {"instructions", notice.empty() ? s.body : notice + "\n\n" + s.body}};
         if (learned) out["learned_changes"] = learned;
-        if (!s.isInstructionOnly()) {
-            out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
-                          "), which need the Python GAIA runtime. Follow the instructions with "
-                          "the tools you have.";
-        }
         return out;
     };
     registry.registerTool(std::move(load));
@@ -993,6 +1024,25 @@ std::vector<std::string> SkillLibrary::loadedDirectories() const {
         if (seen.insert(dir).second) out.push_back(dir);
     }
     return out;
+}
+
+bool SkillLibrary::grantsBinary(const std::string& binary) const {
+    const std::string wanted = "shell:execute:" + binary;
+    const auto grants = [&wanted](const Skill& s) {
+        if (s.readOnly || (s.root != "agent-bundled" && s.root != "user") || s.securityTier() == "experimental") {
+            return false;
+        }
+        return std::any_of(s.gaia.permissions.begin(), s.gaia.permissions.end(),
+                           [&wanted](const std::string& p) { return gaia::detail::trimAllSpace(p) == wanted; });
+    };
+    std::lock_guard<std::mutex> lock(loadedMutex_);
+    for (const auto& [name, skill] : loaded_) {
+        if (grants(skill)) return true;
+    }
+    for (const auto& [name, skill] : skills_) {
+        if (opened_.count(skill.directory()) && grants(skill)) return true;
+    }
+    return false;
 }
 
 std::string SkillLibrary::loadedVersion(const std::string& name) const {

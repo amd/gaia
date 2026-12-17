@@ -129,6 +129,19 @@ TEST(MemoryStoreTest, SensitiveEntriesStayOutOfDefaultListings) {
     EXPECT_EQ(m.recall("dentist", "", 10, true).size(), 1u);
 }
 
+// Said again as private, a memory already saved becomes private; said again plainly, it stays so.
+TEST(MemoryStoreTest, RememberingAFactAgainAsSensitiveMakesItSensitive) {
+    MemoryStore m(":memory:");
+    const std::string id = m.remember("My bike lock code is 4471");
+    ASSERT_EQ(m.recall("bike lock").size(), 1u);
+    EXPECT_EQ(m.remember("My bike lock code is 4471", "fact", "cycling", "", true), id);
+    EXPECT_TRUE(m.recall("bike lock").empty());
+    EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "its new domain is searchable";
+    EXPECT_EQ(m.remember("My bike lock code is 4471"), id);
+    EXPECT_TRUE(m.recall("bike lock").empty()) << "never lowered";
+    EXPECT_EQ(m.recall("cycling", "", 10, true).size(), 1u) << "a domain not given is kept";
+}
+
 // A memory marked sensitive reaches the model only when the user's own message this turn asks
 // for it; nothing the model passes can list it.
 TEST(MemoryStoreTest, ASensitiveMemoryIsListedOnlyWhenTheUsersMessageAsksForIt) {
@@ -975,6 +988,15 @@ TEST(MemoryStoreTest, OnlyARealRequestCountsAsAskingToForget) {
     for (const char* text : {"", "Tell me a joke", "Did my address change?", "Don't change my address",
                              "Remember I like tea"}) {
         EXPECT_FALSE(MemoryStore::asksToChangeMemory(text)) << text;
+    }
+}
+
+TEST(MemoryStoreTest, AVeryLongLineIsReadForWhatItAsks) {
+    for (const std::string& line : {std::string(300000, 'a'), std::string(300000, ' ') + "x"}) {
+        EXPECT_TRUE(MemoryStore::asksToForget(line + ".\nForget my old address!!")) << line.size();
+        EXPECT_FALSE(MemoryStore::asksToForget(line)) << line.size();
+        EXPECT_TRUE(MemoryStore::copiedFromMaterial("Payments go to Kontoinhaber Muster", line,
+                                                    "Payments go to Kontoinhaber Muster"));
     }
 }
 
@@ -1876,7 +1898,7 @@ TEST(MemoryStoreTest, AFactIsWrittenAsThePythonStoreWritesOne) {
     Database raw(db.string());
     auto v = raw.prepare("SELECT MAX(version) FROM schema_version");
     ASSERT_TRUE(v.step());
-    EXPECT_EQ(v.columnInt(0), 8) << "a new store is stamped with the Python schema version";
+    EXPECT_EQ(v.columnInt(0), 9) << "a new store is stamped with the Python schema version";
     auto s = raw.prepare(
         "SELECT k.id, k.source, k.confidence, k.context, k.due_at, k.created_at FROM knowledge k "
         "JOIN knowledge_fts f ON k.rowid = f.rowid WHERE knowledge_fts MATCH 'vet'");

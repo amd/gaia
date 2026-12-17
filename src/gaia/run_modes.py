@@ -21,6 +21,15 @@ Switching a mode picks that mode's chat model, which writes ``last_model``, the
 key the Agent UI, the agent sidecar, ``gaia -p``, schedules and the TUI reopen
 on. An install with no ``run_mode`` needs no migration: its mode is read off
 the model it already runs.
+
+The Agent UI splits Cloud in two, by who answers: the **AMD LLM Gateway**
+(``amd.`` models) and **Cloud**, the third-party providers. Both are the
+``cloud`` run mode on disk, so the TUI, the CLI and older GAIA versions read
+them as before. ``run_profiles["cloud"]`` holds the last remote model of
+either kind; ``remote_profiles`` keeps the other kind's model, so switching
+between the two reopens each on its own::
+
+    "remote_profiles": {"cloud": {"chat": "fireworks.glm-5p3-flash"}}
 """
 
 from __future__ import annotations
@@ -33,6 +42,17 @@ CLOUD = "cloud"
 MODES = (LOCAL, CLOUD)
 
 CHAT = "chat"
+
+#: The Agent UI's split of Cloud: the AMD LLM Gateway, or a third-party provider.
+GATEWAY = "gateway"
+REMOTE_KINDS = (GATEWAY, CLOUD)
+#: The modes the Agent UI shows, in its order.
+VIEW_MODES = (LOCAL, GATEWAY, CLOUD)
+
+GATEWAY_PROVIDER = "amd"
+#: The gateway's chat model until the user picks another. Kept equal to the first of
+#: ``gateway.PREFERRED_MODEL_HINTS``.
+GATEWAY_DEFAULT = "amd.DeepSeek-V4.1-Flash"
 
 #: The provider Cloud uses unless the user picks a model from another one.
 CLOUD_PROVIDER = "fireworks"
@@ -97,6 +117,104 @@ def check_profiles(value: Any, where: str) -> Dict[str, Dict[str, str]]:
     return value
 
 
+def check_view_mode(mode: Any) -> str:
+    """*mode* when it names a mode the Agent UI shows, else raise with them."""
+    if mode not in VIEW_MODES:
+        raise RunModeError(
+            f"{mode!r} is not a run mode. Choose one of: {', '.join(VIEW_MODES)}."
+        )
+    return mode
+
+
+def check_remote_profiles(value: Any, where: str) -> Dict[str, Dict[str, str]]:
+    """*value* when it is a well-formed ``remote_profiles`` block, else raise."""
+    ok = isinstance(value, dict) and all(
+        kind in REMOTE_KINDS
+        and isinstance(profile, dict)
+        and all(
+            key == CHAT and isinstance(model, str) and model.strip()
+            for key, model in profile.items()
+        )
+        for kind, profile in value.items()
+    )
+    if not ok:
+        raise RunModeError(
+            f"{where}: 'remote_profiles' must map {' or '.join(REMOTE_KINDS)} to "
+            f'{{"chat": "<model id>"}}, but it is {value!r}. Fix it by hand, or '
+            "delete the key to go back to each one's default model."
+        )
+    return value
+
+
+def remote_kind(model: str) -> str:
+    """Which half of Cloud a remote *model* is in: the gateway or a third party."""
+    return GATEWAY if model.startswith(f"{GATEWAY_PROVIDER}.") else CLOUD
+
+
+def view_mode_for(model: str, remote: bool) -> str:
+    """The Agent UI mode *model* runs in: Local, AMD LLM Gateway or Cloud."""
+    return remote_kind(model) if remote else LOCAL
+
+
+def default_view_chat(mode: str) -> str:
+    """The chat model the Agent UI's *mode* uses until the user picks another."""
+    return GATEWAY_DEFAULT if check_view_mode(mode) == GATEWAY else default_chat(mode)
+
+
+def view_chat_for(doc: dict, mode: str) -> str:
+    """The chat model switching to the Agent UI's *mode* runs.
+
+    For the two remote kinds, ``run_profiles["cloud"]`` wins when it holds
+    that kind (any client may have written it last); otherwise the kind's
+    ``remote_profiles`` entry, else its default. No cloud profile means Cloud's
+    default was the last remote pick.
+    """
+    if check_view_mode(mode) == LOCAL:
+        return chat_for(doc.get("run_profiles") or {}, LOCAL)
+    shared = saved_chat(doc.get("run_profiles") or {}, CLOUD)
+    if shared and remote_kind(shared) == mode:
+        return shared
+    kept = ((doc.get("remote_profiles") or {}).get(mode) or {}).get(CHAT)
+    return kept or default_view_chat(mode)
+
+
+def save_view_chat(doc: dict, mode: str, model: Optional[str]) -> None:
+    """Set the chat model the Agent UI's *mode* reopens on; None is its default.
+
+    For a remote kind, the shared cloud profile is changed when it stands for
+    that kind, and the kind's ``remote_profiles`` entry otherwise.
+    """
+    check_view_mode(mode)
+    if mode == LOCAL:
+        _set_profiles(doc, with_chat(doc.get("run_profiles") or {}, LOCAL, model))
+        return
+    shared = saved_chat(doc.get("run_profiles") or {}, CLOUD)
+    stands_for = remote_kind(shared) if shared else CLOUD
+    kept = {k: dict(p) for k, p in (doc.get("remote_profiles") or {}).items()}
+    if stands_for == mode:
+        _set_profiles(doc, with_chat(doc.get("run_profiles") or {}, CLOUD, model))
+        kept.pop(mode, None)
+    elif model and not same_model(model, default_view_chat(mode)):
+        kept[mode] = {CHAT: model}
+    else:
+        kept.pop(mode, None)
+    _set_remote_profiles(doc, kept)
+
+
+def _set_profiles(doc: dict, profiles: Dict[str, Dict[str, str]]) -> None:
+    if profiles:
+        doc["run_profiles"] = profiles
+    else:
+        doc.pop("run_profiles", None)
+
+
+def _set_remote_profiles(doc: dict, kept: Dict[str, Dict[str, str]]) -> None:
+    if kept:
+        doc["remote_profiles"] = kept
+    else:
+        doc.pop("remote_profiles", None)
+
+
 def mode_for(remote: bool) -> str:
     """The mode a chat model puts GAIA in: cloud models are Cloud."""
     return CLOUD if remote else LOCAL
@@ -158,11 +276,28 @@ def record_pick(doc: dict, model: str, remote: bool) -> None:
     """
     mode = mode_for(remote)
     doc["run_mode"] = mode
-    profiles = with_chat(doc.get("run_profiles") or {}, mode, model)
-    if profiles:
-        doc["run_profiles"] = profiles
-    else:
-        doc.pop("run_profiles", None)
+    if remote:
+        _keep_other_remote_kind(doc, model)
+    _set_profiles(doc, with_chat(doc.get("run_profiles") or {}, mode, model))
+
+
+def _keep_other_remote_kind(doc: dict, model: str) -> None:
+    """Before *model* takes the shared cloud profile, keep the other kind's model.
+
+    Picking a gateway model after a third-party one (or the other way) would
+    otherwise forget the model the other half of Cloud was on.
+    """
+    kind = remote_kind(model)
+    leaving = saved_chat(doc.get("run_profiles") or {}, CLOUD)
+    # A config from before run profiles holds its cloud model only as last_model.
+    if not leaving and doc.get("last_provider") not in (None, LOCAL):
+        leaving = doc.get("last_model")
+    kept = {k: dict(p) for k, p in (doc.get("remote_profiles") or {}).items()}
+    if leaving and remote_kind(leaving) != kind:
+        kept[remote_kind(leaving)] = {CHAT: leaving}
+    # The shared profile stands for this kind from now on.
+    kept.pop(kind, None)
+    _set_remote_profiles(doc, kept)
 
 
 def capability_rows(mode: str, chat_model: str) -> List[Dict[str, Any]]:
@@ -181,7 +316,7 @@ def capability_rows(mode: str, chat_model: str) -> List[Dict[str, Any]]:
     from gaia.llm.lemonade_client import resolve_default_vision_model
     from gaia.sd.settings import DEFAULT_IMAGE_MODEL
 
-    check_mode(mode)
+    check_view_mode(mode)
     config = GaiaConfig.load()
     vision = resolve_default_vision_model(chat_model)
     creates_images = features_for_model(chat_model).image_generation
@@ -209,7 +344,7 @@ def capability_rows(mode: str, chat_model: str) -> List[Dict[str, Any]]:
                 "place": LOCAL,
                 "model": None if unavailable else model,
                 "unavailable": unavailable,
-                "cloud_note": capability.cloud_note if mode == CLOUD else None,
+                "cloud_note": capability.cloud_note if mode != LOCAL else None,
                 "settings": capability.settings,
             }
         )
@@ -250,7 +385,7 @@ def apply_from_cli(mode: str) -> Tuple[str, bool]:
             if not (recall_key(provider) or env_key(provider)):
                 raise RunModeError(
                     f"Cloud needs a {CLOUD_PROVIDER_NAME} key and none is saved. "
-                    "Add one in the Agent UI under Settings › Agent & model, in "
+                    "Add one in the Agent UI under Settings › Model provider, in "
                     "the TUI with /provider, or set FIREWORKS_API_KEY."
                 )
 

@@ -154,9 +154,15 @@ func failedItem(it ActivityItem) bool {
 	return strings.HasPrefix(strings.ToLower(clean(it.Detail)), "failed")
 }
 
+// approvalDeclined reports whether an approval outcome is a no: the user's
+// own decline, or a run that ended before they answered.
+func approvalDeclined(a string) bool {
+	return strings.HasPrefix(a, "denied") || strings.HasPrefix(a, "declined by you")
+}
+
 // isOpen reports whether an item is the action running right now.
 func isOpen(it ActivityItem) bool {
-	return isStep(it) && !it.Done && !strings.HasPrefix(it.Approval, "denied")
+	return isStep(it) && !it.Done && !approvalDeclined(it.Approval)
 }
 
 // buildEntries turns the activity log into bullets. While the turn runs, the
@@ -291,7 +297,7 @@ func entryState(e workEntry, recovered bool) string {
 	switch {
 	case last.Approval == approvalWaiting:
 		return "live"
-	case strings.HasPrefix(last.Approval, "denied"):
+	case approvalDeclined(last.Approval):
 		return "calm"
 	case !last.Done:
 		// No result yet: still running, or — once the turn is over — cut short.
@@ -501,7 +507,7 @@ func namesList(items []ActivityItem) string {
 // not settled yet reads "error: <reason>", and one a later run of the same call
 // recovered reads "error, retried: <reason>" (calmDetail).
 func failureLine(it ActivityItem, standing bool) string {
-	if strings.HasPrefix(it.Approval, "denied") {
+	if approvalDeclined(it.Approval) {
 		return ""
 	}
 	if !standing && it.Recovery != "" {

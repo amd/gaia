@@ -132,9 +132,12 @@ def test_release_binaries_are_tested_on_every_platform_they_ship_to():
 
 def test_the_unit_and_chaos_tests_cover_every_desktop_os():
     job = _job("build_cpp.yml", "build-and-test")
-    assert {"ubuntu-latest", "windows-latest", "macos-latest"} <= _matrix_values(
-        job, "os"
-    )
+    assert {
+        "ubuntu-latest",
+        "windows-latest",
+        "windows-2022",  # the compiler the build docs name
+        "macos-latest",
+    } <= _matrix_values(job, "os")
 
 
 def test_a_cpp_change_triggers_both_workflows():
@@ -444,6 +447,55 @@ def test_the_hardware_lane_tests_the_gaiacpp_its_tag_built():
     # build_agents.yml must build every tag this lane runs on.
     assert "v*" in _triggers("build_agents.yml")["push"]["tags"]
     _loud(job, step)
+
+
+@pytest.mark.parametrize(
+    "workflow, jobs",
+    [
+        ("test_agent_ui_setup_hw.yml", {"setup": "win32-x64"}),
+        ("test_npu_agent_chat.yml", {"windows": "win32-x64", "linux": "linux-x64"}),
+    ],
+)
+def test_cold_setup_checks_install_the_gaiacpp_this_commit_built(workflow, jobs):
+    """A tag's run starts before its release has gaiacpp (#10618)."""
+    from gaia.daemon.sidecars import gaiacpp_fetch
+
+    fetched = _job(workflow, "gaiacpp")
+    step = fetched["steps"][_running(fetched, FETCH)]
+    assert '--sha "$TAG_SHA"' in step["run"] and "--wait-minutes" in step["run"]
+    assert (
+        step["env"]["TAG_SHA"] == "${{ github.ref_type == 'tag' && github.sha || '' }}"
+    )
+    assert gaiacpp_fetch.SUMS_NAME in step["run"]
+    # main's newest build must carry this version, or setup refuses it.
+    assert "is_stamped" in step["run"] and "src/gaia/version.py" in step["run"]
+    assert "src/gaia/version.py" in _triggers("build_agents.yml")["push"]["paths"]
+    assert fetched["permissions"]["actions"] == "read"
+    _loud(fetched, step)
+    upload = next(
+        s for s in fetched["steps"] if "upload-artifact" in str(s.get("uses"))
+    )
+    assert upload["with"]["name"] == "gaiacpp-release"
+
+    for name, platform_key in jobs.items():
+        job = _job(workflow, name)
+        assert job["needs"] == "gaiacpp"
+        assert "needs.gaiacpp.result == 'success'" in job["if"]
+        assert gaiacpp_fetch.ASSETS[platform_key] in step["run"]
+        download = next(
+            i
+            for i, s in enumerate(job["steps"])
+            if "download-artifact" in str(s.get("uses"))
+        )
+        assert job["steps"][download]["with"]["name"] == "gaiacpp-release"
+        # Through the download, so setup still checks and installs it as a user's.
+        setup = [
+            i
+            for i, s in enumerate(job["steps"])
+            if gaiacpp_fetch.ASSETS_URL_ENV in s.get("run", "")
+        ]
+        assert len(setup) == 1 and download < setup[0]
+        assert "GAIA_GAIACPP_PATH" not in str(job)
 
 
 def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():

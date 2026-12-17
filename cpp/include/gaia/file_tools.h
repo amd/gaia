@@ -7,8 +7,10 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 #include "gaia/export.h"
@@ -28,8 +30,18 @@ GAIA_API std::string utf16ToUtf8(const std::string& raw);
 /// Text as file_read shows it: UTF-16 and Western Windows-1252 decoded to UTF-8, anything else as is.
 GAIA_API std::string decodeLegacyText(const std::string& raw);
 
+/// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are. Returns how many.
+GAIA_API size_t repairLegacyBytes(std::string& text);
+
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
+
+/// The folders of a PATH value, in order. Windows drops an empty entry and the quotes around one;
+/// elsewhere an empty entry is the working folder.
+GAIA_API std::vector<std::string> searchPathFolders(const std::string& pathList);
+
+/// The extensions Windows runs a program by, as PATHEXT lists them (";"-separated).
+GAIA_API std::string programExtensions();
 
 /// cmd.exe runs a git.bat in the current folder before the real git: true when `target`'s
 /// extension is one of `pathext` (";"-separated) and a program of its name is in a folder
@@ -44,10 +56,16 @@ GAIA_API bool landsWhereCodeRuns(const std::filesystem::path& resolved);
 
 /// Why the agent may never write `path`, or "" when it may: a file that runs on its own later
 /// (a shell or PowerShell profile, .gitconfig, crontab, anything in a .git folder, an autostart,
-/// systemd user, LaunchAgents or Startup folder) or one that decides what GAIA may do (its
-/// config, policy, MCP servers, permissions, skills and connectors, and gaiacpp's settings
-/// file). Judged as written and once links are resolved. No approval or Full access lifts it.
+/// systemd user, LaunchAgents or Startup folder), anything in GAIA's home (~/.gaia, GAIA_HOME,
+/// GAIA_CONFIG_DIR) outside its documents, chat, screenshots and eval folders, gaiacpp's settings
+/// file, or a system folder on the Python agent's list (Windows, Program Files, /etc, /usr/bin,
+/// ~/.ssh and the like). Judged as written and once links are resolved. No approval or Full
+/// access lifts it.
 GAIA_API std::string protectedWriteReason(const std::string& path);
+
+/// The folder of GAIA's own or of the system that `path` lies in, links followed: the folder
+/// part of the write guard above. "" when it is in neither.
+GAIA_API std::string protectedFolderOf(const std::string& path);
 
 /// Tracks the content hash of every file an agent has read, so a later write
 /// can tell "the model is editing what it saw" from "the file moved under it".
@@ -142,6 +160,26 @@ private:
     static Impl& impl();
 };
 
+/// Lets a long tool give back the process's working folder once it no longer reads it. A host that
+/// runs tools under one working-folder lock (the multi-chat sidecar) keeps one alive for the call;
+/// file_search calls release() once its paths are absolute, so other chats go on while it walks.
+/// Scopes nest: an empty one keeps a tool run inside another tool from giving back the outer lock.
+class GAIA_API WorkingFolderHandoff {
+public:
+    explicit WorkingFolderHandoff(std::function<void()> release);
+    ~WorkingFolderHandoff();
+
+    /// Runs the release of the scope alive on this thread, at most once. Nothing when there is none.
+    static void release();
+
+    WorkingFolderHandoff(const WorkingFolderHandoff&) = delete;
+    WorkingFolderHandoff& operator=(const WorkingFolderHandoff&) = delete;
+
+private:
+    std::function<void()> release_;
+    std::function<void()>* previous_;
+};
+
 /// Pre-built file I/O tool callbacks for agents.
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///
@@ -202,12 +240,19 @@ public:
     /// file_search: Search for files by glob pattern and/or content pattern.
     /// Args: {"pattern": string, "path"?: string, "content_pattern"?: string, "max_results"?: int}
     /// Returns: {"matches": [{"path": string, "line"?: int, "context"?: string}],
-    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int}
+    ///           "total": int, "ignored_skipped": int, "credential_files_skipped"?: int,
+    ///           "incomplete"?: true, "note"?: string}
     /// Paths excluded by `.gitignore` (and `.git/` itself) are skipped and
     /// counted in ignored_skipped, so a thin result set is explained rather
     /// than mysterious.
+    /// Stop (a CommandCancelScope on the calling thread) or `timeLimit` ends the walk; the
+    /// matches found so far come back with "incomplete" and a note saying which ended it.
+    /// The walk runs on absolute paths after a WorkingFolderHandoff::release().
     /// On error: {"error": string}
-    static ToolInfo fileSearch();
+    static ToolInfo fileSearch(std::chrono::milliseconds timeLimit = kFileSearchTimeLimit);
+
+    /// How long one file_search may walk before it returns what it found.
+    static constexpr std::chrono::milliseconds kFileSearchTimeLimit{60000};
 
     /// The grant family file_write and file_edit share: "always" on one covers the other.
     static constexpr const char* kFileChangeFamily = "file_change";
@@ -223,7 +268,7 @@ private:
     static json doFileRead(const json& args);
     static json doFileWrite(const json& args);
     static json doFileEdit(const json& args);
-    static json doFileSearch(const json& args);
+    static json doFileSearch(const json& args, std::chrono::milliseconds timeLimit);
 };
 
 } // namespace gaia

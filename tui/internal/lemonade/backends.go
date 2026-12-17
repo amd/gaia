@@ -33,8 +33,10 @@ func RecipeUntested(m Model) bool {
 // UntestedBackendTag is the Agent UI's tag for such a model (setup.label.untestedBackend).
 const UntestedBackendTag = "Untested backend"
 
-// BackendUntested reports a row whose model runs on an engine GAIA hasn't tested.
-func (e Entry) BackendUntested() bool { return RecipeUntested(e.Model) }
+// BackendUntested reports a row whose model runs on an engine GAIA hasn't
+// tested. A recommendation is a model GAIA's evals cover, such as Qwen4's Loom
+// build, so it is tested on its own engine.
+func (e Entry) BackendUntested() bool { return RecipeUntested(e.Model) && e.Recommended == nil }
 
 // ExperimentalBackends reads experimental_backends from config.json under the
 // shared lock. Absent, unreadable or not a boolean all mean off.

@@ -1687,7 +1687,7 @@ def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
     out, err = capsys.readouterr()
     assert json.loads(out)["is_error"] is True
     assert "set to run gaiacpp" in err
-    assert "Settings › Agent & model" in err
+    assert "Settings › Agent" in err
     assert "gaia config set flagship_agent gaiapy" in err
     assert relay == []
     downloads.assert_not_called()

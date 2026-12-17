@@ -378,6 +378,19 @@ export function detachTurn(sessionId: string): void {
     writeTurn(sessionId, pendingConfirmation ? { ...IDLE_TURN, pendingConfirmation } : null);
 }
 
+/** Lets go of every chat, as when the phone moves to another PC: nothing more of theirs is read or kept. */
+export function dropAllTurns(): void {
+    for (const sessionId of [...runs.keys()]) {
+        runs.get(sessionId)?.view.abort();
+        finishRun(sessionId);
+    }
+    for (const stop of [...awaitingReply.values()]) stop();
+    // A chat screen behind another route is frozen, so its own clean-up may come much later.
+    for (const listener of foregroundListeners.values()) listener.remove();
+    foregroundListeners.clear();
+    useChatStreamStore.setState({ turns: {}, resolved: {} });
+}
+
 function subscribe(deps: ChatStreamDeps, sessionId: string): () => void {
     const first = !subscribers.has(sessionId);
     subscribers.set(sessionId, (subscribers.get(sessionId) ?? 0) + 1);

@@ -111,6 +111,9 @@ from gaia.agents.base.denied_effects import (
     Denial,
     DeniedEffects,
     Effect,
+    absent_program,
+    is_bare_acknowledgement,
+    is_bare_yes,
     render_call,
 )
 from gaia.agents.base.errors import format_execution_trace
@@ -1001,13 +1004,44 @@ def _argument_shape(name: str, param: inspect.Parameter) -> str:
 
 #: Put on a call the user declined: that action is off, the task is not.
 DECLINED_HINT = (
-    "The user declined this one call, not the tool and not the task. Do not "
-    "repeat it or reword it: the same command, script, or change to the same "
-    "file through another tool is the same call. Carry on with the task by a "
-    "different, legitimate means (another tool, a loaded skill's tool, reading "
-    "the files directly), and say in your answer what you could not do. If "
-    "nothing else can do the job, tell the user what you need and why."
+    "The user declined this one call, not the tool and not the task. Say so "
+    "in plain words in your answer: you did not run it because the user said "
+    "no, not that it was denied, blocked, failed, or stopped by a GAIA rule. "
+    "Do not repeat it or reword it: the same command, script, or change to "
+    "the same file through another tool is the same call. Carry on with the "
+    "task by a different, legitimate means (another tool, a loaded skill's "
+    "tool, reading the files directly), and say in your answer what you "
+    "could not do. If nothing else can do the job, tell the user what you "
+    "need and why, and ask only about this exact call."
 )
+
+
+def _declined_reapproval_hint(tool_name: str, tool_args: Any) -> str:
+    """The way back the user is offered for a call they just declined.
+
+    One answerable question about the exact call, unless a cheap fact
+    settles it first: a program a PATH lookup cannot find will not run
+    however the user answers, so that is said instead of asking again.
+    """
+    rendered = render_call(
+        tool_name, tool_args if isinstance(tool_args, dict) else None
+    )
+    missing = absent_program(tool_name, tool_args)
+    if missing:
+        return (
+            f" Cheap check before offering it again: `{missing}` is not "
+            "installed on this machine (it is not on PATH), so "
+            f"`{rendered}` cannot run here. Do not offer to run it again; "
+            f"tell the user plainly that `{missing}` is not installed on "
+            "this machine."
+        )
+    return (
+        " If nothing else can do the job, end your answer by asking the "
+        "user one question about this exact call: Run it now? Reply yes "
+        f"and I will put exactly `{rendered}` to you again, and run it "
+        "only if you approve it there. Ask only about that call, and say "
+        "plainly that you did not run it because the user said no."
+    )
 
 
 class _Rerun(NamedTuple):
@@ -4568,6 +4602,9 @@ Do NOT wrap conversational replies in JSON.
         self._denied_effects = DeniedEffects()
         # Exact calls the user declined; kept for the chat, not reset per turn.
         self._declined_calls = DeclinedCalls()
+        # The most recent declined call a bare yes may still take back.
+        # Spent by the next user message, whatever it turns out to be.
+        self._pending_reapproval: Optional[Dict[str, Any]] = None
         # (turn, call) for each approval prompt nobody answered.
         self._expired_calls: set = set()
         # (turn, path) for each access prompt declined or left unanswered.
@@ -9391,7 +9428,7 @@ Do NOT wrap conversational replies in JSON.
             reason = reason_hook(tool_name)
             if reason:
                 return str(reason)
-        return f"Tool '{tool_name}' was denied by the user."
+        return user_denial_message(tool_name)
 
     def _skill_tool_scope(self, tool_name: str) -> Any:
         """Bind a loaded skill's tool to this agent, as its body is when it runs.
@@ -9521,6 +9558,9 @@ Do NOT wrap conversational replies in JSON.
         if conflict is None:
             return None
         denial, effect = conflict
+        # This call, not the declined one, is now what the user would be
+        # asked about, so a bare yes can no longer be spent on the old call.
+        self._pending_reapproval = None
         command = render_call(tool_name, tool_args)
         if denial.refused:
             # No person said no, so no person is asked to lift it.
@@ -9543,7 +9583,8 @@ Do NOT wrap conversational replies in JSON.
                     "was refused earlier in this request. No approval can lift "
                     "that refusal, so do not reach it with another tool, "
                     "command, or script. Tell the user it was not done and "
-                    "that they can do it themselves."
+                    "that they can do it themselves. This refusal is GAIA's "
+                    "own rule, so it must not be reported as anyone's no."
                 ),
             }
         question = self._rerun_question(denial, effect, tool_name, tool_args)
@@ -9587,6 +9628,17 @@ Do NOT wrap conversational replies in JSON.
             denial.who(),
             denial.rendered,
         )
+        if denial.by_user:
+            whose = (
+                "That stop is the user's own no, not a GAIA rule, so do not "
+                "describe it as blocked or refused by GAIA and do not blame "
+                "a policy for it. "
+            )
+        else:
+            whose = (
+                "That stop is GAIA's own limit, not a decision anyone "
+                "made here, so it must not be reported as anyone's no. "
+            )
         return {
             **NOT_EXECUTED,
             "status": "denied",
@@ -9596,11 +9648,11 @@ Do NOT wrap conversational replies in JSON.
             "declined_call": denial.rendered,
             "error": (
                 f"Not run: this {effect.describe()}, which {denial.who()} "
-                f"earlier in this request (`{denial.rendered}` — "
+                f"earlier in this request (`{denial.rendered}`, "
                 f"{denial.reason}). That no is to this one action, whichever "
                 "tool carries it, so do not reach it with another tool, "
                 "command, or script; steps that do something else are still "
-                f"open. {asked}"
+                f"open. {whose}{asked}"
             ),
         }
 
@@ -9612,24 +9664,110 @@ Do NOT wrap conversational replies in JSON.
         return {name: value for name, value in tool_args.items() if name in dedup_key}
 
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
-        """Keep this exact call off the approval card for the rest of the chat."""
+        """Keep this exact call off the approval card for the rest of the chat.
+
+        It is also the call a bare yes may take back: only the most
+        recent decline is kept as that offer, and only until the user's
+        next message.
+        """
         if getattr(self, "_declined_calls", None) is None:
             self._declined_calls = DeclinedCalls()
         self._declined_calls.record(
             tool_name, Agent._call_identity(self, tool_name, tool_args)
         )
+        recent = self._declined_calls.most_recent()
+        if recent is not None:
+            recent_tool, recent_args, rendered = recent
+            self._pending_reapproval = {
+                "tool_name": recent_tool,
+                "tool_args": recent_args,
+                "rendered": rendered,
+            }
 
     def forget_declined_calls(self) -> None:
         """A cleared chat starts with no declined calls, as a new one would."""
         self._declined_calls = DeclinedCalls()
+        self._pending_reapproval = None
 
-    def _lift_declined_calls(self, message: str) -> None:
-        """Let the calls *message* asks for again be put to the user again."""
+    def _consume_declined_reapproval(self, message: str) -> Optional[str]:
+        """Spend the reapproval offer on *message*; return guidance or None.
+
+        Any user message spends it, because this method is called for
+        every user message: a bare yes lifts the exact declined call so
+        it goes to the approval card again, anything else lets the offer
+        lapse. A bare acknowledgement (ok, sure) is a spent offer with
+        no lift, so it returns an empty note that blocks the older lift.
+        A program that is now demonstrably absent is surfaced instead
+        of running or re-asking. A yes never approves anything by
+        itself: the card in the same dispatch is the approval.
+        """
+        pending = getattr(self, "_pending_reapproval", None)
+        if not pending:
+            return None
+        self._pending_reapproval = None
+        if is_bare_acknowledgement(message):
+            return ""
+        if not is_bare_yes(message):
+            return None
+        tool_name = pending["tool_name"]
+        tool_args = pending["tool_args"]
+        rendered = pending["rendered"]
+        declined = getattr(self, "_declined_calls", None)
+        if declined is None or declined.declined(tool_name, tool_args) is None:
+            return None
+        missing = absent_program(tool_name, tool_args)
+        if missing:
+            logger.info(
+                "A bare yes for declined call %s: %s is not installed",
+                rendered,
+                missing,
+            )
+            return (
+                f"GAIA note: the user replied yes to running `{rendered}`, "
+                f"but `{missing}` is not installed on this machine (it is "
+                "not on PATH), so that call cannot run here. Tell the user "
+                f"plainly that `{missing}` is not installed on this "
+                "machine. Do not run the call, do not offer it again, and "
+                "do not ask for approval for it."
+            )
+        declined.pop_exact(tool_name, tool_args)
+        ledger = getattr(self, "_denied_effects", None)
+        if ledger is not None:
+            while True:
+                conflict = ledger.conflict(tool_name, tool_args, by_user_only=True)
+                if conflict is None:
+                    break
+                ledger.denials.remove(conflict[0])
+        logger.info("The user said yes; putting declined call %s back", rendered)
+        return (
+            f"GAIA note: the user replied yes to your question about "
+            f"running `{rendered}`. That yes asks for that exact call "
+            "again, with exactly the arguments shown earlier, and no "
+            f"other call. Call tool `{tool_name}` with exactly those "
+            "arguments now; it will be put to the user for approval "
+            "once more before it runs. "
+            "Do not change the tool, command, or arguments. If GAIA policy "
+            "refuses that exact call, say plainly that GAIA policy refused "
+            "it and do not try another route to it."
+        )
+
+    def _lift_declined_calls(self, message: str) -> Optional[str]:
+        """Let the calls *message* asks for again be put to the user again.
+
+        A bare yes lifts the most recent decline to its card again and
+        returns the guidance for the model; every other re-ask keeps the
+        older lift, which only puts the call to the user again and runs
+        nothing unasked.
+        """
+        note = self._consume_declined_reapproval(message)
+        if note is not None:
+            return note
         declined = getattr(self, "_declined_calls", None)
         if not declined:
-            return
+            return None
         for shown in declined.lift_for(message):
             logger.info("The user asked again for declined call %s", shown)
+        return None
 
     def _repeat_of_declined_call(
         self, tool_name: str, tool_args: Any
@@ -9651,12 +9789,14 @@ Do NOT wrap conversational replies in JSON.
             "status": "denied",
             "declined_call": shown,
             "already_declined": True,
-            "hint": DECLINED_HINT,
+            "hint": DECLINED_HINT + _declined_reapproval_hint(tool_name, tool_args),
             "error": (
                 f"Not run, and not put to the user again: they declined this "
                 f"exact call (`{shown}`) earlier in this chat. Do not repeat it "
-                "or reword it. Tell the user you did not run it because they "
-                "declined it, and that they can ask you to run it again."
+                "or reword it. Tell the user plainly that you did not run it "
+                "because they said no (declined it), not that it was denied, "
+                "blocked, or stopped by a GAIA rule, and that they can ask "
+                "you to run it again."
             ),
         }
 
@@ -10480,6 +10620,9 @@ Do NOT wrap conversational replies in JSON.
             return {**refusal, **NOT_EXECUTED} if isinstance(refusal, dict) else refusal
 
         # The very call the user just said no to is not put to them again.
+        # A bare yes lifts it in DeclinedCalls first (see
+        # _consume_declined_reapproval), so a lifted call reaches the
+        # normal confirmation gate below like any other call.
         repeated = Agent._repeat_of_declined_call(self, tool_name, tool_args)
         if repeated is not None:
             return repeated
@@ -10695,8 +10838,10 @@ Do NOT wrap conversational replies in JSON.
                 else:
                     by_user = denied_error == user_denial_message(tool_name)
                     if by_user:
-                        denied["hint"] = DECLINED_HINT + _declined_outside_hint(
-                            self, prompt_args
+                        denied["hint"] = (
+                            DECLINED_HINT
+                            + _declined_outside_hint(self, prompt_args)
+                            + _declined_reapproval_hint(tool_name, tool_args)
                         )
                         if rerun_of:
                             # The model asked to run, another way, what the
@@ -10712,8 +10857,9 @@ Do NOT wrap conversational replies in JSON.
                                 f"way, which the user had already declined "
                                 f"(`{declined}`), and they said no to this "
                                 "too. Do not reach it with another tool, "
-                                "command, or script; tell the user what is "
-                                "blocked and what you can do without it."
+                                "command, or script; tell the user plainly "
+                                "what you did not run because they said no "
+                                "and what you can do without it."
                             )
                     # "Nothing could ask" is not a no; anything else counts as one.
                     unasked = getattr(self.console, "confirmation_unattended", None)
@@ -12736,10 +12882,43 @@ Do NOT wrap conversational replies in JSON.
         """
         history = getattr(self, "conversation_history", None) or []
         if self.resend_reasoning_across_requests:
-            return list(history)
-        return [
-            {k: v for k, v in m.items() if k != "reasoning_content"} for m in history
-        ]
+            messages = list(history)
+        else:
+            messages = [
+                {k: v for k, v in m.items() if k != "reasoning_content"}
+                for m in history
+            ]
+        for index, message in enumerate(messages):
+            calls = message.get("tool_calls")
+            if message.get("role") != "assistant" or not isinstance(calls, list):
+                continue
+            repaired_calls = []
+            changed = False
+            for call in calls:
+                function = call.get("function") if isinstance(call, dict) else None
+                if not isinstance(function, dict):
+                    repaired_calls.append(call)
+                    continue
+                arguments = function.get("arguments")
+                if isinstance(arguments, dict):
+                    replacement = json.dumps(arguments, ensure_ascii=False)
+                elif isinstance(arguments, str) and arguments:
+                    try:
+                        parsed = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        parsed = None
+                    replacement = arguments if isinstance(parsed, dict) else "{}"
+                else:
+                    replacement = "{}"
+                if replacement == arguments:
+                    repaired_calls.append(call)
+                    continue
+                changed = True
+                repaired_function = {**function, "arguments": replacement}
+                repaired_calls.append({**call, "function": repaired_function})
+            if changed:
+                messages[index] = {**message, "tool_calls": repaired_calls}
+        return messages
 
     def _build_assistant_message(
         self,
@@ -14806,8 +14985,10 @@ Do NOT wrap conversational replies in JSON.
                 text = pending.get_nowait()
             except queue.Empty:
                 break
-            Agent._lift_declined_calls(self, text)
+            note = Agent._lift_declined_calls(self, text)
             framed = self.FOLLOWUP_PREAMBLE + text
+            if note:
+                framed += f"\n\n{note}"
             # Two dicts, not one shared object: every other append in this loop
             # builds its own, and downstream code edits entries in place.
             messages.append(
@@ -15013,9 +15194,11 @@ Do NOT wrap conversational replies in JSON.
         self._keep_granted_folder()
         session_folder = self._session_folder()
         self._denied_effects = DeniedEffects(session_folder)
-        Agent._lift_declined_calls(
+        reapproval_note = Agent._lift_declined_calls(
             self, getattr(self, "_original_user_input", None) or user_input
         )
+        if reapproval_note:
+            user_input = f"{user_input}\n\n{reapproval_note}"
         self._begin_turn_provenance()
         self._turn_unasked_removals = []
         # Cleared per turn: a trace must never report the previous turn's
@@ -16337,6 +16520,7 @@ Do NOT wrap conversational replies in JSON.
                 )
                 if given_up is not None:
                     final_answer = given_up
+                    loop_break_answer_unprinted = True
                     break
                 if self._console_cancelled():
                     cancelled_by_console = True
@@ -16521,6 +16705,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     messages.append(
                         {
@@ -16617,6 +16802,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -16667,6 +16853,7 @@ Do NOT wrap conversational replies in JSON.
                             steps_taken,
                         )
                         cancelled_by_console = final_answer is None
+                        loop_break_answer_unprinted = True
                         break
                     # The "continue" below asks the LLM to correct itself —
                     # not a fatal top-level failure.
@@ -18384,6 +18571,8 @@ Do NOT wrap conversational replies in JSON.
                         conversation, tool_steps, steps_limit, findings=True
                     ).rstrip()
                 final_answer += f"\n\n{self._closing_failure_note(e, 'The summary of what I found')}"
+                # Nothing has printed it, and a terminal chat shows only what is printed.
+                loop_break_answer_unprinted = True
             else:
                 if cap_answer is None:
                     cancelled_by_console = True

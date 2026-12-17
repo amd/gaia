@@ -110,7 +110,7 @@ def test_gaia_mcp_server_is_gaiacpp_confined_to_the_project():
         assert flag not in args, f"the plugin must not start gaiacpp with {flag}"
 
 
-def test_gaia_subagent_only_runs_gaiacpp_and_keeps_its_approval_gate():
+def test_gaia_subagent_only_runs_gaiacpp_and_adds_no_access_switch():
     agent = REPO_ROOT / "plugins" / "gaia" / "agents" / "gaia.md"
     fields = _frontmatter(agent)
     assert fields["name"] == agent.stem
@@ -121,7 +121,8 @@ def test_gaia_subagent_only_runs_gaiacpp_and_keeps_its_approval_gate():
     assert "gaiacpp -p" in body and "--output-format json" in body
     assert "lemonade-server serve`; that command no longer exists" in body
     assert "Never add `--full-access` or `--yolo`." in body
-    # The narrowest switch comes first: edits alone never need the whole gate lifted.
+    # A plain -p run is unattended already; the switch that narrows it is named first.
+    assert "runs fully unattended" in body
     assert body.index("`--accept-edits`") < body.index(
         "`--dangerously-skip-permissions`"
     )

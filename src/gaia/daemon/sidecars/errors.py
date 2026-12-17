@@ -25,6 +25,8 @@ KIND_NOT_INSTALLED = "not_installed"
 KIND_SERVICE_UNREACHABLE = "service_unreachable"
 KIND_SERVICE_OUTDATED = "service_outdated"
 KIND_NO_RELEASE = "no_release"
+#: A custom build of GAIA (from source or a wheel of your own): no gaiacpp to download.
+KIND_CUSTOM_BUILD = "custom_build"
 KIND_HARNESS_UNAVAILABLE = "harness_unavailable"
 
 

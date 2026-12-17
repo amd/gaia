@@ -106,6 +106,13 @@ def test_render_lists_every_element_with_its_ref():
     assert "Body text here." in out
 
 
+def test_render_names_the_tools_that_act_outside_the_page_block():
+    """Inside the block it would be page data, which the model must not follow."""
+    before, _, _ = render(_snap()).partition("<page_data_")
+    assert "browser_click" in before and "browser_type" in before
+    assert "browser_click" not in render(_snap(elements=[]))
+
+
 def test_render_can_omit_page_text():
     out = render(_snap(), include_text=False)
     assert "Body text here." not in out
@@ -346,6 +353,141 @@ def test_the_mixin_declares_its_own_confirmation_hook():
 
 def test_signing_in_is_always_gated():
     assert _Agent().browser_call_needs_confirmation("browser_login") is True
+
+
+A_SITE, B_SITE = "https://a.example", "https://b.example"
+
+
+def _state(host, value="saved"):
+    return {
+        "cookies": [{"name": "sid", "value": value, "domain": host, "path": "/"}],
+        "origins": [
+            {
+                "origin": f"https://{host}",
+                "localStorage": [{"name": "t", "value": value}],
+            }
+        ],
+    }
+
+
+def _values(state):
+    return {c["domain"]: c["value"] for c in state["cookies"]}
+
+
+@pytest.fixture
+def browsers(monkeypatch):
+    """Two saved sign-ins, and every browser the tools launched, newest last."""
+    from gaia.browser import driver as browser_driver
+
+    launched = []
+
+    class Browser:
+        where = "(headless browser)"
+
+        def __init__(self, *, headless, allow_navigation, storage_state=None):
+            self.state = storage_state or {"cookies": [], "origins": []}
+            self.started = False
+            launched.append(self)
+
+        def start(self):
+            self.started = True
+
+        def close(self):
+            self.started = False
+
+        def storage_state(self):
+            return self.state
+
+        def goto(self, url):
+            return {"url": url, "title": "", "elements": [], "text": ""}
+
+        def wait_for_login(self, url):
+            self.state = _state("b.example", "fresh")
+            return self.goto(url)
+
+    monkeypatch.setattr(browser_driver, "PlaywrightDriver", Browser)
+    monkeypatch.setattr(browser_driver, "installed", lambda: True)
+    saved = {A_SITE: _state("a.example"), B_SITE: _state("b.example")}
+    origin_of = session_store.origin_of
+    monkeypatch.setattr(session_store, "load", lambda url: saved.get(origin_of(url)))
+    monkeypatch.setattr(session_store, "has_saved", lambda url: origin_of(url) in saved)
+
+    def save(url, state):
+        saved[origin_of(url)] = state
+        return origin_of(url)
+
+    monkeypatch.setattr(session_store, "save", save)
+    monkeypatch.setattr(
+        BrowserUseToolsMixin, "_check_navigable", staticmethod(lambda url: None)
+    )
+    return launched
+
+
+@pytest.fixture
+def signed_in_agent(browsers):
+    from gaia.agents.base import tools as tools_mod
+
+    before = dict(tools_mod._TOOL_REGISTRY)
+    agent = _Agent()
+    agent.register_browser_use_tools()
+    agent.call = lambda name, url: tools_mod._TOOL_REGISTRY[name]["function"](url=url)
+    yield agent
+    tools_mod._TOOL_REGISTRY.clear()
+    tools_mod._TOOL_REGISTRY.update(before)
+
+
+def test_restoring_a_second_sign_in_keeps_the_first(signed_in_agent, browsers):
+    signed_in_agent.call("browser_open", A_SITE)
+    browsers[-1].state["cookies"][0]["value"] = "renewed"
+    signed_in_agent.call("browser_open", B_SITE)
+    assert _values(browsers[-1].state) == {"a.example": "renewed", "b.example": "saved"}
+    assert {o["origin"] for o in browsers[-1].state["origins"]} == {A_SITE, B_SITE}
+    launches = len(browsers)
+    signed_in_agent.call("browser_open", A_SITE)
+    assert len(browsers) == launches
+
+
+def test_a_new_sign_in_saves_only_its_own_site(signed_in_agent, browsers):
+    signed_in_agent.call("browser_open", A_SITE)
+    signed_in_agent.call("browser_login", B_SITE)
+    assert _values(session_store.load(B_SITE)) == {"b.example": "fresh"}
+
+
+def test_a_site_signed_out_by_a_new_sign_in_window_is_restored(
+    signed_in_agent, browsers
+):
+    signed_in_agent.call("browser_open", A_SITE)
+    signed_in_agent.call("browser_login", B_SITE)
+    assert not signed_in_agent.browser_origin_is_authenticated(A_SITE)
+    # The user already let this chat use it, so it is not asked about again.
+    assert signed_in_agent._saved_signin_to_ask({"url": A_SITE}) is None
+    signed_in_agent.call("browser_open", A_SITE)
+    assert _values(browsers[-1].state) == {"a.example": "saved", "b.example": "fresh"}
+
+
+def test_a_closed_window_is_replaced_and_its_sign_in_restored(
+    signed_in_agent, browsers
+):
+    signed_in_agent.call("browser_login", B_SITE)
+    browsers[-1].started = False
+    signed_in_agent.call("browser_open", B_SITE)
+    assert browsers[-1].started
+    assert _values(browsers[-1].state) == {"b.example": "fresh"}
+
+
+def test_merging_prefers_the_saved_sign_in_on_its_own_site_only():
+    live = {
+        "cookies": _state(".b.example", "visitor")["cookies"]
+        + _state("idp.example", "live")["cookies"],
+        "origins": _state("app.b.example", "visitor")["origins"],
+    }
+    saved = {
+        "cookies": _state(".b.example")["cookies"] + _state("idp.example")["cookies"],
+        "origins": _state("app.b.example")["origins"],
+    }
+    merged = session_store.merge_states(live, saved, "https://app.b.example/x")
+    assert _values(merged) == {".b.example": "saved", "idp.example": "live"}
+    assert merged["origins"] == saved["origins"]
 
 
 def test_cleanup_is_safe_when_no_browser_was_opened():
@@ -1177,3 +1319,36 @@ def test_an_unexpected_lookup_failure_is_not_read_as_signed_out(monkeypatch):
     monkeypatch.setattr(session_store, "origin_of", _broken)
     with pytest.raises(RuntimeError, match="session store is broken"):
         _Agent().browser_origin_is_authenticated("https://bank.example")
+
+
+def test_a_tab_still_loading_is_not_taken_for_a_closed_browser():
+    """Reading a page mid-navigation fails; its browser is still there."""
+    from types import SimpleNamespace
+
+    from gaia.browser.driver import PlaywrightDriver
+    from gaia.browser.errors import ElementNotFound
+
+    class Page:
+        def __init__(self, closed):
+            self.closed = closed
+
+        def is_closed(self):
+            return self.closed
+
+        def evaluate(self, *_args):
+            raise RuntimeError("Execution context was destroyed")
+
+        def locator(self, selector):
+            return selector
+
+    opener = Page(closed=False)
+    driver = PlaywrightDriver(headless=True)
+    driver._context = SimpleNamespace(cookies=lambda: [], pages=[opener])
+    driver._page = Page(closed=True)
+    driver._generation = 4
+
+    assert driver._usable()
+    assert driver._page is opener
+    with pytest.raises(ElementNotFound):
+        driver._locator_for("g4e1")
+    assert driver._locator_for("g5e1")

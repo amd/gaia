@@ -181,6 +181,59 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
     EXPECT_EQ(listed["skills"].size(), 2u);
 }
 
+TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {
+    TempTree t;
+    t.raw("user", "triage",
+          "---\nname: triage\ndescription: Triage a log.\nmetadata:\n  gaia:\n    tools:\n"
+          "      - name: triage_logs\n        description: Count the errors.\n---\n\n"
+          "Call triage_logs first.\n");
+    t.skill("user", "plain", "No tools.", "Just read the file.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const auto expectNoticeFirst = [](const std::string& text) {
+        const size_t notice = text.find("do not exist in this agent: triage_logs.");
+        const size_t body = text.find("Call triage_logs first.");
+        ASSERT_NE(notice, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos) << text;
+        EXPECT_LT(notice, body);
+    };
+    expectNoticeFirst(reg.executeTool("load_skill", json{{"name", "triage"}})["instructions"].get<std::string>());
+    ASSERT_TRUE(lib.loadSkill("triage"));
+    expectNoticeFirst(lib.renderPrompt());
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "plain"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tools) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Test.\nmetadata:\n  gaia:\n    tools_required:\n" + tools +
+                  "---\n\nCall the tools.\n");
+    };
+    skill("meeting", "      - transcribe_media\n      - remember\n      - read_file\n");
+    skill("notes", "      - remember\n      - read_file\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    // Registered after the library, as the agent does it.
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+
+    const std::string told =
+        reg.executeTool("load_skill", json{{"name", "meeting"}})["instructions"].get<std::string>();
+    const size_t notice = told.find("do not exist in this agent: transcribe_media.");
+    ASSERT_NE(notice, std::string::npos) << told;
+    EXPECT_LT(notice, told.find("Call the tools."));
+    ASSERT_TRUE(lib.loadSkill("meeting"));
+    EXPECT_NE(lib.renderPrompt().find("do not exist in this agent: transcribe_media."), std::string::npos);
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "notes"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
@@ -223,6 +276,34 @@ TEST(SkillLibraryTest, RealHubSkillsParse) {
     for (const auto& [name, _] : lib.skills()) {
         EXPECT_NO_THROW(lib.loadFull(name)) << name;
     }
+}
+
+TEST(SkillLibraryTest, RealHubSkillsKeepTheirWholeDescriptionInTheCatalog) {
+    // A description cut short loses its "Use for ..." trigger, so the skill is never loaded.
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    if (!fs::is_directory(hub)) GTEST_SKIP() << "hub/skills not present in this checkout";
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.string(), true, false}});
+    const std::string prompt = lib.renderPrompt();
+    for (const auto& [name, skill] : lib.skills()) {
+        std::string oneLine = skill.description;
+        for (char& c : oneLine) {
+            if (c == '\n' || c == '\r') c = ' ';
+        }
+        EXPECT_NE(prompt.find("- " + name + ": " + oneLine + "\n"), std::string::npos) << name;
+    }
+}
+
+TEST(SkillLibraryTest, CatalogDescriptionIsCappedLikePython) {
+    TempTree t;
+    std::string longDescription;
+    for (int i = 0; i < 100; ++i) longDescription += "word ";
+    t.skill("user", "verbose", longDescription, "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    const std::string prompt = lib.renderPrompt();
+    const size_t start = prompt.find("- verbose: ");
+    ASSERT_NE(start, std::string::npos);
+    const std::string line = prompt.substr(start, prompt.find('\n', start) - start);
+    EXPECT_EQ(line, "- verbose: " + longDescription.substr(0, 480) + "…");
 }
 
 TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {

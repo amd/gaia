@@ -736,6 +736,25 @@ class TestDocumentDrafts:
             }
         ]
 
+    def test_an_appending_draft_reaches_the_ui_marked_as_an_append(self):
+        [draft] = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "more lines",
+                "target": "/home/me/plan.md",
+                "append": True,
+            }
+        ).events
+
+        assert draft == {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "more lines",
+            "target": "/home/me/plan.md",
+            "append": True,
+        }
+
     def test_a_draft_with_no_file_yet_carries_no_target(self):
         [draft] = _relay(
             {"type": "draft", "tool": "file_write", "text": "# Plan"}

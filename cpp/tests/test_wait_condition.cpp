@@ -13,6 +13,7 @@
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/wait_condition.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -187,6 +188,24 @@ TEST(WaitForConditionTest, ADeclinedWaitDoesNotRun) {
     std::error_code ec;
     fs::remove(fs::current_path() / "declined-marker", ec);
     EXPECT_FALSE(ran);
+}
+
+TEST(WaitForConditionTest, AWorkingDirectoryInTheHomeFolderIsWhereTheProbeRuns) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "working_directory needs a POSIX shell";
+    testsupport::ScopedHome home;
+    std::string ran;
+    ToolInfo shell;
+    shell.name = "bash_execute";
+    shell.callback = [&ran](const json& args) {
+        ran = args.value("command", "");
+        return exited(0);
+    };
+    const json args = {{"command", "true"}, {"working_directory", "~/build"}};
+    const json r = waitForConditionTool(shell, [] { return false; }).callback(args);
+    EXPECT_EQ(r.value("condition_met", false), true) << r.dump();
+    const std::string folder = "cd '" + (home.path() / "").u8string() + "build' && true";
+    EXPECT_EQ(ran, "(" + folder + ")");
+    EXPECT_EQ(waitCommandAsRun(args), folder) << "judged from the same folder";
 }
 
 TEST(WaitForConditionTest, AWorkingDirectoryOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
