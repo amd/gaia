@@ -89,6 +89,7 @@ from gaia.ui.sidecar.profiles import (
 from gaia.ui.turn_changes import TurnRecording
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.markdown_text import strip_markdown_links
 
 from . import followups
@@ -514,7 +515,7 @@ def _save_owned_models() -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(sorted(_owned_models())), encoding="utf-8")
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except OSError as exc:
         logger.warning("Could not record the Agent UI's loaded models: %s", exc)
 
@@ -592,7 +593,7 @@ def _refuse_unrunnable_model(model_id: str) -> None:
     raise LemonadeModelUnavailableError(
         user_message=(
             f"{display_name(model_id)} can't run on this PC: {reason.rstrip('.')}. "
-            "Open Settings › Agent & model to fix it on the model's card, or switch to "
+            "Open Settings › Model provider to fix it on the model's card, or switch to "
             "another model there."
         )
     )
@@ -3215,7 +3216,7 @@ def _cloud_not_connected_text(model_id: str) -> str:
 
     return (
         f"{display_name(model_id)} isn't connected, so GAIA can't answer. "
-        f"Reconnect {cloud_provider_name(model_id)} under Settings > Agent & model, "
+        f"Reconnect {cloud_provider_name(model_id)} under Settings > Model provider, "
         "or pick another model."
     )
 
@@ -3239,7 +3240,7 @@ def _missing_local_model_text(init_body: dict) -> str:
         if cloud_blocked():
             return (
                 f"Local only is on, so {name} can't answer. Pick a local model "
-                "under Settings > Agent & model, or turn off Local only under Settings > "
+                "under Settings > Model provider, or turn off Local only under Settings > "
                 "Privacy."
             )
         return _cloud_not_connected_text(model_id)
@@ -3247,12 +3248,12 @@ def _missing_local_model_text(init_body: dict) -> str:
     if cloud_blocked():
         return (
             f"Local only is on and {name} isn't downloaded yet, so GAIA can't "
-            "answer. Get a local model under Settings > Agent & model, or turn off Local "
+            "answer. Get a local model under Settings > Model provider, or turn off Local "
             "only under Settings > Privacy to use a cloud model."
         )
     return (
         f"{name} isn't downloaded yet, so GAIA can't answer. Get it, or pick "
-        "another model, under Settings > Agent & model."
+        "another model, under Settings > Model provider."
     )
 
 
@@ -3295,7 +3296,7 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
                 "type": "status",
                 "message": _agent_ui_wording(
                     f"Could not reconnect {cloud_provider_name(model_id)}: {exc}. If the answer says "
-                    "the model is unavailable, reconnect it in Settings > Agent & model."
+                    "the model is unavailable, reconnect it in Settings > Model provider."
                 ),
             }
         )
@@ -4869,13 +4870,11 @@ async def _add_indexed_documents_to_library(
     )
 
 
-# Tight timeout for pre-flight load_model. The default Lemonade
+# Timeout for pre-flight load_model. The default Lemonade
 # DEFAULT_MODEL_LOAD_TIMEOUT is 12000 s (200 min) — a hung Lemonade
-# would block the chat thread that long. Cold-load of a 4B GGUF on
-# consumer hardware fits comfortably in 120 s; if it hasn't completed
-# in that window something is genuinely wrong and we'd rather surface
-# the failure than hang.
-_PREFLIGHT_LOAD_TIMEOUT_S = 120
+# would block the chat thread that long. The first message does the cold
+# load, and a 20-40 GB model from a hard disk takes minutes.
+_PREFLIGHT_LOAD_TIMEOUT_S = 900
 
 
 def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
@@ -4975,9 +4974,9 @@ def _preflight_load(
          when ``active_ctx`` was 0 / missing, leaving a 0-ctx model
          in place.  The new guard treats missing ctx as "needs reload".
 
-    On reload we use a tight ``_PREFLIGHT_LOAD_TIMEOUT_S`` (120 s)
-    so a hung Lemonade fails fast instead of blocking the chat thread
-    for the default 200-minute timeout.
+    On reload the wait is capped at ``_PREFLIGHT_LOAD_TIMEOUT_S`` (15 min),
+    so a hung Lemonade doesn't block the chat thread for the default
+    200-minute timeout.
 
     VLMs (``type="vlm"``) count as valid chat models for the model-name
     check, since the multimodal backbone serves text completions.
@@ -6969,7 +6968,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     for k, v in route.items()
                 }
                 inference_stats = {**(inference_stats or {}), "route": shown}
-            # Settings › Agent & model shows each model's speed measured on this PC.
+            # Settings › Model provider shows each model's speed measured on this PC.
             if inference_stats is not None and ran_on:
                 inference_stats["measured_model"] = ran_on
             # The model that wrote this answer, so a later model switch can't relabel it.

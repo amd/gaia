@@ -29,6 +29,8 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from gaia.utils.file_lock import replace_retrying
+
 STATE_FILE = "whats_new.json"
 HIGHLIGHTS_FILE = Path(__file__).with_name("release_highlights.json")
 RELEASES_URL = "https://amd-gaia.ai/docs/releases"
@@ -109,7 +111,7 @@ def _save(path: Path, data: Dict[str, Any]) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except OSError as e:
         Path(tmp).unlink(missing_ok=True)
         raise WhatsNewError(f"Couldn't write {path}: {e}") from e

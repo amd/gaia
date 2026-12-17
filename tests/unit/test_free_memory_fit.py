@@ -12,12 +12,14 @@ window asked for, the load refused or sent), never a real load.
 from __future__ import annotations
 
 import re
+import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from gaia.llm import lemonade_client as lc
-from gaia.llm import model_fit
+from gaia.llm import model_fit, windows_commit, windows_gpu
 from gaia.llm.model_fit import FreeMemory, GpuMemoryUse, OsMemory
 from gaia.version import LEMONADE_VERSION
 
@@ -475,6 +477,17 @@ class TestStrixHaloUnchanged:
         assert model_fit.free_memory(info, _ram(32, 6)) is None
         assert lc.resolve_ctx_size(GEMMA, base_url=URL) == lc.GPU_CTX_SIZE
 
+    def test_a_program_holding_gpu_memory_shrinks_the_window(self, machine):
+        ram = replace(_ram(32, 8), windows_gpu_used=(("AMD Radeon", 60.0),))
+        machine(STRIX_HALO_128, ram)
+        qwen = lc.resolve_ctx_size(QWEN, base_url=URL)
+        assert model_fit.MIN_CONTEXT_TOKENS <= qwen < 1048576
+
+    def test_a_full_windows_memory_limit_shrinks_the_window(self, machine):
+        machine(STRIX_HALO_128, replace(_ram(64, 40), commit_room_gb=62.0))
+        window = lc.resolve_ctx_size(QWEN, base_url=URL)
+        assert model_fit.MIN_CONTEXT_TOKENS < window < 1048576
+
     def test_windows_strix_halo_128(self, machine):
         machine(STRIX_HALO_128, _ram(32, 20))
         assert lc.resolve_ctx_size(QWEN, base_url=URL) == 1048576
@@ -794,6 +807,132 @@ class TestFreeMemory:
     def test_windows_igpu_is_carve_out_plus_available_ram(self):
         free = model_fit.free_memory(STRIX_HALO_128, _ram(32, 20))
         assert free.free_gb == pytest.approx(116)
+
+    GPU = "AMD Radeon(TM) 8060S Graphics"
+
+    def test_windows_igpu_memory_another_program_holds_is_not_free(self):
+        in_use = replace(_ram(32, 20), windows_gpu_used=((self.GPU, 26.0),))
+        free = model_fit.free_memory(STRIX_HALO_128, in_use)
+        assert free.free_gb == pytest.approx(116 - 26)
+
+    def test_windows_registry_igpu_memory_in_use_is_not_free(self, monkeypatch):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
+        info = self._windows_registry_igpu("32 GB")
+        other = ("NVIDIA GeForce RTX 5060", 3.0)
+        in_use = replace(_ram(24, 10), windows_gpu_used=(other, (self.GPU, 6.0)))
+        assert model_fit.free_memory(info, in_use).free_gb == pytest.approx(2.0 + 10)
+
+    def test_two_windows_gpus_with_one_name_are_not_guessed_between(self, monkeypatch):
+        monkeypatch.setattr(model_fit, "_windows_adapter_memory_gb", lambda name: 8.0)
+        info = self._windows_registry_igpu("32 GB")
+        twins = ((self.GPU, 6.0), (self.GPU, 1.0))
+        in_use = replace(_ram(24, 10), windows_gpu_used=twins)
+        assert model_fit.free_memory(info, in_use).free_gb == pytest.approx(18)
+
+    def test_unreadable_windows_gpu_counters_are_logged(self, monkeypatch, caplog):
+        def no_counters():
+            raise windows_gpu.PdhStatusError("PdhAddEnglishCounter", 0xC0000BB8)
+
+        monkeypatch.setattr(model_fit.sys, "platform", "win32")
+        monkeypatch.setattr(windows_gpu, "gpu_memory_in_use", no_counters)
+        with caplog.at_level("WARNING"):
+            assert model_fit._windows_gpu_used() == ()
+        assert "0xc0000bb8" in caplog.text
+
+    def test_memory_in_use_is_summed_per_gpu_and_skips_the_npu(self):
+        adapters = [
+            windows_gpu.Adapter("0x00000000_0x0000a1b2", self.GPU, "gpu"),
+            windows_gpu.Adapter("0x00000000_0x0000c3d4", "NPU Compute", "npu"),
+        ]
+        readings = [
+            ("luid_0x00000000_0x0000A1B2_phys_0", 2 * 1024**3),
+            ("luid_0x00000000_0x0000A1B2_phys_1", 1024**3),
+            ("luid_0x00000000_0x0000C3D4_phys_0", 1024**3),
+        ]
+        in_use = windows_gpu.dedicated_in_use(adapters, readings)
+        assert in_use == ((self.GPU, pytest.approx(3.0)),)
+
+    def test_windows_overall_limit_caps_the_window_but_not_the_refusal(self):
+        """Graphics memory counts against it, so free graphics memory alone lies."""
+        free = model_fit.free_memory(
+            STRIX_HALO_128, replace(_ram(64, 40, swap=8), commit_room_gb=50.0)
+        )
+        assert free == FreeMemory(50.0 - 10, 96 + 48, kept_gb=10.0)
+        assert free.total_free_gb == 50.0, "what a person is shown is what is free"
+
+    def test_windows_overall_limit_caps_an_npu_model_too(self):
+        free = model_fit.npu_free_memory({}, replace(_ram(32, 20), commit_room_gb=19.0))
+        assert free == FreeMemory(19.0 - 10, 20.0, kept_gb=10.0)
+
+    def test_room_to_spare_changes_nothing(self):
+        roomy = replace(_ram(64, 40), commit_room_gb=500.0)
+        free = model_fit.free_memory(STRIX_HALO_128, roomy)
+        assert free.free_gb == free.total_free_gb == 136
+
+    @pytest.mark.parametrize(
+        "max_gb, drive_gb, free_gb, expected",
+        [
+            (None, 2000, 500, 10 + 192 - 8),  # grows to 3x RAM
+            (None, 400, 300, 10 + 50 - 8),  # but not past an eighth of the drive
+            (None, 2000, 30, 10 + 20),  # nor into the disk's last 10 GB
+            (None, 2000, 1, 10),  # a full disk: no growth
+            (8, 2000, 500, 10),  # a fixed size stays where it is
+        ],
+    )
+    def test_room_counts_how_far_the_paging_file_can_grow(
+        self, max_gb, drive_gb, free_gb, expected
+    ):
+        gib = 1024**3
+        file = windows_commit.PagingFile(
+            None if max_gb is None else max_gb * gib, drive_gb * gib, free_gb * gib
+        )
+        room = windows_commit.room_left(
+            ram_bytes=64 * gib,
+            limit_bytes=72 * gib,
+            used_bytes=62 * gib,
+            paging_files=[file],
+        )
+        assert room == expected * gib
+
+    def test_with_no_paging_file_ram_is_the_limit(self):
+        room = windows_commit.room_left(
+            ram_bytes=64, limit_bytes=64, used_bytes=60, paging_files=[]
+        )
+        assert room == 4
+
+    @pytest.mark.parametrize(
+        "setting, expected",
+        [
+            (r"?:\pagefile.sys", None),
+            (r"c:\pagefile.sys 0 0", None),
+            (r"c:\pagefile.sys 1024 4096", 4096 * 1024**2),
+        ],
+    )
+    def test_the_configured_maximum_is_read(self, setting, expected):
+        assert windows_commit.configured_maximum(setting) == expected
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows registry")
+    def test_a_pc_without_a_paging_file_is_still_capped(self, monkeypatch):
+        import winreg
+
+        def missing(key, name):
+            raise FileNotFoundError(name)
+
+        monkeypatch.setattr(winreg, "QueryValueEx", missing)
+        assert windows_commit._paging_files() == ()
+        assert windows_commit.commit_room_gb() > 0
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows memory limit")
+    def test_this_pcs_overall_limit_reads(self):
+        assert windows_commit.commit_room_gb() > 0
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="Windows counters")
+    def test_this_pcs_gpu_memory_reads(self):
+        try:
+            readings = windows_gpu.gpu_memory_in_use()
+        except windows_gpu.ResourceProbeError as e:
+            pytest.skip(f"no GPU counters here: {e}")
+        assert all(name and used >= 0 for name, used in readings)
 
     @staticmethod
     def _windows_registry_igpu(physical):

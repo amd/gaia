@@ -19,6 +19,7 @@
 #include <gaia/automation_store.h>
 #include <gaia/document_index.h>
 #include <gaia/egress.h>
+#include <gaia/gh_policy.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/memory_store.h>
 #include <gaia/process.h>
@@ -51,8 +52,13 @@ public:
         bool scratchDir = true;
         bool fullAccess = false;
         // Approvals are answered by a switch, not a person (a headless run, MCP, serve). A shell
-        // command GAIA can't check then doesn't run: only fullAccess, the user's own choice, runs it.
+        // command GAIA can't check then doesn't run, unless fullAccess or operatorApproved is set.
         bool unattended = false;
+        // The operator's own yes to every approval (a -p run, or --dangerously-skip-permissions on
+        // the REPL): an unattended run then runs a command GAIA can't check too.
+        bool operatorApproved = false;
+        // --mcp: a pre-approval switch never runs a command GAIA can't check; only fullAccess does.
+        bool uncheckedNeedsFullAccess = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
         std::string embeddingModel;  // empty = keyword-only retrieval
@@ -92,16 +98,28 @@ public:
     /// Never set, such a call is refused with the terminal's --allow-dir advice.
     void setPathAccessPrompt(std::function<bool(const std::string& path)> ask);
 
-    /// GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it: while `active` returns true, a
+    /// Consulted before that prompt for a new file in a folder the user already answered "always
+    /// allow changing files in" for: `open` returns true to let it in with no second question.
+    void setGrantedPathOpener(std::function<bool(const std::string& path)> open);
+
+    /// GAIA_AUTO_APPROVE_TOOLS: while `active` returns true, a
     /// gated call runs without the confirm callback, except installs and learned-skill changes
-    /// (needsPersonToApprove) and folder requests, which go to the host as before. The shell
-    /// runs only read-only commands it can check; any other command is refused, not asked.
+    /// (needsPersonToApprove) and folder requests, which go to the host as before. A shell
+    /// command runs too, read-only or not, once it passes the checks no approval lifts (the
+    /// Python agent runs only its read-only list).
     /// `active` returns false while something wider answers this agent's approvals (full
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check.
+    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check,
+    /// or a gh read or write a loaded skill's grant lists.
     bool preApprovableShellCommand(const std::string& command) const;
+
+    /// Where `command` falls under a loaded skill's `shell:execute:gh` grant: a listed read runs
+    /// unasked, a listed write is asked about, a refused call never runs. Other while no loaded
+    /// skill holds the grant, and for a read or write while the shell's exported variables
+    /// change which gh runs or where it points.
+    GhVerdict grantedGh(const std::string& command) const;
 
     /// The folder of GAIA's own or of the system that a shell command would write, make, move
     /// or delete in, by name: the write guard's folders. "" for none, and with full access.
@@ -255,6 +273,7 @@ protected:
     std::optional<std::string> unresolvedClaims(const std::string& answer) override;
     std::optional<ClaimGap> unconfirmedClaims(const std::string& answer) override;
     std::optional<std::string> partialSuiteNote() override;
+    bool turnMayHaveChangedFiles() const override;
     std::optional<std::string> announcedStepNote(const std::string& answer) override;
     std::string workSoFar() const override;
 
@@ -346,6 +365,17 @@ public:
     static std::optional<TestClaimGap> unsupportedTestClaim(
         const std::string& answer, const std::vector<CallSeen>& calls,
         const std::string& request = "");
+
+    /// Whether a turn had code in it, so a claim that tests pass needs a test run: a change to
+    /// code, a test runner, code words in the request (or a fix or bug in the answer), or a
+    /// project, test folder or source file in roots. A log read or a folder tidied has nothing to test.
+    static bool looksLikeCodeTask(const std::string& request, const std::string& answer,
+                                  const std::vector<CallSeen>& calls,
+                                  const std::vector<std::filesystem::path>& roots);
+
+    /// Whether any of calls may have changed a file: a write or edit, a shell command that
+    /// writes, moves, deletes or installs, or a tool that isn't a lookup.
+    static bool mayChangeFiles(const std::vector<CallSeen>& calls);
 
     /// The answer claims a shell command, script, or test ran, but no bash_execute call succeeded.
     static std::optional<std::string> unrunCommandNote(const std::string& request,
@@ -517,6 +547,11 @@ private:
     /// that isn't there, figures the saved file lacks), worded for the user.
     std::optional<std::string> reviewAnswer(const std::string& answer, bool factsOnly);
 
+    /// The folders the answer checks look in: those in use, else the working folder.
+    std::vector<std::filesystem::path> checkRoots() const;
+    /// unsupportedTestClaim() for this turn, without "no tests were run" on a turn with no code in it.
+    std::optional<TestClaimGap> turnTestClaimGap(const std::string& answer, const std::vector<CallSeen>& calls) const;
+
     /// OS, working directory and date, appended to the system prompt.
     std::string systemContext() const;
     std::tm turnLocalTime() const;  // local time as the turn began, or now before the first turn
@@ -541,6 +576,7 @@ private:
     std::filesystem::file_time_type turnFileClockAt_ = std::filesystem::file_time_type::min();  // the same moment on the file clock
     std::set<std::string> turnTablesPointedAt_;  // CSVs a command was sent to file_read for, once each
     std::set<std::string> turnIndexedDocsPointedAt_;  // indexed PDFs/.docx a command was sent to query_documents for, once each
+    std::set<std::string> turnRefusedPaths_;  // outside paths the user refused this turn, normalized
     // Guarded-file refusals a later short yes may answer, as RefusedSaves does in memory_store.cpp:
     // the target's key, the lock it flagged (empty for a header guard) and the refusing turn's
     // number, so only the next turn's yes counts. Bounded to 30, guarded by turnListingMu_.
@@ -608,6 +644,7 @@ private:
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
+    std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now

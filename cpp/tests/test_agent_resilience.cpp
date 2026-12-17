@@ -1916,6 +1916,22 @@ TEST(AgentResilience, ACallCutOffWhilePastingRowsGetsAScriptExample) {
     EXPECT_NE(mock.receivedBodies()[1].find("pd.read_csv"), std::string::npos);
 }
 
+TEST(AgentResilience, AFileWriteCutOffIsToldToWriteInParts) {
+    bench::MockLlmServer mock;
+    const json fn = {{"name", "file_write"}, {"arguments", "{\"path\": \"tests/test_big.py\", \"content\": \"import pytest\n"}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    const json cut = {{"choices", json::array({{{"message", msg}, {"finish_reason", "length"}}})}};
+    mock.pushResponse(cut.dump());
+    mock.pushResponse(answer("ok"));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    agent.processQuery("write the tests");
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_NE(mock.receivedBodies()[1].find("append set to true"), std::string::npos);
+    EXPECT_EQ(mock.receivedBodies()[1].find("pasting rows of data"), std::string::npos);
+}
+
 namespace {
 class LongErrorAgent : public ResilienceAgent {
 public:
@@ -3277,6 +3293,44 @@ TEST(AgentHeadlessChecks, AChangeAfterReadingIsStillChecked) {
     EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
 }
 
+// An agent whose tools it knows changed no file.
+class LookupAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    bool turnMayHaveChangedFiles() const override { return false; }
+};
+
+// #10700: a question one lookup answered is not sent back to run that lookup again.
+TEST(AgentHeadlessChecks, AOneCallLookupIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("You have 2 image models."));
+    mock.pushResponse(answerReply("Checked: you have 2 image models."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    LookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("which image models do I have?")["result"], "You have 2 image models.");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+// Two calls are work to check, even when neither changed a file.
+TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Done and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    LookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
+    EXPECT_EQ(mock.requestCount(), 4);
+}
+
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
@@ -3549,6 +3603,21 @@ TEST(AgentHeadlessChecks, AToolDeadlineIsCutToTheTimeLeft) {
         }
         EXPECT_EQ(agent.argsOf["other_tool"]["timeout"], 600) << "units unknown: untouched";
     }
+}
+
+// bash_execute's own default is 120 s (#10701), so a call left at it is cut to the 70 s left too.
+TEST(AgentHeadlessChecks, AShellCallAtItsDefaultIsCutToTheTimeLeft) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "bash_execute", R"({"command":"x"})"));
+    mock.pushResponse(answerReply("Ran."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.timeLimitSec = 100;
+    TimedAgent agent(cfg);
+    agent.initForTest();
+    agent.processQuery("run it");
+    ASSERT_TRUE(agent.argsOf["bash_execute"].contains("timeout_ms")) << agent.argsOf["bash_execute"].dump();
+    EXPECT_LE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 70000);
+    EXPECT_GE(agent.argsOf["bash_execute"]["timeout_ms"].get<long long>(), 60000);
 }
 
 // A limit sent as text is cut like a number, since the registry reads "3600" as 3600 afterwards.

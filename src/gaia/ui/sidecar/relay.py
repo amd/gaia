@@ -544,6 +544,13 @@ def _dispatch_one(
                 status["key"] = event["key"]
                 if isinstance(event.get("params"), dict):
                     status["params"] = event["params"]
+        cut = event.get("history_cut")
+        if isinstance(cut, dict):
+            # The chat keeps this line above the reply, as for an in-process agent.
+            status["status"] = "history_cut"
+            for key in ("turns", "tokens"):
+                if isinstance(cut.get(key), int):
+                    status[key] = cut[key]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
@@ -562,6 +569,9 @@ def _dispatch_one(
         }
         if event.get("target"):
             draft["target"] = str(event["target"])
+        # An appending draft's text is only the new part: the flag must reach the pane.
+        if event.get("append"):
+            draft["append"] = True
         handler._emit(draft)
 
     elif etype == "token":

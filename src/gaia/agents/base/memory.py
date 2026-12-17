@@ -4024,10 +4024,6 @@ class MemoryMixin(ProceduralMemoryMixin):
             return "owner"
         return "none"
 
-    def _user_asked_for_sensitive(self) -> bool:
-        """Whether the user's own message this turn asks for sensitive items, at any tier."""
-        return self._sensitive_gate_tier() != "none"
-
     def _memory_upkeep_held_for_cloud(self) -> bool:
         """True when upkeep must wait because the chat model runs in the cloud.
 

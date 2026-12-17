@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeoutError
 from pathlib import Path
@@ -43,6 +44,11 @@ from gaia.connectors.errors import (
 from gaia.connectors.handler import register_handler
 from gaia.connectors.spec import ConnectorSpec, MintSpec
 from gaia.connectors.store import SERVICE_NAME
+from gaia.utils.file_lock import (
+    READ_RENAME_SECONDS,
+    read_bytes_retrying,
+    replace_retrying,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -109,7 +115,7 @@ async def _post_mint(mint: MintSpec) -> str:
 def _write_mcp_servers_json(servers: Dict[str, Any]) -> None:
     """Atomically overwrite ``mcp_servers.json`` with *servers* dict.
 
-    File is written mode 0600 (parent 0700). ``os.replace`` would otherwise
+    File is written mode 0600 (parent 0700). The rename would otherwise
     inherit the destination's prior mode (or umask for new files), which on a
     multi-user machine leaves any plaintext env value (custom MCP entries
     that escape the keyring path, ChatAgent dynamic registrations, etc.)
@@ -131,7 +137,7 @@ def _write_mcp_servers_json(servers: Dict[str, Any]) -> None:
             os.chmod(tmp, 0o600)
         except OSError:  # Windows
             pass
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
         try:
             os.chmod(path, 0o600)
         except OSError:
@@ -150,14 +156,31 @@ def _read_mcp_servers_json() -> Dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
+        text = read_bytes_retrying(path, wait=READ_RENAME_SECONDS).decode("utf-8")
+        data = json.loads(text)
         return data.get("mcpServers", data.get("servers", {}))
     except (json.JSONDecodeError, OSError) as e:
         raise ConnectorsError(
             f"mcp_servers.json at {path} is unreadable: {e}. "
             "Delete to reset or fix the JSON."
         ) from e
+
+
+# Held from the read to the write, so two updates on different threads can't
+# each save their own copy and drop the other's change.
+_servers_lock = threading.Lock()
+
+
+def _update_mcp_servers(change: Callable[[Dict[str, Any]], bool]) -> None:
+    """Let *change* edit the saved servers in place; save them if it returns True.
+
+    Blocking: async callers run it in a thread, since the save can wait on
+    another program that has the file open.
+    """
+    with _servers_lock:
+        servers = _read_mcp_servers_json()
+        if change(servers):
+            _write_mcp_servers_json(servers)
 
 
 def _saved_keyring_usernames(connector_id: str, entry: Any) -> List[str]:
@@ -450,19 +473,22 @@ class McpServerHandler:
             keyring_access.write(SERVICE_NAME, username, str(value))
             env_block[env_key] = {"$keyring": _keyring_ref(spec.id, env_key)}
 
-        # Read, update, and atomically write mcp_servers.json.
-        servers = _read_mcp_servers_json()
-        stale = set(_saved_keyring_usernames(spec.id, servers.get(spec.id))) - {
-            f"{spec.id}:{env_key}" for env_key in spec.mcp_env_keys
-        }
-        servers[spec.id] = {
-            "command": spec.mcp_command,
-            "args": list(spec.mcp_args),
-            "env": env_block,
-            "disabled": config.get("disabled", False),
-        }
-        _write_mcp_servers_json(servers)
-        _delete_keyring_slots(stale)
+        stale = set()
+
+        def save(servers: Dict[str, Any]) -> bool:
+            stale.update(_saved_keyring_usernames(spec.id, servers.get(spec.id)))
+            servers[spec.id] = {
+                "command": spec.mcp_command,
+                "args": list(spec.mcp_args),
+                "env": env_block,
+                "disabled": config.get("disabled", False),
+            }
+            return True
+
+        await asyncio.to_thread(_update_mcp_servers, save)
+        _delete_keyring_slots(
+            stale - {f"{spec.id}:{env_key}" for env_key in spec.mcp_env_keys}
+        )
 
         logger.info(
             "mcp_server: configured connector_id=%s command=%s",
@@ -489,15 +515,17 @@ class McpServerHandler:
         """Remove the MCP server entry, keyring slots, and per-agent grants."""
         # Checked first so an unusable keyring leaves mcp_servers.json untouched.
         keyring_access.check_delete()
-        # Remove from mcp_servers.json.
-        servers = _read_mcp_servers_json()
         usernames = {f"{spec.id}:{env_key}" for env_key in spec.mcp_env_keys}
-        if spec.id in servers:
+
+        def remove(servers: Dict[str, Any]) -> bool:
+            if spec.id not in servers:
+                return False
             # The saved entry may reference slots under env names the catalog has since renamed.
             usernames.update(_saved_keyring_usernames(spec.id, servers[spec.id]))
             del servers[spec.id]
-            _write_mcp_servers_json(servers)
+            return True
 
+        await asyncio.to_thread(_update_mcp_servers, remove)
         _delete_keyring_slots(usernames)
 
         # Wipe per-agent grants AND activations. If the same connector_id is
@@ -507,8 +535,8 @@ class McpServerHandler:
         from gaia.connectors.activations import revoke_all_activations_for
         from gaia.connectors.grants import revoke_all_grants_for
 
-        revoke_all_grants_for(spec.id)
-        revoke_all_activations_for(spec.id)
+        await asyncio.to_thread(revoke_all_grants_for, spec.id)
+        await asyncio.to_thread(revoke_all_activations_for, spec.id)
 
         logger.info("mcp_server: disconnected connector_id=%s", spec.id)
 
@@ -528,16 +556,18 @@ class McpServerHandler:
         ``mcp_servers.json`` (the toggle is meaningful only for already-
         configured connectors).
         """
-        servers = _read_mcp_servers_json()
-        if connector_id not in servers:
-            raise ConnectorsError(
-                f"set_enabled({connector_id!r}, enabled={enabled}): "
-                f"connector is not configured. Configure it first via "
-                f"Settings → Connectors or `gaia connectors configure {connector_id}`."
-            )
 
-        servers[connector_id]["disabled"] = not enabled
-        _write_mcp_servers_json(servers)
+        def toggle(servers: Dict[str, Any]) -> bool:
+            if connector_id not in servers:
+                raise ConnectorsError(
+                    f"set_enabled({connector_id!r}, enabled={enabled}): "
+                    f"connector is not configured. Configure it first via "
+                    f"Settings → Connectors or `gaia connectors configure {connector_id}`."
+                )
+            servers[connector_id]["disabled"] = not enabled
+            return True
+
+        await asyncio.to_thread(_update_mcp_servers, toggle)
 
         logger.info(
             "mcp_server: %s connector_id=%s",

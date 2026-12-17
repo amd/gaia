@@ -1076,6 +1076,38 @@ def activate(
     grants. Calling this for an OAuth connector raises ``ConfigurationError``.
     See ``docs/sdk/infrastructure/connectors.mdx`` for the two-axis model.
     """
+    auto_granted = _save_activation(connector_id, agent_id, scopes_for_grant)
+    _announce_activation(connector_id, agent_id, True)
+    return auto_granted
+
+
+async def activate_async(
+    connector_id: str,
+    agent_id: str,
+    *,
+    scopes_for_grant: Optional[List[str]] = None,
+) -> bool:
+    """:func:`activate` for an event loop: the save runs in a thread, since it
+    can wait on another program that has the file open."""
+    auto_granted = await asyncio.to_thread(
+        _save_activation, connector_id, agent_id, scopes_for_grant
+    )
+    _announce_activation(connector_id, agent_id, True)
+    return auto_granted
+
+
+def _announce_activation(connector_id: str, agent_id: str, active: bool) -> None:
+    emit_change(
+        "connector.activation.changed",
+        {"connector_id": connector_id, "agent_id": agent_id, "active": active},
+    )
+    note_local_write(connector_id, agent_id, active)
+
+
+def _save_activation(
+    connector_id: str, agent_id: str, scopes_for_grant: Optional[List[str]]
+) -> bool:
+    """Write the activation, and the grant it needs; True when it added the grant."""
     _require_mcp_server_for_activation(connector_id)
     from gaia.connectors.registry import REGISTRY
 
@@ -1101,11 +1133,6 @@ def activate(
             len(scopes_for_grant),
         )
     activate_agent(connector_id, agent_id)
-    emit_change(
-        "connector.activation.changed",
-        {"connector_id": connector_id, "agent_id": agent_id, "active": True},
-    )
-    note_local_write(connector_id, agent_id, True)
     logger.info(
         "api: activated connector_id=%s agent_id=%s (auto_granted=%s)",
         connector_id,
@@ -1126,13 +1153,19 @@ def deactivate(connector_id: str, agent_id: str) -> None:
     click without re-consent. To wipe both, call
     :func:`gaia.connectors.grants.revoke_agent_grant` separately.
     """
+    _save_deactivation(connector_id, agent_id)
+    _announce_activation(connector_id, agent_id, False)
+
+
+async def deactivate_async(connector_id: str, agent_id: str) -> None:
+    """:func:`deactivate` for an event loop; see :func:`activate_async`."""
+    await asyncio.to_thread(_save_deactivation, connector_id, agent_id)
+    _announce_activation(connector_id, agent_id, False)
+
+
+def _save_deactivation(connector_id: str, agent_id: str) -> None:
     _require_mcp_server_for_activation(connector_id)
     deactivate_agent(connector_id, agent_id)
-    emit_change(
-        "connector.activation.changed",
-        {"connector_id": connector_id, "agent_id": agent_id, "active": False},
-    )
-    note_local_write(connector_id, agent_id, False)
 
 
 def tripwire_check() -> None:

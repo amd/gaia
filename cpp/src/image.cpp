@@ -5,6 +5,8 @@
 
 #include "gaia/types.h"
 
+#include "text_util.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <filesystem>
@@ -69,6 +71,13 @@ std::string base64Encode(const std::uint8_t* data, std::size_t size) {
 static bool isAllowedMime(const std::string& m) {
     return m == "image/png"  || m == "image/jpeg" || m == "image/gif" ||
            m == "image/webp" || m == "image/bmp";
+}
+
+std::string npuImageRefusal(const std::string& modelId, const std::string& mimeType) {
+    const bool npu = detail::endsWith(detail::lowerAscii(modelId), "-flm");
+    if (!npu || mimeType == "image/png" || mimeType == "image/jpeg" || mimeType == "image/webp") return {};
+    return "The NPU model reads PNG, JPEG and WebP images only, and this one is " + mimeType +
+           ". Ask the user for a PNG or JPEG copy.";
 }
 
 // ---- Image factories ----

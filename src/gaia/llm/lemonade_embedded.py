@@ -58,6 +58,7 @@ from gaia.env import child_env
 from gaia.llm.display_adapters import iter_display_adapters
 from gaia.logger import get_logger
 from gaia.utils.archive import ArchiveError, safe_extract
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
@@ -100,10 +101,10 @@ _MACHINE_ALIASES = {
 # install() fail loudly; tests/integration/test_lemonade_embeddable_assets.py
 # checks them against the live release so CI catches the omission first.
 EMBEDDABLE_SHA256: Dict[str, str] = {
-    "lemonade-embeddable-2026.50.10-windows-x64.zip": "873fe1fe9cb31bb5c8420223c265a64b77ca805441aa9fb451f93b1295682ba2",
-    "lemonade-embeddable-2026.50.10-ubuntu-x64.tar.gz": "56deab304c058da23d435bb090baa3ea5af731d76d72b9e68b3798479e357909",
-    "lemonade-embeddable-2026.50.10-ubuntu-arm64.tar.gz": "e7304dfcfcd21ae0256ed6d3e6d3ad642817adca9b16200b11aea59d9ca4d4d7",
-    "lemonade-embeddable-2026.50.10-macos-arm64.tar.gz": "5a606ad33bb577cde109b882f7d96a9f15cea5a6050df9b3645003092acf69d9",
+    "lemonade-embeddable-2026.51.5-windows-x64.zip": "b5ed4b324870479b33ea0c0aeb0c1c8c96ed3f056c2ae32b2e88f60c33b2c889",
+    "lemonade-embeddable-2026.51.5-ubuntu-x64.tar.gz": "aacdf5e1cc4e4ec963013eedc5525fdf762cf9f06ed5ee983c5831ecd8c50898",
+    "lemonade-embeddable-2026.51.5-ubuntu-arm64.tar.gz": "33138464c784c8ed48a7903d7ccafe82fbeac59614e56e6adf63c0fc150b8e92",
+    "lemonade-embeddable-2026.51.5-macos-arm64.tar.gz": "b4154c1c59279524b090e62abf42d0e24f71ebc1c8c6c1368369daf2e02826ec",
 }
 
 # lemond reads these from <config_dir>/config.json.
@@ -1258,7 +1259,7 @@ class EmbeddedLemonade:
         tmp = path.with_name(path.name + ".tmp")
         try:
             tmp.write_text(json.dumps(merged, indent=2), encoding="utf-8")
-            os.replace(tmp, path)
+            replace_retrying(tmp, path)
         except OSError:
             tmp.unlink(missing_ok=True)
             raise
@@ -1312,14 +1313,12 @@ class EmbeddedLemonade:
                     path,
                 )
                 del entry["llamacpp_backend"]
-            args = str(entry.get("llamacpp_args") or "")
-            if entry.get("llamacpp_backend") != "vulkan":
-                # The token-table override names a Vulkan device.
-                args = without_gpu_token_embd(args)
-                if args:
-                    entry["llamacpp_args"] = args
+            # Always strip GAIA's Vulkan token-table override from saved embedder
+            # options: embedders no longer use it, and an older RC may have saved it.
+            args = without_gpu_token_embd(str(entry.get("llamacpp_args") or ""))
             if "--ubatch-size" not in args:
-                entry["llamacpp_args"] = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
+                args = f"{args} {EMBEDDER_LLAMACPP_ARGS}".strip()
+            entry["llamacpp_args"] = args
             options[model] = entry
         path.write_text(json.dumps(options, indent=2), encoding="utf-8")
 
@@ -2545,11 +2544,12 @@ class EmbeddedLemonade:
                 log.debug("Backend pid %s already gone", child.pid)
         os.kill(pid, signal.SIGTERM)
 
-    def unload_models(self, timeout: float = 30.0) -> bool:
-        """Unload every model from the running instance; the server stays up.
+    def unload_models(self, name: Optional[str] = None, timeout: float = 30.0) -> bool:
+        """Unload *name*, or every model, from the running instance.
 
         Returns:
-            True if the instance unloaded, False if none is running.
+            True if the instance unloaded, False if none is running or *name*
+            is not loaded.
 
         Raises:
             EmbeddedLemonadeError: The instance refused or did not answer.
@@ -2563,16 +2563,26 @@ class EmbeddedLemonade:
             method="POST",
             headers={"Authorization": f"Bearer {api_key}"},
         )
+        if name is not None:
+            request.data = json.dumps({"model_name": name}).encode()
+            request.add_header("Content-Type", "application/json")
+        what = name or "its models"
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 response.read()
         except (urllib.error.URLError, OSError) as e:
+            if name and getattr(e, "code", None) == 404:
+                return False
             raise EmbeddedLemonadeError(
-                f"GAIA's Lemonade Server on port {current.port} did not unload its "
-                f"models: {e}. Read {self.log_path}; `gaia lemonade embedded stop` "
+                f"GAIA's Lemonade Server on port {current.port} did not unload "
+                f"{what}: {e}. Read {self.log_path}; `gaia lemonade embedded stop` "
                 "frees the memory by stopping it."
             ) from e
-        log.info("Unloaded every model from embedded Lemonade (port %s)", current.port)
+        log.info(
+            "Unloaded %s from embedded Lemonade (port %s)",
+            name or "every model",
+            current.port,
+        )
         return True
 
     def _terminate(self, process: subprocess.Popen) -> None:

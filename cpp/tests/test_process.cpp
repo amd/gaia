@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include "support/wait_until.h"
 #include <gtest/gtest.h>
@@ -1085,6 +1086,45 @@ TEST_F(ShellSessionTest, EnvironmentHoldsOnlyWhatACommandChanged) {
     }
 }
 
+#ifdef _WIN32
+// The shell must land where the command check said `~` is, and the session must not report HOME as a change.
+TEST_F(ShellSessionTest, WithoutHomeTheShellGetsTheFolderTheCheckUses) {
+    const std::string bash = BashTools::detectShell();
+    if (bash.empty()) GTEST_SKIP() << "no bash on this machine";
+    const fs::path base = fs::canonical(freshDir("gaia-session-home-"));
+    const fs::path a = base / "drive home";
+    const fs::path b = base / "it's profile";
+    fs::create_directories(a);
+    fs::create_directories(b);
+    testsupport::EnvGuard home{"HOME"}, drive{"HOMEDRIVE"}, path{"HOMEPATH"}, profile{"USERPROFILE"};
+    const std::string full = a.u8string();
+    home.clear();
+    profile.set(b.u8string());
+
+    const auto landsIn = [&](const fs::path& expected) {
+        EXPECT_EQ(shellHomeFallback(), expected.generic_u8string());
+        ShellSession session(base.u8string(), bash);
+        const auto there = session.run("cd ~ && pwd -W && [ \"$PWD\" = \"$HOME\" ] && echo same", 30000);
+        EXPECT_NE(there.stdout_output.find(expected.generic_u8string()), std::string::npos) << there.stdout_output;
+        EXPECT_NE(there.stdout_output.find("same"), std::string::npos) << there.stdout_output;
+        EXPECT_EQ(session.environment().count("HOME"), 0u);
+    };
+    drive.set(full.substr(0, 2));
+    path.set(full.substr(2));
+    landsIn(a);
+    path.set("\\no\\such\\folder");
+    landsIn(b);
+    drive.clear();
+    path.clear();
+    landsIn(b);
+
+    home.set(a.u8string());
+    EXPECT_EQ(shellHomeFallback(), "") << "a HOME that is set is used as it is";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+}
+#endif
+
 TEST(ShellSessionTempFiles, LeftoversOfDeadProcessesAreRemovedAndNothingElse) {
     const fs::path tmp = fs::temp_directory_path();
 #ifdef _WIN32
@@ -1183,6 +1223,58 @@ TEST(BashToolsTest, ANoMatchSearchReportsAnExpectedExit) {
         EXPECT_EQ(fail.value("exit_code", -1), 1) << fail.dump();
         EXPECT_FALSE(fail.contains("expected_exit")) << fail.dump();
     }
+}
+
+// A `cd` carries over, so a result says when the shell has left the task folder, and only then (#10701).
+TEST(BashToolsTest, AResultNotesWhenTheShellIsOutsideTheTaskFolder) {
+    const fs::path dir = freshDir("gaia-shell-drift");
+    const auto session = BashTools::newSession(dir.string());
+    const auto run = [&session](const char* command) {
+        return BashTools::bashExecute(session).callback({{"command", command}});
+    };
+    const nlohmann::json home = run("echo here");
+    const nlohmann::json away = run("mkdir sub && cd sub");
+    const nlohmann::json still = run("echo still");
+    const nlohmann::json back = run("cd ..");
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_EQ(home.value("exit_code", -1), 0) << home.dump();
+    EXPECT_FALSE(home.contains("note")) << home.dump();
+    EXPECT_EQ(away.value("exit_code", -1), 0) << away.dump();
+    EXPECT_NE(away.value("note", "").find("not the task folder"), std::string::npos) << away.dump();
+    EXPECT_NE(away.value("note", "").find("sub"), std::string::npos) << away.dump();
+    EXPECT_NE(still.value("note", "").find("not the task folder"), std::string::npos) << still.dump();
+    EXPECT_EQ(back.value("exit_code", -1), 0) << back.dump();
+    EXPECT_FALSE(back.contains("note")) << back.dump();
+    EXPECT_FALSE(back.value("cwd", "").empty()) << "cwd is still reported: " << back.dump();
+}
+
+// A command cut off by its limit says how to ask for more, instead of leaving the model to guess (#10701).
+TEST(BashToolsTest, ATimedOutCommandSaysHowToAskForMoreTime) {
+    const fs::path dir = freshDir("gaia-shell-timeout");
+    const auto session = BashTools::newSession(dir.string());
+    const bool posix = !BashTools::detectShell().empty();
+    const nlohmann::json r = BashTools::bashExecute(session).callback(
+        {{"command", posix ? "sleep 20" : "ping -n 20 127.0.0.1 >nul"}, {"timeout_ms", 1500}});
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    EXPECT_TRUE(r.value("timed_out", false)) << r.dump();
+    EXPECT_NE(r.value("note", "").find("time limit of 1500 ms"), std::string::npos) << r.dump();
+    EXPECT_NE(r.value("note", "").find("larger timeout_ms"), std::string::npos) << r.dump();
+}
+
+// A loop over a few commits or one big regex needs more than 30 s; the tool's text names the real default.
+TEST(BashToolsTest, TheDefaultTimeLimitIsTwoMinutesAndTheToolSaysSo) {
+    const ToolInfo tool = BashTools::bashExecute();
+    EXPECT_NE(tool.description.find("120 seconds unless timeout_ms asks for more"), std::string::npos)
+        << tool.description;
+    bool named = false;
+    for (const auto& p : tool.parameters) {
+        if (p.name == "timeout_ms") named = p.description.find("(default: 120000)") != std::string::npos;
+    }
+    EXPECT_TRUE(named) << "timeout_ms names its 120000 ms default";
 }
 
 namespace {

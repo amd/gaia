@@ -55,9 +55,9 @@ namespace gaia {
 GAIA_API std::string stripReasoning(const std::string& text);
 
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
-/// and the end are kept) and no unbroken run of non-space bytes longer than
-/// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
-/// never see one. Cuts fall on UTF-8 character boundaries.
+/// and the end are kept) and no unbroken run of spaces, or of anything else, longer
+/// than `maxRun`. A backtracking pattern costs the square of such a run and may run
+/// out of stack on it, so the checks never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
 
 /// Runs a tool call on behalf of an Agent (used by multi-chat hosts to guard process-wide state
@@ -181,6 +181,13 @@ public:
 
     /// disconnectMcpServer() for every server.
     void disconnectAllMcp();
+
+    /// Stop the programs behind the MCP servers that run on this PC, to free their
+    /// memory while the agent is idle. Their tools stay; the next call to one starts
+    /// its server again, without anything it held only in memory. Not during a turn.
+    ///
+    /// @return the servers stopped
+    std::vector<std::string> pauseMcpServers();
 
     /// Get the tool registry (for inspection/testing).
     const ToolRegistry& tools() const { return tools_; }
@@ -566,6 +573,11 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
+    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
+    /// The base agent can't tell what its tools do, so it says yes.
+    virtual bool turnMayHaveChangedFiles() const { return true; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
@@ -705,7 +717,8 @@ private:
     // ---- History summaries (AgentConfig::historyCompaction) ----
 
     /// Tokens of history the window leaves once the reply, system prompt and tools
-    /// (`overheadBytes`) have their room.
+    /// (`overheadBytes`) have their room. When that is little, history borrows up to an
+    /// eighth of the window from the reply, never more than is free; 0 when nothing is.
     long historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const;
 
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
@@ -715,6 +728,14 @@ private:
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
+
+    /// Without a summary: drop the oldest turns until the rest fits `roomBytes`, before the request.
+    /// `raw` is the history the turn began with, its first `rawOffset` messages already folded.
+    void dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
+                               size_t rawOffset, double roomBytes, size_t& removed);
+
+    /// Say, once per conversation, that the oldest turns no longer reach the model.
+    void tellHistoryDropped(int turns, long tokens);
 
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
@@ -939,7 +960,8 @@ private:
         std::string block;
     };
     std::optional<FoldedPrefix> foldedPrefix_;
-    // The prefix whose summary call failed, matched like foldedPrefix_, so a host
+    // The prefix whose summary call failed, or that a window too small to summarize
+    // in has no room for (`count` == `drop`), matched like foldedPrefix_, so a host
     // that resends the whole chat each turn does not pay for the same failure every
     // turn. `drop` is where that attempt stopped sending turns, and `block` is the
     // summary (or note) that preceded them.
@@ -964,6 +986,9 @@ private:
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
+    std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    // The client for `name`, its server started again if it was paused; null when unknown.
+    MCPClient* mcpClient(const std::string& name);
 
     // Cached system prompt
     mutable std::string cachedSystemPrompt_;

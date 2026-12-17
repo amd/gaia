@@ -25,7 +25,9 @@ _ADDRESS_RE = re.compile(r"[^@\s<>\",;]+@[^@\s<>\",;]+")
 _BODY_HTML = "html"
 _BODY_TEXT = "text"
 
-_HTML_BREAKS = frozenset({"br", "p", "div", "tr", "li", "h1", "h2", "h3", "h4"})
+_HTML_BLOCKS = frozenset(
+    {"p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote"}
+)
 _HTML_HIDDEN = frozenset({"script", "style", "head", "title"})
 
 # Controls that can hide or reorder text on the approver's screen. Tab and newline
@@ -267,20 +269,36 @@ class _TextExtractor(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.parts: List[str] = []
         self._hidden = 0
+        self._separator = ""
 
     def handle_starttag(self, tag, attrs):
         if tag in _HTML_HIDDEN:
             self._hidden += 1
-        elif tag in _HTML_BREAKS:
+        elif tag == "br" or tag in _HTML_BLOCKS:
             self.parts.append("\n")
+            self._separator = ""
+        elif tag in ("td", "th") and not self._separator:
+            if self.parts and not self.parts[-1][-1:].isspace():
+                self._separator = " "
 
     def handle_endtag(self, tag):
         if tag in _HTML_HIDDEN and self._hidden:
             self._hidden -= 1
+        elif tag in _HTML_BLOCKS:
+            self._separator = "\n"
 
     def handle_data(self, data):
-        if not self._hidden:
-            self.parts.append(data)
+        if self._hidden:
+            return
+        text = data.lstrip()
+        # The message's own whitespace may already separate the two.
+        if self._separator in data[: len(data) - len(text)]:
+            self._separator = ""
+        if not text and self._separator == "\n":
+            return
+        if text:
+            data, self._separator = self._separator + data, ""
+        self.parts.append(data)
 
 
 def _plain_text(source: SourceMessage) -> str:

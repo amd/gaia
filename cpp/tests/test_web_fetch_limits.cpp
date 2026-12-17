@@ -22,6 +22,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <signal.h>
+#endif
+
 #include <httplib.h>
 #ifdef CPPHTTPLIB_ZLIB_SUPPORT
 #include <zlib.h>
@@ -346,10 +350,10 @@ const char* kOneResult =
 
 /// Answers the first `limited` searches with 202 and `retryAfter` (when not empty), then one result.
 struct RateLimitedSearch : LocalServer {
-    RateLimitedSearch(int limited, std::string retryAfter) {
-        srv.Post("/s", [this, limited, retryAfter](const httplib::Request&, httplib::Response& res) {
+    RateLimitedSearch(int limited, std::string retryAfter, int status = 202) {
+        srv.Post("/s", [this, limited, retryAfter, status](const httplib::Request&, httplib::Response& res) {
             if (served++ < limited) {
-                res.status = 202;
+                res.status = status;
                 if (!retryAfter.empty()) res.set_header("Retry-After", retryAfter);
                 res.set_content("", "text/html");
                 return;
@@ -413,6 +417,17 @@ TEST(WebSearchRateLimit, ALongRetryAfterIsNotWaitedForOrRetried) {
     EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
     EXPECT_TRUE(has(r.value("error", ""), "asked to wait 120 seconds")) << r.dump();
     EXPECT_FALSE(has(r.value("error", ""), "short wait")) << r.dump();
+}
+
+TEST(WebSearchRateLimit, AnErrorStatusWithRetryAfterIsHeededToo) {
+    WebTools::resetSearchCooldownsForTests();
+    RateLimitedSearch s(100, "120", 429);
+    AllowPrivateFetch allow;
+    const json r = search("http" + s.at("/s"));
+    EXPECT_EQ(s.served.load(), 1) << "a long wait is not retried: " << r.dump();
+    EXPECT_EQ(r.value("http_status", 0), 429) << r.dump();
+    EXPECT_EQ(r.value("retry_after_seconds", 0), 120) << r.dump();
+    WebTools::resetSearchCooldownsForTests();
 }
 
 TEST(WebSearchRateLimit, AfterASearchIsTurnedAwayTheProviderIsLeftAlone) {
@@ -973,6 +988,34 @@ TEST(WebAllowedHosts, ARedirectFromAnAllowedHostToABlockedAddressIsRefused) {
     }
 }
 
+TEST(WebAllowedHosts, ARelativeRedirectIsResolvedAgainstThePage) {
+    LocalServer page;
+    const auto send = [&page](const char* from, const char* to) {
+        page.srv.Get(from, [to](const httplib::Request& req, httplib::Response& res) {
+            if (req.params.empty()) res.set_redirect(to);
+            else res.set_content(req.target, "text/plain");
+        });
+    };
+    send("/docs/list", "?page=2");
+    send("/", "?page=2");
+    page.srv.Get("/docs/other", [](const httplib::Request& req, httplib::Response& res) {
+        res.set_content(req.target, "text/plain");
+    });
+    page.srv.Get("/docs/old", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("other?x=1"); });
+    page.srv.Get("/docs/swap", [](const httplib::Request& req, httplib::Response& res) {
+        if (req.has_param("a")) res.set_redirect("?b=2");
+        else res.set_content(req.target, "text/plain");
+    });
+    page.start();
+    AllowedHosts allowed("127.0.0.1");
+    for (const auto& [from, landed] : std::vector<std::pair<std::string, std::string>>{
+             {"/docs/list", "/docs/list?page=2"}, {"/", "/?page=2"}, {"/docs/old", "/docs/other?x=1"},
+             {"/docs/swap?a=1", "/docs/swap?b=2"}}) {
+        const json r = fetch("http" + page.at(from));
+        EXPECT_EQ(r.value("text", ""), landed) << from << ": " << r.dump();
+    }
+}
+
 TEST(WebAllowedHosts, WebSearchReachesAListedLoopbackEndpointAndRefusesAnUnlistedOne) {
     LocalServer page;
     page.srv.Post("/html/", [](const httplib::Request&, httplib::Response& res) {
@@ -1428,3 +1471,96 @@ TEST(WebSearchSizeCap, AnOversizedFallbackReplyIsNamedAsTooLargeNotAsNonResults)
     EXPECT_FALSE(has(r.value("error", ""), "isn't search results")) << r.value("error", "");
     WebTools::resetSearchCooldownsForTests();
 }
+
+// ---- replies that are not plain UTF-8 pages ---------------------------------
+
+namespace {
+
+json fetchReply(const std::string& body, const char* type) {
+    LocalServer page;
+    page.srv.Get("/f", [&](const httplib::Request&, httplib::Response& res) { res.set_content(body, type); });
+    page.start();
+    AllowPrivateFetch allow;
+    return fetch("http" + page.at("/f"));
+}
+
+std::string fixtureFile(const char* rel) {
+    std::ifstream in(std::filesystem::path(GAIA_REPO_FIXTURES_DIR) / rel, std::ios::binary);
+    EXPECT_TRUE(in) << rel;
+    return std::string(std::istreambuf_iterator<char>(in), {});
+}
+
+}  // namespace
+
+TEST(WebFetchContent, AnImageIsAnErrorThatSaysWhatItIs) {
+    const std::string png("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\1\0", 20);
+    for (const char* type : {"image/png", "application/octet-stream", "text/plain"}) {
+        const json r = fetchReply(png, type);
+        EXPECT_EQ(r.value("status", ""), "error") << type << ": " << r.dump();
+        EXPECT_TRUE(has(r.value("error", ""), "is not text")) << r.dump();
+        EXPECT_TRUE(has(r.value("error", ""), type)) << r.dump();
+    }
+}
+
+TEST(WebFetchContent, APdfIsReadAsItsText) {
+    const std::string pdf = fixtureFile("gaia/tiers_documents/northwind_annual_report.pdf");
+    for (const char* type : {"application/pdf", "application/octet-stream"}) {
+        const json r = fetchReply(pdf, type);
+        EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+        EXPECT_TRUE(has(r.value("text", ""), "NORTHWIND")) << r.dump();
+        EXPECT_FALSE(has(r.value("text", ""), "endobj")) << type;
+    }
+}
+
+TEST(WebFetchContent, APdfWithNoTextSaysSo) {
+    const json scan = fetchReply(fixtureFile("gaia/tiers_documents/scanned_invoice.pdf"), "application/pdf");
+    EXPECT_EQ(scan.value("status", ""), "error") << scan.dump();
+    EXPECT_TRUE(has(scan.value("error", ""), "no text in it")) << scan.dump();
+    const json broken = fetchReply("%PDF-1.4\nnothing else", "application/pdf");
+    EXPECT_EQ(broken.value("status", ""), "error") << broken.dump();
+    EXPECT_TRUE(has(broken.value("error", ""), "could not be read")) << broken.dump();
+}
+
+TEST(WebFetchContent, AWesternPageIsDecodedAndAUtf8OneIsLeftAlone) {
+    const json legacy = fetchReply("<p>Le caf\xE9 fran\xE7" "ais est ouvert toute l'ann\xE9" "e</p>", "text/html; charset=ISO-8859-1");
+    EXPECT_TRUE(has(legacy.value("text", ""), "caf\xC3\xA9 fran\xC3\xA7" "ais")) << legacy.dump(-1, ' ', false, json::error_handler_t::replace);
+    const json utf8 = fetchReply("<p>caf\xC3\xA9</p>", "text/html; charset=ISO-8859-1");
+    EXPECT_EQ(utf8.value("text", ""), "caf\xC3\xA9\n") << "the header is wrong about this page";
+    EXPECT_EQ(fetchReply("<svg><text>hi</text></svg>", "image/svg+xml").value("status", ""), "success");
+}
+
+#ifdef __linux__
+TEST(OpenUrlLinux, TheBrowserIsLeftRunning) {
+    const std::filesystem::path dir =
+        std::filesystem::temp_directory_path() / ("gaia-xdg-" + std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(dir);
+    const std::filesystem::path opener = dir / "xdg-open";
+    std::ofstream(opener) << "#!/bin/sh\necho \"$$ $1\" > '" << (dir / "seen").string() << "'\nexec sleep 60\n";
+    std::filesystem::permissions(opener, std::filesystem::perms::owner_all);
+    const std::string path = std::getenv("PATH") ? std::getenv("PATH") : "";
+    setEnv("PATH", (dir.string() + ":" + path).c_str());
+    AllowPrivateFetch allow;
+    const std::string url = "http://127.0.0.1:8080/a?b=1&c='2'";
+    const auto started = std::chrono::steady_clock::now();
+    const json r = WebTools::openUrl().callback({{"url", url}});
+    const double took = secondsSince(started);
+    setEnv("PATH", path.c_str());
+    EXPECT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_LT(took, 8.0);
+    int pid = 0;
+    std::string seen;
+    std::ifstream(dir / "seen") >> pid >> seen;
+    EXPECT_EQ(seen, url);
+    ASSERT_GT(pid, 0);
+    EXPECT_EQ(::kill(pid, 0), 0) << "the browser was closed";
+    ::kill(pid, SIGKILL);
+
+    std::ofstream(opener, std::ios::trunc) << "#!/bin/sh\nexit 3\n";
+    setEnv("PATH", (dir.string() + ":" + path).c_str());
+    const json none = WebTools::openUrl().callback({{"url", url}});
+    setEnv("PATH", path.c_str());
+    EXPECT_EQ(none.value("status", ""), "error") << none.dump();
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+#endif

@@ -197,8 +197,9 @@ def _is_local(lemonade: Dict[str, Any]) -> bool:
     )
 
 
-def _known_chat_models(capacity=None) -> List[str]:
-    """GAIA's chat models, with its NPU ones on a PC whose NPU holds them."""
+def _known_chat_models(capacity=None, listed=None) -> List[str]:
+    """GAIA's chat models, with its NPU ones on a PC whose NPU holds them.
+    *listed* is the ids Lemonade lists."""
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
@@ -206,7 +207,7 @@ def _known_chat_models(capacity=None) -> List[str]:
         npu_chat_models_that_fit,
     )
 
-    npu = npu_chat_models_that_fit(capacity) if capacity is not None else []
+    npu = npu_chat_models_that_fit(capacity, listed) if capacity is not None else []
     return [
         *DEFAULT_MODEL_LADDER,
         *npu,
@@ -459,13 +460,16 @@ def _catalog(
         for c in image_model_choices(lemonade_list, system_info)
         if c["downloaded"]
     ]
-    known = [*planned, *_known_chat_models(capacity), *offered, *image_models]
+    gaia_chat = _known_chat_models(
+        capacity, [e.get("id") for e in lemonade_list if e.get("id")]
+    )
+    known = [*planned, *gaia_chat, *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
     # planned, but stays in the Lemonade list where they found it.
     gaia_known = [
         *(m for m in planned if not same(m, chat_id)),
         *(INIT_PROFILES[profile]["models"] or []),
-        *_known_chat_models(capacity),
+        *gaia_chat,
         *offered,
         *image_models,
     ]
@@ -860,6 +864,7 @@ def choose_chat_model(
     from gaia.config import GaiaConfig, GaiaConfigError
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        NPU_OPTIONAL_CHAT_MODELS,
         LemonadeClientError,
         below_gemma,
         recommend_default_chat_model,
@@ -883,6 +888,14 @@ def choose_chat_model(
         ),
         None,
     )
+    if entry is None and any(
+        model_choice.ids_match(model_id, m) for m in NPU_OPTIONAL_CHAT_MODELS
+    ):
+        raise CantRunHere(
+            f"{_display_name(model_id)} can't be the chat model on this PC: it needs "
+            "a Ryzen AI NPU with the memory to hold it and a Lemonade Server that "
+            "lists it. Choose another chat model."
+        )
     if entry is None and runs_on_npu(model_id):
         # The plan lists NPU models only on a PC whose NPU can run them.
         raise CantRunHere(
@@ -892,7 +905,7 @@ def choose_chat_model(
     if entry is None or not entry["chat_choice"]:
         raise UnknownModel(
             f"{model_id} is not a chat model GAIA knows or one this Lemonade "
-            "Server has downloaded. Download it first (Settings → Agent & model in the "
+            "Server has downloaded. Download it first (Settings → Model provider in the "
             "Agent UI), then pick it."
         )
     model_id = entry["id"]
@@ -1140,7 +1153,7 @@ def _download_entry(model_id: str):
     if entry is None:
         raise UnknownModel(
             f"{model_id} is not a model GAIA knows or one in this Lemonade "
-            "Server. Add it in Settings → Agent & model first."
+            "Server. Add it in Settings → Model provider first."
         )
     return plan, entry
 

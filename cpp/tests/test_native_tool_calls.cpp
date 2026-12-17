@@ -23,11 +23,13 @@
 #include <chrono>
 #include <deque>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #include "support/mock_llm_server.h"
@@ -802,29 +804,92 @@ TEST(NativeToolCallsTest, Qwen35_2BSkipsStagePlanOnSimplePromptAndKeepsFirstRepl
     EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
 }
 
-TEST(NativeToolCallsTest, NonFirstReplyModelDoesNotRunStageGate) {
+namespace {
+class StageAgent : public ToolAgent {
+public:
+    std::vector<json>* history;
+    StageAgent(const AgentConfig& cfg, std::vector<json>* h) : ToolAgent(cfg), history(h) {}
+    void registerTools() override {
+        ToolAgent::registerTools();
+        ToolInfo plan;
+        plan.name = "update_plan";
+        plan.description = "Update stage checklist";
+        plan.callback = [h = history](const json& args) -> json {
+            h->push_back(args);
+            return {{"status", "success"}};
+        };
+        toolRegistry().registerTool(std::move(plan));
+    }
+};
+
+const char* kTwoStageGate = R"({"id":"gate-1","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant",
+    "content":"{\"stages\":[\"Open TradingView\",\"Draw the boxes\"]}"},"finish_reason":"stop"}]})";
+}  // namespace
+
+TEST(NativeToolCallsTest, EveryModelGetsTheStageCheckNotJustTheSmallQwen) {
     bench::MockLlmServer mock;
+    mock.pushResponse(kTwoStageGate);
     mock.pushResponse(kPlainAnswer);
-
-    class PlanToolAgent : public ToolAgent {
-    public:
-        using ToolAgent::ToolAgent;
-        void registerTools() override {
-            ToolAgent::registerTools();
-            ToolInfo plan;
-            plan.name = "update_plan";
-            plan.description = "Update stage checklist";
-            plan.callback = [](const json&) -> json { return {{"status", "success"}}; };
-            toolRegistry().registerTool(std::move(plan));
-        }
-    };
-
-    PlanToolAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"));
+    std::vector<json> plans;
+    StageAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"), &plans);
     agent.initForTest();
-    agent.processQuery("look up BTC price and compare recent trends then decide bottom", 5);
+    agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
 
-    ASSERT_EQ(mock.receivedBodies().size(), 1u);
-    EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format"));
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json gate = json::parse(mock.receivedBodies()[0]);
+    EXPECT_EQ(gate["response_format"], (json{{"type", "json_object"}}));
+    EXPECT_EQ(gate["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_FALSE(gate.contains("reasoning_effort"));
+    ASSERT_FALSE(plans.empty());
+    EXPECT_EQ(plans[0]["items"][0]["content"], "Open TradingView");
+}
+
+TEST(NativeToolCallsTest, AVeniceModelsStageCheckTurnsThinkingOff) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat"]}]})");
+    mock.pushResponse(kTwoStageGate);
+    mock.pushResponse(kPlainAnswer);
+    std::vector<json> plans;
+    StageAgent agent(makeCfg(mock.baseUrl(), "venice.deepseek-fast"), &plans);
+    agent.initForTest();
+    agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
+
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json gate = json::parse(mock.receivedBodies()[0]);
+    EXPECT_EQ(gate.value("reasoning_effort", ""), "none");
+    EXPECT_FALSE(gate.contains("chat_template_kwargs")) << "a cloud model has no chat template switch";
+    EXPECT_FALSE(plans.empty());
+}
+
+TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
+    for (const char* model : {"fireworks.deepseek-v4", "amd.deepseek-v4"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(kPlainAnswer);
+        std::vector<json> plans;
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.nativeToolCalls = NativeToolCalls::Always;
+        StageAgent agent(cfg, &plans);
+        agent.initForTest();
+        agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
+
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format")) << model;
+        EXPECT_TRUE(plans.empty()) << model;
+    }
+}
+
+TEST(NativeToolCallsTest, ASimpleRequestGetsNoStagesOnAnyModel) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(R"({"id":"gate-1","object":"chat.completion",
+        "choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})");
+    mock.pushResponse(kPlainAnswer);
+    std::vector<json> plans;
+    StageAgent agent(makeCfg(mock.baseUrl(), "Gemma-4-E4B-it-GGUF"), &plans);
+    agent.initForTest();
+    agent.processQuery("what is the capital of france", 5);
+    EXPECT_EQ(mock.receivedBodies().size(), 2u);
+    EXPECT_TRUE(plans.empty());
 }
 
 TEST(ModelRegistryTest, OnlyQwen35_2BAndItsTextTwinThinkFirstReply) {
@@ -1827,6 +1892,65 @@ TEST(NativeToolCallsTest, SetHistoryRepairsAnOrphanedToolMessage) {
         << "a tool reply with no assistant tool_calls turn must not be replayed";
 }
 
+TEST(NativeToolCallsTest, SetHistoryRepairsMalformedArgumentsAndKeepsToolResults) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(kPlainAnswer);
+    ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+    agent.initForTest();
+
+    Message assistant;
+    assistant.role = MessageRole::ASSISTANT;
+    assistant.toolCalls = {
+        {"call_bad", "echo", R"({"message":)"},
+        {"call_empty", "echo", ""},
+        {"call_array", "echo", "[]"},
+        {"call_valid", "echo", R"({"message":"valid"})"},
+    };
+    Message badResult;
+    badResult.role = MessageRole::TOOL;
+    badResult.name = "echo";
+    badResult.toolCallId = "call_bad";
+    badResult.content = R"({"error":"invalid JSON: {\"message\":"})";
+    Message emptyResult;
+    emptyResult.role = MessageRole::TOOL;
+    emptyResult.name = "echo";
+    emptyResult.toolCallId = "call_empty";
+    emptyResult.content = "empty arguments were not a JSON object";
+    Message arrayResult;
+    arrayResult.role = MessageRole::TOOL;
+    arrayResult.name = "echo";
+    arrayResult.toolCallId = "call_array";
+    arrayResult.content = "array arguments were not a JSON object";
+    Message validResult;
+    validResult.role = MessageRole::TOOL;
+    validResult.name = "echo";
+    validResult.toolCallId = "call_valid";
+    validResult.content = R"({"echoed":"valid"})";
+
+    agent.setHistory({assistant, badResult, emptyResult, arrayResult, validResult});
+    agent.processQuery("continue", 1);
+
+    const json body = json::parse(mock.receivedBodies().back());
+    const auto& messages = body.at("messages");
+    const auto replayedAssistant = std::find_if(messages.begin(), messages.end(), [](const json& message) {
+        return message.value("role", "") == "assistant" && message.contains("tool_calls");
+    });
+    ASSERT_NE(replayedAssistant, messages.end());
+    std::map<std::string, std::string> argumentsById;
+    for (const auto& call : replayedAssistant->at("tool_calls")) {
+        argumentsById[call.at("id").get<std::string>()] =
+            call.at("function").at("arguments").get<std::string>();
+    }
+    EXPECT_EQ(argumentsById["call_bad"], "{}");
+    EXPECT_EQ(argumentsById["call_empty"], "{}");
+    EXPECT_EQ(argumentsById["call_array"], "{}");
+    EXPECT_EQ(argumentsById["call_valid"], R"({"message":"valid"})");
+
+    EXPECT_EQ(messages[2].at("content"), badResult.content);
+    EXPECT_EQ(messages[3].at("content"), emptyResult.content);
+    EXPECT_EQ(messages[4].at("content"), arrayResult.content);
+}
+
 TEST(ToolSchemaTest, ToolNameThatOpenAiWouldRejectThrowsWithGuidance) {
     ToolRegistry registry;
     // What mcp_<server>_<tool> produces when the server name has a dot.
@@ -2341,6 +2465,44 @@ TEST(ModelLoadTest, ACloudModelMissingAfterARestartNamesTheLostProvider) {
                                              " in the TUI provider settings, then send your message again.");
         EXPECT_EQ(mock.requestCount(), 0);
     }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWhileTheProviderListsOthersSaysTheProviderLacksIt) {
+    for (const auto& [model, where, other] :
+         {std::tuple<std::string, std::string, std::string>{"amd.no-such-model", "the AMD LLM Gateway",
+                                                            "amd.DeepSeek-V4.1-Flash"},
+          {"fireworks.no-such-model", "Fireworks AI", "fireworks.glm-5p3-flash"}}) {
+        bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+        mock.setLoadStatus(404);
+        mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+        mock.setModelsList(R"({"data":[{"id":"mock-model"},{"id":")" + other + R"(","recipe":"cloud"}]})");
+        AgentConfig cfg = makeCfg(mock.baseUrl(), model);
+        cfg.llmRetries = 0;
+        ToolAgent agent(cfg);
+        agent.initForTest();
+        const json r = agent.processQuery("hello");
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        // Python's LemonadeCloudModelUnavailableError, with TUI_MODEL_SWITCH_HINT.
+        EXPECT_EQ(r.value("result", ""), "`" + model + "` isn't available on " + where +
+                                             " (HTTP 404): it isn't deployed there, was renamed, or your account "
+                                             "has no access to it. Trying again won't help. Pick another model "
+                                             "with /model in the TUI.");
+        EXPECT_EQ(mock.requestCount(), 0);
+    }
+}
+
+TEST(ModelLoadTest, ACloudModelMissingWithAnUnreadableCatalogNamesTheLostProvider) {
+    bench::MockLlmServer mock(/*reportModelLoaded=*/false);
+    mock.setLoadStatus(404);
+    mock.setLoadError(R"({"error":{"code":"model_not_found","message":"Model not found.","type":"model_not_found"}})");
+    mock.setModelsList("not json");
+    AgentConfig cfg = makeCfg(mock.baseUrl(), "fireworks.glm-5p3-flash");
+    cfg.llmRetries = 0;
+    ToolAgent agent(cfg);
+    agent.initForTest();
+    const json r = agent.processQuery("hello");
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("result", "").find("lost its connection to Fireworks AI"), std::string::npos) << r.dump();
 }
 
 TEST(NativeToolCallsTest, ACompactToolCallingModelDropsTheProseToolList) {

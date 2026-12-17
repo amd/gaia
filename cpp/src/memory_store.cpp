@@ -20,6 +20,7 @@
 #include "gaia/types.h"
 #include "gaia/security.h"
 #include "path_utils.h"
+#include "text_regex.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -375,6 +376,18 @@ std::string insertKnowledge(Database& db, const std::string& category, const std
     return id;
 }
 
+// Writes a row's search entry again after its text or domain changed.
+void refreshSearchEntry(Database& db, const std::string& id) {
+    db.prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
+        .bindAll(id)
+        .execute();
+    db.prepare(
+          "INSERT INTO knowledge_fts (rowid, content, domain, category) "
+          "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge WHERE id = ?")
+        .bindAll(id)
+        .execute();
+}
+
 void ensureSchema(Database& db) {
     if (db.tableExists("schema_version")) {
         auto v = db.prepare("SELECT MAX(version) FROM schema_version");
@@ -619,10 +632,16 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
         if (dup.step()) existing = dup.columnText(0);
     }
     if (!existing.empty()) {
-        auto up = db_->prepare("UPDATE knowledge SET updated_at = ?, due_at = COALESCE(?, due_at) WHERE id = ?");
+        // As the Python store does: said again as private it becomes private, and never the reverse.
+        auto up = db_->prepare(
+            "UPDATE knowledge SET updated_at = ?, due_at = COALESCE(?, due_at), domain = COALESCE(?, domain), "
+            "entity = COALESCE(?, entity), sensitive = MAX(COALESCE(sensitive, 0), ?) WHERE id = ?");
         up.bindText(1, now);
         bindTextOrNull(up, 2, dueAt);
-        up.bindText(3, existing).execute();
+        bindTextOrNull(up, 3, domain);
+        bindTextOrNull(up, 4, entity);
+        up.bindInt64(5, sensitive ? 1 : 0).bindText(6, existing).execute();
+        refreshSearchEntry(*db_, existing);
         txn.commit();
         return existing;
     }
@@ -826,14 +845,7 @@ bool MemoryStore::update(const std::string& id, const std::string& rawContent) {
     db_->prepare("UPDATE knowledge SET content = ?, updated_at = ?, embedding = NULL WHERE id = ?")
         .bindAll(content, nowIso(), id)
         .execute();
-    db_->prepare("DELETE FROM knowledge_fts WHERE rowid = (SELECT rowid FROM knowledge WHERE id = ?)")
-        .bindAll(id)
-        .execute();
-    db_->prepare(
-           "INSERT INTO knowledge_fts (rowid, content, domain, category) "
-           "SELECT rowid, content, COALESCE(domain, ''), category FROM knowledge WHERE id = ?")
-        .bindAll(id)
-        .execute();
+    refreshSearchEntry(*db_, id);
     txn.commit();
     return true;
 }
@@ -1220,15 +1232,27 @@ bool sentenceAsks(const std::string& sentence, const std::regex& verb) {
     return false;
 }
 
+// The sentences of a text: what stands before a run of `.`, `!` or `?`, with that run, or before a newline.
+// A plain scan: std::regex recurses per character, and one long line overflows the stack.
+std::vector<std::string> sentencesOf(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t from = 0; (from = text.find_first_not_of(".!?\n", from)) != std::string::npos;) {
+        std::size_t to = (std::min)(text.find_first_of(".!?\n", from), text.size());
+        to = (std::min)(text.find_first_not_of(".!?", to), text.size());
+        out.push_back(text.substr(from, to - from));
+        from = to;
+    }
+    return out;
+}
+
 bool messageAsks(std::string text, const std::regex& verb) {
     for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
         for (auto at = text.find(curly); at != std::string::npos; at = text.find(curly, at + 1)) {
             text.replace(at, 3, "'");
         }
     }
-    static const std::regex sentenceRe(R"([^.!?\n]+[.!?]*)");
-    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
-        if (sentenceAsks(it->str(), verb)) return true;
+    for (const std::string& sentence : sentencesOf(text)) {
+        if (sentenceAsks(sentence, verb)) return true;
     }
     return false;
 }
@@ -1262,9 +1286,7 @@ bool MemoryStore::asksToChangeMemory(const std::string& userText) {
 bool MemoryStore::asksToStore(const std::string& userText) {
     // Python's _STORAGE_REQUEST: the verb opens a clause or follows "can you", so "what do you
     // remember?" asks nothing, and "save it as out.md" is file work, not a memory.
-    static const std::regex request(
-        R"((?:^|[.!?,;:]\s*|\b(?:and|also|please|pls|then|ok|okay|now|so|just)\s+)"
-        R"(|\b(?:can|could|would|will)\s+you\s+|\b(?:want|need)\s+you\s+to\s+))"
+    static const std::string ask =
         R"((?:please\s+)?)"
         R"((?:remember|memori[sz]e|don'?t\s+forget|remind\s+me)"
         R"(|(?:save|store)\b(?![^.?!]{0,60}?(?:\w\.[a-z0-9]{2,5}\b)"
@@ -1272,7 +1294,11 @@ bool MemoryStore::asksToStore(const std::string& userText) {
         R"(|keep\s+(?:it|this|that|them|track|a\s+note|in\s+mind))"
         R"(|learn\s+(?:it|this|that|about\s+me)|make\s+a\s+note)"
         R"(|note\s+(?:down|this|that|it)|write\s+(?:it|this|that)\s+down)"
-        R"(|log\s+(?:it|this|that)|add\b[^.?!]{0,40}\bmemory)\b)",
+        R"(|log\s+(?:it|this|that)|add\b[^.?!]{0,40}\bmemory)\b)";
+    static const std::regex opening(ask, std::regex::icase);
+    static const std::regex later = gaia::detail::longTextRegex(
+        R"((?:[.!?,;:]\s*|\b(?:and|also|please|pls|then|ok|okay|now|so|just)\s+)"
+        R"(|\b(?:can|could|would|will)\s+you\s+|\b(?:want|need)\s+you\s+to\s+))" + ask,
         std::regex::icase);
     std::string text = userText;
     for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
@@ -1280,7 +1306,7 @@ bool MemoryStore::asksToStore(const std::string& userText) {
             text.replace(at, 3, "'");
         }
     }
-    return std::regex_search(text, request);
+    return std::regex_search(text, opening, std::regex_constants::match_continuous) || std::regex_search(text, later);
 }
 
 namespace {
@@ -1349,16 +1375,16 @@ std::string userStatements(const std::string& text) {
                                                   "who's", "whom", "whose", "which", "why", "how", "how's"};
     static const std::set<std::string> firstPerson = {"i", "i'm", "im", "i've", "i'd", "i'll", "me", "my",
                                                       "mine", "myself"};
-    static const std::regex sentenceRe(R"([^.?!\n]+[.?!]*)");
-    static const std::regex wordRe(R"([a-z']+)");
     std::string kept;
-    for (auto it = std::sregex_iterator(text.begin(), text.end(), sentenceRe); it != std::sregex_iterator(); ++it) {
-        std::string sentence = it->str();
+    for (const std::string& sentence : sentencesOf(text)) {
         std::string low = sentence;
         low = gaia::detail::lowerAscii(std::move(low));
         std::vector<std::string> words;
-        for (auto w = std::sregex_iterator(low.begin(), low.end(), wordRe); w != std::sregex_iterator(); ++w) {
-            words.push_back(w->str());
+        static const char* const kWordChars = "abcdefghijklmnopqrstuvwxyz'";
+        for (std::size_t from = 0; (from = low.find_first_of(kWordChars, from)) != std::string::npos;) {
+            const std::size_t to = (std::min)(low.find_first_not_of(kWordChars, from), low.size());
+            words.push_back(low.substr(from, to - from));
+            from = to;
         }
         const auto end = sentence.find_last_not_of(" \t\r");
         bool personal = false;
@@ -2114,7 +2140,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         const std::string request = said();
         if (asksToStore(request)) return false;
         std::lock_guard<std::mutex> lock(refusedSaves->mutex);
-        if (std::regex_search(request, yes) && gaia::detail::splitNonEmpty(oneLine(request), ' ').size() <= 4) {
+        if (std::regex_search(request, yes, std::regex_constants::match_continuous) &&
+            gaia::detail::splitNonEmpty(oneLine(request), ' ').size() <= 4) {
             const std::set<std::string> words = contentStems(fact);
             for (const auto& [askedIn, refused] : refusedSaves->items) {
                 if (askedIn == request) continue;  // the yes must come in a later message
