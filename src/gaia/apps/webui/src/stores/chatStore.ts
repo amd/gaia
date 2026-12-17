@@ -13,7 +13,7 @@ import { log } from '../utils/logger';
 import { MOBILE_MAX_PX } from '../utils/constants';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
-import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
+import { DEFAULT_LOCALE, applyLocale, isLocaleCode, isLocaleLoaded, loadLocale, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
 
 /** Settings sections, in the order the settings nav shows them. */
@@ -796,10 +796,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     },
     locale: readLocale(),
     setLocale: (code) => {
-        applyLocale(code);
-        syncTitleBar();
-        writePref(LOCALE_KEY, code);
-        set({ locale: code });
+        const apply = () => {
+            applyLocale(code);
+            syncTitleBar();
+            writePref(LOCALE_KEY, code);
+            set({ locale: code });
+        };
+        if (isLocaleLoaded(code)) apply();
+        else
+            loadLocale(code).then(apply, (e: unknown) =>
+                log.system.error(`Couldn't load the "${code}" interface language; staying in ${get().locale}.`, e),
+            );
     },
     palette: readPalette(),
     customColors: readCustomColors(),

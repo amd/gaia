@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from 'vitest';
-import { LOCALES } from '../registry';
+import { ALL_LOCALES } from '../allLocales';
 
 /** What the English hint adds beyond CPU, memory, GPU, NPU and network, as each language says it. */
 const EXTRA_READINGS: Record<string, string[]> = {
@@ -14,8 +14,8 @@ const EXTRA_READINGS: Record<string, string[]> = {
 };
 
 describe('the resource usage setting hint', () => {
-    it.each(LOCALES.map((l) => l.meta.code))('names power, temperature and model speed in %s', (code) => {
-        const hint = LOCALES.find((l) => l.meta.code === code)!.messages['resources.settingsHint'];
+    it.each(ALL_LOCALES.map((l) => l.meta.code))('names power, temperature and model speed in %s', (code) => {
+        const hint = ALL_LOCALES.find((l) => l.meta.code === code)!.messages['resources.settingsHint'];
         for (const word of EXTRA_READINGS[code]) expect(hint.toLowerCase()).toContain(word);
     });
 });

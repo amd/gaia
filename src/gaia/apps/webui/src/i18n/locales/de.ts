@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale, Messages } from '../types';
+import { META } from './meta';
 
 const messages: Messages = {
     'sidebar.label': 'Chats',
@@ -5370,12 +5371,6 @@ const messages: Messages = {
 };
 
 export const de: Locale = {
-    meta: {
-        code: 'de',
-        nativeName: 'Deutsch',
-        englishName: 'German',
-        dir: 'ltr',
-        showEnglishInBrackets: false,
-    },
+    meta: META['de'],
     messages,
 };

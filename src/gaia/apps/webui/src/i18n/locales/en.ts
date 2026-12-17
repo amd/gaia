@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale } from '../types';
+import { META } from './meta';
 
 // `{name}` is filled from the call's params. Plural messages are a `.one` /
 // `.other` pair, picked by `t.plural`.
@@ -5462,12 +5463,6 @@ export const enMessages = {
 } as const;
 
 export const en: Locale = {
-    meta: {
-        code: 'en',
-        nativeName: 'English',
-        englishName: 'English',
-        dir: 'ltr',
-        showEnglishInBrackets: false,
-    },
+    meta: META['en'],
     messages: enMessages,
 };

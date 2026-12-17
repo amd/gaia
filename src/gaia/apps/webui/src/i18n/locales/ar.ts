@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { Locale, Messages } from '../types';
+import { META } from './meta';
 
 // Counts are phrased "<noun>: {n}" because Arabic agreement with a number
 // (dual, 3-10, 11+) can't be expressed with a one/other pair.
@@ -5457,12 +5458,6 @@ const messages: Messages = {
 };
 
 export const ar: Locale = {
-    meta: {
-        code: 'ar',
-        nativeName: 'العربية',
-        englishName: 'Arabic',
-        dir: 'rtl',
-        showEnglishInBrackets: true,
-    },
+    meta: META['ar'],
     messages,
 };

@@ -8,7 +8,7 @@
  * as the backend counts them. Backend quantities themselves stay decimal internally.
  */
 
-import { getLocale, isolate, type Say } from '../../i18n/registry';
+import { getLocaleMeta, isolate, type Say } from '../../i18n/registry';
 
 export {
     formatBinaryFitGb as formatFitGb,
@@ -31,7 +31,7 @@ export function formatSpeed(bps: number): string {
  * right-to-left line; unchanged in a left-to-right one.
  */
 export function ltrIn(locale: string, text: string): string {
-    return getLocale(locale).meta.dir === 'rtl' ? isolate(text, 'ltr') : text;
+    return getLocaleMeta(locale).dir === 'rtl' ? isolate(text, 'ltr') : text;
 }
 
 const HOUR_S = 3600;
