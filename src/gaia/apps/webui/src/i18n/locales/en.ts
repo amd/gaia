@@ -1986,6 +1986,7 @@ export const enMessages = {
     'prompt.unchecked.why.cmdExe': 'cmd.exe runs it, and GAIA reads only bash commands',
     'prompt.codeRisk': "Can run any code with your permissions. GAIA checks the code's text, not what it does when it runs.",
     'prompt.timer': 'Denied automatically when the time runs out',
+    'prompt.timeLeft': '{time} left',
     'prompt.expired': 'Timed out with no answer. Nothing ran.',
     'prompt.repeated.one': "You've allowed this once already.",
     'prompt.repeated.other': "You've allowed this {n} times already.",

@@ -1044,3 +1044,127 @@ def test_the_setup_plan_offers_the_move_as_the_hardwares_pick(lemonade, home):
     plan = sp.build_plan(skip_chat_model=False)
     assert plan["chat_model"]["id"] == LARGE_DEFAULT_MODEL_NAME
     assert plan["chat_model"]["user_set"] is False
+
+
+# ── Loom's engine installs before Qwen4's download (#10912) ──────────────────
+
+
+def _halo_on_loom(lemonade, monkeypatch, install_error=None, downloaded=()):
+    """A cold 128 GB Strix Halo whose pick is Qwen4 on Loom, its engine not
+    yet installed. *install_error* is what Lemonade's ``/install`` raises."""
+    loom = (LOOM_DEFAULT_MODEL_NAME, 38.2, ["vision"], "loom")
+    fake = lemonade(extra=[loom], downloaded=downloaded)
+    backend = {"state": "installable"}
+    halo = {
+        "Physical Memory": "128 GB",
+        "devices": {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "vram_gb": 96.0,
+                    "virtual_mem_gb": 15.8,
+                }
+            ]
+        },
+        "model_storage": {"free_bytes": 900 * GB, "path": fake.store},
+        "recipes": {"loom": {"backends": {"hrx": backend}}},
+    }
+    events = []
+
+    def install_backend(spec, force=False, timeout=300):
+        events.append(("install", spec))
+        if install_error:
+            raise lemonade_client.LemonadeClientError(install_error)
+        backend["state"] = "installed"
+        return {"status": "success"}
+
+    pull = fake.pull_model_stream
+
+    def pull_model_stream(model_name, **fields):
+        events.append(("pull", model_name))
+        return pull(model_name, **fields)
+
+    monkeypatch.setattr(fake, "get_system_info", lambda timeout=None: halo)
+    monkeypatch.setattr(
+        fake, "health_check", lambda: {"status": "ok", "version": "2026.50.10"}
+    )
+    monkeypatch.setattr(fake, "install_backend", install_backend)
+    monkeypatch.setattr(fake, "pull_model_stream", pull_model_stream)
+    return fake, events
+
+
+def _said(monkeypatch):
+    said = []
+    monkeypatch.setattr(InitCommand, "_print_warning", lambda self, m: said.append(m))
+    monkeypatch.setattr(InitCommand, "_print_error", lambda self, m: said.append(m))
+    return said
+
+
+def test_loom_engine_installs_before_qwen4_on_loom_downloads(lemonade, monkeypatch):
+    fake, events = _halo_on_loom(lemonade, monkeypatch)
+    assert _download(InitCommand(profile="gaia", yes=True))
+    assert events[0] == ("install", "loom:hrx")
+    assert ("pull", LOOM_DEFAULT_MODEL_NAME) in events
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+
+
+GITHUB_403 = (
+    "No published SHA-256 for ROCm/hrx-system@v0.3.0/"
+    "hrx_loom-0.3.0-py3-none-win_amd64.whl on GitHub (HTTP 403)"
+)
+
+
+def test_a_refused_loom_install_on_gaias_pick_says_so_and_uses_the_next_model(
+    lemonade, monkeypatch
+):
+    fake, events = _halo_on_loom(lemonade, monkeypatch, install_error=GITHUB_403)
+    said = _said(monkeypatch)
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    # Nothing of the Loom build downloaded; the same model on llama.cpp did.
+    assert LOOM_DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert LARGE_DEFAULT_MODEL_NAME in _pulled(fake)
+    assert events[0] == ("install", "loom:hrx")
+    assert cmd._chat_choice.model_id == LARGE_DEFAULT_MODEL_NAME
+    assert any(
+        m == LOOM_DEFAULT_MODEL_NAME and "HTTP 403" in why
+        for m, why in cmd._chat_choice.skipped
+    )
+    # Told, not silent: what failed, why, what it uses instead, how to retry.
+    assert len(said) == 1
+    warning = said[0]
+    assert "HTTP 403" in warning and "nothing was downloaded" in warning
+    assert f"Using {LARGE_DEFAULT_MODEL_NAME} instead" in warning
+    assert f"gaia init --use-model {LOOM_DEFAULT_MODEL_NAME}" in warning
+
+
+def test_a_refused_loom_install_on_the_users_choice_stops_without_switching(
+    lemonade, home, monkeypatch
+):
+    fake, _ = _halo_on_loom(lemonade, monkeypatch, install_error=GITHUB_403)
+    said = _said(monkeypatch)
+    _saved(home, default_model=LOOM_DEFAULT_MODEL_NAME)
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert not _download(cmd)
+    assert fake.pulls == []
+    assert cmd._chat_choice.model_id == LOOM_DEFAULT_MODEL_NAME
+    assert len(said) == 1
+    assert "HTTP 403" in said[0] and "try again later" in said[0]
+    assert "You chose" in said[0]
+
+
+def test_a_downloaded_loom_model_is_not_swapped_for_a_failed_install(
+    lemonade, monkeypatch
+):
+    fake, events = _halo_on_loom(
+        lemonade,
+        monkeypatch,
+        install_error=GITHUB_403,
+        downloaded=[LOOM_DEFAULT_MODEL_NAME],
+    )
+    cmd = InitCommand(profile="gaia", yes=True)
+    assert _download(cmd)
+    assert cmd._chat_choice.model_id == LOOM_DEFAULT_MODEL_NAME
+    assert LARGE_DEFAULT_MODEL_NAME not in _pulled(fake)
+    assert ("install", "loom:hrx") not in events

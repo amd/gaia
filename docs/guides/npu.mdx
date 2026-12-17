@@ -115,6 +115,11 @@ makes it the default from the start.
 about 12 GB of system RAM (installed RAM less any GPU carve-out), sees images and calls
 tools natively. The GPU stays free.
 
+NPU models read PNG, JPEG and WebP images. With the full-featured agent, GAIA converts a
+GIF, BMP or TIFF to PNG before sending it; a 16-bit or floating-point TIFF can't be
+converted, and GAIA asks for an 8-bit PNG or JPEG instead. With the fast and light
+agent, the image tool asks for a PNG or JPEG copy of a GIF or BMP.
+
 GAIA sizes its context window to your PC: the smaller of the model's 128K maximum and what
 your free RAM holds, starting from 64K and dropping to 32K when memory is short. A larger
 window takes about 1.5 GB more RAM per 64K. To set it yourself, choose a size for the model

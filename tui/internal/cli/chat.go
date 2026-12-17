@@ -84,7 +84,7 @@ var chatCmd = &cobra.Command{
 				return err
 			}
 			code, err := ui.RunAgent(agentID, query, chatModel, dev, chatTimeout, ctrl,
-				fullAccessFlag, useClaude, claudeModelArg(), mockAgent, program, trace)
+				fullAccessFlag, useClaude, claudeModelArg(), mockAgent, program, trace, launchTime)
 			if err != nil {
 				return err
 			}
