@@ -40,14 +40,6 @@ constexpr int kBridgeProtocol = 1;
 constexpr const char* kRefAttr = "data-gaia-ref";
 constexpr const char* kPickAttr = "data-gaia-pick";
 
-std::string trimCopy(const std::string& s) {
-    size_t a = 0;
-    while (a < s.size() && std::isspace(static_cast<unsigned char>(s[a]))) ++a;
-    size_t b = s.size();
-    while (b > a && std::isspace(static_cast<unsigned char>(s[b - 1]))) --b;
-    return s.substr(a, b - a);
-}
-
 bool pidAlive(int64_t pid) {
     if (pid <= 0) return false;
 #ifdef _WIN32
@@ -342,7 +334,7 @@ std::string bridgeErrorMessage(const HttpError& err) {
 } // namespace
 
 std::string browserPaneDiscoveryPath() {
-    const std::string override = trimCopy(getEnvVar("GAIA_BROWSER_PANE_DISCOVERY"));
+    const std::string override = detail::trimAllSpace(getEnvVar("GAIA_BROWSER_PANE_DISCOVERY"));
     if (!override.empty()) return override;
     const std::string home = gaiaHome();
     if (home.empty()) return "";
@@ -384,7 +376,7 @@ std::optional<BrowserPaneDiscovery> discoverBrowserPane() {
 }
 
 std::string normalizeBrowserUrl(const std::string& rawUrl) {
-    std::string url = trimCopy(rawUrl);
+    std::string url = detail::trimAllSpace(rawUrl);
     if (url.empty()) throw std::invalid_argument("URL must not be empty.");
     const std::string lower = detail::lowerAscii(url);
     if (lower.rfind("file:", 0) == 0) {
@@ -654,7 +646,7 @@ std::string singleLineCopy(std::string s) {
     for (char& c : s) {
         if (c == '\r' || c == '\n') c = ' ';
     }
-    return trimCopy(s);
+    return detail::trimAllSpace(s);
 }
 
 std::string randomFenceTag() {
@@ -722,7 +714,7 @@ std::string extractHeaderLine(const std::string& text, const std::string& prefix
         size_t nl = text.find('\n', pos);
         const size_t len = (nl == std::string::npos) ? text.size() - pos : nl - pos;
         if (len >= prefix.size() && text.compare(pos, prefix.size(), prefix) == 0) {
-            return trimCopy(text.substr(pos + prefix.size(), len - prefix.size()));
+            return detail::trimAllSpace(text.substr(pos + prefix.size(), len - prefix.size()));
         }
         if (nl == std::string::npos) break;
         pos = nl + 1;
@@ -996,8 +988,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
 
     auto keepElement = [&](const json& el) -> bool {
         const std::string role = detail::lowerAscii(el.value("role", ""));
-        const std::string name = trimCopy(el.value("name", ""));
-        const std::string href = trimCopy(el.value("href", ""));
+        const std::string name = detail::trimAllSpace(el.value("name", ""));
+        const std::string href = detail::trimAllSpace(el.value("href", ""));
         if (name.empty() && href.empty() && kInputRoles.count(role) == 0) return false;
         if ((role == "button" || role == "clickable") && !name.empty()) {
             const std::string key = detail::lowerAscii(name);
@@ -1295,7 +1287,7 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
     std::vector<std::string> resolvedFiles;
     resolvedFiles.reserve(paths.size());
     for (const std::string& raw : paths) {
-        const std::string trimmed = trimCopy(raw);
+        const std::string trimmed = detail::trimAllSpace(raw);
         if (trimmed.empty() || trimmed.find('\0') != std::string::npos) {
             throw std::invalid_argument("Upload file path must be a non-empty path.");
         }
@@ -1568,8 +1560,8 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
         touched_ = true;
     }
 
-    const std::string trimmedReason = trimCopy(reason);
-    const std::string targetUrl = trimCopy(url);
+    const std::string trimmedReason = detail::trimAllSpace(reason);
+    const std::string targetUrl = detail::trimAllSpace(url);
     if (!targetUrl.empty()) {
         try {
             openUrl(targetUrl);
@@ -1605,10 +1597,10 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
     std::string activeTitle;
     if (activeTab) {
         if (activeTab->contains("url") && (*activeTab)["url"].is_string()) {
-            activeUrl = trimCopy((*activeTab)["url"].get<std::string>());
+            activeUrl = detail::trimAllSpace((*activeTab)["url"].get<std::string>());
         }
         if (activeTab->contains("title") && (*activeTab)["title"].is_string()) {
-            activeTitle = trimCopy((*activeTab)["title"].get<std::string>());
+            activeTitle = detail::trimAllSpace((*activeTab)["title"].get<std::string>());
         }
     }
     const bool isBlank = !activeTab || activeUrl.empty() || detail::lowerAscii(activeUrl) == "about:blank";
@@ -1861,12 +1853,12 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
             if (!t.contains("url") || !t["url"].is_string()) {
                 return "blank (new tab — no page loaded yet)";
             }
-            const std::string url = trimCopy(t["url"].get<std::string>());
+            const std::string url = detail::trimAllSpace(t["url"].get<std::string>());
             if (url.empty() || detail::lowerAscii(url) == "about:blank") {
                 return "blank (new tab — no page loaded yet)";
             }
             const std::string title =
-                t.contains("title") && t["title"].is_string() ? trimCopy(t["title"].get<std::string>()) : "";
+                t.contains("title") && t["title"].is_string() ? detail::trimAllSpace(t["title"].get<std::string>()) : "";
             return title.empty() ? url : (title + " (" + url + ")");
         }
     } catch (...) {
@@ -1877,7 +1869,7 @@ std::string BrowserPaneSession::activeTabSummary() const noexcept {
 
 json BrowserPaneSession::scroll(const std::string& direction, double pages, const std::string& cursorLabel) {
     const std::string sid = requireSessionId();
-    const std::string dir = detail::lowerAscii(trimCopy(direction));
+    const std::string dir = detail::lowerAscii(detail::trimAllSpace(direction));
     int sign = 1;
     if (dir.empty() || dir == "down") {
         sign = 1;
@@ -1944,13 +1936,13 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
             stoppedAt = static_cast<int>(i + 1);
             break;
         }
-        std::string toolName = detail::lowerAscii(trimCopy(step["tool"].get<std::string>()));
+        std::string toolName = detail::lowerAscii(detail::trimAllSpace(step["tool"].get<std::string>()));
         if (toolName.rfind("browser_", 0) == 0) toolName = toolName.substr(8);
         const json args = (step.contains("args") && step["args"].is_object()) ? step["args"] : json::object();
 
         try {
             if (toolName == "open") {
-                const std::string rawUrl = trimCopy(args.value("url", ""));
+                const std::string rawUrl = detail::trimAllSpace(args.value("url", ""));
                 const std::string url = normalizeBrowserUrl(rawUrl);
                 checkInternetPolicy(url);
                 const std::string origin = browserOriginOf(url);
@@ -1962,7 +1954,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 latestSnap = openUrl(url);
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "open"}, {"status", "ok"}, {"url", latestSnap.value("url", "")}});
             } else if (toolName == "click") {
-                const std::string ref = trimCopy(args.value("ref", ""));
+                const std::string ref = detail::trimAllSpace(args.value("ref", ""));
                 const std::string curOrigin = currentOrigin();
                 if (!curOrigin.empty() && !originApproved(curOrigin)) {
                     stoppedReason = "Origin " + curOrigin + " is not approved yet; call browser_click directly to request approval.";
@@ -1984,7 +1976,7 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                 }
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "click"}, {"status", "ok"}, {"ref", ref}});
             } else if (toolName == "type") {
-                const std::string ref = trimCopy(args.value("ref", ""));
+                const std::string ref = detail::trimAllSpace(args.value("ref", ""));
                 const std::string text = args.value("text", "");
                 const bool pressEnter = args.value("press_enter", false);
                 const std::string curOrigin = currentOrigin();
@@ -2106,14 +2098,14 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
         info.needsConfirm = [](const json& args) {
-            return !trimCopy(args.value("url", "")).empty();
+            return !detail::trimAllSpace(args.value("url", "")).empty();
         };
         info.grantScope = [originScope](const json& args) {
-            const std::string url = trimCopy(args.value("url", ""));
+            const std::string url = detail::trimAllSpace(args.value("url", ""));
             return url.empty() ? std::string() : originScope(url);
         };
         info.callback = [session](const json& args) -> json {
-            const std::string url = trimCopy(args.value("url", ""));
+            const std::string url = detail::trimAllSpace(args.value("url", ""));
             if (url.empty()) return session->showPane();
             return session->openUrl(url);
         };
@@ -2168,7 +2160,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
         info.grantFamily = kBrowserSiteGrantFamily;
         info.allowAlways = true;
         info.grantScope = [session](const json& args) -> std::string {
-            const std::string ref = trimCopy(args.value("ref", ""));
+            const std::string ref = detail::trimAllSpace(args.value("ref", ""));
             if (!ref.empty() && session->isDestructiveRef(ref)) {
                 return "";
             }
@@ -2344,7 +2336,7 @@ void BrowserPaneSession::registerTools(ToolRegistry& registry,
     {
         auto strArg = [](const json& args, const char* key) -> std::string {
             auto it = args.find(key);
-            return (it != args.end() && it->is_string()) ? trimCopy(it->get<std::string>()) : std::string();
+            return (it != args.end() && it->is_string()) ? detail::trimAllSpace(it->get<std::string>()) : std::string();
         };
 
         ToolInfo info;
