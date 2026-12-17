@@ -596,9 +596,16 @@ std::optional<json> bareValueRefusal(const std::string& fact) {
 
 }  // namespace
 
+namespace {
+std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId, const std::string& content,
+                                         const std::string& category, const std::string& entity,
+                                         const std::string& now);
+}  // namespace
+
 std::string MemoryStore::remember(const std::string& rawContent, const std::string& category,
                                   const std::string& domain, const std::string& entity,
-                                  bool sensitive, const std::string& rawDueAt) {
+                                  bool sensitive, const std::string& rawDueAt, bool correction,
+                                  std::vector<MemoryEntry>* replaced) {
     if (rawContent.find_first_not_of(" \t\r\n") == std::string::npos) {
         throw std::invalid_argument("Nothing to remember: the fact is empty.");
     }
@@ -646,6 +653,10 @@ std::string MemoryStore::remember(const std::string& rawContent, const std::stri
         return existing;
     }
     const std::string id = insertKnowledge(*db_, category, content, domain, entity, sensitive, dueAt, now, now);
+    if (correction) {
+        std::vector<MemoryEntry> retired = retireCorrected(*db_, id, content, category, entity, now);
+        if (replaced) *replaced = std::move(retired);
+    }
     txn.commit();
     return id;
 }
@@ -827,6 +838,65 @@ bool sameSubjectEntity(const std::optional<std::string>& target, const std::opti
     if (colon == std::string::npos) return true;
     if (gaia::detail::startsWith(low, "user:")) return true;
     return userTagName(gaia::detail::trimAllSpace(low.substr(colon + 1)));
+}
+
+// Whether a fact the user stated as a correction replaces `existing`: the same subject, at
+// least two shared stems covering half of the shorter statement, and a word of its own (the
+// new value), so a correction that only restates part of an entry leaves it standing.
+// Mirrors Python's MemoryStore.retire_corrected.
+std::optional<std::pair<size_t, double>> correctionScore(const std::set<std::string>& fact,
+                                                         const std::set<std::string>& existing) {
+    if (fact.empty() || existing.empty()) return std::nullopt;
+    size_t shared = 0, added = 0;
+    for (const auto& w : fact) {
+        if (existing.count(w)) ++shared;
+        else ++added;
+    }
+    const size_t smaller = std::min(fact.size(), existing.size());
+    if (shared < 2 || 2 * shared < smaller || added == 0) return std::nullopt;
+    const double larger = static_cast<double>(std::max(fact.size(), existing.size()));
+    return std::make_pair(shared, static_cast<double>(shared) / larger);
+}
+
+// Retires the live entries a correction replaces: the best-overlapping ones about the same
+// subject (facts and preferences are one pool, every other category its own) get
+// superseded_by = `newId`. Returns them as they were, for the tool result.
+std::vector<MemoryEntry> retireCorrected(Database& db, const std::string& newId, const std::string& content,
+                                         const std::string& category, const std::string& entity,
+                                         const std::string& now) {
+    std::vector<std::string> kinds{category};
+    if (category == "fact" || category == "preference") kinds = {"fact", "preference"};
+    std::string sql = std::string("SELECT ") + kEntryCols +
+                      " FROM knowledge k WHERE k.id != ? AND k.superseded_by IS NULL AND k.category IN (";
+    for (size_t i = 0; i < kinds.size(); ++i) sql += i ? ", ?" : "?";
+    sql += ")";
+    auto s = db.prepare(sql);
+    s.bindText(1, newId);
+    int param = 2;
+    for (const auto& kind : kinds) s.bindText(param++, kind);
+    const std::set<std::string> stems = contentStems(content);
+    const std::optional<std::string> subject = entity.empty() ? std::nullopt : std::optional<std::string>(entity);
+    std::vector<std::pair<std::pair<size_t, double>, MemoryEntry>> scored;
+    while (s.step()) {
+        MemoryEntry e = rowToEntry(s);
+        const std::optional<std::string> tag = e.entity.empty() ? std::nullopt : std::optional<std::string>(e.entity);
+        if (!sameSubjectEntity(subject, tag)) continue;
+        if (const auto score = correctionScore(stems, contentStems(e.content))) {
+            scored.emplace_back(*score, std::move(e));
+        }
+    }
+    if (scored.empty()) return {};
+    std::pair<size_t, double> best = scored.front().first;
+    for (const auto& [score, e] : scored) best = std::max(best, score);
+    std::vector<MemoryEntry> retired;
+    for (auto& [score, e] : scored) {
+        if (score != best) continue;
+        db.prepare("UPDATE knowledge SET superseded_by = ?, updated_at = ? WHERE id = ? AND superseded_by IS NULL")
+            .bindAll(newId, now, e.id)
+            .execute();
+        retired.push_back(std::move(e));
+    }
+    return retired;
 }
 
 }  // namespace
@@ -1278,7 +1348,7 @@ bool MemoryStore::asksToForget(const std::string& userText) {
 
 bool MemoryStore::asksToChangeMemory(const std::string& userText) {
     static const std::regex verb(
-        R"(\b(?:update|change|correct|actually|anymore|no\s+longer)\b|\b(?:i|is|are)\s+now\b|\bnow\s+(?:i|my)\b|\bi(?:'ve|\s+have)?\s+(?:moved|switched|changed)\b)",
+        R"(\b(?:update|change|correct(?:ion|ed)?|actually|anymore|no\s+longer|rescheduled|moved\s+to)\b|\b(?:i|is|are)\s+now\b|\bnow\s+(?:i|my)\b|\bi(?:'ve|\s+have)?\s+(?:moved|switched|changed)\b)",
         std::regex::icase);
     return messageAsks(userText, verb);
 }
@@ -2107,8 +2177,9 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         "says to leave out: skip it and tell them you left it out. Credentials are refused. "
         "Do not mark allergies or dietary restrictions private: save them as ordinary facts "
         "so later chats can apply them when suggesting food. "
-        "If the user corrects a stored fact, replace it rather than adding a second copy: recall "
-        "the old entry, then update_memory it, or forget it and remember the new one. When you find "
+        "If the user corrects a stored fact, remember the corrected statement: the entry it corrects "
+        "is retired for you and named in the result, so never keep both. You may also recall the "
+        "old entry and update_memory it, or forget it and remember the new one. When you find "
         "an environment blocker, such as a missing tool or CLI or an unreachable service, remember "
         "it with category error so later sessions know.";
     remember.parameters = {
@@ -2189,12 +2260,36 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
             bool sensitive = a.value("sensitive", false);
             if (sensitive && allergyOverrideApplies(fact) && !askedToKeepPrivate(request))
                 sensitive = false;
+            // The user's own correction retires what it corrects; the model's unprompted save never does.
+            std::vector<MemoryEntry> replaced;
             const std::string id = this->remember(fact, category, a.value("domain", ""), a.value("entity", ""),
-                                                  sensitive, a.value("due_at", ""));
+                                                  sensitive, a.value("due_at", ""), asksToChangeMemory(request),
+                                                  &replaced);
             json result = {{"status", "success"}, {"id", id}};
             if (!labelNote.empty()) {
                 result["message"] = "Saved. " + labelNote + " Remembered: " + firstChars(fact, 80);
                 result["ignored"] = {{"category", ignoredLabel}};
+            }
+            if (!replaced.empty()) {
+                json retired = json::array();
+                std::string named;
+                for (const auto& e : replaced) {
+                    json item = {{"id", e.id}};
+                    // A private entry's text stays out of the result and its logs.
+                    if (e.sensitive || !refusalFor(e.content).empty()) item["sensitive"] = true;
+                    else {
+                        item["content"] = e.content;
+                        named += (named.empty() ? "" : "; ") + firstChars(e.content, 80);
+                    }
+                    retired.push_back(std::move(item));
+                }
+                result["replaced"] = std::move(retired);
+                result["message"] = std::string(result.value("message", "Saved.")) +
+                                    (replaced.size() == 1 ? " Replaced the earlier entry"
+                                                          : " Replaced " + std::to_string(replaced.size()) +
+                                                                " earlier entries") +
+                                    (named.empty() ? "." : ": " + named + ".") +
+                                    " Tell the user the old value is no longer kept.";
             }
             return result;
         } catch (const std::exception& e) {

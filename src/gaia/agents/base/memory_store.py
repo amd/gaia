@@ -419,6 +419,25 @@ def _as_datetime(iso: str) -> datetime:
     return dt if dt.tzinfo is not None else dt.astimezone()
 
 
+def correction_score(fact: set, existing: set) -> Optional[Tuple[int, float]]:
+    """How closely a fact the user stated as a correction replaces *existing*.
+
+    ``(shared stems, share of the larger set)`` when it does: at least two
+    shared stems covering half of the shorter statement, and a stem of its
+    own (the new value), so a correction that only restates part of an entry
+    ("my sister is Ana" for "my sister Ana lives in Porto") leaves it
+    standing. None otherwise. gaiacpp's ``correctionScore`` is the same rule.
+    """
+    if not fact or not existing:
+        return None
+    shared = len(fact & existing)
+    if shared < 2 or 2 * shared < min(len(fact), len(existing)):
+        return None
+    if not (fact - existing):
+        return None
+    return shared, shared / max(len(fact), len(existing))
+
+
 def _same_memory(a: set, b: set) -> bool:
     """Whether two ``content_stems`` sets say the same thing."""
     shared = a & b
@@ -2925,6 +2944,80 @@ class MemoryStore:
         with self._locked():
             cursor = self._conn.execute(sql, (entity, limit))
             return [self._row_to_knowledge_dict(r) for r in cursor.fetchall()]
+
+    def retire_corrected(self, new_id: str) -> List[Dict]:
+        """Retire the live entries a correction stored as *new_id* replaces.
+
+        The caller has established that the user corrected a stored fact.
+        Every live row about the same subject that ``correction_score`` ranks
+        highest against the new content gets ``superseded_by = new_id``, so
+        search, listings and the system prompt stop showing it while
+        :meth:`forget` on the new row still reaches it. Facts and preferences
+        are one pool, as dedup treats them; every other category corrects
+        only its own. Returns the retired rows as they were.
+
+        Raises:
+            ValueError: *new_id* is not a knowledge row.
+        """
+        with self._locked():
+            row = self._conn.execute(
+                "SELECT content, category, entity FROM knowledge WHERE id = ?",
+                (new_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError(
+                    f"retire_corrected(): no memory with id {new_id}; pass the "
+                    "id store() returned for the correction"
+                )
+            content, category, entity = row
+            kinds = (
+                sorted(INTERCHANGEABLE_CATEGORIES)
+                if category in INTERCHANGEABLE_CATEGORIES
+                else [category]
+            )
+            kinds = [k for k in kinds if k in EXTRACTABLE_CATEGORIES]
+            if not kinds:
+                return []
+            same_subject, subject_params = _same_subject_sql(entity)
+            candidates = self._conn.execute(
+                f"""
+                SELECT {self._KNOWLEDGE_COLS} FROM knowledge k
+                WHERE k.id != ? AND k.superseded_by IS NULL
+                      AND k.category IN ({",".join("?" * len(kinds))})
+                      AND {same_subject}
+                """,
+                (new_id, *kinds, *subject_params),
+            ).fetchall()
+            stems = content_stems(content)
+            scored = []
+            for cand in candidates:
+                item = self._row_to_knowledge_dict(cand)
+                score = correction_score(stems, content_stems(item["content"]))
+                if score is not None:
+                    scored.append((score, item))
+            if not scored:
+                return []
+            best = max(score for score, _ in scored)
+            retired = [item for score, item in scored if score == best]
+            now = _now_iso()
+            try:
+                for item in retired:
+                    self._conn.execute(
+                        "UPDATE knowledge SET superseded_by = ?, updated_at = ? "
+                        "WHERE id = ? AND superseded_by IS NULL",
+                        (new_id, now, item["id"]),
+                    )
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+        logger.info(
+            "[MemoryStore] correction %s retired %d entr%s",
+            new_id,
+            len(retired),
+            "y" if len(retired) == 1 else "ies",
+        )
+        return retired
 
     def get_item(self, knowledge_id: str) -> Optional[Dict]:
         """Fetch a single knowledge item by ID, or None if not found.
