@@ -117,6 +117,11 @@ describe('PermissionPrompt', () => {
         expect(edit.shown()).toContain('-one');
         expect(edit.shown()).toContain('+two');
 
+        const append = await mount(prompt({ toolArgs: { file_path: 'a.txt', append: true, content: 'more' } }));
+        expect(append.shown()).toContain('What will be added to the end');
+        expect(append.shown()).not.toContain('What will be saved');
+        expect(append.shown()).toContain('more');
+
         const event = await mount(
             prompt({
                 tool: 'calendar/create_calendar_event',

@@ -328,8 +328,10 @@ class GaiaConfig:
             model keeps its own.
         experimental_backends: Offer Lemonade backends GAIA hasn't tested
             (engines such as gufo and Loom, llama.cpp on ROCm, CPU or Metal)
-            and their models, tagged "Untested backend". Off shows only the
-            tested ones; a backend or model already chosen keeps loading.
+            and their models, tagged "Untested backend"; a model GAIA's evals
+            cover on such an engine (Qwen4 on Loom) is offered without it.
+            Off shows only the tested ones; a backend or model already chosen
+            keeps loading.
         flagship_agent: which program is the GAIA agent in the Agent UI and
             the terminal UI: ``gaiacpp`` (the native C++ agent) or ``gaiapy``
             (the full-featured Python agent). ``None`` means the user has not

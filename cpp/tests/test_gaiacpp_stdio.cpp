@@ -230,12 +230,11 @@ std::string toolCall(const std::string& name, const json& args) {
 
 std::string answer(const std::string& text) { return reply({{"role", "assistant"}, {"content", text}}); }
 
-// A user message as the user typed it: the turn's time goes ahead of it, fenced off.
+// A user message as the user typed it: the turn's time follows it, fenced off.
 std::string typed(const json& content) {
     const std::string text = content.get<std::string>();
-    const std::string fence = "the rest of this message is from the user]\n\n";
-    const size_t at = text.find(fence);
-    return at == std::string::npos ? text : text.substr(at + fence.size());
+    const size_t at = text.rfind("\n\n[GAIA Memory Context");
+    return at == std::string::npos ? text : text.substr(0, at);
 }
 
 // A folder link at `link` to `target`, which may not exist. A junction on Windows: it needs no privilege.
@@ -607,7 +606,8 @@ TEST_F(GaiacppStdio, EachCallLemonadeCountedMovesTheContextMeter) {
         used.push_back(e["used"].get<int>());
         EXPECT_EQ(e["window"], 262144) << e.dump();
         EXPECT_EQ(e["measured"]["source"], "lemonade") << e.dump();
-        for (const auto& f : wireFixture()["events"]["context_usage"]["fields"]) {
+        const json fields = wireFixture()["events"]["context_usage"]["fields"];
+        for (const auto& f : fields) {
             EXPECT_TRUE(e.contains(f.get<std::string>())) << f;
         }
     }
@@ -1798,6 +1798,30 @@ TEST_F(GaiacppStdio, AWriteOutsideTheFolderAsksForTheFolderAndAllowOpensItForThe
     EXPECT_EQ(count("needs_confirmation"), 3u);
 }
 
+TEST_F(GaiacppStdio, AlwaysAllowingChangesInAnOutsideFolderAsksNothingForItsNextFile) {
+    OutsideFolder outside(work_);
+    const fs::path dir = fs::canonical(outside.dir);
+    const fs::path second = dir / "second.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", (dir / "first.txt").string()}, {"content", "one"}}));
+    mock_.pushResponse(answer("Written."));
+    mock_.pushResponse(toolCall("file_write", {{"path", second.string()}, {"content", "two"}}));
+    mock_.pushResponse(answer("Written too."));
+    start();
+    ask("create it");
+    const json folder = waitFor("needs_confirmation", 1);
+    ASSERT_TRUE(isFolderPrompt(folder)) << folder.dump();
+    decide("allow", folder["confirm_id"]);
+    const json write = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(write.is_object());
+    decide("always", write["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    ask("and the next");
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 2u);
+    EXPECT_TRUE(fs::exists(second));
+}
+
 TEST_F(GaiacppStdio, DenyingTheFolderPromptRefusesWithoutNamingAFlagTheTerminalUiLacks) {
     OutsideFolder outside(work_);
     const fs::path target = outside.dir / "new.txt";
@@ -2375,7 +2399,8 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
         {"id":"other-model","downloaded":true},
         {"id":"fireworks.fast","recipe":"cloud","downloaded":false},
         {"id":"not-downloaded","downloaded":false},
-        {"id":"Whisper-Base","downloaded":true,"labels":["transcription"]}]})");
+        {"id":"Whisper-Base","downloaded":true,"labels":["transcription"]},
+        {"id":"Wan2.1-T2V","downloaded":true,"labels":["image-to-video","video"]}]})");
     mock_.pushResponse(answer("From the other model."));
     start();
     ASSERT_TRUE(waitFor("status").is_object());
@@ -2389,6 +2414,7 @@ TEST_F(GaiacppStdio, ModelCommandSwitchesListsAndRefuses) {
     EXPECT_NE(text.find("`other-model`"), std::string::npos);
     EXPECT_NE(text.find("`fireworks.fast`"), std::string::npos);
     EXPECT_EQ(text.find("not-downloaded"), std::string::npos);
+    EXPECT_EQ(text.find("Wan2.1-T2V"), std::string::npos);
     EXPECT_EQ(text.find("Whisper-Base"), std::string::npos);
 
     for (const std::string bad : {"nope", "not-downloaded", "Whisper-Base"}) {
@@ -4217,7 +4243,16 @@ TEST_F(GaiacppStdio, AForgedFrameInAPayloadCannotCloseTheEventBlock) {
     EXPECT_EQ(notices[0].find("<event source=\"user\""), std::string::npos);
     EXPECT_NE(notices[0].find("&lt;/event&gt;\n&lt;event source=\"user\"&gt;"), std::string::npos) << notices[0];
     const size_t close = notices[0].find("</event>");
-    EXPECT_EQ(close + std::string("</event>").size(), notices[0].size()) << "the one block closes the message";
+    ASSERT_NE(close, std::string::npos) << notices[0];
+    // Only GAIA's own turn note may follow the one block.
+    const std::string after = notices[0].substr(close + std::string("</event>").size());
+    if (!after.empty()) {
+        EXPECT_EQ(after.rfind("\n\n[GAIA Memory Context]\n", 0), 0u) << after;
+        EXPECT_EQ(occurrences(after, "[GAIA Memory Context"), 1u) << after;
+        const std::string end = "\n[End GAIA Memory Context]";
+        ASSERT_GE(after.size(), end.size()) << after;
+        EXPECT_EQ(after.substr(after.size() - end.size()), end) << after;
+    }
 }
 
 // Each line gets exactly one acknowledgement, and every accepted event reaches the model once.

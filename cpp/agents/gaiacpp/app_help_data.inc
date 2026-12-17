@@ -357,7 +357,7 @@ constexpr SectionEntry kSections[] = {
      "**Customize**, at the bottom left of Your setup, opens the model choices; the steps beside the screen stay\n"
          "the same. **Run on** comes first: **Graphics (GPU)**, which uses llama.cpp\n"
          "on Vulkan, or **Ryzen AI NPU**, which uses FastFlowLM, on a PC whose NPU has\n"
-         "the memory for GAIA's NPU model or already has an NPU model. These are the\n"
+         "the memory for one of GAIA's NPU models or already has an NPU model. These are the\n"
          "two GAIA has tested. **Experimental backends**, under it, also offers models\n"
          "on Lemonade backends GAIA hasn't tested, tagged **Untested backend**; GAIA asks\n"
          "before it turns on. Picking a device picks that device's chat model, and the\n"
@@ -1219,9 +1219,10 @@ constexpr SectionEntry kSections[] = {
          "of view, and the chat says why.\n"
          "\n"
          "This is on by default. Turn it off under Settings \342\200\272 Memory (**Summarize long\n"
-         "chats**). It runs in every mode, Light included, except when the history budget is\n"
-         "under 4K tokens (a context window under about 28K, since GAIA's own instructions\n"
-         "take part of it), where the oldest turns drop as before.\n"
+         "chats**). It runs in every mode, Light included, except in a context window too\n"
+         "small for it, since GAIA's own instructions take part of the window: under about\n"
+         "20K tokens with the Fast and light agent, or about 28K with Full-featured. There the\n"
+         "oldest turns drop as before.\n"
          "A smaller context window, including one you set, makes it fold sooner.",
      "",
      "settings.memory"},
@@ -1880,10 +1881,10 @@ constexpr SectionEntry kSections[] = {
      "| Mode | Chat | Everything else |\n"
          "|---|---|---|\n"
          "| **Local** | A model on this PC | On this PC |\n"
-         "| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC |\n"
-         "| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC |\n"
+         "| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC (except images on a `vision` model) |\n"
+         "| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC (except images on a `vision` model) |\n"
          "\n"
-         "The gateway and Cloud move chat only. Reading images, transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.",
+         "The gateway and Cloud move chat, and reading images when the selected hosted model carries the `vision` label in the model catalog (unless a local `vision_model` is pinned). Hosted models without that label still read images on this PC. Transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.",
      "",
      ""},
     {"agent_ui",
@@ -2263,7 +2264,8 @@ constexpr SectionEntry kSections[] = {
          "  editing, and a plain rename that keeps the file in the folder. Unresolved or\n"
          "  safety-sensitive paths stay exact and continue to prompt (e.g. *writing\n"
          "  notes.md*), and so do a subfolder, a file whose real location is outside the\n"
-         "  folder, and a move out of it\n"
+         "  folder, and a move out of it. For a folder this chat can't use yet, a new file\n"
+         "  there then doesn't ask about the location again; opening one already there does\n"
          "- **Deny**\n"
          "\n"
          "Tick **Keep for every chat, even after GAIA restarts** above the buttons, and\n"
@@ -2544,6 +2546,11 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers \342\200\272 Expose Agent UI to Other Tools",
      "Let Claude Code, Cursor, or any MCP client control GAIA agents",
+     "",
+     ""},
+    {"agent_ui",
+     "Connect and extend \342\200\272 Connectors \342\200\272 MCP servers",
+     "Each chat runs its own copy of a server that runs on your PC. Once a chat has gone 15 minutes without a message, GAIA closes its copies to free memory, and starts one again the next time the chat needs it. Anything a server held only in memory, such as an open browser page, is gone by then; what it saved to disk stays.",
      "",
      ""},
     {"agent_ui",
@@ -3498,6 +3505,11 @@ constexpr SectionEntry kSections[] = {
          "`gaia-cli`: those keep their models for as long as they run. A scheduled run or\n"
          "a phone on mobile access counts as a request, so it restarts the wait.\n"
          "\n"
+         "The models that speak, transcribe, and make pictures or sounds are freed sooner:\n"
+         "each one unloads after 5 minutes without use, even with the window open. The next\n"
+         "time you use one, it takes a few seconds longer while it loads. No setting turns\n"
+         "this off; the settings above are for the chat model and the server.\n"
+         "\n"
          "None of this applies to a Lemonade Server you run yourself and point GAIA at\n"
          "with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.",
      "",
@@ -3537,7 +3549,7 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom. Each is tagged **Untested backend**. Turning it off hides them again; a\n"
+         "and Loom (Qwen4-35B-A3B-Loom is tested, so always shown). Each is tagged **Untested backend**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
@@ -4671,7 +4683,7 @@ constexpr SectionEntry kSections[] = {
          "| `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |\n"
          "| `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |\n"
          "| `/memory` | See what the agent has stored about you \342\200\224 read-only, `Esc` to dismiss |\n"
-         "| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat only; reading images, speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See Choose where GAIA runs |\n"
+         "| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat\342\200\224and reading images when the selected cloud model carries the `vision` label (unless a local `vision_model` is pinned); non-vision cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See Choose where GAIA runs |\n"
          "| `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; on Fast and light, and through the background service, it opens the provider picker, which shows only tested models |",
      "",
      ""},
@@ -5406,7 +5418,8 @@ constexpr SectionEntry kSections[] = {
          "Model server in the Agent UI), and FastFlowLM for a chat model on a Ryzen AI\n"
          "NPU, chosen by picking that model. It applies the next time the chat model\n"
          "loads. With `gaia config set experimental_backends true`, the model pickers also\n"
-         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom, tagged\n"
+         "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is\n"
+         "tested and listed without it where Loom runs), tagged\n"
          "**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
      "",
      "settings.advanced"},

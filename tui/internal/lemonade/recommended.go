@@ -28,6 +28,10 @@ type Recommended struct {
 	// with the other models, never under "Recommended" (Gemma on the NPU is
 	// slower than on the GPU, so it is only ever the user's pick).
 	Option bool `json:"option"`
+	// ListedOnly marks a model offered only once Lemonade lists it: an
+	// untested NPU model an older Lemonade cannot pull. Its SizeGB wins over
+	// Lemonade's, which leaves out what the model reads from disk.
+	ListedOnly bool `json:"listed_only"`
 	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
 	// as tight, since there is no smaller model to suggest instead.
 	Floor bool `json:"floor"`
@@ -38,9 +42,12 @@ type Recommended struct {
 	SizeGB     float64 `json:"size_gb"`
 	Checkpoint string  `json:"checkpoint"`
 	Recipe     string  `json:"recipe"`
-	MMProj     string  `json:"mmproj"`
-	Vision     bool    `json:"vision"`
-	Reasoning  bool    `json:"reasoning"`
+	// Engine is the Lemonade recipe a built-in runs on, for the fit check
+	// only; Recipe stays empty because a pull naming one for a built-in 400s.
+	Engine    string `json:"engine"`
+	MMProj    string `json:"mmproj"`
+	Vision    bool   `json:"vision"`
+	Reasoning bool   `json:"reasoning"`
 	// MinCtxSize is the window GAIA loads the model with at the least, and
 	// KVBytesPerToken its KV cache per token of window; 0 when the fit rule's
 	// shared margin covers the cache.

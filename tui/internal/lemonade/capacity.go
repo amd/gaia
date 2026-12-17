@@ -28,6 +28,32 @@ type Capacity struct {
 	// InstalledRAMGB is the PC's RAM, an APU's carve-out included; 0 when
 	// Lemonade did not report it. Mirrors MachineCapacity.installed_ram_gb.
 	InstalledRAMGB float64
+	// engines holds the recipes Lemonade reports a usable backend for on this
+	// PC, as gaia.llm.lemonade_client._engine_unavailable_for judges them.
+	engines map[string]bool
+}
+
+// usableBackendStates mirrors gaia.llm.model_server_info._USABLE_STATES.
+var usableBackendStates = map[string]bool{"installed": true, "installable": true, "update_required": true, "update_available": true}
+
+// RunsEngine reports whether Lemonade says a backend of recipe is usable here.
+// A recipe it reports no backends for is not proven to run.
+func (c Capacity) RunsEngine(recipe string) bool { return c.engines[strings.ToLower(recipe)] }
+
+// usableEngines is the recipes with a usable backend in info.
+func usableEngines(info systemInfo) map[string]bool {
+	out := map[string]bool{}
+	for name, recipe := range info.Recipes {
+		for _, b := range recipe.Backends {
+			if usableBackendStates[b.State] {
+				out[strings.ToLower(name)] = true
+			}
+		}
+	}
+	for _, r := range info.UnavailableRecipes {
+		delete(out, strings.ToLower(r))
+	}
+	return out
 }
 
 // sharedRAMSources are the MemorySource values whose pool is the PC's own RAM,
@@ -100,6 +126,12 @@ type systemInfo struct {
 	Storage *struct {
 		FreeBytes *float64 `json:"free_bytes"`
 	} `json:"model_storage"`
+	Recipes map[string]struct {
+		Backends map[string]struct {
+			State string `json:"state"`
+		} `json:"backends"`
+	} `json:"recipes"`
+	UnavailableRecipes []string `json:"unavailable_recipes"`
 }
 
 var physicalGB = regexp.MustCompile(`([\d.]+)\s*GB`)
@@ -144,6 +176,7 @@ func capacityFrom(info systemInfo) (Capacity, error) {
 	c, err := gpuCapacityFrom(info)
 	c.NPUMemoryGB = npuMemoryGB(info)
 	c.InstalledRAMGB = installedRAMGB(info)
+	c.engines = usableEngines(info)
 	return c, err
 }
 

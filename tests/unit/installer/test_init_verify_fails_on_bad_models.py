@@ -258,11 +258,12 @@ def test_the_cache_folder_is_found_whatever_its_case(tmp_path):
     assert "models--unsloth--gemma-4-E4B-it-GGUF" in printed
 
 
-def test_a_failed_image_test_is_counted_and_not_called_corrupted():
-    """One model, loaded fine, failed its image test: 1 of 2 checks, no re-download."""
+def _verify_one_model_that_reads_images(image_ok):
+    """(result, printed lines, successes, warnings, errors) for one model and its image test."""
     cmd = InitCommand(profile="minimal", yes=True)
     cmd.console = MagicMock()
-    warnings, errors = [], []
+    successes, warnings, errors = [], [], []
+    cmd._print_success = successes.append
     cmd._print_warning, cmd._print_error = warnings.append, errors.append
     with (
         patch(
@@ -274,16 +275,35 @@ def test_a_failed_image_test_is_counted_and_not_called_corrupted():
         ),
         patch.object(cmd, "_test_model_inference", return_value=(True, None)),
         patch.object(cmd, "_vision_test_model", return_value="Gemma-4-E4B-it-GGUF"),
-        patch.object(cmd, "_test_vision", return_value=(False, "answered blue")),
+        patch.object(
+            cmd,
+            "_test_vision",
+            return_value=(image_ok, None if image_ok else "answered blue"),
+        ),
         patch(
             "gaia.installer.init_command.INIT_PROFILES",
             {"minimal": {"models": ["Gemma-4-E4B-it-GGUF"]}},
         ),
     ):
-        assert cmd._verify_setup() is False
+        result = cmd._verify_setup()
     printed = "\n".join(
         str(c.args[0]) for c in cmd.console.print.call_args_list if c.args
     )
+    return result, printed, successes, warnings, errors
+
+
+def test_a_passed_image_test_is_shown_so_the_count_adds_up():
+    ok, printed, successes, _, _ = _verify_one_model_that_reads_images(True)
+    assert ok is True
+    assert printed.count("✓") == 2
+    assert "reads images" in printed
+    assert successes[-1] == "All 2 check(s) passed"
+
+
+def test_a_failed_image_test_is_counted_and_not_called_corrupted():
+    """One model, loaded fine, failed its image test: 1 of 2 checks, no re-download."""
+    ok, printed, _, warnings, errors = _verify_one_model_that_reads_images(False)
+    assert ok is False
     assert "Checks passed: 1 of 2" in warnings
     assert "failed the image test" in printed
     assert "may be corrupted" not in printed

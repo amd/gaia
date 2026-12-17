@@ -449,6 +449,7 @@ class MCPClient:
         self.protocol_version: Optional[str] = None
         self._tools: Optional[List[MCPTool]] = None
         self.last_error: Optional[str] = None
+        self._paused = False  # stopped by pause(), so the next call starts it again
 
     @classmethod
     def from_command(
@@ -625,6 +626,34 @@ class MCPClient:
         logger.debug(f"Disconnecting from MCP server '{self.name}'")
         self.transport.disconnect()
         self._tools = None
+        self._paused = False
+
+    def pause(self) -> bool:
+        """Stop the server until the next ``call_tool``, which starts it again.
+
+        Frees its memory while nobody is using it. Its tools stay listed;
+        anything it held only in memory is lost.
+
+        Returns:
+            bool: True if a running server was stopped
+        """
+        if not self.is_connected():
+            return False
+        self.transport.disconnect()
+        self._paused = True
+        return True
+
+    def _resume(self) -> None:
+        """Start a paused server again, or raise saying why it did not start."""
+        tools = self._tools
+        if not self.connect():
+            self._paused = True  # the next call tries again
+            self._tools = tools
+            raise RuntimeError(
+                f"MCP server '{self.name}' was closed while idle and did not "
+                f"start again: {self.last_error}"
+            )
+        self._paused = False
 
     def is_connected(self) -> bool:
         """Check if connected to server.
@@ -730,6 +759,8 @@ class MCPClient:
         Raises:
             RuntimeError: If not connected
         """
+        if self._paused:
+            self._resume()
         if not self.is_connected():
             raise RuntimeError(f"Not connected to MCP server '{self.name}'")
 

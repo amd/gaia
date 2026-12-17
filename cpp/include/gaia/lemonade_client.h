@@ -41,6 +41,10 @@ inline constexpr const char* LEMONADE_COMPACT_LLAMACPP_ARGS =
 inline constexpr const char* LEMONADE_GPU_TOKEN_EMBD_ARGS =
     "--override-tensor token_embd=Vulkan0";
 
+/// Load chat models on the compact model server (one slot) for the rest of the
+/// process, whatever the GAIA config says. gaiacpp --no-full-model-server does so.
+GAIA_API void setFullModelServerOff(bool off);
+
 // ---- Config ----
 
 /// Configuration for LemonadeClient.

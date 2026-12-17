@@ -232,12 +232,13 @@ test('a server that already has the models still gets setup, which installs the 
     expect(journey.pulls(), 'the models were already on the server').toEqual([]);
 });
 
-// #10110: a user's own Lemonade with Gemma on disk that won't load, and a model on
+// #10110: a user's own Lemonade with Gemma on disk that won't load, and two models on
 // Lemonade's Loom engine. Skipping Reading images must skip its test, and setup
-// offers no chat model on an engine GAIA hasn't tested.
+// offers GAIA's tested Loom model but no other chat model on that engine.
 test('Skip for now on Reading images skips its test, and an untested engine is not offered', async ({ page, journey, say, shot, open }) => {
-    const LOOM = 'Qwen4-35B-A3B-Loom';
-    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
+    const LOOM = 'Qwen3-8B-Loom';
+    const TESTED_LOOM = 'Qwen4-35B-A3B-Loom';
+    await journey.startFake({ models: [...ALL_MODELS, UNTESTED_CHAT_MODEL, LOOM, TESTED_LOOM], env: { FAKE_LEMONADE_LOAD_FAIL: CHAT_MODEL } });
     await journey.startBackend();
     await open();
     await pastChecks(page, say);
@@ -254,6 +255,9 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     await expect(row(UNTESTED_CHAT_MODEL).getByRole('radio')).toBeChecked();
     await shot('models-offered');
     await expect.soft(page.locator(`[title="${LOOM}"]`), 'a chat model on an engine GAIA has not tested').toHaveCount(0);
+    const tested = page.locator('li.mc-row', { has: page.locator(`[title="${TESTED_LOOM}"]`) });
+    await expect.soft(tested, 'the Loom model GAIA has tested').toHaveCount(1);
+    await expect.soft(tested.locator('.mc-chip.is-untested-backend')).toHaveCount(0);
 
     const vision = page.locator('.mc-job').nth(1);
     await vision.getByRole('radio', { name: say('setup.job.skipVision') }).check();
@@ -268,10 +272,10 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     expect(journey.config().default_model).toBe(UNTESTED_CHAT_MODEL);
 });
 
-// #10328: with Experimental backends turned on in Customize, the Loom model is
-// offered with an Untested backend tag, and setup runs its Test on it.
+// #10328: with Experimental backends turned on in Customize, an untested Loom model
+// is offered with an Untested backend tag, and setup runs its Test on it.
 test('Experimental backends offers a Loom model tagged Untested backend, and setup tests it', async ({ page, journey, say, shot, open }) => {
-    const LOOM = 'Qwen4-35B-A3B-Loom';
+    const LOOM = 'Qwen3-8B-Loom';
     await journey.startFake({ models: [...ALL_MODELS, LOOM] });
     await journey.startBackend();
     await open();

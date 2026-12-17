@@ -8,11 +8,13 @@
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -526,6 +528,29 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
 #endif
 }
 
+// The shell check and the file tools read one PATH: an entry means the same folder to both.
+TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
+    const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    testsupport::EnvGuard path("PATH");
+#ifdef _WIN32
+    path.set(";;\"" + bin.string() + "\";");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), std::vector<std::string>{bin.string()});
+    EXPECT_TRUE(shadowsAProgram(work / "tool.bat", "\"" + fs::path(writeFile("bin/tool.exe", "")).parent_path().string() + "\"",
+                                ".EXE;.BAT"));
+#else
+    path.set(bin.string() + "::/usr/bin");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), (std::vector<std::string>{bin.string(), "", "/usr/bin"}));
+    const fs::path before = fs::current_path();
+    fs::current_path(work);
+    const bool here = landsWhereCodeRuns(work / "tool");
+    fs::current_path(before);
+    EXPECT_TRUE(here) << "an empty entry is the working folder";
+#endif
+    EXPECT_TRUE(landsWhereCodeRuns(bin / "new.txt"));
+    EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
+}
+
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
 TEST_F(FileToolsTest, AScriptNamedAfterAProgramOnPathShadowsIt) {
     const fs::path bin = fs::path(writeFile("bin/gaiatool.exe", "")).parent_path();
@@ -744,6 +769,66 @@ TEST_F(FileToolsTest, FileSearch_StopsInsideALongFile) {
         {{"pattern", "*.txt"}, {"path", tempDir_.string()}, {"content_pattern", "hello"}});
     EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
     EXPECT_LT(result.value("total", 0), 100000);
+}
+
+TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
+    for (int i = 0; i < 50; ++i) writeFile("slow/f" + std::to_string(i) + ".txt", "x\n");
+    const json args = {{"pattern", "*.txt"}, {"path", (tempDir_ / "slow").string()}};
+    json cut;
+    {
+        // Each look at Stop takes 20 ms, as a slow disk would.
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_GT(cut.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(cut.value("total", 0), 50);
+
+    const json whole = FileIOTools::fileSearch().callback(args);
+    EXPECT_EQ(whole.value("total", 0), 50);
+    EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
+}
+
+TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
+    writeFile("proj/src/a.txt", "x\n");
+    writeFile("proj/src/deep/b.txt", "x\n");
+    fs::create_directories(tempDir_ / "elsewhere");
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_ / "proj");
+    int released = 0;
+    json found;
+    {
+        // Another chat moves the process as soon as the folder is given back.
+        const WorkingFolderHandoff handoff([&] {
+            ++released;
+            fs::current_path(tempDir_ / "elsewhere");
+        });
+        found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "src"}});
+    }
+    fs::current_path(before);
+    EXPECT_EQ(released, 1) << "a search holds the working folder only while it resolves its path";
+    ASSERT_EQ(found.value("total", 0), 2) << found.dump();
+    for (const auto& m : found["matches"]) {
+        EXPECT_EQ(m["path"].get<std::string>().rfind("src/", 0), 0u) << "shown as the path was written: " << m;
+    }
+}
+
+TEST(WorkingFolderHandoffTest, AnInnerScopeKeepsAToolFromGivingBackItsCallersFolder) {
+    int released = 0;
+    const WorkingFolderHandoff outer([&] { ++released; });
+    {
+        const WorkingFolderHandoff inner(nullptr);
+        WorkingFolderHandoff::release();
+    }
+    EXPECT_EQ(released, 0);
+    WorkingFolderHandoff::release();
+    WorkingFolderHandoff::release();
+    EXPECT_EQ(released, 1) << "given back once";
 }
 
 TEST_F(FileToolsTest, ATildePathIsTheHomeFolderInEveryFileTool) {

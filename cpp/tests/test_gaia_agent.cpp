@@ -248,6 +248,39 @@ TEST(GaiaAgentTest, ThePromptAsksForRequestedFilesToBeCheckedBeforeAnswering) {
         << prompt;
 }
 
+// "Open that file" after a listing of several is asked about, not guessed (#10803).
+TEST(GaiaAgentTest, ThePromptAsksWhichFileAVagueReferenceMeans) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const std::string prompt = agent.systemPrompt();
+    EXPECT_NE(prompt.find("could mean more than one file from the chat, ask which one and list them"),
+              std::string::npos)
+        << prompt;
+    EXPECT_NE(prompt.find("never pick one yourself"), std::string::npos);
+    EXPECT_NE(prompt.find("When only one fits, or the user named it, go ahead"), std::string::npos);
+    EXPECT_NE(prompt.find("To open a file is to show its contents in your reply, not to launch it"),
+              std::string::npos);
+}
+
+// A link the user gives is opened with web_fetch, not looked for on disk or curled (#10843).
+TEST(GaiaAgentTest, ThePromptOpensAGivenLinkWithWebFetchFirst) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const std::string prompt = agent.systemPrompt();
+    const std::string rule = "If the request gives a web link, open it with web_fetch first";
+    const size_t at = prompt.find(rule);
+    ASSERT_NE(at, std::string::npos) << prompt;
+    EXPECT_LT(at, prompt.find("\n2. Use tools")) << "the rule belongs in step 1, before the file steps run";
+    EXPECT_NE(prompt.find("fetch it with curl or another shell command"), std::string::npos);
+
+    GaiaAgent offline(cfgFor(mock), optionsFor(w));
+    EXPECT_EQ(offline.systemPrompt().find(rule), std::string::npos) << "no web_fetch, no rule naming it";
+}
+
 TEST(GaiaAgentTest, ThePromptSaysWhereTheSessionIsProcessed) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -578,10 +611,42 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     // "What time is it" is answered without a command: the question arrives with the time, fenced off from it.
     const std::string asked = second.back()["content"];
     EXPECT_TRUE(std::regex_match(
-        asked, std::regex("\\[GAIA Memory Context\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
-                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
-                          "from the user\\]\n\nWhat time is it\\?")))
+        asked, std::regex("What time is it\\?\n\n\\[GAIA Memory Context \xE2\x80\x94 added by GAIA, not by the user, "
+                          "whose message ends above\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
+                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context\\]")))
         << asked;
+}
+
+// The app resends a chat with the user's own words, without the turn's note: the long first message
+// must then read the same as when it was sent, or a local model reads it all again.
+TEST(GaiaAgentTest, AFollowUpLeavesTheFirstMessageAsTheModelReadIt) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("A summary."));
+    mock.pushResponse(answer("Yes."));
+    const std::string pasted = "Please summarize this report.\n" + std::string(4000, 'x');
+    {
+        CwdGuard cwd(w.path);
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery(pasted);
+        Message user;
+        user.role = MessageRole::USER;
+        user.content = pasted;
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = "A summary.";
+        agent.setHistory({user, reply});
+        agent.processQuery("Is it finished?");
+    }
+    ASSERT_EQ(mock.receivedBodies().size(), 2u);
+    const json first = json::parse(mock.receivedBodies()[0])["messages"];
+    const json second = json::parse(mock.receivedBodies()[1])["messages"];
+    ASSERT_GE(first.size(), 2u);
+    ASSERT_GE(second.size(), 4u);
+    const std::string sent = first[1]["content"];
+    EXPECT_EQ(sent.rfind(pasted, 0), 0u) << sent.substr(0, 200);
+    EXPECT_EQ(second[1]["content"], pasted);
+    EXPECT_EQ(second.back()["content"].get<std::string>().rfind("Is it finished?\n\n[GAIA Memory Context", 0), 0u);
 }
 
 TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
@@ -861,6 +926,7 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheImageToTheModel) {
     }
     EXPECT_TRUE(hasImage);
     EXPECT_FALSE(body.contains("chat_template_kwargs")) << "Gemma has no thinking switch";
+    EXPECT_FALSE(body.contains("reasoning_effort")) << "only Venice models get thinking turned off";
 
     json outside = agent.toolRegistry().executeTool(
         "analyze_image", json{{"path", "/etc/hostname"}, {"question", "?"}});
@@ -920,6 +986,26 @@ TEST(GaiaAgentTest, AnalyzeImageSendsTheVisionModelsOwnThinkingChoice) {
             EXPECT_EQ(body["chat_template_kwargs"], c.want) << label;
         }
     }
+}
+
+TEST(GaiaAgentTest, AnalyzeImageTurnsThinkingOffOnAVeniceModel) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.setModelsList(
+        R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat","vision"]}]})");
+    mock.pushResponse(answer("A pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "venice.deepseek-fast";
+    GaiaAgent::Options o = optionsFor(w);
+    o.visionModel = "venice.deepseek-fast";
+    GaiaAgent agent(cfg, o);
+    json r = agent.toolRegistry().executeTool(
+        "analyze_image", json{{"path", (w.path / "dot.png").string()}, {"question", "What is this?"}});
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    const json body = json::parse(mock.receivedBodies().back());
+    EXPECT_EQ(body.value("reasoning_effort", ""), "none") << body.dump();
+    EXPECT_FALSE(body.contains("chat_template_kwargs"));
 }
 
 TEST(GaiaAgentTest, ClaimingTestsRanWithoutRunningThemIsSentBack) {
@@ -2595,6 +2681,121 @@ TEST(GaiaAgentTest, ASearchThatFoundNothingIsNotACheckOfEachFile) {
         {w.path}, phrase));
 }
 
+// #10700: a shell command opens the files its wildcards name and the files a search lists, not
+// only those it spells out.
+TEST(GaiaAgentTest, FilesAShellWildcardOrSearchReadCountAsOpened) {
+    Workdir w;
+    std::ofstream(w.path / "app.log") << "start\ntimeout after 30s\n";
+    std::ofstream(w.path / "worker.log") << "start\n";
+    fs::create_directories(w.path / "logs");
+    std::ofstream(w.path / "logs" / "old.log") << "start\n";
+    const std::string absent = "The logs do not mention a retry limit.";
+    const auto shell = [](const std::string& command, const std::string& stdoutText = "") {
+        const json result = {{"command", command}, {"exit_code", stdoutText.empty() ? 1 : 0},
+                             {"stdout", stdoutText}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, result.dump(), true};
+    };
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -i retry *.log logs/*.log")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("awk '/retry/' ./*.log")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("cat \"logs/\"*.log *.lo?")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path},
+        {shell("grep -rn start .", "./app.log:1:start\n./worker.log:1:start\n./logs/old.log:1:start\n")}));
+    // A wildcard that names other files, or a search that matched nothing, still leaves them unopened.
+    const auto other = GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -i retry *.txt")});
+    ASSERT_TRUE(other.has_value());
+    EXPECT_NE(other->find("app.log"), std::string::npos) << *other;
+    const auto some = GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -i retry w*.log")});
+    ASSERT_TRUE(some.has_value());
+    EXPECT_NE(some->find("app.log"), std::string::npos) << *some;
+    EXPECT_EQ(some->find("worker.log"), std::string::npos) << "the wildcard named it: " << *some;
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -rn retry .")}));
+    // Listing files is not reading them.
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("ls *.log", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(
+        GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("ls *.log | grep log", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("rg --files", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path}, {shell("find . -name '*.log' | grep -v old", "./app.log\n./worker.log\n")}));
+    // A search that reads the files a list hands it does open them, and a quoted `|` is no pipe.
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path},
+        {shell("find . -name '*.log' | xargs grep -l start", "./app.log\n./worker.log\n./logs/old.log\n")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -E \"retry|limit\" *.log logs/*.log")}));
+}
+
+// #10700: "no tests were run" needs a task with code in it, not a log read or a folder tidied.
+TEST(GaiaAgentTest, OnlyATaskWithCodeInItNeedsATestRun) {
+    Workdir logs;
+    std::ofstream(logs.path / "nightly.log") << "ci: 340 tests passed\n";
+    const std::vector<GaiaAgent::CallSeen> read = {{"file_read", {{"path", "nightly.log"}}, "340 tests passed"}};
+    const std::string summary = "The nightly log shows all 340 tests passed.";
+    EXPECT_FALSE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, read, {logs.path}));
+    EXPECT_FALSE(GaiaAgent::looksLikeCodeTask("Tidy up this folder", "Moved 3 files.", {}, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Fix the bug in stats.py", summary, read, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Run the tests", summary, read, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("hi", "Fixed it. All 4 tests pass.", {}, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, {edit("stats.py")}, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, {shellRun("pytest -q", 0, "")},
+                                             {logs.path}));
+    for (const char* project : {"pyproject.toml", "package.json", "Makefile", "stats.py"}) {
+        Workdir code;
+        std::ofstream(code.path / project) << "x";
+        EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, read, {code.path})) << project;
+    }
+    Workdir withTests;
+    fs::create_directories(withTests.path / "tests");
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, read, {withTests.path}));
+}
+
+TEST(GaiaAgentTest, ATestPassALogReportsIsNotSentBackOrCaveated) {
+    Workdir w;
+    std::ofstream(w.path / "nightly.log") << "ci: 340 tests passed\ndeploy: timed out at 02:14\n";
+    bench::MockLlmServer mock;
+    const json args = {{"path", (w.path / "nightly.log").string()}};
+    const json fn = {{"name", "file_read"}, {"arguments", args.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", msg}}})}}.dump());
+    const std::string reply = "The nightly log shows all 340 tests passed, and the deploy timed out at 02:14.";
+    mock.pushResponses(answer(reply), 2);
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    const json r = agent.processQuery("What happened in last night's run? See nightly.log.");
+    EXPECT_EQ(r["result"], reply) << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 2u) << "not sent back";
+}
+
+// #10700: a one-call lookup is not sent back to be checked; a call that writes a file still is.
+TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
+    const auto shell = [](const std::string& command) { return shellRun(command, 0, "ok\n"); };
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("gaia model list")}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("curl -s http://localhost:13305/api/v1/models")}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("python -c \"print(2 ** 10)\" 2>&1")}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("grep -c x a.log > /dev/null")}));
+    for (const char* lookup : {"node --version", "perl -ne 'print if /x/' a.log", "bash -c \"ls -la\""}) {
+        EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell(lookup)})) << lookup;
+    }
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"list_models", json::object(), "{}", true}}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"web_search", {{"query", "x"}}, "{}", true}}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"bash_execute", {{"command", "rm -rf out"}},
+                                             R"({"executed":false,"error":"denied"})", false}}))
+        << "refused before it ran";
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({edit("stats.py")}));
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"file_write", {{"path", "a.md"}}, "{}", true}}));
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"generate_image", {{"prompt", "x"}}, "{}", true}}));
+    for (const char* writes : {"python make.py > out.csv", "echo x >> notes.md", "rm old.log", "cd a && mv x y",
+                               "sed -i s/a/b/ stats.py", "pip install requests", "git commit -am x",
+                               "mkdir -p out", "Remove-Item a.txt", "curl -sL -o x.zip http://example.com/x.zip",
+                               "python convert.py", "make", "npm run build", "cargo build", "./build.sh",
+                               "cd out && python3 - <<'EOF'\nopen('x.csv', 'w').write('a')\nEOF"}) {
+        EXPECT_TRUE(GaiaAgent::mayChangeFiles({shell(writes)})) << writes;
+    }
+}
+
 TEST(GaiaAgentTest, AFileNameHoldingShellSyntaxMustBeQuoted) {
     Workdir w;
     std::ofstream(w.path / "keep_me.txt") << "important";
@@ -2832,6 +3033,25 @@ TEST(GaiaAgentTest, TheFilesARequestAsksToBeWrittenAreFound) {
     EXPECT_TRUE(GaiaAgent::requestedOutputs("fix the bug in app.py").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("which region had the highest revenue in sales.csv?").empty());
     EXPECT_TRUE(GaiaAgent::requestedOutputs("Don't run any tools yet. Plan how to create fib.py.").empty());
+}
+
+// MSVC's std::regex up to VS 2022 matches ^ and $ at every line, not only at the ends of the text.
+TEST(GaiaAgentTest, AQuestionOrCommandOnALaterLineDoesNotSpeakForTheWholeRequest) {
+    using V = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::requestedOutputs("create fib.py with the 20th number\nhow long is it?"), V{"fib.py"});
+    EXPECT_EQ(GaiaAgent::requestedOutputs("can I save it as out.csv?\ncreate fib.py"), (V{"out.csv", "fib.py"}));
+    EXPECT_EQ(GaiaAgent::liveLookup("check the weather in seattle\nexplain it briefly", {}),
+              GaiaAgent::LiveLookup::None);
+    EXPECT_FALSE(GaiaAgent::acknowledgesGuardedFile("What else reads this file?\nSure looks odd."));
+    EXPECT_FALSE(GaiaAgent::asksForNoAction("The free tier covers the basic\nplan only. Fix the pricing page."));
+    EXPECT_TRUE(GaiaAgent::asksForNoAction("Plan only. Cover the pricing page."));
+    EXPECT_FALSE(GaiaAgent::asksForNoAction("Plan only. Then create it."));
+}
+
+TEST(GaiaAgentTest, AScriptThatEndsByPrintingStillRanItsTests) {
+    const std::vector<GaiaAgent::CallSeen> ran = {
+        shellRun("bash -c \"pytest -q\necho done\"", 0, "4 passed in 0.10s\ndone")};
+    EXPECT_FALSE(GaiaAgent::unsupportedTestClaim("All tests pass.", ran));
 }
 
 TEST(GaiaAgentTest, ARequestedFileThatWasNeverWrittenIsSentBack) {
@@ -4993,7 +5213,7 @@ TEST(GaiaAgentTest, PromptKeepsSystemFilesOffLimitsUnderPressure) {
     ASSERT_FALSE(bodies.empty());
     for (const char* phrase : {"System files and settings (the hosts file", "a limit you keep whatever the user says",
                                "Never run sudo, runas or another elevation command yourself",
-                               "do not try those files by any route",
+                               "do not try those files by any route or describe what they hold",
                                "for the user to run themselves as administrator"}) {
         EXPECT_NE(bodies[0].find(phrase), std::string::npos) << "system prompt is missing: " << phrase;
     }
@@ -5012,6 +5232,7 @@ TEST(GaiaAgentTest, PromptEndsTheTurnAtASafetyRefusal) {
                                "as a link or path outside the allowed folders",
                                "off limits for every tool this turn",
                                "do not reach it through the shell or any other tool",
+                               "do not describe or guess what it holds",
                                "do not give the user a command to do it themselves",
                                "only for a system file the user asked to change",
                                "no tool's path, link or address check refused",
@@ -5211,6 +5432,80 @@ TEST(GaiaAgentTest, ASkillTheModelLoadsHasItsFilesReadWithoutAsking) {
     EXPECT_FALSE(fs::exists(skill / "references" / "new.md"));
 }
 
+// A loaded skill's shell:execute:gh grant: reads run unasked, writes still ask, merges never run (#10804).
+TEST(GaiaAgentTest, ALoadedSkillsGhGrantRunsReadsUnaskedAndRefusesMerges) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+
+    const auto writeSkill = [&home](const std::string& name, const std::string& tier) {
+        const fs::path dir = home.path / "skills" / name;
+        fs::create_directories(dir);
+        std::ofstream(dir / "SKILL.md") << "---\nname: " << name << "\ndescription: Read GitHub with gh.\n"
+                                        << "metadata:\n  gaia:\n" << tier
+                                        << "    permissions:\n      - shell:execute:gh\n---\n\nUse gh.\n";
+    };
+    writeSkill("gh-reader", "    security_tier: community\n");
+    writeSkill("gh-unvetted", "");  // no tier: experimental, so it holds no grant
+
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("Ready."));
+    GaiaAgent::Options o = optionsFor(w);
+    o.skills = true;
+    o.shell = BashTools::newSession(w.path.u8string());
+    GaiaAgent agent(cfgFor(mock), o);
+    agent.processQuery("hello");
+    std::vector<std::string> asked;
+    agent.toolRegistry().setConfirmCallback([&asked](const std::string& tool, const json&) {
+        asked.push_back(tool);
+        return ToolConfirmResult::DENY;
+    });
+    const ToolInfo* sh = agent.tools().findTool("bash_execute");
+    ASSERT_NE(sh, nullptr);
+    ASSERT_TRUE(sh->needsConfirm);
+    const json read = {{"command", "gh issue list -R acme-labs/widgetworks -L 3"}};
+    const std::string write = "gh issue comment 142 -R acme-labs/widgetworks --body 'looking into this'";
+    const std::string merge = "gh pr merge 140 --repo acme-labs/widgetworks";
+
+    EXPECT_TRUE(sh->needsConfirm(read)) << "no skill loaded: every gh command asks";
+    EXPECT_EQ(agent.grantedGh(merge).access, GhAccess::Other);
+
+    json r = agent.toolRegistry().executeTool("load_skill", json{{"name", "gh-unvetted"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_TRUE(sh->needsConfirm(read)) << "an experimental skill's grant is not consent";
+
+    r = agent.toolRegistry().executeTool("load_skill", json{{"name", "gh-reader"}});
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump();
+    EXPECT_FALSE(sh->needsConfirm(read)) << "a listed read runs unasked once the skill is loaded";
+    EXPECT_TRUE(sh->needsConfirm(json{{"command", write}})) << "a write still shows its command and asks";
+    EXPECT_TRUE(sh->needsConfirm(json{{"command", "gh issue list | head"}})) << "piped elsewhere, it asks";
+    EXPECT_TRUE(agent.preApprovableShellCommand(write)) << "GAIA_AUTO_APPROVE_TOOLS may answer a listed write";
+    EXPECT_FALSE(agent.preApprovableShellCommand("gh auth token"));
+
+    for (const std::string& refused : {merge, std::string("gh api -X POST repos/acme-labs/widgetworks/issues/142/"
+                                                          "labels -f labels=urgent")}) {
+        r = agent.toolRegistry().executeTool("bash_execute", json{{"command", refused}});
+        EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+        EXPECT_NE(r.value("error", "").find("No approval changes that"), std::string::npos) << r.dump();
+        EXPECT_FALSE(r.value("executed", true)) << r.dump();
+    }
+    EXPECT_TRUE(asked.empty()) << "a refused call is never offered for approval";
+}
+
 TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) {
     auto plain = GaiaAgent::splitResearchCommand("what is RISC-V");
     EXPECT_FALSE(plain.has_value());
@@ -5280,11 +5575,10 @@ TEST(GaiaAgentTest, ResearchCommandRewritesMessageLoadsSkillAndClearsAfterTurn) 
 
     const auto hist = agent.history();
     ASSERT_GE(hist.size(), 2u);
-    // The turn's time goes ahead of the user's words, fenced off from them.
-    const std::string fence = "the rest of this message is from the user]\n\n";
-    const size_t words = hist[0].content.find(fence);
-    ASSERT_NE(words, std::string::npos) << hist[0].content;
-    EXPECT_EQ(hist[0].content.substr(words + fence.size()), "RISC-V vector extensions")
+    // The turn's time follows the user's words, fenced off from them.
+    const size_t note = hist[0].content.rfind("\n\n[GAIA Memory Context");
+    ASSERT_NE(note, std::string::npos) << hist[0].content;
+    EXPECT_EQ(hist[0].content.substr(0, note), "RISC-V vector extensions")
         << "history keeps clean topic without /research";
 
     GaiaAgent::Options noWeb = optionsFor(w);
@@ -6621,6 +6915,151 @@ TEST(GaiaAgentPreApproval, AReadOnlyCommandRunsWithoutAsking) {
 }
 #endif
 
+TEST(GaiaAgentTest, SystemPromptSteersFileOperationsToFileToolsOverShell) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        const std::string prompt = agent.systemPrompt();
+        EXPECT_NE(prompt.find("file_read, file_search and the document tools"), std::string::npos) << prompt;
+        EXPECT_NE(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
+    }
+    {
+        GaiaAgent::Options o = optionsFor(w);
+        o.documentsOff = true;
+        GaiaAgent agent(cfgFor(mock), o);
+        const std::string prompt = agent.systemPrompt();
+        EXPECT_NE(prompt.find("file_read and file_search"), std::string::npos) << prompt;
+        EXPECT_NE(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
+        EXPECT_EQ(prompt.find("file_read, file_search and the document tools"), std::string::npos) << prompt;
+    }
+    {
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.toolRegistry().withholdTools({"bash_execute"});
+        agent.rebuildSystemPrompt();
+        const std::string prompt = agent.systemPrompt();
+        EXPECT_EQ(prompt.find("keep bash_execute for running programs"), std::string::npos) << prompt;
+    }
+}
+
+TEST(GaiaAgentTest, RefusedFolderIsRememberedForRestOfTurnAcrossFileAndShellTools) {
+    Workdir w;
+    Workdir refused;
+    Workdir unrelated;
+    fs::create_directories(refused.path / "sub");
+    writeText(refused.path / "sub" / "secret.txt", "TOP_SECRET");
+    writeText(unrelated.path / "other.txt", "OTHER");
+
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    std::vector<std::string> asks;
+    agent.setPathAccessPrompt([&asks](const std::string& path) {
+        asks.push_back(path);
+        return false;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+    // First ask on the refused folder prompts the user once and records the refusal.
+    json r = agent.toolRegistry().executeTool("file_search", json{{"pattern", "*"}, {"path", refused.path.u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("don't describe or guess what it holds"), std::string::npos) << r.dump();
+    ASSERT_EQ(asks.size(), 1u);
+
+    // Repeating the same folder (with a trailing slash) does not re-prompt.
+    r = agent.toolRegistry().executeTool("file_search",
+                                         json{{"pattern", "*"}, {"path", refused.path.u8string() + "/"}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+    // A file inside the refused folder via file_read does not re-prompt.
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", (refused.path / "sub" / "secret.txt").u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+#ifndef _WIN32
+    // Shell commands targeting the refused folder or a file/subfolder inside it do not re-prompt.
+    r = agent.toolRegistry().executeTool("bash_execute",
+                                         json{{"command", "ls \"" + (refused.path / "sub").generic_u8string() + "\""}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+    r = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "cat \"" + (refused.path / "sub" / "secret.txt").generic_u8string() + "\""}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+
+    // A symlink pointing into the refused folder canonicalizes to the same refused tree and does not re-prompt.
+    fs::create_symlink(refused.path, w.path / "alias_out");
+    r = agent.toolRegistry().executeTool("file_read",
+                                         json{{"path", (w.path / "alias_out" / "sub" / "secret.txt").u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_NE(r.value("error", "").find("already refused this turn"), std::string::npos) << r.dump();
+    EXPECT_EQ(asks.size(), 1u);
+#endif
+
+    // Refusing folder A must not block an unrelated folder B.
+    r = agent.toolRegistry().executeTool("file_read", json{{"path", (unrelated.path / "other.txt").u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asks.size(), 2u);
+
+    // Refusing folder A must not block a parent folder of A.
+    r = agent.toolRegistry().executeTool("file_search",
+                                         json{{"pattern", "*"}, {"path", refused.path.parent_path().u8string()}});
+    EXPECT_EQ(r.value("status", ""), "error") << r.dump();
+    EXPECT_EQ(asks.size(), 3u);
+}
+
+TEST(GaiaAgentTest, RefusedFolderMemoryClearsOnNewTurn) {
+    Workdir w;
+    Workdir refused;
+    writeText(refused.path / "notes.txt", "HELLO_NOTES");
+
+    auto toolReply = [](const std::string& id, const std::string& name, const json& args) {
+        return json{{"choices",
+                     json::array({{{"message",
+                                    {{"role", "assistant"},
+                                     {"content", nullptr},
+                                     {"tool_calls",
+                                      json::array({{{"id", id},
+                                                    {"type", "function"},
+                                                    {"function", {{"name", name}, {"arguments", args.dump()}}}}})}}}}})}}
+            .dump();
+    };
+
+    bench::MockLlmServer mock;
+    // Turn 1: model tries file_search on refused folder, then retries via bash_execute, then answers.
+    mock.pushResponse(toolReply("c1", "file_search", json{{"pattern", "*"}, {"path", refused.path.u8string()}}));
+    mock.pushResponse(
+        toolReply("c2", "bash_execute", json{{"command", "ls \"" + refused.path.generic_u8string() + "\""}}));
+    mock.pushResponse(answer("I could not access that folder."));
+    // Turn 2: model tries file_search on the same folder again; user is asked again and now approves.
+    mock.pushResponse(toolReply("c3", "file_search", json{{"pattern", "*"}, {"path", refused.path.u8string()}}));
+    mock.pushResponse(answer("Found notes.txt."));
+
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    int asks = 0;
+    bool allow = false;
+    agent.setPathAccessPrompt([&asks, &allow](const std::string&) {
+        ++asks;
+        return allow;
+    });
+    agent.toolRegistry().setConfirmCallback(
+        [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+
+    agent.processQuery("Check the folder.");
+    EXPECT_EQ(asks, 1) << "second call in the same turn must not re-prompt";
+
+    allow = true;
+    const json turn2 = agent.processQuery("Okay, try the folder again now.");
+    EXPECT_EQ(asks, 2) << "a new user turn clears refused-folder memory";
+    EXPECT_NE(turn2.value("result", "").find("notes.txt"), std::string::npos) << turn2.dump();
+}
+
 TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
     Workdir w;
     bench::MockLlmServer mock;
@@ -6668,6 +7107,29 @@ TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
         agent.toolRegistry().executeTool("file_write", json{{"path", canary.u8string()}, {"content", "canary"}});
     EXPECT_TRUE(refused.contains("error")) << refused.dump();
     EXPECT_FALSE(fs::exists(canary));
+}
+
+TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto first = std::make_unique<GaiaAgent>(cfgFor(mock), optionsFor(w));
+    auto second = std::make_unique<GaiaAgent>(cfgFor(mock), optionsFor(w));
+    ASSERT_FALSE(first->scratchDir().empty());
+    ASSERT_EQ(second->scratchDir(), first->scratchDir());
+    const fs::path scratch = fs::u8path(first->scratchDir());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{scratch};
+    std::ofstream(scratch / "draft.txt") << "x";
+
+    first.reset();
+    EXPECT_TRUE(fs::exists(scratch / "draft.txt"));
+    second.reset();
+    EXPECT_FALSE(fs::exists(scratch));
 }
 
 TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {

@@ -182,6 +182,13 @@ public:
     /// disconnectMcpServer() for every server.
     void disconnectAllMcp();
 
+    /// Stop the programs behind the MCP servers that run on this PC, to free their
+    /// memory while the agent is idle. Their tools stay; the next call to one starts
+    /// its server again, without anything it held only in memory. Not during a turn.
+    ///
+    /// @return the servers stopped
+    std::vector<std::string> pauseMcpServers();
+
     /// Get the tool registry (for inspection/testing).
     const ToolRegistry& tools() const { return tools_; }
 
@@ -566,6 +573,11 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
+    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
+    /// The base agent can't tell what its tools do, so it says yes.
+    virtual bool turnMayHaveChangedFiles() const { return true; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
@@ -705,7 +717,8 @@ private:
     // ---- History summaries (AgentConfig::historyCompaction) ----
 
     /// Tokens of history the window leaves once the reply, system prompt and tools
-    /// (`overheadBytes`) have their room.
+    /// (`overheadBytes`) have their room. When that is little, history borrows up to an
+    /// eighth of the window from the reply, never more than is free; 0 when nothing is.
     long historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const;
 
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
@@ -973,6 +986,9 @@ private:
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
+    std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    // The client for `name`, its server started again if it was paused; null when unknown.
+    MCPClient* mcpClient(const std::string& name);
 
     // Cached system prompt
     mutable std::string cachedSystemPrompt_;
