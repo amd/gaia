@@ -1883,6 +1883,16 @@ _CUT_OFF_NEXT_STEP = (
     "To get the rest done, ask for it in smaller parts, for example half of the "
     "items at a time, so each reply stays short."
 )
+# A request of at most this many characters that the model only thinks about,
+# never answers, is one to rephrase: "ask in smaller parts" fits a long one.
+_SHORT_REQUEST_CHARS = 400
+_UNREADABLE_REQUEST_ANSWER = (
+    "I couldn't make sense of that message: I spent my whole reply thinking "
+    "about it without reaching an answer. Try rephrasing it."
+)
+# Shown while a reply that spent its whole limit thinking is asked for again
+# with less reasoning.
+_NO_THINKING_RETRY_STATUS = "Trying again without extended reasoning"
 
 # Unfinished-answer guard: a "final answer" that is really a plan,
 # a narrated next step, or a tool call typed out as text.
@@ -11122,13 +11132,23 @@ Do NOT wrap conversational replies in JSON.
             text += f"Where I'd got to:\n\n{latest}\n\n"
         return text
 
-    def _cut_off_failure_answer(self, conversation: List[Dict]) -> str:
-        """What a turn the output-token limit kept cutting off tells the user."""
-        return (
-            f"{_CUT_OFF_FAILURE_ANSWER}\n\n"
-            f"{self._work_done_so_far(conversation, findings=True)}"
-            f"{_CUT_OFF_NEXT_STEP}"
-        )
+    def _cut_off_failure_answer(
+        self, conversation: List[Dict], user_input: str = "", all_thinking: bool = False
+    ) -> str:
+        """What a turn the output-token limit kept cutting off tells the user.
+
+        A short request that drew nothing but thinking, with no tool run, is one
+        the model could not read: it is asked to be rephrased, not broken up.
+        """
+        work = self._work_done_so_far(conversation, findings=True)
+        if (
+            all_thinking
+            and not work
+            and len(user_input) <= _SHORT_REQUEST_CHARS
+            and self._thinking_cut_offs >= 1
+        ):
+            return _UNREADABLE_REQUEST_ANSWER
+        return f"{_CUT_OFF_FAILURE_ANSWER}\n\n{work}{_CUT_OFF_NEXT_STEP}"
 
     _LATEST_FINDINGS_CHARS = 4000
 
@@ -12831,12 +12851,9 @@ Do NOT wrap conversational replies in JSON.
         turn that has had two such replies.
         """
         if self._thinking_cut_off or self._thinking_cut_offs >= 2:
-            # Thinking used a whole reply: ask a cloud model for its least.
-            from gaia.llm.lemonade_client import cloud_lowest_reasoning_effort
-
-            effort = cloud_lowest_reasoning_effort(getattr(self, "model_id", None))
-            if effort:
-                return {"reasoning_effort": effort}
+            least = self._least_reasoning_kwargs()
+            if least is not None:
+                return least
         chosen = getattr(self, "reasoning_effort_kwargs", None)
         kwargs = dict(chosen() if chosen is not None else {})
         if self._first_reply_thinks():
@@ -12845,6 +12862,33 @@ Do NOT wrap conversational replies in JSON.
             kwargs["chat_template_kwargs"] = template
         self._first_reply_done = True
         return kwargs
+
+    def _least_reasoning_kwargs(self) -> Optional[Dict[str, Any]]:
+        """Request fields asking the model for its least reasoning, or None.
+
+        Thinking used a whole reply: a cloud model is asked for the lowest
+        effort it is known to take; a local model runs with thinking off (any
+        template ignores a switch it lacks), and a template that grades its
+        reasoning instead gets its lowest grade. None when nothing can be
+        turned down, so the next request is sent as usual.
+        """
+        from gaia.llm.lemonade_client import (
+            cloud_lowest_reasoning_effort,
+            cloud_model_provider,
+            no_thinking_kwargs,
+        )
+
+        model_id = getattr(self, "model_id", None)
+        if not isinstance(model_id, str):
+            model_id = getattr(getattr(self, "chat", None), "effective_model", None)
+        if not isinstance(model_id, str):
+            return None
+        if cloud_model_provider(model_id):
+            effort = cloud_lowest_reasoning_effort(model_id)
+            return {"reasoning_effort": effort} if effort else None
+        least = dict(no_thinking_kwargs(model_id))
+        least.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        return least
 
     def context_state(self) -> Dict[str, Any]:
         """What was moved out of the window to keep going, for the Context panel."""
@@ -16439,7 +16483,11 @@ Do NOT wrap conversational replies in JSON.
                     )
                     self._turn_model_retries["failed"] = True
                     self._turn_stop_hint = STOP_OUTPUT_CAP
-                    final_answer = self._cut_off_failure_answer(conversation)
+                    final_answer = self._cut_off_failure_answer(
+                        conversation,
+                        user_input,
+                        _was_all_thinking(response, reasoning, response_stats),
+                    )
                     # Printed like the other give-ups, so it carries the turn's
                     # token counts and the UI can price it.
                     loop_break_answer_unprinted = True
@@ -16457,6 +16505,8 @@ Do NOT wrap conversational replies in JSON.
                     response, reasoning, response_stats
                 )
                 self._thinking_cut_offs += self._thinking_cut_off
+                if self._thinking_cut_off and self._least_reasoning_kwargs():
+                    self.console.print_info(_NO_THINKING_RETRY_STATUS)
                 messages.append(
                     {
                         "role": "user",
