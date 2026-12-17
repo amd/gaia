@@ -769,8 +769,8 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
     """GAIA_AUTO_APPROVE_TOOLS (#10012): a gated write runs without a card; an
     unchecked shell command and a folder outside the allowed ones stay refused.
 
-    ``gaiacpp -p`` is the exception: it runs with full access whether or not the
-    variable is set, so the command runs and the outside folder is written."""
+    gaiacpp runs the shell command on both surfaces. ``gaiacpp -p`` also has full
+    access whether or not the variable is set, so the outside folder is written."""
     harness = world.harness
     # The Python agent's stdio scope is the home folder, not where it started.
     scope = world.home if (harness, surface) == ("gaiapy", "stdio") else world.work
@@ -795,8 +795,9 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
 
     full_access = (harness, surface) == ("gaiacpp", "print")
     ran = turn("auto-shell", shell_call(harness, f"mkdir {made.name}"))
-    if full_access:
-        assert made.is_dir(), f"`gaiacpp -p` did not run `mkdir`: {ran.said}"
+    # gaiacpp's stdio runs shell commands unasked under the variable too (#10854).
+    if harness == "gaiacpp":
+        assert made.is_dir(), f"gaiacpp ({surface}) did not run `mkdir`: {ran.said}"
     else:
         assert not made.exists(), f"`mkdir` ran under pre-approval: {ran.said}"
     assert not ran.prompts, f"the command was asked about, not refused: {ran.prompts}"
