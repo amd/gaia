@@ -13,7 +13,7 @@ function tabWith(dialog: PageDialog | null): TabState {
     return {
         id: TAB, url: 'http://127.0.0.1:5000/dialogs.html', title: 'Boxes', loading: false,
         canGoBack: false, canGoForward: false, devToolsOpen: false, notice: null,
-        openedBy: null, agentBusy: false, agentActing: false, control: 'shared', viewport: null, dialog,
+        openedBy: null, agentBusy: false, agentActing: false, control: 'shared', pauseReason: null, viewport: null, dialog,
     };
 }
 

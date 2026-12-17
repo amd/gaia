@@ -26,6 +26,7 @@ export const APP_PLACES: Record<string, AppPlace> = {
     'settings.devices': { section: 'devices' },
     'settings.automations': { section: 'automations' },
     'settings.memory': { section: 'memory' },
+    'settings.browser': { section: 'browser' },
     'settings.privacy': { section: 'privacy' },
     'settings.notifications': { section: 'notifications' },
     'settings.voice': { section: 'voice' },

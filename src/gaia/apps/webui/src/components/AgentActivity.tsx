@@ -319,6 +319,10 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                 />
             );
         }
+        if (step.type === 'commentary') {
+            const text = step.detail?.trim();
+            return text ? <FlowNote key={step.id} text={text} className="flow-step-note" /> : null;
+        }
         if (step.type === 'plan') {
             // While the turn runs, the live checklist below stands in for it.
             return step === livePlan ? null : <PlanChecklist key={step.id} step={step} />;
@@ -508,9 +512,12 @@ function FlowDone({ step }: { step: AgentStep }) {
 
 // ── Flow: a note the agent wrote between steps ────────────────────────────
 
-function FlowNote({ text }: { text: string }) {
+function FlowNote({ text, className = 'flow-note' }: { text: string; className?: string }) {
     return (
-        <div className="flow-note md-content">
+        <div
+            className={`${className} md-content`}
+            style={className === 'flow-note' ? undefined : { fontSize: '13px', color: 'var(--text-secondary)', padding: '2px 0' }}
+        >
             <ReactMarkdown
                 remarkPlugins={[remarkGfm]}
                 rehypePlugins={[rehypeRemoteImageLinks]}

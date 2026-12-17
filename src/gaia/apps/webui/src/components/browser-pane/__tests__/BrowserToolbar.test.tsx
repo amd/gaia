@@ -3,12 +3,13 @@
 
 import { createRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { AgentStrip, BrowserToolbar, PickStrip } from '../BrowserToolbar';
+import { useAppOverlayOpen } from '../../../hooks/useAppOverlayOpen';
 import { useChatStore } from '../../../stores/chatStore';
 import type { Session } from '../../../types';
-import type { DevServerState, GaiaBrowserPaneAPI, PaneState, TabId, TabState } from '../../../../services/browser-pane/contract';
+import type { DevServerState, GaiaBrowserPaneAPI, HistoryEntry, PaneState, SignedInSite, TabId, TabState } from '../../../../services/browser-pane/contract';
 
 const id = (s: string) => s as TabId;
 
@@ -26,6 +27,7 @@ function tab(over: Partial<TabState> = {}): TabState {
         agentBusy: false,
         agentActing: false,
         control: 'shared',
+        pauseReason: null,
         viewport: null,
         dialog: null,
         ...over,
@@ -54,6 +56,9 @@ function fakeApi(): GaiaBrowserPaneAPI {
         history: ok(),
         toggleDevTools: ok(),
         clearBrowsingData: ok(),
+        listSignedInSites: vi.fn(() => Promise.resolve([])),
+        signOutSite: vi.fn(() => Promise.resolve([])),
+        onSignedInSitesChanged: vi.fn(() => () => {}),
         openExternal: ok(),
         setControl: ok(),
         setViewport: ok(),
@@ -63,9 +68,22 @@ function fakeApi(): GaiaBrowserPaneAPI {
     } as unknown as GaiaBrowserPaneAPI;
 }
 
-function renderToolbar(state: PaneState, api = fakeApi()) {
+function renderToolbar(
+    state: PaneState,
+    api = fakeApi(),
+    options?: { onOpenChromeImport?: () => void; importSupported?: boolean },
+) {
     const onClosePane = vi.fn();
-    render(<BrowserToolbar pane={state} api={api} onClosePane={onClosePane} addressRef={createRef()} />);
+    render(
+        <BrowserToolbar
+            pane={state}
+            api={api}
+            onClosePane={onClosePane}
+            addressRef={createRef()}
+            onOpenChromeImport={options?.onOpenChromeImport}
+            importSupported={options?.importSupported}
+        />,
+    );
     return { api, onClosePane };
 }
 
@@ -141,6 +159,7 @@ describe('BrowserToolbar', () => {
     it('the menu clears browsing data and opens the page in the system browser', async () => {
         const { api } = renderToolbar(pane([tab()]));
         await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+        expect(screen.queryByRole('button', { name: /Import from browser/ })).toBeNull();
         await userEvent.click(screen.getByRole('button', { name: /Open in system browser/ }));
         expect(api.openExternal).toHaveBeenCalledWith('tab-1');
         await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
@@ -148,10 +167,102 @@ describe('BrowserToolbar', () => {
         expect(api.clearBrowsingData).toHaveBeenCalled();
     });
 
+    it('the menu renders Import from browser above Clear browsing data when onOpenChromeImport is provided', async () => {
+        const onOpenChromeImport = vi.fn();
+        renderToolbar(pane([tab()]), fakeApi(), { onOpenChromeImport, importSupported: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'More browser actions' }));
+        const menu = await screen.findByRole('dialog', { name: 'Browser actions' });
+        const importBtn = within(menu).getByRole('button', { name: 'Import from browser' });
+        const clearBtn = within(menu).getByRole('button', { name: /Clear browsing data/ });
+
+        expect(importBtn.compareDocumentPosition(clearBtn) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+        await userEvent.click(importBtn);
+        expect(onOpenChromeImport).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole('dialog', { name: 'Browser actions' })).toBeNull();
+    });
+
     it('the close button closes the pane', async () => {
         const { onClosePane } = renderToolbar(pane([tab()]));
         await userEvent.click(screen.getByRole('button', { name: 'Close browser pane' }));
         expect(onClosePane).toHaveBeenCalled();
+    });
+});
+
+describe('Address bar history suggestions', () => {
+    const entries: HistoryEntry[] = [
+        { url: 'https://github.com/amd/gaia', title: 'AMD GAIA Repository', visitCount: 5, lastVisitedAt: 200 },
+        { url: 'https://gist.github.com/', title: 'GitHub Gist', visitCount: 2, lastVisitedAt: 100 },
+    ];
+
+    it('searches history while typing, joins the overlay registry, and navigates on click', async () => {
+        const { result: overlay } = renderHook(() => useAppOverlayOpen());
+        const api = fakeApi();
+        const searchHistory = vi.fn(() => Promise.resolve(entries));
+        api.searchHistory = searchHistory;
+
+        renderToolbar(pane([tab({ url: null, title: 'New tab' })]), api);
+        const address = screen.getByRole('textbox', { name: 'Address' });
+
+        await userEvent.click(address);
+        expect(searchHistory).not.toHaveBeenCalled();
+
+        await userEvent.type(address, 'git');
+        await waitFor(() => expect(searchHistory).toHaveBeenCalledWith('git', 6));
+
+        const listbox = await screen.findByRole('listbox', { name: 'History suggestions' });
+        expect(overlay.current).toBe(true);
+        const options = within(listbox).getAllByRole('option');
+        expect(options).toHaveLength(2);
+        expect(options[0]).toHaveTextContent('AMD GAIA Repository');
+        expect(options[0]).toHaveTextContent('https://github.com/amd/gaia');
+
+        await userEvent.click(within(options[1]).getByRole('button'));
+        expect(api.navigate).toHaveBeenCalledWith('tab-1', 'https://gist.github.com/');
+        await waitFor(() => expect(screen.queryByRole('listbox')).toBeNull());
+        expect(overlay.current).toBe(false);
+    });
+
+    it('supports ArrowDown/ArrowUp wrapping, Enter to navigate, and Escape to dismiss suggestions first', async () => {
+        const { result: overlay } = renderHook(() => useAppOverlayOpen());
+        const api = fakeApi();
+        api.searchHistory = vi.fn(() => Promise.resolve(entries));
+
+        renderToolbar(pane([tab({ url: null, title: 'New tab' })]), api);
+        const address = screen.getByRole('textbox', { name: 'Address' });
+
+        await userEvent.type(address, 'git');
+        const listbox = await screen.findByRole('listbox', { name: 'History suggestions' });
+        const options = () => within(listbox).getAllByRole('option');
+
+        await userEvent.keyboard('{ArrowDown}');
+        expect(options()[0]).toHaveAttribute('aria-selected', 'true');
+        expect(options()[1]).toHaveAttribute('aria-selected', 'false');
+
+        await userEvent.keyboard('{ArrowDown}');
+        expect(options()[1]).toHaveAttribute('aria-selected', 'true');
+
+        await userEvent.keyboard('{ArrowDown}');
+        expect(options()[0]).toHaveAttribute('aria-selected', 'true');
+
+        await userEvent.keyboard('{ArrowUp}');
+        expect(options()[1]).toHaveAttribute('aria-selected', 'true');
+
+        // First Escape closes the dropdown while keeping focus and the typed draft.
+        await userEvent.keyboard('{Escape}');
+        expect(screen.queryByRole('listbox')).toBeNull();
+        expect(overlay.current).toBe(false);
+        expect(address).toHaveFocus();
+        expect(address).toHaveValue('git');
+
+        // Typing again reopens suggestions; ArrowDown + Enter navigates directly.
+        await userEvent.type(address, 'h');
+        await screen.findByRole('listbox', { name: 'History suggestions' });
+        await userEvent.keyboard('{ArrowDown}{Enter}');
+        expect(api.navigate).toHaveBeenCalledWith('tab-1', 'https://github.com/amd/gaia');
+        expect(screen.queryByRole('listbox')).toBeNull();
+        expect(address).not.toHaveFocus();
     });
 });
 
@@ -235,6 +346,24 @@ describe('AgentStrip', () => {
     it('a paused tab offers Resume', async () => {
         const api = strip({ control: 'user' });
         expect(screen.getByRole('status')).toHaveTextContent('GAIA is paused in this tab');
+        await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+        expect(api.setControl).toHaveBeenCalledWith('tab-1', 'shared');
+    });
+
+    it('a login-paused tab asks the user to sign in and offers Resume', async () => {
+        const api = strip({ control: 'user', pauseReason: 'login' });
+        const status = screen.getByRole('status');
+        expect(status).toHaveTextContent('Sign in in this tab, then click Resume so GAIA can continue.');
+        expect(status).toHaveClass('is-paused', 'is-login');
+        await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
+        expect(api.setControl).toHaveBeenCalledWith('tab-1', 'shared');
+    });
+
+    it('a login-paused tab with a reason shows the model reason and offers Resume', async () => {
+        const api = strip({ control: 'user', pauseReason: 'login', loginReason: 'Sign in with GitHub' });
+        const status = screen.getByRole('status');
+        expect(status).toHaveTextContent('Sign in in this tab (Sign in with GitHub), then click Resume so GAIA can continue.');
+        expect(status).toHaveClass('is-paused', 'is-login');
         await userEvent.click(screen.getByRole('button', { name: 'Resume' }));
         expect(api.setControl).toHaveBeenCalledWith('tab-1', 'shared');
     });
@@ -328,5 +457,173 @@ describe('Dev servers', () => {
         renderToolbar(pane([tab()]));
         await userEvent.click(screen.getByRole('button', { name: 'Dev servers' }));
         expect(screen.getByText(/reads .gaia\/launch.json/)).toBeInTheDocument();
+    });
+});
+
+describe('Signed-in sites', () => {
+    const github: SignedInSite = { site: 'github.com', url: 'https://github.com/', cookieCount: 4 };
+    const posthog: SignedInSite = { site: 'posthog.com', url: 'https://posthog.com/', cookieCount: 2 };
+    const google: SignedInSite = { site: 'google.com', url: 'https://mail.google.com/', cookieCount: 8 };
+
+    it('shows the empty state when no sites have saved cookies', async () => {
+        renderToolbar(pane([tab()]));
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        expect(screen.getByText(/No saved site logins yet/)).toBeInTheDocument();
+    });
+
+    it('lists compact single-row signed-in sites without cookie counts, opens a site in the pane, and signs out', async () => {
+        const api = fakeApi();
+        api.listSignedInSites = vi.fn(() => Promise.resolve([github, posthog]));
+        api.signOutSite = vi.fn(() => Promise.resolve([posthog]));
+        renderToolbar(pane([tab()]), api);
+
+        const button = screen.getByRole('button', { name: 'Signed-in sites' });
+        await userEvent.click(button);
+
+        const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const githubRow = await within(popover).findByRole('group', { name: 'Saved session for github.com' });
+        expect(githubRow).toHaveTextContent('github.com');
+        expect(githubRow).not.toHaveTextContent(/cookies/i);
+        expect(popover.querySelector('.bp-signed-sites-count')).toHaveTextContent('2');
+        expect(button).toHaveAttribute('title', 'Signed-in sites (2)');
+
+        await userEvent.click(within(githubRow).getByRole('button', { name: 'Open in pane' }));
+        expect(api.openTab).toHaveBeenCalledWith('https://github.com/');
+
+        await userEvent.click(button);
+        const reopened = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const githubReopened = await within(reopened).findByRole('group', { name: 'Saved session for github.com' });
+
+        // First click asks for confirmation instead of signing out immediately.
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Sign out' }));
+        expect(api.signOutSite).not.toHaveBeenCalled();
+        expect(within(githubReopened).getByRole('button', { name: 'Confirm sign out of github.com' })).toBeInTheDocument();
+
+        // Cancel restores the default row actions without signing out.
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Cancel sign out' }));
+        expect(api.signOutSite).not.toHaveBeenCalled();
+        expect(within(githubReopened).getByRole('button', { name: 'Sign out' })).toBeInTheDocument();
+
+        // Clicking Sign out then confirming signs out the site.
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Sign out' }));
+        await userEvent.click(within(githubReopened).getByRole('button', { name: 'Confirm sign out of github.com' }));
+        expect(api.signOutSite).toHaveBeenCalledWith('github.com');
+        expect(within(reopened).queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
+        expect(within(reopened).getByRole('group', { name: 'Saved session for posthog.com' })).toBeInTheDocument();
+        expect(reopened.querySelector('.bp-signed-sites-count')).toHaveTextContent('1');
+    });
+
+    it('shows Import from browser in the Key popover only when empty, and hides it once signed-in sites exist', async () => {
+        const onOpenEmpty = vi.fn();
+        const emptyApi = fakeApi();
+        emptyApi.listSignedInSites = vi.fn(() => Promise.resolve([]));
+        emptyApi.previewChromeLogins = vi.fn(() => Promise.resolve({
+            supported: true,
+            profiles: [{ dir: 'Default', name: 'Personal' }],
+            selectedProfile: 'Default',
+            sites: [],
+        }));
+        renderToolbar(pane([tab()]), emptyApi, { onOpenChromeImport: onOpenEmpty, importSupported: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        const emptyPopover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        const importBtn = await within(emptyPopover).findByRole('button', { name: 'Import from browser' });
+        await userEvent.click(importBtn);
+        expect(onOpenEmpty).toHaveBeenCalledTimes(1);
+        cleanup();
+
+        const populatedApi = fakeApi();
+        populatedApi.listSignedInSites = vi.fn(() => Promise.resolve([github, posthog]));
+        populatedApi.previewChromeLogins = vi.fn(() => Promise.resolve({
+            supported: true,
+            profiles: [{ dir: 'Default', name: 'Personal' }],
+            selectedProfile: 'Default',
+            sites: [],
+        }));
+        renderToolbar(pane([tab()]), populatedApi, { onOpenChromeImport: vi.fn(), importSupported: true });
+
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        const popover = await screen.findByRole('dialog', { name: 'Signed-in sites' });
+        await within(popover).findByRole('group', { name: 'Saved session for github.com' });
+        expect(within(popover).queryByRole('button', { name: 'Import from browser' })).toBeNull();
+    });
+
+    it('shows inline search only when more than 6 sites exist, filters sites and gmail, and resets on close', async () => {
+        const sixSites: SignedInSite[] = [
+            github,
+            posthog,
+            { site: 'slack.com', url: 'https://slack.com/', cookieCount: 1 },
+            { site: 'notion.so', url: 'https://notion.so/', cookieCount: 1 },
+            { site: 'linear.app', url: 'https://linear.app/', cookieCount: 1 },
+            { site: 'figma.com', url: 'https://figma.com/', cookieCount: 1 },
+        ];
+        const sevenSites: SignedInSite[] = [
+            google,
+            ...sixSites,
+        ];
+
+        const sixApi = fakeApi();
+        sixApi.listSignedInSites = vi.fn(() => Promise.resolve(sixSites));
+        const firstView = render(<BrowserToolbar pane={pane([tab()])} api={sixApi} onClosePane={vi.fn()} addressRef={createRef()} />);
+        await userEvent.click(screen.getByRole('button', { name: 'Signed-in sites' }));
+        await screen.findByRole('group', { name: 'Saved session for github.com' });
+        expect(screen.queryByRole('searchbox', { name: 'Filter sites…' })).toBeNull();
+        firstView.unmount();
+
+        const sevenApi = fakeApi();
+        sevenApi.listSignedInSites = vi.fn(() => Promise.resolve(sevenSites));
+        renderToolbar(pane([tab()]), sevenApi);
+
+        const trigger = screen.getByRole('button', { name: 'Signed-in sites' });
+        await userEvent.click(trigger);
+
+        const search = await screen.findByRole('searchbox', { name: 'Filter sites…' });
+        expect(screen.getByRole('group', { name: 'Saved session for google.com' })).toHaveTextContent('Google & Gmail');
+        expect(screen.getAllByRole('group')).toHaveLength(7);
+
+        await userEvent.type(search, 'git');
+        expect(search).toHaveFocus();
+        expect(screen.getAllByRole('group')).toHaveLength(1);
+        expect(screen.getByRole('group', { name: 'Saved session for github.com' })).toBeInTheDocument();
+
+        await userEvent.clear(search);
+        await userEvent.type(search, 'gmail');
+        expect(screen.getAllByRole('group')).toHaveLength(1);
+        expect(screen.getByRole('group', { name: 'Saved session for google.com' })).toBeInTheDocument();
+
+        await userEvent.clear(search);
+        await userEvent.type(search, 'no-such-domain');
+        expect(screen.queryByRole('group')).toBeNull();
+        expect(screen.getByText('No matching sites')).toBeInTheDocument();
+
+        await userEvent.keyboard('{Escape}');
+        await userEvent.click(trigger);
+        const reopenedSearch = await screen.findByRole('searchbox', { name: 'Filter sites…' });
+        expect(reopenedSearch).toHaveValue('');
+        expect(screen.getAllByRole('group')).toHaveLength(7);
+    });
+
+    it('live-refreshes when onSignedInSitesChanged fires', async () => {
+        let onChanged: () => void = () => {};
+        const api = fakeApi();
+        let currentSites: SignedInSite[] = [github];
+        api.listSignedInSites = vi.fn(() => Promise.resolve(currentSites));
+        api.onSignedInSitesChanged = vi.fn((cb) => {
+            onChanged = cb;
+            return () => {};
+        });
+        renderToolbar(pane([tab()]), api);
+
+        const button = screen.getByRole('button', { name: 'Signed-in sites' });
+        await userEvent.click(button);
+        expect(await screen.findByRole('group', { name: 'Saved session for github.com' })).toBeInTheDocument();
+
+        currentSites = [];
+        await act(async () => {
+            onChanged();
+            await Promise.resolve();
+        });
+        expect(screen.queryByRole('group', { name: 'Saved session for github.com' })).toBeNull();
+        expect(screen.getByText(/No saved site logins yet/)).toBeInTheDocument();
     });
 });

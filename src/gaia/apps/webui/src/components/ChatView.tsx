@@ -44,6 +44,8 @@ import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
 import { QueuedMessages } from './QueuedMessages';
@@ -609,6 +611,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
             leftDuringRead = isStale();
         }
         const takeDraft = () => {
+            if (browserPaneApi() && hasGaiaBrowserCommand(text)) {
+                useBrowserPaneStore.getState().setOpen(true);
+            }
             if (!fromComposer) return text;
             const composed = attach.compose(withResearch(text, sessionId));
             setInput('');
@@ -1360,6 +1365,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 clearCards();
             },
         };
+
+        if (!reattach) {
+            const bpApi = browserPaneApi();
+            const pane = useBrowserPaneStore.getState().pane;
+            const activeTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId);
+            if (bpApi && activeTab && activeTab.control === 'user') {
+                await bpApi.setControl(activeTab.id, 'shared').catch((err) => {
+                    log.ui.warn('Could not auto-resume paused browser tab before send', err);
+                });
+            }
+        }
 
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)

@@ -54,11 +54,17 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "pause_automation": "Pausing automation",
     "resume_automation": "Resuming automation",
     "remove_automation": "Removing automation",
+    "browser_tabs": "Checking browser tabs",
+    "browser_scroll": "Scrolling the page",
+    "browser_batch": "Running browser actions",
+    "browser_browse": "Browsing pages",
+    "browser_wait_for_login": "Waiting for sign-in in browser",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
 NATIVE_MUTATING_TOOLS = frozenset(
     {
+        "browser_browse",
         "create_automation",
         "edit_automation",
         "pause_automation",
