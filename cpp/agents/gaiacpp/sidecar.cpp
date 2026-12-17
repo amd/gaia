@@ -810,6 +810,22 @@ private:
         return s;
     }
 
+    enum class Ended { Done, Busy, Unknown };
+
+    // Forget a chat the user deleted. Its agent and MCP servers stop with the last reference to it.
+    Ended endSession(const std::string& id) {
+        std::shared_ptr<Session> s;  // declared first: stopping MCP servers takes seconds, so not under the lock
+        std::lock_guard<std::mutex> lock(sessionsMu_);
+        const auto it = sessions_.find(id);
+        if (it == sessions_.end()) return Ended::Unknown;
+        bool idle = false;
+        // Kept claimed, so a turn that already looked this chat up can't start on it.
+        if (!it->second->busy.compare_exchange_strong(idle, true)) return Ended::Busy;
+        s = std::move(it->second);
+        sessions_.erase(it);
+        return Ended::Done;
+    }
+
     void dropSession(const std::string& id) {
         std::lock_guard<std::mutex> lock(sessionsMu_);
         sessions_.erase(id);
@@ -1520,6 +1536,20 @@ private:
             }
             sendJson(res, 200, grantsBody(*s, sid));
         });
+        server_.Delete(R"(/v1/gaia/sessions/([^/]+))", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const std::string sid = req.matches[1];
+            if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session id");
+            switch (endSession(sid)) {
+                case Ended::Unknown:
+                    return sendDetail(res, 404, "No session " + sid + " exists; it may have ended already.");
+                case Ended::Busy:
+                    return sendDetail(res, 409, "Session " + sid + " is running a turn. Cancel it, then delete the "
+                                                "session again.");
+                case Ended::Done:
+                    sendJson(res, 200, {{"session_id", sid}, {"deleted", true}});
+            }
+        });
         server_.Get(R"(/v1/gaia/sessions/([^/]+)/tools)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -1619,7 +1649,7 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
-                                         {"turns_complete", true}}; }
+                                         {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
     json harnessSettings() const {

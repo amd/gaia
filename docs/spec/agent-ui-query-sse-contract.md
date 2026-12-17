@@ -694,7 +694,9 @@ Ends the session and closes its agent, which stops the MCP servers it started.
 A host calls it when the user deletes the conversation; otherwise the session
 and its servers live until it idles out. An unknown session is a `404`; one
 running a turn is a `409` (cancel the run, then delete again). **Call it only on
-a peer at contract ≥ 2.30**; an older one has no such route.
+a peer at contract ≥ 2.30, or one whose `/version` lists
+`capabilities.end_session: true`** (`gaiacpp`, which reports 2.27); any other has
+no such route.
 
 ### 5.6 The shared memory store (`gaiacpp` only, found by capability)
 
