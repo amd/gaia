@@ -58,6 +58,17 @@ describe("evaluate", () => {
     expect(data.find((f) => f.key === "collect.failed:stars")!.detail).toBe("GitHub answered 403");
   });
 
+  it("says collection has stopped when nothing was even tried lately, including for a source that never worked", async () => {
+    const db = memoryD1();
+    await put(db, "collect_log", ["finished_at", "source", "ok", "detail"], [[iso(7), "stars", 0, "boom"], [iso(7), "issues", 1, "ok"]]);
+    const stale = (await evaluate(env(db))).findings.find((f) => f.key === "collect.stale")!;
+    expect(stale).toMatchObject({ severity: "bad", title: "Collection has stopped" });
+    expect(stale.detail).toContain("Never collected successfully: stars.");
+    // One fresh attempt elsewhere means the job runs; only the lagging source is named.
+    await put(db, "collect_log", ["finished_at", "source", "ok", "detail"], [[iso(0.1), "issues", 1, "ok"]]);
+    expect((await evaluate(env(db))).findings.find((f) => f.key === "collect.stale")!.title).toBe("Not collected recently: stars");
+  });
+
   it("flags an old release and a workflow that keeps failing on main, but not one that recovered", async () => {
     const db = memoryD1();
     await put(db, "releases", ["tag", "published_at", "prerelease", "html_url"], [["v1.0.0", iso(70), 0, "u"]]);
@@ -281,6 +292,39 @@ describe("the webhook", () => {
     expect(await notify(e, f)).toBe("sent 0 new and 1 resolved");
     expect(sent.at(-1)).toContain("Resolved: CI: T ci.flaky");
     expect(await notify(e, f)).toBe("nothing to send");
+  });
+
+  it("posts JSON a real HTTP receiver accepts, with the default fetch", async () => {
+    // No stubbed fetch here: the request goes over a socket, so a wrong method, header or body shows.
+    vi.useRealTimers();
+    const { createServer } = await import("node:http");
+    const got: { method?: string; type?: string; body: string }[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (c) => (body += c));
+      req.on("end", () => {
+        got.push({ method: req.method, type: req.headers["content-type"], body });
+        res.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const db = memoryD1();
+      await put(db, "collect_log", ["finished_at", "source", "ok", "detail"], [[new Date().toISOString(), "stars", 0, "GitHub answered 403"]]);
+      // The real setting must be https; the receiver here is plain HTTP on loopback, reached by rewriting only the scheme and host.
+      const viaLoopback = (u: string, init?: RequestInit) => fetch(u.replace("https://hooks.example", `http://127.0.0.1:${port}`), init);
+      const out = await checkAlerts(env(db, { ...hook, ALERT_WEBHOOK_FORMAT: "discord" }), viaLoopback);
+      expect(out).toMatch(/webhook: sent 1 new and 0 resolved$/);
+      expect(got).toHaveLength(1);
+      expect(got[0]).toMatchObject({ method: "POST", type: "application/json" });
+      const sent = JSON.parse(got[0]!.body) as { content: string };
+      expect(Object.keys(sent)).toEqual(["content"]);
+      expect(sent.content).toContain("Data source failing: stars");
+      expect(sent.content).toContain("https://amd-gaia.ai/admin/alerts");
+    } finally {
+      await new Promise((r) => server.close(r));
+    }
   });
 
   it("does not send a muted alert until the mute runs out", async () => {

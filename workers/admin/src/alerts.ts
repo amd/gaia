@@ -52,7 +52,7 @@ export const STALE_HOURS = 36;
 
 export const RULES: RuleDef[] = [
   { id: "collect.failed", page: "data", title: "A data source is failing", what: "A source's last collection failed, so its charts show old data. Red." },
-  { id: "collect.stale", page: "data", title: "Collection has stopped", what: `A source has not been collected successfully for ${STALE_HOURS} hours. Red.` },
+  { id: "collect.stale", page: "data", title: "Collection has stopped", what: `A source has not been collected successfully for ${STALE_HOURS} hours, or nothing has been tried in that time. Red.` },
   { id: "collect.behind", page: "data", title: "Evals still catching up", what: "More eval runs are waiting than one collection reads. Amber." },
   { id: "users.release-age", page: "users", title: "No recent release", what: "Days since the last final release. Amber after 35, red after 60.", card: true },
   { id: "users.rc-per-release", page: "users", title: "Many release candidates per release", what: "Release candidates per final release over 90 days. Amber above 3, red above 6." },
@@ -164,16 +164,25 @@ async function dataRules(db: D1Database, now: number): Promise<Finding[]> {
       out.push({ rule: "collect.behind", key: "collect.behind", page: "data", severity: "warn", title: "Evals still catching up", detail: clip(row.detail), href });
     }
   }
-  const stale = [...lastOk].filter(([source, at]) => source !== "alerts" && now - Date.parse(at) > STALE_HOURS * 3_600_000).map(([source]) => source).sort();
+  const old = (at: string) => now - Date.parse(at) > STALE_HOURS * 3_600_000;
+  const sources = [...last.keys()].filter((s) => s !== "alerts");
+  // A source that has never succeeded has no "last success"; its last attempt is what dates it.
+  const stale = sources.filter((s) => old(lastOk.get(s) ?? last.get(s)!.finished_at)).sort();
   if (stale.length) {
-    const oldest = [...lastOk].filter(([s]) => stale.includes(s)).map(([, at]) => at).sort()[0]!;
+    const never = stale.filter((s) => !lastOk.has(s));
+    const oldest = stale.map((s) => lastOk.get(s)).filter((x): x is string => !!x).sort()[0];
+    // Nothing has even been tried lately: the nightly job itself is not running.
+    const stopped = sources.every((s) => old(last.get(s)!.finished_at));
     out.push({
       rule: "collect.stale",
       key: "collect.stale",
       page: "data",
       severity: "bad",
-      title: stale.length === lastOk.size - (lastOk.has("alerts") ? 1 : 0) ? "Collection has stopped" : `Not collected recently: ${stale.join(", ")}`,
-      detail: `No successful collection of ${stale.join(", ")} since ${oldest.slice(0, 16).replace("T", " ")} UTC. Check the Worker's nightly trigger and its GITHUB_TOKEN.`,
+      title: stopped ? "Collection has stopped" : `Not collected recently: ${stale.join(", ")}`,
+      detail:
+        (oldest ? `No successful collection of ${stale.filter((s) => lastOk.has(s)).join(", ")} since ${oldest.slice(0, 16).replace("T", " ")} UTC. ` : "") +
+        (never.length ? `Never collected successfully: ${never.join(", ")}. ` : "") +
+        (stopped ? "Nothing has been tried since then: check the Worker's nightly trigger." : "Check the source's error and the Worker's GITHUB_TOKEN."),
       href,
     });
   }

@@ -48,8 +48,9 @@ function ago(iso){var d=Math.round((Date.now()-Date.parse(iso))/864e5);return d<
 function filtered(){return D.evals?D.evals.runs:[];}
 function short(r){return r.is_tag?r.ref:r.kind==='Nightly'?'nightly '+shortLab(r.created_at.slice(0,10),'day'):r.sha.slice(0,7);}
 function longName(r){return r.kind+' · '+(r.is_tag?r.ref:(r.ref||'')+' @ '+r.sha.slice(0,7))+' · '+longLab(r.created_at.slice(0,10),'day')+' · '+cfgName(r)+' · '+r.tierLabel+' · '+fmt(r.scenarios)+' scenarios';}
-function refLink(r){var u=r.is_tag?'https://github.com/amd/gaia/releases/tag/'+encodeURIComponent(r.ref):'https://github.com/amd/gaia/tree/'+encodeURIComponent(r.ref||'');return '<a href="'+u+'" target="_blank" rel="noopener">'+esc(r.ref||'—')+'</a>';}
-function shaLink(sha){return '<a class="mono" href="https://github.com/amd/gaia/commit/'+encodeURIComponent(sha)+'" target="_blank" rel="noopener">'+esc(sha.slice(0,7))+'</a>';}
+var GH='https://github.com/'+__REPO__;
+function refLink(r){var u=r.is_tag?GH+'/releases/tag/'+encodeURIComponent(r.ref):GH+'/tree/'+encodeURIComponent(r.ref||'');return '<a href="'+u+'" target="_blank" rel="noopener">'+esc(r.ref||'—')+'</a>';}
+function shaLink(sha){return '<a class="mono" href="'+GH+'/commit/'+encodeURIComponent(sha)+'" target="_blank" rel="noopener">'+esc(sha.slice(0,7))+'</a>';}
 function prc(p){return p==null?'':p>=.8?'good':p>=.6?'warnc':'bad';}
 function refetch(){P.run=0;load(jobs(),render);}
 function selectRun(id){P.run=id;var g=++GEN;api('/api/evals?'+fq()+'&run='+id).then(function(r){if(g!==GEN)return;D.evals=r;Z={};render();}).catch(function(e){if(g!==GEN)return;el('errors').innerHTML='<div class="banner">Could not load run '+id+': '+esc(e.message)+'</div>';});}
@@ -136,7 +137,7 @@ function drawRun(runs){var e=D.evals,r=runs.find(function(x){return x.run_id===P
   var tag=function(s){var t=stab[s.category+'/'+s.scenario_id];if(!t)return '';return (t.protected?' <span class="badge" title="A protected task: failing twice blocks a release whatever its history">protected</span>':'')+(t.stable?'':' <span class="badge" style="color:var(--mute);border-color:var(--line)" title="'+t.graded_runs+' graded runs so far; a task counts toward the gate once it is stable">settling</span>');};
   el('scen-sum').innerHTML='<span class="bad">'+fmt(reg)+' regressed</span> · <span class="good">'+fmt(fix)+' fixed</span> against each scenario’s previous run';
   el('scen').innerHTML=rows.length?'<div class="scroll" style="max-height:520px"><table><tr><th>Scenario</th><th>Category</th><th>Result</th><th>Before</th><th class="n">Score</th><th class="n">Time</th><th class="n">Tokens in / out</th><th class="n">Tools</th><th class="n">Tok/s</th><th class="n">Cost</th><th>Root cause</th></tr>'
-   +rows.map(function(s){var chg=s.previous==null||skip(s.status)?'':s.previous==='PASS'&&s.status!=='PASS'?(s.previousSha&&s.previousSha!==r.sha?' <a class="bad" style="text-decoration:none" target="_blank" rel="noopener" href="https://github.com/amd/gaia/compare/'+encodeURIComponent(s.previousSha)+'...'+encodeURIComponent(r.sha)+'" title="Passed in the previous run. Open the commits between the two runs.">▼</a>':' <span class="bad" title="Passed in the previous run, on the same commit">▼</span>'):s.previous!=='PASS'&&s.status==='PASS'?' <span class="good" title="Did not pass in the previous run">▲</span>':'';
+   +rows.map(function(s){var chg=s.previous==null||skip(s.status)?'':s.previous==='PASS'&&s.status!=='PASS'?(s.previousSha&&s.previousSha!==r.sha?' <a class="bad" style="text-decoration:none" target="_blank" rel="noopener" href="'+GH+'/compare/'+encodeURIComponent(s.previousSha)+'...'+encodeURIComponent(r.sha)+'" title="Passed in the previous run. Open the commits between the two runs.">▼</a>':' <span class="bad" title="Passed in the previous run, on the same commit">▼</span>'):s.previous!=='PASS'&&s.status==='PASS'?' <span class="good" title="Did not pass in the previous run">▲</span>':'';
      return '<tr><td class="trunc mono" style="max-width:250px;font-size:12px" title="'+esc(s.scenario_id)+'">'+esc(s.scenario_id)+tag(s)+'</td><td class="trunc mono" style="max-width:150px;font-size:12px" title="'+esc(s.category)+'">'+esc(s.category)+(s.kind==='task'?' <span class="badge" title="Task-suite result, not counted in the scenario pass rate">task</span>':'')+'</td><td>'+stBadge(s.status)+chg+'</td><td>'+stBadge(s.previous)+'</td>'
       +'<td class="n">'+(s.score==null?'—':s.score.toFixed(1))+'</td><td class="n"'+(s.cap_s?' title="Time cap '+dur(Math.round(s.cap_s))+'"':'')+'>'+(s.elapsed_s==null?'—':dur(Math.round(s.elapsed_s)))+'</td><td class="n">'+(s.input_tokens==null?'—':cmp(s.input_tokens)+' / '+cmp(s.output_tokens))+'</td><td class="n">'+(s.tool_calls==null?'—':s.tool_calls)+'</td><td class="n">'+(s.tps==null?'—':s.tps.toFixed(1))+'</td><td class="n">'+(s.cost_usd==null?'—':'$'+s.cost_usd.toFixed(2))+'</td>'
       +'<td class="trunc" style="max-width:220px" title="'+esc(s.root_cause||'')+'">'+esc(s.root_cause||'')+'</td></tr>';}).join('')+'</table></div>':'<div class="empty">No scenarios match this filter.</div>';}
@@ -161,7 +162,7 @@ function drawBaselines(runs){var e=D.evals,box=el('base'),b=(e&&e.baselines)||[]
   var at=b.map(function(x){return x.checked_at;}).sort()[0];
   box.innerHTML='<div class="scroll"><table><tr><th>Harness</th><th>Agent model</th><th>Baseline</th><th>Captured</th><th>From run</th><th>Judge</th><th class="n">Runs shown</th></tr>'
    +b.map(function(x){var k=x.harness+'|'+x.model+'|Strix Halo',src=x.source_run&&/^https:\/\/github\.com\//.test(x.source_run)?'<a href="'+esc(x.source_run)+'" target="_blank" rel="noopener">'+esc(x.source_run.replace(/^.*\/runs\//,''))+' ↗</a>':'—';
-     return '<tr><td>'+esc(x.harness)+'</td><td class="trunc" style="max-width:220px" title="'+esc(x.model)+'">'+esc(x.model)+'</td><td><a href="https://github.com/amd/gaia/tree/main/'+esc(x.dir)+'" target="_blank" rel="noopener" title="'+esc(x.dir)+'" style="text-decoration:none">'+baseCell(x.scorecards)+'</a></td>'
+     return '<tr><td>'+esc(x.harness)+'</td><td class="trunc" style="max-width:220px" title="'+esc(x.model)+'">'+esc(x.model)+'</td><td><a href="'+GH+'/tree/main/'+esc(x.dir)+'" target="_blank" rel="noopener" title="'+esc(x.dir)+'" style="text-decoration:none">'+baseCell(x.scorecards)+'</a></td>'
       +'<td>'+(x.captured_on?esc(x.captured_on)+(x.commit_sha?' · '+shaLink(x.commit_sha):''):'—')+'</td><td>'+src+'</td><td>'+esc(x.eval_model||'—')+'</td><td class="n">'+(n[k]?fmt(n[k]):'')+'</td></tr>';}).join('')+'</table></div>'
    +'<div class="cover" style="padding:6px 2px 0">Read from the default branch '+esc(String(at).slice(0,16).replace('T',' '))+' UTC. These baselines measure the Strix Halo pool; Strix Point runs are not compared against them.</div>';}
 
@@ -175,7 +176,7 @@ function drawIssues(){var e=D.evals,box=el('issues'),all=(e&&e.issues)||[];
    +all.map(function(i){var closed=i.state!=='OPEN',st=closed?(i.state_reason==='NOT_PLANNED'||i.state_reason==='DUPLICATE'?['var(--mute)',i.state_reason==='DUPLICATE'?'duplicate':'not planned']:['var(--good)','closed']):['var(--warn)','open'];
      return '<tr><td class="n"><a href="'+esc(i.html_url)+'" target="_blank" rel="noopener">#'+Number(i.number)+'</a></td><td class="trunc" style="max-width:360px" title="'+esc(i.title)+'">'+esc(i.title)+'</td>'
       +'<td><span class="st"><span class="dot" style="background:'+st[0]+'"></span>'+st[1]+'</span></td><td class="trunc" style="max-width:220px">'+(i.configs.length?i.configs.map(function(k){return esc(cfgOf(k));}).join(', '):'—')+'</td>'
-      +'<td class="n">'+(i.runs.length?'':'<span style="color:var(--mute)">—</span>')+i.runs.map(function(id){return '<a class="mono" href="https://github.com/amd/gaia/actions/runs/'+Number(id)+'" target="_blank" rel="noopener" title="Eval run '+Number(id)+'">'+String(id).slice(-4)+'</a>';}).join(' ')+'</td>'
+      +'<td class="n">'+(i.runs.length?'':'<span style="color:var(--mute)">—</span>')+i.runs.map(function(id){return '<a class="mono" href="'+GH+'/actions/runs/'+Number(id)+'" target="_blank" rel="noopener" title="Eval run '+Number(id)+'">'+String(id).slice(-4)+'</a>';}).join(' ')+'</td>'
       +'<td>'+(i.prs.length?i.prs.map(function(p){return '<a href="'+esc(p.url)+'" target="_blank" rel="noopener" title="'+esc(p.title)+'"><span class="st"><span class="dot" style="background:'+(PS[p.state]||'var(--mute)')+'"></span>#'+Number(p.number)+' '+esc(p.state.toLowerCase())+'</span></a>';}).join(' '):'<span style="color:var(--mute)">—</span>')+'</td>'
       +'<td>'+esc(i.created_at.slice(0,10))+'</td></tr>';}).join('')+'</table></div>';}
 var HC={measured:'var(--good)','no-results':'var(--bad)',skipped:'var(--s4)',cancelled:'var(--neutral)'},HN={measured:'measured','no-results':'measured nothing',skipped:'skipped',cancelled:'cancelled'};
@@ -228,7 +229,9 @@ function jobs(){return [['evals','/api/evals?'+fq()+(P.run?'&run='+P.run:'')],['
 boot(jobs,render);
 `;
 
-export function renderEvalsPage(): string {
+export function renderEvalsPage(repo: string): string {
+  // The page links runs to their commits; a repo that is not owner/name would make every link wrong.
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`GITHUB_REPO must be "owner/name"; got "${repo}". Set it in wrangler.toml.`);
   const body = `
 <div class="card" style="padding:12px 16px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:14px">
 ${seg("suite", [["agent", "Agent scenarios"], ["swebench", "SWE-bench"], ["pcevals", "AI PC evals"]], "Suite")}
@@ -261,6 +264,6 @@ ${card("hist", "History per task", "One row per scenario or task, one block per 
     "Evals",
     "How the flagship agent scores on the CI eval suites, run by run, which commit or release each result measured, and whether every run measured anything. GitHub keeps eval artifacts for 14 days, so history starts when collection began.",
     body,
-    EVALS_JS,
+    EVALS_JS.replace("__REPO__", JSON.stringify(repo)),
   );
 }

@@ -16,7 +16,7 @@ describe("page scripts", () => {
     ["growth", renderGrowthPage([["alice", "alice-work"], ["bob"]])],
     ["developers", renderDevelopersPage({ people: [["alice", "alice-work"], ["bob"]], source: "dashboard", updatedAt: "2026-10-29T00:00:00Z", updatedBy: "a</script>@x" }, "amd/gaia")],
     ["ci", renderCiPage()],
-    ["evals", renderEvalsPage()],
+    ["evals", renderEvalsPage("amd/gaia")],
     ["alerts", renderAlertsPage(30)],
   ];
 
@@ -26,6 +26,13 @@ describe("page scripts", () => {
 
   it.each(pages)("%s page has no unfilled placeholders", (_name, html) => {
     expect(html).not.toMatch(/__[A-Z_]+__/);
+  });
+
+  it("links eval runs to the configured repository, and refuses one that is not owner/name", () => {
+    const html = renderEvalsPage("someone/fork");
+    expect(html).toContain("var GH='https://github.com/'+\"someone/fork\";");
+    expect(html).not.toContain("github.com/amd/gaia");
+    expect(() => renderEvalsPage("</script>")).toThrow(/owner\/name/);
   });
 
   it.each(pages)("%s page gets the shared cut-offs and the alert count", (_name, html) => {

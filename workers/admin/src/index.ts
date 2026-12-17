@@ -18,7 +18,7 @@ const PAGES: Record<string, (env: Env) => string | Promise<string>> = {
   "/growth": async (env) => renderGrowthPage((await coreTeam(env.DB, env.MAINTAINER_LOGINS)).people),
   "/developers": async (env) => renderDevelopersPage(await coreTeam(env.DB, env.MAINTAINER_LOGINS), env.GITHUB_REPO),
   "/ci": renderCiPage,
-  "/evals": renderEvalsPage,
+  "/evals": (env) => renderEvalsPage(env.GITHUB_REPO),
   "/alerts": () => renderAlertsPage(ALERT_WINDOW_DAYS),
 };
 
