@@ -2762,7 +2762,7 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "The desktop app \342\200\272 Browser pane",
-     "The desktop app has a browser beside the chat, so you can read a page and talk to GAIA about it without switching windows. You can point at part of a page and ask about it, and GAIA can open, read and use pages in the pane too, for example to preview a page it just built. To show or hide it, click the globe button in the chat's title bar, or press **Cmd+Shift+B** (macOS) or **Ctrl+Shift+B** (Windows and Linux). The browser pane isn't in the web version of the Agent UI.",
+     "The desktop app has a browser beside the chat, so you can read a page and talk to GAIA about it without switching windows. You can point at part of a page and ask about it, and GAIA can open, read and use pages in the pane too, for example to preview a page it just built. To show or hide it, click the globe button in the chat's title bar, press **Cmd+Shift+B** (macOS) or **Ctrl+Shift+B** (Windows and Linux), or type `/gaia-browser` (alias `/browser`) in the chat composer to open the pane and direct your message to it. The browser pane isn't in the web version of the Agent UI.",
      "",
      ""},
     {"agent_ui",
