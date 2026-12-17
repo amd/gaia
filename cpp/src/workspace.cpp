@@ -5,6 +5,7 @@
 #include "gaia/ignore.h"
 #include "gaia/secrets.h"
 #include "gaia/security.h"
+#include "long_option.h"
 #include "path_utils.h"
 #include "sha256.h"
 #include "text_util.h"
@@ -939,7 +940,7 @@ Workspace::Outside Workspace::judgeCommand(const std::string& written, bool posi
             }
             if (w == "'" || w == "\"") continue;  // the quote this word opens with
             if (w[0] != '-') return false;  // an earlier plain argument was the pattern
-            if (w.rfind("--regexp", 0) == 0 || w.rfind("--file", 0) == 0) return false;
+            if (detail::mayBeLongOption(w, "--regexp") || detail::mayBeLongOption(w, "--file")) return false;
             if (w.rfind("--", 0) != 0 && w.find_first_of("ef") != std::string::npos) return false;
         }
         return sawProgram;
@@ -1284,7 +1285,10 @@ bool followsLinks(const std::vector<std::string>& words) {
     for (size_t i = 1; i < words.size(); ++i) {
         const std::string& w = words[i];
         if (w.size() < 2 || w[0] != '-') continue;
-        if (w == "--dereference" || w == "--dereference-recursive" || w == "--follow" || w == "-follow") return true;
+        if (w == "-follow") return true;
+        for (const char* option : {"--dereference", "--dereference-recursive", "--follow"}) {
+            if (detail::mayBeLongOption(w, option)) return true;
+        }
         if (w[1] == '-') continue;
         if (program == "find") {
             if (w == "-L") return true;
@@ -1313,11 +1317,9 @@ size_t grepPatternIndex(const std::vector<std::string>& words) {
             return i + 1 < words.size() ? i + 1 : 0;
         }
         if (w[1] == '-') {
-            const size_t eq = w.find('=');
-            const std::string name = w.substr(0, eq);
-            // Without = it may take the next word; --file and --regexp (--reg, --rege...) give the pattern.
-            if (eq == std::string::npos || name == "--file") return 0;
-            if (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0) return 0;
+            // Without = it may take the next word; --file and --regexp give the pattern.
+            if (w.find('=') == std::string::npos) return 0;
+            if (detail::mayBeLongOption(w, "--file") || detail::mayBeLongOption(w, "--regexp")) return 0;
             continue;
         }
         if (w.find_first_of("ef") != std::string::npos) return 0;
@@ -1340,7 +1342,7 @@ constexpr size_t kMaxCredentialScan = 20000;
 
 // Programs that print what is in the files they are given.
 bool printsFileContents(const std::string& program) {
-    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type"};
+    static const std::set<std::string> printers = {"cat", "head", "tail", "grep", "type", "sort", "uniq", "sed"};
     return printers.count(program) != 0;
 }
 
@@ -1461,18 +1463,20 @@ size_t grepSearchTextIndex(const std::vector<std::string>& words) {
             }
             continue;
         }
-        const std::string name = w.substr(0, w.find('='));
-        if (name == "--file" || (name.size() >= 5 && std::string("--regexp").rfind(name, 0) == 0)) return 0;
-        if (w.find('=') == std::string::npos && !flags.count(w)) return kPatternUnknown;
+        if (w.find('=') == std::string::npos && flags.count(w)) continue;
+        if (detail::mayBeLongOption(w, "--file") || detail::mayBeLongOption(w, "--regexp")) return 0;
+        if (w.find('=') == std::string::npos) return kPatternUnknown;
     }
     return 0;
 }
 
+// The --include patterns of a grep; none when one is spelled another way, so every file counts.
 std::vector<std::string> grepIncludes(const std::vector<std::string>& words) {
     static const std::string option = "--include=";
     std::vector<std::string> includes;
     for (const std::string& w : words) {
         if (w.rfind(option, 0) == 0) includes.push_back(w.substr(option.size()));
+        else if (detail::mayBeLongOption(w, "--include")) return {};
     }
     return includes;
 }

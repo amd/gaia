@@ -214,7 +214,7 @@ Four experimental settings keys turn a gaiacpp install into a specific agent, so
 - **`disallowedTools`**: names or globs to withhold, as `--disallowed-tools` takes; the flag and the key add together.
 - **`allowedTools`**: the only names or globs the agent may use, as `--allowed-tools` takes; every other tool is withheld, including one registered later. The flag narrows it and can't widen it, an empty list is an error, and a tool `disallowedTools` also names stays withheld.
 
-A role's skills come only from the folders beside the binary and under `~/.gaia/skills`, never a project's `.claude/skills`, so opening a project can't change the role; a `SKILL.md` over 256 KiB is refused, since a loaded skill goes with every request. A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads.
+A role's skills come only from the folder beside the binary, the skills built into `gaiacpp` and `~/.gaia/skills`, never a project's `.claude/skills`, so opening a project can't change the role; a `SKILL.md` over 256 KiB is refused, since a loaded skill goes with every request. A manifest that can't be read, a set it doesn't declare, or a skill that isn't installed stops start-up with what to fix; it never falls back to another set. So does a `disallowedTools` pattern that matches no tool, naming the pattern and the settings file. `--no-skills`, `--bare` and a request's `no_skills` turn off only the skills the model picks for itself; the configured set still loads, built-in skills included.
 
 **In the daemon,** gaiacpp takes its model and server from GAIA, so from the settings file (`$GAIACPP_CONFIG`, else the default path) it reads only these four keys, and invalid JSON there stops it. The skill set loads in every chat; a missing skill fails a chat's first turn with the reason. `disallowedTools` is withheld from every chat, and a request's `disallowed_tools` adds to it; `allowedTools` likewise applies to every chat, and a request's `allowed_tools` only narrows it. No request can bring a withheld tool back. A chat's tools depend on its own switches, so there a pattern that matches nothing is not an error: it is reported once on stderr.
 
@@ -241,6 +241,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
+| `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
@@ -277,7 +278,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
-| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools reach this PC and private network ranges; link-local addresses stay refused |
+| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC and private network ranges; link-local addresses stay refused by the web tools, and a shell fetch of one still asks |
 | `GAIA_WEB_SEARCH_URL` | library | DuckDuckGo | Comma-separated search endpoints `web_search` uses instead |
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |

@@ -20,6 +20,7 @@
 
 #include "gaia/clean_console.h"
 #include "gaia/secrets.h"
+#include "long_option.h"
 #include "text_util.h"
 #include "path_utils.h"
 
@@ -456,8 +457,11 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
         // cmd.exe reads some control and non-ASCII characters as blanks; only plain ASCII words are proven.
         const unsigned char u = static_cast<unsigned char>(c);
         if (!posixShell && (u >= 0x7f || (u < 0x20 && c != '\t'))) return false;
-        // bash removes a backslash everywhere but inside '...'; cmd.exe keeps it.
-        if (posixShell && c == '\\' && quote != '\'') return false;
+        // bash removes a backslash outside quotes, and inside "..." before these; cmd.exe keeps it.
+        if (posixShell && c == '\\' && quote != '\'') {
+            static const std::string kEscapedInDouble = "$`\"\\\n";
+            if (!quote || i + 1 == line.size() || kEscapedInDouble.find(line[i + 1]) != std::string::npos) return false;
+        }
         if (quote) {
             if (c == quote) quote = 0;
             else word += c;
@@ -496,17 +500,100 @@ bool splitShellCommand(const std::string& line, bool posixShell, std::vector<std
     return !segments.back().empty();
 }
 
+// Throwing away output or merging stderr writes nothing. Each shell has its
+// own null device; the other shell's name would be a real file.
+std::string dropQuietRedirects(const std::string& command, bool posixShell) {
+    std::string cmd = " " + command + " ";
+    if (!posixShell) {
+        for (const char* q : {" 2>nul ", " >nul ", " 2>&1 "}) {
+            for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
+        }
+        return cmd;
+    }
+    std::string out;
+    char quote = 0;
+    for (size_t i = 0; i < cmd.size(); ++i) {
+        const char c = cmd[i];
+        if (!quote && i > 0 && (cmd[i - 1] == ' ' || cmd[i - 1] == '\t')) {
+            size_t len = 0;
+            for (const std::string q : {"2>/dev/null", ">/dev/null", "2>&1"}) {
+                if (cmd.compare(i, q.size(), q) == 0) len = q.size();
+            }
+            // A blank or a separator ends the word; after anything else it names another file.
+            if (len && std::string(" \t;|&").find(cmd[i + len]) != std::string::npos) {
+                i += len - 1;
+                continue;
+            }
+        }
+        if (quote) {
+            if (c == quote) quote = 0;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        }
+        out += c;
+    }
+    return out;
+}
+
+namespace {
+bool onlyFrom(const std::string& text, size_t from, const char* allowed) {
+    return text.find_first_not_of(allowed, from) == std::string::npos;
+}
+
+// sort, uniq and sed can write a file or run a program, so each runs only in a form known not to.
+// `argv` holds the words as bash passes them on, wildcards still unfilled.
+bool cannotWrite(const std::vector<std::string>& argv) {
+    const std::string& program = argv[0];
+    if (program == "uniq") {
+        // Its second file is the one it writes, so it takes none here.
+        static const std::set<std::string> longFlags = {"--count", "--repeated", "--unique", "--ignore-case"};
+        return std::all_of(argv.begin() + 1, argv.end(), [](const std::string& w) {
+            if (w.size() < 2 || w[0] != '-') return false;
+            const bool counted = w.size() > 2 && std::strchr("fsw", w[1]) && onlyFrom(w, 2, "0123456789");
+            return counted || onlyFrom(w, 1, "cduDiz") || longFlags.count(w) != 0;
+        });
+    }
+    const auto isFile = [](const std::string& w) {
+        // bash fills a wildcard in with names such as -oout, which the program takes for a flag.
+        return !w.empty() && w[0] != '-' && w.find_first_of("*?[") == std::string::npos;
+    };
+    if (program == "sed") {
+        if (argv.size() < 3 || argv[1] != "-n") return false;
+        // N or N,M and p, nothing else.
+        const std::string& script = argv[2];
+        const size_t comma = script.find(',');
+        const auto number = [](const std::string& n) { return !n.empty() && onlyFrom(n, 0, "0123456789"); };
+        if (script.empty() || script.back() != 'p') return false;
+        const std::string lines = script.substr(0, script.size() - 1);
+        if (!(comma == std::string::npos ? number(lines)
+                                         : number(lines.substr(0, comma)) && number(lines.substr(comma + 1)))) {
+            return false;
+        }
+        return std::all_of(argv.begin() + 3, argv.end(), isFile);
+    }
+    // sort: ordering flags only. -o writes, -T picks where it writes, --compress-program runs a program.
+    static const std::set<std::string> longFlags = {"--reverse", "--numeric-sort", "--unique", "--ignore-case",
+                                                    "--human-numeric-sort", "--version-sort", "--stable"};
+    return std::all_of(argv.begin() + 1, argv.end(), [&](const std::string& w) {
+        if (w.empty() || w[0] != '-') {
+#ifdef _WIN32
+            // Windows' own sort takes /o for its output file.
+            if (!w.empty() && w[0] == '/') return false;
+#endif
+            return isFile(w);
+        }
+        if (longFlags.count(w)) return true;
+        const size_t value = w.find_first_not_of("bdfghiMnRruVzsc", 1);
+        if (value == std::string::npos) return w.size() > 1;
+        // What follows -t or -k in its word is the value; a value in the next word is judged like any other word.
+        return w[value] == 't' || (w[value] == 'k' && onlyFrom(w, value + 1, "0123456789.,bdfghiMnRrV"));
+    });
+}
+}  // namespace
+
 bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
     if (command.find_first_not_of(" \t") == std::string::npos) return false;
-    // Throwing away output or merging stderr writes nothing. Each shell has its
-    // own null device; the other shell's name would be a real file.
-    std::string cmd = " " + command + " ";
-    const std::vector<const char*> quiet = posixShell
-        ? std::vector<const char*>{" 2>/dev/null ", " >/dev/null ", " 2>&1 "}
-        : std::vector<const char*>{" 2>nul ", " >nul ", " 2>&1 "};
-    for (const char* q : quiet) {
-        for (size_t at; (at = cmd.find(q)) != std::string::npos;) cmd.replace(at, std::strlen(q), " ");
-    }
+    const std::string cmd = dropQuietRedirects(command, posixShell);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
     // bash expands an unquoted * ? or [ into folder entries, so a file named
@@ -525,18 +612,20 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             }
         }
     }
-    // Only programs with no flag that writes, deletes or runs code. Under
-    // cmd.exe only built-ins: cmd runs a find.bat in the current folder before
-    // the real find.
+    // Only programs with no flag that writes, deletes or runs code, or the forms of
+    // one cannotWrite() allows. Under cmd.exe only built-ins: cmd runs a find.bat in
+    // the current folder before the real find.
     static const std::set<std::string> posixReaders = {
         "ls", "dir", "cat", "head", "tail", "wc", "find", "grep", "pwd", "echo", "cd",
-        "which", "whoami", "hostname", "uname", "stat", "du", "df", "basename", "dirname", "realpath"};
+        "which", "whoami", "hostname", "uname", "stat", "du", "df", "basename", "dirname", "realpath",
+        "sort", "uniq", "sed"};
     static const std::set<std::string> cmdReaders = {"dir", "type", "cd", "echo"};
     const auto& readers = posixShell ? posixReaders : cmdReaders;
     for (const auto& argv : segments) {
         // cmd.exe ignores case; bash runs a different program for LS.
         const std::string program = posixShell ? argv[0] : lowerAscii(argv[0]);
         if (!readers.count(program)) return false;
+        if ((program == "sort" || program == "uniq" || program == "sed") && !cannotWrite(argv)) return false;
         for (size_t i = 1; i < argv.size(); ++i) {
             const std::string& a = argv[i];
             if (a.empty()) continue;
@@ -716,7 +805,13 @@ std::string shellCredentialReadRefusal(const std::string& command, const std::st
                 // curl -F f=@x, -d @x, --data-binary @x, -T x
                 const size_t mark = w.find('@');
                 if (mark != std::string::npos && mark + 1 < w.size()) operands.push_back(w.substr(mark + 1));
-                if ((w == "-T" || w == "--upload-file") && i + 1 < seg.size()) operands.push_back(seg[i + 1]);
+                // curl -T x, wget --post-file=x
+                const bool sends = w == "-T" || detail::mayBeLongOption(w, "--upload-file") ||
+                                   detail::mayBeLongOption(w, "--post-file") || detail::mayBeLongOption(w, "--body-file");
+                const size_t eq = w.find('=');
+                if (sends && eq != std::string::npos) operands.push_back(w.substr(eq + 1));
+                else if (sends && i + 1 < seg.size()) operands.push_back(seg[i + 1]);
+                else if (w.size() > 2 && w.rfind("-T", 0) == 0) operands.push_back(w.substr(2));
                 continue;
             }
             if (w == "--") continue;
@@ -857,19 +952,14 @@ std::string oneCommandScope(const std::string& cmd) {
 #endif
             if (w[0] != '-') continue;
             const bool longOpt = w[1] == '-';
-            const std::string name = w.substr(0, w.find('='));
-            // GNU tools accept any unambiguous prefix of a long option.
-            const auto abbreviates = [&](const std::string& option) {
-                return longOpt && name.size() > 2 && option.compare(0, name.size(), name) == 0;
-            };
             bool risky = false;
             if (program == "rg") {
                 risky = w.rfind("--pre", 0) == 0 || w.rfind("--hostname-bin", 0) == 0;
             } else if (program == "sort") {
-                risky = (!longOpt && w.find('o') != std::string::npos) || abbreviates("--output") ||
-                        abbreviates("--compress-program");
+                risky = (!longOpt && w.find('o') != std::string::npos) || detail::mayBeLongOption(w, "--output") ||
+                        detail::mayBeLongOption(w, "--compress-program");
             } else if (program == "tree") {
-                risky = (!longOpt && w.find('o') != std::string::npos) || abbreviates("--output");
+                risky = (!longOpt && w.find('o') != std::string::npos) || detail::mayBeLongOption(w, "--output");
             } else if (program == "cmake") {
                 risky = !longOpt && (w[1] == 'P' || w[1] == 'E' || w[1] == 'C');
             } else if (compilers.count(program)) {

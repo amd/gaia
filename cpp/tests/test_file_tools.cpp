@@ -345,6 +345,31 @@ TEST_F(FileToolsTest, FileWrite_BasicWrite) {
     EXPECT_EQ(readFile(path), "Hello, world!");
 }
 
+TEST_F(FileToolsTest, FileWrite_AppendWritesALongFileInParts) {
+    std::string path = (tempDir_ / "sub" / "parts.py").string();
+    ToolInfo tool = FileIOTools::fileWrite();
+
+    json first = tool.callback({{"path", path}, {"content", "a = 1\n"}, {"append", true}});
+    ASSERT_FALSE(first.contains("error")) << first.dump();
+    EXPECT_EQ(first["file_bytes"], 6) << "append creates a missing file";
+    json second = tool.callback({{"path", path}, {"content", "b = 2\n"}, {"append", true}});
+    ASSERT_FALSE(second.contains("error")) << second.dump();
+    EXPECT_EQ(second["bytes_written"], 6);
+    EXPECT_EQ(second["file_bytes"], 12);
+    EXPECT_EQ(readFile(path), "a = 1\nb = 2\n");
+
+    json replaced = tool.callback({{"path", path}, {"content", "c = 3\n"}});
+    ASSERT_FALSE(replaced.contains("error")) << replaced.dump();
+    EXPECT_EQ(readFile(path), "c = 3\n") << "without append the file is replaced";
+    EXPECT_FALSE(replaced.contains("file_bytes"));
+
+    // A change made by someone else since is refused, as an overwrite is.
+    { std::ofstream(path, std::ios::binary) << "changed elsewhere\n"; }
+    json stale = tool.callback({{"path", path}, {"content", "d = 4\n"}, {"append", true}});
+    EXPECT_TRUE(stale.contains("error")) << stale.dump();
+    EXPECT_EQ(readFile(path), "changed elsewhere\n");
+}
+
 TEST_F(FileToolsTest, FileWrite_CreatesParentDirs) {
     std::string path = (tempDir_ / "sub" / "dir" / "nested.txt").string();
 
@@ -499,6 +524,29 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
     _putenv_s("PATH", savedPath.c_str());
     _putenv_s("PATHEXT", savedExt.c_str());
 #endif
+}
+
+// The shell check and the file tools read one PATH: an entry means the same folder to both.
+TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
+    const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    testsupport::EnvGuard path("PATH");
+#ifdef _WIN32
+    path.set(";;\"" + bin.string() + "\";");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), std::vector<std::string>{bin.string()});
+    EXPECT_TRUE(shadowsAProgram(work / "tool.bat", "\"" + fs::path(writeFile("bin/tool.exe", "")).parent_path().string() + "\"",
+                                ".EXE;.BAT"));
+#else
+    path.set(bin.string() + "::/usr/bin");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), (std::vector<std::string>{bin.string(), "", "/usr/bin"}));
+    const fs::path before = fs::current_path();
+    fs::current_path(work);
+    const bool here = landsWhereCodeRuns(work / "tool");
+    fs::current_path(before);
+    EXPECT_TRUE(here) << "an empty entry is the working folder";
+#endif
+    EXPECT_TRUE(landsWhereCodeRuns(bin / "new.txt"));
+    EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
 }
 
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
@@ -814,11 +862,13 @@ TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
     ToolInfo info = FileIOTools::fileWrite();
     EXPECT_EQ(info.name, "file_write");
     EXPECT_EQ(info.policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(info.parameters.size(), 2u);
+    EXPECT_EQ(info.parameters.size(), 3u);
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "content");
     EXPECT_TRUE(info.parameters[1].required);
+    EXPECT_EQ(info.parameters[2].name, "append");
+    EXPECT_FALSE(info.parameters[2].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileEditParams) {

@@ -7,7 +7,7 @@ import { nextToSend } from '@webui/utils/messageQueue';
 import { FLAGSHIP_AGENT_ID } from '@webui/utils/newTask';
 import { MAX_STREAM_RECONNECTS } from '@webui/utils/streamErrors.core';
 
-import { useAnswerQuestion, useChatStream, useMessages, useSession } from '@/data';
+import { useAnswerQuestion, useChatStream, useMessages, useQueryFailure, useSession } from '@/data';
 import { Composer, useComposerQueue } from '@/features/composer';
 import { QueuedMessages } from '@/features/composer/QueuedMessages';
 import { describeError, describeErrorWith, useT } from '@/i18n/useT';
@@ -21,6 +21,7 @@ import { PermissionPrompt } from './permission/PermissionPrompt';
 import { usePermissionPrompt } from './permission/usePermissionPrompt';
 import { liveStatusLine } from './liveStatus';
 import { MessageList } from './messages/MessageList';
+import { RefreshFailedNotice } from './messages/RefreshFailedNotice';
 import { TailIssues } from './ReplyErrors';
 import { registerOpenChat } from './sendToOpenChat';
 import { buildTail, serverDownReplyId } from './tailState';
@@ -33,6 +34,7 @@ export function ChatScreen({ sessionId }: { sessionId: string }) {
     const t = useT();
     const session = useSession(sessionId);
     const messages = useMessages(sessionId);
+    const sessionFailure = useQueryFailure(session);
     const stream = useChatStream(sessionId);
     const queue = useComposerQueue(sessionId);
     const permission = usePermissionPrompt(sessionId);
@@ -160,8 +162,17 @@ export function ChatScreen({ sessionId }: { sessionId: string }) {
                 </>
             }
         >
-            {session.isError ? (
-                <ErrorState title={describeError(session.error, t)} onRetry={() => void session.refetch()} />
+            {messages.data && session.data && (messages.error ?? session.error) ? (
+                <RefreshFailedNotice
+                    error={messages.error ?? session.error}
+                    onRetry={() => {
+                        if (messages.error) void messages.refetch();
+                        if (session.error) void session.refetch();
+                    }}
+                />
+            ) : null}
+            {sessionFailure.failed ? (
+                <ErrorState title={describeError(sessionFailure.error, t)} onRetry={() => void session.refetch()} />
             ) : (
                 <MessageList
                     sessionId={sessionId}

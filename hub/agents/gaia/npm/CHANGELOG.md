@@ -46,6 +46,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Fixed
 
+- **gaiacpp stops asking about ordinary commands that only read.** A search such
+  as `grep "a\|b" notes.txt`, `2>/dev/null` right before a `;` or `|`, `sort` with
+  ordering flags, `uniq` with no file, and `sed -n '1,5p'` now run without a card
+  inside the chat's folders. An unattended `-p` run no longer ends at the first
+  one. Forms that can write a file or run a program (`sort -o`, `uniq in out`,
+  `sed -i`) still ask, and so does reading a key or `.env` file.
 - **A chat that opens a page in the live browser can click on it.** On a local model
   the agent could be given the tool that opens a page but not the ones that click and
   type, so it said it had no way to press a button. They now come together. A page read

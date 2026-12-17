@@ -82,8 +82,10 @@ on:
         default: false
 
 # One group per tag, never cancelled: a new tag must not kill a release that may
-# be mid-publish. An older RC that a newer tag supersedes stops itself before
-# publishing (approve-publish), and a re-run of the same tag waits its turn.
+# be mid-publish. A newer RC cancels an older RC's run that has not begun to
+# publish (cancel-superseded-rcs); one that has is left to finish, and an older
+# RC still stops itself before publishing (approve-publish-rc). A re-run of the
+# same tag waits its turn.
 concurrency:
   group: publish-release-${{ github.ref }}
   cancel-in-progress: false
@@ -567,6 +569,33 @@ jobs:
           TAG_NAME: ${{ needs.validate.outputs.tag_name }}
         run: |
           python3 util/check_release_ci.py --repo "${GITHUB_REPOSITORY}" --sha "${GITHUB_SHA}" --tag "${TAG_NAME}"
+
+  # ── A newer RC stops the older RC runs of its release ──────────────
+  # Their builds would run another half hour for a candidate nobody installs.
+  # Only runs that have not begun to publish; nothing waits on this job.
+  cancel-superseded-rcs:
+    name: Cancel superseded RC runs
+    needs: validate
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.validate.outputs.is_rc == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: util
+      - name: Cancel the older RC runs of this release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ needs.validate.outputs.tag_name }}
+        run: |
+          python3 util/cancel_superseded_rc.py --repo "${GITHUB_REPOSITORY}" \
+            --tag "${TAG_NAME}" --run-id "${GITHUB_RUN_ID}"
 
   # ── Stage 3: Approve (single manual gate, finals only) ──────────────
   # All builds and CI must pass before a final publishes anything, and it waits
@@ -1131,12 +1160,15 @@ jobs:
   # Embeds THIS run's desktop app setup (same commit, same tag), never a
   # published one, and the same flagship agent and gaiacpp the terminal
   # installers wrap.
+  # Not after build-desktop-installers: it waits for that workflow's Windows
+  # build job alone (agent_ui_after_job), not its Linux and macOS smoke tests.
+  # A final still needs every one of them before approve-publish.
   windows-setup:
     name: Windows setup
-    needs: [validate, build-desktop-installers, tui-binaries, rc-flagship, build-gaiacpp]
+    needs: [validate, core-check, tui-binaries, rc-flagship, build-gaiacpp]
     if: >-
       !cancelled() &&
-      needs.build-desktop-installers.result == 'success' &&
+      needs.core-check.result == 'success' &&
       needs.tui-binaries.outputs.binaries_ok == 'true' &&
       needs.tui-binaries.outputs.gaiacpp_ok == 'true' &&
       (needs.validate.outputs.is_rc != 'true' || needs.rc-flagship.result == 'success')
@@ -1148,6 +1180,7 @@ jobs:
       version: ${{ needs.validate.outputs.npm_version }}
       sidecar: ${{ needs.validate.outputs.is_rc == 'true' && 'artifact' || 'pinned' }}
       agent_ui_artifact: windows-installer
+      agent_ui_after_job: Build windows installer
       gaiacpp: artifact
       # The core this run froze once and real-engine checked.
       core_artifact: gaia-core-win32-x64
@@ -1952,6 +1985,45 @@ jobs:
           python3 -m pip install --quiet pyyaml
           python3 util/gh_retry.py --max-wait-seconds 3600 -- \
             python3 util/check_release_assets.py --repo "${GITHUB_REPOSITORY}" --tag "${TAG_NAME}" "${args[@]}"
+
+  # ── How long the release took (#6611) ───────────────────────────────
+  # Report only, like verified-build-report: minutes from the tag's run starting
+  # to each release job finishing, so a slower release shows before it becomes
+  # the norm. An RC reports its first pre-release and the installers' attach.
+  release-timing:
+    name: Time from tag to release
+    needs: [validate, github-release-rc, github-release]
+    if: >-
+      !cancelled() &&
+      (needs.github-release-rc.result == 'success' || needs.github-release.result == 'success')
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: read
+      actions: read   # this run's jobs
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: util
+      - name: Report the time from the tag to each release job
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh_() { python3 util/gh_retry.py --max-wait-seconds 3600 -- gh "$@"; }
+          created="$(gh_ api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at)"
+          start="$(date -u -d "${created}" +%s)"
+          gh_ api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "success") | select(.name | startswith("GitHub Release")) | [.name, .completed_at] | @tsv' \
+            > release-jobs.tsv
+          {
+            echo "| Release job | Minutes after the tag |"
+            echo "|---|---|"
+            while IFS=$'\t' read -r name done_at; do
+              echo "| ${name} | $(( ($(date -u -d "${done_at}" +%s) - start) / 60 )) |"
+            done < release-jobs.tsv
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
   # ── Published vs verified (#6611) ───────────────────────────────────
   # Report only. Each asset on the release against the SHA-256 the release-train
