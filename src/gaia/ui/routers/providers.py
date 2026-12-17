@@ -113,19 +113,6 @@ def _privacy(provider: str) -> str:
     )
 
 
-#: Model labels that are not chat models (the TUI's set, plus speech-to-text).
-_NON_CHAT_LABELS = {
-    "embeddings",
-    "embedding",
-    "image",
-    "reranker",
-    "audio",
-    "tts",
-    "stt",
-    "transcription",
-    "realtime-transcription",
-}
-
 _TIMEOUT = 60
 
 
@@ -544,12 +531,14 @@ def _with_network(view: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _is_chat_model(model: Dict[str, Any]) -> bool:
+    from gaia.installer.model_choice import NON_CHAT_LABELS
+
     labels = {str(label).lower() for label in model.get("labels") or []}
     if "single-turn" in labels:
         # FLM builds that answer one message at a time cannot hold a conversation.
         return False
     # ``chat`` wins: FLM omni models are labeled both ``chat`` and ``audio``.
-    return "chat" in labels or not labels & _NON_CHAT_LABELS
+    return "chat" in labels or not labels & NON_CHAT_LABELS
 
 
 def _suggested_local_models() -> set:
@@ -573,7 +562,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     from gaia.installer import model_choice
     from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
-        NPU_MODEL_LADDER,
+        NPU_OFFERED_MODELS,
         _model_ids_match,
         catalog_context_window,
         find_model_requirement,
@@ -592,10 +581,12 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     if provider == LOCAL:
         offered = [*_suggested_local_models()]
         if offer_optional:
-            offered += _optional_models_that_fit()
+            offered += _optional_models_that_fit(
+                [str(m.get("id")) for m in listed if m.get("id")]
+            )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
-    npu_kept = [*NPU_MODEL_LADDER, *offered, *_last_local_model()]
+    npu_kept = [*NPU_OFFERED_MODELS, *offered, *_last_local_model()]
     experimental, saved = (
         _untested_engines_offered() if provider == LOCAL else (True, [])
     )
@@ -611,7 +602,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 or any(_model_ids_match(model_id, o) for o in offered)
             ):
                 continue
-            # Only NPU builds with evals on the NPU, or one the user already chose.
+            # Only the NPU builds GAIA offers, or one the user already chose.
             if runs_on_npu(model_id) and not any(
                 _model_ids_match(model_id, k) for k in npu_kept
             ):
@@ -695,11 +686,11 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
 
 def _setup_chat_order() -> List[str]:
     """GAIA's chat models in the order setup lists them, NPU ones included."""
-    from gaia.llm.lemonade_client import NPU_MODEL_LADDER
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
     from gaia.ui.setup_plan import _known_chat_models
 
     order = _known_chat_models()
-    return [*order, *(m for m in NPU_MODEL_LADDER if m not in order)]
+    return [*order, *(m for m in NPU_OFFERED_MODELS if m not in order)]
 
 
 def _model_entries(body: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -754,8 +745,9 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit() -> List[str]:
-    """Optional local models to offer for download: only those this PC holds."""
+def _optional_models_that_fit(listed: List[str]) -> List[str]:
+    """Optional local models to offer for download: only those this PC holds.
+    *listed* is the ids Lemonade lists."""
     from gaia.llm.lemonade_client import optional_chat_models_that_fit
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
@@ -768,7 +760,7 @@ def _optional_models_that_fit() -> List[str]:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
         return []
-    return optional_chat_models_that_fit(capacity)
+    return optional_chat_models_that_fit(capacity, listed)
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:
@@ -3307,9 +3299,9 @@ def _memory_view(
     )
     req = find_model_requirement(model_id) if model_id else None
     model_gb = None
-    if req is not None and req.size_gb:
+    if req is not None and req.loaded_gb:
         model_gb = required_memory_gb(
-            req.size_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
+            req.loaded_gb, kv_cache_gb(req.kv_bytes_per_token, ctx or req.min_ctx_size)
         )
     elif model_id:
         # Unknown KV cost: weights, the shared margin and Loom's own runtime.

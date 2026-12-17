@@ -211,7 +211,9 @@ authentication header, and selects DeepSeek V4.1 Flash when nothing is chosen.
 **Local** lists every chat model Lemonade offers, not only downloaded ones.
 Models that fit this PC's memory and disk download in the panel when selected;
 models that don't are shown as "won't fit" and cannot be downloaded. The
-recommended list lives in `internal/lemonade/recommended_models.json`.
+recommended list lives in `internal/lemonade/recommended_models.json`, generated
+from `MODELS` and `PICKER_ROWS` in `src/gaia/llm/lemonade_client.py` by
+`python util/gen_model_tables.py`.
 
 Type to search discovered models, then press Enter to select. The header shows
 the active provider; remote chat sends conversation history to that provider.

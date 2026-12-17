@@ -13,9 +13,9 @@ import (
 )
 
 // Recommended is a model GAIA points users at ahead of the rest of Lemonade's
-// catalog. The list lives in recommended_models.json; the Python side
-// (gaia.llm.lemonade_client.MODELS, gaia.llm.model_fit) must agree with it, and
-// tests/unit/test_model_fit.py fails when the two drift.
+// catalog. The list lives in recommended_models.json, which is generated: edit
+// MODELS or PICKER_ROWS in src/gaia/llm/lemonade_client.py (or the fit constants
+// in gaia.llm.model_fit) and run `python util/gen_model_tables.py`.
 type Recommended struct {
 	ID       string `json:"id"`
 	Provider string `json:"provider"`
@@ -28,6 +28,10 @@ type Recommended struct {
 	// with the other models, never under "Recommended" (Gemma on the NPU is
 	// slower than on the GPU, so it is only ever the user's pick).
 	Option bool `json:"option"`
+	// ListedOnly marks a model offered only once Lemonade lists it: an
+	// untested NPU model an older Lemonade cannot pull. Its SizeGB wins over
+	// Lemonade's, which leaves out what the model reads from disk.
+	ListedOnly bool `json:"listed_only"`
 	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
 	// as tight, since there is no smaller model to suggest instead.
 	Floor bool `json:"floor"`

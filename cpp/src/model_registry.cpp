@@ -13,6 +13,29 @@ namespace gaia {
 
 namespace {
 
+enum class Thinking { Unset, Off, On };
+
+// One row of Python's MODELS, as util/gen_model_tables.py writes it.
+struct ModelRow {
+    const char* id;
+    bool toolCalling;
+    int minContext;
+    Thinking thinking;
+    bool thinkFirstReply;
+    bool compact;
+    std::vector<std::string> thinkingLevels;
+};
+
+// One row of Python's MODEL_SAMPLING_PROFILES. A mode the model lacks is null.
+struct SamplingRow {
+    const char* id;
+    bool thinksByDefault;
+    const char* thinking;
+    const char* nonThinking;
+};
+
+#include "model_registry_data.inc"
+
 // Python's _model_ids_match: trimmed, a leading "user." dropped, case ignored.
 std::string normalizedModelId(const std::string& modelId) {
     const auto first = modelId.find_first_not_of(" \t\r\n");
@@ -42,33 +65,13 @@ std::string visionOriginal(const std::string& modelId) {
 } // namespace
 
 const std::vector<ModelCapability>& knownModels() {
-    // Mirrors MODELS in src/gaia/llm/lemonade_client.py (see header note).
     // The embedders are false because they never chat. The text-only twins are
     // rows because MODELS lists them; visionOriginal answers every lookup for them.
-    static const std::vector<ModelCapability> kModels = {
-        {"kokoro-v1",                  true},
-        {"Gemma-4-E4B-it-GGUF",        true},
-        {"Qwen3.5-4B-GGUF",            true},
-        {"Qwen3.5-2B-GGUF",            true},
-        {"user.Qwen3.5-4B-Text-GGUF",  true},
-        {"user.Qwen3.5-2B-Text-GGUF",  true},
-        {"user.Qwen3.8-Flash-Next-GGUF", true},
-        {"Qwen4-35B-A3B-GGUF",         true},
-        {"Qwen3.6-35B-A3B-GGUF",       true},
-        {"Muse-Glimmer-30B-GGUF",      true},
-        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", true},
-        {"gpt-oss-20b-GGUF",           true},
-        {"gpt-oss-120b-mxfp-GGUF",     true},
-        {"gpt-oss-120b-GGUF",          true},
-        {"gemma4-it-e2b-FLM",          true},
-        {"gemma4-it-e4b-FLM",          true},
-        {"Qwen3.5-35B-A3B-GGUF",       true},
-        {"Qwen3-0.6B-GGUF",            true},
-        {"Qwen3-VL-4B-Instruct-GGUF",  true},
-        {"Qwen3-8B-GGUF",              true},
-        {"user.embeddinggemma-300m-GGUF", false},
-        {"embed-gemma-300m-FLM",       false},
-    };
+    static const std::vector<ModelCapability> kModels = [] {
+        std::vector<ModelCapability> models;
+        for (const auto& row : generatedModelRows()) models.push_back({row.id, row.toolCalling});
+        return models;
+    }();
     return kModels;
 }
 
@@ -104,30 +107,9 @@ std::optional<bool> propsToolCalling(const nlohmann::json& props) {
 }
 
 std::optional<nlohmann::json> knownSampling(const std::string& modelId, std::optional<bool> enableThinking) {
-    // Mirrors MODEL_SAMPLING_PROFILES in Python: {id, thinks by default, thinking, non-thinking}.
     // A reasoning model sampled near greedy loops in its reasoning until the reply limit.
-    struct Row {
-        const char* id;
-        bool thinksByDefault;
-        const char* thinking;
-        const char* nonThinking;
-    };
-    static const std::vector<Row> kSampling = {
-        {"Qwen3-30B-A3B-Instruct-2507-GGUF", false, nullptr, R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.0})"},
-        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
-        {"gpt-oss-20b-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
-        {"gpt-oss-120b-mxfp-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
-        {"gpt-oss-120b-GGUF", true, R"({"temperature":1.0,"top_p":1.0,"min_p":0.0})", nullptr},
-        {"Qwen3.5-4B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
-        {"Qwen3.5-2B-GGUF", false, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
-        {"Qwen4-35B-A3B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
-        {"Qwen3.6-35B-A3B-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
-        {"Qwen3.6-35B-A3B-MTP-GGUF", true, R"({"temperature":0.6,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0,"repeat_penalty":1.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5,"repeat_penalty":1.0})"},
-        {"user.Qwen3.8-Flash-Next-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":20,"min_p":0.0,"presence_penalty":0.0})", R"({"temperature":0.7,"top_p":0.8,"top_k":20,"min_p":0.0,"presence_penalty":1.5})"},
-        {"Muse-Glimmer-30B-GGUF", true, R"({"temperature":1.0,"top_p":0.95,"top_k":64,"min_p":0.0})", nullptr},
-    };
     const std::string wanted = normalizedModelId(visionOriginal(modelId));
-    for (const auto& row : kSampling) {
+    for (const auto& row : generatedSamplingRows()) {
         if (normalizedModelId(row.id) != wanted) continue;
         const bool thinks = enableThinking.value_or(knownThinking(modelId).value_or(row.thinksByDefault));
         const char* chosen = thinks ? row.thinking : row.nonThinking;
@@ -138,65 +120,28 @@ std::optional<nlohmann::json> knownSampling(const std::string& modelId, std::opt
 }
 
 int knownMinContext(const std::string& modelId) {
-    static const std::vector<std::pair<std::string, int>> kMinContext = {
-        {"kokoro-v1",                        4096},
-        {"Gemma-4-E4B-it-GGUF",              65536},
-        {"Qwen3.5-4B-GGUF",                  65536},
-        {"Qwen3.5-2B-GGUF",                  65536},
-        {"user.Qwen3.5-4B-Text-GGUF",        65536},
-        {"user.Qwen3.5-2B-Text-GGUF",        65536},
-        {"user.Qwen3.8-Flash-Next-GGUF",     65536},
-        {"Qwen4-35B-A3B-GGUF",               65536},
-        {"Qwen3.6-35B-A3B-GGUF",             65536},
-        {"Muse-Glimmer-30B-GGUF",            65536},
-        {"user.ggml-gpt-oss-20b-MXFP4-GGUF", 65536},
-        {"gpt-oss-20b-GGUF",                 65536},
-        {"gpt-oss-120b-mxfp-GGUF",           65536},
-        {"gpt-oss-120b-GGUF",                65536},
-        {"gemma4-it-e2b-FLM",                32768},
-        {"gemma4-it-e4b-FLM",                65536},
-        {"Qwen3.5-35B-A3B-GGUF",             32768},
-        {"Qwen3-0.6B-GGUF",                  4096},
-        {"Qwen3-VL-4B-Instruct-GGUF",        8192},
-        {"Qwen3-8B-GGUF",                    16384},
-        {"user.embeddinggemma-300m-GGUF",    2048},
-        {"embed-gemma-300m-FLM",             2048},
-    };
     const std::string wanted = normalizedModelId(modelId);
-    for (const auto& [id, tokens] : kMinContext) {
-        if (normalizedModelId(id) == wanted) return tokens;
+    for (const auto& row : generatedModelRows()) {
+        if (normalizedModelId(row.id) == wanted) return row.minContext;
     }
     return 0;
 }
 
 std::optional<bool> knownThinking(const std::string& modelId) {
-    // Mirrors ``thinking`` in Python's MODELS. Qwen3.5's template thinks unless told
-    // not to, and the small ones then spend the whole reply budget reasoning.
-    static const std::vector<std::pair<std::string, bool>> kThinking = {
-        {"Qwen3.5-4B-GGUF",              false},
-        {"Qwen3.5-2B-GGUF",              false},
-        {"user.Qwen3.5-4B-Text-GGUF",    false},
-        {"user.Qwen3.5-2B-Text-GGUF",    false},
-        {"user.Qwen3.8-Flash-Next-GGUF", true},
-        {"Qwen4-35B-A3B-GGUF",           true},
-        {"Qwen3.6-35B-A3B-GGUF",         true},
-    };
+    // Qwen3.5's template thinks unless told not to, and the small ones then spend
+    // the whole reply budget reasoning.
     const std::string wanted = normalizedModelId(visionOriginal(modelId));
-    for (const auto& [id, thinking] : kThinking) {
-        if (normalizedModelId(id) == wanted) return thinking;
+    for (const auto& row : generatedModelRows()) {
+        if (row.thinking == Thinking::Unset || normalizedModelId(row.id) != wanted) continue;
+        return row.thinking == Thinking::On;
     }
     return std::nullopt;
 }
 
 bool knownThinkFirstReply(const std::string& modelId) {
-    // Mirrors ``think_first_reply`` in Python's MODELS.
-    static const std::vector<std::string> kThinkFirstReply = {
-        "Qwen3.5-2B-GGUF",
-        "user.Qwen3.5-2B-Text-GGUF",
-    };
     const std::string wanted = normalizedModelId(visionOriginal(modelId));
-    for (const auto& id : kThinkFirstReply) {
-        if (normalizedModelId(id) == wanted) return true;
+    for (const auto& row : generatedModelRows()) {
+        if (row.thinkFirstReply && normalizedModelId(row.id) == wanted) return true;
     }
     return false;
 }
@@ -212,29 +157,30 @@ std::optional<bool> knownThinking(const std::string& modelId, const std::string&
 }
 
 const std::vector<std::string>& knownThinkingLevels(const std::string& modelId) {
-    static const std::vector<std::pair<std::string, std::vector<std::string>>> kThinkingLevels = {
-        {"Qwen4-35B-A3B-GGUF", {"low", "high", "xhigh"}},
-    };
     static const std::vector<std::string> kNoChoice;
     const std::string wanted = normalizedModelId(visionOriginal(modelId));
-    for (const auto& [id, levels] : kThinkingLevels) {
-        if (normalizedModelId(id) == wanted) return levels;
+    for (const auto& row : generatedModelRows()) {
+        if (!row.thinkingLevels.empty() && normalizedModelId(row.id) == wanted) return row.thinkingLevels;
     }
     return kNoChoice;
 }
 
 bool isCompactModel(const std::string& modelId) {
-    static const std::vector<std::string> kCompact = {
-        // feature_tier="compact" in Python's MODELS
-        "Gemma-4-E4B-it-GGUF", "gemma4-it-e2b-FLM", "gemma4-it-e4b-FLM",
-        "Qwen3.5-4B-GGUF", "Qwen3.5-2B-GGUF",
-        // measured with gaiacpp on the 30-task suite
+    // Hand-written, not generated: compact for gaiacpp alone, measured with it on
+    // the 30-task suite. Most have no MODELS entry in Python, and it gives the
+    // one that does (Qwen3-0.6B) its full tier, so no Python row can carry these.
+    static const std::vector<std::string> kMeasuredCompact = {
         "Gemma-4-E2B-it-GGUF", "Qwen3-0.6B-GGUF", "Qwen3-4B-Instruct-2507-GGUF", "qwen3-it-4b-FLM",
         "qwen3.5-2b-FLM", "qwen3.5-4b-FLM", "user.Qwen3.5-2B-GGUF", "user.Qwen3.5-4B-GGUF",
         "LFM2.5-8B-A1B", "user.Nemotron-3-Nano-4B-GGUF", "user.Granite-4.1-3B-GGUF",
         "user.LFM3-1.7B-GGUF",
     };
-    return std::find(kCompact.begin(), kCompact.end(), visionOriginal(modelId)) != kCompact.end();
+    const std::string id = visionOriginal(modelId);
+    // feature_tier="compact" in Python's MODELS
+    for (const auto& row : generatedModelRows()) {
+        if (row.compact && id == row.id) return true;
+    }
+    return std::find(kMeasuredCompact.begin(), kMeasuredCompact.end(), id) != kMeasuredCompact.end();
 }
 
 const std::vector<std::string>& compactWithheldTools() {

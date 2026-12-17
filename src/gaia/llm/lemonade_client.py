@@ -517,6 +517,10 @@ FLASH_OPTION_MODEL_NAME = "user.Qwen3.8-Flash-Next-GGUF"
 # agent turn to ship.
 NPU_DEFAULT_MODEL_NAME = "gemma4-it-e4b-FLM"
 
+# Qwen4 built for the NPU, in FastFlowLM 1.0.15 (Lemonade 2026.51.5). An option
+# beside Gemma, never the NPU pick: no agent evals have run on it yet.
+NPU_LARGE_MODEL_NAME = "qwen4-35b-a3b-FLM"
+
 # Meta's agent-tuned 30B: dense, so it decodes slower than a 3B-active MoE such
 # as Qwen4 on Strix Halo, but needs ~24 GB where Qwen4 needs ~42. A Lemonade built-in
 # (pulled by name). Opt-in only — choose it with `gaia config set default_model`.
@@ -568,21 +572,6 @@ def resolve_chat_model() -> str:
 
     config = GaiaConfig.load()
     return start_model(config.last_model, config) or resolve_default_chat_model()
-
-
-#: Default chat models that also read images, so indexing a scan loads no second model.
-VISION_CHAT_MODELS = frozenset(
-    {
-        DEFAULT_MODEL_NAME,
-        LARGE_DEFAULT_MODEL_NAME,
-        RETIRED_LARGE_DEFAULT_MODEL_NAME,
-        FLASH_OPTION_MODEL_NAME,
-        MUSE_GLIMMER_MODEL_NAME,
-        SMALL_DEFAULT_MODEL_NAME,
-        TINY_DEFAULT_MODEL_NAME,
-        NPU_DEFAULT_MODEL_NAME,
-    }
-)
 
 
 #: Why there is no vision model: chat runs on an NPU model that doesn't read images.
@@ -1560,7 +1549,7 @@ def _footprint_gb(requirement: "ModelRequirement", ctx: int) -> float:
     from gaia.llm.model_fit import kv_cache_gb, required_memory_gb
 
     return required_memory_gb(
-        requirement.size_gb or 0.0,
+        requirement.loaded_gb or 0.0,
         kv_cache_gb(requirement.kv_bytes_per_token, ctx),
     )
 
@@ -1618,7 +1607,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         return None
     free = _with_own_memory(free, resident, requirement)
     return check_free_memory(
-        requirement.size_gb or 0.0,
+        requirement.loaded_gb or 0.0,
         kv_cache_gb(requirement.kv_bytes_per_token, window),
         free.limit_gb,
     )
@@ -1780,7 +1769,7 @@ def fit_ctx_to_free_memory(
             ):
                 reserve += required_memory_gb(co.size_gb)
         fitted = context_for_free_memory(
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             kv_bytes_per_token=requirement.kv_bytes_per_token,
             ctx=ctx,
             free_gb=free.free_gb,
@@ -2329,9 +2318,15 @@ class ModelRequirement:
     mmproj: Optional[str] = None
     vision: bool = False
     reasoning: bool = False
+    # A chat model that reads images itself (``VISION_CHAT_MODELS``), so a scan
+    # or a pasted picture loads no second model. Only models tested doing it.
+    reads_images: bool = False
     # Download size in GB, vision projector included, for the fit check and
     # memory sizing (gaia.llm.model_fit).
     size_gb: Optional[float] = None
+    # RAM the loaded model holds, where it is less than the download (part of
+    # the model is read from disk). Unset: ``size_gb``.
+    ram_gb: Optional[float] = None
     # The model's native context. With ``kv_bytes_per_token`` and ``size_gb``
     # it makes the window grow from ``min_ctx_size`` toward this as memory
     # allows (``context_for_capacity``). None keeps the window at the floor.
@@ -2360,6 +2355,11 @@ class ModelRequirement:
     # A capability of the model, not the device: Gemma gets "compact" on the
     # GPU and the NPU alike.
     feature_tier: str = "full"
+
+    @property
+    def loaded_gb(self) -> Optional[float]:
+        """Memory the weights hold once loaded, for the free-memory checks."""
+        return self.ram_gb or self.size_gb
 
     @property
     def scales_with_memory(self) -> bool:
@@ -2436,6 +2436,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id="Gemma-4-E4B-it-GGUF",
         display_name="Gemma 4 E4B (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         # Q4_K_M weights (4.98 GB) plus the F16 vision projector (0.99 GB).
@@ -2457,6 +2458,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=SMALL_DEFAULT_MODEL_NAME,
         display_name="Qwen3.5 4B (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
@@ -2472,6 +2474,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=TINY_DEFAULT_MODEL_NAME,
         display_name="Qwen3.5 2B (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=False,
@@ -2527,6 +2530,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=FLASH_OPTION_MODEL_NAME,
         display_name="Qwen3.8 Flash Next (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         checkpoint="unsloth/Qwen3.8-Flash-Next-GGUF:UD-IQ3_XXS",
@@ -2552,6 +2556,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=LARGE_DEFAULT_MODEL_NAME,
         display_name="Qwen4 35B A3B (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         # Sends enable_thinking only, never reasoning_effort: its template
@@ -2579,6 +2584,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=RETIRED_LARGE_DEFAULT_MODEL_NAME,
         display_name="Qwen3.6 35B A3B (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         thinking=True,
@@ -2599,6 +2605,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=MUSE_GLIMMER_MODEL_NAME,
         display_name="Muse Glimmer 30B (Multimodal)",
+        reads_images=True,
         min_ctx_size=GPU_CTX_SIZE,
         tool_calling=True,
         # Weights 15.88 + vision projector 3.85 + DFlash draft 1.63 GB: the
@@ -2697,6 +2704,7 @@ MODELS = {
         model_type=ModelType.LLM,
         model_id=NPU_DEFAULT_MODEL_NAME,
         display_name="Gemma 4 E4B NPU",
+        reads_images=True,
         # The flagship's prompt and tools alone run ~20K tokens. Lemonade reports
         # 128K native; 22 KiB/token measured on FLM v1.0.7 (Strix Halo).
         min_ctx_size=GPU_CTX_SIZE,
@@ -2706,6 +2714,24 @@ MODELS = {
         vision=True,
         size_gb=9.1,
         feature_tier="compact",
+    ),
+    # --- Qwen4 35B A3B on the NPU (FastFlowLM build, a Lemonade built-in) ---
+    # 45 GB on disk: FastFlowLM loads about 25 GB and reads a 22 GB token table
+    # from disk. Offering it by the 45 keeps it to the 64 GB PCs FastFlowLM asks for.
+    "qwen4-35b-a3b-npu": ModelRequirement(
+        model_type=ModelType.LLM,
+        model_id=NPU_LARGE_MODEL_NAME,
+        display_name="Qwen4 35B A3B NPU",
+        reads_images=True,
+        min_ctx_size=GPU_CTX_SIZE,
+        max_ctx_size=131072,
+        kv_bytes_per_token=25600,
+        tool_calling=True,
+        vision=True,
+        reasoning=True,
+        thinking=True,
+        size_gb=45.0,
+        ram_gb=25.0,
     ),
     # --- Legacy Qwen models: kept so existing pinned sessions/configs don't break ---
     "qwen3.5-35b": ModelRequirement(
@@ -2770,6 +2796,103 @@ MODELS = {
         tool_calling=False,
     ),
 }
+
+#: Default chat models that also read images, so indexing a scan loads no second model.
+VISION_CHAT_MODELS = frozenset(
+    requirement.model_id for requirement in MODELS.values() if requirement.reads_images
+)
+
+
+@dataclass(frozen=True)
+class PickerRow:
+    """One model the terminal UI lists ahead of the rest of Lemonade's catalog.
+
+    A local row names a ``MODELS`` entry and adds only its ``note``: the size,
+    window, registration and NPU flags come from the entry. ``label`` is for a
+    row with no entry, and to override the entry's display name.
+    """
+
+    model_id: str
+    note: str = ""
+    label: str = ""
+    provider: str = "local"
+
+
+#: The terminal UI's recommended models, in the order it shows them.
+#: ``util/gen_model_tables.py`` writes them to
+#: ``tui/internal/lemonade/recommended_models.json``. A Fireworks row's note is
+#: its ``gaia.llm.recommended_models`` one.
+PICKER_ROWS: Tuple[PickerRow, ...] = (
+    PickerRow(
+        LARGE_DEFAULT_MODEL_NAME,
+        "default on a 64 GB+ Strix Halo or a 48 GB+ GPU (~42 GB for models); "
+        "faster than Flash, with vision",
+    ),
+    PickerRow(
+        FLASH_OPTION_MODEL_NAME,
+        "optional, never a default: needs ~90 GB for models (Strix Halo 128 GB); "
+        "choose it with `gaia config set default_model`",
+    ),
+    PickerRow(
+        DEFAULT_MODEL_NAME,
+        "default on 24-32 GB PCs and 12-24 GB GPUs (~8.5 GB for models), with vision",
+    ),
+    PickerRow(
+        SMALL_DEFAULT_MODEL_NAME,
+        "default on an 8 GB GPU (~7 GB for models); thinking off, with vision",
+    ),
+    PickerRow(
+        TINY_DEFAULT_MODEL_NAME,
+        "default on PCs with 16 GB of RAM or less (~4 GB for models), leaving "
+        "room for other apps; fastest, with vision",
+    ),
+    PickerRow(
+        NPU_DEFAULT_MODEL_NAME,
+        "Gemma 4 E4B on the Ryzen AI NPU, in system RAM; slower than the GPU, "
+        "but leaves it free",
+    ),
+    PickerRow(
+        NPU_LARGE_MODEL_NAME,
+        "optional: Qwen4 on the Ryzen AI NPU, for PCs with 64 GB of RAM, with "
+        "vision; untested by GAIA's evals; needs Lemonade 2026.51.5+",
+    ),
+    PickerRow(
+        RETIRED_LARGE_DEFAULT_MODEL_NAME,
+        "optional: the default before Qwen4; smaller (~27 GB for models), with vision",
+    ),
+    PickerRow(
+        MUSE_GLIMMER_MODEL_NAME,
+        "optional: Meta's agent model, with vision; dense, so slower than Qwen4 "
+        "on Strix Halo; needs ~24 GB for models",
+    ),
+    PickerRow(
+        GPT_OSS_20B_MODEL_NAME,
+        "optional: reasons before it answers, no vision; needs ~15 GB for models",
+    ),
+    PickerRow(
+        "gpt-oss-120b-mxfp-GGUF",
+        "optional: reasons before it answers, no vision; needs ~70 GB for "
+        "models (Strix Halo 128 GB)",
+    ),
+    # No MODELS entry: Lemonade built-ins the picker only gives a readable name.
+    PickerRow("Qwen3-Coder-30B-A3B-Instruct-GGUF", label="Qwen3 Coder 30B A3B"),
+    PickerRow("Qwen3-Coder-Next-GGUF", label="Qwen3 Coder Next"),
+    PickerRow(
+        "fireworks.deepseek-v4p1-flash",
+        label="DeepSeek V4.1 Flash",
+        provider="fireworks",
+    ),
+    PickerRow("fireworks.glm-5p3-flash", label="GLM-5.3 Flash", provider="fireworks"),
+    PickerRow(
+        "fireworks.deepseek-v4-pro-0813", label="DeepSeek V4 Pro", provider="fireworks"
+    ),
+    PickerRow(
+        "amd.DeepSeek-V4.1-Flash",
+        "default · fastest, streams",
+        label="DeepSeek V4.1 Flash",
+        provider="amd",
+    ),
+)
 
 
 def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement]:
@@ -3365,6 +3488,13 @@ DEFAULT_MODEL_LADDER = (
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
+#: NPU chat models offered beside the ladder, labelled Untested until their
+#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
+
+#: Every NPU chat model the pickers may offer, the pick first.
+NPU_OFFERED_MODELS = (*NPU_MODEL_LADDER, *NPU_OPTIONAL_CHAT_MODELS)
+
 #: Models GAIA's evals cover; setup labels every other chat or vision model Untested.
 VERIFIED_MODELS = frozenset(
     {
@@ -3428,9 +3558,12 @@ def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
     )
 
 
-def optional_chat_models_that_fit(capacity: Any) -> List[str]:
+def optional_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory."""
+    included, then the NPU models that fit its NPU memory. *listed* is the ids
+    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3439,12 +3572,18 @@ def optional_chat_models_that_fit(capacity: Any) -> List[str]:
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity)
+    return out + npu_chat_models_that_fit(capacity, listed)
 
 
-def npu_chat_models_that_fit(capacity: Any) -> List[str]:
-    """``NPU_MODEL_LADDER`` models this PC's NPU memory holds, KV cache at their
-    floor included; none without an NPU, or one not set up to run them yet."""
+def npu_chat_models_that_fit(
+    capacity: Any, listed: Optional[Iterable[str]] = None
+) -> List[str]:
+    """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
+    floor included; none without an NPU, or one not set up to run them yet.
+
+    An optional one needs its id in *listed*, the ids Lemonade lists: an older
+    Lemonade cannot pull it. A ladder model is offered unlisted, since its
+    download installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3455,8 +3594,13 @@ def npu_chat_models_that_fit(capacity: Any) -> List[str]:
     npu = npu_capacity(capacity)
     if npu is None or npu_not_ready_reason(npu):
         return []
+    listed = list(listed or ())
     out = []
-    for model_id in NPU_MODEL_LADDER:
+    for model_id in NPU_OFFERED_MODELS:
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
+            _model_ids_match(model_id, m) for m in listed
+        ):
+            continue
         mr = find_model_requirement(model_id)
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, npu, kv).fits:
@@ -11015,7 +11159,7 @@ class LemonadeClient:
         call_ledger.note_memory_check(
             model_name,
             window=window,
-            size_gb=requirement.size_gb,
+            size_gb=requirement.loaded_gb,
             fits=None if verdict is None else verdict.fits,
             reason=None if verdict is None else verdict.reason,
         )

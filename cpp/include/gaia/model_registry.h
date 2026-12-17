@@ -4,11 +4,10 @@
 // Model capability registry — the C++ mirror of Python's model table.
 //
 // SOURCE OF TRUTH: ``MODELS`` in ``src/gaia/llm/lemonade_client.py``.
-// This file is a hand-maintained mirror of the ``model_id`` -> ``tool_calling``
-// column of that table. When a model is added, removed, or has its
-// ``tool_calling`` flag flipped in Python, mirror the change here in the same
-// commit. ``tests/unit/test_cpp_model_registry_mirror.py`` fails when the two
-// tables differ.
+// ``util/gen_model_tables.py`` writes its rows to ``src/model_registry_data.inc``,
+// which is all this registry reads: to add or change a model, edit the Python
+// table and run the generator. ``python util/lint.py --model-tables`` fails
+// when the generated file is stale.
 
 #pragma once
 

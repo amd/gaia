@@ -48,6 +48,38 @@ Misconfigured reverse proxies can reflect the `Authorization` header back in a 4
 ### OpenAI SDK auth error handling
 `openai.AuthenticationError` is NOT a subclass of `openai.APIError` in openai>=1.0. It must be caught separately, and the `except openai.AuthenticationError:` branch MUST come BEFORE the generic `except (openai.APIError, openai.APIConnectionError, openai.RateLimitError)` branch — Python evaluates except clauses in order and `AuthenticationError` would otherwise fall through to the generic one. Never include `str(e)` from an OpenAI exception (the SDK may stringify the request including the Authorization header).
 
+## Adding a model
+
+`MODELS` in `src/gaia/llm/lemonade_client.py` is the only place a chat model is
+described. gaiacpp's table (`cpp/src/model_registry_data.inc`) and the terminal UI's
+(`tui/internal/lemonade/recommended_models.json`) are generated from it; never edit
+either by hand.
+
+1. **Add the `MODELS` entry.** Set what applies: `min_ctx_size`, `size_gb` (and
+   `ram_gb` when less loads than downloads), `max_ctx_size` with `kv_bytes_per_token`,
+   `thinking`, `feature_tier`, `reads_images` (this is what puts it in
+   `VISION_CHAT_MODELS`). A `user.` model also needs `checkpoint` and `recipe`; a
+   Lemonade built-in must have neither (#1655).
+2. **Sampling, if its card publishes any:** one `MODEL_SAMPLING_PROFILES` row, every
+   value traceable to the card.
+3. **Decide where it is offered**, each a deliberate choice, not a copy:
+   `OPTIONAL_CHAT_MODELS` or `NPU_OPTIONAL_CHAT_MODELS` to offer it as Untested, and a
+   `PICKER_ROWS` line (its note) to list it in the terminal UI. Leave the ladders alone.
+4. **Regenerate:** `python util/gen_model_tables.py`, and commit both generated files.
+   `python util/lint.py --model-tables` (part of `--all`) fails when they are stale.
+5. **If the entry sets `thinking`,** add the id to
+   `cpp/tests/fixtures/thinking_probes.json`; Python and gaiacpp both test against it.
+6. **Docs:** the model lists in `docs/guides/` (and `docs/guides/npu.mdx` for an FLM
+   build), then `python util/build_app_help.py`.
+7. **Evals before it leaves Untested.** Only after agent evals on that hardware,
+   gaiacpp first, and the setup journey from a clean PC does it join
+   `DEFAULT_MODEL_LADDER` / `NPU_MODEL_LADDER` (and so `VERIFIED_MODELS`). A ladder
+   change must also pass the Default Model Eval Gate and update `CLAUDE.md` "Default
+   Models".
+
+gaiacpp keeps one hand-written list, `kMeasuredCompact` in
+`cpp/src/model_registry.cpp`: ids it measured as compact that Python has no entry for.
+
 ## Important Files & Locations
 
 - `src/gaia/llm/lemonade_client.py` — Primary client; `_send_request` is the central chokepoint, but direct `requests.post` bypass sites exist (grep for them — see above)

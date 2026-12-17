@@ -2036,6 +2036,29 @@ def test_a_listed_flm_model_is_not_shown_twice(client, lemonade):
     assert ids.count("gemma4-it-e4b-FLM") == 1
 
 
+@pytest.mark.parametrize(
+    "labels",
+    [
+        ["classification", "systemone"],
+        ["video"],
+        ["image-to-video", "video"],
+        ["3d"],
+        ["audio-generation"],
+        ["reranking"],
+    ],
+)
+def test_lemonade_models_that_are_not_chat_models_are_not_listed(
+    client, lemonade, labels
+):
+    """Lemonade 2026.51.5 lists classifiers and video models beside chat ones."""
+    lemonade.models = [
+        {"id": "Julia-1-GGUF", "downloaded": True, "labels": labels},
+        {"id": "Gemma-4-E4B-it-GGUF", "downloaded": True, "labels": ["chat"]},
+    ]
+    ids = [m["id"] for m in client.get("/api/providers/local/models").json()["models"]]
+    assert "Julia-1-GGUF" not in ids and "Gemma-4-E4B-it-GGUF" in ids
+
+
 def test_a_single_turn_flm_build_is_no_chat_model(client, lemonade):
     lemonade.models = [
         {
@@ -2078,6 +2101,58 @@ def test_an_unproven_npu_model_the_user_already_chose_still_lists(client, lemona
     assert "lfm2-1.2b-FLM" in ids
     assert "qwen3.5-4b-FLM" in ids
     assert "gemma4-it-e2b-FLM" not in ids
+
+
+_QWEN4_NPU = "qwen4-35b-a3b-FLM"
+_BIG_NPU_SYSTEM_INFO = {**_NPU_SYSTEM_INFO, "Physical Memory": "64.00 GB"}
+_QWEN4_NPU_LISTED = {
+    "id": _QWEN4_NPU,
+    "downloaded": False,
+    "labels": ["chat", "vision", "tool-calling"],
+    "recipe": "flm",
+    # Lemonade lists the part the NPU loads, not the 45 GB download.
+    "size": 25.0,
+}
+
+
+def test_a_big_npu_pc_is_offered_qwen4_npu_as_untested(client, lemonade):
+    lemonade.models = [
+        {"id": "Gemma-4-E4B-it-GGUF", "downloaded": True},
+        _QWEN4_NPU_LISTED,
+    ]
+    lemonade.answers[("GET", "system-info")] = (200, _BIG_NPU_SYSTEM_INFO)
+    models = client.get("/api/providers/local/models").json()["models"]
+    rows = {m["id"]: m for m in models}
+    qwen = rows[_QWEN4_NPU]
+    assert qwen["display_name"] == "Qwen4 35B A3B NPU"
+    assert (qwen["recipe"], qwen["state"]) == ("flm", "not_downloaded")
+    assert qwen["support"] == "untested"
+    assert qwen["size_gb"] == 45.0
+    assert rows["gemma4-it-e4b-FLM"]["support"] == "verified"
+    # Untested models sort after the verified ones, so it is never the first pick.
+    ids = [m["id"] for m in models]
+    assert ids.index("gemma4-it-e4b-FLM") < ids.index(_QWEN4_NPU)
+
+
+def test_qwen4_npu_is_not_offered_until_lemonade_lists_it(client, lemonade):
+    """Lemonade before 2026.51.5 has no such model: the download could only fail."""
+    lemonade.models = [{"id": "Gemma-4-E4B-it-GGUF", "downloaded": True}]
+    lemonade.answers[("GET", "system-info")] = (200, _BIG_NPU_SYSTEM_INFO)
+    ids = [m["id"] for m in client.get("/api/providers/local/models").json()["models"]]
+    assert _QWEN4_NPU not in ids
+    assert "gemma4-it-e4b-FLM" in ids
+
+
+@pytest.mark.parametrize("ram", ["16.00 GB", "32.00 GB", "48.00 GB"])
+def test_qwen4_npu_is_not_offered_below_a_64gb_pc(client, lemonade, ram):
+    """It would download 45 GB and then fail to load."""
+    lemonade.models = [_QWEN4_NPU_LISTED]
+    lemonade.answers[("GET", "system-info")] = (
+        200,
+        {**_NPU_SYSTEM_INFO, "Physical Memory": ram},
+    )
+    ids = [m["id"] for m in client.get("/api/providers/local/models").json()["models"]]
+    assert _QWEN4_NPU not in ids
 
 
 def test_local_models_keep_chat_models_that_also_take_audio(client, lemonade):
