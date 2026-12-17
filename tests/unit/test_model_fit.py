@@ -1185,3 +1185,23 @@ def test_an_older_lemonade_never_gets_qwen4_on_loom():
     assert (
         lc.recommend_default_chat_model(FakeClient())[0] == lc.LARGE_DEFAULT_MODEL_NAME
     )
+
+
+def test_a_lemonade_that_stops_answering_rules_loom_out_and_says_why():
+    class FakeClient:
+        calls = 0
+
+        def get_system_info(self, timeout=None):
+            self.calls += 1
+            if self.calls > 1:
+                raise lc.LemonadeClientError("connection reset")
+            return _with_loom(STRIX_HALO_128, "installable")
+
+        def health_check(self):
+            return {"version": "2026.50.10"}
+
+    model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
+    assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
+    assert [why for m, why in skipped if m == lc.LOOM_DEFAULT_MODEL_NAME] == [
+        "Lemonade did not say whether this PC runs loom models: connection reset"
+    ]

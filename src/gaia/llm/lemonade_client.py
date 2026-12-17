@@ -717,6 +717,7 @@ def downloaded_vision_model(
         for name in (
             DEFAULT_MODEL_NAME,
             LARGE_DEFAULT_MODEL_NAME,
+            LOOM_DEFAULT_MODEL_NAME,
             RETIRED_LARGE_DEFAULT_MODEL_NAME,
             FLASH_OPTION_MODEL_NAME,
             MUSE_GLIMMER_MODEL_NAME,
@@ -2557,8 +2558,8 @@ MODELS = {
     ),
     # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
     # The same model as above, compiled for Loom and pulled by name. Its bundle
-    # fixes the window (1M) and Loom sizes its own cache, so GAIA sends no
-    # window and the fit check charges Loom's runtime instead
+    # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
+    # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
     # (model_fit.runtime_extra_gb).
     "qwen4-35b-a3b-loom": ModelRequirement(
         model_type=ModelType.LLM,
@@ -3563,7 +3564,10 @@ def _engine_unavailable_for(client, requirement) -> Optional[str]:
         return None
     if client is None:
         return f"Lemonade has not said whether this PC runs {recipe} models"
-    info = client.get_system_info()
+    try:
+        info = client.get_system_info()
+    except LemonadeClientError as e:
+        return f"Lemonade did not say whether this PC runs {recipe} models: {e}"
     reason = recipe_unavailable_reason(recipe, info)
     if reason:
         return reason

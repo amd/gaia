@@ -28,35 +28,30 @@ type Capacity struct {
 	// InstalledRAMGB is the PC's RAM, an APU's carve-out included; 0 when
 	// Lemonade did not report it. Mirrors MachineCapacity.installed_ram_gb.
 	InstalledRAMGB float64
-	// noEngine holds the recipes Lemonade can run no backend of on this PC,
-	// as gaia.llm.model_device.recipe_unavailable_reason judges them.
-	noEngine map[string]bool
+	// engines holds the recipes Lemonade reports a usable backend for on this
+	// PC, as gaia.llm.lemonade_client._engine_unavailable_for judges them.
+	engines map[string]bool
 }
 
 // usableBackendStates mirrors gaia.llm.model_server_info._USABLE_STATES.
 var usableBackendStates = map[string]bool{"installed": true, "installable": true, "update_required": true, "update_available": true}
 
-// RunsEngine reports whether Lemonade can run a backend of recipe here. A
-// recipe Lemonade reports no backends for has nothing to rule it out.
-func (c Capacity) RunsEngine(recipe string) bool { return !c.noEngine[strings.ToLower(recipe)] }
+// RunsEngine reports whether Lemonade says a backend of recipe is usable here.
+// A recipe it reports no backends for is not proven to run.
+func (c Capacity) RunsEngine(recipe string) bool { return c.engines[strings.ToLower(recipe)] }
 
-// enginesNotRunnable is the recipes with no usable backend in info.
-func enginesNotRunnable(info systemInfo) map[string]bool {
+// usableEngines is the recipes with a usable backend in info.
+func usableEngines(info systemInfo) map[string]bool {
 	out := map[string]bool{}
-	for _, r := range info.UnavailableRecipes {
-		out[strings.ToLower(r)] = true
-	}
 	for name, recipe := range info.Recipes {
-		if len(recipe.Backends) == 0 {
-			continue
-		}
-		usable := false
 		for _, b := range recipe.Backends {
-			usable = usable || usableBackendStates[b.State]
+			if usableBackendStates[b.State] {
+				out[strings.ToLower(name)] = true
+			}
 		}
-		if !usable {
-			out[strings.ToLower(name)] = true
-		}
+	}
+	for _, r := range info.UnavailableRecipes {
+		delete(out, strings.ToLower(r))
 	}
 	return out
 }
@@ -181,7 +176,7 @@ func capacityFrom(info systemInfo) (Capacity, error) {
 	c, err := gpuCapacityFrom(info)
 	c.NPUMemoryGB = npuMemoryGB(info)
 	c.InstalledRAMGB = installedRAMGB(info)
-	c.noEngine = enginesNotRunnable(info)
+	c.engines = usableEngines(info)
 	return c, err
 }
 

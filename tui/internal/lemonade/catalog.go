@@ -253,8 +253,8 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			if !used[i] && rec.Matches(m.ID) {
 				used[i], matched = true, true
 				if rec.Engine != "" && !capacity.RunsEngine(rec.Engine) {
-					// Lemonade lists it, but no backend for its engine runs on
-					// this PC's GPU: not an option, as an absent NPU is not.
+					// Lemonade lists it but reports no usable backend for its
+					// engine here: not an option, as an absent NPU is not.
 					continue
 				}
 				e := Entry{Model: m, Recommended: &rec, Listed: true}

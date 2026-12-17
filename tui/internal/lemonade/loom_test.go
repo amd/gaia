@@ -35,6 +35,10 @@ func TestQwen4OnLoomIsNoOptionWhereLoomCannotRun(t *testing.T) {
 	if row := loomRow(BuildEntries("local", listed, capacityOf(t, halo128("unsupported")), nil, NPUVerdict{})); row != nil {
 		t.Fatalf("listed on a PC whose GPU runs no Loom backend: %+v", *row)
 	}
+	silent := `{"Physical Memory":"128 GB","OS Version":"Windows 11 Pro","devices":{"amd_gpu":[{"available":true,"integrated":true,"vram_gb":64.0,"virtual_mem_gb":32.0}]},"model_storage":{"free_bytes":500e9}}`
+	if row := loomRow(BuildEntries("local", listed, capacityOf(t, silent), nil, NPUVerdict{})); row != nil {
+		t.Fatalf("listed although Lemonade reports no Loom backend: %+v", *row)
+	}
 	if row := loomRow(BuildEntries("local", nil, capacityOf(t, halo128("installable")), nil, NPUVerdict{})); row != nil {
 		t.Fatalf("listed although this Lemonade does not offer it: %+v", *row)
 	}

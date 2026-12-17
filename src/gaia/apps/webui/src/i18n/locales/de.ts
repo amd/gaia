@@ -3896,7 +3896,7 @@ const messages: Messages = {
     'settings.server.backendHint': 'Die Backends, die GAIA auf diesem PC getestet hat. Gilt, wenn das nächste Mal ein Chatmodell lädt; das Einbettungsmodell behält sein eigenes Backend. NPU-Modelle laufen mit FastFlowLM: Wähle eines unter „Modell ändern“.',
     'settings.server.backendHintExperimental': "Die Backends, die dieser PC ausführen kann; die mit „Ungetestetes Backend“ markierten hat GAIA nicht getestet. Gilt ab dem nächsten Laden eines Chatmodells; das Einbettungsmodell behält sein eigenes Backend. NPU-Modelle laufen mit FastFlowLM: Wähle eines unter „Modell ändern“.",
     'settings.server.experimental': 'Experimentelle Backends',
-    'settings.server.experimentalHint': "Bietet auch Lemonade-Backends an, die GAIA nicht getestet hat, etwa gufo, Loom und llama.cpp auf ROCm oder der CPU. Ihre Modelle tragen den Hinweis „Ungetestetes Backend“. Ein gewähltes Backend oder Modell funktioniert weiter, wenn du dies ausschaltest.",
+    'settings.server.experimentalHint': "Bietet auch Lemonade-Backends an, die GAIA nicht getestet hat, etwa gufo und llama.cpp auf ROCm oder der CPU. Ihre Modelle tragen den Hinweis „Ungetestetes Backend“. Ein gewähltes Backend oder Modell funktioniert weiter, wenn du dies ausschaltest.",
     'settings.server.experimentalConfirmTitle': "Backends anbieten, die GAIA nicht getestet hat?",
     'settings.server.experimentalConfirmBody': "GAIA hat diese Backends nicht getestet. Modelle darauf laden eventuell nicht, und Tools, Dokumente oder Bilder funktionieren vielleicht nicht gut. Schlägt ein Ladevorgang fehl, nennt GAIA das Backend.",
     'settings.server.experimentalConfirm': 'Einschalten',
