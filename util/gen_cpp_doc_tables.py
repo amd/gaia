@@ -88,6 +88,14 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
     ),
+    "GAIA_BROWSER_PANE_DISCOVERY": EnvVar(
+        "`<gaiaHome>/run/browser-pane.json`",
+        "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
+    ),
+    "GAIA_BROWSER_TRACE_LOG": EnvVar(
+        "-",
+        "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
+    ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "

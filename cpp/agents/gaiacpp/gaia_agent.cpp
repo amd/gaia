@@ -1722,12 +1722,6 @@ std::string GaiaAgent::researchMessage(const std::string& notes, const std::stri
 }
 
 std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserCommand(const std::string& text) {
-    auto trim = [](std::string s) {
-        const size_t first = s.find_first_not_of(" \t\r\n");
-        if (first == std::string::npos) return std::string();
-        const size_t last = s.find_last_not_of(" \t\r\n");
-        return s.substr(first, last - first + 1);
-    };
     size_t pos = 0;
     size_t notesEnd = 0;
     while (pos < text.size()) {
@@ -1742,11 +1736,9 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
         pos = nl + 1;
         notesEnd = pos;
     }
-    const std::string notes = trim(text.substr(0, notesEnd));
+    const std::string notes = detail::trimAllSpace(text.substr(0, notesEnd));
     const std::string body = text.substr(notesEnd);
-    std::string lower = body;
-    std::transform(lower.begin(), lower.end(), lower.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const std::string lower = detail::lowerAscii(body);
 
     // Match `/gaia-browser` as a standalone word outside fenced/inline code.
     // A leading command is stripped; inline occurrences are replaced with "GAIA Browser"
@@ -1777,7 +1769,7 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
         const bool endOk = (end == lower.size() || std::isspace(static_cast<unsigned char>(lower[end])));
         if (!endOk) continue;
 
-        const bool isLeading = !matched && trim(body.substr(0, i)).empty();
+        const bool isLeading = !matched && detail::trimAllSpace(body.substr(0, i)).empty();
         matched = true;
         if (isLeading) {
             size_t next = i + kLen;
@@ -1793,7 +1785,7 @@ std::optional<std::pair<std::string, std::string>> GaiaAgent::splitBrowserComman
     }
     if (!matched) return std::nullopt;
     out.append(body, copied, body.size() - copied);
-    return std::make_pair(notes, trim(out));
+    return std::make_pair(notes, detail::trimAllSpace(out));
 }
 
 void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
@@ -7523,9 +7515,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         bool blankTab = false;
         try {
             recordSnapshot(browserPane_->snapshot());
-            std::string lowerUrl = lastUrl;
-            std::transform(lowerUrl.begin(), lowerUrl.end(), lowerUrl.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string lowerUrl = detail::lowerAscii(lastUrl);
             if (lowerUrl.empty() || lowerUrl == "about:blank") {
                 blankTab = true;
             }
@@ -7762,9 +7752,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         parseFailures = 0;
 
         const json& cmd = *parsedCmd;
-        std::string action = cmd["action"].get<std::string>();
-        std::transform(action.begin(), action.end(), action.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string action = detail::lowerAscii(cmd["action"].get<std::string>());
 
         const std::string stepNote =
             (action != "note" && cmd.contains("note") && cmd["note"].is_string())
@@ -8116,9 +8104,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                     maxRepeat = std::max(maxRepeat, ++sameUrlSlotClicks[slot]);
                 }
                 if (!actionLabel.empty()) {
-                    std::string lowerLbl = actionLabel;
-                    std::transform(lowerLbl.begin(), lowerLbl.end(), lowerLbl.begin(),
-                                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                    const std::string lowerLbl = detail::lowerAscii(actionLabel);
                     maxRepeat = std::max(maxRepeat, ++sameUrlLabelClicks[lowerLbl]);
                 }
                 if (maxRepeat == 2) {
