@@ -573,6 +573,11 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
+    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
+    /// The base agent can't tell what its tools do, so it says yes.
+    virtual bool turnMayHaveChangedFiles() const { return true; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}

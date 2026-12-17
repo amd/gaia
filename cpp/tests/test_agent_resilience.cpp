@@ -3293,6 +3293,44 @@ TEST(AgentHeadlessChecks, AChangeAfterReadingIsStillChecked) {
     EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
 }
 
+// An agent whose tools it knows changed no file.
+class LookupAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    bool turnMayHaveChangedFiles() const override { return false; }
+};
+
+// #10700: a question one lookup answered is not sent back to run that lookup again.
+TEST(AgentHeadlessChecks, AOneCallLookupIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(answerReply("You have 2 image models."));
+    mock.pushResponse(answerReply("Checked: you have 2 image models."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    LookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("which image models do I have?")["result"], "You have 2 image models.");
+    EXPECT_EQ(mock.requestCount(), 2);
+}
+
+// Two calls are work to check, even when neither changed a file.
+TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "add", R"({"a":1})"));
+    mock.pushResponse(call("c2", "add", R"({"a":2})"));
+    mock.pushResponse(answerReply("Done."));
+    mock.pushResponse(answerReply("Done and checked."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    LookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
+    EXPECT_EQ(mock.requestCount(), 4);
+}
+
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));

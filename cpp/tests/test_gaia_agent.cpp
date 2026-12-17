@@ -2681,6 +2681,121 @@ TEST(GaiaAgentTest, ASearchThatFoundNothingIsNotACheckOfEachFile) {
         {w.path}, phrase));
 }
 
+// #10700: a shell command opens the files its wildcards name and the files a search lists, not
+// only those it spells out.
+TEST(GaiaAgentTest, FilesAShellWildcardOrSearchReadCountAsOpened) {
+    Workdir w;
+    std::ofstream(w.path / "app.log") << "start\ntimeout after 30s\n";
+    std::ofstream(w.path / "worker.log") << "start\n";
+    fs::create_directories(w.path / "logs");
+    std::ofstream(w.path / "logs" / "old.log") << "start\n";
+    const std::string absent = "The logs do not mention a retry limit.";
+    const auto shell = [](const std::string& command, const std::string& stdoutText = "") {
+        const json result = {{"command", command}, {"exit_code", stdoutText.empty() ? 1 : 0},
+                             {"stdout", stdoutText}, {"timed_out", false}};
+        return GaiaAgent::CallSeen{"bash_execute", {{"command", command}}, result.dump(), true};
+    };
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -i retry *.log logs/*.log")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("awk '/retry/' ./*.log")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("cat \"logs/\"*.log *.lo?")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path},
+        {shell("grep -rn start .", "./app.log:1:start\n./worker.log:1:start\n./logs/old.log:1:start\n")}));
+    // A wildcard that names other files, or a search that matched nothing, still leaves them unopened.
+    const auto other = GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -i retry *.txt")});
+    ASSERT_TRUE(other.has_value());
+    EXPECT_NE(other->find("app.log"), std::string::npos) << *other;
+    const auto some = GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -i retry w*.log")});
+    ASSERT_TRUE(some.has_value());
+    EXPECT_NE(some->find("app.log"), std::string::npos) << *some;
+    EXPECT_EQ(some->find("worker.log"), std::string::npos) << "the wildcard named it: " << *some;
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -rn retry .")}));
+    // Listing files is not reading them.
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("ls *.log", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(
+        GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("ls *.log | grep log", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("rg --files", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path}, {shell("find . -name '*.log' | grep -v old", "./app.log\n./worker.log\n")}));
+    // A search that reads the files a list hands it does open them, and a quoted `|` is no pipe.
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path},
+        {shell("find . -name '*.log' | xargs grep -l start", "./app.log\n./worker.log\n./logs/old.log\n")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -E \"retry|limit\" *.log logs/*.log")}));
+}
+
+// #10700: "no tests were run" needs a task with code in it, not a log read or a folder tidied.
+TEST(GaiaAgentTest, OnlyATaskWithCodeInItNeedsATestRun) {
+    Workdir logs;
+    std::ofstream(logs.path / "nightly.log") << "ci: 340 tests passed\n";
+    const std::vector<GaiaAgent::CallSeen> read = {{"file_read", {{"path", "nightly.log"}}, "340 tests passed"}};
+    const std::string summary = "The nightly log shows all 340 tests passed.";
+    EXPECT_FALSE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, read, {logs.path}));
+    EXPECT_FALSE(GaiaAgent::looksLikeCodeTask("Tidy up this folder", "Moved 3 files.", {}, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Fix the bug in stats.py", summary, read, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Run the tests", summary, read, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("hi", "Fixed it. All 4 tests pass.", {}, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, {edit("stats.py")}, {logs.path}));
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, {shellRun("pytest -q", 0, "")},
+                                             {logs.path}));
+    for (const char* project : {"pyproject.toml", "package.json", "Makefile", "stats.py"}) {
+        Workdir code;
+        std::ofstream(code.path / project) << "x";
+        EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, read, {code.path})) << project;
+    }
+    Workdir withTests;
+    fs::create_directories(withTests.path / "tests");
+    EXPECT_TRUE(GaiaAgent::looksLikeCodeTask("Summarize nightly.log", summary, read, {withTests.path}));
+}
+
+TEST(GaiaAgentTest, ATestPassALogReportsIsNotSentBackOrCaveated) {
+    Workdir w;
+    std::ofstream(w.path / "nightly.log") << "ci: 340 tests passed\ndeploy: timed out at 02:14\n";
+    bench::MockLlmServer mock;
+    const json args = {{"path", (w.path / "nightly.log").string()}};
+    const json fn = {{"name", "file_read"}, {"arguments", args.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", msg}}})}}.dump());
+    const std::string reply = "The nightly log shows all 340 tests passed, and the deploy timed out at 02:14.";
+    mock.pushResponses(answer(reply), 2);
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    const json r = agent.processQuery("What happened in last night's run? See nightly.log.");
+    EXPECT_EQ(r["result"], reply) << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(mock.receivedBodies().size(), 2u) << "not sent back";
+}
+
+// #10700: a one-call lookup is not sent back to be checked; a call that writes a file still is.
+TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
+    const auto shell = [](const std::string& command) { return shellRun(command, 0, "ok\n"); };
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("gaia model list")}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("curl -s http://localhost:13305/api/v1/models")}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("python -c \"print(2 ** 10)\" 2>&1")}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("grep -c x a.log > /dev/null")}));
+    for (const char* lookup : {"node --version", "perl -ne 'print if /x/' a.log", "bash -c \"ls -la\""}) {
+        EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell(lookup)})) << lookup;
+    }
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"list_models", json::object(), "{}", true}}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"web_search", {{"query", "x"}}, "{}", true}}));
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"bash_execute", {{"command", "rm -rf out"}},
+                                             R"({"executed":false,"error":"denied"})", false}}))
+        << "refused before it ran";
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({edit("stats.py")}));
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"file_write", {{"path", "a.md"}}, "{}", true}}));
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"generate_image", {{"prompt", "x"}}, "{}", true}}));
+    for (const char* writes : {"python make.py > out.csv", "echo x >> notes.md", "rm old.log", "cd a && mv x y",
+                               "sed -i s/a/b/ stats.py", "pip install requests", "git commit -am x",
+                               "mkdir -p out", "Remove-Item a.txt", "curl -sL -o x.zip http://example.com/x.zip",
+                               "python convert.py", "make", "npm run build", "cargo build", "./build.sh",
+                               "cd out && python3 - <<'EOF'\nopen('x.csv', 'w').write('a')\nEOF"}) {
+        EXPECT_TRUE(GaiaAgent::mayChangeFiles({shell(writes)})) << writes;
+    }
+}
+
 TEST(GaiaAgentTest, AFileNameHoldingShellSyntaxMustBeQuoted) {
     Workdir w;
     std::ofstream(w.path / "keep_me.txt") << "important";
