@@ -1445,18 +1445,37 @@ TEST(LemonadeClientLoadParity, AppliesLlamacppBackendFromConfigAndSkipsSaveOnExt
         << "FLM recipe must not receive llamacpp_args";
 }
 
-TEST(LemonadeClientLoadParity, UsesCompactArgsWhenFullModelServerIsDisabled) {
-    TempGaiaConfig cfg({{"harness_mode", "compact"}});
+namespace {
+std::string llamacppArgsLoadedWith(const json& gaiaConfig) {
+    TempGaiaConfig cfg(gaiaConfig);
     LoadParityMockServer srv;
     srv.models = {
         {"data", json::array({{{"id", "Qwen3.5-2B-GGUF"}, {"recipe", "llamacpp"}}})},
     };
-
     LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
     c.loadModel("Qwen3.5-2B-GGUF", 32768);
+    EXPECT_EQ(srv.loadBodies.size(), 1u);
+    return srv.loadBodies.empty() ? "" : srv.loadBodies[0].value("llamacpp_args", "");
+}
+} // namespace
 
-    ASSERT_EQ(srv.loadBodies.size(), 1u);
-    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_COMPACT_LLAMACPP_ARGS);
+TEST(LemonadeClientLoadParity, UsesCompactArgsInLightAndBalancedModes) {
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "light"}}), LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "balanced"}}), LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "full"}}), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "full"}, {"harness_parts", {{"full_model_server", false}}}}),
+              LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "balanced"}, {"harness_parts", {{"full_model_server", true}}}}),
+              LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+// The launcher resolves an automatic mode and passes --no-full-model-server.
+TEST(LemonadeClientLoadParity, UsesCompactArgsWhenTheLauncherTurnsTheFullServerOff) {
+    setFullModelServerOff(true);
+    const std::string args = llamacppArgsLoadedWith(json::object());
+    setFullModelServerOff(false);
+    EXPECT_EQ(args, LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith(json::object()), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
 TEST(LemonadeClientLoadParity, FailsLoudlyWhenCatalogUnreadableWithExplicitBackend) {

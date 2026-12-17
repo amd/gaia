@@ -7,6 +7,7 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/mcp_client.h>
 #include <gaia/agent.h>
 #include <gaia/history_summary.h>
 #include <gaia/memory_store.h>
@@ -2900,6 +2901,54 @@ TEST_F(GaiacppSidecar, OutsideFileRaisesTheFolderCardAndDenyRefusesWithoutLeakin
     }
     EXPECT_EQ(results, 2) << t.describe();
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos) << "the file's content must not leak";
+    for (const auto& body : mock().receivedBodies()) {
+        EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
+    }
+}
+
+// "Always allow changing files in <folder>" answers for new files there too, though the chat can't
+// reach the folder. A file already there (its text is the user's) and a subfolder still ask.
+TEST_F(GaiacppSidecar, AlwaysAllowingChangesInAnOutsideFolderOpensItForNewFilesOnly) {
+    const fs::path outside = fs::canonical(root_ / "outside");
+    const fs::path secret = outside / "secret.txt";
+    fs::create_directories(outside / "deeper");
+    const auto call = [&](const char* tool, const json& args) {
+        mock().pushResponse(toolReply(tool, args));
+        mock().pushResponse(answerReply("ok"));
+    };
+    call("file_write", writeArgs(outside / "first.txt", "one"));
+    call("file_write", writeArgs(outside / "second.txt", "two"));
+    call("file_read", {{"path", secret.string()}});
+    call("file_edit", {{"path", secret.string()}, {"old_string", "no such text"}, {"new_string", "x"}});
+    call("file_write", writeArgs(outside / "deeper" / "third.txt", "three"));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json allowed = json::array({work_.string()});
+
+    {
+        Turn t(port_, queryBody("run-f1", "write it", {{"session_id", "chat-folder"}, {"allowed_paths", allowed}}));
+        auto place = t.waitEvent(isFolderCard);
+        ASSERT_TRUE(place) << t.describe();
+        ASSERT_EQ(decide("run-f1", "allow", (*place)["confirm_id"].get<std::string>())->status, 200);
+        auto write = t.waitEvent([](const json& e) {
+            return e.value("type", "") == "needs_confirmation" && e.value("action", "") == "file_write";
+        });
+        ASSERT_TRUE(write) << t.describe();
+        ASSERT_EQ(decide("run-f1", "always", (*write)["confirm_id"].get<std::string>())->status, 200);
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+    }
+    ASSERT_FALSE(runTurn(*this, port_, "run-f2", "chat-folder", allowed, ""));
+    EXPECT_EQ(readFile(outside / "second.txt"), "two");
+
+    auto read = runTurn(*this, port_, "run-f3", "chat-folder", allowed, "deny");
+    ASSERT_TRUE(read) << "a read is not a change";
+    EXPECT_TRUE(isFolderCard(*read)) << read->dump();
+    auto edit = runTurn(*this, port_, "run-f5", "chat-folder", allowed, "deny");
+    ASSERT_TRUE(edit) << "an edit would open the file for a later read";
+    EXPECT_TRUE(isFolderCard(*edit)) << edit->dump();
+    auto deeper = runTurn(*this, port_, "run-f4", "chat-folder", allowed, "deny");
+    ASSERT_TRUE(deeper) << "the answer covered one folder, not those inside it";
+    EXPECT_TRUE(isFolderCard(*deeper)) << deeper->dump();
+    EXPECT_FALSE(fs::exists(outside / "deeper" / "third.txt"));
     for (const auto& body : mock().receivedBodies()) {
         EXPECT_EQ(body.find("outside secret 4471"), std::string::npos) << "the model must not see the refused file";
     }
@@ -7538,6 +7587,46 @@ TEST_F(GaiacppSidecar, InitReturns200ForPresentCloudAndLocalModelsWithVersion) {
     EXPECT_EQ(ij["ready"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["present"], true) << ij.dump();
     EXPECT_EQ(ij["model"]["ctx_size"], 65536) << ij.dump();
+}
+
+// Every chat starts its own copy of each MCP server, so a chat left alone gives its copy back.
+TEST_F(GaiacppSidecar, AnUnusedChatStopsItsMcpServersAndStartsThemOnTheNextCall) {
+    const fs::path log = root_ / "mcp.log";
+#ifdef _WIN32
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
+#else
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
+#endif
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers", {{"h", {{"command", command}, {"args", {log.string()}}}}}}}.dump();
+    const auto count = [&](const std::string& prefix) {
+        std::istringstream in(readFile(log));
+        int n = 0;
+        for (std::string line; std::getline(in, line);) n += line.rfind(prefix, 0) == 0;
+        return n;
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar(
+        {{"GAIA_MCP_IDLE_SECONDS", std::string("2")}, {"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    mock().pushResponse(answerReply("one"));
+    Turn first(port_, queryBody("r1", "hi", {{"session_id", "chat-1"}}));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    ASSERT_EQ(count("pid "), 1) << first.describe();
+    ASSERT_TRUE(waitUntil([&] { return readFile(root_ / "sidecar.stderr").find("stopped its MCP servers (h)") !=
+                                       std::string::npos; }, seconds(20)));
+
+    // A turn that calls none of its tools does not start it.
+    mock().pushResponse(answerReply("two"));
+    Turn second(port_, queryBody("r2", "hi again", {{"session_id", "chat-1"}}));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(count("pid "), 1);
+
+    mock().pushResponse(toolReply("mcp_h_get_script", {{"x", 7}}));
+    mock().pushResponse(answerReply("three"));
+    Turn third(port_, queryBody("r3", "use the tool", {{"session_id", "chat-1"}}));
+    ASSERT_TRUE(third.waitDone()) << third.describe();
+    EXPECT_EQ(count("pid "), 2) << third.describe();
+    EXPECT_EQ(third.describe().find("econnect"), std::string::npos) << third.describe();
 }
 
 // The MCP notice reaches the Agent UI marked as a warning with its translation key, as the

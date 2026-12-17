@@ -8,6 +8,12 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Qwen4 on Loom is the default where Loom runs and fits.** `gaia init`
+  picks `Qwen4-35B-A3B-Loom`, Qwen4 compiled for AMD's Loom runtime and
+  writing about 1.6 times as fast, on a PC whose Lemonade (2026.50.10+) runs Loom and has
+  ~49 GB to spare beside other apps, such as a 128 GB Strix Halo. Elsewhere
+  the pick is unchanged, and it is never offered where Lemonade reports no
+  Loom backend.
 - **`GET /health` reports `active_runs`.** The number of turns running or
   waiting on an answer, so GAIA's background service never restarts the agent
   on another program in the middle of someone's answer.
@@ -31,6 +37,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Changed
 
+- **A chat unused for 15 minutes stops its MCP servers.** Every chat starts its
+  own copy of each MCP server and kept them running until the session ended.
+  Both agent programs now stop them once the chat has gone 15 minutes without a
+  turn (`GAIA_MCP_IDLE_SECONDS`, in seconds), which frees their memory, and the
+  next call to one of their tools starts its server again. Anything a server
+  held only in memory, such as an open browser page, is gone by then.
 - **A project's Claude Code skills load only in a folder you trust.** In an
   untrusted folder the agent leaves out its `.claude/skills` and ignores the
   plugins its `.claude/settings.json` or `settings.local.json` turns on, and
@@ -43,6 +55,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
   still sends a script that works on a small CSV to `file_read` first, but no
   longer refuses a command that prints the table beside other files, or one that
   checks a table written earlier in the same turn.
+- **Developer mode runs only on `fireworks.deepseek-v4p1-flash`.** Fireworks no
+  longer serves `fireworks.deepseek-v4-pro-0813`, so the model gate drops it.
+- **Cloud runs on `fireworks.hy4-flash` until you pick another model.** It
+  matched DeepSeek V4.1 Flash on GAIA's agent task benchmark at a fraction of
+  the cost, so it now leads the recommended Fireworks models, and gaiacpp's
+  `--provider fireworks` uses it when no model is named.
 
 ### Fixed
 

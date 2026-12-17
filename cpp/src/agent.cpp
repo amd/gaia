@@ -2631,7 +2631,7 @@ std::string clippedArgs(const json& args) {
 
 namespace {
 // A tool's own deadline cut to the time left, less the room kept for the closing answer. Only the
-// tools whose units are known: bash_execute's timeout_ms (default 30 s), and wait_for_condition's
+// tools whose units are known: bash_execute's timeout_ms (default 120 s), and wait_for_condition's
 // and index_codebase's timeout in seconds (default 120 s each). A default counts as given, so a
 // tool left at its default can't run past the limit either. Any other tool's arguments are untouched.
 json withinTimeLimit(const std::string& tool, const json& args,
@@ -2659,7 +2659,7 @@ json withinTimeLimit(const std::string& tool, const json& args,
     };
     json out = args;
     if (shell) {
-        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(30000));
+        const auto given = seconds(out.contains("timeout_ms") ? out["timeout_ms"] : json(120000));
         if (given && *given > leftSec * 1000) out["timeout_ms"] = static_cast<long long>(leftSec * 1000);
     } else {
         const auto given = seconds(out.contains("timeout") ? out["timeout"] : json(120));
@@ -2956,10 +2956,15 @@ json Agent::callMcpTool(const std::string& serverName, const std::string& toolNa
     if (cancelRequested()) {
         return stoppedResult(MCPCancelledError("MCP tool call cancelled before reconnecting to '" + serverName + "'."));
     }
-    console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
+    if (!pausedMcpServers_.count(serverName)) {
+        console_->printWarning("MCP server '" + serverName + "' disconnected -- attempting reconnect");
+    }
 
     // Reconnect once and retry
     if (!reconnectMcpServer(serverName)) {
+        if (cancelRequested()) {
+            return stoppedResult(MCPCancelledError("MCP tool call cancelled while starting '" + serverName + "' again."));
+        }
         return json{{"error", "MCP server '" + serverName + "' disconnected and reconnect failed"}};
     }
 
@@ -2982,21 +2987,24 @@ bool Agent::reconnectMcpServer(const std::string& name) {
         debugMode = config_.debug;
     }
 
-    // Drop the old (dead) client
-    mcpClients_.erase(name);
+    // A paused server stays known until it is back, so a failed start can be tried again; a lost one frees its name.
+    const bool paused = pausedMcpServers_.count(name) > 0;
+    if (!paused) mcpClients_.erase(name);
 
     try {
         auto client = std::make_unique<MCPClient>(
             MCPClient::fromConfig(name, cfgIt->second, 30, debugMode));
+        client->setCancelCheck([this] { return cancelRequested(); });
         if (!client->connect()) {
+            if (cancelRequested()) return false;  // stopped, not failed
             console_->printError("MCP reconnect failed for '" + name + "': " + client->lastError());
             return false;
         }
-        client->setCancelCheck([this] { return cancelRequested(); });
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
-        mcpClients_.emplace(name, std::move(client));
-        console_->printInfo("Reconnected to MCP server '" + name + "'");
+        mcpClients_[name] = std::move(client);
+        pausedMcpServers_.erase(name);
+        if (!paused) console_->printInfo("Reconnected to MCP server '" + name + "'");
         return true;
     } catch (const std::exception& e) {
         console_->printError("MCP reconnect exception for '" + name + "': " + e.what());
@@ -3015,7 +3023,26 @@ void Agent::dropMcpServerTools(const std::string& name) {
     if (!gone.empty()) rebuildSystemPrompt();
 }
 
+std::vector<std::string> Agent::pauseMcpServers() {
+    std::vector<std::string> stopped;
+    for (const auto& [name, client] : mcpClients_) {
+        const auto config = mcpServerConfigs_.find(name);
+        if (config == mcpServerConfigs_.end() || !config->second.contains("command") || !client->isConnected()) continue;
+        client->disconnect();
+        pausedMcpServers_.insert(name);
+        stopped.push_back(name);
+    }
+    return stopped;
+}
+
+MCPClient* Agent::mcpClient(const std::string& name) {
+    if (pausedMcpServers_.count(name)) reconnectMcpServer(name);
+    const auto it = mcpClients_.find(name);
+    return it == mcpClients_.end() ? nullptr : it->second.get();
+}
+
 void Agent::disconnectMcpServer(const std::string& name) {
+    pausedMcpServers_.erase(name);
     auto it = mcpClients_.find(name);
     if (it != mcpClients_.end()) {
         it->second->disconnect();
@@ -3029,6 +3056,7 @@ void Agent::disconnectAllMcp() {
         client->disconnect();
     }
     mcpClients_.clear();
+    pausedMcpServers_.clear();
     std::set<std::string> servers;
     for (const auto& [name, config] : mcpServerConfigs_) servers.insert(name);
     for (const auto& name : servers) dropMcpServerTools(name);
@@ -3038,10 +3066,7 @@ void Agent::disconnectAllMcp() {
 // a server with hundreds of resources adds two tools, not hundreds.
 void Agent::registerMcpResourceTools() {
     if (tools_.hasTool("list_mcp_resources")) return;
-    auto serverArg = [this](const json& a) -> MCPClient* {
-        auto it = mcpClients_.find(a.value("server", ""));
-        return it == mcpClients_.end() ? nullptr : it->second.get();
-    };
+    auto serverArg = [this](const json& a) { return mcpClient(a.value("server", "")); };
     auto servers = [this] {
         std::string s;
         for (const auto& [n, c] : mcpClients_) {
@@ -3086,10 +3111,7 @@ void Agent::registerMcpResourceTools() {
 
 void Agent::registerMcpPromptTools() {
     if (tools_.hasTool("list_mcp_prompts")) return;
-    auto serverArg = [this](const json& a) -> MCPClient* {
-        auto it = mcpClients_.find(a.value("server", ""));
-        return it == mcpClients_.end() ? nullptr : it->second.get();
-    };
+    auto serverArg = [this](const json& a) { return mcpClient(a.value("server", "")); };
 
     ToolInfo list;
     list.name = "list_mcp_prompts";
@@ -4139,12 +4161,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return true;
     };
 
-    // Compact first-reply-thinking models (e.g. Qwen3.5-2B) skip update_plan inside a long
-    // tool-calling system prompt, yet classify & decompose multi-step requests accurately in
-    // ~0.5s with a tiny non-thinking JSON call (routed to a spare KV slot on llama-server).
-    // Seeding the plan before Step 1 shows the checklist immediately and lets Step 1 skip
-    // slow thinking, improving both speed and answer structure with zero false positives on
-    // simple requests.
+    // Models often skip update_plan inside a long tool prompt (DeepSeek V4.1 on Venice: 1 in 11
+    // multi-step turns), yet a tiny non-thinking JSON call sorts multi-step from simple in ~0.5s.
     auto countWords = [](const std::string& s) {
         size_t words = 0;
         bool inWord = false;
@@ -4155,9 +4173,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         return words;
     };
-    if (knownThinkFirstReply(cfg.modelId) && cfg.useNativeToolCalls() && stepsLimit > 1 &&
+    // Only where thinking can be turned off: elsewhere a reasoning model can spend the 140 tokens thinking.
+    const auto stageCheckFits = [&] {
+        const std::string provider = resolveCloudProvider(cfg);
+        return provider.empty() || provider == "venice";
+    };
+    if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4) {
+        countWords(userInput) >= 4 && stageCheckFits()) {
         try {
             if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
             json gateReq = {
@@ -4165,7 +4188,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 {"stream", false},
                 {"max_tokens", 140},
                 {"temperature", 0.0},
-                {"chat_template_kwargs", {{"enable_thinking", false}}},
                 {"response_format", {{"type", "json_object"}}},
                 {"messages",
                  json::array({
@@ -4173,7 +4195,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                       {"content",
                        "Decide if the user's request is a multi-step task needing 3 or more tool calls "
                        "(e.g. researching and comparing/analyzing, inspecting code and fixing/summarizing, "
-                       "multi-part research + synthesis) OR a simple request (direct question, explanation, math, "
+                       "multi-part research + synthesis, operating an app on the computer: open it, find something, "
+                       "then click, type or draw) OR a simple request (direct question, explanation, math, "
                        "greeting, creative writing, saving a memory, or a single quick lookup like weather/price). "
                        "Reply with JSON only: {\"stages\": null} for simple/1-step requests, or "
                        "{\"stages\": [\"stage 1\", \"stage 2\", ...]} with 2 to 4 short plain-word stages "
@@ -4195,6 +4218,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "assistant"},
                       {"content",
                        R"({"stages": ["Look up ETH and SOL prices and trends", "Compare momentum and key factors", "Give a clear verdict"]})"}},
+                     {{"role", "user"}, {"content", "Open Notes on my Mac and make a new note with my grocery list."}},
+                     {{"role", "assistant"},
+                      {"content", R"({"stages": ["Open Notes", "Create the note and type the list", "Check the note saved"]})"}},
                      {{"role", "user"},
                       {"content", "Find where auth tokens are checked in this repo and summarize how it works."}},
                      {{"role", "assistant"},
@@ -4203,6 +4229,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                      {{"role", "user"}, {"content", userInput}},
                  })},
             };
+            const std::string provider = resolveCloudProvider(cfg);
+            if (provider.empty()) gateReq["chat_template_kwargs"] = {{"enable_thinking", false}};
+            // Left at its default, DeepSeek on Venice reasons for tens of seconds before the JSON.
+            if (provider == "venice") gateReq["reasoning_effort"] = "none";
             const int gateTimeout =
                 requestTimeout_ ? std::clamp(requestTimeout_(), 1, 30) : 30;
             const std::string gateRaw = lemonade_.chatCompletions(gateReq, gateTimeout);
@@ -4210,7 +4240,11 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (gateJson.contains("choices") && gateJson["choices"].is_array() && !gateJson["choices"].empty()) {
                 const auto& msg = gateJson["choices"][0]["message"];
                 if (msg.contains("content") && msg["content"].is_string()) {
-                    const json parsedGate = json::parse(msg["content"].get<std::string>());
+                    std::string gateText = stripReasoning(msg["content"].get<std::string>());
+                    if (const std::string object = extractFirstJsonObject(gateText); !object.empty()) {
+                        gateText = object;
+                    }
+                    const json parsedGate = json::parse(gateText);
                     if (parsedGate.is_object() && parsedGate.contains("stages") && parsedGate["stages"].is_array()) {
                         for (const auto& entry : parsedGate["stages"]) {
                             if (!entry.is_string()) continue;

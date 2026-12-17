@@ -20,6 +20,7 @@
 #include "gaia/types.h"
 #include "gaia/security.h"
 #include "path_utils.h"
+#include "text_regex.h"
 #include "text_util.h"
 
 namespace fs = std::filesystem;
@@ -1285,9 +1286,7 @@ bool MemoryStore::asksToChangeMemory(const std::string& userText) {
 bool MemoryStore::asksToStore(const std::string& userText) {
     // Python's _STORAGE_REQUEST: the verb opens a clause or follows "can you", so "what do you
     // remember?" asks nothing, and "save it as out.md" is file work, not a memory.
-    static const std::regex request(
-        R"((?:^|[.!?,;:]\s*|\b(?:and|also|please|pls|then|ok|okay|now|so|just)\s+)"
-        R"(|\b(?:can|could|would|will)\s+you\s+|\b(?:want|need)\s+you\s+to\s+))"
+    static const std::string ask =
         R"((?:please\s+)?)"
         R"((?:remember|memori[sz]e|don'?t\s+forget|remind\s+me)"
         R"(|(?:save|store)\b(?![^.?!]{0,60}?(?:\w\.[a-z0-9]{2,5}\b)"
@@ -1295,7 +1294,11 @@ bool MemoryStore::asksToStore(const std::string& userText) {
         R"(|keep\s+(?:it|this|that|them|track|a\s+note|in\s+mind))"
         R"(|learn\s+(?:it|this|that|about\s+me)|make\s+a\s+note)"
         R"(|note\s+(?:down|this|that|it)|write\s+(?:it|this|that)\s+down)"
-        R"(|log\s+(?:it|this|that)|add\b[^.?!]{0,40}\bmemory)\b)",
+        R"(|log\s+(?:it|this|that)|add\b[^.?!]{0,40}\bmemory)\b)";
+    static const std::regex opening(ask, std::regex::icase);
+    static const std::regex later = gaia::detail::longTextRegex(
+        R"((?:[.!?,;:]\s*|\b(?:and|also|please|pls|then|ok|okay|now|so|just)\s+)"
+        R"(|\b(?:can|could|would|will)\s+you\s+|\b(?:want|need)\s+you\s+to\s+))" + ask,
         std::regex::icase);
     std::string text = userText;
     for (const char* curly : {"\xE2\x80\x99", "\xE2\x80\x98"}) {
@@ -1303,7 +1306,7 @@ bool MemoryStore::asksToStore(const std::string& userText) {
             text.replace(at, 3, "'");
         }
     }
-    return std::regex_search(text, request);
+    return std::regex_search(text, opening, std::regex_constants::match_continuous) || std::regex_search(text, later);
 }
 
 namespace {
@@ -2137,7 +2140,8 @@ void MemoryStore::registerTools(ToolRegistry& registry, std::function<std::strin
         const std::string request = said();
         if (asksToStore(request)) return false;
         std::lock_guard<std::mutex> lock(refusedSaves->mutex);
-        if (std::regex_search(request, yes) && gaia::detail::splitNonEmpty(oneLine(request), ' ').size() <= 4) {
+        if (std::regex_search(request, yes, std::regex_constants::match_continuous) &&
+            gaia::detail::splitNonEmpty(oneLine(request), ' ').size() <= 4) {
             const std::set<std::string> words = contentStems(fact);
             for (const auto& [askedIn, refused] : refusedSaves->items) {
                 if (askedIn == request) continue;  // the yes must come in a later message

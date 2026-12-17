@@ -29,7 +29,7 @@
     {"id": "skills", "saves_mb": 0, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-skills"]},
     {"id": "media", "saves_mb": 0, "applies_to": ["gaiapy"], "loads_embedder_on": [], "gaiacpp_flags_when_off": []},
     {"id": "helpers", "saves_mb": 0, "applies_to": ["gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--max-helpers", "0"]},
-    {"id": "full_model_server", "saves_mb": 1090, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": []}
+    {"id": "full_model_server", "saves_mb": 1090, "applies_to": ["gaiapy", "gaiacpp"], "loads_embedder_on": [], "gaiacpp_flags_when_off": ["--no-full-model-server"]}
   ],
   "modes": {
     "light": {"memory": false, "document_search": false, "image_reading": false, "web": true, "skills": false, "media": false, "helpers": false, "full_model_server": false},

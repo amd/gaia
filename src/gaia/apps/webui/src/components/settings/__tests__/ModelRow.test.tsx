@@ -9,7 +9,7 @@ import type { ProviderModel } from '../../../types';
 
 const FLASH: ProviderModel = {
     id: 'fireworks.deepseek-v4p1-flash', context_length: null, downloaded: true, labels: [],
-    rank: 1, note: 'best overall, fastest', evidence: '14/14 tasks · quality 4.92/5 · $0.10 per 14-task run',
+    rank: 1, note: 'fastest', evidence: '14/14 tasks · quality 4.92/5 · $0.10 per 14-task run',
 };
 
 function renderRow(model: ProviderModel = FLASH) {
@@ -32,14 +32,14 @@ describe('ModelRow recommendation', () => {
 
     it('shows the rank note and measurement in English', () => {
         renderRow();
-        expect(seen(document.querySelector('.model-badge.is-rank')!)).toBe('#1 best overall, fastest');
+        expect(seen(document.querySelector('.model-badge.is-rank')!)).toBe('#1 fastest');
         expect(screen.getByText(/^Measured:/).textContent).toContain('14/14 tasks · quality 4.92/5 · $0.10 per 14-task run');
     });
 
     it('translates the rank note and measurement in Arabic', () => {
         useChatStore.setState({ locale: 'ar' });
         renderRow();
-        expect(seen(document.querySelector('.model-badge.is-rank')!)).toContain('#1 الأفضل إجمالًا والأسرع');
+        expect(seen(document.querySelector('.model-badge.is-rank')!)).toContain('#1 الأسرع');
         const measured = seen(document.querySelectorAll('.model-row-meta')[0]);
         expect(measured).toContain('القياس: 14/14 مهمة · الجودة 4.92/5 · $0.10 لكل تشغيل من 14 مهمة');
     });

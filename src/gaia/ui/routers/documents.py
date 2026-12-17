@@ -74,7 +74,7 @@ router = APIRouter(tags=["documents"])
 class IndexProgressResponse(WireModel):
     """How far a running index has got."""
 
-    phase: Literal["reading", "embedding"]
+    phase: Literal["starting", "reading", "embedding"]
     done: int
     total: Optional[int]
 
