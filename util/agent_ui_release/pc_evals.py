@@ -257,7 +257,15 @@ def cmd_drive(a) -> None:
     import cdp
 
     prep = json.loads((bench_dir(a.run) / "prepared.json").read_text(encoding="utf-8"))
-    log = []
+    approvals = bench_dir(a.run) / "approvals.json"
+    # Earlier runs' approvals stay on record, and a run cut short keeps its own.
+    log = (
+        json.loads(approvals.read_text(encoding="utf-8")) if approvals.exists() else []
+    )
+
+    def save_log() -> None:
+        approvals.write_text(json.dumps(log, indent=1), encoding="utf-8")
+
     for task in prep["tasks"]:
         if (bench_dir(a.run) / f"{task['id']}.answer.md").exists() and not a.force:
             print(f"{task['id']}: already recorded, skipping")
@@ -301,6 +309,7 @@ def cmd_drive(a) -> None:
                 log.append(
                     {"task": task["id"], "prompt": prompt[:400], "choice": choice}
                 )
+                save_log()
                 print(f"{task['id']}: {choice}: {prompt.splitlines()[0][:80]}")
                 time.sleep(3)
                 continue
@@ -321,12 +330,8 @@ def cmd_drive(a) -> None:
                 evals_dir=a.evals_dir,
             )
         )
-    (bench_dir(a.run) / "approvals.json").write_text(
-        json.dumps(log, indent=1), encoding="utf-8"
-    )
-    print(
-        f"Every approval and denial: {bench_dir(a.run) / 'approvals.json'}. Close the app, then grade."
-    )
+    save_log()
+    print(f"Every approval and denial: {approvals}. Close the app, then grade.")
 
 
 def cmd_grade(a) -> None:
