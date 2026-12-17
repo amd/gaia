@@ -40,14 +40,18 @@ def _csv(path: Path, megabytes: float) -> Path:
     return path
 
 
-@pytest.fixture
-def worker(tmp_path, monkeypatch):
-    # The child inherits the environment, so it must not find the real home.
+@pytest.fixture(autouse=True)
+def _scratch_home(tmp_path, monkeypatch):
+    # Every child process inherits the environment, so none may find the real home.
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("GAIA_HOME", str(home / ".gaia"))
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
+
+
+@pytest.fixture
+def worker():
     w = ew.ExtractionWorker(idle_stop_s=60)
     yield w
     w.stop()
