@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "support/mock_llm_server.h"
+#include "support/recording_console.h"
 #include "support/wait_until.h"
 
 using namespace gaia;
@@ -1066,25 +1067,142 @@ TEST(AgentStreaming, AStreamThatOpensWithAToolCallStillTimesItsFirstWord) {
     EXPECT_LE(call["ttft_s"].get<double>(), call["wall_s"].get<double>() + 0.001);
 }
 
-TEST(AgentStreaming, AReplyCutOffInItsReasoningSaysSoAndIsNotRetried) {
+namespace {
+// A streamed reply that reasons until the reply limit with no answer, as Gemma did on a short
+// message of unreadable characters.
+std::string thoughtToTheLimit() {
+    return sse({delta({{"reasoning_content", "Let me think about this at length"}}),
+                delta({{"reasoning_content", " and then some"}}, "length")});
+}
+}  // namespace
+
+// Issue #10937: the same request, thought through the same way, ends the same way; once more with
+// extended reasoning off answers in seconds. One retry, and the user sees it happen.
+TEST(AgentStreaming, AReplyCutOffInItsReasoningIsAskedOnceMoreWithoutThinking) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
-    mock.pushSseStream(sse({delta({{"reasoning_content", "Let me think about this at length"}}),
-                            delta({{"reasoning_content", " and then some"}}, "length")}));
+    mock.pushSseStream(thoughtToTheLimit());
+    mock.pushSseStream(sse({delta({{"content", "I can't read that; what did you mean?"}}, "stop")}));
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.llmRetries = 3;
     cfg.maxTokens = 4096;
     ResilienceAgent agent(cfg);
+    auto* console = bench::RecordingConsole::attach(agent);
+    agent.initForTest();
+    json r = agent.processQuery("\xE2\x80\x8D\xE2\x80\x8F\xE2\x80\x8D\xE2\x80\x8F");
+
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["result"], "I can't read that; what did you mean?");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_FALSE(json::parse(bodies[0]).contains("chat_template_kwargs")) << "Gemma runs in its own mode first";
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    EXPECT_EQ(json::parse(bodies[1])["messages"], json::parse(bodies[0])["messages"])
+        << "the same request, not a nudge the model has to reason about";
+    const auto infos = console->infos();
+    EXPECT_NE(std::find(infos.begin(), infos.end(), "Trying again without extended reasoning"), infos.end());
+}
+
+TEST(AgentStreaming, AShortRequestThatOnlyDrawsReasoningTwiceIsOneToRephrase) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thoughtToTheLimit());
+    mock.pushSseStream(thoughtToTheLimit());
+    mock.pushSseStream(thoughtToTheLimit());  // never asked for
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.llmRetries = 3;
+    cfg.maxTokens = 4096;
+    cfg.replyLimitRemedy = "Break the request into smaller steps";
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("\xE2\x80\x8D\xE2\x80\x8F\xE2\x80\x8D\xE2\x80\x8F");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    const std::string why = r["result"].get<std::string>();
+    EXPECT_EQ(why.rfind("The model couldn't make sense of that message", 0), 0u) << why;
+    EXPECT_NE(why.find("reply limit of 4096 tokens"), std::string::npos) << why;
+    EXPECT_NE(why.find("even without extended reasoning"), std::string::npos) << why;
+    EXPECT_NE(why.find("Try rephrasing it."), std::string::npos) << why;
+    EXPECT_EQ(why.find("smaller steps"), std::string::npos) << "a one-line request has no steps to break: " << why;
+    EXPECT_EQ(mock.requestCount(), 2) << "one retry without thinking, then the turn ends";
+}
+
+TEST(AgentStreaming, ALongRequestThatOnlyDrawsReasoningKeepsTheSmallerStepsAdvice) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thoughtToTheLimit());
+    mock.pushSseStream(thoughtToTheLimit());
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.maxTokens = 4096;
+    cfg.replyLimitRemedy = "Break the request into smaller steps";
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    std::string request;
+    for (int i = 0; i < 60; ++i) request += "Then compare the quarterly figures and explain each change. ";
+    json r = agent.processQuery(request);
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    const std::string why = r["result"].get<std::string>();
+    EXPECT_EQ(why.rfind("The model reached its reply limit of 4096 tokens", 0), 0u) << why;
+    EXPECT_NE(why.find("its reasoning used the whole limit, even without extended reasoning"), std::string::npos) << why;
+    EXPECT_NE(why.find("Break the request into smaller steps or ask for a shorter answer."), std::string::npos) << why;
+    EXPECT_EQ(why.find("make sense"), std::string::npos) << why;
+    EXPECT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+// With thinking already off there is nothing to turn off: the turn ends on the first such reply.
+TEST(AgentStreaming, AModelRunWithThinkingOffIsNotAskedAgainWithoutIt) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(thoughtToTheLimit());
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    cfg.modelId = "Qwen3.5-4B-GGUF";  // runs with thinking off
+    cfg.maxTokens = 4096;
+    ResilienceAgent agent(cfg);
     agent.initForTest();
     json r = agent.processQuery("go");
 
-    EXPECT_EQ(r["status"], "error");
-    const std::string why = r["result"].get<std::string>();
-    EXPECT_NE(why.find("reply limit of 4096 tokens"), std::string::npos) << why;
-    EXPECT_NE(why.find("reasoning used the whole limit"), std::string::npos) << why;
-    EXPECT_NE(why.find("--max-tokens"), std::string::npos) << why;
+    EXPECT_EQ(r["status"], "error") << r.dump();
     EXPECT_EQ(mock.requestCount(), 1) << "sending the same request again would hit the same limit";
+}
+
+// A reply that is not streamed, or one nobody watches, reaches the same retry.
+TEST(AgentResilience, AnUnstreamedReplyCutOffInItsReasoningIsAskedOnceMoreWithoutThinking) {
+    bench::MockLlmServer mock;
+    const std::string thought =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning_content":"thinking"}}]})";
+    mock.pushResponse(thought);
+    mock.pushResponse(answer("Here it is."));
+    ResilienceAgent agent(cfgFor(mock));
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["result"], "Here it is.");
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+}
+
+TEST(AgentResilience, AnUnstreamedShortRequestThatOnlyDrawsReasoningTwiceIsOneToRephrase) {
+    bench::MockLlmServer mock;
+    const std::string thought =
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning_content":"thinking"}}]})";
+    mock.pushResponses(thought, 4);
+    AgentConfig cfg = cfgFor(mock);
+    cfg.stepBudgetNotices = false;  // no closing call: the stop message itself is under test
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    const std::string why = r["result"].get<std::string>();
+    EXPECT_EQ(why.rfind("The model couldn't make sense of that message", 0), 0u) << why;
+    EXPECT_NE(why.find("even without extended reasoning"), std::string::npos) << why;
+    EXPECT_EQ(mock.requestCount(), 2) << "one retry without thinking, then the turn ends";
 }
 
 namespace {
@@ -1107,7 +1225,8 @@ TEST(AgentStreaming, AReplyLimitAfterWorkSaysWhatWasDoneAndOffersARemedyTheSurfa
     mock.pushSseStream(sse({delta(callDelta, "tool_calls")}));
     const std::string thinking = sse({delta({{"reasoning_content", "Thinking at great length"}}, "length")});
     mock.pushSseStream(thinking);
-    mock.pushSseStream(thinking);  // the closing answer runs out too
+    mock.pushSseStream(thinking);  // the retry without thinking runs out too
+    mock.pushSseStream(thinking);  // and so does the closing answer
     AgentConfig cfg = cfgFor(mock);
     cfg.streaming = true;
     cfg.modelId = "Qwen3.6-35B-A3B-GGUF";  // a reasoning model keeps its full limit
@@ -1125,14 +1244,19 @@ TEST(AgentStreaming, AReplyLimitAfterWorkSaysWhatWasDoneAndOffersARemedyTheSurfa
     EXPECT_EQ(why.rfind("The model reached its reply limit of 16384 tokens", 0), 0u) << why;
     EXPECT_EQ(why.find("LLM error"), std::string::npos) << "the server answered; the model ran out: " << why;
     EXPECT_NE(why.find("Break the request into smaller steps or ask for a shorter answer."), std::string::npos) << why;
+    EXPECT_EQ(why.find("make sense"), std::string::npos) << "a tool ran, so the request was read: " << why;
     EXPECT_EQ(why.find("--max-tokens"), std::string::npos) << why;
     EXPECT_EQ(why.find("--ctx-size"), std::string::npos) << why;
     EXPECT_NE(why.find("Before it stopped, this turn had already:\n- Run add"), std::string::npos) << why;
     ASSERT_EQ(agent.executed.size(), 1u);
     const auto bodies = mock.receivedBodies();
-    ASSERT_EQ(bodies.size(), 3u);
+    ASSERT_EQ(bodies.size(), 4u);
     EXPECT_EQ(json::parse(bodies[1])["max_tokens"], 16384);
-    EXPECT_LE(json::parse(bodies[2])["max_tokens"].get<int>(), 4096)
+    EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", true}}));
+    EXPECT_EQ(json::parse(bodies[2])["chat_template_kwargs"], (json{{"enable_thinking", false}}))
+        << "once more without thinking before the turn ends on the limit";
+    EXPECT_LE(json::parse(bodies[2])["max_tokens"].get<int>(), 4096) << "and never at the full limit";
+    EXPECT_LE(json::parse(bodies[3])["max_tokens"].get<int>(), 4096)
         << "a second full-size try after the limit costs minutes more";
 }
 
@@ -3065,8 +3189,9 @@ TEST(AgentResilience, CutOffsSpreadOutBetweenWorkingToolsNeverEndTheTask) {
 }
 
 
-// Unattended, a streamed reply that reasoned to the reply limit is asked again, as a non-streamed
-// one is; with someone watching it ends the turn as before.
+// A streamed reply that reasoned to the reply limit is asked for once more with thinking off,
+// watched or not. Unattended, the run then keeps asking, as a non-streamed one does; with someone
+// watching it ends the turn after that one retry.
 TEST(AgentReasoningBudget, AHeadlessRunAsksAgainAfterAStreamedCutOff) {
     for (const bool headless : {true, false}) {
         bench::MockLlmServer mock;
@@ -3075,6 +3200,7 @@ TEST(AgentReasoningBudget, AHeadlessRunAsksAgainAfterAStreamedCutOff) {
         for (int i = 0; i < 4; ++i) cut += "data: " + delta({{"reasoning_content", std::string(500, 'r')}}).dump() + "\n\n";
         cut += "data: " + delta(json::object(), "length").dump() + "\n\ndata: [DONE]\n\n";
         mock.pushSseStream(cut);
+        mock.pushSseStream(cut);  // the retry without thinking runs out too
         mock.pushSseStream(reasoningThen(0, "Acted."));
         AgentConfig cfg = cfgFor(mock);
         cfg.streaming = true;
@@ -3082,12 +3208,17 @@ TEST(AgentReasoningBudget, AHeadlessRunAsksAgainAfterAStreamedCutOff) {
         ResilienceAgent agent(cfg);
         agent.initForTest();
         json r = agent.processQuery("go");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_GE(bodies.size(), 2u);
+        EXPECT_EQ(json::parse(bodies[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+        EXPECT_EQ(json::parse(bodies[1])["messages"], json::parse(bodies[0])["messages"]) << "no nudge yet";
         if (headless) {
             EXPECT_EQ(r["result"], "Acted.") << r.dump();
-            EXPECT_NE(lastUserText(mock.receivedBodies()[1]).find("hit the length limit"), std::string::npos);
+            ASSERT_EQ(bodies.size(), 3u);
+            EXPECT_NE(lastUserText(bodies[2]).find("hit the length limit"), std::string::npos);
         } else {
             EXPECT_EQ(r["status"], "error") << r.dump();
-            EXPECT_EQ(mock.requestCount(), 1);
+            EXPECT_EQ(mock.requestCount(), 2);
         }
     }
 }

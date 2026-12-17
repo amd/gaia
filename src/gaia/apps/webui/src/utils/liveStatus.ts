@@ -221,7 +221,5 @@ export function localizeLiveStatus(t: Translate, label: string): string {
     if (label === 'Downloaded the speech model') return t('live.speechModelDoneNoSize');
     m = /^Downloading (\S+)$/.exec(label);
     if (m) return t('live.downloadingModel', { model: m[1] });
-    m = /^Undo may not work for this turn: (\S+) doesn't record file changes yet\.$/.exec(label);
-    if (m) return t('turnChanges.nativeNoUndo', { name: m[1] });
     return label;
 }

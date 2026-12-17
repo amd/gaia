@@ -1700,32 +1700,14 @@ async function withNativeWrite(page: Page): Promise<void> {
 }
 
 for (const locale of ['ar', 'en']) {
-    test(`a gaiacpp turn that wrote a file says undo is not available (${locale})`, async ({ page }) => {
+    test(`a gaiacpp turn that wrote a file shows no undo area at all (${locale})`, async ({ page }) => {
         await open(page, `#${ANSWER_SESSION}`, locale, withNativeWrite);
-        const note = page.locator('.msg-assistant .turn-changes.is-unavailable');
-        await expect(note).toBeVisible();
-        await expect(note).toContainText(locale === 'ar' ? 'سريع وخفيف' : 'Fast and light');
-        await shot(page, `native-no-undo-chip-${locale}`);
-        await note.locator('.quiet-note-chip').click();
-        await expect(note.locator('.quiet-note-detail')).toContainText(locale === 'ar' ? 'لا يسجّل' : "doesn't record");
+        await expect(page.locator('.msg-assistant')).toBeVisible();
+        await nextFrames(page);
+        await expect(page.locator('.msg-assistant .turn-changes')).toHaveCount(0);
         await expect(page.locator('.msg-assistant .turn-changes-btn')).toHaveCount(0);
-        if (locale === 'ar') expect(await untranslated(page, '.turn-changes')).toEqual([]);
         await shot(page, `native-no-undo-${locale}`);
         expect(await audit(page)).toEqual([]);
-    });
-
-    test(`the same turn on the Python agent has no such line (${locale})`, async ({ page }) => {
-        // The line waits on this answer, so its absence is only checked once it has arrived.
-        const asked = page.waitForResponse((res) => new URL(res.url()).pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`);
-        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
-            await withNativeWrite(p);
-            await p.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/capabilities`, (route) =>
-                route.fulfill({ json: { session_id: ANSWER_SESSION, agent_type: 'gaia', skills: [], program: 'gaiapy', tools: [] } }));
-        });
-        await expect(page.locator('.msg-assistant')).toBeVisible();
-        await asked;
-        await nextFrames(page);
-        await expect(page.locator('.turn-changes.is-unavailable')).toHaveCount(0);
     });
 }
 

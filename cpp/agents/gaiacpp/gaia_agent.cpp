@@ -851,6 +851,11 @@ void GaiaAgent::registerTools() {
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
+        // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
+        const FileSearchScope searchScope =
+            tool.name == "file_search" && args.contains("pattern") && args["pattern"].is_string()
+                ? fileSearchScope(".", args["pattern"].get<std::string>())
+                : FileSearchScope{};
         if (isShellTool(tool.name)) {
             why = ws->noFolderRefusal();
             if (why.empty() && tool.name == "wait_for_condition" && args.contains("working_directory") &&
@@ -981,6 +986,8 @@ void GaiaAgent::registerTools() {
                     why = repeatedCommandRefusal(advised, earlier);
                 }
             }
+        } else if (searchScope.absolutePattern) {
+            why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search";
             why = openOutside([&] {

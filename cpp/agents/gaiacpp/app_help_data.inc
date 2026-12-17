@@ -916,7 +916,9 @@ constexpr SectionEntry kSections[] = {
          "  tool call (\"I'll check the forecast first\") appear in full above it. Click\n"
          "  the line for a card of the steps so far, one row each, with the running one\n"
          "  last and thinking shown as \"Thought for 3s\". An error, a warning or an offer\n"
-         "  to download a model never hides behind the line.\n"
+         "  to download a model never hides behind the line. If a local model spends a\n"
+         "  whole reply thinking without answering, the line reads \"Trying again without\n"
+         "  extended reasoning\" while GAIA asks it once more with thinking off.\n"
          "- **On a longer job** GAIA first lists the stages it will go through, two to\n"
          "  five short lines in its own words (\"Get the price\", \"Check market signals\",\n"
          "  \"Weigh the evidence\"), and ticks each one off as it finishes. The list stays\n"
@@ -930,14 +932,14 @@ constexpr SectionEntry kSections[] = {
          "  \"failed\" at the end of its row and why when you open it. **Details** under\n"
          "  the output shows the tool's name, its raw arguments and, for a command, the\n"
          "  folder it ran in and its exit code.\n"
-         "- **Once the answer is in**, the whole turn folds into one muted line above it\n"
-         "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
-         "  card, with the notes and steps. A turn with stages opens to its stages, all",
+         "- **Once the answer is in**, the whole turn folds into one muted line above it",
      "",
      ""},
     {"agent_ui",
      "Chatting with GAIA \342\200\272 While GAIA works \342\200\272 The timeline, step by step",
-     "  ticked off. Reopened chats show it folded too. A turn that failed, was\n"
+     "  (\"Ran 30 commands, read 8 files, 1 failed \302\267 2m 10s\") that opens to the same\n"
+         "  card, with the notes and steps. A turn with stages opens to its stages, all\n"
+         "  ticked off. Reopened chats show it folded too. A turn that failed, was\n"
          "  stopped or was cut off stays open, so you can see what happened, and a\n"
          "  stopped turn marks the stage it reached and shows its steps.\n"
          "  Reasoning folds to \"Thought for 8s\".",
@@ -1353,6 +1355,11 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Chatting with GAIA \342\200\272 Long responses \342\200\272 When the model thinks without answering",
+     "If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.",
+     "",
+     ""},
+    {"agent_ui",
      "Chatting with GAIA \342\200\272 Long responses \342\200\272 If the PC sleeps mid-reply",
      "**If the PC sleeps mid-reply** (S3 sleep or hibernation), that time doesn't count toward this limit, the model-stall check, a running tool's time limit or the retry budget, so the reply isn't cut off the moment the PC wakes. A local model and a running tool pick up where they left off. A hosted model's connection may have dropped during the sleep; that is handled like any other dropped connection. A model that stays silent after the PC wakes is still caught. Modern Standby, the sleep most current Windows laptops use, counts as running time.",
      "",
@@ -1740,9 +1747,8 @@ constexpr SectionEntry kSections[] = {
          "**Undo all** in the session panel's Changes section.\n"
          "\n"
          "Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file\n"
-         "changes yet, so under an answer whose turn wrote a file or ran a command it\n"
-         "shows one line, \"Undo isn't available on Fast and light\", in place of the two\n"
-         "buttons. For the same kind of reason, **Context & performance** says that Fast\n"
+         "changes yet, so its answers show no Undo or Review changes buttons. For the\n"
+         "same kind of reason, **Context & performance** says that Fast\n"
          "and light doesn't report what fills its context, unless Lemonade counted its\n"
          "requests: then it shows Lemonade's own count.\n"
          "\n"

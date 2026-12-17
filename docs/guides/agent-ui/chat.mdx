@@ -63,7 +63,9 @@ One quiet line with GAIA's eyes says what it is doing now, opens to a card of it
   tool call ("I'll check the forecast first") appear in full above it. Click
   the line for a card of the steps so far, one row each, with the running one
   last and thinking shown as "Thought for 3s". An error, a warning or an offer
-  to download a model never hides behind the line.
+  to download a model never hides behind the line. If a local model spends a
+  whole reply thinking without answering, the line reads "Trying again without
+  extended reasoning" while GAIA asks it once more with thinking off.
 - **On a longer job** GAIA first lists the stages it will go through, two to
   five short lines in its own words ("Get the price", "Check market signals",
   "Weigh the evidence"), and ticks each one off as it finishes. The list stays
@@ -540,6 +542,12 @@ gaia chat --ui
 ```
 
 An invalid value (not a whole number, or out of range) stops the Agent UI server at startup with an error naming the variable, rather than quietly using the default.
+
+</Accordion>
+
+<Accordion title="When the model thinks without answering">
+
+If a short message still gets no answer after GAIA tries again without extended reasoning, GAIA says it couldn't make sense of the message and asks you to rephrase it.
 
 </Accordion>
 

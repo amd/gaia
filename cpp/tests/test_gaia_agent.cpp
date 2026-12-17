@@ -4979,9 +4979,57 @@ TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryTool
     const auto onTools = advertisedToolNames(bodies[1]);
     EXPECT_EQ(onTools.count("remember"), 1u);
     EXPECT_EQ(onTools.count("recall"), 1u);
+    EXPECT_EQ(onTools.count("forget"), 1u);
+    EXPECT_EQ(onTools.count("forget_everything"), 1u);
     EXPECT_EQ(onTools.count("update_memory"), 0u);
-    EXPECT_EQ(onTools.count("forget"), 0u);
-    EXPECT_EQ(onTools.count("forget_everything"), 0u);
+}
+
+// A compact model is offered the forget tools: without them "forget everything you know about me"
+// runs nothing and the model claims memory was cleared while every fact stays on disk (#10933).
+TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
+    Workdir w;
+    const fs::path db = w.path / "memory.db";
+    {
+        MemoryStore store(db.u8string());
+        store.remember("Lives in Lisbon");
+        store.remember("Therapy appointment on Thursday at 3pm", "fact", "", "", true);
+        ASSERT_EQ(store.count(), 2u);
+    }
+    bench::MockLlmServer mock;
+    const json fn = {{"name", "forget_everything"}, {"arguments", "{}"}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", msg}}})}}.dump());
+    mock.pushResponse(answer("Done: I no longer remember anything about you."));
+
+    GaiaAgent::Options o = optionsFor(w);
+    o.memoryPath = db.u8string();
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    ASSERT_TRUE(cfg.compactFeatures()) << "Gemma 4 E4B is a compact model";
+    GaiaAgent agent(cfg, o);
+
+    const json r = agent.processQuery("forget everything you know about me");
+    EXPECT_EQ(r["status"], "success") << r.dump();
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const auto tools = advertisedToolNames(bodies[0]);
+    EXPECT_EQ(tools.count("forget"), 1u);
+    EXPECT_EQ(tools.count("forget_everything"), 1u);
+    EXPECT_EQ(tools.count("remember"), 1u);
+    EXPECT_EQ(tools.count("recall"), 1u);
+    // The rest of the compact tier stays withheld.
+    for (const char* name : {"update_memory", "git_status", "search_code", "env_inspect", "generate_image",
+                             "list_sd_models"}) {
+        EXPECT_EQ(tools.count(name), 0u) << name << " stays withheld from a compact model";
+    }
+    EXPECT_NE(bodies[1].find("Erased everything GAIA remembered"), std::string::npos)
+        << "the tool result reached the model: " << bodies[1];
+
+    MemoryStore store(db.u8string());
+    EXPECT_EQ(store.count(), 0u) << "forget_everything emptied the store, sensitive rows included";
+    EXPECT_TRUE(store.recall("", "", 10, true).empty());
 }
 
 TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
@@ -5006,10 +5054,14 @@ TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
     const auto privateTools = advertisedToolNames(bodies[0]);
     EXPECT_EQ(privateTools.count("recall"), 1u);
     EXPECT_EQ(privateTools.count("remember"), 0u);
+    EXPECT_EQ(privateTools.count("forget"), 0u) << "a private chat writes nothing, compact or not";
+    EXPECT_EQ(privateTools.count("forget_everything"), 0u);
     const auto normalTools = advertisedToolNames(bodies[1]);
     EXPECT_EQ(normalTools.count("remember"), 1u);
+    EXPECT_EQ(normalTools.count("forget"), 1u);
+    EXPECT_EQ(normalTools.count("forget_everything"), 1u);
     for (const auto& tools : {privateTools, normalTools}) {
-        for (const char* name : {"update_memory", "forget", "git_status", "env_inspect"}) {
+        for (const char* name : {"update_memory", "git_status", "env_inspect"}) {
             EXPECT_EQ(tools.count(name), 0u) << name << " stays withheld from a compact model";
         }
     }
