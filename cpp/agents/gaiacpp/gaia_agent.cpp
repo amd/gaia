@@ -3064,6 +3064,51 @@ bool globMatches(const std::string& pattern, const std::string& name, size_t p =
     return n == name.size();
 }
 
+// Whether a search in the command opened the files it prints: `grep -rl x .`, `find … -exec grep -l x {} +`
+// and `… | xargs grep -l x` do; `ls | grep log` and `rg --files` only print names.
+bool searchOpensFilesItLists(const std::string& command) {
+    static const std::regex search(R"(\b(?:grep|egrep|fgrep|rg|ag|ack|findstr|Select-String|sls)\b)",
+                                   std::regex::icase);
+    static const std::regex passesNames(R"(^(?:sudo\s+)?(?:xargs|find)\b)", std::regex::icase);
+    static const std::regex listsOnly(R"(\s--files\b)");
+    bool opens = false, firstStage = true;
+    std::string stage;
+    const auto judge = [&] {
+        const size_t from = stage.find_first_not_of(" \t\r");
+        const std::string head = from == std::string::npos ? "" : stage.substr(from, 400);
+        if (!head.empty() && !std::regex_search(stage, listsOnly)) {
+            std::smatch m;
+            const bool searchFirst = std::regex_search(head, m, search) && m.position(0) == 0;
+            const bool handedNames = std::regex_search(head, passesNames) && std::regex_search(stage, search);
+            if ((firstStage && searchFirst) || handedNames) opens = true;
+        }
+        stage.clear();
+    };
+    char quote = 0;
+    for (size_t i = 0; i < command.size(); ++i) {
+        const char ch = command[i];
+        if (quote) {
+            if (ch == quote) quote = 0;
+        } else if (ch == '"' || ch == '\'') {
+            quote = ch;
+        } else if (ch == '&' && !stage.empty() && stage.back() == '>') {
+            // `2>&1` is a redirect, not a separator.
+        } else if (ch == '|' && (i + 1 >= command.size() || command[i + 1] != '|')) {
+            judge();
+            firstStage = false;
+            continue;
+        } else if (ch == '|' || ch == ';' || ch == '&' || ch == '\n') {
+            if (ch == '|') ++i;
+            judge();
+            firstStage = true;
+            continue;
+        }
+        stage += ch;
+    }
+    judge();
+    return opens;
+}
+
 // The wildcard words of a shell command that reads files (`grep x *.log`, `awk '…' logs/*.csv`), lower-cased.
 std::vector<std::string> shellReadGlobs(const std::string& command) {
     static const std::regex reads(
@@ -3087,13 +3132,18 @@ std::vector<std::string> shellReadGlobs(const std::string& command) {
         part.clear();
         words.clear();
     };
+    char quote = 0;
     for (const char ch : command) {
-        if (ch == '|' || ch == ';' || ch == '&' || ch == '\n') {
+        if (!quote && (ch == '|' || ch == ';' || ch == '&' || ch == '\n')) {
             flushPart();
             continue;
         }
         part += ch;
-        if (ch == '"' || ch == '\'') continue;
+        if (ch == '"' || ch == '\'') {
+            if (!quote) quote = ch;
+            else if (ch == quote) quote = 0;
+            continue;
+        }
         if (std::isspace(static_cast<unsigned char>(ch)) || std::string("<>(){}=,").find(ch) != std::string::npos) {
             flushWord();
         } else {
@@ -3105,6 +3155,7 @@ std::vector<std::string> shellReadGlobs(const std::string& command) {
 }
 
 // Whether a wildcard word names path: matched on as many trailing parts as the word has.
+// Trailing parts only, so `cd logs && grep x *.log` counts; a root `*.log` also credits `logs/a.log`.
 bool globNames(const std::string& glob, const std::filesystem::path& path) {
     std::vector<std::string> want;
     std::istringstream in(glob);
@@ -3154,15 +3205,13 @@ std::optional<std::string> GaiaAgent::unopenedFilesNote(const std::string& answe
                                                    ".log", ".pdf", ".docx", ".xlsx", ".xls", ".pptx",
                                                    ".html", ".htm", ".eml", ".xml", ".ini", ".toml", ".rtf"};
     // A shell command opens the files it names, those its wildcards name, and those a search lists as matching.
-    static const std::regex search(R"(\b(?:grep|egrep|fgrep|rg|ag|ack|findstr|Select-String|sls)\b)",
-                                   std::regex::icase);
     std::vector<std::string> touched, globs;
     for (const auto& c : calls) {
         touched.push_back(argsText(c));
         if (c.name != "bash_execute") continue;
         const std::string command = strArg(c.args, "command");
         for (auto& g : shellReadGlobs(command)) globs.push_back(std::move(g));
-        if (std::regex_search(command, search)) touched.push_back(detail::lowerAscii(c.output));
+        if (searchOpensFilesItLists(command)) touched.push_back(detail::lowerAscii(c.output));
     }
     std::vector<std::string> unopened;
     size_t candidates = 0;
@@ -6660,6 +6709,17 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
         R"(|brew\s+install|New-Item|Remove-Item|Move-Item|Copy-Item|Rename-Item|Set-Content|Add-Content|Out-File)"
         R"(|del|erase|copy|move|ren|md)\b)",
         std::regex::icase);
+    // A command that runs a script or a build, the usual way a shell call writes files; `python -c`,
+    // `perl -ne` and `node --version` stay lookups.
+    static const std::regex runs(
+        R"((?:^\s*|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+))"
+        R"((?:(?:python[\d.]*|py|node|deno|bun|ruby|perl|php|Rscript|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\s+)"
+        R"((?!-[a-zA-Z]*[ce]\b|-V\b|--version\b|--help\b)\S)"
+        R"(|(?:\.{1,2}[/\\]|[\w-]+[/\\])[\w./\\-]*\.(?:sh|py|js|rb|pl|ps1|bat|cmd)\b)"
+        R"(|(?:make|ninja|gradlew?|mvn|msbuild|npx)\b)"
+        R"(|(?:cmake\s+--build|cargo\s+(?:build|run)|go\s+(?:build|run|generate)|npm\s+run)"
+        R"(|dotnet\s+(?:build|run|publish))\b))",
+        std::regex::icase);
     // Output sent into a file: `>` or `>>`, but not 2>&1 or into the null device.
     static const std::regex redirect(R"((?:^|[^0-9&<>-])>>?\s*(?!&|/dev/null\b|nul\b|\$null\b)[^\s&|;])",
                                      std::regex::icase);
@@ -6670,7 +6730,8 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
         }
         if (!readShellRun(c.output).ran) continue;
         const std::string command = c.args.is_object() ? strArg(c.args, "command") : std::string();
-        if (shellChangesCode(command) || std::regex_search(command, writes) || std::regex_search(command, redirect)) {
+        if (shellChangesCode(command) || std::regex_search(command, writes) || std::regex_search(command, runs) ||
+            std::regex_search(command, redirect)) {
             return true;
         }
     }

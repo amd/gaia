@@ -2647,6 +2647,16 @@ TEST(GaiaAgentTest, FilesAShellWildcardOrSearchReadCountAsOpened) {
     EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -rn retry .")}));
     // Listing files is not reading them.
     EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("ls *.log", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(
+        GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("ls *.log | grep log", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("rg --files", "app.log\nworker.log\n")}));
+    EXPECT_TRUE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path}, {shell("find . -name '*.log' | grep -v old", "./app.log\n./worker.log\n")}));
+    // A search that reads the files a list hands it does open them, and a quoted `|` is no pipe.
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(
+        absent, {w.path},
+        {shell("find . -name '*.log' | xargs grep -l start", "./app.log\n./worker.log\n./logs/old.log\n")}));
+    EXPECT_FALSE(GaiaAgent::unopenedFilesNote(absent, {w.path}, {shell("grep -E \"retry|limit\" *.log logs/*.log")}));
 }
 
 // #10700: "no tests were run" needs a task with code in it, not a log read or a folder tidied.
@@ -2701,6 +2711,9 @@ TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("curl -s http://localhost:13305/api/v1/models")}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("python -c \"print(2 ** 10)\" 2>&1")}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell("grep -c x a.log > /dev/null")}));
+    for (const char* lookup : {"node --version", "perl -ne 'print if /x/' a.log", "bash -c \"ls -la\""}) {
+        EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell(lookup)})) << lookup;
+    }
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"list_models", json::object(), "{}", true}}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"web_search", {{"query", "x"}}, "{}", true}}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"bash_execute", {{"command", "rm -rf out"}},
@@ -2711,7 +2724,9 @@ TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
     EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"generate_image", {{"prompt", "x"}}, "{}", true}}));
     for (const char* writes : {"python make.py > out.csv", "echo x >> notes.md", "rm old.log", "cd a && mv x y",
                                "sed -i s/a/b/ stats.py", "pip install requests", "git commit -am x",
-                               "mkdir -p out", "Remove-Item a.txt", "curl -sL -o x.zip http://example.com/x.zip"}) {
+                               "mkdir -p out", "Remove-Item a.txt", "curl -sL -o x.zip http://example.com/x.zip",
+                               "python convert.py", "make", "npm run build", "cargo build", "./build.sh",
+                               "cd out && python3 - <<'EOF'\nopen('x.csv', 'w').write('a')\nEOF"}) {
         EXPECT_TRUE(GaiaAgent::mayChangeFiles({shell(writes)})) << writes;
     }
 }
