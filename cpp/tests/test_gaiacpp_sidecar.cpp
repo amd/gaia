@@ -311,6 +311,7 @@ protected:
         return {{"GAIA_GAIA_SIDECAR_TOKEN", std::string(kToken)},
                 {"GAIA_GAIA_SIDECAR_TOKEN_FILE", std::nullopt},
                 {"GAIA_HOST_KEYCHAIN_SECRET_FILE", std::nullopt},
+                {"GAIA_DAEMON_PID", std::nullopt},
                 {"LEMONADE_BASE_URL", modelUrl},
                 {"LEMONADE_API_KEY", std::nullopt},
                 {"GAIA_LEMONADE_EMBEDDED", std::nullopt},
@@ -355,6 +356,13 @@ protected:
         child_ = std::make_unique<testsupport::ChildProcess>(
             argv, env, root_.string(),
             (root_ / "sidecar.stdout").string(), (root_ / "sidecar.stderr").string());
+    }
+
+    /// A process to kill in the daemon's place: another sidecar, with no daemon of its own.
+    std::unique_ptr<testsupport::ChildProcess> standInDaemon() {
+        return std::make_unique<testsupport::ChildProcess>(
+            std::vector<std::string>{GAIACPP_BIN, "--host", "127.0.0.1", "--port", "0"}, baseEnv(mock().baseUrl()),
+            root_.string(), (root_ / "daemon.stdout").string(), (root_ / "daemon.stderr").string());
     }
 
     /// Start the sidecar as the daemon does and wait until it answers /health.
@@ -618,6 +626,69 @@ TEST_F(GaiacppSidecar, EmptyTokenFileStopsStartupWithAReason) {
     EXPECT_NE(log.find("token file"), std::string::npos) << log;
     EXPECT_NE(log.find("empty"), std::string::npos) << log;
     EXPECT_EQ(log.find("sidecar (api"), std::string::npos) << "it must not get as far as listening";
+}
+
+// ---- 1b. the daemon dies ----
+
+TEST_F(GaiacppSidecar, StopsWhenTheDaemonThatStartedItIsKilled) {
+    const auto daemon = standInDaemon();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DAEMON_PID", std::to_string(daemon->pid())}}));
+
+    EXPECT_FALSE(child_->waitExit(5000)) << "it stopped while its daemon was still running";
+    daemon->kill();
+    ASSERT_TRUE(child_->waitExit(15000)) << "still running after its daemon was killed";
+    EXPECT_EQ(child_->exitCode(), 0);
+    EXPECT_NE(readFile(root_ / "sidecar.stderr").find("that started this agent is gone"), std::string::npos);
+}
+
+#ifndef _WIN32
+// The daemon starts the agent itself, so there it is the agent's parent.
+TEST_F(GaiacppSidecar, StopsWhenTheDaemonIsItsParentAndIsKilled) {
+    child_ = std::make_unique<testsupport::ChildProcess>(
+        std::vector<std::string>{"/bin/sh", "-c",
+                                 "export GAIA_DAEMON_PID=$$; \"$0\" --host 127.0.0.1 --port 0 & wait", GAIACPP_BIN},
+        baseEnv(mock().baseUrl()), root_.string(), (root_ / "sidecar.stdout").string(),
+        (root_ / "sidecar.stderr").string());
+    const auto log = [&] { return readFile(root_ / "sidecar.stderr"); };
+    ASSERT_TRUE(waitUntil([&] { return log().find("sidecar (api") != std::string::npos; }, seconds(30))) << log();
+    EXPECT_FALSE(waitUntil([&] { return log().find("is gone") != std::string::npos; }, seconds(5)))
+        << "it stopped while its daemon was still running";
+
+    // Only the parent: ChildProcess::kill() would take the whole group.
+    const auto parent = static_cast<pid_t>(child_->pid());
+    ASSERT_EQ(::kill(parent, SIGKILL), 0);
+    ASSERT_TRUE(child_->waitExit(5000));
+    const bool stopped = waitUntil([&] { return log().find("that started this agent is gone") != std::string::npos; },
+                                   seconds(15));
+    ::kill(-parent, SIGKILL);  // whatever a failure left behind
+    EXPECT_TRUE(stopped) << "still running after the daemon that is its parent was killed:\n" << log();
+}
+#endif
+
+TEST_F(GaiacppSidecar, AnOpenAnswerDoesNotKeepItAliveWithoutItsDaemon) {
+    const auto daemon = standInDaemon();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_DAEMON_PID", std::to_string(daemon->pid())}}));
+
+    hold();
+    mock().pushResponse(answerReply("late"));
+    Turn turn(port_, queryBody("orphaned", "hello"));
+    ASSERT_TRUE(waitUntil([&] { return !mock().receivedBodies().empty(); }, seconds(20)));
+    daemon->kill();
+    EXPECT_TRUE(child_->waitExit(20000)) << "an open answer kept it running without its daemon";
+}
+
+TEST_F(GaiacppSidecar, ABadOrDeadDaemonIdStopsStartupWithAReason) {
+    for (const auto& [pid, reason] : std::map<std::string, std::string>{{"not-a-pid", "not a process id"},
+                                                                       {"0", "not a process id"},
+                                                                       {"2147483646", "already gone"}}) {
+        auto env = baseEnv(mock().baseUrl());
+        env["GAIA_DAEMON_PID"] = pid;
+        ASSERT_NO_THROW(spawn(env));
+        ASSERT_TRUE(child_->waitExit(30000)) << "gaiacpp served with GAIA_DAEMON_PID=" << pid;
+        EXPECT_NE(child_->exitCode(), 0);
+        const std::string log = readFile(root_ / "sidecar.stderr");
+        EXPECT_NE(log.find(reason), std::string::npos) << log;
+    }
 }
 
 // ---- 2. version ----
