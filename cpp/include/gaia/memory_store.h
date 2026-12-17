@@ -77,9 +77,14 @@ public:
     /// Stores a fact and returns its id. Throws std::invalid_argument for an
     /// unknown category, empty content, a credential-shaped content, domain or entity, content
     /// carrying model tool-call markup, or a due date that is not an ISO 8601 date.
+    /// With `correction` set (the user's message corrects a stored fact), the live entries
+    /// about the same subject that the new fact overlaps most are retired in the same
+    /// transaction: `superseded_by` points at the new id, so recall, listings and the prompt
+    /// skip them while forget still reaches them. `replaced` receives the retired entries.
     std::string remember(const std::string& content, const std::string& category = "fact",
                          const std::string& domain = "", const std::string& entity = "",
-                         bool sensitive = false, const std::string& dueAt = "");
+                         bool sensitive = false, const std::string& dueAt = "", bool correction = false,
+                         std::vector<MemoryEntry>* replaced = nullptr);
 
     /// Keyword search when `query` is set, else the newest entries; filters optional.
     /// When `countAsUse` is true, each returned row bumps use_count, confidence (+0.02,
