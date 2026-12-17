@@ -19,6 +19,7 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    NPU_LARGE_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     TINY_DEFAULT_MODEL_NAME,
     LemonadeClient,
@@ -932,6 +933,38 @@ class _LemonadeWithFlm(_FakeLemonade):
     def delete_model(self, model_name, timeout=None):
         self.deleted.append(model_name)
         self.downloaded.discard(model_name)
+
+
+class _LemonadeWithQwen4Npu(_FakeLemonade):
+    """Lemonade 2026.51.5 with its NPU backend in: it lists Qwen4's NPU build."""
+
+    def list_models(self, show_all=False):
+        data = super().list_models(show_all)["data"]
+        data.append(
+            {
+                "id": NPU_LARGE_MODEL_NAME,
+                "downloaded": False,
+                "size": 45.0,
+                "recipe": "flm",
+                "labels": ["chat", "vision", "tool-calling"],
+            }
+        )
+        return {"data": data}
+
+
+def test_setup_offers_qwen4_npu_untested_and_never_picks_it(monkeypatch):
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    plan = sp.build_plan()
+    qwen = _entry(plan, NPU_LARGE_MODEL_NAME)
+    assert qwen["chat_choice"] and qwen["gaia_model"] and qwen["recipe"] == "flm"
+    assert qwen["support"] == "untested"
+    assert not (qwen["planned"] or qwen["recommended"] or qwen["selected"])
+
+
+def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running):
+    running(BIG_GPU)
+    assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
 
 
 @pytest.fixture

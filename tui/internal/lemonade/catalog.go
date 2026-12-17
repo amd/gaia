@@ -267,6 +267,9 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			// An unknown verdict cannot vouch for an NPU, and with no NPU memory
 			// reported the row could never be selected. Hide it as before.
 			continue
+		case rec.ListedOnly:
+			// An older Lemonade does not have it, so the pull could only fail.
+			continue
 		case rec.Device == "npu":
 			// Lemonade lists FLM models only once its NPU backend is in; Pull
 			// installs it. A PC whose NPU is not ready, or whose verdict is

@@ -931,8 +931,13 @@ def _capacity(npu_gb, gpu_gb=8.0):
     return MachineCapacity(gpu_gb, "AMD iGPU", 500.0, npu_memory_gb=npu_gb)
 
 
-def test_gemma_on_the_npu_is_offered_where_it_fits():
+def test_npu_models_are_offered_where_they_fit():
+    listed = list(lc.NPU_OFFERED_MODELS)
+    assert lc.npu_chat_models_that_fit(_capacity(64.0), listed) == listed
     assert lc.npu_chat_models_that_fit(_capacity(64.0)) == list(lc.NPU_MODEL_LADDER)
+    assert lc.npu_chat_models_that_fit(_capacity(16.0), listed) == list(
+        lc.NPU_MODEL_LADDER
+    )
 
 
 @pytest.mark.parametrize("npu_gb", [None, 0.0, 1.0, 9.0])
@@ -1027,7 +1032,7 @@ def test_a_load_reads_free_system_ram_not_free_gpu_memory():
 
 
 def test_every_offered_model_is_a_registered_requirement():
-    for model_id in lc.NPU_MODEL_LADDER:
+    for model_id in lc.NPU_OFFERED_MODELS:
         assert lc.find_model_requirement(model_id).pull_kwargs() == {}
 
 
@@ -1044,7 +1049,7 @@ def test_recommended_models_agree_with_the_requirements():
         ).read_text(encoding="utf-8")
     )
     rows = {m["id"]: m for m in doc["models"]}
-    for model_id in lc.NPU_MODEL_LADDER:
+    for model_id in lc.NPU_OFFERED_MODELS:
         assert rows[model_id]["device"] == "npu"
         assert rows[model_id]["size_gb"] == lc.find_model_requirement(model_id).size_gb
         assert (

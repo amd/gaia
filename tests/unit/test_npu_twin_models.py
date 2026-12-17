@@ -99,6 +99,13 @@ class TestRegistry:
         assert lc.NPU_MODEL_LADDER == (lc.NPU_DEFAULT_MODEL_NAME,)
         assert lc.LARGE_DEFAULT_MODEL_NAME not in lc.NPU_TWINS
 
+    def test_qwen4_on_the_npu_is_an_untested_option_never_the_pick(self):
+        assert lc.NPU_OPTIONAL_CHAT_MODELS == (lc.NPU_LARGE_MODEL_NAME,)
+        assert lc.NPU_OFFERED_MODELS[0] == lc.NPU_DEFAULT_MODEL_NAME
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.VERIFIED_MODELS
+        mr = lc.find_model_requirement(lc.NPU_LARGE_MODEL_NAME)
+        assert mr.vision and mr.tool_calling and lc.runs_on_npu(mr.model_id)
+
 
 _FLM_MODELS = sorted(
     mr.model_id for mr in lc.MODELS.values() if lc.runs_on_npu(mr.model_id)
@@ -167,10 +174,29 @@ class TestNpuCapacity:
 
 
 class TestOffered:
-    def test_big_pc_is_offered_gemma(self):
+    def test_big_pc_is_offered_gemma_and_qwen4_once_lemonade_lists_it(self):
         cap = capacity_from_system_info(STRIX_HALO_128)
-        assert lc.npu_chat_models_that_fit(cap) == list(lc.NPU_MODEL_LADDER)
-        assert set(lc.NPU_MODEL_LADDER) <= set(lc.optional_chat_models_that_fit(cap))
+        listed = ["Gemma-4-E4B-it-GGUF", lc.NPU_LARGE_MODEL_NAME]
+        assert lc.npu_chat_models_that_fit(cap, listed) == list(lc.NPU_OFFERED_MODELS)
+        assert set(lc.NPU_OFFERED_MODELS) <= set(
+            lc.optional_chat_models_that_fit(cap, listed)
+        )
+
+    @pytest.mark.parametrize("listed", [None, [], ["gemma4-it-e4b-FLM"]])
+    def test_a_lemonade_that_lists_no_qwen4_npu_is_offered_gemma_only(self, listed):
+        """Lemonade before 2026.51.5 cannot pull it; Gemma's download is what
+        installs the NPU backend, so Gemma needs no listing."""
+        cap = capacity_from_system_info(STRIX_HALO_128)
+        assert lc.npu_chat_models_that_fit(cap, listed) == [lc.NPU_DEFAULT_MODEL_NAME]
+        assert lc.NPU_LARGE_MODEL_NAME not in lc.optional_chat_models_that_fit(
+            cap, listed
+        )
+
+    def test_16gb_laptop_is_not_offered_qwen4_even_when_listed(self):
+        cap = capacity_from_system_info(RYZEN_AI_16)
+        assert lc.npu_chat_models_that_fit(cap, [lc.NPU_LARGE_MODEL_NAME]) == [
+            lc.NPU_DEFAULT_MODEL_NAME
+        ]
 
     def test_16gb_laptop_is_offered_gemma_only(self):
         cap = capacity_from_system_info(RYZEN_AI_16)
@@ -255,7 +281,11 @@ class TestTuiAgrees:
             )
         )
         npu = {m["id"]: m for m in doc["models"] if m.get("device") == "npu"}
-        assert set(npu) == set(lc.NPU_MODEL_LADDER)
+        assert set(npu) == set(lc.NPU_OFFERED_MODELS)
+        # The TUI hides the same models until Lemonade lists them.
+        assert {i for i, e in npu.items() if e.get("listed_only")} == set(
+            lc.NPU_OPTIONAL_CHAT_MODELS
+        )
         for model_id, entry in npu.items():
             mr = lc.find_model_requirement(model_id)
             assert entry["size_gb"] == mr.size_gb

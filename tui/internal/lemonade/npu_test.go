@@ -51,9 +51,16 @@ func TestNPUMemoryIsTheRAMLinuxSees(t *testing.T) {
 }
 
 func TestOnlyGemmaIsRecommendedAsAnNPUModel(t *testing.T) {
-	// Qwen3.6's FLM build was too slow per agent turn to recommend.
+	// Qwen3.6's FLM build was too slow per agent turn to recommend. Qwen4's is
+	// offered untested, and only once Lemonade lists it.
 	want := map[string]bool{"gemma4-it-e4b-FLM": true}
 	for _, r := range RecommendedFor("local") {
+		if r.Device == "npu" && r.ListedOnly {
+			if r.ID != qwen4NPU {
+				t.Fatalf("unexpected untested NPU model %s", r.ID)
+			}
+			continue
+		}
 		if r.Device == "npu" && !want[r.ID] {
 			t.Fatalf("unexpected NPU recommendation %s", r.ID)
 		}
@@ -71,6 +78,45 @@ func TestBigNPUPCIsOfferedGemma(t *testing.T) {
 	}
 	if e := by["qwen3.6-moe-35b-a3b-FLM"]; e.Recommended != nil {
 		t.Fatalf("Qwen NPU must not be recommended: %+v", e)
+	}
+}
+
+const qwen4NPU = "qwen4-35b-a3b-FLM"
+
+func qwen4NPUListed() []Model {
+	return append(flmCatalog(), Model{ID: qwen4NPU, Recipe: "flm", Size: 45.0, Labels: []string{"vision", "tool-calling", "chat"}})
+}
+
+// Mirrors tests/unit/test_npu_twin_models.py: Qwen4 on the NPU is an option
+// with the other models, never under Recommended.
+func TestQwen4NPUIsAnOptionOnABigNPUPCOnceLemonadeListsIt(t *testing.T) {
+	big := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: 900, NPUMemoryGB: 62.4}
+	e, ok := entriesByID(BuildEntries("local", qwen4NPUListed(), big, nil, verdict(true, true, true)))[qwen4NPU]
+	if !ok || !e.OnNPU() || e.Recommended == nil || e.Featured() {
+		t.Fatalf("Qwen4 NPU should be a listed NPU option: %+v", e)
+	}
+	if !e.Selectable() || !e.NeedsDownload() {
+		t.Fatalf("Qwen4 NPU should fit 62.4 GB of NPU RAM and download first: %+v", e)
+	}
+}
+
+// Lemonade before 2026.51.5 has no such model, so the pull could only fail.
+func TestQwen4NPUIsNotOfferedUntilLemonadeListsIt(t *testing.T) {
+	for name, models := range map[string][]Model{"backend not in": nil, "older Lemonade": flmCatalog()} {
+		by := entriesByID(BuildEntries("local", models, capacityOf(t, haloNPU), nil, verdict(true, true, true)))
+		if e, ok := by[qwen4NPU]; ok {
+			t.Fatalf("%s: Qwen4 NPU offered though Lemonade does not list it: %+v", name, e)
+		}
+		if _, ok := by["gemma4-it-e4b-FLM"]; !ok {
+			t.Fatalf("%s: Gemma NPU must still be offered", name)
+		}
+	}
+}
+
+func TestQwen4NPUDoesNotFitASmallNPULaptop(t *testing.T) {
+	e, ok := entriesByID(BuildEntries("local", qwen4NPUListed(), capacityOf(t, laptopNPU), nil, verdict(true, true, true)))[qwen4NPU]
+	if !ok || e.Selectable() || e.Reason == "" {
+		t.Fatalf("Qwen4 NPU must be refused with a reason on a 16 GB laptop: %+v", e)
 	}
 }
 

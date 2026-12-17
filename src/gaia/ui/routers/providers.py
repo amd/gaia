@@ -573,7 +573,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     from gaia.installer import model_choice
     from gaia.llm.backend_support import recipe_untested
     from gaia.llm.lemonade_client import (
-        NPU_MODEL_LADDER,
+        NPU_OFFERED_MODELS,
         _model_ids_match,
         catalog_context_window,
         find_model_requirement,
@@ -592,10 +592,12 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
     if provider == LOCAL:
         offered = [*_suggested_local_models()]
         if offer_optional:
-            offered += _optional_models_that_fit()
+            offered += _optional_models_that_fit(
+                [str(m.get("id")) for m in listed if m.get("id")]
+            )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
-    npu_kept = [*NPU_MODEL_LADDER, *offered, *_last_local_model()]
+    npu_kept = [*NPU_OFFERED_MODELS, *offered, *_last_local_model()]
     experimental, saved = (
         _untested_engines_offered() if provider == LOCAL else (True, [])
     )
@@ -611,7 +613,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 or any(_model_ids_match(model_id, o) for o in offered)
             ):
                 continue
-            # Only NPU builds with evals on the NPU, or one the user already chose.
+            # Only the NPU builds GAIA offers, or one the user already chose.
             if runs_on_npu(model_id) and not any(
                 _model_ids_match(model_id, k) for k in npu_kept
             ):
@@ -695,11 +697,11 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
 
 def _setup_chat_order() -> List[str]:
     """GAIA's chat models in the order setup lists them, NPU ones included."""
-    from gaia.llm.lemonade_client import NPU_MODEL_LADDER
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
     from gaia.ui.setup_plan import _known_chat_models
 
     order = _known_chat_models()
-    return [*order, *(m for m in NPU_MODEL_LADDER if m not in order)]
+    return [*order, *(m for m in NPU_OFFERED_MODELS if m not in order)]
 
 
 def _model_entries(body: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -754,8 +756,9 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit() -> List[str]:
-    """Optional local models to offer for download: only those this PC holds."""
+def _optional_models_that_fit(listed: List[str]) -> List[str]:
+    """Optional local models to offer for download: only those this PC holds.
+    *listed* is the ids Lemonade lists."""
     from gaia.llm.lemonade_client import optional_chat_models_that_fit
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
@@ -768,7 +771,7 @@ def _optional_models_that_fit() -> List[str]:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
         return []
-    return optional_chat_models_that_fit(capacity)
+    return optional_chat_models_that_fit(capacity, listed)
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:

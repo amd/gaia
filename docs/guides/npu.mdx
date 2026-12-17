@@ -128,9 +128,20 @@ GAIA's agent evals on the same PC it scored close to its GPU twin (core conversa
 On the NPU, as on the GPU, Gemma runs with a [smaller tool set](/guides/gaia#smaller-models):
 no data scratchpad, email, image generation or skill installs.
 
-GAIA offers only NPU models whose agent evals have run. Qwen3.6's NPU build
+GAIA picks only NPU models whose agent evals have run. Qwen3.6's NPU build
 (`qwen3.6-moe-35b-a3b-FLM`) was tested and left out: its multi-step turns took several
 minutes each.
+
+### Qwen4 on the NPU
+
+`qwen4-35b-a3b-FLM` is Qwen4 35B A3B, the model GAIA runs on large GPUs, built for the
+NPU. It needs Lemonade 2026.51.5 or later (FastFlowLM 1.0.15) with its NPU backend
+installed, which `gaia init` does on a PC with an NPU. The model lists then show it
+as **Qwen4 35B A3B NPU**, marked **Untested**: GAIA's agent evals have not run on it yet,
+so `gaia init --profile npu` never picks it. It is a 45 GB download, holds about 27 GB of
+system RAM at a 64K window, sees images and calls tools natively. FastFlowLM asks for
+a PC with 64 GB of RAM or more, and the model fails to load when other apps leave too
+little of it free.
 
 The NPU trades speed for power: expect long first answers in a fresh chat. For the
 fastest replies, stay on the GPU (`gaia init`). The model lists show the NPU model
@@ -159,7 +170,7 @@ gaia prompt "Hello" --device npu
 1. Launch with `gaia chat --ui`
 2. The Agent UI starts on the model you last picked. After `gaia init --profile npu` that is the NPU model; pick a GPU model in the model list to go back
 
-You don't need the NPU profile to try a model on the NPU. On a PC with an NPU, Settings › Model provider lists Gemma 4 E4B NPU when it fits that memory. **Download** installs Lemonade's FLM backend if it is missing, then fetches the model. The terminal UI's model picker does the same. To add another FastFlowLM model, paste its Hugging Face link under [Add a model from Hugging Face](/guides/ai-providers#add-a-model-from-hugging-face).
+You don't need the NPU profile to try a model on the NPU. On a PC with an NPU, Settings › Model provider lists Gemma 4 E4B NPU, and Qwen4 35B A3B NPU on a larger PC, when they fit that memory. **Download** installs Lemonade's FLM backend if it is missing, then fetches the model. The terminal UI's model picker does the same. To add another FastFlowLM model, paste its Hugging Face link under [Add a model from Hugging Face](/guides/ai-providers#add-a-model-from-hugging-face).
 
 ### Evaluation
 

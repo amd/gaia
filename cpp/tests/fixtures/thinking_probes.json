@@ -15,6 +15,7 @@
     "Qwen4-35B-A3B-GGUF": true,
     "qwen4-35b-a3b-gguf": true,
     "user.Qwen4-35B-A3B-GGUF": true,
+    "qwen4-35b-a3b-FLM": true,
     "Qwen3.6-35B-A3B-GGUF": true,
     "qwen3.6-35b-a3b-gguf": true,
     "user.Qwen3.6-35B-A3B-GGUF": true,

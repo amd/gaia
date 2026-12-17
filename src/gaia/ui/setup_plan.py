@@ -197,8 +197,9 @@ def _is_local(lemonade: Dict[str, Any]) -> bool:
     )
 
 
-def _known_chat_models(capacity=None) -> List[str]:
-    """GAIA's chat models, with its NPU ones on a PC whose NPU holds them."""
+def _known_chat_models(capacity=None, listed=None) -> List[str]:
+    """GAIA's chat models, with its NPU ones on a PC whose NPU holds them.
+    *listed* is the ids Lemonade lists."""
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         FLASH_OPTION_MODEL_NAME,
@@ -206,7 +207,7 @@ def _known_chat_models(capacity=None) -> List[str]:
         npu_chat_models_that_fit,
     )
 
-    npu = npu_chat_models_that_fit(capacity) if capacity is not None else []
+    npu = npu_chat_models_that_fit(capacity, listed) if capacity is not None else []
     return [
         *DEFAULT_MODEL_LADDER,
         *npu,
@@ -459,13 +460,16 @@ def _catalog(
         for c in image_model_choices(lemonade_list, system_info)
         if c["downloaded"]
     ]
-    known = [*planned, *_known_chat_models(capacity), *offered, *image_models]
+    gaia_chat = _known_chat_models(
+        capacity, [e.get("id") for e in lemonade_list if e.get("id")]
+    )
+    known = [*planned, *gaia_chat, *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
     # planned, but stays in the Lemonade list where they found it.
     gaia_known = [
         *(m for m in planned if not same(m, chat_id)),
         *(INIT_PROFILES[profile]["models"] or []),
-        *_known_chat_models(capacity),
+        *gaia_chat,
         *offered,
         *image_models,
     ]
