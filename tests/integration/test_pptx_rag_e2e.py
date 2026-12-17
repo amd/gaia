@@ -15,22 +15,11 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from urllib.error import URLError
-from urllib.request import urlopen
 
 import pytest
 
-
-def _lemonade_available():
-    """Check if the Lemonade server LEMONADE_BASE_URL selects is reachable."""
-    from gaia.llm.lemonade_client import _get_lemonade_config
-
-    base_url = _get_lemonade_config()[2].rstrip("/")
-    try:
-        with urlopen(f"{base_url}/models", timeout=3) as r:
-            return r.status == 200, "ok"
-    except (URLError, OSError) as e:
-        return False, f"Lemonade not reachable: {e}"
+#: What tests/test_rag_integration.py runs on, so the lane pulls one chat model.
+CHAT_MODEL = "Qwen3-4B-Instruct-2507-GGUF"
 
 
 def _create_test_pptx(path: Path) -> None:
@@ -116,10 +105,8 @@ class TestPptxRagE2E:
     """End-to-end PPTX → RAG → LLM tests against real Lemonade."""
 
     @pytest.fixture(autouse=True)
-    def _skip_without_lemonade(self):
-        ok, reason = _lemonade_available()
-        if not ok:
-            pytest.skip(f"Skipping E2E: {reason}")
+    def _skip_without_lemonade(self, require_lemonade):
+        pass
 
     @pytest.fixture
     def pptx_path(self, tmp_path):
@@ -134,6 +121,7 @@ class TestPptxRagE2E:
         config = RAGConfig(
             cache_dir=str(tmp_path / ".rag_cache"),
             show_stats=False,
+            model=CHAT_MODEL,
             vlm_model="Gemma-4-E4B-it-GGUF",
         )
         rag = RAGSDK(config=config)
