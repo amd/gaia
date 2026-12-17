@@ -2142,6 +2142,35 @@ TEST(GaiaAgentTest, AFileNamedBeforeItsVerbIsFoundWhereverItSits) {
     EXPECT_EQ(GaiaAgent::claimedFiles(text + "`summary.md` has been created."), Files{"summary.md"});
 }
 
+// Issue #10913: "File `made.txt` created with ..." with no tool call wrote nothing and went unchecked.
+TEST(GaiaAgentTest, AShortCreatedClaimWithNoAuxiliaryIsCaught) {
+    using Files = std::vector<std::string>;
+    EXPECT_EQ(GaiaAgent::claimedFiles("File `/home/u/work/made.txt` created with the content `hello`."),
+              Files{"/home/u/work/made.txt"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("`made.txt` created with the requested text."), Files{"made.txt"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("Done. The file notes.md written to the current folder."), Files{"notes.md"});
+    Files listed = GaiaAgent::claimedFiles("- `out/report.csv` saved\n- **summary.md** updated");
+    std::sort(listed.begin(), listed.end());
+    EXPECT_EQ(listed, (Files{"out/report.csv", "summary.md"}));
+    EXPECT_EQ(GaiaAgent::claimedFiles("All set: `x.txt` successfully created."), Files{"x.txt"});
+    // The older forms still count, and once.
+    EXPECT_EQ(GaiaAgent::claimedFiles("`summary.md` has been created."), Files{"summary.md"});
+    EXPECT_EQ(GaiaAgent::claimedFiles("I created `summary.md`."), Files{"summary.md"});
+}
+
+TEST(GaiaAgentTest, AShortParticipleThatIsNotAClaimNamesNoFile) {
+    for (const char* text : {"Created a plan for the report.",
+                             "I read `notes.md` created by Alice last week.",
+                             "`config.yaml` created by the installer holds the port.",
+                             "No `made.txt` created; I need approval first.",
+                             "Should I proceed? `made.txt` created?",
+                             "The script reads `input.csv` saved earlier and prints totals.",
+                             "Once approved, I will write `made.txt` with that content.",
+                             "`made.txt` not created: the write was declined."}) {
+        EXPECT_TRUE(GaiaAgent::claimedFiles(text).empty()) << text;
+    }
+}
+
 TEST(GaiaAgentTest, ASaveBesideADenialOrACounterfactualIsStillAClaim) {
     using Files = std::vector<std::string>;
     EXPECT_EQ(GaiaAgent::claimedFiles("I wrote no files except `summary.md`."), Files{"summary.md"});

@@ -26,6 +26,7 @@ import { tEn } from '../../i18n/useT';
 import { tileVisible, useResourceMonitorStore } from '../../stores/resourceMonitorStore';
 import { LIVE_FRESH_MS, liveRate, useLiveSpeedStore } from '../../stores/liveSpeedStore';
 import type { ChatPerformance, Message, ResourceUsage, TurnPerformance } from '../../types';
+import STRIP_CSS from '../ResourceMonitor.css?raw';
 
 const GIB = 1024 ** 3;
 
@@ -207,6 +208,21 @@ describe('ResourceMonitor', () => {
             expect(el.tagName).toBe('BDI');
             expect(el).toHaveAttribute('dir', 'ltr');
         }
+    });
+
+    it('sets every reading in even-width digits inside a fixed-width column, so tiles never shift', async () => {
+        render(<ResourceMonitor onClose={() => {}} />);
+        await stripReady();
+        for (const el of document.querySelectorAll('.resource-value, .resource-detail')) {
+            expect(el.parentElement).toHaveClass('resource-reading');
+            expect(el.closest('.resource-text')).not.toBeNull();
+            expect(el.closest('li')!.className).toMatch(/\bkind-\w+/);
+        }
+        const rule = (selector: string) => STRIP_CSS.match(new RegExp(`(^|\\n)${selector.replace(/[.]/g, '\\.')}\\s*\\{([^}]*)\\}`))?.[2] ?? '';
+        expect(rule('.resource-reading')).toMatch(/font-variant-numeric:\s*tabular-nums/);
+        // "↑ 99.9 ↓ 99.9 Mbps" needs ~9.9em; the visual suite measures the real fit.
+        const networkMin = Number(rule('.kind-network .resource-text').match(/min-width:\s*([\d.]+)em/)?.[1]);
+        expect(networkMin).toBeGreaterThanOrEqual(10.5);
     });
 
     it('numbers several GPUs from 0, like Task Manager', async () => {

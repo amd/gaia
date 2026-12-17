@@ -228,6 +228,17 @@ class TestOffered:
         with pytest.raises(ModelFitError, match="needs ~50 GB"):
             _refuse_if_it_does_not_fit(client, lc.NPU_LARGE_MODEL_NAME)
 
+    def test_every_download_figure_for_qwen4_npu_is_45_not_lemonades_25(self):
+        from unittest.mock import patch
+
+        assert lc.listed_download_gb(lc.NPU_LARGE_MODEL_NAME, 25.0) == 45.0
+        assert lc.listed_download_gb(lc.NPU_DEFAULT_MODEL_NAME, 8.5) == 8.5
+        assert lc.listed_download_gb("Some-Unknown-GGUF", None) is None
+        client = lc.LemonadeClient(verbose=False)
+        listed = {"data": [{"id": lc.NPU_LARGE_MODEL_NAME, "size": 25.0}]}
+        with patch.object(client, "list_models", return_value=listed):
+            assert client.get_model_info(lc.NPU_LARGE_MODEL_NAME)["size_gb"] == 45.0
+
     def test_qwen4_npu_loads_against_the_25gb_it_holds_in_ram(self):
         """Half the download is read from disk, so a busy 64 GB PC still loads it."""
         mr = lc.find_model_requirement(lc.NPU_LARGE_MODEL_NAME)

@@ -33,7 +33,9 @@ def test_a_dispatch_that_is_not_a_full_sweep_must_compare():
     run = _compare_step()
     rule = re.search(r"\$mustCompare = (.+)", run).group(1)
     assert "$env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'" in rule
-    assert "$env:EVAL_TIER -ne 'full'" in rule
+    # A full sweep captures baselines; the memory tiers fail in their own
+    # threshold step instead, with how to capture one.
+    assert "$env:EVAL_TIER -notin @('full', 'memory', 'memory-full')" in rule
 
 
 def test_both_no_baseline_branches_fail_a_dispatch_before_passing():

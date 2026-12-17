@@ -826,6 +826,13 @@ if(GAIA_BUILD_TESTS)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
 
+    # The repo's own MCP stdio server as a program, for the client round trip.
+    add_executable(mcp_roundtrip_server tests/support/mcp_roundtrip_server.cpp)
+    target_link_libraries(mcp_roundtrip_server PRIVATE gaia_core nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock mcp_roundtrip_server)
+    target_compile_definitions(tests_mock PRIVATE
+        MCP_ROUNDTRIP_SERVER_BIN="$<TARGET_FILE:mcp_roundtrip_server>")
+
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)
     add_dependencies(tests_mock check_sleeper)

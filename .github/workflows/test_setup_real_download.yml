@@ -5,7 +5,8 @@
 # `gaia init --yes` installs the real embedded Lemonade and the llama.cpp
 # backend, downloads a small real chat model and the real embedder, loads them
 # on the CPU and runs its real checks. The real backend must then say setup is
-# done and that the models load.
+# done and that the models load. gaiacpp alone comes from build_agents.yml's
+# build, not a release: main's version has no release until it ships.
 #
 # Why this exists beside test_setup_journey.yml: a fake server proves the screens
 # and GAIA's calls. Only a real server proves those calls download something, and
@@ -39,8 +40,23 @@ env:
   CHAT_MODEL: Qwen3-0.6B-GGUF
 
 jobs:
+  gaiacpp:
+    name: gaiacpp under test
+    runs-on: ubuntu-latest
+    timeout-minutes: 130
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/gaiacpp-release
+        with:
+          platforms: win-x64 linux-x64 darwin-arm64
+
   download:
     name: Real download (${{ matrix.os }})
+    needs: gaiacpp
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -63,9 +79,18 @@ jobs:
       - name: Choose the small chat model
         run: python -m gaia.cli config set default_model "${CHAT_MODEL}"
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: gaiacpp-release
+          path: ${{ runner.temp }}/gaiacpp-release
+
+      # Init still checks and installs gaiacpp; only the source differs.
       - name: gaia init
         timeout-minutes: 60
-        run: python -m gaia.cli init --profile gaia --yes --skip-webui-build
+        run: |
+          GAIA_GAIACPP_ASSETS_URL="$(python -c 'import os, pathlib; print((pathlib.Path(os.environ["RUNNER_TEMP"]) / "gaiacpp-release").as_uri())')"
+          export GAIA_GAIACPP_ASSETS_URL
+          python -m gaia.cli init --profile gaia --yes --skip-webui-build
 
       - name: Start the real backend
         run: |
