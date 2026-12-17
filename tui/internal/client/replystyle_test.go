@@ -10,12 +10,12 @@ import (
 	"testing"
 )
 
-// reply_style negotiation (contract 2.34): a voice turn asks the flagship for
+// reply_style negotiation (contract 2.36): a voice turn asks the flagship for
 // a spoken summary, and only a flagship that takes the field is sent it.
 
-func TestAVoiceTurnSendsReplyStyleToTheFlagshipAt228(t *testing.T) {
+func TestAVoiceTurnSendsReplyStyleToTheFlagshipAt236(t *testing.T) {
 	f := newFakeRelay(t)
-	f.contractVersion = "2.34"
+	f.contractVersion = "2.36"
 	f.strictBody = true
 	f.stream = func(w http.ResponseWriter, flush func(), _ queryRequest) {
 		frame(w, `{"type":"final","answer":"<spoken>Hi.</spoken>"}`)
@@ -23,7 +23,7 @@ func TestAVoiceTurnSendsReplyStyleToTheFlagshipAt228(t *testing.T) {
 	}
 	c := f.clientFor(t, "gaia")
 	if err := c.CheckVoiceReplies(context.Background()); err != nil {
-		t.Fatalf("a 2.34 flagship was refused: %v", err)
+		t.Fatalf("a 2.36 flagship was refused: %v", err)
 	}
 	ch, err := c.Send(WithReplyStyle(context.Background(), ReplyStyleVoice), "hello")
 	if err != nil {
@@ -39,7 +39,7 @@ func TestAVoiceTurnSendsReplyStyleToTheFlagshipAt228(t *testing.T) {
 
 func TestATypedTurnNeverSendsReplyStyle(t *testing.T) {
 	f := newFakeRelay(t)
-	f.contractVersion = "2.34"
+	f.contractVersion = "2.36"
 	sendOnce(t, f, "gaia")
 	if raw := f.lastRawBody(); strings.Contains(raw, "reply_style") {
 		t.Errorf("a typed turn carried reply_style: %s", raw)
@@ -48,8 +48,10 @@ func TestATypedTurnNeverSendsReplyStyle(t *testing.T) {
 
 func TestAnOlderFlagshipRefusesVoiceMode(t *testing.T) {
 	for _, tc := range []struct{ agent, version string }{
-		{"gaia", "2.33"},
-		{"email", "2.34"},
+		// 2.34 and 2.35 predate reply_style, and their /query forbids unknown fields.
+		{"gaia", "2.34"},
+		{"gaia", "2.35"},
+		{"email", "2.36"},
 	} {
 		f := newFakeRelay(t)
 		f.contractVersion = tc.version

@@ -257,7 +257,7 @@ type queryRequest struct {
 	// the agent looks there first and reads there without asking.
 	AllowedPaths []string `json:"allowed_paths,omitempty"`
 	// "voice" for a spoken turn (WithReplyStyle), sent only to a peer proven
-	// >= 2.34; empty omits it.
+	// >= 2.36; empty omits it.
 	ReplyStyle string `json:"reply_style,omitempty"`
 	// Workspace mode (sse_workspace.go): a POINTER, because an empty list is
 	// a real answer ("off") and nil omits the key for a peer below 2.35.

@@ -122,12 +122,12 @@ const (
 )
 
 // replyStyleContract is the contract version from which the flagship's
-// `/query` takes `reply_style` (schema 2.34): "voice" asks for a spoken
+// `/query` takes `reply_style` (schema 2.36): "voice" asks for a spoken
 // <spoken> summary first and a status sentence before each tool call. Gaia
 // only, like surface.
 const (
 	replyStyleContractMajor = 2
-	replyStyleContractMinor = 34
+	replyStyleContractMinor = 36
 )
 
 // workspaceContract is the contract version that introduced the flagship's
@@ -165,7 +165,7 @@ type peerContract struct {
 	supportsSurface bool
 	// supportsWorkingDirectory is true only when the peer is the gaia agent at >= 2.24.
 	supportsWorkingDirectory bool
-	// supportsReplyStyle is true only when the peer is the gaia agent at >= 2.34.
+	// supportsReplyStyle is true only when the peer is the gaia agent at >= 2.36.
 	supportsReplyStyle bool
 	// supportsWorkspace is true only when the peer is the gaia agent at >= 2.35.
 	supportsWorkspace bool
@@ -290,14 +290,11 @@ func (s *SSEClient) probeContract(ctx context.Context, inst *daemon.Instance) pe
 		contractAtLeast(payload.APIVersion, workingDirectoryContractMajor, workingDirectoryContractMinor)
 	supportsReplyStyle := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, replyStyleContractMajor, replyStyleContractMinor)
-	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, reply style: %t)",
-		s.agentID, payload.APIVersion, supports, supportsSession, supportsFollowUp, supportsDecision,
-		supportsSurface, supportsWorkingDirectory, supportsReplyStyle)
 	supportsWorkspace := s.agentID == surfaceAgentID &&
 		contractAtLeast(payload.APIVersion, workspaceContractMajor, workspaceContractMinor)
-	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, workspace: %t)",
+	s.opts.Logf("sse: '%s' speaks contract %s (mid-run questions: %t, session: %t, mid-run follow-ups: %t, tool decisions: %t, surface: %t, start folder: %t, workspace: %t, reply style: %t)",
 		s.agentID, payload.APIVersion, supports, supportsSession, supportsFollowUp, supportsDecision,
-		supportsSurface, supportsWorkingDirectory, supportsWorkspace)
+		supportsSurface, supportsWorkingDirectory, supportsWorkspace, supportsReplyStyle)
 	agentVersion := payload.Version
 	if agentVersion == "" {
 		agentVersion = payload.AgentVersion
