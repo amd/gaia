@@ -433,3 +433,41 @@
     flex: 1 1 220px;
     max-inline-size: 320px;
 }
+
+/* A folder being added: one line per file with its state (FolderIndexProgress) */
+.doc-folder-job {
+    margin: 8px 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-secondary);
+    background: var(--bg-secondary);
+}
+.doc-folder-job-head { display: flex; align-items: center; gap: 8px; }
+.doc-folder-job-title { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.doc-folder-job-cancel { flex-shrink: 0; }
+.doc-folder-job-files {
+    list-style: none;
+    margin: 6px 0 0;
+    padding: 0;
+    max-block-size: 180px;
+    overflow-y: auto;
+}
+.doc-folder-job-file {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 2px 10px;
+    padding: 3px 0;
+    border-block-start: 1px solid var(--border-light);
+}
+.doc-folder-job-name { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* A name in the other script still sits on the UI's own edge, as .doc-name does. */
+:root:not([dir="rtl"]) .doc-folder-job-name { text-align: left; }
+:root[dir="rtl"] .doc-folder-job-name { text-align: right; }
+.doc-folder-job-state { flex-shrink: 0; color: var(--text-muted); }
+.doc-folder-job-file.is-done .doc-folder-job-state { color: var(--text-secondary); }
+.doc-folder-job-file.is-failed .doc-folder-job-state { color: var(--danger); }
+.doc-folder-job-file.is-queued, .doc-folder-job-file.is-cancelled { opacity: 0.7; }
+.doc-folder-job-file.is-failed .doc-folder-job-reason { flex-basis: 100%; color: var(--danger); }
