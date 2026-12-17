@@ -2444,6 +2444,27 @@ TEST_F(GaiacppSidecar, CancelThatArrivesBeforeItsQueryStillStopsIt) {
 
 // ---- 7. one turn per chat ----
 
+// Stop answers before the turn has wound down, so the next message can arrive in between.
+TEST_F(GaiacppSidecar, AMessageSentRightAfterStopIsAnsweredNotRefused) {
+    Hold& held = hold();
+    mock().pushResponse(answerReply("Back again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json chat = {{"session_id", "chat-after-stop"}};
+
+    Turn first(port_, queryBody("run-stopped", "first", chat));
+    ASSERT_TRUE(waitUntil([&] { return mock().requestCount() >= 1; }, seconds(30))) << first.describe();
+    auto stop = send("POST", "/v1/gaia/query/run-stopped/cancel", bearer(), "{}");
+    ASSERT_TRUE(stop);
+    ASSERT_EQ(stop->status, 200) << stop->body;
+
+    Turn second(port_, queryBody("run-after-stop", "second", chat));
+    std::this_thread::sleep_for(milliseconds(300));
+    held.release();
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(second.events(), "final")) << second.describe();
+    EXPECT_EQ(second.events().back().value("answer", ""), "Back again.") << second.describe();
+}
+
 TEST_F(GaiacppSidecar, SecondQueryWhileOneIsInFlightGets409) {
     Hold& held = hold();
     mock().pushResponse(answerReply("Second message answered."));
