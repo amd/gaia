@@ -4,6 +4,9 @@
 """Integration tests for boot-time initialization and system status init_state."""
 
 import logging
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,14 +96,14 @@ def test_startup_dispatches_visible_tasks(app):
     with TestClient(app):
         queue = app.state.dispatch_queue
         steps = {j.step for j in queue.get_visible_jobs()}
-        assert {"check_server", "load_libraries"} <= steps
+        assert "check_server" in steps
         assert "load_model" not in steps
 
 
 def test_status_names_each_startup_step(client):
     """The status payload carries each task's step, which the UI translates."""
     tasks = client.get("/api/system/status").json()["init_tasks"]
-    assert {t["step"] for t in tasks} >= {"check_server", "load_libraries"}
+    assert "check_server" in {t["step"] for t in tasks}
 
 
 def test_every_visible_startup_step_has_a_ui_string(app):
@@ -243,3 +246,52 @@ def test_startup_does_not_wait_on_saved_sign_in_check(monkeypatch):
         answered.set()
 
     assert not gave_up.is_set()
+
+
+# ── An idle backend stays light ───────────────────────────────────────────
+
+_IDLE_PROBE = """
+import sys, time
+
+class Block:  # The packaged backend ships without the Python agent.
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("gaiapy", "gaia_agent"):
+            raise ModuleNotFoundError(name, name=name)
+
+sys.meta_path.insert(0, Block())
+from fastapi.testclient import TestClient
+from gaia.ui.dispatch import JobStatus
+from gaia.ui.server import create_app
+
+app = create_app(db_path=":memory:")
+with TestClient(app) as client:
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        jobs = app.state.dispatch_queue.get_visible_jobs()
+        if jobs and all(j.status not in (JobStatus.PENDING, JobStatus.RUNNING) for j in jobs):
+            break
+        time.sleep(0.1)
+    else:
+        raise SystemExit("startup jobs never finished")
+    client.get("/api/system/status")
+    print("LOADED", [m for m in ("numpy", "pypdf", "gaia.rag.sdk") if m in sys.modules])
+"""
+
+
+def test_starting_the_backend_loads_no_document_libraries(tmp_path):
+    """Chat runs in the agent program, so an idle backend never needs numpy."""
+    env = {
+        **os.environ,
+        "GAIA_HOME": str(tmp_path),
+        "GAIA_NO_DAEMON": "1",
+        "LEMONADE_BASE_URL": "http://127.0.0.1:1/api/v1",
+    }
+    out = subprocess.run(
+        [sys.executable, "-c", _IDLE_PROBE],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=180,
+        check=False,
+    )
+    assert "LOADED []" in out.stdout, out.stdout[-500:] + out.stderr[-2000:]

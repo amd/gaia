@@ -217,13 +217,14 @@ on:
         type: choice
         options: [smoke, full, backlog]
         default: smoke
-      # Qwen4 is what a 64 GB+ Strix Halo runs. Gemma compares against the
+      # Qwen4 is what a 64 GB+ Strix Halo runs, on Loom where Loom runs and it
+      # fits (a 128 GB Strix Halo). Gemma compares against the
       # Gemma-on-Halo baseline: use it to re-run part of a Gemma tag run.
       model:
         description: 'Local model under test. Each compares only against its own baseline (eval/ci_tiers.json).'
         required: false
         type: choice
-        options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
+        options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
         description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'

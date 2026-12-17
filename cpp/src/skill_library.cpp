@@ -640,6 +640,30 @@ void SkillLibrary::refresh() {
     }
 }
 
+std::string SkillLibrary::toolsNotice(const Skill& skill) const {
+    // Skills name the Python agent's tools; these do the same job here under another name.
+    static const std::set<std::string> kRenamed = {
+        "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
+        "run_python", "search_web", "fetch_page", "search_code_index"};
+    std::string names;
+    if (registry_) {
+        for (const auto& tool : skill.gaia.toolsRequired) {
+            if (kRenamed.count(tool) || registry_->hasTool(tool)) continue;
+            names += (names.empty() ? "" : ", ") + tool;
+        }
+    }
+    std::string notice = skill.missingToolsNotice();
+    if (names.empty()) return notice;
+    if (!notice.empty()) notice += "\n\n";
+    return notice + "IMPORTANT: these instructions name tools that do not exist in this agent: " + names +
+           ". If one of your own tools does the same job, use it. Otherwise that step can't run: don't look "
+           "on this computer for the tool or for another program to stand in for it, and don't install one. "
+           "Do the part you can. If the request itself needs a missing tool, stop there and say in a "
+           "sentence or two what you can't do here, and that GAIA's Full-featured agent may be able to: they "
+           "can switch to it from the agent menu under the message box in the app, or with /agent in the "
+           "terminal app.";
+}
+
 std::string SkillLibrary::renderPrompt() const {
     std::ostringstream out;
     bool any = false;
@@ -659,6 +683,8 @@ std::string SkillLibrary::renderPrompt() const {
             out << "Skill directory: " << skill.directory()
                 << " (resolve relative paths in these instructions against it)\n";
         }
+        const std::string notice = toolsNotice(skill);
+        if (!notice.empty()) out << notice << "\n\n";
         out << learnedBody(skill, nullptr) << "\n";
     }
     return out.str();
@@ -704,6 +730,7 @@ Skill SkillLibrary::loadEffective(const std::string& name, size_t* applied) cons
 }
 
 void SkillLibrary::registerTools(ToolRegistry& registry) {
+    registry_ = &registry;
     ToolInfo list;
     list.name = "list_skills";
     list.description =
@@ -747,18 +774,14 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             std::lock_guard<std::mutex> lock(loadedMutex_);
             opened_.insert(s.directory());
         }
+        // Ahead of the instructions, so "call X first" is not read as an order to follow.
+        const std::string notice = toolsNotice(s);
         json out = {{"status", "success"},
                     {"name", s.name},
                     {"directory", s.directory()},
                     {"tier", s.securityTier()},
-                    {"instructions", s.body}};
+                    {"instructions", notice.empty() ? s.body : notice + "\n\n" + s.body}};
         if (learned) out["learned_changes"] = learned;
-        if (!s.isInstructionOnly()) {
-            out["note"] = "This skill also ships Python tools (" +
-                          json(s.toolNames()).dump() +
-                          "), which need the Python GAIA runtime. Follow the instructions with "
-                          "the tools you have.";
-        }
         return out;
     };
     registry.registerTool(std::move(load));

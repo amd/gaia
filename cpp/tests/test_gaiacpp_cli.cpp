@@ -246,6 +246,42 @@ TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm_error"}));
 }
 
+// The apps drive --stdio: the step log works there too, and every turn adds its lines.
+TEST_F(GaiacppCli, AStdioSessionWritesEachTurnsStepsToTheStepLog) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));
+    mock.pushResponse(withUsage(finalAnswer("hello"), 1100, 900, 20));
+    mock.pushResponse(withUsage(finalAnswer("bye"), 1200, 900, 5));
+    const fs::path script = dir_ / "stdio.jsonl";
+    std::ofstream(script) << json{{"gaia_query", "read it"}}.dump() << "\n" << json{{"gaia_query", "bye"}}.dump() << "\n";
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string cmd = bin + " --stdio -m mock-model --base-url " + mock.baseUrl() +
+                            " --native-tools always --no-final-check --no-memory --no-skills --no-web < \"" +
+                            script.string() + "\"";
+    auto env = isolated();
+    const fs::path steps = dir_ / "steps.jsonl";
+    env["GAIA_STEP_LOG"] = steps.string();
+    const auto r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    ASSERT_EQ(r.exitCode, 0) << r.stdout_output << r.stderr_output;
+
+    std::ifstream in(steps);
+    std::vector<std::string> kinds;
+    for (std::string line; std::getline(in, line);) {
+        const json step = json::parse(line);
+        EXPECT_EQ(step["schema"], "gaiacpp.step/1");
+        kinds.push_back(step.value("kind", ""));
+    }
+    EXPECT_EQ(kinds, (std::vector<std::string>{"llm", "tool", "llm", "llm"})) << r.stdout_output;
+
+    env["GAIA_STEP_LOG"] = (dir_ / "no-such-folder" / "steps.jsonl").string();
+    const auto bad = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+    EXPECT_NE(bad.exitCode, 0);
+    EXPECT_NE(bad.stdout_output.find("Cannot write the step log"), std::string::npos)
+        << "the app reads the failure off the wire: " << bad.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 3) << "a bad path costs no model time";
+}
+
 TEST_F(GaiacppCli, LearningOutsideTheSidecarIsRefusedNotIgnored) {
     bench::MockLlmServer mock;
     const gaia::ProcessResult r = run(mock, "", " --learning");

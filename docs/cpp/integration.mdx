@@ -72,7 +72,7 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     </Note>
 
     <Note>
-    When consumed as a sub-project, `GAIA_BUILD_TESTS` and `GAIA_BUILD_EXAMPLES` default to `OFF`, so you only get the library -- no test binaries or demo executables in your build tree.
+    When consumed as a sub-project, `GAIA_BUILD_TESTS`, `GAIA_BUILD_EXAMPLES` and `GAIA_BUILD_GAIA_AGENT` default to `OFF`, so you only get the library -- no test binaries, demo executables or `gaiacpp` in your build tree. Set `GAIA_BUILD_GAIA_AGENT` to `ON` to build `gaiacpp` too.
     </Note>
 
     **That is it.** All transitive dependencies (nlohmann/json, cpp-httplib, yaml-cpp) are fetched automatically. Your `main.cpp` can `#include <gaia/agent.h>` and subclass `gaia::Agent` immediately.
@@ -103,7 +103,7 @@ That gives you `#include <gaia/agent.h>`, the full agent loop, tool registry, MC
     ```
 
     <Note>
-    This works identically to FetchContent but with the source already in your tree. `GAIA_BUILD_TESTS` and `GAIA_BUILD_EXAMPLES` default to `OFF` because `gaia-cpp` is not the top-level project. To update, run `git submodule update --remote extern/gaia`.
+    This works identically to FetchContent but with the source already in your tree. `GAIA_BUILD_TESTS`, `GAIA_BUILD_EXAMPLES` and `GAIA_BUILD_GAIA_AGENT` default to `OFF` because `gaia-cpp` is not the top-level project. To update, run `git submodule update --remote extern/gaia`.
     </Note>
   </Tab>
 

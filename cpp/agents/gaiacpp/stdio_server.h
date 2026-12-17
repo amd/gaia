@@ -142,6 +142,8 @@ private:
                              const std::function<ToolConfirmResult()>& ask);
     /// The terminal UI's folder prompt: true when the user let `path` in.
     bool askForPath(const std::string& path);
+    /// Whether the user said no to `path`, or to a place it is in, in this turn.
+    bool declinedThisTurn(const std::string& path) const;
     json statusEvent();
     std::ostream& log();
 

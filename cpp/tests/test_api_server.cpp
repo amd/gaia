@@ -659,6 +659,20 @@ std::string sseStream(const std::vector<std::string>& pieces) {
     return out + "data: [DONE]\n\n";
 }
 
+TEST(ApiServerTest, AStreamedAnswerHoldingALineOfJsonIsSentOnce) {
+    Harness h({}, /*streaming=*/true);
+    h.mock.enableSseStreaming(true);
+    const std::string whole = "Put this in settings:\n{\"port\": 8080}\nthen restart.";
+    h.mock.pushSseStream(sseStream({"Put this in ", "settings:\n", "{\"port\": 8080}\n", "then restart."}));
+    auto res = h.client().Post("/v1/chat/completions", chatBody(userOnly("hi"), true), "application/json");
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    bool done = false;
+    auto chunks = parseSse(res->body, done);
+    EXPECT_TRUE(done);
+    EXPECT_EQ(checkChunks(chunks), whole);
+}
+
 TEST(ApiServerTest, AnAnswerTheCheckSendsBackNeverReachesAStreamingClient) {
     Harness h({}, /*streaming=*/true);
     h.mock.enableSseStreaming(true);

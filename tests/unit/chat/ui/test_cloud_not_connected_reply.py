@@ -21,5 +21,5 @@ def test_a_cloud_model_without_a_key_ends_the_turn_with_its_fix(monkeypatch):
     (event,) = emitted
     assert event["fatal"] is True
     assert (
-        "Reconnect AMD LLM Gateway under Settings > Agent & model" in event["content"]
+        "Reconnect AMD LLM Gateway under Settings > Model provider" in event["content"]
     )

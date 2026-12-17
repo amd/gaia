@@ -178,6 +178,7 @@ struct Cli {
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
+    bool noFullModelServer = false;
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
@@ -309,6 +310,8 @@ void printUsage() {
         "                            and code search, and never load the embedding model\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
+        "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
+        "                            frees about 1 GB (GAIA's light and balanced modes)\n"
         "  --screenshots             Offer take_screenshot (off by default: privacy)\n"
         "  --disallowed-tools TOOLS  Tools the agent may not see or call, comma- or\n"
         "                            space-separated, with * globs (e.g. 'web_*,mcp_github_*').\n"
@@ -612,6 +615,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
         else if (a == "--no-vision") cli.noVision = true;
+        else if (a == "--no-full-model-server") cli.noFullModelServer = true;
         else if (a == "--screenshots") cli.screenshots = true;
         else if (a == "--disallowed-tools") addToolPatterns(cli.disallowedTools, need(i, a), a);
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
@@ -1482,6 +1486,23 @@ bool stdoutHasReader() {
 #endif
 }
 
+// GAIA_STEP_LOG: one flushed line per model or tool call, so a turn that is killed still leaves a
+// record. Opened before the first turn, so a bad path fails at launch. `log` must outlive the agent's runs.
+void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
+    const std::string& path = startupEnv()[gaia::Setting::StepLog];
+    if (path.empty()) return;
+    log.open(fs::u8path(path), std::ios::app);
+    if (!log) {
+        throw std::runtime_error("Cannot write the step log at " + path +
+                                 ". Point GAIA_STEP_LOG at a writable file, or unset it.");
+    }
+    agent.setStepLogger([&log](const gaia::json& step) {
+        gaia::json line = step;
+        line["schema"] = "gaiacpp.step/1";
+        log << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    });
+}
+
 // The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
 #ifdef _WIN32
@@ -1501,11 +1522,13 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent::Options options = agentOptions(cli, settings);
         // Here --full-access turns approval prompts off; it does not widen the folders.
         options.fullAccess = false;
+        std::ofstream stepLog;  // before the agent: a helper still ending may write to it
         gaia::GaiaAgent agent(cfg, options);
         agent.setAppSurface("tui");  // --stdio is the terminal app's child
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);
+        writeStepLog(agent, stepLog);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1817,20 +1840,8 @@ int runPrint(const Cli& cli) {
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
         }
     }
-    // One flushed line per model or tool call, so a turn that is killed still leaves a record.
     std::ofstream stepLog;
-    if (const std::string& path = startupEnv()[gaia::Setting::StepLog]; !path.empty()) {
-        stepLog.open(fs::u8path(path), std::ios::app);
-        if (!stepLog) {
-            throw std::runtime_error(std::string("Cannot write the step log at ") + path +
-                                     ". Point GAIA_STEP_LOG at a writable file, or unset it.");
-        }
-        agent.setStepLogger([&stepLog](const gaia::json& step) {
-            gaia::json line = step;
-            line["schema"] = "gaiacpp.step/1";
-            stepLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
-        });
-    }
+    writeStepLog(agent, stepLog);
 
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();
@@ -2224,6 +2235,7 @@ int main(int argc, char** argv) {
         if (argc > 1 && std::string(argv[1]) == "skills") return runSkills(argc, argv);
         if (argc > 1 && std::string(argv[1]) == "models") return runModels(argc, argv);
         Cli cli = parseArgs(argc, argv);
+        if (cli.noFullModelServer) gaia::setFullModelServerOff(true);
         // Chats, memory and logs readable by this account only, older installs included.
         try {
             gaia::hardenGaiaHome();
@@ -2284,6 +2296,9 @@ int main(int argc, char** argv) {
             so.learning = cli.learning || gaia::SkillLearner::enabledByEnvironment();
             if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::LearningIdleSeconds]); !idle.empty()) {
                 so.learningIdleSeconds = toPositiveInt("GAIA_LEARNING_IDLE_SECONDS", idle);
+            }
+            if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::McpIdleSeconds]); !idle.empty()) {
+                so.mcpIdleSeconds = toPositiveInt("GAIA_MCP_IDLE_SECONDS", idle);
             }
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;

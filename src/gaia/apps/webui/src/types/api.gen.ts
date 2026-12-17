@@ -489,7 +489,7 @@ export interface ActiveRunsResponse {
  * A skill loaded in the chat, and how it came to be.
  */
 export interface ActiveSkill {
-  how: "model" | "auto" | "always";
+  how: "model" | "auto" | "always" | "user";
   name: string;
   [k: string]: unknown | undefined;
 }
@@ -497,6 +497,7 @@ export interface ActiveSkill {
  * An OpenAI-compatible provider to add: its name, API address and key.
  */
 export interface AddProviderRequest {
+  allow_server_change?: boolean;
   api_key: string;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -1038,6 +1039,7 @@ export interface ConfirmToolResponse {
  * Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.
  */
 export interface ConnectRequest {
+  allow_server_change?: boolean;
   api_key?: string | null;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -1655,7 +1657,7 @@ export interface DocumentStatusResponse {
  */
 export interface IndexProgressResponse {
   done: number;
-  phase: "reading" | "embedding";
+  phase: "starting" | "reading" | "embedding";
   total: number | null;
   [k: string]: unknown | undefined;
 }

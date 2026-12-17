@@ -38,6 +38,7 @@ struct SidecarOptions {
     // Suggest skill corrections from what the user typed, while no chat is running. A person approves each one.
     bool learning = false;
     int learningIdleSeconds = 60;  // how long the sidecar is quiet before a review starts
+    int mcpIdleSeconds = 15 * 60;  // how long a chat goes unused before its MCP servers stop
     // How long an approval card waits before the call is refused; GAIA_CONFIRM_TIMEOUT_MS sets it.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(10);
     // GAIA_AUTO_APPROVE_TOOLS: gated tools run unasked in every chat, as on the Python agent.

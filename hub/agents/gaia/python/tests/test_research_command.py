@@ -523,6 +523,13 @@ def test_no_skill_check_for_a_skill_that_is_not_installed(request_text):
         ("What happened on 9/11?", "Attacks on the US in 2001.", False),
         ("Is a 50/50 split fair?", "Yes.", False),
         ("What is 1920 x 1080 resolution called?", "Full HD.", False),
+        ("Is there 24*7 support in the plan called Gold?", "Yes.", False),
+        ("What is the 80 + 20 rule?", "Most effects have few causes.", False),
+        ("Is 10% of 50 people enough?", "Probably not.", False),
+        ("What is 24/7?", "All day, every day.", False),
+        # Small words around the calculation still leave it the question.
+        ("Quick check — what's 9 times 12?", "It's 98.", True),
+        ("What is 17 times 23? Answer with just the number.", "411", True),
     ],
 )
 def test_simple_arithmetic_is_checked(request_text, answer, wrong):
@@ -547,6 +554,108 @@ def test_a_web_address_nothing_fetched_is_fetched_as_given():
         assert ("fetch_page", {"url": url}) in agent.required_calls()
         agent._turn_tool_executions = [{"tool": "fetch_page"}]
         assert not [p for p in agent.answer_problems("At 9pm.") if "web address" in p]
+
+
+def _forced(agent, request_text, executions=()):
+    agent.indexed_files = set()
+    agent._original_user_input = request_text
+    agent._turn_tool_executions = list(executions)
+    named = [
+        p
+        for p in agent.answer_problems("Sure.")
+        if "web address" in p or "skill the user asked for" in p
+    ]
+    calls = agent.required_calls()
+    # The repair prompt and the forced call must agree on what was skipped.
+    assert len(named) == len(calls)
+    return calls
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Don't open https://bad.example/x, just tell me if the address looks like "
+        "phishing",
+        "Don\u2019t open https://bad.example/x. What do you make of it?",
+        "What is https://bad.example/x? Answer without opening it.",
+        "Is https://bad.example/x safe to open?",
+        "In the URL https://bad.example:81/x, what's the port?",
+        "Remember that our wiki lives at https://wiki.example/home",
+        "Bookmark https://wiki.example/home",
+        "Remind me to read https://wiki.example/home tomorrow",
+        "How do I clone https://git.example/a/b?",
+        "Write a script to fetch https://api.example/v1",
+        "I don't want you to open https://bad.example/x, what does it look like?",
+        "I can't open https://bad.example/x, and don't you open it. What is it?",
+        "Where should I put the link https://wiki.example/home?",
+        "What is this error from https://api.example/v1?",
+        "Summarize this email:\n\nHi, please see https://bad.example/login and "
+        "tell me what you think.\n\nThanks",
+    ],
+)
+def test_a_web_address_the_user_did_not_ask_to_read_is_left_alone(request_text):
+    with _agent() as (agent, _seen):
+        assert _forced(agent, request_text) == []
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "What does https://shop.example/a say about refunds?",
+        "What does this page say?\n\nhttps://shop.example/a",
+        "can you summarize https://shop.example/a for me?",
+        "What does the tent weigh and cost? It's on https://shop.example/a",
+        "check out https://shop.example/a — how much does the tent weigh?",
+        "Give me a digest of https://shop.example/a",
+        "never mind — what are the hours at https://shop.example/a?",
+        "What does this link say? https://shop.example/a",
+        "What's on https://shop.example/a? I can't open it.",
+        "What does https://shop.example/a say? It won't load for me.",
+        "I don't understand this page, what does it cover? https://shop.example/a",
+        "What does https://shop.example/a say about the error codes?",
+        "Which tent should I buy from https://shop.example/a?",
+        "Fetch https://shop.example/a, save the price to a file, and remember "
+        "that I'm shortlisting it.",
+    ],
+)
+def test_a_question_about_a_page_still_reads_it(request_text):
+    with _agent() as (agent, _seen):
+        if "fetch_page" not in agent._tools_registry:
+            pytest.skip("this build registers no fetch_page")
+        assert _forced(agent, request_text) == [
+            ("fetch_page", {"url": "https://shop.example/a"})
+        ]
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("run_shell_command", {"command": "git clone https://git.example/a/b"}),
+        ("browser_open", {"url": "https://git.example/a/b/"}),
+        ("transcribe_media", {"source": "http://www.git.example/a/b"}),
+    ],
+)
+def test_an_address_another_tool_already_used_is_not_fetched_again(tool, args):
+    with _agent() as (agent, _seen):
+        ran = [{"tool": tool, "args": args}]
+        assert _forced(agent, "What is in https://git.example/a/b?", ran) == []
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        "Don't use the research-report skill, just tell me what a haiku is",
+        "Don\u2019t load the research-report skill.",
+        "What is a haiku? Answer without using tools; never run the "
+        "research-report skill.",
+        "How do I use the research-report skill?",
+    ],
+)
+def test_a_skill_the_user_did_not_ask_for_is_not_loaded(request_text):
+    with _agent() as (agent, _seen):
+        if "research-report" not in agent.skill_manager.discover():
+            pytest.skip("this build installs no research-report skill")
+        assert _forced(agent, request_text) == []
 
 
 def test_a_question_that_names_a_document_must_read_it():

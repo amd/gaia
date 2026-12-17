@@ -51,12 +51,34 @@ MAX_TABLE_ROWS = 30
 MAX_TABLE_COLS = 12
 
 
+# Visible text of every shadow root under ``root``. ``textContent`` would join
+# neighbouring blocks into one word and include stylesheets.
+_SHADOW_TEXT_JS = r"""(function shadowText(root) {
+    let out = '';
+    for (const el of root.querySelectorAll('*')) {
+      if (!el.shadowRoot) continue;
+      out += ' ';
+      for (const node of el.shadowRoot.childNodes) {
+        if (node.nodeType === Node.TEXT_NODE) out += node.data;
+        if (node.nodeType !== Node.ELEMENT_NODE) continue;
+        const display = getComputedStyle(node).display;
+        if (display === 'none') continue;
+        const gap = /^(inline|contents)/.test(display) ? '' : '\n';
+        out += gap + (node.innerText || '') + gap;
+      }
+      out += shadowText(el.shadowRoot);
+    }
+    return out;
+  })"""
+
+
 # Collects interactive elements, stamps a ref on each, returns compact records.
 #
 # Runs in the page, not in Python, so the whole traversal is one CDP round trip
 # instead of one per element. Skips hidden, zero-size, and `inert` subtrees the
 # way a user's eye would.
-_SNAPSHOT_JS = """
+_SNAPSHOT_JS = (
+    """
 (args) => {
   const { attr, gen, maxElements, maxNameChars, maxTextChars,
           maxTables, maxTableRows, maxTableCols } = args;
@@ -154,15 +176,9 @@ _SNAPSHOT_JS = """
     return out;
   };
 
-  const shadowText = (root) => {
-    let out = '';
-    for (const el of root.querySelectorAll('*')) {
-      if (el.shadowRoot) {
-        out += ' ' + (el.shadowRoot.textContent || '') + shadowText(el.shadowRoot);
-      }
-    }
-    return out;
-  };
+  const shadowText = """
+    + _SHADOW_TEXT_JS
+    + """;
 
   // Clear refs from any previous snapshot so stale ids never resolve.
   document.querySelectorAll('[' + attr + ']').forEach((el) => el.removeAttribute(attr));
@@ -245,25 +261,20 @@ _SNAPSHOT_JS = """
   };
 }
 """
+)
 
 
 # Finds text anywhere in the page and returns what surrounds each hit. Takes
 # ``[query, context]``. Shadow roots are included: a web component's content
 # is not part of body.innerText, so searching without it misses exactly the
 # text a snapshot could not show either.
-_FIND_JS = r"""([q, ctx]) => {
-    const shadow = (root) => {
-      let out = '';
-      for (const el of root.querySelectorAll('*')) {
-        if (el.shadowRoot) {
-          out += ' ' + (el.shadowRoot.textContent || '')
-               + shadow(el.shadowRoot);
-        }
-      }
-      return out;
-    };
+_FIND_JS = (
+    r"""([q, ctx]) => {
+    const shadowText = """
+    + _SHADOW_TEXT_JS
+    + r""";
     const text = ((document.body && document.body.innerText) || '')
-               + shadow(document);
+               + shadowText(document);
     const hay = text.toLowerCase();
     const needle = q.toLowerCase();
     const hits = [];
@@ -276,6 +287,7 @@ _FIND_JS = r"""([q, ctx]) => {
     return {matches: hits, total: hits.length,
             page_chars: text.length};
 }"""
+)
 
 
 def merge_frames(
@@ -380,6 +392,13 @@ def render(snap: Dict[str, Any], include_text: bool = True) -> str:
             + ", ".join(site_words(str(o)) for o in snap["unread_frames"])
             + ", because the user has not approved those sites. browser_snapshot "
             "asks the user before reading them."
+        )
+
+    if snap.get("elements"):
+        # Outside the fence: the model is told not to follow what is inside it.
+        notes.append(
+            "To act on an element below, pass its ref to browser_click or "
+            "browser_type."
         )
 
     if snap.get("dialog"):

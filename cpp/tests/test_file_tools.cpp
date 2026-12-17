@@ -1,16 +1,20 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/file_tools.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -343,6 +347,31 @@ TEST_F(FileToolsTest, FileWrite_BasicWrite) {
     EXPECT_EQ(readFile(path), "Hello, world!");
 }
 
+TEST_F(FileToolsTest, FileWrite_AppendWritesALongFileInParts) {
+    std::string path = (tempDir_ / "sub" / "parts.py").string();
+    ToolInfo tool = FileIOTools::fileWrite();
+
+    json first = tool.callback({{"path", path}, {"content", "a = 1\n"}, {"append", true}});
+    ASSERT_FALSE(first.contains("error")) << first.dump();
+    EXPECT_EQ(first["file_bytes"], 6) << "append creates a missing file";
+    json second = tool.callback({{"path", path}, {"content", "b = 2\n"}, {"append", true}});
+    ASSERT_FALSE(second.contains("error")) << second.dump();
+    EXPECT_EQ(second["bytes_written"], 6);
+    EXPECT_EQ(second["file_bytes"], 12);
+    EXPECT_EQ(readFile(path), "a = 1\nb = 2\n");
+
+    json replaced = tool.callback({{"path", path}, {"content", "c = 3\n"}});
+    ASSERT_FALSE(replaced.contains("error")) << replaced.dump();
+    EXPECT_EQ(readFile(path), "c = 3\n") << "without append the file is replaced";
+    EXPECT_FALSE(replaced.contains("file_bytes"));
+
+    // A change made by someone else since is refused, as an overwrite is.
+    { std::ofstream(path, std::ios::binary) << "changed elsewhere\n"; }
+    json stale = tool.callback({{"path", path}, {"content", "d = 4\n"}, {"append", true}});
+    EXPECT_TRUE(stale.contains("error")) << stale.dump();
+    EXPECT_EQ(readFile(path), "changed elsewhere\n");
+}
+
 TEST_F(FileToolsTest, FileWrite_CreatesParentDirs) {
     std::string path = (tempDir_ / "sub" / "dir" / "nested.txt").string();
 
@@ -497,6 +526,29 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
     _putenv_s("PATH", savedPath.c_str());
     _putenv_s("PATHEXT", savedExt.c_str());
 #endif
+}
+
+// The shell check and the file tools read one PATH: an entry means the same folder to both.
+TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
+    const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    testsupport::EnvGuard path("PATH");
+#ifdef _WIN32
+    path.set(";;\"" + bin.string() + "\";");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), std::vector<std::string>{bin.string()});
+    EXPECT_TRUE(shadowsAProgram(work / "tool.bat", "\"" + fs::path(writeFile("bin/tool.exe", "")).parent_path().string() + "\"",
+                                ".EXE;.BAT"));
+#else
+    path.set(bin.string() + "::/usr/bin");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), (std::vector<std::string>{bin.string(), "", "/usr/bin"}));
+    const fs::path before = fs::current_path();
+    fs::current_path(work);
+    const bool here = landsWhereCodeRuns(work / "tool");
+    fs::current_path(before);
+    EXPECT_TRUE(here) << "an empty entry is the working folder";
+#endif
+    EXPECT_TRUE(landsWhereCodeRuns(bin / "new.txt"));
+    EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
 }
 
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
@@ -697,6 +749,109 @@ TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
     }
 }
 
+TEST_F(FileToolsTest, FileSearch_StopsWhenTheTurnIsStopped) {
+    for (int i = 0; i < 50; ++i) writeFile("f" + std::to_string(i) + ".txt", "hello\n");
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 5; });
+    const json result = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_GT(result.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(result.value("total", 0), 50);
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsInsideALongFile) {
+    std::string lines;
+    for (int i = 0; i < 100000; ++i) lines += "hello\n";
+    writeFile("long.txt", lines);
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 3; });
+    const json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "*.txt"}, {"path", tempDir_.string()}, {"content_pattern", "hello"}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_LT(result.value("total", 0), 100000);
+}
+
+TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
+    for (int i = 0; i < 50; ++i) writeFile("slow/f" + std::to_string(i) + ".txt", "x\n");
+    const json args = {{"pattern", "*.txt"}, {"path", (tempDir_ / "slow").string()}};
+    json cut;
+    {
+        // Each look at Stop takes 20 ms, as a slow disk would.
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_GT(cut.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(cut.value("total", 0), 50);
+
+    const json whole = FileIOTools::fileSearch().callback(args);
+    EXPECT_EQ(whole.value("total", 0), 50);
+    EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
+}
+
+TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
+    writeFile("proj/src/a.txt", "x\n");
+    writeFile("proj/src/deep/b.txt", "x\n");
+    fs::create_directories(tempDir_ / "elsewhere");
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_ / "proj");
+    int released = 0;
+    json found;
+    {
+        // Another chat moves the process as soon as the folder is given back.
+        const WorkingFolderHandoff handoff([&] {
+            ++released;
+            fs::current_path(tempDir_ / "elsewhere");
+        });
+        found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "src"}});
+    }
+    fs::current_path(before);
+    EXPECT_EQ(released, 1) << "a search holds the working folder only while it resolves its path";
+    ASSERT_EQ(found.value("total", 0), 2) << found.dump();
+    for (const auto& m : found["matches"]) {
+        EXPECT_EQ(m["path"].get<std::string>().rfind("src/", 0), 0u) << "shown as the path was written: " << m;
+    }
+}
+
+TEST(WorkingFolderHandoffTest, AnInnerScopeKeepsAToolFromGivingBackItsCallersFolder) {
+    int released = 0;
+    const WorkingFolderHandoff outer([&] { ++released; });
+    {
+        const WorkingFolderHandoff inner(nullptr);
+        WorkingFolderHandoff::release();
+    }
+    EXPECT_EQ(released, 0);
+    WorkingFolderHandoff::release();
+    WorkingFolderHandoff::release();
+    EXPECT_EQ(released, 1) << "given back once";
+}
+
+TEST_F(FileToolsTest, ATildePathIsTheHomeFolderInEveryFileTool) {
+    const testsupport::ScopedHome home;
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_);
+    const json wrote = FileIOTools::fileWrite().callback({{"path", "~/notes/a.txt"}, {"content", "one"}});
+    const json read = FileIOTools::fileRead().callback({{"path", "~/notes/a.txt"}});
+    const json edited = FileIOTools::fileEdit().callback(
+        {{"path", "~/notes/a.txt"}, {"old_string", "one"}, {"new_string", "two"}});
+    const json found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "~/notes"}});
+    const std::string target = FileIOTools::fileWrite().draftTarget({{"path", "~/notes/a.txt"}});
+    const bool literal = fs::exists(tempDir_ / "~");
+    fs::current_path(before);
+    EXPECT_FALSE(wrote.contains("error")) << wrote.dump();
+    EXPECT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(found.value("total", 0), 1) << found.dump();
+    EXPECT_EQ(readFile((home.path() / "notes" / "a.txt").string()), "two");
+    EXPECT_TRUE(fs::equivalent(fs::u8path(target), home.path() / "notes" / "a.txt")) << target;
+    EXPECT_FALSE(literal) << "a folder named ~ was made in the working folder";
+}
+
 TEST_F(FileToolsTest, FileSearch_NonexistentPath) {
     ToolInfo tool = FileIOTools::fileSearch();
     json result = tool.callback({{"pattern", "*"}, {"path", (tempDir_ / "nope").string()}});
@@ -769,11 +924,13 @@ TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
     ToolInfo info = FileIOTools::fileWrite();
     EXPECT_EQ(info.name, "file_write");
     EXPECT_EQ(info.policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(info.parameters.size(), 2u);
+    EXPECT_EQ(info.parameters.size(), 3u);
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "content");
     EXPECT_TRUE(info.parameters[1].required);
+    EXPECT_EQ(info.parameters[2].name, "append");
+    EXPECT_FALSE(info.parameters[2].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileEditParams) {

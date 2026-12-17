@@ -1,0 +1,148 @@
+---
+title: Saved chat caches
+description: Save each chat's KV cache to disk so GAIA can free the model's memory when idle, switch between many chats, and pick a chat back up without re-reading it
+---
+
+**Status: Scoped, not built.** Measured on Lemonade 2026.50.3 (the version GAIA pins) on a Strix Halo PC.
+
+## Verdict
+
+**Feasible for local GPU models, and worth building, but not as a memory-saving feature on its own.**
+
+- **Saving a cache frees no memory.** llama.cpp allocates the whole KV cache when the model loads, so the only way to give memory back is to unload the model. GAIA already does that: it unloads after 15 minutes with the app hidden, and when the last app closes.
+- **What saved caches buy is a fast way back.** Today, unloading means the next message re-reads the whole chat. With a saved cache, it reads only the last exchange and the new message. That makes unloading cheap, so GAIA can unload sooner and more often, which is where the memory saving comes from.
+- **The bigger win is many chats.** Local turns already run one at a time on three shared slots. With dozens or hundreds of chats, every switch throws away the last chat's cache and the next turn re-reads its history. Saving on switch-out and restoring on switch-in turns a re-read of seconds or minutes into a second or two: on Gemma-4-E4B, a 20K-token chat came back in 1.7 seconds instead of 28.5.
+- **It works through Lemonade today, with one caveat.** Lemonade passes llama.cpp's slot save and restore through (`POST /v1/slots/{id}?action=save|restore`), and GAIA can add `--slot-save-path` to the load arguments it already sends. But Lemonade sends the call to the *most recently used* model, not a named one, so an embedder call in between can redirect it. A `model` field on the slots route is the one upstream change worth asking for.
+- **Not on the NPU, not for cloud models.** FastFlowLM has no slot API and Lemonade returns an error for it. Cloud providers keep their own prompt caches, so there is nothing local to save.
+- **The 32 GB NPU laptop gains only on its GPU model.** On a Ryzen AI 7 PRO 350 running the NPU model, this feature does nothing until FastFlowLM can save a cache. Running Gemma-4-E4B on its GPU, it gets the full benefit, and unloading sooner matters most on a PC that size.
+
+## What GAIA does today
+
+| When | What happens | Cost when the user comes back |
+|------|--------------|-------------------------------|
+| App hidden and unused for `hidden_idle_unload_minutes` (15) | Every model unloads | Model reload, then the whole chat is re-read |
+| Last app closes | Every model unloads | Same |
+| No app and no requests for `lemonade_idle_timeout_minutes` (15) | Lemonade stops | Server start, model reload, whole chat re-read |
+| User switches chats | Slot 0 is reused for the new chat | The new chat is re-read from the first token that differs |
+| Two chats send turns | `turn_queue` runs them one at a time | Each switch re-reads the other chat |
+
+The chat model loads with `--parallel 3 --kv-unified --cache-ram 0` (`CHAT_LLAMACPP_ARGS`): three slots share one KV pool, the conversation is pinned to slot 0 and side jobs (titles, memory extraction) to slot 1. `--cache-ram 0` turns off llama.cpp's own host-RAM prompt cache, because copying a large context to RAM took over a minute. The compact model server uses one slot. gaiacpp sends no slot id and relies on llama.cpp's prompt-similarity matching.
+
+## Evidence
+
+### Lemonade can do it
+
+- `POST /v1/slots/{id}?action=save|restore|erase` exists in 2026.50.3 and forwards to llama-server. Files are relative to `--slot-save-path`, which GAIA can append to the `llamacpp_args` it sends on load. No Lemonade change is needed to start.
+- **Gap: the route has no model selector.** It acts on the most recently used model. GAIA runs an embedder next to the chat model; if a document search ran last, a save goes to the embedder's llama-server (which has no save path, so it fails). GAIA can work around it by pinning the order of calls, but a `model` field is the robust fix.
+- **Gap: Lemonade's own evictions don't save.** When Lemonade evicts a model to load another one, the caches go with it. GAIA has to save before any unload it causes; one Lemonade causes on its own is a cold restart.
+- FastFlowLM (NPU) and cloud backends refuse the route as an unsupported operation.
+
+### Measured cost
+
+Measured on a private Lemonade (own port and API key), loaded with GAIA's chat flags at a 32K window, q8_0 KV cache. Each row: load the model, read a chat of that length, save slot 0, then compare two ways back after an unload and reload: re-read everything, or restore the file and read only the new message.
+
+| Model | Chat length | File | Save | Re-read everything | Restore + new turn | Tokens read after restore |
+|-------|-------------|------|------|--------------------|--------------------|---------------------------|
+| Gemma-4-E4B | 2,079 tokens | 60 MB | 0.07 s | 2.1 s | 0.5 s | 529 |
+| Gemma-4-E4B | 7,249 tokens | 103 MB | 0.08 s | 5.5 s | 0.8 s | 529 |
+| Gemma-4-E4B | 20,717 tokens | 236 MB | 0.33 s | 28.5 s | 1.7 s | 529 |
+| Qwen3.5-2B | 2,078 tokens | 109 MB | 0.13 s | 0.7 s | 0.4 s | 532 |
+| Qwen3.5-2B | 7,248 tokens | 142 MB | 0.14 s | 2.1 s | 0.4 s | 532 |
+| Qwen3.5-2B | 20,716 tokens | 264 MB | 0.34 s | 6.7 s | 0.7 s | 532 |
+
+Model reload, the same on both paths, took 2 to 5 seconds and isn't in the table. Qwen3.5-2B's files carry about 100 MB of fixed state (its linear-attention layers) on top of the per-token cache.
+
+Qwen4-35B-A3B could not be loaded for this test: other sessions on the PC held too much memory. Its KV costs 25 KiB per token at 16-bit (`kv_bytes_per_token` in `MODELS`), about half at the q8_0 GAIA loads with, so a 30K-token chat would save to roughly 0.4 GB. Its prompt reading is several times slower than Gemma's, so its restore wins by more, not less. Measure it before Phase 1 ships.
+
+### What the numbers mean
+
+- **Restore is close to free.** It is a file read at disk speed, a third of a second for a 20K-token chat. The time that matters is the re-read it avoids, which grows faster than the chat's length: 28 seconds at 20K tokens on Gemma, and more on Qwen4.
+- **A restore doesn't skip every token.** The next turn re-read about the last exchange (530 tokens here) whatever the chat's length. Models with sliding-window or linear-attention layers can't roll back a few tokens without a checkpoint, and the file holds none. It is a fixed cost, so it matters only for short chats.
+- **Short chats on a small model gain little.** Qwen3.5-2B re-reads a 2K-token chat in 0.7 seconds. Skip saving below a few thousand tokens.
+- **Disk is the real cost.** A long chat is a few hundred MB. Hundreds of chats need a cap and eviction, not a file per chat forever.
+
+## How it fits GAIA
+
+### Many chats, some running at once
+
+Memory does not grow with the number of chats today: the KV pool has a fixed size set at load, shared by three slots. Chats compete for slots, not memory. So the design is a cache hierarchy:
+
+1. **In a slot (hot).** The chat whose turn is running, plus up to two others the slots still hold.
+2. **On disk (warm).** Any chat that has a saved file whose fingerprint matches the loaded model.
+3. **Cold.** Everything else: the next turn re-reads the history, as today.
+
+`turn_queue` already decides which chat uses the model next, so it is where the cache moves:
+
+- **Before a turn starts**, if the slot holds another chat's unsaved cache, save it; then restore this chat's file if it has one.
+- **After a turn ends**, mark the chat's cache dirty. Save lazily: on the next switch, on idle, or before an unload GAIA causes.
+- **Turns paused on the user** (a permission prompt) give their place up and come back later; they save on the way out like any switch.
+- **Running at once** means queued: one local GPU still runs one turn. A chat waiting in line shows its place, as now. Side jobs stay on slot 1 and never save.
+
+### When to offload
+
+| Trigger | Action |
+|---------|--------|
+| Switching chats in the queue | Save the outgoing chat, restore the incoming one |
+| App hidden and idle for the unload timeout | Save every dirty slot, then unload (the existing rule, plus a save) |
+| Last app closes | Save, then unload |
+| Visible app idle for a new, longer timeout | Save and unload, now that coming back is cheap. Off by default until measured |
+| Lemonade or the daemon stops | Save first, when GAIA is the one stopping it |
+| GAIA loads a different model | Save first. The files stay, but only restore into the same model |
+
+### What invalidates a cache
+
+A file is restored only when its fingerprint matches: model id and file checksum, KV cache type, window size, llama.cpp build. Restoring a cache from a different model with the same shapes would produce wrong answers without an error, so a mismatch deletes the file and the turn re-reads the history.
+
+Inside a matching file, llama.cpp compares tokens itself and re-reads from the first difference. A changed history is therefore slow, never wrong. What causes it:
+
+- **History compaction** rewrites older turns into a summary, so only the system prompt survives. Save a fresh file after compaction.
+- **The system prompt changes.** gaiacpp's prompt holds today's date, so a chat resumed the next day re-reads everything. Moving the date to the per-turn context (where the time already is) is a prerequisite. A change to the tool list, memory, or skills does the same.
+- **Editing or regenerating** an earlier turn re-reads from that turn.
+
+### Two harnesses
+
+gaiacpp first: it owns its own chat requests and currently sends no slot id. It needs to pin the conversation to slot 0, as gaiapy does, and to report a stable session id so the save and restore can be keyed on it. The save and restore calls themselves belong in one place both harnesses go through: the Agent UI backend's turn queue, or the daemon's broker, which already sees every local turn. Doing it in each harness would mean two implementations of the same file format and eviction rules.
+
+## User experience
+
+### Settings (Settings › Agent & model)
+
+| Setting | Default | Notes |
+|---------|---------|-------|
+| Save chats when idle | On where the model is local and on the GPU | Hidden for NPU and cloud models, with a line saying why |
+| Free memory after | 15 minutes hidden (existing) | One control for the existing unload rule |
+| Disk space for saved chats | 5 GB, or 2% of the disk if smaller | Least recently used files go first |
+| Clear saved chats | Button, with the space it frees | Nothing in a chat is lost: only the cache |
+
+`gaia config` keys match, for the TUI and scripts. Deleting a chat deletes its file.
+
+### Coming back to a chat
+
+- **Restore** shows a status line in the chat while it runs: "Restoring this chat…". On a long chat it lasts under a second, so it only appears after a short delay.
+- **Model reload first**: "Loading Qwen4 into memory…" (from PR #10626), then the restore line.
+- **No file or a mismatch**: "Reading this chat again…", with the token count, so a slow first reply has a reason. The same line the user sees today, named.
+- The TUI shows the same lines in its status bar.
+
+### Failure modes
+
+All fail loudly and fall back to re-reading the history, which is always correct:
+
+- A restore error from Lemonade or llama.cpp: log it with the file and error, delete the file, re-read, and say "Couldn't restore this chat's cache, reading it again".
+- Disk full: the save fails, is logged, and the setting shows "Not enough disk space to save chats". No turn fails because of a save.
+- A fingerprint mismatch is not an error: the file is stale and is removed.
+
+## Open questions
+
+- How much does the restore save on Qwen4 at real chat lengths? Measure before Phase 1.
+- Should the side slot and the tool-list slot (slot 2) be saved too? Probably not: they are rebuilt in seconds.
+- Can Lemonade save on its own evictions? That needs an upstream change; ask the maintainers before proposing it.
+- Is the visible-but-idle unload worth turning on by default on 32 GB laptops? Measure the reload time on the Ryzen AI 7 PRO 350 first.
+
+## Plan
+
+1. **Measure on Qwen4.** Same test, real chats of 8K to 60K tokens, on a Strix Halo with the memory free. Decide whether it is worth Phase 2.
+2. **Prerequisites.** gaiacpp pins slot 0 and reports its session id; today's date moves out of the system prompt. Both are LLM-affecting and need the prompt evals.
+3. **Save and restore on switch.** In the turn queue: save on switch-out, restore on switch-in, fingerprinted files under `~/.gaia/cache/kv/`, the disk cap, and the status lines. GPU only.
+4. **Save before every unload GAIA causes.** Hook the daemon's idle and app-close rules.
+5. **Settings and clearing** in the Agent UI and `gaia config`, with the guide updated.
+6. **Ask Lemonade** for a `model` field on the slots route, and possibly save-on-evict. Only after Phase 3 proves the value, and only with the maintainers' agreement.

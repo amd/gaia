@@ -21,6 +21,7 @@ from gaia.llm.model_fit import MachineCapacity
 
 QWEN = "Qwen4-35B-A3B-GGUF"
 FLM = "gemma4-it-e2b-FLM"
+LOOM = "Qwen4-35B-A3B-Loom"
 
 
 # Looked up through ``gaia.config`` at call time: another test may reload that
@@ -157,6 +158,18 @@ def test_fit_gives_the_numbers_behind_the_verdict():
     # Rounded to 0.1, as capacity_gb is, so the sentence and the number agree.
     assert f"this PC has {fit['capacity_gb']:.1f} GB" in fit["fit_reason"]
     assert f"needs about {fit['need_gb']:.1f} GB" in fit["fit_reason"]
+
+
+def test_a_loom_model_is_charged_what_it_holds_not_its_download():
+    """A 38.2 GB Loom download holds ~49 GB running."""
+    pool = MachineCapacity(45, "AMD iGPU", None)
+    other = "Some-35B-Loom"
+    assert mc.memory_fit(other, 38.2, pool, "llamacpp")["fits"] is True
+    fit = mc.memory_fit(other, 38.2, pool, "loom")
+    assert fit["fits"] is False and fit["fit_code"] == mc.FIT_MEMORY
+    assert fit["need_gb"] > round(48 * GB_PER_GIB, 1)
+    # GAIA's own Loom model is charged the same, from its MODELS entry.
+    assert mc.memory_fit(LOOM, 38.2, pool)["need_gb"] == fit["need_gb"]
 
 
 def test_fit_ignores_disk_a_downloaded_model_no_longer_needs():
