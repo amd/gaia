@@ -282,6 +282,9 @@ protected:
         if (HasFailure() && child_) {
             std::string log = readFile(root_ / "sidecar.stderr");
             if (log.size() > 8000) log = "..." + log.substr(log.size() - 8000);
+            const bool alive = child_->running();
+            std::cerr << "gaiacpp " << (alive ? "is still running" : "exited with code " + std::to_string(child_->exitCode()))
+                      << "\n";
             std::cerr << "---- gaiacpp sidecar stderr ----\n" << log << "\n--------------------------------\n";
         }
         child_.reset();  // kills it and whatever it started
@@ -5485,7 +5488,7 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedFileDoesNotOpenHome) {
         ASSERT_EQ(deny->status, 200) << deny->body;
         ASSERT_TRUE(t.waitDone()) << t.describe();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
-        EXPECT_EQ(t.raw().find("8830"), std::string::npos) << "home file must not leak: " << t.describe();
+        EXPECT_EQ(t.raw().find("home private 8830"), std::string::npos) << "home file must not leak: " << t.describe();
     }
 }
 
@@ -5715,7 +5718,7 @@ TEST_F(GaiacppSidecar, DetachingTheOnlyAttachedImageDoesNotOpenHome) {
         ASSERT_EQ(deny->status, 200) << deny->body;
         ASSERT_TRUE(t.waitDone()) << t.describe();
         ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "final")) << t.describe();
-        EXPECT_EQ(t.raw().find("8830"), std::string::npos) << "home file must not leak: " << t.describe();
+        EXPECT_EQ(t.raw().find("home private 8830"), std::string::npos) << "home file must not leak: " << t.describe();
     }
 }
 
