@@ -240,7 +240,7 @@ class DeviceAccess:
             if store.setting(_ROUTE_SETTING.format(route.kind)) != "on":
                 continue
             try:
-                await route.start()
+                await route.resume()
             except RuntimeError as e:
                 logger.error("Away route %s not resumed: %s", route.kind, e)
 

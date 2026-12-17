@@ -158,6 +158,14 @@ class AwayRoute(abc.ABC):
             RuntimeError: It can't start; ``error_code`` says why too.
         """
 
+    async def resume(self) -> None:
+        """Turn the route back on from a saved "on" at startup.
+
+        Raises:
+            RuntimeError: It can't be resumed.
+        """
+        await self.start()
+
     @abc.abstractmethod
     async def stop(self) -> None:
         """Turn the route off."""

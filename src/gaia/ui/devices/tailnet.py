@@ -24,6 +24,7 @@ from . import (
     TAILNET_UTUN_PREFIX,
     AwayRouteErrorCode,
 )
+from .nics import interfaces
 from .routes import AwayRoute
 
 _TAILNET = ipaddress.ip_network(TAILNET_NETWORK)
@@ -38,10 +39,8 @@ def _tailnet_interface(name: str, ptp: Optional[str]) -> bool:
 
 def tailnet_ipv4() -> Optional[str]:
     """This PC's tailnet IPv4 address, or None when Tailscale isn't up."""
-    import psutil
-
-    stats = psutil.net_if_stats()
-    for name, entries in sorted(psutil.net_if_addrs().items()):
+    addrs, stats = interfaces()
+    for name, entries in sorted(addrs.items()):
         if name not in stats or not stats[name].isup:
             continue
         for entry in entries:
@@ -105,6 +104,11 @@ class TailnetRoute(AwayRoute):
                 f"address ({TAILNET_NETWORK}). Start Tailscale and sign in, "
                 "then turn this on again."
             )
+        self._wanted, self._refused = True, False
+
+    async def resume(self) -> None:
+        """Keep the saved "on" across a restart even before Tailscale has an
+        address: :attr:`on` follows the interface once it appears."""
         self._wanted, self._refused = True, False
 
     async def stop(self) -> None:

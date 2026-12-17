@@ -190,3 +190,18 @@ async def test_switch_is_remembered_across_restarts(setup, tmp_path):
     again = DeviceAccess(app, folder=tmp_path / "devices")
     await again._resume_routes(again._open_store())
     assert not again.routes.get("tailnet").on
+
+
+async def test_saved_switch_survives_tailscale_starting_late(setup, tmp_path):
+    app, access, _, address = setup
+    access._store = access._open_store()
+    await access.set_route("tailnet", True)
+
+    address["value"] = None  # the PC is up, Tailscale isn't yet
+    restarted = DeviceAccess(app, folder=tmp_path / "devices")
+    await restarted._resume_routes(restarted._open_store())
+    route = restarted.routes.get("tailnet")
+    assert (route.on, route.error_code) == (False, "no_tailscale_address")
+
+    address["value"] = OWN  # Tailscale gets its address
+    assert (route.on, route.error_code) == (True, None)

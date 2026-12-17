@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
 from . import HOME_NETWORKS, OFFERED_NETWORKS
+from .nics import interfaces
 
 _HOME = tuple(ipaddress.ip_network(n) for n in HOME_NETWORKS)
 _OFFERED = tuple(ipaddress.ip_network(n) for n in OFFERED_NETWORKS)
@@ -88,11 +89,9 @@ def home_network() -> HomeNetwork:
         NoHomeNetwork: There is no default route, its interface is gone, or
             it has no private IPv4 address.
     """
-    import psutil
-
     source = default_route_ipv4()
-    stats = psutil.net_if_stats()
-    for name, entries in psutil.net_if_addrs().items():
+    addrs, stats = interfaces()
+    for name, entries in addrs.items():
         ipv4 = [e for e in entries if e.family == socket.AF_INET]
         if source not in {e.address for e in ipv4}:
             continue
