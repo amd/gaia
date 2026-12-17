@@ -152,7 +152,9 @@ run `--suite full --model <id>`.
 - **About a third of the cases are held out.** The report says how many of them went
   wrong but not which, so the reviewer's prompt is not tuned to them.
 - **Answers are also asked for before approval.** The agent's memory can pick up a
-  preference on its own. Without that comparison, memory's work would be counted as
-  learning's.
+  preference on its own, and the bar does not subtract that. The report shows both
+  numbers side by side: learning earned only the difference.
 - **Each share comes with its 95% interval.** A few dozen cases can't tell 2% from 8%.
-- **What was not measured counts as missing the bar.**
+- **What was not measured counts as missing the bar.** So does a correction that never
+  got as far as approval, and a broken approval, restart or undo rules a run out
+  whatever its scores.

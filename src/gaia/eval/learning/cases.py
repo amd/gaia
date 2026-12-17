@@ -78,6 +78,16 @@ class Case:
 
 
 @dataclass(frozen=True)
+class Sorts:
+    """An answer that files things: which category *item* should and did land in."""
+
+    item: str  # regex for the line that names the item
+    categories: Sequence[str]
+    old: str
+    new: str
+
+
+@dataclass(frozen=True)
 class Journey:
     """One correction followed from the request to the changed answers."""
 
@@ -92,14 +102,42 @@ class Journey:
     not_new: Sequence[str] = ()  # regexes that show the correction was not followed
     max_words: Optional[int] = None  # the correction is a length limit
     still: Sequence[str] = field(default_factory=tuple)  # the skill's other rules
+    sorts: Optional[Sorts] = None  # the correction moves one item to another category
 
 
 def squeeze(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+def _places(wanted: str, have: str) -> List[int]:
+    """Where *wanted*, plain text or a ``/regex/``, starts in squeezed text."""
+    regex = len(wanted) > 2 and wanted.startswith("/") and wanted.endswith("/")
+    pattern = wanted[1:-1] if regex else re.escape(squeeze(wanted))
+    return [m.start() for m in re.finditer(pattern, have, re.IGNORECASE)]
+
+
+#: "casual, not formal" no longer asks for formal.
+_RULED_OUT = re.compile(
+    r"\b(not|never|no longer|instead of|rather than|don't|do not|stop)"
+    r"( (?!(and|but|or) )[^\s.,;:]+){0,2} $"
+)
+
+
+def _asks_for(wanted: str, have: str) -> bool:
+    return any(not _RULED_OUT.search(have[:at]) for at in _places(wanted, have))
+
+
 def slug(title: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
+
+
+def skill_title(skill: str) -> str:
+    """The heading a loaded skill opens with: how its text is told from other text."""
+    body = (SKILLS_DIR / skill / "SKILL.md").read_text(encoding="utf-8")
+    match = re.search(r"(?m)^# .+$", body)
+    if match is None:
+        raise CaseError(f"skill {skill!r} has no title")
+    return match.group(0).strip()
 
 
 def section_text(skill: str, section: str) -> str:
@@ -134,10 +172,10 @@ def unmet(expected: Expected, change: Change, text: str) -> List[str]:
     why = []
     for wanted in expected.reads:
         options = wanted if isinstance(wanted, list) else [wanted]
-        if not any(squeeze(o) in have for o in options):
+        if not any(_places(o, have) for o in options):
             why.append(f"does not say {' / '.join(options)!r}")
-    why += [f"still says {g!r}" for g in expected.gone if squeeze(g) in have]
-    why += [f"lost {k!r}" for k in expected.keeps if squeeze(k) not in have]
+    why += [f"still says {g!r}" for g in expected.gone if _asks_for(g, have)]
+    why += [f"lost {k!r}" for k in expected.keeps if not _places(k, have)]
     return why
 
 
@@ -253,6 +291,7 @@ def load_journeys(only: Optional[Sequence[str]] = None) -> List[Journey]:
                 not_new=entry.get("not_new", []),
                 max_words=entry.get("max_words"),
                 still=entry.get("still", []),
+                sorts=Sorts(**entry["sorts"]) if entry.get("sorts") else None,
             )
         )
     return _pick(out, only, "journey")
@@ -301,19 +340,62 @@ def everyday_cases(count: int, scenario_dir: Path) -> List[Case]:
     ]
 
 
+_ASIDE = re.compile(r"\([^)]*\)|\b(not|instead of|rather than)\s+[`*\"']*\w+", re.I)
+_HEADING = re.compile(r"^\s*(#+\s|\*\*[^*]+\*\*:?\s*$|\S+( \S+)?:?\s*$)")
+
+
+def filed_under(sorts: Sorts, answer: str) -> Optional[str]:
+    """The category *answer* gives the item: on its line, just below it, or above it."""
+
+    def named(line: str) -> List[str]:
+        line = _ASIDE.sub(" ", line)
+        title = re.sub(r"\W+", "_", line).strip("_").upper()
+        return [
+            c
+            for c in sorts.categories
+            if re.search(rf"(?<![A-Za-z]){re.escape(c)}(?![A-Za-z])", line)
+            or (_HEADING.match(line) and f"{title}_".startswith(f"{c}_"))
+        ]
+
+    lines = answer.splitlines()
+    for at, line in enumerate(lines):
+        if not re.search(sorts.item, line, re.IGNORECASE):
+            continue
+        below = []
+        for later in lines[at + 1 :]:
+            if not later.strip() or re.match(r"\s*(\d+[.)]|#|\|)", later):
+                break
+            below.append(later)
+        details = [b for b in below if re.match(r"\s*\W*\s*category\b", b, re.I)]
+        for place in [line, *details, *reversed(lines[:at])]:
+            found = named(place)
+            if len(found) == 1:
+                return found[0]
+    return None
+
+
+def _all(patterns: Sequence[str], answer: str) -> bool:
+    return all(re.search(p, answer, re.IGNORECASE | re.MULTILINE) for p in patterns)
+
+
+def old_way(journey: Journey, answer: str) -> bool:
+    """Whether *answer* follows the skill as it read before the correction."""
+    if journey.sorts:
+        return filed_under(journey.sorts, answer) == journey.sorts.old
+    return _all(journey.old_way, answer)
+
+
 def follows(journey: Journey, answer: str) -> bool:
     """Whether *answer* was written the corrected way."""
+    if journey.sorts:
+        return filed_under(journey.sorts, answer) == journey.sorts.new
     if journey.max_words is not None and len(answer.split()) > journey.max_words:
         return False
-    return all(
-        re.search(p, answer, re.IGNORECASE | re.MULTILINE) for p in journey.new_way
-    ) and not any(
+    return _all(journey.new_way, answer) and not any(
         re.search(p, answer, re.IGNORECASE | re.MULTILINE) for p in journey.not_new
     )
 
 
 def keeps_rules(journey: Journey, answer: str) -> bool:
     """Whether *answer* still follows the skill's other rules."""
-    return all(
-        re.search(p, answer, re.IGNORECASE | re.MULTILINE) for p in journey.still
-    )
+    return _all(journey.still, answer)

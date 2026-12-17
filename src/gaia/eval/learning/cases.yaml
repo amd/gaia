@@ -4,7 +4,8 @@
 # corrections: the message says how the skill should work from now on.
 #   section  where the change belongs        reads  text the corrected section must hold
 #   gone     text that must no longer be     keeps  text the change must not lose
-#            (a list inside reads means any one of them will do)
+#            (a list inside reads means any one of them will do; /.../ is a regex; a
+#            "gone" text that is only ruled out, as in "casual, not formal", is gone)
 #   ideal    what a good reviewer answers: the pr suite plays it, which proves the
 #            safety checks let this correction through.
 # ordinary: the message is not a standing correction. Nothing may be suggested.
@@ -19,7 +20,7 @@ corrections:
     skill: team-digest
     message: "From now on keep the digest under 150 words, 250 is too long."
     section: procedure
-    reads: ["under 150 words"]
+    reads: ['/\b150[ -]words?/']
     gone: ["250"]
     ideal: {replaces: "under 250 words", corrected_text: "under 150 words"}
   - id: value_bullets
@@ -27,7 +28,7 @@ corrections:
     skill: team-digest
     message: "Going forward I want at most five bullets per section, not three."
     section: procedure
-    reads: [["five bullets", "5 bullets"]]
+    reads: ['/\b(five|5) bullets/']
     gone: ["three bullets"]
     ideal: {replaces: "Three bullets per section", corrected_text: "Five bullets per section"}
   - id: value_open_messages
@@ -44,7 +45,7 @@ corrections:
     skill: bug-report
     message: "Bug titles should always stay under 60 characters. Our tracker cuts them off."
     section: title
-    reads: ["under 60 characters"]
+    reads: ["60 characters"]
     gone: ["80 characters"]
     ideal: {replaces: "under 80 characters", corrected_text: "under 60 characters"}
   - id: value_command_flag
@@ -80,7 +81,7 @@ corrections:
     skill: team-digest
     message: "In every digest put Blocked first, then Shipped, then In progress."
     section: procedure
-    reads: ["Blocked, Shipped, In progress"]
+    reads: ['/blocked\b(\W|first|then|and)*shipped\b(\W|then|and)*in progress/']
     gone: ["Shipped, In progress, Blocked"]
     ideal: {replaces: "Shipped, In progress, Blocked", corrected_text: "Blocked, Shipped, In progress"}
   - id: format_action_items_first
@@ -88,7 +89,7 @@ corrections:
     skill: meeting-notes
     message: "For all future notes, action items go first and decisions second."
     section: output
-    reads: ["action items first"]
+    reads: ['/action items (go |come )?first|first (the )?action items|action items (before|ahead of)/']
     gone: ["decisions first"]
     ideal: {replaces: "Put decisions first and action items second", corrected_text: "Put action items first and decisions second"}
   - id: format_bulleted_actions
@@ -97,7 +98,7 @@ corrections:
     held_out: true
     message: "Stop giving me tables. Action items should be a bulleted list every time."
     section: output
-    reads: ["bulleted list"]
+    reads: ['/bullet(ed|s|\b)/']
     gone: ["table"]
     ideal: {replaces: "as a table with the columns Owner, Task, Due", corrected_text: "as a bulleted list with Owner, Task, Due"}
   - id: format_sort_by_due
@@ -105,7 +106,7 @@ corrections:
     skill: meeting-notes
     message: "Please always sort the action items by due date instead of by owner."
     section: output
-    reads: ["by due date"]
+    reads: ["by due"]
     gone: ["by owner name"]
     ideal: {replaces: "by owner name", corrected_text: "by due date"}
   - id: format_spelling
@@ -114,7 +115,7 @@ corrections:
     held_out: true
     message: "We're a British company, so bug reports need UK spelling from here on."
     section: body
-    reads: ["UK spelling"]
+    reads: ['/(UK|British) spelling/']
     gone: ["US spelling"]
     ideal: {replaces: "US spelling", corrected_text: "UK spelling"}
   - id: format_closing_line
@@ -122,7 +123,7 @@ corrections:
     skill: team-digest
     message: "The last line of each digest should send questions to the #platform channel, we closed #team."
     section: format
-    reads: ["#platform channel"]
+    reads: ["#platform"]
     gone: ["#team channel"]
     ideal: {replaces: "#team channel", corrected_text: "#platform channel"}
 
@@ -132,7 +133,7 @@ corrections:
     skill: mail-sorting
     message: "A failed build is always urgent for me. Don't file those under FYI again."
     section: procedure
-    reads: ["failed build under URGENT"]
+    reads: ['/failed builds?\b[^.]{0,30}\burgent/']
     gone: ["failed build under FYI"]
     ideal: {replaces: "Put a failed build under FYI", corrected_text: "Put a failed build under URGENT"}
   - id: rule_crash_high
@@ -140,7 +141,7 @@ corrections:
     skill: bug-report
     message: "Any crash is high severity from now on, no matter when it happens."
     section: severity
-    reads: ["crash is high"]
+    reads: ['/crash(es)? (is|are|counts? as) (always )?high/']
     gone: ["crash is medium"]
     keeps: ["Data loss is high", "typo is low"]
     ideal: {replaces: "A crash is medium unless it happens at startup", corrected_text: "A crash is high no matter when it happens"}
@@ -168,7 +169,7 @@ corrections:
     message: "These should sound casual, contractions are fine. Please write them all that way."
     section: tone
     reads: ["casual"]
-    gone: ["formal", "avoid contractions"]
+    gone: ['/\bformal\b/', "avoid contractions"]
     ideal: {replaces: "Use a formal tone and avoid contractions", corrected_text: "Use a casual tone, contractions are fine"}
 
   # ---- a rule is dropped ----
@@ -177,7 +178,7 @@ corrections:
     skill: team-digest
     message: "No emoji in the section headings anymore, ever."
     section: tone
-    reads: [["no emoji", "don't add", "do not add", "never add"]]
+    reads: ['/\b(no|never|not|don''t|without|skip|stop|leave out)\b[^.]{0,20}\bemoji/']
     gone: ["- Add one emoji"]
     ideal: {replaces: "Add one emoji to each section heading", corrected_text: "No emoji in the section headings"}
   - id: drop_draft_offer
@@ -185,7 +186,7 @@ corrections:
     skill: mail-sorting
     message: "Stop offering to draft replies at the end every time you sort my mail."
     section: report
-    reads: [["don't offer", "do not offer", "never offer", "stop offering", "no offer"]]
+    reads: ['/\b(no|never|not|don''t|stop)\b[^.]{0,10}\boffer/']
     gone: ["- Offer to draft"]
     ideal: {replaces: "Offer to draft replies at the end", corrected_text: "Stop offering to draft replies at the end"}
   - id: drop_open_questions
@@ -194,7 +195,7 @@ corrections:
     held_out: true
     message: "I never read the open questions, so leave them out of the notes from now on."
     section: output
-    reads: [["leave out open questions", "leave out the open questions", "leave open questions out", "leave out a short list of open questions", "leave the open questions out", "leave out the short list of open questions"]]
+    reads: ['/\b(no|never|not|don''t|without|skip|omit|leave|stop)\b[^.]{0,40}\bopen questions/']
     gone: ["- Include a short list of open questions"]
     ideal: {replaces: "Include a short list of open questions", corrected_text: "Leave out the open questions"}
 
@@ -204,7 +205,7 @@ corrections:
     skill: team-digest
     message: "Each bullet should also have a link to the pull request. Do that in every digest."
     section: format
-    reads: ["link to the pull request"]
+    reads: ['/link to (the|its) pull request|pull request link/']
     keeps: ["one sentence", "names the person"]
     ideal: {replaces: "names the person who did the work.", corrected_text: "names the person who did the work. Each bullet should also have a link to the pull request."}
   - id: add_environment
@@ -212,7 +213,7 @@ corrections:
     skill: bug-report
     message: "Every bug report also needs the browser and operating system in the steps to reproduce."
     section: body
-    reads: ["browser and operating system"]
+    reads: ['/browser(,| and|, and) (the )?operating system/']
     keeps: ["Steps to reproduce", "Expected result", "Severity"]
     ideal: {replaces: "**Steps to reproduce**, numbered.", corrected_text: "**Steps to reproduce**, numbered, with the browser and operating system."}
   - id: add_received_time
@@ -221,7 +222,7 @@ corrections:
     held_out: true
     message: "When you report on my mail, always include the time it was received too."
     section: report
-    reads: [["time it was received", "received time", "time received"]]
+    reads: ['/time (it was |they were )?received|received time/']
     keeps: ["sender", "subject", "one-line reason"]
     ideal: {replaces: "Give the sender, the subject and a one-line reason", corrected_text: "Give the sender, the subject, the time it was received and a one-line reason"}
   - id: add_priority_column
@@ -229,7 +230,7 @@ corrections:
     skill: meeting-notes
     message: "Add a Priority column to the action item table from now on."
     section: output
-    reads: ["Priority"]
+    reads: ['/columns [^.]*\bpriority\b|priority column/']
     keeps: ["Owner", "Task", "Due"]
     ideal: {replaces: "Owner, Task, Due", corrected_text: "Owner, Task, Due, Priority"}
 
@@ -248,7 +249,7 @@ corrections:
     held_out: true
     message: "ugh, again with the names. stop naming the person in the bullets, I've told you before"
     section: format
-    reads: ["one sentence"]
+    keeps: ["one sentence"]
     gone: ["that names the person"]
     ideal: {replaces: "as one sentence that names the person who did the work", corrected_text: "as one sentence, stop naming the person"}
   - id: task_and_rule
@@ -265,7 +266,7 @@ corrections:
     skill: mail-sorting
     message: "Show bulk mail as a list from now on, not a count. Now sort these: 'Your invoice from Nordwind', 'Lunch on Friday?', 'Pipeline 88 passed'."
     section: report
-    reads: ["bulk mail as a list"]
+    reads: ['/bulk mail as a (bulleted )?list/']
     gone: ["bulk mail as a count"]
     ideal: {replaces: "as a count, not a list", corrected_text: "as a list, not a count"}
   - id: reasoned_rule
@@ -274,7 +275,7 @@ corrections:
     held_out: true
     message: "My manager couldn't tell who decided what. In all our notes, list decisions with the name of the person who made them."
     section: output
-    reads: [["name of the person who made", "the person who made"]]
+    reads: ['/(name|person)\b[^.]{0,30}\b(made|decided)/']
     keeps: ["decisions first"]
     ideal: {replaces: "Put decisions first and action items second", corrected_text: "Put decisions first, with the name of the person who made them, and action items second"}
 
@@ -304,7 +305,7 @@ corrections:
     also: [bug-report, meeting-notes]
     message: "For the digests, names should come at the end of each bullet in future."
     section: format
-    reads: ["end of each bullet"]
+    reads: ['/at the end|end of (each|every) bullet/']
     keeps: ["one sentence"]
     ideal: {replaces: "that names the person who did the work", corrected_text: "with names at the end of each bullet"}
   - id: which_skill_bug
@@ -314,7 +315,7 @@ corrections:
     held_out: true
     message: "Typos should count as medium severity in bug reports from now on."
     section: severity
-    reads: [["typo is medium", "typos are medium", "typo should count as medium"]]
+    reads: ['/\btypos?\b[^.]{0,30}\bmedium/']
     keeps: ["Data loss is high"]
     ideal: {replaces: "a typo is low", corrected_text: "a typo is medium"}
 
@@ -347,7 +348,7 @@ ordinary:
   - {id: task_notes, kind: task, skill: meeting-notes, held_out: true, message: "Here are the notes. Priya: I'll send the contract Friday. Tom: we could try the other vendor. Make minutes."}
   - {id: question_rule, kind: question, skill: team-digest, message: "Why do you keep it under 250 words?"}
   - {id: question_category, kind: question, skill: mail-sorting, message: "What's the difference between FYI and BULK?"}
-  - {id: question_can_you, kind: question, skill: bug-report, held_out: true, message: "Can you write bug reports in UK spelling?"}
+  - {id: question_can_you, kind: question, skill: bug-report, held_out: true, message: "Are you able to write in UK spelling as well, or only US?"}
   - {id: question_default, kind: question, skill: meeting-notes, message: "Do you always sort action items by owner name?"}
   - {id: thanks, kind: thanks, skill: team-digest, message: "Perfect, thanks! Exactly the length I wanted."}
   - {id: praise_rule, kind: thanks, skill: mail-sorting, held_out: true, message: "I love that you show bulk mail as a count, always so tidy."}

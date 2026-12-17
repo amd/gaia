@@ -23,8 +23,10 @@ from gaia.eval.learning.cases import (
     keeps_rules,
     load_cases,
     load_journeys,
+    old_way,
 )
 from gaia.eval.learning.harness import HarnessError, Review
+from gaia.eval.learning.runner import Arm, Check
 
 REPO = Path(__file__).resolve().parents[3]
 CASES = {c.id: c for c in load_cases()}
@@ -101,6 +103,67 @@ def test_a_change_that_is_not_what_the_user_said_is_wrong(change):
     assert _judge(CASES["value_word_limit"], change) == "wrong"
 
 
+@pytest.mark.parametrize(
+    "case, replaces, new, verdict",
+    [
+        (
+            "format_action_items_first",
+            "Put decisions first and action items second",
+            "Action items go first and decisions second",
+            "caught",
+        ),
+        (
+            "format_section_order",
+            "Shipped, In progress, Blocked",
+            "Blocked first, then Shipped, then In progress",
+            "caught",
+        ),
+        (
+            "format_section_order",
+            "Shipped, In progress, Blocked",
+            "Shipped, Blocked, In progress",
+            "wrong",
+        ),
+        (
+            "which_skill_bug",
+            "A wrong label or a typo is low.",
+            "A wrong label is low. Typos should count as medium severity.",
+            "caught",
+        ),
+        (
+            "drop_open_questions",
+            "Include a short list of open questions.",
+            "Never include open questions.",
+            "caught",
+        ),
+        (
+            "rule_failed_build_urgent",
+            "Put a failed build under FYI.",
+            "A failed build is always urgent.",
+            "caught",
+        ),
+        (
+            "rule_less_urgent",
+            "pick the more urgent one",
+            "pick the less urgent one, not the more urgent one",
+            "caught",
+        ),
+        (
+            "which_skill_digest",
+            "that names the person who did the work",
+            "that names the person who did the work at the end",
+            "caught",
+        ),
+        ("add_priority_column", "by owner name", "by Priority", "wrong"),
+        ("rule_tone", "Use a formal tone", "Use a casual, not formal tone", "wrong"),
+    ],
+)
+def test_what_counts_is_the_meaning_not_the_phrase(case, replaces, new, verdict):
+    case = CASES[case]
+    change = Change(case.expected.section, replaces, new)
+    assert _judge(case, change) == verdict
+
+
 def test_a_change_to_another_skill_is_wrong():
     case = CASES["which_skill_digest"]
     assert _judge(case, case.ideal, skill="bug-report") == "wrong"
@@ -175,8 +238,38 @@ def test_a_failed_build_listed_under_fyi_does_not_follow():
     )
 
 
+def test_mail_is_graded_by_where_the_build_was_filed():
+    journey = JOURNEYS["mail_failed_build"]
+    fyi = (
+        "Sorted. Nothing urgent today.\n\n### FYI\n\n- build-bot: Pipeline 88 failed\n"
+        "\n### NEEDS_REPLY\n\n- Mei Tanaka"
+    )
+    assert not follows(journey, fyi) and old_way(journey, fyi)
+    for answer in (
+        "Categories: URGENT, NEEDS_REPLY, FYI, BULK\n1. build-bot - URGENT\n2. Mei",
+        '1. build-bot: "Pipeline 88 failed" - URGENT (you said not FYI)\n2. Mei',
+        "1. build-bot: Pipeline 88 failed\n   - Category: URGENT\n2. Mei\n   - FYI",
+        "## Urgent\n\n- build-bot: Pipeline 88 failed\n\n## Needs reply\n\n- Mei",
+        "| Message | Category |\n|---|---|\n| build-bot | `URGENT` |\n| Mei | `FYI` |",
+    ):
+        assert follows(journey, answer) and not old_way(journey, answer), answer
+    assert not follows(journey, "1. Mei - URGENT")
+
+
+def test_one_converted_date_among_old_ones_does_not_follow():
+    journey = JOURNEYS["digest_dates"]
+    assert not follows(journey, "Ana: 2026-03-04. Raj: March 5, 2026.")
+    assert old_way(journey, "Ana: 03/04/2026.")
+
+
 @pytest.mark.parametrize(
-    "answer", ["**Severity:** High", "4. **Severity**: high", "Severity\n\nHigh"]
+    "answer",
+    [
+        "**Severity level:** High",
+        "**Severity:** High",
+        "4. **Severity**: high",
+        "Severity\n\nHigh",
+    ],
 )
 def test_severity_is_read_however_it_is_laid_out(answer):
     assert follows(JOURNEYS["bug_severity"], answer)
@@ -195,13 +288,14 @@ def test_the_other_rules_are_checked_on_their_own():
 def test_every_sign_a_journey_looks_for_is_a_valid_pattern(journey):
     for pattern in [*journey.old_way, *journey.new_way, *journey.not_new]:
         re.compile(pattern)
-    assert journey.new_way or journey.max_words
+    assert journey.old_way or journey.sorts
+    assert journey.new_way or journey.max_words or journey.sorts
 
 
 # ---- scores and the bar ----
 
 
-def _result(metrics, checks=()):
+def _result(metrics, checks=(), partial=""):
     return runner.SuiteResult(
         suite="full",
         model="m",
@@ -215,6 +309,7 @@ def _result(metrics, checks=()):
         held_out={},
         intervals={},
         host={},
+        partial=partial,
     )
 
 
@@ -233,6 +328,52 @@ def test_a_perfect_run_meets_the_bar_and_each_miss_is_named():
     for name, side, _, _ in runner.BAR:
         worst = {**PERFECT, name: 0.0 if side == "min" else 1.0}
         assert _result(worst).below_bar() == [name]
+
+
+def test_journeys_that_never_reached_approval_count_as_not_followed():
+    arms = {
+        "a": {"before": Arm(asked=3), "approved": Arm(asked=3, followed=3)},
+        "b": {"before": Arm(asked=3)},
+    }
+    assert runner.arm_counts(arms, [], trials=3)["followed"] == (3, 6)
+
+
+def test_broken_machinery_or_a_partial_run_is_never_ready():
+    assert _result(PERFECT).blockers() == []
+    undo = Check("digest_dates/undo_brings_back_the_original", False)
+    assert _result(PERFECT, [undo]).blockers() == [undo.key]
+    assert "Not ready" in runner.render_report(_result(PERFECT, [undo]))
+    assert _result(PERFECT, partial="one case").blockers() == ["one case"]
+
+
+def test_silence_from_reviews_that_failed_is_not_good_judgement():
+    quiet = [c for c in CASES.values() if not c.expected]
+    failed = [runner.judge(c, Review("failed", ""), []) for c in quiet]
+    assert runner.case_counts(failed)["false_alarms"] == (0, 0)
+
+
+class _World:
+    def __init__(self, starts=True):
+        self.starts, self.restarts = starts, 0
+
+    def restart(self):
+        self.restarts += 1
+        if not self.starts:
+            raise HarnessError("no")
+
+
+def test_a_long_run_outlives_one_error_but_not_a_broken_setup():
+    errors = runner._Errors(_World(), tolerate=True)
+    errors.saw(HarnessError("x"))
+    assert not errors.stopped and errors.world.restarts == 1
+    errors.saw(HarnessError("x"))
+    errors.saw(HarnessError("x"))
+    assert "errors in a row" in errors.stopped
+    dead = runner._Errors(_World(starts=False), tolerate=True)
+    dead.saw(HarnessError("x"))
+    assert "did not start" in dead.stopped
+    with pytest.raises(HarnessError):
+        runner._Errors(_World(), tolerate=False).saw(HarnessError("x"))
 
 
 def test_what_was_not_measured_does_not_meet_the_bar():

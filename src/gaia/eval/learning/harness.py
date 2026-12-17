@@ -47,6 +47,7 @@ _OUTCOMES = (
 _READY = re.compile(r"sidecar \(api [0-9.]+\) on http://127\.0\.0\.1:([0-9]+)\r?\n")
 #: A failed review is tried once more before it is given up (kMaxFailures).
 _TRIES = 2
+_API_PREFIX = re.compile(r"^(/api)?/v[0-9]+(?=/)")
 _SCRUBBED = re.compile(r"^(GAIA|LEMONADE)_|^(all|http|https|no)_proxy$", re.IGNORECASE)
 
 #: What a scripted reviewer answers for a message: a change to a skill, or None.
@@ -91,7 +92,9 @@ class Relay:
                 pass
 
             def do_GET(self) -> None:  # noqa: N802 - stdlib name
-                relay._forward(self, b"", None)
+                # Which model is loaded must be the real server's word: a review
+                # gives up when it is not the chat's.
+                relay._forward(self, b"", relay.reviews_to or relay.chats_to)
 
             def do_POST(self) -> None:  # noqa: N802 - stdlib name
                 raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
@@ -108,7 +111,7 @@ class Relay:
 
     def _post(self, handler: BaseHTTPRequestHandler, raw: bytes) -> None:
         if not handler.path.endswith("/chat/completions"):
-            self._forward(handler, raw, None)
+            self._forward(handler, raw, self.chats_to)
             return
         body = json.loads(raw)
         last = (body.get("messages") or [{}])[-1].get("content")
@@ -131,7 +134,7 @@ class Relay:
         if to is None:
             url = self.scripted_url + handler.path
         else:
-            url = to.base_url.rstrip("/") + "/chat/completions"
+            url = to.base_url.rstrip("/") + _API_PREFIX.sub("", handler.path)
             if to.api_key:
                 headers["Authorization"] = f"Bearer {to.api_key}"
         try:
@@ -215,6 +218,7 @@ class LearningWorld:
         #: Chats given a skill: only their turns are reviewed.
         self.skilled: set = set()
         shutil.copytree(SKILLS_DIR, self.home / "skills")
+        self._installed = {p.name for p in SKILLS_DIR.iterdir() if p.is_dir()}
         try:
             self._start_fake(repo)
             self.start()
@@ -361,9 +365,7 @@ class LearningWorld:
                     continue
                 event = json.loads(line[5:])
                 events.append(event)
-                if event.get("type") == "tool_call" and event.get("tool") == (
-                    "load_skill"
-                ):
+                if self._names_a_skill(event):
                     self.skilled.add(chat)
                 if event.get("type") != "needs_confirmation":
                     continue
@@ -385,6 +387,13 @@ class LearningWorld:
             seconds=time.monotonic() - started,
             cards=cards,
         )
+
+    def _names_a_skill(self, event: Dict[str, Any]) -> bool:
+        """Whether *event* loads a skill that exists: only those get a review."""
+        if event.get("type") != "tool_call" or event.get("tool") != "load_skill":
+            return False
+        name = (event.get("args") or {}).get("name")
+        return isinstance(name, str) and name in self._installed
 
     # ---- reviews ----
 

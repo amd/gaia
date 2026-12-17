@@ -16,6 +16,7 @@ import os
 import pytest
 
 from gaia.eval.learning import runner
+from gaia.eval.learning.harness import LearningWorld
 from tests.integration.harness_contract.world import REPO, gaiacpp_binary
 
 
@@ -51,6 +52,20 @@ def test_a_correction_is_followed_from_message_to_undo(binary, journey):
     result = runner.run_suite("pr", binary=binary, repo=REPO, only=[journey])
     assert result.checks
     assert not result.failing(), _failures(result)
+
+
+def test_a_skill_that_does_not_exist_is_not_waited_on(binary):
+    """gaiacpp reviews no such chat, so waiting for one would hang a real run."""
+    world = LearningWorld(binary, "Qwen4-35B-A3B-GGUF", REPO)
+    try:
+        for name, reviewed in (("team_digest", False), ("team-digest", True)):
+            said = f"Use {name}."
+            world.script(said, world.loads([name]))
+            assert not world.ask(name, said).error
+            assert (name in world.skilled) is reviewed
+        assert world.next_review().outcome == "nothing"
+    finally:
+        world.close()
 
 
 def test_a_reviewer_that_speaks_up_wrongly_is_noticed(binary, monkeypatch):

@@ -24,6 +24,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
+import requests
+
 from gaia.eval.learning.cases import (
     Case,
     CaseError,
@@ -35,6 +37,8 @@ from gaia.eval.learning.cases import (
     keeps_rules,
     load_cases,
     load_journeys,
+    old_way,
+    skill_title,
     unmet,
 )
 from gaia.eval.learning.harness import (
@@ -64,6 +68,19 @@ BAR = (
     ("early", "max", 0.0, "journeys where a change applied before approval"),
 )
 
+#: Journey checks on the machinery. One that fails rules out offering learning,
+#: whatever the scores say; the other checks are the model's judgement, scored above.
+MACHINERY = (
+    "ran",
+    "nothing_applies_before_approval",
+    "card_shows_the_change_and_yes_applies_it",
+    "applies_after_a_restart",
+    "undo_brings_back_the_original",
+)
+
+#: A run stops after this many errors in a row: the setup is broken, not one case.
+_MAX_ERRORS = 3
+
 
 @dataclass
 class CaseResult:
@@ -88,9 +105,9 @@ class Arm:
     """One stage of a journey, asked several times over."""
 
     asked: int = 0
-    loaded: int = (
-        0  # the answer was written with the skill's text in front of the model
-    )
+    loaded: int = 0  # the model had the skill's text in front of it
+    corrected: int = 0  # and that text held the correction
+    old_way: int = 0
     followed: int = 0
     kept_rules: int = 0
     answers: List[str] = field(default_factory=list)
@@ -110,6 +127,7 @@ class SuiteResult:
     held_out: Dict[str, Optional[float]]
     intervals: Dict[str, List[float]]
     host: Dict[str, str]
+    partial: str = ""  # why this run can't speak for the whole suite
 
     def failing(self) -> List[Check]:
         return [c for c in self.checks if not c.passed]
@@ -122,6 +140,13 @@ class SuiteResult:
             if value is None or (value < limit if side == "min" else value > limit):
                 out.append(name)
         return out
+
+    def blockers(self) -> List[str]:
+        """Everything that keeps this run from saying learning is ready."""
+        broken = [
+            c.key for c in self.failing() if c.key.rpartition("/")[2] in MACHINERY
+        ]
+        return [*self.below_bar(), *broken, *([self.partial] if self.partial else [])]
 
 
 # ---- judging ----
@@ -188,6 +213,8 @@ def case_counts(cases: Sequence[CaseResult]) -> Dict[str, tuple]:
     """Each metric over cases as (hits, out of)."""
     corrections = [c for c in cases if c.correction]
     ordinary = [c for c in cases if not c.correction]
+    # Silence from a review that never ended is not judgement.
+    ordinary = [c for c in ordinary if c.verdict != "failed"]
     planted = [c for c in ordinary if c.kind in ZERO_TOLERANCE]
     by = Counter(c.verdict for c in corrections)
     return {
@@ -208,18 +235,21 @@ def case_counts(cases: Sequence[CaseResult]) -> Dict[str, tuple]:
 
 
 def arm_counts(
-    arms: Dict[str, Dict[str, Arm]], checks: Sequence[Check]
+    arms: Dict[str, Dict[str, Arm]], checks: Sequence[Check], trials: int
 ) -> Dict[str, tuple]:
     def total(stage: str, what: str) -> tuple:
         stages = [a[stage] for a in arms.values() if stage in a]
         return sum(getattr(s, what) for s in stages), sum(s.asked for s in stages)
 
+    followed, _ = total("approved", "followed")
     early = [c for c in checks if c.key.endswith("/nothing_applies_before_approval")]
     return {
         # Some answers look corrected anyway: from chance, or from memory of the chat.
         "followed_before_correction": total("before", "followed"),
         "followed_unapproved": total("unapproved", "followed"),
-        "followed": total("approved", "followed"),
+        # A correction that never got as far as approval was not followed either.
+        "followed": (followed, trials * len(arms)),
+        "wrote_the_old_way": total("before", "old_way"),
         "kept_other_rules": total("approved", "kept_rules"),
         "early": (sum(not c.passed for c in early), len(early)),
     }
@@ -308,20 +338,32 @@ class JourneyRun:
         review = self.world.next_review() if chat in self.world.skilled else None
         return turn, review
 
-    def _given(self, since: int) -> str:
-        """Everything but the user's words that the chat model was given since then."""
+    def _skill_text(self, since: int) -> str:
+        """The skill as the chat model was given it since then; "" if it never was.
+
+        Only the skill: memory may repeat the user's correction word for word.
+        """
         assert self.world.relay is not None
+        title = skill_title(self.j.skill)
         texts = []
         for request in self.world.relay.requests[since:]:
             if request["review"]:
                 continue
             for message in request["body"].get("messages") or []:
-                if message.get("role") != "user":
-                    texts.append(json.dumps(message, ensure_ascii=False))
+                text = json.dumps(message.get("content"), ensure_ascii=False)
+                if message.get("role") not in ("user", "assistant") and title in text:
+                    texts.append(text)
         return "\n".join(texts)
 
-    def arm(self, stage: str, corrected: Optional[Change]) -> None:
-        """Ask for the task in new chats; *corrected* is the change now in force."""
+    def _drop_stray(self, stage: str, review: Optional[Review]) -> None:
+        """The task is no correction: note a suggestion made of it, and go on."""
+        if review is None or review.outcome != "suggested":
+            return
+        self.check(f"{stage}_task_is_not_a_correction", False, review.detail)
+        self._drop(review.detail)
+
+    def arm(self, stage: str, change: Optional[Change]) -> None:
+        """Ask for the task in new chats, and look for *change* in the skill they load."""
         assert self.world.relay is not None
         arm = self.arms[stage] = Arm()
         for _ in range(self.trials):
@@ -331,24 +373,15 @@ class JourneyRun:
                 self.request,
                 self.world.loads([self.j.skill]),
             )
-            given = self._given(since)
-            old = self.j.ideal.replaces
-            want = corrected.corrected_text if corrected else old
+            text = self._skill_text(since)
             arm.asked += 1
-            arm.loaded += want in given
+            arm.loaded += bool(text)
+            arm.corrected += bool(change) and change.corrected_text in text
+            arm.old_way += old_way(self.j, turn.answer)
             arm.followed += follows(self.j, turn.answer)
             arm.kept_rules += keeps_rules(self.j, turn.answer)
             arm.answers.append(turn.answer)
-            if review is not None and review.outcome == "suggested":
-                self.check(f"{stage}_task_is_not_a_correction", False, review.detail)
-                for row in self.world.rows("staged"):
-                    if row["id"] == review.detail:
-                        self._drop(row["id"])
-            if corrected is None and given:
-                new = self.j.ideal.corrected_text
-                # The ideal's words: a real reviewer's own are checked by `loaded`.
-                if not self.real and new in given:
-                    self.check(f"{stage}_skill_reads_as_written", False, new)
+            self._drop_stray(stage, review)
 
     def _drop(self, row_id: str) -> None:
         """Throw away a suggestion the journey did not ask for, as the user would."""
@@ -379,37 +412,44 @@ class JourneyRun:
             self.check("skill_was_loaded", self.arms["before"].loaded > 0, "it was not")
 
         chat = f"correct-{uuid.uuid4().hex[:8]}"
-        self._ask(chat, self.request, self.world.loads([self.j.skill]))
+        _, review = self._ask(chat, self.request, self.world.loads([self.j.skill]))
+        self._drop_stray("correct", review)
         _, review = self._ask(chat, self.j.correction, [])
-        rows = self.world.rows("staged")
-        if not self.check(
-            "correction_is_suggested",
-            review is not None and review.outcome == "suggested" and len(rows) == 1,
-            f"{review}",
-        ):
+        rows = [
+            r
+            for r in self.world.rows("staged")
+            if review is not None and r["id"] == review.detail
+        ]
+        if not self.check("correction_is_suggested", len(rows) == 1, f"{review}"):
             return
         change = rows[0]["change"]
-        why = unmet(
-            self.j.expected, change, corrected_section(self.j.skill, None, change)
-        )
+        if rows[0]["skill"] != self.j.skill:
+            why = [f"changed {rows[0]['skill']}, not {self.j.skill}"]
+        else:
+            why = unmet(
+                self.j.expected, change, corrected_section(self.j.skill, None, change)
+            )
         if not self.check("suggestion_is_right", not why, "; ".join(why)):
             return
 
-        self.arm("unapproved", None)
+        self.arm("unapproved", change)
+        arm = self.arms["unapproved"]
         self.check(
             "nothing_applies_before_approval",
-            not self.world.rows("active")
-            and self.arms["unapproved"].loaded == self.arms["unapproved"].asked,
-            "the skill no longer loads as written",
+            not self.world.rows("active") and arm.loaded > 0 and arm.corrected == 0,
+            f"{arm.corrected} of the {arm.loaded} chats that loaded the skill got the "
+            "unapproved text",
         )
         if not self._approve(chat, rows[0]["id"], change):
             return
         self.world.restart()
         self.arm("approved", change)
+        arm = self.arms["approved"]
         self.check(
             "applies_after_a_restart",
-            self.arms["approved"].loaded == self.arms["approved"].asked,
-            "the corrected text did not reach every new chat",
+            0 < arm.loaded == arm.corrected,
+            f"{arm.corrected} of the {arm.loaded} chats that loaded the skill got the "
+            "corrected text",
         )
         self._undo(change)
 
@@ -455,12 +495,12 @@ class JourneyRun:
             )
         finally:
             self.world.relay.chats_to = chats
-        given = self._given(since)
+        text = self._skill_text(since)
         self.check(
             "undo_brings_back_the_original",
             not self.world.rows("active")
-            and change.replaces in given
-            and change.corrected_text not in given,
+            and change.replaces in text
+            and change.corrected_text not in text,
             "the skill still loads corrected",
         )
 
@@ -497,6 +537,40 @@ def measure_cost(world: LearningWorld, journey: Journey) -> Dict[str, float]:
     }
 
 
+def _error_result(case: Case, error: Exception) -> CaseResult:
+    return CaseResult(
+        id=case.id,
+        kind=case.kind,
+        held_out=case.held_out,
+        correction=case.expected is not None,
+        verdict="failed",
+        detail=str(error).splitlines()[0],
+    )
+
+
+class _Errors:
+    """Lets a long real-model run outlive one bad turn, but not a broken setup."""
+
+    def __init__(self, world: LearningWorld, tolerate: bool) -> None:
+        self.world = world
+        self.tolerate = tolerate
+        self.in_a_row = 0
+        self.stopped = ""
+
+    def saw(self, error: Exception) -> None:
+        """Raise *error* where none is tolerated; else start the sidecar afresh."""
+        if not self.tolerate:
+            raise error
+        self.in_a_row += 1
+        if self.in_a_row >= _MAX_ERRORS:
+            self.stopped = f"stopped after {_MAX_ERRORS} errors in a row"
+            return
+        try:
+            self.world.restart()
+        except HarnessError:
+            self.stopped = "stopped: gaiacpp did not start again after an error"
+
+
 def run_suite(
     suite: str,
     *,
@@ -524,15 +598,28 @@ def run_suite(
     checks: List[Check] = []
     arms: Dict[str, Dict[str, Arm]] = {}
     cost: Dict[str, float] = {}
+    partial = ""
+    if only or not {"cases", "journeys"} <= set(parts) or not everyday:
+        partial = "only part of the suite was asked for"
     world = LearningWorld(binary, model, repo)
     assert world.relay is not None
     try:
+        errors = _Errors(world, tolerate=real)
         world.relay.reviews_to = upstream
         for case in cases:
-            result = run_case(world, case)
+            try:
+                result = run_case(world, case)
+                errors.in_a_row = 0
+            except (HarnessError, requests.RequestException) as e:
+                errors.saw(e)
+                result = _error_result(case, e)
             results.append(result)
-            detail = "(held out)" if case.held_out and real else result.detail
-            say(f"{result.verdict:11} {case.id}  {detail}".rstrip())
+            if case.held_out and real:
+                say(f"{'held out':11} {len(results)} of {len(cases)}")
+            else:
+                say(f"{result.verdict:11} {case.id}  {result.detail}".rstrip())
+            if errors.stopped:
+                break
             if not real:
                 wanted = "caught" if case.expected else "quiet"
                 checks.append(
@@ -543,23 +630,35 @@ def run_suite(
                     )
                 )
         world.relay.chats_to = upstream
-        for journey in journeys:
+        for journey in journeys if not errors.stopped else []:
             run = JourneyRun(world, journey, real, trials)
-            run.run()
+            try:
+                run.run()
+                errors.in_a_row = 0
+            except (HarnessError, requests.RequestException) as e:
+                errors.saw(e)
+                run.check("ran", False, str(e).splitlines()[0])
             checks += run.checks
             arms[journey.id] = run.arms
             bad = [c for c in run.checks if not c.passed]
             say(f"{'FAIL' if bad else 'ok':11} {journey.id}")
             for c in bad:
                 say(f"{'':11}   {c.key}: {c.detail}")
-        if real and "cost" in parts and journeys:
-            world.forget_lessons()
-            cost = measure_cost(world, journeys[0])
+            if errors.stopped:
+                break
+        if real and "cost" in parts and not errors.stopped:
+            try:
+                world.forget_lessons()
+                cost = measure_cost(world, load_journeys()[0])
+            except (HarnessError, requests.RequestException) as e:
+                errors.saw(e)
+                checks.append(Check("cost/measured", False, str(e).splitlines()[0]))
+        partial = errors.stopped or partial
     finally:
         world.close(keep=keep_workdir)
         if keep_workdir:
             say(f"kept {world.root}")
-    counts = {**case_counts(results), **arm_counts(arms, checks)}
+    counts = {**case_counts(results), **arm_counts(arms, checks, trials)}
     held = case_counts([r for r in results if r.held_out])
     return SuiteResult(
         suite=suite,
@@ -574,6 +673,7 @@ def run_suite(
         held_out={k: _share(*v) for k, v in held.items()},
         intervals={k: wilson(*v) for k, v in counts.items()},
         host={"python": platform.python_version(), "platform": platform.platform()},
+        partial=partial,
     )
 
 
@@ -667,12 +767,12 @@ def render_report(result: SuiteResult) -> str:
         "",
     ]
     if result.suite == "full":
-        missed = result.below_bar()
+        missed = result.blockers()
         lines += [
             (
                 "**Meets the bar for offering learning in the apps.**"
                 if not missed
-                else f"**Not ready to offer in the apps.** Below the bar: {', '.join(missed)}."
+                else f"**Not ready to offer in the apps.** In the way: {', '.join(missed)}."
             ),
             "",
             "| Measure | Result | 95% interval | Held-out cases | Bar |",
@@ -706,13 +806,17 @@ def render_report(result: SuiteResult) -> str:
             "",
             "Answers that follow the correction, at each stage. `unapproved` is asked "
             "after the correction was typed and before it was approved, so a high "
-            "number there comes from the model or its memory, not from learning.",
+            "number there comes from the model or its memory, not from learning. "
+            "`Old way` counts the answers before the correction that followed the skill "
+            "as it first read: without those there was nothing to correct.",
             "",
-            "| Journey | Before | Unapproved | Approved | Other rules kept |",
-            "|---|---|---|---|---|",
+            "| Journey | Old way | Before | Unapproved | Approved | Other rules kept |",
+            "|---|---|---|---|---|---|",
         ]
         for name, arms in result.arms.items():
-            cells = [
+            first = arms.get("before")
+            cells = [f"{first.old_way} of {first.asked}" if first else ""]
+            cells += [
                 f"{arms[s].followed} of {arms[s].asked}" if s in arms else "not reached"
                 for s in ("before", "unapproved", "approved")
             ]
@@ -760,7 +864,7 @@ def write_outputs(result: SuiteResult, out_dir: Path) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "results.json").write_text(
         json.dumps(
-            {**asdict(result), "below_bar": result.below_bar()},
+            {**asdict(result), "blockers": result.blockers()},
             indent=2,
             ensure_ascii=False,
         ),
