@@ -38,7 +38,7 @@ describe('a long turn', () => {
             for (let tick = 0; tick < 2; tick++) act(() => { vi.advanceTimersByTime(1000); });
             rerender(<AgentActivity steps={[...steps, call(n + 1, { active: true, success: undefined })]} isActive={true} running={true} />);
             const elapsed = performance.now() - t0;
-            shown = container.querySelectorAll('.flow-steps').length;
+            shown = container.querySelectorAll('.flow-live-row').length;
             unmount();
             return elapsed;
         };

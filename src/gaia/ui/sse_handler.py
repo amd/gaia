@@ -2508,15 +2508,18 @@ class SSEOutputHandler(OutputHandler):
         if self.edit_is_auto_accepted(tool_name, tool_args):
             self._last_denial = None
             mode = "Accept edits" if self.accept_edits else "Workspace access"
+            notice_mode = "accept_edits" if self.accept_edits else "workspace_access"
             logger.info("%s ran '%s' inside the workspace", mode, tool_name)
-            self._emit(
-                {
-                    "type": "status",
-                    "status": "info",
-                    "message": unasked_notice("accept_edits", tool_name, tool_args),
-                    "auto_approved": {"action": tool_name, "mode": "accept_edits"},
-                }
-            )
+            # Workspace has its own summary chip. Keep its notice in the
+            # transcript instead of attaching an Accept edits shield.
+            notice: Dict[str, Any] = {
+                "type": "status",
+                "status": "info" if self.accept_edits else "warning",
+                "message": unasked_notice(notice_mode, tool_name, tool_args),
+            }
+            if self.accept_edits:
+                notice["auto_approved"] = {"action": tool_name, "mode": notice_mode}
+            self._emit(notice)
             return True
 
         # A grant never answers a call only a person may approve.

@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo } from 'react';
+import { createContext, useState, useCallback, useContext, useEffect, useId, useMemo, useRef, useLayoutEffect } from 'react';
 import {
     ChevronRight,
     Wrench,
@@ -15,13 +15,10 @@ import {
     BookOpen,
     Database,
     FolderOpen,
-    Folder,
     BarChart3,
     Globe,
     FileEdit,
-    Copy,
     Check,
-    File,
     ShieldAlert,
     ShieldHalf,
     FolderLock,
@@ -45,17 +42,14 @@ import {
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { SAFE_DISALLOWED_ELEMENTS, rehypeRemoteImageLinks, safeUrlTransform } from '../utils/markdown';
-import type { AgentStep, CommandOutput, RetrievalChunk, StageStatus } from '../types';
-import * as api from '../services/api';
+import type { AgentStep, StageStatus } from '../types';
 import { CodeBlock } from './PermissionPrompt';
-import { log } from '../utils/logger';
-import { useCopyFeedback } from '../hooks/useCopyFeedback';
 import { useFollowScroll } from '../hooks/useFollowScroll';
 import { StepResult } from './LongContent';
 import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey, type MessageRef, type Say } from '../i18n/registry';
 import {
-    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, argsAreRows, autoApprovalMode, bareToolName,
+    AUTO_APPROVAL, SKILL_USE_TOOLS, argRows, autoApprovalMode, bareToolName,
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
@@ -68,8 +62,18 @@ import { commandArg } from '../utils/commandArg';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
-import { serverMessageText } from '../utils/failedTurn';
 import { visibleName, markStrayDirection } from './CalendarApproval';
+import {
+    ChunksView,
+    CommandOutputView,
+    FileListView,
+    FlowError,
+    FlowPolicyAlert,
+    formatArgsDisplay,
+    linkifyPaths,
+} from './AgentActivityViews';
+
+export { formatArgsDisplay, linkifyPaths };
 
 // ── Tool metadata: friendly names, icons, colors ──────────────────────────
 
@@ -242,7 +246,9 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
     const doneKey = `tool.${bare}.done` as MessageKey;
     const prefix = `${tEn(activeKey)}: `;
     if (!step.narration.startsWith(prefix)) return null;
-    return t.bare('live.toolAction', { action: t(doneKey), detail: step.narration.slice(prefix.length) });
+    const detail = step.narration.slice(prefix.length);
+    if (bare === 'forget' && detail === '[private]') return t('tool.forget.doneSensitive');
+    return t.bare('live.toolAction', { action: t(doneKey), detail });
 }
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
@@ -269,6 +275,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         });
     }
     // A bare present-tense label from tool_start ("Listing automations") switches to past tense once finished.
+    const saved = finishedMemoryRow(step, bare, t);
+    if (saved) return saved;
     if (!step.active && bare && isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         const present = tEn(`tool.${bare}.active` as MessageKey);
         if (step.narration === present) return toolFallbackLabel(step, t);
@@ -294,8 +302,6 @@ export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true)
         const titled = localizeCommandTitle(t, step.narration, settled && !step.active && ranFine(step));
         if (titled) return titled;
     }
-    const saved = finishedMemoryRow(step, bare, t);
-    if (saved) return saved;
     return step.narration ? localizeNarration(t, compactNarration(markStrayDirection(step.narration))) : toolFallbackLabel(step, t);
 }
 
@@ -447,6 +453,14 @@ export function planStatuses(
  * keep one row per plan (the agent re-sends it before every step), and merge
  * identical tool calls into one ×N row.
  */
+function sameOutcome(a: AgentStep, b: AgentStep): boolean {
+    return !!a.skipped === !!b.skipped
+        && !!a.declined === !!b.declined
+        && !!a.refused === !!b.refused
+        && !!a.autoDeclined === !!b.autoDeclined
+        && !!a.timedOut === !!b.timedOut;
+}
+
 export function consolidateSteps(steps: AgentStep[], isActive: boolean): ActivityRow[] {
     const result: ActivityRow[] = [];
     // Per plan row: raw index of its latest copy, and where the next different plan starts.
@@ -485,7 +499,7 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
             while (j >= 0 && (result[j].type === 'thinking' || result[j].type === 'status')) j--;
             const prevTool = j >= 0 ? result[j] : undefined;
             if (prevTool && prevTool.type === 'tool' && !prevTool.active && sameCall(prevTool, step)
-                && (step.active || prevTool.success === step.success)) {
+                && (step.active || (prevTool.success === step.success && sameOutcome(prevTool, step)))) {
                 result[j] = { ...step, id: prevTool.id, count: (prevTool.count ?? 1) + 1, autoApproved: step.autoApproved ?? prevTool.autoApproved };
                 return;
             }
@@ -730,11 +744,18 @@ function countedPhrase(label: MessageRef, n: number, sayIn: Say): string {
 }
 
 function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
-    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string> }[] = [];
+    const kinds: { label: MessageRef; failedLabel?: MessageRef; id: string; count: number; failures: number; targets?: Set<string>; tool?: string }[] = [];
+    // A refused save beside one that went through is counted on it: the two labels contradict.
+    const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
+    const notSaved = new Map<string, number>();
     for (const row of rows) {
         let label: MessageRef;
         let failedLabel: MessageRef | undefined;
         let counted = false;
+        if (row.type === 'tool' && row.skipped && row.tool && saved.has(row.tool)) {
+            notSaved.set(row.tool, (notSaved.get(row.tool) ?? 0) + (row.count ?? 1));
+            continue;
+        }
         if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
@@ -767,7 +788,7 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
             seen.failures += failures;
             if (target) seen.targets?.add(target);
         }
-        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined });
+        else kinds.push({ label, failedLabel, id, count: Math.max(n, 1), failures, targets: target ? new Set([target]) : undefined, tool: failedLabel ? row.tool : undefined });
     }
     // "Saved 1 thing to memory, 1 failed" would claim it saved; a kind that only failed says so in its own words.
     const allFailed = (k: (typeof kinds)[number]) => !!k.failedLabel && k.failures === k.count;
@@ -777,10 +798,13 @@ function summaryIn(rows: ActivityRow[], sayIn: Say, answered = false): string {
     const phrase = (k: (typeof kinds)[number]): string => {
         const label = allFailed(k) ? k.failedLabel! : k.label;
         const things = k.targets?.size ?? k.count;
-        if (things >= k.count) return countedPhrase(label, k.count, sayIn);
+        let text: string;
+        if (things >= k.count) text = countedPhrase(label, k.count, sayIn);
         // "Read web page 4 times", not "Read 4 web pages", when it was one page.
-        if (things === 1) return sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: k.count });
-        return countedPhrase(label, things, sayIn);
+        else if (things === 1) text = sayIn('activity.summary.times.other', { text: sayIn(label.ref, label.params), n: k.count });
+        else text = countedPhrase(label, things, sayIn);
+        const refused = k.tool ? notSaved.get(k.tool) : undefined;
+        return refused ? sayIn('activity.someNotSaved', { text, n: refused }) : text;
     };
     const parts = kinds.slice(0, SUMMARY_KINDS).map((k, i) => {
         const text = phrase(k);
@@ -891,7 +915,7 @@ export function thoughtDurations(steps: AgentStep[]): Map<number, number> {
     let run: AgentStep[] = [];
     const close = (end?: number) => {
         const last = run[run.length - 1];
-        const span = end != null ? end - run[0].timestamp : last?.latencyMs;
+        const span = end != null && end > 0 && run[0].timestamp > 0 ? end - run[0].timestamp : last?.latencyMs;
         if (span != null && span >= 0) for (const piece of run) out.set(piece.id, span);
         run = [];
     };
@@ -1014,7 +1038,7 @@ type StageMark = PlanItemStatus | 'waiting';
 function FoldedAlerts({ rows }: { rows: ActivityRow[] }) {
     return (
         <>
-            {rows.filter((r) => isTurnError(r) || (isWarning(r) && !isAutoApprovalNotice(r))).map((r) =>
+            {rows.filter((r) => isTurnError(r) || (isWarning(r) && !autoApprovalMode(r))).map((r) =>
                 r.type === 'error' ? <FlowError key={r.id} step={r} />
                 : r.type === 'policy_alert' ? <FlowPolicyAlert key={r.id} step={r} />
                 : <FlowWarning key={r.id} step={r} />)}
@@ -1154,6 +1178,33 @@ function StageIcon({ status }: { status: StageMark }) {
     return <Circle size={14} className="plan-icon-pending" />;
 }
 
+const STEPS_WINDOW_MIN_ROWS = 8;
+
+/** A capped, scrollable run of steps; a live one sticks to its newest row until the user scrolls up. */
+function StepsWindow({ rows, follow, label, children }: { rows: number; follow: boolean; label: string; children: React.ReactNode }) {
+    const scrollRef = useRef<HTMLDivElement>(null);
+    const followRef = useRef(follow);
+    // An edge fades only while rows sit past it, so the first and newest rows are never dimmed.
+    const markFade = useCallback(() => {
+        const el = scrollRef.current;
+        if (!el) return;
+        el.classList.toggle('scrolled', el.scrollTop > 0);
+        el.classList.toggle('more', el.scrollHeight - el.scrollTop - el.clientHeight > 1);
+    }, []);
+    const { userScrolling, listProps } = useFollowScroll(scrollRef, followRef, markFade);
+    useLayoutEffect(() => {
+        const el = scrollRef.current;
+        if (el && follow && followRef.current && !userScrolling()) el.scrollTop = el.scrollHeight;
+        markFade();
+    }, [rows, follow, userScrolling, markFade]);
+    return (
+        // Focusable so the keyboard can scroll it.
+        <div ref={scrollRef} className="flow-steps-rows flow-steps-window" role="region" aria-label={label} tabIndex={0} {...listProps}>
+            {children}
+        </div>
+    );
+}
+
 function StepsActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, modelWorking: workingProp, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer, workedMs, keepOpen = false, livePhase = 'think', flat = false, startedAt, staged = false }: AgentActivityProps & {
     /** A stage the user opened: its steps show at once, with no line to fold behind. */
     flat?: boolean;
@@ -1241,7 +1292,8 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const cardRows = (rows: ActivityRow[]) => {
         const notes = new Map<number, ActivityRow>();
         rows.forEach((row, i) => {
-            if (!isAutoApprovalNotice(row)) return;
+            const mode = autoApprovalMode(row);
+            if (mode !== 'edits' && mode !== 'full') return;
             const call = [rows[i - 1], rows[i + 1]].find((r) => r?.type === 'tool' && !notes.has(r.id));
             if (call) notes.set(call.id, row);
         });
@@ -1295,6 +1347,11 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const doneSteps = groups.flatMap((g) => g.rows).filter((r) => r.type === 'tool').reduce((n, r) => n + (r.count ?? 1) - (r.active ? 1 : 0), 0);
 
     const renderGroup = ({ item, rows, live, folds, cardOpen }: (typeof groups)[number]) => {
+        const shown = rows.filter((row) => keep(row) && !isTurnError(row));
+        const errors = rows.filter(isTurnError);
+        const history = cardOpen && live && earlierInCard && earlier.map((prior) => (prior.kind === 'note'
+            ? <FlowNote key={`note-${prior.row.id}`} text={prior.row.detail ?? ''} />
+            : cardRows(visibleRows(prior.rows).filter(keep))));
         const cardId = `${cardIdBase}-${item.id}`;
         const open = live ? liveOpen : openGroups.has(item.id);
         const hosts = !open && hostId !== undefined && rows.some((r) => r.id === hostId || r.thought?.id === hostId);
@@ -1341,15 +1398,19 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
                 {cardOpen && (
                     <EyesOnLine.Provider value={live}>
                         <div className={`flow-card${!live && rows.length === 1 ? ' lone' : ''}`} id={cardId}>
-                            {live && earlierInCard && earlier.map((prior) => (prior.kind === 'note'
-                                ? <FlowNote key={`note-${prior.row.id}`} text={prior.row.detail ?? ''} />
-                                : cardRows(visibleRows(prior.rows).filter(keep))))}
-                            {cardRows(rows.filter(keep))}
+                            {live || shown.length >= STEPS_WINDOW_MIN_ROWS ? (
+                                <StepsWindow rows={shown.length} follow={live} label={t('activity.stepsWindow')}>
+                                    {history}
+                                    {cardRows(shown)}
+                                </StepsWindow>
+                            ) : cardRows(shown)}
+                            {errors.map((row) => renderRow(row))}
                         </div>
                     </EyesOnLine.Provider>
                 )}
                 {/* An error or warning never hides behind the line; the note on a call GAIA ran without asking goes with the call. */}
                 {!cardOpen && <FoldedAlerts rows={rows} />}
+                <AutoApprovedNote rows={item.rows} />
             </div>
         );
     };
@@ -1418,12 +1479,6 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
         </div>
         </MoodHostContext.Provider>
     );
-}
-
-/** The note GAIA adds after a call it ran without asking; it belongs to that call. */
-function isAutoApprovalNotice(row: ActivityRow): boolean {
-    return row.type === 'status' && row.success === false
-        && /^(?:Full access|Accept edits) is on, so GAIA didn't ask first\./.test(row.label);
 }
 
 /** The one line a finished turn folds to: what it did, then, quieter, how long it took. */
@@ -1652,98 +1707,6 @@ function FlowThought({ step, live, durationMs, now, host = false, settled = 'bra
                 <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
             </button>
             {open && <div className="flow-thought-hacker">{text}</div>}
-        </div>
-    );
-}
-
-// ── Path Linkification (for tool results) ────────────────────────────────
-
-/** Detect Windows absolute paths in text and make them clickable. */
-export function linkifyPaths(text: string, t: Translate = tEn): React.ReactNode {
-    // A quoted path ('C:\My Docs\a.txt') runs to its closing quote, spaces
-    // included, and the quotes stay outside the link. An unquoted one
-    // (C:\...\file.ext, (C:\Users\...)) stops at whitespace or punctuation.
-    // The lookbehind keeps the "s:/" in "https://" from reading as a drive.
-    const pathRe = /(['"`])([A-Z]:[\\/][^'"`\n]*?)\1|(?<![\w/\\])[A-Z]:[\\/](?:[^\s*?"'`<>|,;)}\]]+[\\/])*[^\s*?"'`<>|,;)}\]]*/gi;
-    const parts: React.ReactNode[] = [];
-    let lastIndex = 0;
-    let match: RegExpExecArray | null;
-
-    while ((match = pathRe.exec(text)) !== null) {
-        const quote = match[1] ?? '';
-        if (match.index > lastIndex || quote) {
-            parts.push(markStrayDirection(text.slice(lastIndex, match.index)) + quote);
-        }
-        const rawMatch = quote ? match[2] : match[0];
-        const filePath = rawMatch.replace(/[)}\]]+$/, ''); // trim trailing brackets
-        const handleClick = () => {
-            api.openFileOrFolder(filePath).catch((err) => log.ui.error('Failed to open path', err));
-        };
-        parts.push(
-            <span
-                key={match.index}
-                className="tool-result-path"
-                onClick={handleClick}
-                title={t('activity.openPath', { path: visibleName(filePath) })}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => { if (e.key === 'Enter') handleClick(); }}
-            >
-                <FolderOpen size={10} style={{ flexShrink: 0, opacity: 0.7 }} />
-                {visibleName(filePath)}
-            </span>
-        );
-        // Advance past the full raw match; push trimmed trailing brackets as plain text
-        if (filePath.length < rawMatch.length || quote) {
-            parts.push(rawMatch.slice(filePath.length) + quote);
-        }
-        lastIndex = match.index + match[0].length;
-    }
-
-    if (parts.length === 0) return markStrayDirection(text);
-    if (lastIndex < text.length) parts.push(markStrayDirection(text.slice(lastIndex)));
-    return <>{parts}</>;
-}
-
-// ── Flow: File list from file search and folder listing tools ────────────
-
-function FileListView({ fileList }: { fileList: { files: Array<Record<string, unknown>>; total: number } }) {
-    const t = useT();
-    const [expanded, setExpanded] = useState(false);
-    const PREVIEW_COUNT = 5;
-    const displayFiles = expanded ? fileList.files : fileList.files.slice(0, PREVIEW_COUNT);
-    const remaining = fileList.total - PREVIEW_COUNT;
-
-    const getFileName = (f: Record<string, unknown>, i: number): string => {
-        const name = f.name || f.filename || f.file_name;
-        if (name) return String(name);
-        if (f.file_path) return String(f.file_path).replace(/\\/g, '/').split('/').pop() || t('activity.files.file', { n: i + 1 });
-        return t('activity.files.file', { n: i + 1 });
-    };
-
-    const getDirectory = (f: Record<string, unknown>): string => {
-        return f.directory ? String(f.directory) : '';
-    };
-
-    return (
-        <div className="file-list-view">
-            {displayFiles.map((f, i) => (
-                <div key={i} className="file-list-item">
-                    {f.kind === 'folder'
-                        ? <Folder size={11} className="file-list-icon" data-kind="folder" />
-                        : <File size={11} className="file-list-icon" />}
-                    <span className="file-list-name">{visibleName(getFileName(f, i))}</span>
-                    {getDirectory(f) && <span className="file-list-dir">{visibleName(getDirectory(f))}</span>}
-                </div>
-            ))}
-            {remaining > 0 && !expanded && (
-                <button className="file-list-more" onClick={() => setExpanded(true)}>
-                    {t('activity.files.more', { n: remaining })}
-                </button>
-            )}
-            {expanded && fileList.files.length < fileList.total && (
-                <span className="file-list-truncated">{t('activity.files.showing', { shown: fileList.files.length, total: fileList.total })}</span>
-            )}
         </div>
     );
 }
@@ -1999,165 +1962,6 @@ export function PlanChecklist({ step }: { step: ActivityRow }) {
                     );
                 })}
             </ol>
-        </div>
-    );
-}
-
-// ── Flow: Error ──────────────────────────────────────────────────────────
-
-function FlowError({ step }: { step: AgentStep }) {
-    const t = useT();
-    return (
-        <div className="flow-error">
-            <AlertCircle size={13} />
-            <span dir="auto">{step.detail ? serverMessageText(t, step.detail) : step.label || t('activity.errorOccurred')}</span>
-        </div>
-    );
-}
-
-function FlowPolicyAlert({ step }: { step: AgentStep }) {
-    const t = useT();
-    return (
-        <div className="flow-policy-alert">
-            <div className="flow-policy-alert-header">
-                <ShieldAlert size={14} />
-                <span className="flow-policy-alert-title">{t('activity.policy.title')}</span>
-                <span className="flow-policy-alert-decision">{step.decision || 'BLOCK'}</span>
-            </div>
-            <div className="flow-policy-alert-body">
-                <div className="flow-policy-alert-line">
-                    <span>{t('activity.policy.tool')}</span>
-                    <code>{step.tool || 'unknown tool'}</code>
-                </div>
-                <div className="flow-policy-alert-reason">{step.reason || step.detail}</div>
-                {step.ruleIds && step.ruleIds.length > 0 && (
-                    <div className="flow-policy-alert-line">
-                        <span>{t('activity.policy.rules')}</span>
-                        <code>{step.ruleIds.join(', ')}</code>
-                    </div>
-                )}
-                {step.policyVersion && (
-                    <div className="flow-policy-alert-line">
-                        <span>{t('activity.policy.policy')}</span>
-                        <code>{step.policyVersion}</code>
-                    </div>
-                )}
-                <div className="flow-policy-alert-line">
-                    <span>{t('activity.policy.receipt')}</span>
-                    {step.receiptId ? <code>{step.receiptId}</code> : <em>{t('activity.policy.receiptUnavailable')}</em>}
-                </div>
-            </div>
-        </div>
-    );
-}
-
-// ── Retrieval Chunks View ──────────────────────────────────────────────
-
-function ChunksView({ chunks }: { chunks: RetrievalChunk[] }) {
-    const t = useT();
-    const [expandedChunks, setExpandedChunks] = useState<Set<number>>(new Set());
-
-    const toggleChunk = (id: number) => {
-        setExpandedChunks((prev) => {
-            const next = new Set(prev);
-            if (next.has(id)) next.delete(id);
-            else next.add(id);
-            return next;
-        });
-    };
-
-    return (
-        <div className="chunks-view">
-            <span className="detail-section-label">
-                {t('activity.chunks', { n: chunks.length })}
-            </span>
-            <div className="chunks-list">
-                {chunks.map((chunk) => {
-                    const isExpanded = expandedChunks.has(chunk.id);
-                    return (
-                        <div key={chunk.id} className={`chunk-card ${isExpanded ? 'expanded' : ''}`}>
-                            <button
-                                className="chunk-header"
-                                onClick={() => toggleChunk(chunk.id)}
-                            >
-                                <div className="chunk-header-left">
-                                    <BookOpen size={11} style={{ color: 'var(--accent-cyan)', flexShrink: 0 }} />
-                                    {chunk.source && (
-                                        <span className="chunk-source">{visibleName(chunk.source)}</span>
-                                    )}
-                                    {chunk.page != null && (
-                                        <span className="chunk-page">{t('activity.chunkPage', { page: chunk.page })}</span>
-                                    )}
-                                    {chunk.score != null && chunk.score > 0 && (
-                                        <span className="chunk-score">{chunk.score.toFixed(2)}</span>
-                                    )}
-                                </div>
-                                <span className={`chunk-chevron ${isExpanded ? 'expanded' : ''}`}>
-                                    <ChevronRight size={11} />
-                                </span>
-                            </button>
-                            <div className={`chunk-body ${isExpanded ? 'show' : ''}`}>
-                                {isExpanded ? (
-                                    <pre className="chunk-content">{markStrayDirection(chunk.content)}</pre>
-                                ) : (
-                                    <div className="chunk-preview">{markStrayDirection(chunk.preview)}</div>
-                                )}
-                            </div>
-                        </div>
-                    );
-                })}
-            </div>
-        </div>
-    );
-}
-
-// ── Command Output View (Terminal Style) ──────────────────────────────────
-
-function CommandOutputView({ output }: { output: CommandOutput }) {
-    const t = useT();
-    const [copyState, copy] = useCopyFeedback();
-
-    const hasOutput = !!(output.stdout || output.stderr);
-    const isError = output.returnCode !== 0 && !output.expectedExit;
-
-    return (
-        <div className={`flow-io flow-io-out cmd-output ${isError ? 'is-error' : ''}`}>
-            {hasOutput && (
-                <button
-                    className={`cmd-copy ${copyState === 'idle' ? '' : copyState}`}
-                    onClick={() => copy([output.stdout, output.stderr].filter(Boolean).join('\n'))}
-                    title={copyState === 'copied' ? t('msg.copied') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutput')}
-                    aria-label={copyState === 'copied' ? t('msg.copiedAria') : copyState === 'failed' ? t('msg.copyFailed') : t('activity.copyOutputAria')}
-                >
-                    {copyState === 'copied' ? <Check size={11} /> : copyState === 'failed' ? <AlertCircle size={11} /> : <Copy size={11} />}
-                </button>
-            )}
-            {/* Output reads left to right even inside an Arabic answer. */}
-            {output.stdout && <pre className="cmd-stdout" dir="ltr">{markStrayDirection(output.stdout)}</pre>}
-            {output.stderr && <pre className="cmd-stderr" dir="ltr">{markStrayDirection(output.stderr)}</pre>}
-            {output.truncated && <div className="cmd-truncated">{t('activity.truncated')}</div>}
-            {!hasOutput && <div className="cmd-empty">{t('activity.noOutput')}</div>}
-        </div>
-    );
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────
-
-/** `47031` -> "47.0s", `312.4` -> "312ms", `0.3` -> "<1ms". */
-export function formatArgsDisplay(detail: string): React.ReactNode {
-    const rows = argRows(detail);
-    if (!argsAreRows(detail, rows)) {
-        return <span className="arg-value">{markStrayDirection(detail)}</span>;
-    }
-
-    return (
-        <div className="args-grid">
-            {rows.map((row, i) => (
-                <div key={i} className="arg-row">
-                    {row.key !== undefined && <span className="arg-key">{row.key}</span>}
-                    <span className="arg-value">{markStrayDirection(row.value)}</span>
-                </div>
-            ))}
         </div>
     );
 }

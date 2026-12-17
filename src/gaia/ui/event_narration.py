@@ -517,6 +517,7 @@ def _audio_narration(tool: str, args: Mapping[str, Any]) -> Optional[str]:
 UNASKED_NOTICES = {
     "full_access": "Full access is on, so GAIA didn't ask first.",
     "accept_edits": "Accept edits is on, so GAIA didn't ask first.",
+    "workspace_access": "Workspace access is on, so GAIA didn't ask first.",
 }
 
 
@@ -529,14 +530,10 @@ def unasked_notice(mode: str, tool: str, args: Optional[Mapping[str, Any]]) -> s
 
 def unasked_mode(message: str) -> Optional[str]:
     """Which mode an unasked-call line names, or None for any other line."""
-    return next(
-        (
-            mode
-            for mode, notice in UNASKED_NOTICES.items()
-            if message.startswith(notice)
-        ),
-        None,
-    )
+    for mode, notice in UNASKED_NOTICES.items():
+        if message.startswith(notice):
+            return None if mode == "workspace_access" else mode
+    return None
 
 
 def derive_narration(tool: str, args: Optional[Mapping[str, Any]] = None) -> str:

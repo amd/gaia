@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "plan_tool.h"
+#include "text_util.h"
 
 #include <string>
 
@@ -11,13 +12,6 @@ namespace {
 
 json refusal(const std::string& error) {
     return {{"status", "error"}, {"error", error}, {"executed", false}, {"has_errors", true}};
-}
-
-std::string trimmed(const std::string& s) {
-    const char* space = " \t\r\n";
-    const size_t start = s.find_first_not_of(space);
-    if (start == std::string::npos) return "";
-    return s.substr(start, s.find_last_not_of(space) - start + 1);
 }
 
 size_t characters(const std::string& s) {
@@ -50,7 +44,7 @@ json checkPlan(const json& args) {
             return refusal(which + " must be {\"content\": \"<short line>\", \"status\": \"pending\"}, got " +
                            shown(item));
         }
-        const std::string content = trimmed(item["content"].get<std::string>());
+        const std::string content = detail::trim(item["content"].get<std::string>());
         if (content.empty()) return refusal(which + " has empty content");
         if (characters(content) > kPlanMaxItemChars) {
             return refusal(which + " is " + std::to_string(characters(content)) + " characters, more than " +

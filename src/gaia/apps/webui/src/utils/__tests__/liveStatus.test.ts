@@ -37,10 +37,10 @@ describe('localizeLiveStatus', () => {
     it('leaves every known line unchanged in English', () => {
         for (const label of [
             'Reading your request',
-            'Reading the tool results',
-            'Reasoning',
-            'Reasoning — 1,234 words so far',
-            'Reasoning — 1 word so far',
+            'Going over what it found',
+            'Thinking it through',
+            'Thinking it through — 1,234 words so far',
+            'Thinking it through — 1 word so far',
             'Loading Gemma-4-E4B-it-GGUF into memory',
             'Downloading Gemma-4-E4B-it-GGUF',
             'Reconnecting to the model server…',

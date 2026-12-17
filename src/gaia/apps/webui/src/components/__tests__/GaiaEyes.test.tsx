@@ -265,7 +265,7 @@ describe('the eyes in the live status line', () => {
         act(() => { vi.advanceTimersByTime(600); });
         vi.useRealTimers();
         expect(container.querySelector('.flow-live-line')).toBeNull();
-        expect(container.querySelector('.flow-live-row')).toHaveTextContent('Reading the tool results');
+        expect(container.querySelector('.flow-live-row')).toHaveTextContent('Going over what it found');
         expect(container.querySelectorAll('.step-glyph.is-live')).toHaveLength(1);
     });
 
