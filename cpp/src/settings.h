@@ -40,6 +40,7 @@ enum class Setting : std::size_t {
     StepLog,
     Learning,
     LearningIdleSeconds,
+    McpIdleSeconds,
     NoLearnedSkills,
     ConfirmTimeoutMs,
     GaiacppConfig,

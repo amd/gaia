@@ -510,14 +510,16 @@ void StdioServer::pumpStdin() {
     watchHost();
 }
 
+bool StdioServer::declinedThisTurn(const std::string& path) const {
+    return std::any_of(declinedPaths_.begin(), declinedPaths_.end(), [&](const std::string& d) {
+        return path.rfind(d, 0) == 0 &&
+               (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\');
+    });
+}
+
 bool StdioServer::askForPath(const std::string& path) {
     // One prompt per place per turn: a no is not asked again for what is inside it.
-    for (const auto& d : declinedPaths_) {
-        if (path.rfind(d, 0) == 0 &&
-            (path.size() == d.size() || path[d.size()] == '/' || path[d.size()] == '\\')) {
-            return false;
-        }
-    }
+    if (declinedThisTurn(path)) return false;
     json args = {{"path", path}};
     std::error_code ec;
     if (fs::is_directory(fs::u8path(path), ec)) args["kind"] = "folder";
@@ -585,7 +587,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
 json StdioServer::switchableModels() {
     static const std::set<std::string> notChat = {"embeddings", "image", "reranker", "reranking", "transcription",
                                                   "realtime-transcription", "tts", "audio-generation",
-                                                  "voice-design", "classification", "upscaling", "3d"};
+                                                  "voice-design", "classification", "upscaling", "3d",
+                                                  "video", "image-to-video"};
     const json catalog = agent_.lemonade().listModels(true);
     if (!catalog.is_object() || !catalog.contains("data") || !catalog["data"].is_array()) {
         throw std::runtime_error("its model list had no 'data' array");
@@ -839,6 +842,7 @@ int StdioServer::run() {
         });
         agent_.setAllowedToolsStore(grants_);
         agent_.setPathAccessPrompt([this](const std::string& path) { return askForPath(path); });
+        agent_.setGrantedPathOpener([this](const std::string& path) { return !declinedThisTurn(path); });
         if (options_.preApproveTools) {
             agent_.setPreApproval([this] {
                 std::lock_guard<std::mutex> lock(mutex_);

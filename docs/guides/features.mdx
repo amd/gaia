@@ -121,8 +121,8 @@ About 1.1 GB less.
 ### The native agent
 
 [gaiacpp](/cpp/gaia-agent) gets launch flags for parts that are off:
-`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills` and
-`--max-helpers 0`.
+`--no-memory`, `--no-documents`, `--no-vision`, `--no-web`, `--no-skills`,
+`--max-helpers 0` and `--no-full-model-server`.
 
 A gaiacpp older than GAIA does not know the newer flags and would refuse to
 start on them, so GAIA passes only the flags its `--help` lists and logs which

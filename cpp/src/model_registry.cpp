@@ -63,6 +63,7 @@ const std::vector<ModelCapability>& knownModels() {
         {"gpt-oss-120b-GGUF",          true},
         {"gemma4-it-e2b-FLM",          true},
         {"gemma4-it-e4b-FLM",          true},
+        {"qwen4-35b-a3b-FLM",          true},
         {"Qwen3.5-35B-A3B-GGUF",       true},
         {"Qwen3-0.6B-GGUF",            true},
         {"Qwen3-VL-4B-Instruct-GGUF",  true},
@@ -158,6 +159,7 @@ int knownMinContext(const std::string& modelId) {
         {"gpt-oss-120b-GGUF",                65536},
         {"gemma4-it-e2b-FLM",                32768},
         {"gemma4-it-e4b-FLM",                65536},
+        {"qwen4-35b-a3b-FLM",                65536},
         {"Qwen3.5-35B-A3B-GGUF",             32768},
         {"Qwen3-0.6B-GGUF",                  4096},
         {"Qwen3-VL-4B-Instruct-GGUF",        8192},
@@ -183,6 +185,7 @@ std::optional<bool> knownThinking(const std::string& modelId) {
         {"user.Qwen3.8-Flash-Next-GGUF", true},
         {"Qwen4-35B-A3B-GGUF",           true},
         {"Qwen4-35B-A3B-Loom",           true},
+        {"qwen4-35b-a3b-FLM",            true},
         {"Qwen3.6-35B-A3B-GGUF",         true},
     };
     const std::string wanted = normalizedModelId(visionOriginal(modelId));

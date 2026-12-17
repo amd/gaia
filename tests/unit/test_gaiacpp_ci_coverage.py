@@ -132,9 +132,12 @@ def test_release_binaries_are_tested_on_every_platform_they_ship_to():
 
 def test_the_unit_and_chaos_tests_cover_every_desktop_os():
     job = _job("build_cpp.yml", "build-and-test")
-    assert {"ubuntu-latest", "windows-latest", "macos-latest"} <= _matrix_values(
-        job, "os"
-    )
+    assert {
+        "ubuntu-latest",
+        "windows-latest",
+        "windows-2022",  # the compiler the build docs name
+        "macos-latest",
+    } <= _matrix_values(job, "os")
 
 
 def test_a_cpp_change_triggers_both_workflows():

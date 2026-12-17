@@ -66,7 +66,7 @@ class RetryBudget:
 
 
 #: Lemonade model labels that never make a chat model.
-_NON_CHAT_LABELS = frozenset(
+NON_CHAT_LABELS = frozenset(
     {
         "embeddings",
         "embedding",
@@ -78,6 +78,11 @@ _NON_CHAT_LABELS = frozenset(
         "stt",
         "transcription",
         "realtime-transcription",
+        "classification",
+        "video",
+        "image-to-video",
+        "3d",
+        "audio-generation",
     }
 )
 _NETWORK_RE = re.compile(
@@ -134,7 +139,7 @@ def is_chat_catalog_entry(entry: Dict[str, Any], *, experimental: bool) -> bool:
     if "embed" in str(entry.get("id") or "").lower():
         return False
     # ``chat`` wins: FLM omni models are labeled both ``chat`` and ``audio``.
-    return "chat" in labels or not labels & _NON_CHAT_LABELS
+    return "chat" in labels or not labels & NON_CHAT_LABELS
 
 
 def roles_for(model_id: str, chat_model: Optional[str]) -> List[str]:

@@ -780,8 +780,8 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
             ctx_size=loaded.get("ctx_size"),
         )
     requirement = find_model_requirement(model_id)
-    if requirement is not None and requirement.size_gb:
-        out["weights_gb"] = requirement.size_gb
+    if requirement is not None and requirement.loaded_gb:
+        out["weights_gb"] = requirement.loaded_gb
         if requirement.kv_bytes_per_token and out["ctx_size"]:
             from gaia.llm.model_fit import kv_cache_gb
 

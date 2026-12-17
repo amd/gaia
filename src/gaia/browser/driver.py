@@ -21,6 +21,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import queue
+import re
 import threading
 from typing import Any, Callable, Dict, List, Optional
 
@@ -55,6 +56,9 @@ DEFAULT_OP_TIMEOUT_S = 45.0
 #: takes longer than a click.
 DEFAULT_NAV_TIMEOUT_MS = 30_000
 
+#: How long a check that the browser is still open may take.
+LIVENESS_TIMEOUT_S = 5.0
+
 #: How long to let an action-triggered navigation commit before snapshotting.
 #: Short: it is paid in full by every action that navigates nowhere, and the
 #: model's own step costs tens of seconds either way.
@@ -77,7 +81,21 @@ MIN_DWELL_S = 3.0
 #: an email-first page still on step one).
 NO_PASSWORD_DWELL_S = 10.0
 
+#: Feature switches that stop Chromium loading pages ahead of a click: no
+#: prefetch may run, and a prerender may not fall back to one. Playwright
+#: already turns prerendering itself off.
+NO_SPECULATIVE_LOADS = {
+    "--enable-features": (
+        "PrefetchMultipleActiveSetSizeLimitForBase:"
+        "prefetch_multiple_active_set_size_limit_for_base_value/0"
+    ),
+    "--disable-features": "Prerender2FallbackPrefetchSpecRules",
+}
+
 _SHUTDOWN = object()
+
+# Playwright's own launch switches: they only change with its version, so read them once.
+_playwright_switches: Optional[List[str]] = None
 
 
 def _headless_default() -> bool:
@@ -128,6 +146,8 @@ class PlaywrightDriver:
         self._redirects: Dict[str, int] = {}
         #: Bumped per snapshot so refs from an older page cannot resolve.
         self._generation = 0
+        #: Snapshots older than this one read a page that has since closed.
+        self._oldest_generation = 0
         #: ref -> frame that issued it, for refs inside an iframe.
         self._frames_by_ref: Dict[str, Any] = {}
         #: Last native dialog seen, surfaced once in the next snapshot.
@@ -153,12 +173,43 @@ class PlaywrightDriver:
 
     @property
     def started(self) -> bool:
+        """Whether the browser can still be used, not only its worker thread.
+
+        Asks the browser: the user may have closed the window, and Playwright
+        learns of that only while it is being used.
+        """
+        if not self._running:
+            return False
+        try:
+            return self._submit(self._usable, timeout=LIVENESS_TIMEOUT_S)
+        except InteractionFailed:
+            return True  # busy, not gone; the next call reports it if it is stuck
+
+    @property
+    def _running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def _usable(self) -> bool:
+        """Whether a page is open, moving to one still open if the current one closed."""
+        try:
+            self._context.cookies()  # a round trip, which delivers any close events
+            if self._page.is_closed():
+                pages = self._open_pages()
+                if not pages:
+                    return False
+                self._page = pages[-1]
+                # Refs read before the switch must fail: the approval check would
+                # still judge them by the page that closed.
+                self._oldest_generation = self._generation + 1
+        except Exception as e:  # noqa: BLE001 — the browser is gone
+            logger.debug("Browser no longer answers: %s", e)
+            return False
+        return True
 
     def start(self) -> None:
         """Launch the browser. Idempotent; blocks until it is usable."""
         with self._lock:
-            if self.started:
+            if self._running:
                 return
             self._ready.clear()
             self._start_error = None
@@ -202,7 +253,7 @@ class PlaywrightDriver:
             pw = sync_playwright().start()
             self._pw = pw
             try:
-                self._browser = pw.chromium.launch(headless=self._headless)
+                self._browser = self._launch(pw)
             except Exception as e:  # noqa: BLE001 — re-raised as an actionable error
                 msg = str(e)
                 if "Executable doesn't exist" in msg or "playwright install" in msg:
@@ -251,6 +302,36 @@ class PlaywrightDriver:
             self._pw = self._browser = self._context = self._page = None
             logger.info("Browser stopped")
 
+    def _launch(self, pw):
+        """Launch Chromium, with speculative loading off when navigation is screened.
+
+        Chromium does not pause a speculative load for the guard, so the guard
+        cannot screen one.
+        """
+        if self._allow_navigation is None:
+            return pw.chromium.launch(headless=self._headless)
+        global _playwright_switches
+        if _playwright_switches is None:
+            # Chromium reports its command line only under --enable-automation.
+            # Always headless, so no second window shows; the lists are the same.
+            probe = pw.chromium.launch(headless=True, args=["--enable-automation"])
+            try:
+                _playwright_switches = probe.new_browser_cdp_session().send(
+                    "Browser.getBrowserCommandLine"
+                )["arguments"]
+            finally:
+                probe.close()
+        # Only the last list of each switch counts, so extend Playwright's.
+        args = []
+        for switch, features in NO_SPECULATIVE_LOADS.items():
+            defaults = [
+                arg.partition("=")[2]
+                for arg in _playwright_switches
+                if arg.startswith(f"{switch}=")
+            ]
+            args.append(f"{switch}={','.join(defaults[-1:] + [features])}")
+        return pw.chromium.launch(headless=self._headless, args=args)
+
     def _pump(self) -> None:
         """Run submitted jobs until shutdown."""
         while True:
@@ -265,7 +346,7 @@ class PlaywrightDriver:
 
     def _submit(self, fn: Callable[[], Any], *, timeout: Optional[float] = None) -> Any:
         """Run ``fn`` on the worker thread and return its value."""
-        if not self.started:
+        if not self._running:
             raise BrowserNotStarted()
         result_q: "queue.Queue[Any]" = queue.Queue(maxsize=1)
         self._jobs.put((fn, result_q))
@@ -848,6 +929,9 @@ class PlaywrightDriver:
         it has to come back off before the selector is built.
         """
         ref_selector(ref)  # validate the caller-supplied form
+        issued = re.match(r"g(\d+)", ref)
+        if issued and int(issued[1]) < self._oldest_generation:
+            raise ElementNotFound(ref)
         frame = (getattr(self, "_frames_by_ref", None) or {}).get(ref)
         return (frame or self._page).locator(ref_selector(in_frame_ref(ref)))
 

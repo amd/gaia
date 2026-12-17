@@ -146,7 +146,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # windows-2022 has Visual Studio 2022, the compiler the docs name. Its std::regex is slower
+        # and reads ^ and $ per line, so a check that passes on windows-latest can fail there.
+        os: [ubuntu-latest, windows-latest, windows-2022, macos-latest]
 
     steps:
       - uses: actions/checkout@v7
