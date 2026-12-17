@@ -37,11 +37,17 @@ def prompt(job):
 
 def test_an_open_fix_pr_stops_every_step_that_could_push(job):
     steps = job["steps"]
-    assert steps[0].get("id") == "existing"
-    assert "--state open" in steps[0]["run"]
-    assert "autofix/issue-$ISSUE_NUMBER" in steps[0]["run"]
-    for s in steps[1:]:
-        if s["name"] in ("Check the auto-fix outcome", "Notify on auto-fix failure"):
+    # The egress block runs first, before anything that reads outside text.
+    assert steps[0]["name"] == "Block network egress outside the allowlist"
+    assert steps[1].get("id") == "existing"
+    assert "--state open" in steps[1]["run"]
+    assert "autofix/issue-$ISSUE_NUMBER" in steps[1]["run"]
+    for s in steps[2:]:
+        if s["name"] in (
+            "Check that Claude followed no injection",
+            "Check the auto-fix outcome",
+            "Notify on auto-fix failure",
+        ):
             continue
         if s["name"] in ("Package the fix", "Upload the fix"):
             # Only reachable through the outcome step, which needs Claude to have run.
@@ -300,7 +306,10 @@ def test_a_failing_lookup_stops_the_run_before_it_can_push(run_step):
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):
     notify = step(job, "Notify on auto-fix failure")
-    assert notify["if"] == "failure() || steps.outcome.outputs.outcome == 'FAILED'"
+    assert notify["if"] == (
+        "(failure() || steps.outcome.outputs.outcome == 'FAILED')"
+        " && steps.exfil.outputs.flagged != 'true'"
+    )
     assert step(job, "Check the auto-fix outcome")["id"] == "outcome"
     assert job["permissions"]["issues"] == "write"
 
