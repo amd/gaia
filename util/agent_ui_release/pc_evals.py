@@ -231,7 +231,9 @@ def cmd_record(a) -> None:
 
 #: A permission prompt on the page. Not the composer's Permissions button, whose
 #: class also says "permission": matched first, it reads as a prompt with no answer.
-PROMPT_SELECTOR = "[class*=permission]:not(.composer-chip), [role=alertdialog]"
+PROMPT_SELECTOR = (
+    "[class*=permission]:not(.composer-chip):not(.sp-row), [role=alertdialog]"
+)
 
 
 def approve(prompt: str, folder: str) -> bool:
@@ -257,6 +259,9 @@ def cmd_drive(a) -> None:
     prep = json.loads((bench_dir(a.run) / "prepared.json").read_text(encoding="utf-8"))
     log = []
     for task in prep["tasks"]:
+        if (bench_dir(a.run) / f"{task['id']}.answer.md").exists() and not a.force:
+            print(f"{task['id']}: already recorded, skipping")
+            continue
         page = cdp.Page(a.cdp)
         if not page.eval(cdp.CLICK_JS % json.dumps("New chat")):
             sys.exit(
