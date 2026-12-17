@@ -102,6 +102,7 @@ GaiaAgent::~GaiaAgent() {
     if (skills_) skills_->setBodyResolver({});
     // A subagent can hold the workspace past this agent; its skill folders go with this agent.
     if (workspace_) workspace_->setReadOnlyRoots({});
+    releaseScratchDir(scratchDir_);
 }
 
 bool GaiaAgent::checkSkillConfig(const std::string& manifest, const std::string& set) {
@@ -540,10 +541,14 @@ void GaiaAgent::registerTools() {
             const std::string anchor = !options_.workspaceRoots.empty()
                                            ? options_.workspaceRoots.front()
                                            : fs::current_path(anchorEc).u8string();
-            const std::string scratch = stableScratchDir(anchor);
+            const std::string scratch = acquireScratchDir(anchor);
             if (!scratch.empty()) {
                 ws->addRoot(scratch);
-                if (ws->contains(scratch)) scratchDir_ = scratch;
+                if (ws->contains(scratch)) {
+                    scratchDir_ = scratch;
+                } else {
+                    releaseScratchDir(scratch);
+                }
             }
         }
         // A loaded skill's files are read without a card, as the Python agent does; never written.
@@ -1812,6 +1817,14 @@ void GaiaAgent::onTurnStart() {
         mcpNoticeShown_ = mcpNotice_;
     }
     turnEraseCount_.reset();
+    // The prompt names this folder, and another GAIA process on the project may have removed it.
+    if (!scratchDir_.empty()) {
+        try {
+            ensureScratchDir(scratchDir_);
+        } catch (const std::exception& e) {
+            std::cerr << "gaiacpp: " << e.what() << std::endl;
+        }
+    }
     if (memory_ && !memoryOff() && !memoryPrivate()) {
         try {
             turnEraseCount_ = memory_->eraseCount();

@@ -6595,6 +6595,29 @@ TEST(GaiaAgentScratchDir, PrivateScratchWorksWhileSharedTmpStaysRefused) {
     EXPECT_FALSE(fs::exists(canary));
 }
 
+TEST(GaiaAgentScratchDir, ScratchFolderGoesWhenTheLastChatOnTheProjectEnds) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto first = std::make_unique<GaiaAgent>(cfgFor(mock), optionsFor(w));
+    auto second = std::make_unique<GaiaAgent>(cfgFor(mock), optionsFor(w));
+    ASSERT_FALSE(first->scratchDir().empty());
+    ASSERT_EQ(second->scratchDir(), first->scratchDir());
+    const fs::path scratch = fs::u8path(first->scratchDir());
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{scratch};
+    std::ofstream(scratch / "draft.txt") << "x";
+
+    first.reset();
+    EXPECT_TRUE(fs::exists(scratch / "draft.txt"));
+    second.reset();
+    EXPECT_FALSE(fs::exists(scratch));
+}
+
 TEST(GaiaAgentScratchDir, NoFolderChatGetsNoScratchAndRefusesTmp) {
     Workdir w;
     bench::MockLlmServer mock;

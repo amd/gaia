@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <cwctype>
 #include <filesystem>
@@ -421,6 +422,72 @@ TEST(WorkspaceTest, ConfinedToolsRefuseOutsidePaths) {
     reg.registerTool(Workspace::confineShell(sh, ws));
     EXPECT_EQ(reg.executeTool("sh", json{{"command", "find / -name x"}})["status"], "error");
     EXPECT_EQ(calls, 1);
+}
+
+TEST(WorkspaceTest, ScratchDirIsDeletedWhenItsLastHolderLetsGo) {
+    Dirs d;
+    const std::string first = acquireScratchDir(d.work.u8string());
+    ASSERT_FALSE(first.empty());
+    struct ScratchCleanup {
+        fs::path dir;
+        ~ScratchCleanup() {
+            std::error_code ec;
+            if (!dir.empty()) fs::remove_all(dir, ec);
+        }
+    } cleanup{fs::u8path(first)};
+    const std::string second = acquireScratchDir(d.work.u8string());
+    EXPECT_EQ(second, first);
+    std::ofstream(fs::u8path(first) / "draft.txt") << "x";
+
+    EXPECT_FALSE(releaseScratchDir(first));
+    EXPECT_TRUE(fs::exists(fs::u8path(first) / "draft.txt"));
+    EXPECT_TRUE(releaseScratchDir(second));
+    EXPECT_FALSE(fs::exists(fs::u8path(first)));
+}
+
+TEST(WorkspaceTest, ScratchDirDeletedMidChatIsRecreated) {
+    Dirs d;
+    const std::string dir = acquireScratchDir(d.work.u8string());
+    ASSERT_FALSE(dir.empty());
+    std::error_code ec;
+    fs::remove_all(fs::u8path(dir), ec);
+    ASSERT_FALSE(fs::exists(fs::u8path(dir)));
+
+    EXPECT_TRUE(ensureScratchDir(dir));
+    EXPECT_TRUE(fs::is_directory(fs::u8path(dir)));
+    EXPECT_FALSE(ensureScratchDir(dir));
+    EXPECT_TRUE(releaseScratchDir(dir));
+    EXPECT_FALSE(fs::exists(fs::u8path(dir)));
+}
+
+TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
+    Dirs d;
+    std::mt19937_64 rng(std::random_device{}());
+    const fs::path stale = fs::temp_directory_path() / ("gaia-scratch-test" + std::to_string(rng()));
+    fs::create_directories(stale);
+    std::ofstream(stale / "left-by-a-killed-run.txt") << "x";
+    const std::string held = acquireScratchDir(d.work.u8string());
+    ASSERT_FALSE(held.empty());
+    struct ScratchCleanup {
+        fs::path a, b;
+        ~ScratchCleanup() {
+            std::error_code ec;
+            fs::remove_all(a, ec);
+            if (!b.empty()) fs::remove_all(b, ec);
+        }
+    } cleanup{stale, fs::u8path(held)};
+
+    const auto old = fs::file_time_type::clock::now() - std::chrono::hours(48);
+    std::error_code ec;
+    for (const fs::path& p : {stale / "left-by-a-killed-run.txt", stale, fs::u8path(held)}) {
+        fs::last_write_time(p, old, ec);
+        ASSERT_FALSE(ec) << p.u8string() << ": " << ec.message();
+    }
+
+    EXPECT_GE(sweepStaleScratchDirs(std::chrono::hours(24)), 1);
+    EXPECT_FALSE(fs::exists(stale));
+    EXPECT_TRUE(fs::is_directory(fs::u8path(held)));
+    EXPECT_TRUE(releaseScratchDir(held));
 }
 
 TEST(WorkspaceTest, SharedSystemTempStaysClosedWhilePrivateScratchDirWorks) {

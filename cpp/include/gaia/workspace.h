@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -41,6 +42,26 @@ GAIA_API bool isVenvScriptsFolder(const std::string& name);
 /// back to a fresh unique private directory in temp. Returns "" only if no
 /// private directory can be created at all.
 GAIA_API std::string stableScratchDir(const std::string& anchor);
+
+/// stableScratchDir() for @p anchor, counted as held by one more agent in this
+/// process: chats sharing a project share the folder, so it is removed only
+/// when the last of them lets go (releaseScratchDir). The first call in a
+/// process also removes this user's scratch folders untouched for a day.
+GAIA_API std::string acquireScratchDir(const std::string& anchor);
+
+/// Gives back one hold on @p dir; when no agent in this process holds it any
+/// more, deletes it and returns true. Never deletes a folder not named
+/// `gaia-scratch-*`.
+GAIA_API bool releaseScratchDir(const std::string& dir);
+
+/// Re-creates @p dir as a private folder if something deleted it (another
+/// GAIA process on the same project, a temp cleaner); true when it had to.
+/// Throws std::runtime_error when it can't be re-created.
+GAIA_API bool ensureScratchDir(const std::string& dir);
+
+/// Removes this user's `gaia-scratch-*` folders in temp that nothing changed
+/// for @p staleAfter and this process doesn't hold; how many went.
+GAIA_API int sweepStaleScratchDirs(std::chrono::seconds staleAfter);
 
 class GAIA_API Workspace {
 public:
