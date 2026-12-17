@@ -811,11 +811,13 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
 // The app sets the reply limit itself, so its user is never told to pass --max-tokens.
 TEST_F(GaiacppSidecar, AReplyThatRunsOutWhileReasoningNamesSomethingAnAppUserCanDo) {
     mock().enableSseStreaming(true);
-    mock().pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
-                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
-                                                                  {"finish_reason", "length"}}})}}
-                                           .dump() +
-                              "\n\ndata: [DONE]\n\n");
+    const std::string thought = "data: " + json{{"choices", json::array({{{"index", 0},
+                                                                          {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                          {"finish_reason", "length"}}})}}
+                                                   .dump() +
+                                "\n\ndata: [DONE]\n\n";
+    mock().pushSseStream(thought);
+    mock().pushSseStream(thought);  // once more without thinking, which runs out too
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     Turn t(port_, queryBody("run-limit", "refactor everything", {{"session_id", "chat-limit"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
@@ -825,9 +827,19 @@ TEST_F(GaiacppSidecar, AReplyThatRunsOutWhileReasoningNamesSomethingAnAppUserCan
     EXPECT_TRUE(final.value("failed", false)) << t.describe();
     const std::string answer = final.value("answer", "");
     EXPECT_NE(answer.find("reply limit of"), std::string::npos) << answer;
-    EXPECT_NE(answer.find("Break the request into smaller steps"), std::string::npos) << answer;
+    // A one-line request has no steps to break into: it is one to rephrase (#10937).
+    EXPECT_NE(answer.find("couldn't make sense of that message"), std::string::npos) << answer;
+    EXPECT_NE(answer.find("Try rephrasing it."), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("smaller steps"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("--max-tokens"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("LLM error"), std::string::npos) << answer;
+    EXPECT_EQ(mock().requestCount(), 2) << "one retry without thinking, then the turn ends";
+    bool retrying = false;
+    for (const auto& e : events) {
+        retrying = retrying || (e.value("type", "") == "status" &&
+                                e.value("message", "") == "Trying again without extended reasoning");
+    }
+    EXPECT_TRUE(retrying) << "the user was not told about the retry: " << t.describe();
     bool progress = false;
     for (const auto& e : events) {
         progress = progress || (e.value("type", "") == "status" && e.value("phase", "") == "reasoning" &&
