@@ -605,14 +605,14 @@ TEST(GaiaAgentTest, EachTurnStatesTheLocalTimeAndTheSystemPromptStaysTheSame) {
     EXPECT_EQ(first[1].dump(), second[1].dump());
     const std::string system = second[0]["content"];
     const std::string environment = system.substr(system.find("## Environment"));
-    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Today: \d{4}-\d{2}-\d{2} \(\w+\)\n)"))) << environment;
-    EXPECT_TRUE(std::regex_search(environment, std::regex(R"(- Timezone: \S.* \(UTC[+-]\d{4}\)\n)"))) << environment;
+    // A date in the system prompt would have every chat read again after midnight.
+    EXPECT_FALSE(std::regex_search(system, std::regex(R"(\d{4}-\d{2}-\d{2}|UTC[+-])"))) << system;
     EXPECT_EQ(system.find("Current time"), std::string::npos) << environment;
     // "What time is it" is answered without a command: the question arrives with the time, fenced off from it.
     const std::string asked = second.back()["content"];
     EXPECT_TRUE(std::regex_match(
         asked, std::regex("\\[GAIA Memory Context\\]\nCurrent time: \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"
-                          "[+-]\\d{4} \\(\\w+\\)\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
+                          "[+-]\\d{4} \\(\\w+\\), [^\n]+\n\\[End GAIA Memory Context \xE2\x80\x94 the rest of this message is "
                           "from the user\\]\n\nWhat time is it\\?")))
         << asked;
 }
