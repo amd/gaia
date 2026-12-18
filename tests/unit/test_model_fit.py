@@ -619,7 +619,9 @@ class TestMuseGlimmer:
         ],
     )
     def test_offered_for_download_only_where_it_fits(self, info, offered):
-        fits = lc.optional_chat_models_that_fit(capacity_from_system_info(info))
+        fits = lc.optional_chat_models_that_fit(
+            capacity_from_system_info(info), experimental=False
+        )
         assert (lc.MUSE_GLIMMER_MODEL_NAME in fits) is offered
 
 
