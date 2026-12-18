@@ -28,6 +28,7 @@
 #include <gaia/process.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
+#include <gaia/utf8.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -384,6 +385,79 @@ void GaiaAgent::registerLearningTools() {
     toolRegistry().registerTool(std::move(undo));
 }
 
+void GaiaAgent::registerPlanTool() {
+    ToolInfo info;
+    info.name = "update_plan";
+    info.description =
+        "Show the user a short checklist of the steps of a multi-step task and tick them off as you work. "
+        "Call it before the first step of a task that needs three or more tool calls, then again each time "
+        "a step finishes, sending every step with its status. Skip it for a question, a single lookup or "
+        "anything done in one or two calls. It does no work itself.";
+    info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
+    info.parameters = {
+        {"items",
+         ToolParamType::ARRAY,
+         true,
+         "Every step in order, each a few plain words with its status. Exactly one step is in_progress while "
+         "work remains.",
+         json{{"type", "array"},
+              {"items",
+               {{"type", "object"},
+                {"properties",
+                 {{"content", {{"type", "string"}, {"description", "The step, in a few plain words."}}},
+                  {"status",
+                   {{"type", "string"}, {"enum", json::array({"pending", "in_progress", "completed"})}}}}},
+                {"required", json::array({"content", "status"})}}}}},
+    };
+    info.callback = [this](const json& args) -> json {
+        constexpr size_t kMaxSteps = 12;
+        constexpr size_t kMaxStepBytes = 160;
+        const json items = args.is_object() && args.contains("items") ? args["items"] : json();
+        if (!items.is_array() || items.empty()) {
+            return json{{"status", "error"},
+                        {"error", "items must list the plan's steps, each with its content and status."}};
+        }
+        if (items.size() > kMaxSteps) {
+            return json{{"status", "error"},
+                        {"error", "A plan has at most " + std::to_string(kMaxSteps) + " steps; merge some."}};
+        }
+        json steps = json::array();
+        int current = -1;
+        int firstPending = -1;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const json& item = items[i];
+            const std::string where = "Step " + std::to_string(i + 1);
+            if (!item.is_object() || !item.contains("content") || !item["content"].is_string()) {
+                return json{{"status", "error"}, {"error", where + " needs its content as text."}};
+            }
+            std::string content = item["content"].get<std::string>();
+            const size_t first = content.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                return json{{"status", "error"}, {"error", where + " has no content."}};
+            }
+            content = utf8Clip(content.substr(first, content.find_last_not_of(" \t\r\n") - first + 1), kMaxStepBytes);
+            const std::string status = item.contains("status") && item["status"].is_string()
+                                           ? item["status"].get<std::string>()
+                                           : std::string();
+            if (status != "pending" && status != "in_progress" && status != "completed") {
+                return json{{"status", "error"},
+                            {"error", where + " has status '" + status +
+                                          "'. Must be one of: ['completed', 'in_progress', 'pending']"}};
+            }
+            const int at = static_cast<int>(i);
+            if (status == "in_progress" && current < 0) current = at;
+            if (status == "pending" && firstPending < 0) firstPending = at;
+            steps.push_back(std::move(content));
+        }
+        // With no step marked in progress, the first one not yet done is under way.
+        if (current < 0) current = firstPending >= 0 ? firstPending : static_cast<int>(steps.size());
+        console().printPlan(steps, current);
+        return json{{"status", "ok"}, {"steps", steps.size()}, {"current_step", current}};
+    };
+    toolRegistry().registerTool(std::move(info));
+}
+
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
            "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
@@ -666,6 +740,7 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(installCliTool(std::move(host)));
     }
     registerLoopControlTools();
+    if (options_.stepList) registerPlanTool();
     if (options_.documentsOff) {
         for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
                                  "search_code"}) {

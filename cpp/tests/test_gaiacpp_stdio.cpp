@@ -337,7 +337,11 @@ public:
             loaded_.store(true);
             res.set_content(bench::kLoadOk, "application/json");
         });
-        server_.Post("/api/v1/chat/completions", [this](const httplib::Request&, httplib::Response& res) {
+        server_.Post("/api/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+            if (bench::isStageCheck(req.body)) {
+                res.set_content(bench::kSimpleStageCheck, "application/json");
+                return;
+            }
             res.set_chunked_content_provider("text/event-stream", [this](size_t, httplib::DataSink& sink) {
                 if (sent_ >= 6000) {
                     sink.done();

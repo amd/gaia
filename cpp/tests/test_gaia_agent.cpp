@@ -5176,6 +5176,93 @@ TEST(GaiaAgentTest, NewlyInstalledSkillIsDiscoveredOnTheNextTurn) {
     EXPECT_NE(loaded.value("instructions", "").find("FRESH_OK"), std::string::npos) << loaded.dump();
 }
 
+namespace {
+// Keeps every step list the agent shows.
+class PlanConsole : public SilentConsole {
+public:
+    void printPlan(const json& plan, int currentStep) override { plans.push_back({plan, currentStep}); }
+    std::vector<std::pair<json, int>> plans;
+};
+}  // namespace
+
+// #10965: the apps' agent has update_plan, so the step-list check runs; a headless run has neither.
+TEST(GaiaAgentTest, TheAppsAgentHasUpdatePlanAndItShowsTheStepList) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    {
+        GaiaAgent headless(cfgFor(mock), optionsFor(w));
+        EXPECT_EQ(headless.tools().findTool("update_plan"), nullptr) << "nobody would see the list";
+    }
+    GaiaAgent::Options o = optionsFor(w);
+    o.stepList = true;
+    GaiaAgent agent(cfgFor(mock), o);
+    const ToolInfo* info = agent.tools().findTool("update_plan");
+    ASSERT_NE(info, nullptr);
+    EXPECT_TRUE(agent.tools().isEnabled("update_plan"));
+    EXPECT_EQ(info->policy, ToolPolicy::ALLOW);
+
+    json fn;
+    for (const auto& entry : agent.tools().buildOpenAiToolSchemas()) {
+        if (entry.contains("function") && entry["function"].value("name", "") == "update_plan") fn = entry["function"];
+    }
+    ASSERT_TRUE(fn.is_object()) << "update_plan is not offered to the model";
+    const json& items = fn["parameters"]["properties"]["items"];
+    EXPECT_EQ(fn["parameters"]["required"], json::array({"items"}));
+    EXPECT_EQ(items["type"], "array");
+    EXPECT_EQ(items["items"]["required"], json::array({"content", "status"}));
+    EXPECT_EQ(items["items"]["properties"]["status"]["enum"], json::array({"pending", "in_progress", "completed"}));
+
+    auto console = std::make_unique<PlanConsole>();
+    PlanConsole* seen = console.get();
+    agent.setOutputHandler(std::move(console));
+    const json ok = agent.toolRegistry().executeTool(
+        "update_plan", {{"items", json::array({{{"content", " Gather prices "}, {"status", "completed"}},
+                                               {{"content", "Compare trends"}, {"status", "in_progress"}},
+                                               {{"content", "Give verdict"}, {"status", "pending"}}})}});
+    EXPECT_EQ(ok.value("status", ""), "ok") << ok.dump();
+    ASSERT_EQ(seen->plans.size(), 1u);
+    EXPECT_EQ(seen->plans[0].first, json::array({"Gather prices", "Compare trends", "Give verdict"}));
+    EXPECT_EQ(seen->plans[0].second, 1);
+
+    const json done = agent.toolRegistry().executeTool(
+        "update_plan", {{"items", json::array({{{"content", "Gather prices"}, {"status", "completed"}},
+                                               {{"content", "Give verdict"}, {"status", "completed"}}})}});
+    EXPECT_EQ(done.value("status", ""), "ok") << done.dump();
+    ASSERT_EQ(seen->plans.size(), 2u);
+    EXPECT_EQ(seen->plans[1].second, 2) << "every step done";
+
+    for (const json& bad : {json{{"items", json::array()}},
+                            json{{"items", json::array({{{"content", "Look"}, {"status", "done"}}})}},
+                            json{{"items", json::array({{{"content", "  "}, {"status", "pending"}}})}}}) {
+        EXPECT_EQ(agent.toolRegistry().executeTool("update_plan", bad).value("status", ""), "error") << bad.dump();
+    }
+    EXPECT_EQ(seen->plans.size(), 2u) << "a refused plan is not shown";
+}
+
+// The stage check now runs on the real flagship: a multi-step ask shows its list before the first reply.
+TEST(GaiaAgentTest, AMultiStepAskShowsItsStepListBeforeTheFirstReply) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    const json stages = {{"stages", json::array({"Gather prices", "Compare trends", "Give verdict"})}};
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", stages.dump()}}}}})}}.dump());
+    mock.pushResponse(answer("I can't look up prices here."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent::Options o = optionsFor(w);
+    o.stepList = true;
+    GaiaAgent agent(cfg, o);
+    auto console = std::make_unique<PlanConsole>();
+    PlanConsole* seen = console.get();
+    agent.setOutputHandler(std::move(console));
+    agent.processQuery("Look up ETH price and compare its trend to SOL, then give a verdict.");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_FALSE(bodies.empty());
+    EXPECT_TRUE(bench::isStageCheck(bodies[0])) << "the first request is the stage check";
+    ASSERT_FALSE(seen->plans.empty()) << "no step list for a multi-step ask";
+    EXPECT_EQ(seen->plans[0].first, json::array({"Gather prices", "Compare trends", "Give verdict"}));
+    EXPECT_EQ(seen->plans[0].second, 0);
+}
+
 TEST(GaiaAgentTest, SetLoopStateRegistersSchemaAndHandlesTransitionsAndErrors) {
     Workdir w;
     bench::MockLlmServer mock;

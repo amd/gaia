@@ -6037,6 +6037,35 @@ TEST_F(GaiacppSidecar, UnattendedGoalTickCallsSetLoopStateOverSseWithoutConfirma
     EXPECT_FALSE(events.back().value("failed", false)) << events.back().dump();
 }
 
+// #10965: a multi-step ask shows its step list in the Agent UI, with no tool row for keeping it.
+TEST_F(GaiacppSidecar, AMultiStepAskSendsItsStepListAndNoPlanToolRow) {
+    const json stages = {{"stages", json::array({"Gather prices", "Compare trends", "Give verdict"})}};
+    mock().pushResponse(json{{"choices", json::array({{{"message", {{"content", stages.dump()}}}}})}}.dump());
+    mock().pushResponse(
+        json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", "I can't look up prices here."}}}}})}}
+            .dump());
+    // Gemma is a native tool caller, so the stage check runs before its first reply.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+
+    Turn t(port_, queryBody("run-steps", "Look up ETH price and compare its trend to SOL, then give a verdict.",
+                            {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    json plan;
+    for (const auto& ev : events) {
+        EXPECT_FALSE(ev.value("tool", "") == "update_plan") << "the step list is not a tool row: " << ev.dump();
+        if (plan.is_null() && ev["type"] == "status" && ev.contains("plan")) plan = ev["plan"];
+    }
+    ASSERT_TRUE(plan.is_object()) << "no step list: " << t.describe();
+    EXPECT_EQ(plan, (json{{"steps", json::array({{{"description", "Gather prices"}},
+                                                  {{"description", "Compare trends"}},
+                                                  {{"description", "Give verdict"}}})},
+                          {"current_step", 0}}));
+}
+
 TEST_F(GaiacppSidecar, ChatTurnSetLoopStateIsRefusedBecauseNoGoalIsRunning) {
     mock().pushResponse(toolReply(
         "set_loop_state", {{"state", "idle"}, {"goal_outcome", "done"}, {"reason", "Wrote haiku.md"}}));
