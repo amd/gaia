@@ -306,6 +306,54 @@ describe("the webhook", () => {
     expect(await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE notified_at IS NOT NULL").first()).toEqual({ n: 0 });
   });
 
+  it("sends an open alert again when a newer run takes its place, and drops the old run's mute", async () => {
+    const db = memoryD1();
+    const sent: string[] = [];
+    const f = async (_u: string, init?: RequestInit) => {
+      sent.push(JSON.parse(String(init!.body)).text);
+      return new Response("", { status: 200 });
+    };
+    const reg = (run: string) => ({ ...finding("evals.regressions@gaiapy|m|Strix Halo:agent", "bad", "evals"), subject: run, detail: `run ${run}` });
+    await reconcile(db, everything([reg("41")]));
+    expect(await notify(env(db, hook), f)).toBe("sent 1 new and 0 resolved");
+    await saveMute(db, "evals.regressions@gaiapy|m|Strix Halo:agent", 7, "a@x", NOW);
+    // The same run still regressed: nothing new to say.
+    await reconcile(db, everything([reg("41")]));
+    expect(await notify(env(db, hook), f)).toBe("nothing to send");
+    await reconcile(db, everything([reg("42")]));
+    expect(await notify(env(db, hook), f)).toBe("sent 1 new and 0 resolved");
+    expect(sent).toHaveLength(2);
+    expect((await db.prepare("SELECT subject, detail FROM alerts WHERE resolved_at IS NULL").all()).results).toEqual([{ subject: "42", detail: "run 42" }]);
+  });
+
+  it("closes the alerts of a rule turned off without telling the channel they were fixed", async () => {
+    const db = memoryD1();
+    const f = async () => new Response("", { status: 200 });
+    await reconcile(db, everything([finding("ci.flaky")]));
+    expect(await notify(env(db, hook), f)).toBe("sent 1 new and 0 resolved");
+    await saveRuleOption(db, "ci.flaky", false, true, "a@x");
+    await reconcile(db, everything([finding("ci.flaky")]));
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE resolved_at IS NULL").first()).toEqual({ n: 0 });
+    expect(await notify(env(db, hook), f)).toBe("nothing to send");
+  });
+
+  it("marks a send of more alerts than D1 binds in one statement", async () => {
+    const db = memoryD1();
+    const widest: number[] = [];
+    const real = db.prepare.bind(db);
+    const counting = { ...db, batch: db.batch.bind(db), prepare: (sql: string) => {
+      const s = real(sql);
+      return { ...s, bind: (...v: unknown[]) => {
+        widest.push(v.length);
+        return s.bind(...v);
+      } };
+    } } as unknown as D1Database;
+    await reconcile(db, everything(Array.from({ length: 150 }, (_, i) => finding(`ci.flaky:${i}`))));
+    expect(await notify({ ...env(db, hook), DB: counting }, async () => new Response("", { status: 200 }))).toBe("sent 150 new and 0 resolved");
+    expect(Math.max(...widest)).toBeLessThanOrEqual(100);
+    expect(await db.prepare("SELECT COUNT(*) AS n FROM alerts WHERE notified_at IS NULL").first()).toEqual({ n: 0 });
+  });
+
   it("sends red alerts once, retries after a failed send, and reports the resolution of what it sent", async () => {
     const db = memoryD1();
     const sent: string[] = [];

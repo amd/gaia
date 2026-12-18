@@ -33,6 +33,8 @@ export interface Finding {
   title: string;
   detail: string;
   href: string;
+  /** The run an alert describes; when a newer one takes its place, the alert is sent again. */
+  subject?: string;
 }
 
 export interface RuleDef {
@@ -124,8 +126,8 @@ const shiftDay = (day: string, n: number) => new Date(Date.parse(`${day}T00:00:0
 const enough = (n: number | null | undefined, min: number) => n != null && n >= min;
 
 /** A finding when a scored number is amber or red; nothing when it is green or has no value. */
-function scored(rule: string, page: AlertPage, lv: Level, title: string, detail: string, href: string, key = rule): Finding[] {
-  return lv === "bad" || lv === "warn" ? [{ rule, key, page, severity: lv, title, detail, href }] : [];
+function scored(rule: string, page: AlertPage, lv: Level, title: string, detail: string, href: string, key = rule, subject?: string): Finding[] {
+  return lv === "bad" || lv === "warn" ? [{ rule, key, page, severity: lv, title, detail, href, ...(subject ? { subject } : {}) }] : [];
 }
 const grow = (t: { good: number; warn: number }, higher = true): Rule => ({ good: t.good, warn: t.warn, higher });
 
@@ -373,7 +375,7 @@ export function evalFindings(e: J): Finding[] {
   const last = runs.at(-1);
   const rg = last ? last.regressed : null;
   if (rg != null) {
-    out.push(...scored("evals.regressions", "evals", level(rg, TH.evalRegressions), `${suite}: ${plural(rg, "result")} regressed`, `${rg} results passed in their previous comparable run and fail in the run of ${last.created_at.slice(0, 10)}${last.ref ? ` (${last.ref})` : ""}.`, link("e-reg"), `evals.regressions:${suite}`));
+    out.push(...scored("evals.regressions", "evals", level(rg, TH.evalRegressions), `${suite}: ${plural(rg, "result")} regressed`, `${rg} results passed in their previous comparable run and fail in the run of ${last.created_at.slice(0, 10)}${last.ref ? ` (${last.ref})` : ""}.`, link("e-reg"), `evals.regressions:${suite}`, String(last.run_id)));
   }
   if (runs.length) {
     const er = runs.filter((r) => r.errors > 0).length;
@@ -503,22 +505,33 @@ export async function reconcile(db: D1Database, ev: Evaluation, now = Date.now()
       stmts.push(
         db
           .prepare(
-            "INSERT INTO alerts (key, rule, page, severity, title, detail, href, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-              "ON CONFLICT(key) WHERE resolved_at IS NULL DO UPDATE SET severity = excluded.severity, title = excluded.title, detail = excluded.detail, href = excluded.href, last_seen = excluded.last_seen",
+            "INSERT INTO alerts (key, rule, page, severity, title, detail, href, subject, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+              "ON CONFLICT(key) WHERE resolved_at IS NULL DO UPDATE SET severity = excluded.severity, title = excluded.title, detail = excluded.detail, href = excluded.href, subject = excluded.subject, last_seen = excluded.last_seen",
           )
-          .bind(f.key, f.rule, f.page, f.severity, f.title, f.detail, f.href, nowIso, nowIso),
+          .bind(f.key, f.rule, f.page, f.severity, f.title, f.detail, f.href, f.subject ?? null, nowIso, nowIso),
       );
       changes.opened.push({ ...f, id: 0, first_seen: nowIso, last_seen: nowIso, resolved_at: null, notified_at: null });
     } else {
-      stmts.push(db.prepare("UPDATE alerts SET severity = ?, title = ?, detail = ?, href = ?, last_seen = ? WHERE id = ?").bind(f.severity, f.title, f.detail, f.href, nowIso, cur.id));
-      if (cur.severity === "warn" && f.severity === "bad") changes.escalated.push({ ...cur, ...f, last_seen: nowIso });
+      // A newer run behind the same alert is news: it is sent again, and a mute of the old run no longer holds.
+      const renewed = (cur.subject ?? null) !== (f.subject ?? null);
+      stmts.push(
+        db.prepare(`UPDATE alerts SET severity = ?, title = ?, detail = ?, href = ?, subject = ?, last_seen = ?${renewed ? ", notified_at = NULL" : ""} WHERE id = ?`)
+          .bind(f.severity, f.title, f.detail, f.href, f.subject ?? null, nowIso, cur.id),
+      );
+      if (renewed) stmts.push(db.prepare("DELETE FROM alert_mutes WHERE key = ?").bind(f.key));
+      if ((cur.severity === "warn" && f.severity === "bad") || renewed) changes.escalated.push({ ...cur, ...f, last_seen: nowIso });
     }
   }
   const checked = new Set<string>(ev.checked);
   for (const a of open) {
     // Close what the rules no longer find where they ran; a rule turned off, or gone from this configuration, closes its alerts too.
     if (found.has(a.key) || (on(a.rule) && !checked.has(a.page))) continue;
-    stmts.push(db.prepare("UPDATE alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL").bind(nowIso, a.id));
+    // Turning a rule off is not a fix, so it sends no "resolved".
+    stmts.push(
+      on(a.rule)
+        ? db.prepare("UPDATE alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL").bind(nowIso, a.id)
+        : db.prepare("UPDATE alerts SET resolved_at = ?, resolve_notified_at = ? WHERE id = ? AND resolved_at IS NULL").bind(nowIso, nowIso, a.id),
+    );
     // A mute belongs to this occurrence; the same condition coming back must be seen.
     stmts.push(db.prepare("DELETE FROM alert_mutes WHERE key = ?").bind(a.key));
     changes.resolved.push({ ...a, resolved_at: nowIso });
@@ -607,8 +620,12 @@ export async function notify(env: AlertEnv, f: Fetcher, now = Date.now()): Promi
     throw new Error(`The alert webhook could not be reached (${(e as Error).name}). Check ALERT_WEBHOOK_URL and the service's status; the send is retried at the next check.`);
   }
   if (!res.ok) throw new Error(`The alert webhook answered HTTP ${res.status}. Check ALERT_WEBHOOK_URL and that ALERT_WEBHOOK_FORMAT (${hook.format}) matches the service.`);
-  const mark = (col: string, rows: AlertRow[]) => env.DB.prepare(`UPDATE alerts SET ${col} = ? WHERE id IN (${rows.map(() => "?").join(",")})`).bind(nowIso, ...rows.map((a) => a.id));
-  await env.DB.batch([...(unsent.length ? [mark("notified_at", unsent)] : []), ...(resolved.length ? [mark("resolve_notified_at", resolved)] : [])]);
+  // D1 binds at most 100 values per statement.
+  const mark = (col: string, rows: AlertRow[]) =>
+    Array.from({ length: Math.ceil(rows.length / 90) }, (_, i) => rows.slice(i * 90, i * 90 + 90)).map((part) =>
+      env.DB.prepare(`UPDATE alerts SET ${col} = ? WHERE id IN (${part.map(() => "?").join(",")})`).bind(nowIso, ...part.map((a) => a.id)),
+    );
+  await env.DB.batch([...mark("notified_at", unsent), ...mark("resolve_notified_at", resolved)]);
   return `sent ${unsent.length} new and ${resolved.length} resolved`;
 }
 

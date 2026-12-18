@@ -200,7 +200,8 @@ whose page's data cannot be read is reported as a failed check and leaves its op
   sent, or mute one alert for 7 days. A mute ends when the alert resolves.
 - **Webhook:** set the `ALERT_WEBHOOK_URL` secret, then in `wrangler.toml` `ALERT_WEBHOOK_FORMAT` (`slack`,
   `discord` or `json`) and `ADMIN_URL` (the dashboard's https address including its path, for links). Only red
-  alerts are sent, once when they open and once when they resolve; a failed send is retried at the next check.
+  alerts are sent, once when they open and once when they resolve; a regression alert is sent again when a newer
+  run regresses, and turning a rule off sends no "resolved". A failed send is retried at the next check.
   With the secret set and either variable empty, the alerts step fails rather than sending nothing.
 - **Tables:** `alerts` (open and resolved, kept 180 days), `alert_rules`, `alert_mutes`, `alert_checks`, from
   `migrations/0004_alerts.sql`.

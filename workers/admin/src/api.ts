@@ -419,10 +419,11 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
     let scenarios: ReturnType<typeof scenarioDetails> = [];
     let categories: ReturnType<typeof categoryBreakdown> = [];
     let stability: unknown = null;
-    if (selRun) {
-      const selRows = byCat(rowsForSuite(await all<EvalScenarioRow>(`SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id = ?`, selected), f.suite));
-      // Up to 40 earlier comparable runs of the same harness and model, whatever the range: enough to find each scenario's last result.
-      const earlier = allRuns.filter((r) => r.created_at < selRun.created_at && comparable(r) && configKey(r) === configKey(selRun)).slice(-40);
+    // A run's results, each beside its last result in an earlier comparable run of the same harness, model and machine.
+    const compared = async (run: Counted) => {
+      const selRows = byCat(rowsForSuite(await all<EvalScenarioRow>(`SELECT ${SCEN_COLS} FROM eval_scenarios s WHERE s.run_id = ?`, run.run_id), f.suite));
+      // Up to 40 earlier runs, whatever the range: enough to find each scenario's last result.
+      const earlier = allRuns.filter((r) => r.created_at < run.created_at && comparable(r) && configKey(r) === configKey(run)).slice(-40);
       const earlierRows = earlier.length
         ? byCat(
             rowsForSuite(
@@ -434,7 +435,20 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
             ),
           )
         : [];
-      scenarios = scenarioDetails(selRows, earlier, earlierRows);
+      return { selRows, earlier, earlierRows, scenarios: scenarioDetails(selRows, earlier, earlierRows) };
+    };
+    // For the alert check: the newest shown run of every harness, model and machine, compared the same way.
+    const latestByConfig: Record<number, ReturnType<typeof scenarioDetails>> = {};
+    if (url.searchParams.get("latest") === "configs") {
+      const newest = new Map(shown.map((r) => [configKey(r), r.run_id]));
+      for (const id of newest.values()) {
+        const run = allRuns.find((r) => r.run_id === id);
+        if (run && id !== selected) latestByConfig[id] = (await compared(run)).scenarios;
+      }
+    }
+    if (selRun) {
+      const { selRows, earlier, earlierRows, scenarios: s } = await compared(selRun);
+      scenarios = s;
       // A category's pass rate is only comparable against the same version of the benchmark's tasks.
       const sameBench = earlier.filter((r) => (r.tasks_fingerprint ?? null) === (selRun.tasks_fingerprint ?? null));
       const sameIds = new Set(sameBench.map((r) => r.run_id));
@@ -479,6 +493,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
       categories,
       stability,
       reliability: scenarioReliability(shown, measuredRows).slice(0, 300),
+      latestByConfig,
       focus: focus ? { harness: focus.harness, agent_model: focus.agent_model, hardware: hardware(focus) } : null,
       medianScenarioSeconds: median(measuredRows.filter((r) => focusIds.has(r.run_id)).map((r) => r.elapsed_s).filter((x): x is number => x != null)),
       baselines,

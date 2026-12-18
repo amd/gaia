@@ -279,9 +279,11 @@ npx wrangler secret put ALERT_WEBHOOK_URL    # a Slack or Discord incoming-webho
 and in `wrangler.toml` set `ALERT_WEBHOOK_FORMAT` to `slack`, `discord` or `json`, and
 `ADMIN_URL` to the dashboard's address (used for the link in the message). All three are
 needed; with only some of them the check fails and says which is missing. Only red alerts
-are sent: once when they open (or turn from amber to red) and once when they resolve. A
-send that fails, of either kind, is retried by the next check. Muting an alert lasts until
-it resolves or the 7 days pass, whichever is first. The message carries the alert's title and
+are sent: once when they open (or turn from amber to red) and once when they resolve. An
+eval alert about one run (a regression, a release result, a blocked gate) is sent again when
+a newer run takes its place, and a mute of the older run ends then. Turning a rule off closes
+its alerts without a "resolved" message. A send that fails, of either kind, is retried by the
+next check. Muting an alert lasts until it resolves or the 7 days pass, whichever is first. The message carries the alert's title and
 numbers, so use a channel whose members may see the dashboard.
 
 ## AI PC evals

@@ -311,6 +311,37 @@ describe("the webhook", () => {
     expect(await notify(env, up, NOW.getTime() + DAY)).toBe("nothing to send");
   });
 
+  it("sends an open alert again when a newer run takes its place, and drops the old run's mute", async () => {
+    const db = memoryD1();
+    const env = { DB: db, ...hook };
+    const up = async () => ok();
+    const reg = (run: string) => finding({ severity: "bad", subject: run });
+    await reconcile(db, ev([reg("41")]), NOW.getTime());
+    expect(await notify(env, up, NOW.getTime())).toBe("sent 1 new and 0 resolved");
+    await saveMute(db, "ci.pass-rate", 7, "a@x", NOW);
+    await reconcile(db, ev([reg("41")]), NOW.getTime() + DAY);
+    expect(await notify(env, up, NOW.getTime() + DAY)).toBe("nothing to send");
+    await reconcile(db, ev([reg("42")]), NOW.getTime() + 2 * DAY);
+    expect(await notify(env, up, NOW.getTime() + 2 * DAY)).toBe("sent 1 new and 0 resolved");
+  });
+
+  it("closes a rule turned off without telling the channel it was fixed, and marks sends wider than D1 binds", async () => {
+    const db = memoryD1();
+    const widest: number[] = [];
+    const real = db.prepare.bind(db);
+    const counting = { ...db, batch: db.batch.bind(db), prepare: (sql: string) => {
+      const s = real(sql);
+      return { ...s, bind: (...v: unknown[]) => (widest.push(v.length), s.bind(...v)) };
+    } } as unknown as D1Database;
+    const env = { DB: counting, ...hook };
+    await reconcile(db, ev(Array.from({ length: 150 }, (_, i) => finding({ key: `ci.pass-rate:${i}`, severity: "bad" }))), NOW.getTime());
+    expect(await notify(env, async () => ok(), NOW.getTime())).toBe("sent 150 new and 0 resolved");
+    expect(Math.max(...widest)).toBeLessThanOrEqual(100);
+    await saveRuleOption(db, "ci.pass-rate", false, true, "a@x");
+    await reconcile(db, ev([]), NOW.getTime() + DAY);
+    expect(await notify(env, async () => ok(), NOW.getTime() + DAY)).toBe("nothing to send");
+  });
+
   it("fails the check when the webhook is set halfway, after storing the alerts", async () => {
     const db = memoryD1();
     await log(db, "runs", 0, 1, "HTTP 500");

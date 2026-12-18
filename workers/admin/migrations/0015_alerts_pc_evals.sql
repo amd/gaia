@@ -14,6 +14,7 @@ CREATE TABLE alerts (
   title       TEXT NOT NULL,
   detail      TEXT NOT NULL,
   href        TEXT NOT NULL,
+  subject     TEXT,                   -- the run it describes; a newer one sends the alert again
   first_seen  TEXT NOT NULL,
   last_seen   TEXT NOT NULL,
   resolved_at TEXT,

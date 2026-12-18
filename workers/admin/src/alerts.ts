@@ -33,6 +33,8 @@ export interface Finding {
   title: string;
   detail: string;
   href: string;
+  /** The run an alert describes; when a newer one takes its place, the alert is sent again. */
+  subject?: string;
 }
 
 export interface RuleDef {
@@ -122,8 +124,8 @@ const clip = (s: string, n = 300) => (s.length > n ? `${s.slice(0, n - 1)}…` :
 const W = `the last ${ALERT_WINDOW_DAYS} days`;
 
 /** A finding when a scored number is amber or red; nothing when it is green or has no value. */
-function scored(rule: string, page: AlertPage, lv: Level, title: string, detail: string, href: string, key = rule): Finding[] {
-  return lv === "bad" || lv === "warn" ? [{ rule, key, page, severity: lv, title, detail, href }] : [];
+function scored(rule: string, page: AlertPage, lv: Level, title: string, detail: string, href: string, key = rule, subject?: string): Finding[] {
+  return lv === "bad" || lv === "warn" ? [{ rule, key, page, severity: lv, title, detail, href, ...(subject ? { subject } : {}) }] : [];
 }
 const grow = (t: { good: number; warn: number }, higher = true): Rule => ({ good: t.good, warn: t.warn, higher });
 
@@ -369,7 +371,7 @@ const SUITES = [
 async function evalRules(db: D1Database, now: number): Promise<Finding[]> {
   const out: Finding[] = [];
   for (const [suite, name, unit] of SUITES) {
-    const e = await page(db, "/api/evals", `suite=${suite}&trig=main`);
+    const e = await page(db, "/api/evals", `suite=${suite}&trig=main&latest=configs`);
     const link = (extra = "") => `/admin/evals?suite=${suite}${extra}`;
     const key = (rule: string) => `${rule}:${suite}`;
     const add = (rule: string, lv: Level, title: string, detail: string, href: string) => out.push(...scored(rule, "evals", lv, title, detail, href, key(rule)));
@@ -401,29 +403,30 @@ async function evalRules(db: D1Database, now: number): Promise<Finding[]> {
       const who = `${name}, ${[first.harness, String(first.agent_model ?? "model not recorded").replace(/-GGUF$/i, ""), first.hardware === "Strix Point" ? "Strix Point" : null].filter(Boolean).join(" · ")}`;
       const ckey = (rule: string) => `${rule}@${cfg}:${suite}`;
       const clink = (extra: string) => link(`&harness=${encodeURIComponent(first.harness ?? "")}&model=${encodeURIComponent(first.agent_model ?? "")}${extra}`);
-      const cadd = (rule: string, lv: Level, title: string, detail: string, href: string) => out.push(...scored(rule, "evals", lv, title, detail, href, ckey(rule)));
+      const cadd = (rule: string, lv: Level, title: string, detail: string, href: string, subject?: number) =>
+        out.push(...scored(rule, "evals", lv, title, detail, href, ckey(rule), subject == null ? undefined : String(subject)));
       const night = list.filter((r) => r.kind === "Nightly" && r.tierLabel !== "backlog" && now - Date.parse(r.created_at) <= 7 * DAY).at(-1);
       if (night) cadd("evals.nightly", level(night.passRate, TH.evalPass), `${who}: nightly passed ${pct(night.passRate, 1)}`, `${night.passed} of ${night.scenarios - night.skipped} ${unit} on ${night.created_at.slice(0, 10)} (${night.tierLabel} tier); the target is 80%.`, clink(`&run=${night.run_id}#k-e-nightly`));
       const rel = list.filter((r) => r.kind === "Release" || r.kind === "Release candidate").at(-1);
-      if (rel) cadd("evals.release", level(rel.passRate, TH.evalPass), `${who}: ${rel.ref} passed ${pct(rel.passRate, 1)}`, `${rel.passed} of ${rel.scenarios - rel.skipped} ${unit} (${rel.tierLabel} tier); the target is 80%.`, clink(`&run=${rel.run_id}#k-e-release`));
+      if (rel) cadd("evals.release", level(rel.passRate, TH.evalPass), `${who}: ${rel.ref} passed ${pct(rel.passRate, 1)}`, `${rel.passed} of ${rel.scenarios - rel.skipped} ${unit} (${rel.tierLabel} tier); the target is 80%.`, clink(`&run=${rel.run_id}#k-e-release`), rel.run_id);
       const latest = list.at(-1);
       // The API sends the selected run's rows, each beside its last result in a run of the same configuration.
-      const scen = (latest.run_id === e.selected ? e.scenarios : (await page(db, "/api/evals", `suite=${suite}&trig=main&run=${latest.run_id}`)).scenarios) as J[];
+      const scen = ((latest.run_id === e.selected ? e.scenarios : e.latestByConfig?.[latest.run_id]) ?? []) as J[];
       // Results lost to infrastructure or thrown out have their own rules; a regression is the agent doing worse.
       const reg = scen.filter((x) => x.previous === "PASS" && x.status !== "PASS" && !String(x.status).startsWith("SKIPPED") && !INFRA.has(x.status));
       const attempted = latest.scenarios - latest.skipped;
       if (reg.length) {
         const lv: Level = reg.length >= 5 || (attempted > 0 && reg.length / attempted >= 0.1) ? "bad" : "warn";
-        cadd("evals.regressions", lv, `${who}: ${plural(reg.length, unit === "tasks" ? "task" : "scenario")} regressed`, clip(`In ${latest.is_tag ? latest.ref : `the run of ${latest.created_at.slice(0, 10)}`}: ${reg.slice(0, 6).map((x) => x.scenario_id).join(", ")}${reg.length > 6 ? ` and ${reg.length - 6} more` : ""}.`), clink(`&run=${latest.run_id}&sf=changed#scen`));
+        cadd("evals.regressions", lv, `${who}: ${plural(reg.length, unit === "tasks" ? "task" : "scenario")} regressed`, clip(`In ${latest.is_tag ? latest.ref : `the run of ${latest.created_at.slice(0, 10)}`}: ${reg.slice(0, 6).map((x) => x.scenario_id).join(", ")}${reg.length > 6 ? ` and ${reg.length - 6} more` : ""}.`), clink(`&run=${latest.run_id}&sf=changed#scen`), latest.run_id);
       }
       const lost = list.filter((r) => r.infra > 0).length;
       cadd("evals.infra", level(lost / list.length, TH.evalInfraShare), `${who}: ${lost} of ${plural(list.length, "run")} lost results to infrastructure`, `Runs in ${W} with results that ended in an infrastructure, setup or harness error, or were thrown out or left ungraded; they say nothing about the agent.`, clink("#k-e-infra"));
       if (suite === "pcevals") {
-        if (latest.contaminated > 0) out.push({ rule: "evals.contaminated", key: ckey("evals.contaminated"), page: "evals", severity: "bad", title: `${who}: ${plural(latest.contaminated, "result")} contaminated`, detail: `Thrown out of the run of ${latest.created_at.slice(0, 10)} because the agent could have seen an answer. Check the isolation of that machine before trusting the rest.`, href: clink(`&run=${latest.run_id}#scen`) });
-        else if (latest.notGraded > 0) out.push({ rule: "evals.contaminated", key: ckey("evals.contaminated"), page: "evals", severity: "warn", title: `${who}: ${plural(latest.notGraded, "result")} not graded`, detail: `The run of ${latest.created_at.slice(0, 10)} finished with tasks nobody graded, usually the judge running out of quota.`, href: clink(`&run=${latest.run_id}#scen`) });
+        if (latest.contaminated > 0) out.push({ rule: "evals.contaminated", key: ckey("evals.contaminated"), subject: String(latest.run_id), page: "evals", severity: "bad", title: `${who}: ${plural(latest.contaminated, "result")} contaminated`, detail: `Thrown out of the run of ${latest.created_at.slice(0, 10)} because the agent could have seen an answer. Check the isolation of that machine before trusting the rest.`, href: clink(`&run=${latest.run_id}#scen`) });
+        else if (latest.notGraded > 0) out.push({ rule: "evals.contaminated", key: ckey("evals.contaminated"), subject: String(latest.run_id), page: "evals", severity: "warn", title: `${who}: ${plural(latest.notGraded, "result")} not graded`, detail: `The run of ${latest.created_at.slice(0, 10)} finished with tasks nobody graded, usually the judge running out of quota.`, href: clink(`&run=${latest.run_id}#scen`) });
         const before = list.at(-2);
         if (before && before.tasks_fingerprint && latest.tasks_fingerprint && before.tasks_fingerprint !== latest.tasks_fingerprint) {
-          out.push({ rule: "evals.benchmark-changed", key: ckey("evals.benchmark-changed"), page: "evals", severity: "warn", title: `${who}: the benchmark's tasks changed`, detail: `The run of ${latest.created_at.slice(0, 10)} used ${latest.bench_version ?? "a new version"}; the one before used ${before.bench_version ?? "another"}. Results on either side are not compared with each other.`, href: clink(`&run=${latest.run_id}`) });
+          out.push({ rule: "evals.benchmark-changed", key: ckey("evals.benchmark-changed"), subject: String(latest.run_id), page: "evals", severity: "warn", title: `${who}: the benchmark's tasks changed`, detail: `The run of ${latest.created_at.slice(0, 10)} used ${latest.bench_version ?? "a new version"}; the one before used ${before.bench_version ?? "another"}. Results on either side are not compared with each other.`, href: clink(`&run=${latest.run_id}`) });
         }
       }
     }
@@ -431,7 +434,7 @@ async function evalRules(db: D1Database, now: number): Promise<Finding[]> {
       const verdict = ((e.gate ?? []) as J[])[0];
       if (verdict?.verdict === "FAIL") {
         const why = (verdict.reasons as J[]).map((r) => (r.task ? `${r.code} (${r.task})` : r.code));
-        out.push({ rule: "evals.gate", key: key("evals.gate"), page: "evals", severity: verdict.enforced ? "bad" : "warn", title: verdict.enforced ? `Release gate blocks ${verdict.ref ?? "the latest run"}` : `Release gate would block ${verdict.ref ?? "the latest run"}`, detail: clip(`${verdict.enforced ? "Enforced" : "Reporting only"}. ${[...new Set(why)].slice(0, 8).join(", ")}.`), href: link("#gate") });
+        out.push({ rule: "evals.gate", key: key("evals.gate"), subject: String(verdict.run_id), page: "evals", severity: verdict.enforced ? "bad" : "warn", title: verdict.enforced ? `Release gate blocks ${verdict.ref ?? "the latest run"}` : `Release gate would block ${verdict.ref ?? "the latest run"}`, detail: clip(`${verdict.enforced ? "Enforced" : "Reporting only"}. ${[...new Set(why)].slice(0, 8).join(", ")}.`), href: link("#gate") });
       }
     }
   }
@@ -527,21 +530,32 @@ export async function reconcile(db: D1Database, ev: Evaluation, now = Date.now()
       // Two checks can overlap (Check now during the nightly run); the second updates what the first opened.
       stmts.push(
         db.prepare(
-          "INSERT INTO alerts (key, rule, page, severity, title, detail, href, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) " +
-            "ON CONFLICT(key) WHERE resolved_at IS NULL DO UPDATE SET severity = excluded.severity, title = excluded.title, detail = excluded.detail, href = excluded.href, last_seen = excluded.last_seen",
-        ).bind(f.key, f.rule, f.page, f.severity, f.title, f.detail, f.href, nowIso, nowIso),
+          "INSERT INTO alerts (key, rule, page, severity, title, detail, href, subject, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) " +
+            "ON CONFLICT(key) WHERE resolved_at IS NULL DO UPDATE SET severity = excluded.severity, title = excluded.title, detail = excluded.detail, href = excluded.href, subject = excluded.subject, last_seen = excluded.last_seen",
+        ).bind(f.key, f.rule, f.page, f.severity, f.title, f.detail, f.href, f.subject ?? null, nowIso, nowIso),
       );
       changes.opened.push({ ...f, id: 0, first_seen: nowIso, last_seen: nowIso, resolved_at: null, notified_at: null });
     } else {
-      stmts.push(db.prepare("UPDATE alerts SET severity = ?, title = ?, detail = ?, href = ?, last_seen = ? WHERE id = ?").bind(f.severity, f.title, f.detail, f.href, nowIso, cur.id));
-      if (cur.severity === "warn" && f.severity === "bad") changes.escalated.push({ ...cur, ...f, last_seen: nowIso });
+      // A newer run behind the same alert is news: it is sent again, and a mute of the old run no longer holds.
+      const renewed = (cur.subject ?? null) !== (f.subject ?? null);
+      stmts.push(
+        db.prepare(`UPDATE alerts SET severity = ?, title = ?, detail = ?, href = ?, subject = ?, last_seen = ?${renewed ? ", notified_at = NULL" : ""} WHERE id = ?`)
+          .bind(f.severity, f.title, f.detail, f.href, f.subject ?? null, nowIso, cur.id),
+      );
+      if (renewed) stmts.push(db.prepare("DELETE FROM alert_mutes WHERE key = ?").bind(f.key));
+      if ((cur.severity === "warn" && f.severity === "bad") || renewed) changes.escalated.push({ ...cur, ...f, last_seen: nowIso });
     }
   }
   const checked = new Set<string>(ev.checked);
   for (const a of open) {
     // Close what the rules no longer find, but only where they ran; a rule turned off closes its alerts too.
     if (found.has(a.key) || (on(a.rule) && !checked.has(a.page))) continue;
-    stmts.push(db.prepare("UPDATE alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL").bind(nowIso, a.id));
+    // Turning a rule off is not a fix, so it sends no "resolved".
+    stmts.push(
+      on(a.rule)
+        ? db.prepare("UPDATE alerts SET resolved_at = ? WHERE id = ? AND resolved_at IS NULL").bind(nowIso, a.id)
+        : db.prepare("UPDATE alerts SET resolved_at = ?, resolve_notified_at = ? WHERE id = ? AND resolved_at IS NULL").bind(nowIso, nowIso, a.id),
+    );
     // A mute belongs to this occurrence; the same condition coming back must be seen.
     stmts.push(db.prepare("DELETE FROM alert_mutes WHERE key = ?").bind(a.key));
     changes.resolved.push({ ...a, resolved_at: nowIso });
@@ -631,8 +645,12 @@ export async function notify(env: AlertEnv, f: Fetcher, now = Date.now()): Promi
     throw new Error(`The alert webhook could not be reached (${(e as Error).name}). Check ALERT_WEBHOOK_URL and the service's status; the send is retried at the next check.`);
   }
   if (!res.ok) throw new Error(`The alert webhook answered HTTP ${res.status}. Check ALERT_WEBHOOK_URL and that ALERT_WEBHOOK_FORMAT (${hook.format}) matches the service.`);
-  const mark = (col: string, rows: AlertRow[]) => env.DB.prepare(`UPDATE alerts SET ${col} = ? WHERE id IN (${rows.map(() => "?").join(",")})`).bind(nowIso, ...rows.map((a) => a.id));
-  const marks = [...(unsent.length ? [mark("notified_at", unsent)] : []), ...(resolved.length ? [mark("resolve_notified_at", resolved)] : [])];
+  // D1 binds at most 100 values per statement.
+  const mark = (col: string, rows: AlertRow[]) =>
+    Array.from({ length: Math.ceil(rows.length / 90) }, (_, i) => rows.slice(i * 90, i * 90 + 90)).map((part) =>
+      env.DB.prepare(`UPDATE alerts SET ${col} = ? WHERE id IN (${part.map(() => "?").join(",")})`).bind(nowIso, ...part.map((a) => a.id)),
+    );
+  const marks = [...mark("notified_at", unsent), ...mark("resolve_notified_at", resolved)];
   await env.DB.batch(marks);
   return `sent ${unsent.length} new and ${resolved.length} resolved`;
 }
