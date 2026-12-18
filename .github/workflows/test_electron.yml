@@ -79,7 +79,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '26'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: tests/electron/package.json
 
@@ -163,7 +163,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '26'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 
@@ -250,7 +250,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '26'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: tests/electron/package.json
 
@@ -291,7 +291,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '26'
+          node-version: '>=26.15.1 <27'
           cache: 'npm'
           cache-dependency-path: src/gaia/apps/webui/package-lock.json
 

@@ -82,7 +82,7 @@ jobs:
       # reads that field to pick the production Node, so CI and prod build alike.
       - uses: actions/setup-node@v7
         with:
-          node-version: '26'
+          node-version: '>=26.15.1 <27'
           cache: npm
           cache-dependency-path: website/package-lock.json
 

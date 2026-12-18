@@ -119,7 +119,7 @@ def test_install_uses_the_dependabot_npm_version(
 ):
     job = workflows[workflow_path]["jobs"][job_name]
     setup = _setup_node(job)
-    assert setup["with"]["node-version"] == "26"
+    assert setup["with"]["node-version"] == ">=26.15.1 <27"
 
     if cache_path is None:
         assert "cache" not in setup["with"]
