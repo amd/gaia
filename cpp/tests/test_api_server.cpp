@@ -772,16 +772,16 @@ TEST(ApiServerTest, ClientDisconnectCancelsTheRun) {
     };
     auto aborted = std::async(std::launch::async, [&] { return cli.send(req); });
 
-    EXPECT_TRUE(testsupport::waitUntil([&] { return h.agent->isCancelled(); }, "the run to be cancelled"));
-    release.set_value();
-    aborted.get();
-    // The server frees its slot once the cancelled run unwinds.
+    // The model is still held, so only a cancel can end the run and free the server's slot.
     EXPECT_TRUE(testsupport::waitUntil(
         [&] {
             auto r = h.client().Get("/health");
             return r && !json::parse(r->body)["busy"].get<bool>();
         },
-        "/health to report the server idle"));
+        "the cancelled run to end while the model was still held"));
+    EXPECT_FALSE(h.agent->isCancelled()) << "the stop was the run's and ended with it";
+    release.set_value();
+    aborted.get();
 }
 
 TEST(ApiServerTest, StopEndsRun) {

@@ -265,7 +265,8 @@ public:
     /// Request cancellation of the current processQuery() run.
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
-    /// The flag is automatically reset at the start of the next processQuery().
+    /// The flag is automatically reset at the start of the next processQuery(),
+    /// and counts only while a turn runs: requests made between turns are not cancelled.
     void requestCancel() {
         cancelled_.store(true);
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -863,7 +864,9 @@ private:
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
-        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        // A stopped turn's flag stays set until the next turn starts; between turns it must not
+        // cancel a model-list or load request made outside one.
+        if ((cancelled_.load() && inFlight_.load()) || (cancelCheck_ && cancelCheck_())) return true;
         std::shared_ptr<const std::vector<AddedCancelCheck>> added;
         {
             std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
