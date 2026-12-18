@@ -56,6 +56,9 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "remove_automation": "Removing automation",
     # Reaches the chat as its step list, not a tool row; labelled like every gaiacpp tool.
     "update_plan": "Updating the step list",
+    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
+    # words when it can, so this only names the wrapper itself.
+    "call_tool": "Running a found tool",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
