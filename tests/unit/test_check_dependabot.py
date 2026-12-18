@@ -333,6 +333,25 @@ class TestLockfileCoverage:
         assert check_dependabot.run_check() == 1
         assert "`gomod`" in capsys.readouterr().err
 
+    def test_unwatched_dockerfile_rejected(self, repo, capsys):
+        repo.track("docs/Dockerfile")
+        repo.config([_npm("/docs")])
+        assert check_dependabot.run_check() == 1
+        assert "`docker`" in capsys.readouterr().err
+
+    def test_docker_directories_entry_covers_dockerfile(self, repo):
+        repo.track("docs/Dockerfile", "workers/agent-hub/Dockerfile")
+        repo.config(
+            [
+                {
+                    "package-ecosystem": "docker",
+                    "directories": ["/docs", "/workers/agent-hub"],
+                    "schedule": {"interval": "weekly"},
+                }
+            ]
+        )
+        assert check_dependabot.run_check() == 0
+
     def test_wrong_ecosystem_does_not_count(self, repo):
         """A pip entry on /site is not an npm entry on /site."""
         repo.track("site/package-lock.json")
@@ -411,6 +430,12 @@ class TestRealRepository:
 
     def test_real_listing_finds_the_published_surfaces(self):
         found = set(_REAL_TRACKED_MANIFESTS())
-        for path in ("tui/go.mod", "hub/agents/gaia/npm/package-lock.json"):
+        for path in (
+            "tui/go.mod",
+            "hub/agents/gaia/npm/package-lock.json",
+            "docs/Dockerfile",
+            "workers/agent-hub/Dockerfile",
+            ".devcontainer/Dockerfile",
+        ):
             assert path in found
         assert not any("node_modules/" in p for p in found)

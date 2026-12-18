@@ -118,6 +118,22 @@ updates:
     open-pull-requests-limit: 5
     cooldown:
       default-days: 7
+
+  # Docker base images (.devcontainer, docs proxy, agent-hub worker demo)
+  - package-ecosystem: "docker"
+    directories:
+      - "/docs"
+      - "/workers/agent-hub"
+      - "/.devcontainer"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+      - "security"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:
