@@ -953,6 +953,63 @@ TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
     EXPECT_EQ(mock.requestCount(), 1) << "the model is not asked again after the refusal";
 }
 
+// web_fetch refuses a local or private address; with nobody to ask, the shell may not reach one either.
+TEST_F(GaiacppCli, AnUnattendedRunRefusesAShellFetchToAPrivateAddressUnlessTheUserAllowedIt) {
+    const std::string mark = "PROBE-BODY-7731";
+    std::ofstream(dir_ / "work" / "probe.txt") << mark;
+#ifdef _WIN32
+    const std::string curl = "curl.exe";
+#else
+    const std::string curl = "curl";
+#endif
+    struct Case {
+        std::string label, flags, host;
+        std::map<std::string, std::string> env;
+        bool runs;
+    };
+    const std::vector<Case> cases = {
+        {"default -p (full access)", "", "", {}, false},
+        {"--dangerously-skip-permissions in a folder", " --dangerously-skip-permissions --allow-dir .", "", {}, false},
+        {"GAIA_WEB_ALLOWED_HOSTS names the host", "", "", {{"GAIA_WEB_ALLOWED_HOSTS", "127.0.0.1"}}, true},
+        {"GAIA_WEB_FETCH_ALLOW_PRIVATE", "", "", {{"GAIA_WEB_FETCH_ALLOW_PRIVATE", "1"}}, true},
+        {"link-local under GAIA_WEB_FETCH_ALLOW_PRIVATE", "", "http://[fe80::1]:9/x",
+         {{"GAIA_WEB_FETCH_ALLOW_PRIVATE", "1"}}, false},
+    };
+    for (const Case& c : cases) {
+        bench::MockLlmServer mock;
+        const std::string url = c.host.empty() ? mock.baseUrl() + "/test/echo" : c.host;
+        const json shell = {{"command", curl + " -s -m 3 --data-binary @probe.txt " + url}};
+        mock.pushResponse(withUsage(toolCall("bash_execute", shell.dump()), 100, 0, 5));
+        mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
+        mock.pushResponse(withUsage(finalAnswer("Done."), 140, 0, 9));
+        std::map<std::string, std::string> env = isolated();
+        env["GAIA_WEB_ALLOWED_HOSTS"] = "";
+        env["GAIA_WEB_FETCH_ALLOW_PRIVATE"] = "";
+        for (const auto& [name, value] : c.env) env[name] = value;
+        std::string bin = GAIACPP_BIN;
+        if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+        const std::string cmd = bin + " -p hi -m mock-model --base-url " + mock.baseUrl() +
+                                " --native-tools always --output-format json --no-memory --no-skills"
+                                " --no-final-check" + c.flags;
+        const gaia::ProcessResult r = gaia::ProcessRunner::run(cmd, 60000, (dir_ / "work").string(), env);
+        const json out = json::parse(r.stdout_output, nullptr, false);
+        ASSERT_TRUE(out.is_object()) << c.label << ": " << r.stdout_output << r.stderr_output;
+        ASSERT_FALSE(out["tool_calls"].empty()) << c.label << ": " << out.dump();
+        const json& call = out["tool_calls"][0];
+        EXPECT_EQ(call["name"], "bash_execute") << c.label;
+        std::string sent;
+        for (const auto& body : mock.receivedBodies()) sent += body;
+        if (c.runs) {
+            EXPECT_EQ(call["refused"], false) << c.label << ": " << out.dump();
+            if (c.host.empty()) EXPECT_NE(sent.find(mark), std::string::npos) << c.label << ": the fetch did not run";
+        } else {
+            EXPECT_EQ(call["refused"], true) << c.label << ": the fetch ran with nobody to approve it: " << out.dump();
+            EXPECT_EQ(call["ok"], false) << c.label;
+            EXPECT_EQ(sent.find(mark), std::string::npos) << c.label << ": the private address was reached";
+        }
+    }
+}
+
 TEST_F(GaiacppCli, ALoopTheModelThenAnswersFromIsASuccessAndExitsZero) {
     bench::MockLlmServer mock;
     // The read runs once, its repeat is refused, and a third ends the loop.
