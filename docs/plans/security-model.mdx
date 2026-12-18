@@ -563,13 +563,23 @@ The Playwright MCP tool wrapper intercepts `browser_navigate` calls:
 
 ### 9.1 Opt-In Model
 
-Computer use is off by default. Only a person at an interactive terminal turns
-it on, by typing a confirmation:
+Computer use is off by default. Only a person turns it on, in one of three
+places, each of which takes the yes somewhere the agent cannot reach:
+
+- **Desktop app**, Settings › Permissions: the Electron main process asks in a
+  native dialog and writes the level itself. The backend's HTTP API can lower
+  the level or turn it off, never raise it, because the agent's shell can read
+  that API's token and call it.
+- **Terminal app**, `/computer-use`: a typed `/computer-use confirm`, refused
+  while the control API is on or the keyboard is not a terminal.
+- **Command line**, at an interactive terminal, by typing a confirmation:
 
 ```bash
 gaia computer-use enable [--level system|apps]
 gaia computer-use disable
 ```
+
+A browser tab has no such place, so it shows the level and can only lower it.
 
 The level (`off`, `system`, `apps`) is kept in the OS credential store, not in a
 GAIA file, so GAIA's file tools cannot write it and `gaia config` has no key for

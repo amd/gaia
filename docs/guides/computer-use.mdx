@@ -20,40 +20,76 @@ available. A pip or source install needs the `computer` extra:
 
 ## It is off until you turn it on
 
-Nothing can turn computer use on except you: in GAIA's Settings under
-**Computer use**, with `/computer-use` in the terminal app, or at a terminal:
+Nothing can turn computer use on except you. There are three levels:
 
-```bash
-gaia computer-use enable                 # the 'system' level
-gaia computer-use enable --level apps    # also the controls inside apps you allow
-gaia computer-use status
-gaia computer-use disable
-```
+| Level | What GAIA may change |
+|-------|----------------------|
+| **Off** | Nothing on this PC |
+| **System settings** | Settings, windows, devices and media, and opening or closing apps |
+| **Apps too** | Also the buttons and fields inside apps you allow, one app at a time |
 
-`enable` explains what the level allows and asks you to type `enable`. It
-refuses when no person is at the terminal, so an agent's own shell cannot run
-it. The level is kept in your operating system's credential store, not in a
-GAIA file, and `gaia config` has no setting for it. To keep it off on a PC
-whatever is saved, set `GAIA_COMPUTER_USE=off`.
+<Tabs>
+  <Tab title="Desktop app">
+    Open **Settings › Permissions › Computer use** and pick a level. The app
+    asks once more in a window of its own before it turns computer use on or
+    raises it. Picking **Off** or a lower level takes one click. First-run
+    setup offers the same choice as an optional last step, and skipping it
+    leaves computer use off.
+  </Tab>
+  <Tab title="Terminal app">
+    Type `/computer-use` to see the level. `/computer-use system` or
+    `/computer-use apps` says what the level allows, and `/computer-use confirm`
+    then turns it on. `/computer-use off` turns it off, and `/computer-use help`
+    says how it works.
+  </Tab>
+  <Tab title="Command line">
+    ```bash
+    gaia computer-use enable                 # the 'system' level
+    gaia computer-use enable --level apps    # also the controls inside apps you allow
+    gaia computer-use status
+    gaia computer-use disable
+    ```
+
+    `enable` explains what the level allows and asks you to type `enable`.
+    This sets the level only; see [Use it in GAIA's chat](#use-it-in-gaias-chat).
+  </Tab>
+</Tabs>
+
+Turning it on is always your own act, and GAIA has no way to do it for itself:
+
+- The desktop app asks in a window the app itself opens, and saves the level
+  from there. The Agent UI's local API can turn computer use off or down, never
+  on or up, so an agent that calls it gains nothing.
+- The Agent UI in a browser tab (`gaia chat --ui`) shows the level and can turn
+  it off or down. To turn it on, use the desktop app.
+- The terminal app takes the confirmation only from a keyboard. It refuses while
+  its control API is on (`--control` or `--dev`), because a program can type
+  there.
+- `gaia computer-use enable` refuses when no person is at the terminal.
+
+The level is kept in your operating system's credential store, not in a GAIA
+file, and `gaia config` has no setting for it. To keep it off on a PC whatever
+is saved, set `GAIA_COMPUTER_USE=off`.
+
+Computer use is offered only where GAIA has tested it: on Windows, with the
+Fast and light agent (`gaiacpp`), and not on the smallest chat models such as
+Gemma 4 E4B. Elsewhere the control says why, and still lets you turn it off.
 
 ## Use it in GAIA's chat
 
-Turning computer use on does not yet put its tools in a chat. For that, also
-switch on the chat's side:
+A chat gets the computer-use tools when two things are on: the level above, and
+a switch on the chat's side (`harness_switches.computer_use` in
+`~/.gaia/config.json`). Turning computer use on in the desktop app or the
+terminal app sets both, and turning it off clears both. The agent restarts to
+pick the change up, so it applies from your next message.
 
-```bash
-gaia config set harness_switches '{"computer_use": true}'
-```
+`gaia computer-use enable` sets the level alone. Settings › Permissions then
+shows **Use in chat**, and in the terminal app `/computer-use system` (or
+`apps`, the level you saved) does the same.
 
-The Agent UI and the terminal app then start GAIA's agent with `--computer-use`
-(or pass that flag to `gaiacpp` yourself). The switch only asks for the tools;
-the level you saved with `gaia computer-use enable` still decides what they may
-do. With the switch on and computer use off, the chat tells you once that
-computer use is off and where you turn it on, and carries on without the tools.
-
-The tools need a larger model. A chat on a compact model such as Gemma 4 E4B is
-not offered them and says so once; switch the chat to a larger model and they
-are offered from the next message.
+The switch only asks for the tools; the level you saved still decides what they
+may do. With the switch on and computer use off, the chat tells you once that
+computer use is off, and carries on without the tools.
 
 What you see in a chat:
 
@@ -149,7 +185,7 @@ server:
 
 Over MCP:
 
-- The level you saved with `gaia computer-use enable` is the ceiling. The server
+- The level you saved is the ceiling. The server
   never raises it, and there is no tool to ask for it.
 - When computer use is off, the server answers the client's first request with
   an error that says so, then exits, so the client can show the reason.
