@@ -378,6 +378,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
         sessionId, pendingPrompt, messages, messageCount: session?.message_count ?? 0,
         isLoadingMessages, initializing, mountedRef, send: sendMessageRef,
         keep: (text) => setInput((current) => (current.trim() ? `${text}\n\n${current}` : text)),
+        isPrivate: session?.private,
     });
     // Opening a long chat draws its end first, so the reply the user came for paints at once;
     // older turns follow in one render on the next task. Each commit costs in proportion

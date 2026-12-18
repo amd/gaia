@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
 import { log } from '../utils/logger';
+import { chatDraftKey, readSavedDraft, writeSavedDraft } from '../utils/savedDraft';
 
 /** A new chat's first message, drawn before it is sent; the sent copy keeps its key, so nothing redraws. */
 const OPENING_MESSAGE_ID = -2;
@@ -28,6 +29,8 @@ interface OpeningOptions {
     send: MutableRefObject<(text: string, options: { opening: true }) => Promise<boolean>>;
     /** Puts a first message the chat didn't send back in its box. */
     keep: (text: string) => void;
+    /** A private chat's box is never saved, so a message refused after it closed can't wait there. */
+    isPrivate: boolean | undefined;
 }
 
 /**
@@ -35,12 +38,14 @@ interface OpeningOptions {
  * "Ask GAIA" from the file browser), and draws it from the first frame.
  */
 export function useOpeningMessage({
-    sessionId, pendingPrompt, messages, messageCount, isLoadingMessages, initializing, mountedRef, send, keep,
+    sessionId, pendingPrompt, messages, messageCount, isLoadingMessages, initializing, mountedRef, send, keep, isPrivate,
 }: OpeningOptions) {
     // Left pendingPrompt, not yet sent.
     const openingRef = useRef(false);
     const keepRef = useRef(keep);
     keepRef.current = keep;
+    const privateRef = useRef(isPrivate);
+    privateRef.current = isPrivate;
     const [openingText, setOpeningText] = useState<string | null>(null);
     useEffect(() => {
         const pending = pendingPrompt?.text;
@@ -73,9 +78,16 @@ export function useOpeningMessage({
                     keepRef.current(handed.text);
                     return;
                 }
-                const now = useChatStore.getState();
-                if (!now.pendingPrompt) now.setPendingPrompt({ sessionId: handed.sessionId, text: handed.text });
-                else log.chat.error(`The first message of chat ${handed.sessionId} was not sent, and another chat's first message holds its place`);
+                // Closed meanwhile: it waits in that chat's box and never goes out without Send.
+                if (privateRef.current) {
+                    log.chat.error(`The first message of private chat ${handed.sessionId} was not sent, and the chat was closed`);
+                    return;
+                }
+                const key = chatDraftKey(handed.sessionId);
+                const current = readSavedDraft(key);
+                if (!writeSavedDraft(key, current.trim() ? `${handed.text}\n\n${current}` : handed.text)) {
+                    log.chat.error(`The first message of chat ${handed.sessionId} was not sent and could not be saved as its draft`);
+                }
             };
             void send.current(pending, { opening: true })
                 .then((sent) => { if (!sent) unsent(); }, (err) => {
