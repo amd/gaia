@@ -14,16 +14,22 @@ With --handoff the real student is loaded and answers the first k replies of eac
 turn, then the teacher takes over; every recorded row says which one answered ("by").
 The student's own load, unload and health calls then pass through untouched.
 
+With --stuck N, for single-task runs (one proxy per run), the loaded student drives until
+it is stuck: gaiacpp's repeat guard fired, its last two tool calls both failed, or it gave
+N replies (--stuck-on picks which of these count). The teacher then answers every later
+call of the run, and each row says why it took over ("why").
+
 usage: record_proxy.py --listen PORT --upstream LEMONADE_URL --record calls.jsonl \
     --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG] \
     [--teacher-url OTHER_LEMONADE_URL]  (its key is read from FT_TEACHER_KEY) \
-    [--handoff 1,2,4,7,999,999]
+    [--handoff 1,2,4,7,999,999 | --stuck 25 [--stuck-on guard,failed,cap]]
 """
 
 import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -45,6 +51,11 @@ RECORDED_FIELDS = (
     "chat_template_kwargs",
     "max_tokens",
     "temperature",
+)
+STUCK_TRIGGERS = ("guard", "failed", "cap")
+# gaiacpp's repeat guard, as it appears in a tool result or a nudge to the model.
+GUARD = re.compile(
+    r"Not run: (this is the|you already called)|nearly the same command 3 times"
 )
 
 
@@ -122,6 +133,67 @@ def who_answers(messages: list, handoff: list, salt: str) -> tuple:
     return ("student" if step < k else "teacher"), step, k
 
 
+def tool_failed(content) -> bool:
+    """Whether one tool result reports a failure: an error, a non-zero exit, a traceback."""
+    text = text_of(content)
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return "Traceback (most recent call last)" in text
+    if not isinstance(body, dict):
+        return False
+    return bool(body.get("error")) or body.get("exit_code") not in (None, 0)
+
+
+def stuck_plan(messages: list, cap: int, on=STUCK_TRIGGERS) -> tuple:
+    """(replies so far, why the teacher takes over or None) for a single-task run.
+
+    The triggers in `on`: "guard" once the repeat guard has fired, "failed" when the last
+    two tool calls both failed, "cap" at cap assistant replies.
+    """
+    step = sum(1 for m in messages if m.get("role") == "assistant")
+    if "guard" in on and any(
+        GUARD.search(text_of(m.get("content")) or str(m.get("content")))
+        for m in messages
+        if m.get("role") in ("tool", "user")
+    ):
+        return step, "repeat guard"
+    tools = [m for m in messages if m.get("role") == "tool"]
+    if (
+        "failed" in on
+        and len(tools) >= 2
+        and all(tool_failed(m.get("content")) for m in tools[-2:])
+    ):
+        return step, "two failed calls"
+    if "cap" in on and step >= cap:
+        return step, "reply cap"
+    return step, None
+
+
+def who_answers_stuck(messages: list, cap: int, on, took: dict) -> tuple:
+    """("student" or "teacher", step, why) in --stuck mode.
+
+    took is the run's state: once the teacher has taken over it keeps the run, even when
+    a later call would not trigger on its own.
+    """
+    step, why = stuck_plan(messages, cap, on)
+    if why:
+        took.setdefault("why", why)
+    why = took.get("why")
+    return ("teacher" if why else "student"), step, why
+
+
+def parse_stuck_on(spec: str) -> tuple:
+    """--stuck-on's comma list, each one of guard, failed, cap."""
+    on = tuple(x.strip() for x in spec.split(",") if x.strip())
+    bad = [x for x in on if x not in STUCK_TRIGGERS]
+    if bad or not on:
+        raise argparse.ArgumentTypeError(
+            f"--stuck-on wants a comma list of {','.join(STUCK_TRIGGERS)}, got {spec!r}"
+        )
+    return on
+
+
 def parse_handoff(spec: str) -> list:
     """--handoff's comma list of k values; empty means the teacher answers every call."""
     try:
@@ -178,6 +250,7 @@ def record_row(
     by: str,
     step=None,
     handoff_k=None,
+    why=None,
 ):
     """One JSONL row: the student's request (teacher-only fields dropped) and the reply."""
     return {
@@ -188,6 +261,7 @@ def record_row(
         "by": by,
         "step": step,
         "handoff_k": handoff_k,
+        "why": why,
         "request": {k: req[k] for k in RECORDED_FIELDS if k in req},
         "reply": reply,
     }
@@ -211,6 +285,7 @@ def fake_system_info(info: dict, ram: float, carve_out: float) -> dict:
 
 
 def make_handler(a):
+    took = {}
     fake_health = {
         "model_name": a.student,
         "loaded": True,
@@ -252,7 +327,7 @@ def make_handler(a):
                     req = json.loads(body)
                 except ValueError:
                     req = None
-            fake_student = not a.handoff
+            fake_student = not (a.handoff or a.stuck)
             if (
                 fake_student
                 and route.endswith("/load")
@@ -275,8 +350,12 @@ def make_handler(a):
                 and req
                 and req.get("model") == a.student
             )
-            by = step = handoff_k = None
-            if record:
+            by = step = handoff_k = why = None
+            if record and a.stuck:
+                by, step, why = who_answers_stuck(
+                    req.get("messages") or [], a.stuck, a.stuck_on, took
+                )
+            elif record:
                 by, step, handoff_k = who_answers(
                     req.get("messages") or [], a.handoff, a.tag
                 )
@@ -336,6 +415,7 @@ def make_handler(a):
                     by=by,
                     step=step,
                     handoff_k=handoff_k,
+                    why=why,
                 )
                 with LOCK, open(a.record, "a", encoding="utf-8") as f:
                     f.write(json.dumps(row) + "\n")
@@ -371,16 +451,38 @@ def main():
         help="comma list of k: the loaded student answers a turn's first k replies, "
         "then the teacher takes over (999 = student only); k is picked per turn",
     )
+    ap.add_argument(
+        "--stuck",
+        type=int,
+        default=0,
+        help="single-task runs: the loaded student drives until it is stuck or has "
+        "given this many replies, then the teacher keeps the run",
+    )
+    ap.add_argument(
+        "--stuck-on",
+        type=parse_stuck_on,
+        default=STUCK_TRIGGERS,
+        help="which of guard, failed, cap hand a --stuck run to the teacher",
+    )
     ap.add_argument("--ctx", type=int, default=65536)
     ap.add_argument("--ram", type=float, default=8.0)
     ap.add_argument("--carve-out", type=float, default=2.0)
     a = ap.parse_args()
+    if a.handoff and a.stuck:
+        ap.error("--handoff and --stuck are two recording modes; pick one")
+    if a.stuck < 0:
+        ap.error(f"--stuck must be >= 0, got {a.stuck}")
     a.teacher_key = os.environ.get("FT_TEACHER_KEY", "")
     teacher_target(a.upstream, "", {}, a.teacher_url, a.teacher_key)
     server = ThreadingHTTPServer(("127.0.0.1", a.listen), make_handler(a))
     print(
         f"recording {a.student} -> {a.teacher} on :{a.listen}, to {a.record}"
-        + (f", handoff after {a.handoff}" if a.handoff else ""),
+        + (f", handoff after {a.handoff}" if a.handoff else "")
+        + (
+            f", teacher once stuck on {','.join(a.stuck_on)} (cap {a.stuck})"
+            if a.stuck
+            else ""
+        ),
         flush=True,
     )
     server.serve_forever()

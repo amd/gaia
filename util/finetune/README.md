@@ -38,8 +38,8 @@ env.sh     settings every script sources
   `.claude/skills/finetuning-gaia-models/SKILL.md` lists the traps earlier runs hit.
 - While recording, the student never loads: the proxy answers its calls with the teacher,
   and `record_queue.sh` aborts if any local model other than the teacher loads. A local
-  teacher uses the GPU, so run that recording under `hold_lock.py` too. Handoff
-  recording (below) loads the student, so it always needs the lock.
+  teacher uses the GPU, so run that recording under `hold_lock.py` too. Handoff and
+  stuck-state recording (below) load the student, so they always need the lock.
 
 ## Prerequisites
 
@@ -109,6 +109,38 @@ passes against 10.3 for the untuned 2B: level, within run-to-run spread. The ear
 teacher-only adapter scored 4 of 30. So handoff recording avoids the harm teacher-only data
 did, but has not yet produced a gain.
 
+**Stuck-state recording.** Rows that show how to get out of a dead end. A driver (the
+untuned student, or an adapter) runs a file task alone until it is stuck: gaiacpp's repeat
+guard fired, or it gave `FT_STUCK` replies (`FT_STUCK_ON` also accepts `failed`, two
+failed tool calls in a row). The teacher then takes over and keeps the run to the end.
+`make_stuck_tasks.py` writes the tasks (pdf, xlsx, sweep, csv, docx, two), each with the
+facts a right answer must state; task `csv-07` is the same whatever else you generate, so
+give the held-out set its own index range.
+
+```bash
+python util/finetune/record/make_stuck_tasks.py tasks 20             # indexes 0-19
+python util/finetune/record/make_stuck_tasks.py held 5 --first 20    # held out
+python util/finetune/evaluate/hold_lock.py st1 -- \
+  bash util/finetune/record/stuck_queue.sh s1 tasks base
+python util/finetune/record/stuck_to_sft.py $FT_WORK/stuck/s1 tasks s1.jsonl
+python util/finetune/record/screen_rows.py train.jsonl s1.jsonl
+```
+
+`stuck_to_sft.py` keeps only runs whose answer states every fact, and from them only the
+teacher's replies (a run the student finished alone in at most `--max-self-steps`, 10,
+replies is kept whole). It drops a whole run when the teacher needed more than 12 replies
+(`--max-teacher-replies`): teachers loop too. `screen_rows.py` then drops rows whose own
+tool calls all failed. Score the result on the held-out tasks with no teacher:
+
+```bash
+python util/finetune/evaluate/hold_lock.py st1t -- \
+  bash util/finetune/evaluate/stuck_test.sh 1 held base $FT_WORK/ft/run1/ADAPTER.gguf
+python util/finetune/evaluate/stuck_score.py held $FT_WORK/stuck/test1-base $FT_WORK/stuck/test1-run1
+```
+
+Both queues pass gaiacpp the prompt file as an absolute path: gaiacpp moves into the task's
+folder before it reads it.
+
 **3. Train.** One unattended run: create a pod, train, download the adapter, terminate.
 Extra arguments go to `ft_train_unsloth.py` (`--epochs`, `--lr`, `--rank`, `--max-len`).
 
@@ -159,6 +191,9 @@ All of them live in `env.sh`. Set any of them in the environment to override.
 | `FT_TEACHER_URL` | unset | Another Lemonade's `/api/v1` that serves the teacher, when `FT_LEMONADE_URL` doesn't |
 | `FT_TEACHER_KEY` | unset | That Lemonade's API key; required with `FT_TEACHER_URL`, never written to disk |
 | `FT_HANDOFF` | unset | Handoff recording: comma list of k, e.g. `1,2,4,7,999,999` |
+| `FT_STUCK` | `25` | Stuck-state recording: replies the driver gives before the teacher takes over |
+| `FT_STUCK_ON` | `guard,cap` | What counts as stuck: any of `guard`, `failed`, `cap` |
+| `FT_STUCK_MINUTES` | `15` | Time limit per stuck-state run |
 | `FT_CTX` | `65536` | Context window the student loads with |
 | `FT_GAIACPP` | `gaiacpp` on PATH | Harness binary for record and evaluate |
 | `FT_CLAUDE_EXE` | `claude` on PATH | Eval driver and judge |
@@ -171,6 +206,7 @@ All of them live in `env.sh`. Set any of them in the environment to override.
 | `FT_PERF_CALLS` | **required** (eval_queue) | A recorded calls file for the speed probe |
 | `FT_APE_DIR` | **required** (ai-pc-evals) | ai-pc-evals checkout |
 | `FT_APE_PYTHON` | `$FT_APE_DIR/venv` python | ai-pc-evals' venv python |
+| `FT_APE_EXTRA` | unset | Extra `run_eval.py` arguments, e.g. `--no-grade` while the judge's login is down |
 | `FT_RUNPOD_PYTHON` | `$FT_PYTHON` | Python with the `runpod` package |
 | `FT_SSH_KEY` | `~/.ssh/runpod_gaia_ft` | Private key for the pod; `.pub` is sent to RunPod |
 | `RUNPOD_API_KEY` | **required** (train) | RunPod API key; never printed |

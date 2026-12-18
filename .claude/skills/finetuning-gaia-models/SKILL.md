@@ -81,6 +81,23 @@ did, but has not yet produced a gain.
 Treat a new handoff adapter as unproven until it beats the untuned model across three
 runs.
 
+## Stuck-state data
+
+Handoff rows start at a random point in a turn. Stuck-state rows start where the student
+is actually lost. The driver (untuned student or an adapter) runs a file task from
+`record/make_stuck_tasks.py` until gaiacpp's repeat guard fires or it hits a reply cap;
+then the teacher takes over and keeps the run (`record/stuck_queue.sh`, see the README).
+
+- Keep only runs whose answer states every expected fact, and only the teacher's rows
+  (a short run the student finished alone is kept whole).
+- Drop rows whose own tool calls failed (`screen_rows.py`).
+- Drop the whole run when the teacher needed more than 12 replies: teachers loop too
+  (`stuck_to_sft.py --max-teacher-replies`).
+- Score on held-out tasks with no teacher (`evaluate/stuck_test.sh`, `stuck_score.py`).
+  Give the held-out set its own index range: the same index always makes the same task.
+- Pass gaiacpp the prompt file as an absolute path. It moves into the task's folder
+  before reading it, so a relative path points at the wrong place.
+
 ## Reading a result
 
 Totals hide the cause. For each run, pull from the scorecards:

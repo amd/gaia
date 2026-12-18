@@ -5,7 +5,8 @@
 # ai-pc-evals on the student as GAIA ships it on a small PC: gaiacpp, through the fake
 # small-PC proxy in front of FT_LEMONADE_URL, with GAIA imported from FT_GAIA_CHECKOUT.
 # Runs whatever LoRA lora_toggle.py last set (ape_queue.sh sets it per condition).
-# Uses the local GPU: run it under hold_lock.py. One suite at a time.
+# Uses the local GPU: run it under hold_lock.py. One suite at a time. FT_APE_EXTRA adds
+# run_eval.py arguments, e.g. --no-grade while the judge's login is down.
 # usage: bash run_ape.sh LABEL SUITE [SUITE ...]
 #   output: $FT_WORK/ape/LABEL/ (logs) and $FT_WORK/ape/LABEL/runs/SUITE (ai-pc-evals runs)
 set -u
@@ -38,7 +39,8 @@ sys.exit(0 if f.startswith(os.path.normcase(os.path.abspath(sys.argv[1]))) else 
 cd "$FT_APE_DIR" || exit 2
 for suite in "$@"; do
   echo "$LABEL $suite START $(date)"
+  # shellcheck disable=SC2086  # FT_APE_EXTRA is a word list
   "$FT_APE_PYTHON" tools/run_eval.py --agent gaiacpp --model "$FT_STUDENT" --suite "$suite" \
-    --telemetry --no-preflight --out "$(ft_path "$OUT/runs/$suite")" > "$OUT/$suite.log" 2>&1
+    --telemetry --no-preflight $FT_APE_EXTRA --out "$(ft_path "$OUT/runs/$suite")" > "$OUT/$suite.log" 2>&1
   echo "$LABEL $suite EXIT $? $(date) $(grep -o '[0-9]*/[0-9]* passed' "$OUT/$suite.log" | tail -1)"
 done

@@ -25,16 +25,21 @@ FT_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 : "${FT_TEACHER:=}"
 : "${FT_TEACHER_URL:=}"
 : "${FT_HANDOFF:=}"
+: "${FT_STUCK:=25}"
+: "${FT_STUCK_ON:=guard,cap}"
+: "${FT_STUCK_MINUTES:=15}"
 : "${FT_CTX:=65536}"
 : "${FT_GAIACPP:=$(command -v gaiacpp 2>/dev/null || true)}"
 : "${FT_CLAUDE_EXE:=$(command -v claude 2>/dev/null || true)}"
 : "${FT_PERF_CALLS:=}"
 : "${FT_APE_DIR:=}"
+: "${FT_APE_EXTRA:=}"
 : "${FT_SSH_KEY:=$HOME/.ssh/runpod_gaia_ft}"
 export FT_HOME FT_REPO_ROOT FT_WORK FT_PYTHON FT_RUNPOD_PYTHON FT_GAIA_CHECKOUT \
   FT_LEMONADE_URL FT_LEMOND_DIR FT_RECORD_PORT FT_FAKE_PC_PORT FT_EVAL_UI_PORT \
   FT_RECORD_UI_PORT FT_FAKE_RAM_GB FT_FAKE_CARVE_OUT_GB FT_HIDE_MODEL FT_MIN_FREE_GB \
-  FT_STUDENT FT_TEACHER FT_TEACHER_URL FT_HANDOFF FT_CTX FT_GAIACPP FT_CLAUDE_EXE FT_PERF_CALLS FT_APE_DIR FT_SSH_KEY
+  FT_STUDENT FT_TEACHER FT_TEACHER_URL FT_HANDOFF FT_STUCK FT_STUCK_ON FT_STUCK_MINUTES FT_CTX \
+  FT_GAIACPP FT_CLAUDE_EXE FT_PERF_CALLS FT_APE_DIR FT_APE_EXTRA FT_SSH_KEY
 
 # The eval runner shells out to `gaia` and to the `claude` judge by name.
 case "$FT_PYTHON" in */*) PATH="$(dirname "$FT_PYTHON"):$PATH" ;; esac
