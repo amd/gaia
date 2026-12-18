@@ -1048,7 +1048,7 @@ Each run writes `results.json` and `report.md` to `--out` (default `eval/results
 | Suite | What runs | Gated |
 |---|---|---|
 | `pr` | All 11 Verified instances from the three smallest repos (requests, flask, seaborn). Incremental replay of 10 requests commits. Robustness. | Yes; the dispatch default |
-| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Release and RC tags run it. Comparison needs a [nightly baseline](https://github.com/amd/gaia/issues/11064), currently missing. |
+| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Release and RC tags select it. Comparison requires `nightly.json` from the same suite. |
 | `scale` | Fresh index of requests, TheRock, llama.cpp, django and GAIA itself, all pinned. | No, reported |
 
 Indexing throughput bounds every suite. That is why the suites are sized by repository, and why `scale` runs only on manual dispatch. Every repository and sample is pinned to a commit and seed, so two runs of a suite score the same queries over the same trees.
