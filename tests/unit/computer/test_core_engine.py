@@ -437,6 +437,49 @@ def test_same_value_distinguishes(a, b):
 # -- read-back confirmation ----------------------------------------------------
 
 
+def test_stop_during_initial_read_prevents_dispatch(monkeypatch):
+    stopped = threading.Event()
+    computer, pc = make(cancelled=stopped.is_set)
+    read = pc.get
+
+    def slow_read(address, name):
+        result = read(address, name)
+        stopped.set()
+        return result
+
+    monkeypatch.setattr(pc, "get", slow_read)
+    with pytest.raises(Cancelled):
+        computer.set("setting:volume", "value", 40)
+    assert pc.state["settings"]["volume"] == 70
+    assert not computer.journal.entries()
+
+
+def test_batch_does_not_claim_an_unconfirmed_write_never_ran(monkeypatch):
+    computer, pc = make(verify=0)
+    write = pc.set
+
+    def wrong_value(address, name, value):
+        write(address, name, 41)
+        return value
+
+    monkeypatch.setattr(pc, "set", wrong_value)
+    result = computer.batch(
+        [
+            {
+                "do": "set",
+                "address": "setting:volume",
+                "property": "value",
+                "value": 40,
+            },
+            {"do": "get", "address": "setting:volume", "property": "value"},
+        ]
+    )
+    assert result["stopped_at"] == 1
+    assert pc.state["settings"]["volume"] == 41
+    assert "Step 1 failed" in result["note"]
+    assert "remaining 1" in result["note"]
+
+
 def test_set_that_does_not_stick_raises_and_is_journaled_unconfirmed():
     computer, pc = make(verify=0.2)
     pc.sticky.add("setting:dark_mode")

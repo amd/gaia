@@ -208,6 +208,10 @@ class CapabilityStore:
     def load(self) -> Level:
         return Level.OFF
 
+    def read_saved(self) -> Level:
+        """Return the persisted level or raise when its value is unknown."""
+        return self.load()
+
     def save(self, level: Level) -> None:
         """Persist *level*. The in-memory store keeps nothing."""
 

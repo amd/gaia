@@ -72,6 +72,44 @@ def _entry(setting_id: str, **changes) -> Setting:
 # -- the catalogue -------------------------------------------------------------
 
 
+def test_switching_audio_devices_cannot_redirect_undo(monkeypatch):
+    active = ["speaker"]
+    volumes = {"speaker": 70, "headset": 40}
+
+    def read(flow, what, expected_id):
+        assert not expected_id or expected_id == active[0]
+        return volumes[active[0]]
+
+    def write(flow, what, value, expected_id):
+        assert expected_id == active[0]
+        volumes[expected_id] = value
+
+    monkeypatch.setattr(audio, "has_default_endpoint", lambda flow: True)
+    monkeypatch.setattr(audio, "endpoint_identity", lambda flow: active[0])
+    monkeypatch.setattr(audio, "read_endpoint", read)
+    monkeypatch.setattr(audio, "write_endpoint", write)
+    computer = _computer(SettingsProvider((_entry("volume"),)))
+    computer.set("setting:volume", "value", 40)
+    active[0] = "headset"
+    result = computer.restore("last")
+    assert not result["confirmed"]
+    assert "target changed" in result["not_restored"][0]
+    assert volumes == {"speaker": 40, "headset": 40}
+
+
+def test_partial_theme_failure_never_reports_both_values_changed():
+    class BrokenPart(Memory):
+        def write(self, raw):
+            raise OSError("write failed")
+
+    source = settings.Together((Memory(1), BrokenPart(1)))
+    computer = _computer(SettingsProvider((_entry("dark_mode", source=source),)))
+    with pytest.raises(ComputerError, match="Only part"):
+        computer.set("setting:dark_mode", "value", "on")
+    assert source.read() == (0, 1)
+    assert not computer.journal.entries()[-1].confirmed
+
+
 def test_catalogue_ids_are_unique_and_addressable():
     ids = [s.id for s in CATALOGUE]
     assert len(ids) == len(set(ids))

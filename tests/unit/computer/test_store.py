@@ -59,6 +59,8 @@ def test_an_unreadable_store_is_off(monkeypatch, error):
 
     monkeypatch.setattr(keyring_access, "read", broken)
     assert KeyringCapabilityStore().load() is Level.OFF
+    with pytest.raises(ComputerError, match="Could not read"):
+        KeyringCapabilityStore().read_saved()
 
 
 @pytest.mark.parametrize(

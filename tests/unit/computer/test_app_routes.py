@@ -16,7 +16,7 @@ import gaia.connectors.catalog  # noqa: F401
 from gaia.connectors import app_routes
 from gaia.connectors.registry import REGISTRY
 
-REPO = Path(__file__).resolve().parents[2]
+REPO = Path(__file__).resolve().parents[3]
 
 
 @pytest.fixture(autouse=True)
