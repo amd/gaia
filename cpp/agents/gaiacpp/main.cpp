@@ -1863,17 +1863,20 @@ int runPrint(const Cli& cli) {
     }
     std::ofstream stepLog;
     writeStepLog(agent, stepLog);
-    // stream-json: the step lines GAIA_STEP_LOG writes to its file go to stdout instead,
-    // one per step as it happens, then the final record. Set before the trace redirect
-    // below, so the logger writes through std::cout, which the redirect puts on stderr:
-    // keep a handle on the real stdout buffer and write there.
+    // stream-json: the step lines go to stdout, one per step as it happens, then
+    // the final record. Set before the trace redirect below, so the logger would
+    // write through std::cout, which the redirect puts on stderr: keep a handle
+    // on the real stdout buffer and write there. The GAIA_STEP_LOG file, when
+    // one is set, gets the same lines: one slot, two sinks, composed here.
     std::streambuf* wireBuf = std::cout.rdbuf();
     if (streamJson) {
-        agent.setStepLogger([wireBuf](const gaia::json& step) {
+        agent.setStepLogger([wireBuf, &stepLog](const gaia::json& step) {
             gaia::json line = step;
             line["schema"] = "gaiacpp.step/1";
+            const std::string text = line.dump(-1, ' ', false, gaia::json::error_handler_t::replace);
             std::ostream wire(wireBuf);
-            wire << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+            wire << text << std::endl;
+            if (stepLog.is_open()) stepLog << text << std::endl;
         });
     }
 
@@ -1881,8 +1884,11 @@ int runPrint(const Cli& cli) {
     const auto t0 = std::chrono::steady_clock::now();
     // Progress goes to stderr; stdout carries only the answer. With --quiet the trace
     // goes nowhere instead: stdout is pointed at a null sink, so stderr stays clean too.
-    std::ostringstream quietSink;
-    std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? quietSink.rdbuf() : std::cerr.rdbuf());
+    struct NullStreambuf : std::streambuf {
+        int overflow(int) override { return 0; }
+    };
+    NullStreambuf quietSink;
+    std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? &quietSink : std::cerr.rdbuf());
     gaia::json result;
     try {
         const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
@@ -1997,7 +2003,8 @@ int runPrint(const Cli& cli) {
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     }
     if (!refusal.empty()) {
-        if (!cli.quiet) std::cerr << refusal << "\n";
+        // Quiet drops the trace, never the failure: a script must still get the reason.
+        std::cerr << refusal << "\n";
         if (cli.outputFormat == "json" || streamJson) {
             out["result"] = refusal;
             out["error"] = refusal;

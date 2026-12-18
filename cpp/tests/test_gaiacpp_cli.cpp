@@ -246,6 +246,34 @@ TEST_F(GaiacppCli, QuietKeepsTheRecordAndDropsTheTrace) {
     EXPECT_EQ(out["result"], "all done");
 }
 
+TEST_F(GaiacppCli, StreamJsonStillWritesTheStepLogFile) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
+    const fs::path steps = dir_ / "steps.jsonl";
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check --output-format stream-json",
+                                      {{"GAIA_STEP_LOG", steps.string()}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::ifstream in(steps);
+    ASSERT_TRUE(in.good()) << "the step log file was not written under stream-json";
+    std::string first;
+    ASSERT_TRUE(static_cast<bool>(std::getline(in, first)));
+    EXPECT_EQ(json::parse(first)["schema"], "gaiacpp.step/1");
+}
+
+TEST_F(GaiacppCli, QuietStillPrintsTheRefusalInTextMode) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"rm note.txt"})"), 100, 0, 5));
+
+    const gaia::ProcessResult r =
+        run(mock, "", " --output-format text --quiet --accept-edits --no-final-check");
+    ASSERT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_NE(r.stderr_output.find("needs your approval"), std::string::npos)
+        << "quiet must keep the one-line failure: " << r.stderr_output;
+    EXPECT_EQ(r.stderr_output.find("] bash_execute"), std::string::npos) << r.stderr_output;
+}
+
 TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     bench::MockLlmServer mock;
     mock.pushResponse(R"({"error":{"message":"slow down"}})", 429, "0");
