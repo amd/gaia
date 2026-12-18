@@ -239,7 +239,7 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
                             checked={selection.ticked.has(embedder.id)}
                             disabled={disabled}
                             warning={selection.ticked.has(embedder.id) ? null : t('setup.job.documentsOff')}
-                            chips={<><span className="mc-pill">{t('setup.models.recommended')}</span><Support entry={embedder} /></>}
+                            chips={<><span className="mc-pill">{t('setup.models.recommended')}</span><SupportTag support={embedder.support} experimental={!!embedder.experimental} /></>}
                             onChange={(on) => set(embedder.id, on)}
                         />
                     </ul>
