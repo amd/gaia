@@ -13,7 +13,7 @@
 #
 # Self-hosted and slow (a real download of the model this PC is offered), so it
 # runs on RC tags, Mondays, main pushes that touch setup, dispatch, and only
-# the pull requests that change this workflow. The backend, Lemonade and the browser share ONE step because a
+# the pull requests that change this workflow or its summary script. The backend, Lemonade and the browser share ONE step because a
 # process started in one step does not survive the step boundary on this pool.
 
 name: Agent UI Setup (Hardware)
@@ -29,6 +29,7 @@ on:
     paths:
       - '.github/workflows/test_agent_ui_setup_hw.yml'
       - 'util/fetch_ci_gaiacpp.py'
+      - 'util/agent_ui_setup_hw_summary.py'
       - 'src/gaia/ui/routers/setup.py'
       - 'src/gaia/ui/setup_plan.py'
       - 'src/gaia/ui/setup_runner.py'
@@ -44,6 +45,7 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, labeled]
     paths:
       - '.github/workflows/test_agent_ui_setup_hw.yml'
+      - 'util/agent_ui_setup_hw_summary.py'
 
 # The pool hands out one machine per job; a superseded run would hold hardware.
 concurrency:
@@ -195,6 +197,29 @@ jobs:
           & gaia lemonade embedded stop
           Remove-Item -Recurse -Force $env:HF_HOME -ErrorAction SilentlyContinue
           if ($code -ne 0) { throw "Setup did not finish through the Agent UI on real hardware; the Playwright output above names the screen, and the screenshots, trace and backend log are uploaded." }
+
+      # A pass or fail means little without the configuration behind it: Loom
+      # on this pool faults where a default-carve-out Halo passes (#10981).
+      - name: Name the hardware and model this run used
+        if: always()
+        shell: powershell
+        env:
+          GAIA_HOME: ${{ runner.temp }}\gaia_home
+        run: |
+          $display = '{4d36e968-e325-11ce-bfc1-08002be10318}'
+          $gpu = @()
+          foreach ($vc in Get-CimInstance Win32_VideoController) {
+              $key = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\Class\$display" -ErrorAction SilentlyContinue |
+                  Where-Object { (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DriverDesc -eq $vc.Name } |
+                  Select-Object -First 1
+              $bytes = if ($key) { (Get-ItemProperty $key.PSPath).'HardwareInformation.qwMemorySize' } else { $null }
+              $dedicated = if ($bytes) { '{0:N1} GB dedicated' -f ($bytes / 1GB) } else { 'dedicated memory not reported' }
+              $gpu += "$($vc.Name), driver $($vc.DriverVersion), $dedicated"
+          }
+          $gpuArgs = @()
+          foreach ($g in $gpu) { $gpuArgs += @('--gpu', $g) }
+          python util/agent_ui_setup_hw_summary.py --gaia-home $env:GAIA_HOME @gpuArgs
+          if ($LASTEXITCODE -ne 0) { throw "util/agent_ui_setup_hw_summary.py failed; its error is above." }
 
       - name: Upload screens, trace and logs
         if: always()
