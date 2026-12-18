@@ -2458,6 +2458,8 @@ const messages: Messages = {
     'setup.label.verified': 'موثّق',
     'setup.label.untested': 'غير مختبر',
     'setup.label.untestedBackend': 'واجهة خلفية غير مختبرة',
+    'setup.label.experimental': 'تجريبي',
+    'setup.label.experimentalWarning': 'تجريبي: قد يتعطل. إذا توقفت الدردشة، فانتقل إلى Qwen4 35B A3B.',
     'setup.job.chat': 'المحادثة',
     'setup.job.verifiedNote': 'النماذج الموثّقة اختبرها GAIA على أجهزة مثل هذا.',
     'setup.job.untestedNote': 'استخدام النماذج غير المختبرة على مسؤوليتك. قد تعمل، لكن الأدوات أو المستندات أو الصور قد لا تعمل جيدًا.',

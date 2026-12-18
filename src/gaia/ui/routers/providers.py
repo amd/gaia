@@ -560,7 +560,7 @@ def _suggested_local_models() -> set:
 def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
     from gaia.installer import model_choice
-    from gaia.llm.backend_support import recipe_untested
+    from gaia.llm.backend_support import model_experimental, recipe_untested
     from gaia.llm.lemonade_client import (
         _model_ids_match,
         catalog_context_window,
@@ -622,6 +622,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 "labels": list(m.get("labels") or []),
                 "recipe": m.get("recipe"),
                 "backend_untested": provider == LOCAL and recipe_untested(m),
+                "experimental": provider == LOCAL and model_experimental(model_id),
                 "size_gb": model_choice.download_size_gb(model_id, m.get("size")),
                 "rank": ranked[0] if ranked else None,
                 "note": ranked[1].note if ranked else None,
@@ -646,6 +647,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                     "recipe": (req.recipe if req else None)
                     or ("flm" if runs_on_npu(model_id) else None),
                     "backend_untested": False,
+                    "experimental": model_experimental(model_id),
                     "size_gb": model_choice.download_size_gb(model_id, None),
                     "rank": None,
                     "note": None,

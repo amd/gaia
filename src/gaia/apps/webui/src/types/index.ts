@@ -1190,6 +1190,8 @@ export interface ProviderModel {
     support?: 'verified' | 'untested' | null;
     /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
     backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental. Local models only. */
+    experimental?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */

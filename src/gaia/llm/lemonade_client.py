@@ -483,9 +483,10 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
-# The same Qwen4 compiled for Loom, AMD's HRX runtime: the pick above the GGUF
-# build where Lemonade runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB
-# it holds fits beside other apps, which takes a 128 GB Strix Halo. Lemonade
+# The same Qwen4 compiled for Loom, AMD's HRX runtime, offered where Lemonade
+# runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB it holds fits beside
+# other apps, which takes a 128 GB Strix Halo. Experimental: offered with a
+# warning, never picked for the user (EXPERIMENTAL_CHAT_MODELS). Lemonade
 # 2026.50.10 is the first to serve it.
 LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
 
@@ -2675,7 +2676,7 @@ MODELS = {
         # 1.7 GB at 64K, 6.7 GB at 256K.
         kv_bytes_per_token=25600,
     ),
-    # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
+    # --- Qwen4 35B A3B on Loom: experimental, offered where Loom runs and it fits ---
     # The same model as above, compiled for Loom and pulled by name. Its bundle
     # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
     # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
@@ -3509,12 +3510,23 @@ def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
 
 
 #: Largest-first default chat models; the last is the floor every machine gets.
+#: An experimental one is judged like the rest but never picked for the user.
 DEFAULT_MODEL_LADDER = (
     LOOM_DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
     DEFAULT_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     TINY_DEFAULT_MODEL_NAME,
+)
+
+#: Models every picker tags Experimental with a crash warning, and setup never
+#: picks on its own: Qwen4 on Loom can crash mid-chat. One the user chose stays.
+EXPERIMENTAL_CHAT_MODELS = frozenset({LOOM_DEFAULT_MODEL_NAME})
+
+#: Why the pick passed over an experimental model.
+EXPERIMENTAL_PASSED_OVER = (
+    "experimental: it may crash mid-chat, so GAIA never picks it for you. "
+    "Choose it yourself with `gaia init --use-model {model}`"
 )
 
 #: NPU chat models the pickers offer. Only models whose agent evals ran on the
@@ -3849,7 +3861,8 @@ def recommend_default_chat_model(
     reason, and ``capacity`` is None. ``judge_free_memory=False`` judges
     capacity alone, a pick that does not move as apps open and close.
     ``ruled_out`` maps a model to why it can't be picked now, such as an
-    engine Lemonade couldn't install.
+    engine Lemonade couldn't install. An ``EXPERIMENTAL_CHAT_MODELS`` model is
+    always passed over: only the user picks it.
     """
     from gaia.llm.model_fit import (
         ModelFitError,
@@ -3868,6 +3881,11 @@ def recommend_default_chat_model(
     candidates, unsupported = [], []
     for model_id in DEFAULT_MODEL_LADDER:
         mr = find_model_requirement(model_id)
+        if model_id in EXPERIMENTAL_CHAT_MODELS:
+            unsupported.append(
+                (model_id, EXPERIMENTAL_PASSED_OVER.format(model=model_id))
+            )
+            continue
         if model_id != floor and model_id in (ruled_out or {}):
             unsupported.append((model_id, ruled_out[model_id]))
             continue

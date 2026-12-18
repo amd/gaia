@@ -2334,6 +2334,8 @@ const messages: Messages = {
     'setup.label.verified': 'Geprüft',
     'setup.label.untested': 'Ungetestet',
     'setup.label.untestedBackend': 'Ungetestetes Backend',
+    'setup.label.experimental': 'Experimentell',
+    'setup.label.experimentalWarning': 'Experimentell: kann abstürzen. Wenn der Chat stoppt, wechsle zu Qwen4 35B A3B.',
     'setup.job.chat': 'Chat',
     'setup.job.verifiedNote': 'Geprüfte Modelle wurden von GAIA auf PCs wie diesem getestet.',
     'setup.job.untestedNote': 'Ungetestete Modelle nutzt du auf eigenes Risiko. Sie laufen vielleicht, aber Tools, Dokumente oder Bilder funktionieren eventuell nicht gut.',

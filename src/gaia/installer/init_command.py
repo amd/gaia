@@ -451,8 +451,7 @@ def resolve_init_chat_model(
 
 def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
     """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
-    the ladder picks Qwen4 now, on llama.cpp or Loom; else None, which keeps
-    Qwen3.6.
+    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
 
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's

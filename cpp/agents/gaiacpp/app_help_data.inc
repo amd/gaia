@@ -401,7 +401,7 @@ constexpr SectionEntry kSections[] = {
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
      "| Job | What you choose |\n"
          "|---|---|\n"
-         "| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. A model too big for this PC isn't listed, unless it is already your chat model |\n"
+         "| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |\n"
          "| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read |\n"
          "| Documents and memory | The embedding model |\n"
          "| Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |\n"
@@ -517,7 +517,8 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "The **Default chat model** list offers the same models as the **Models** list on\n"
          "that page: NPU builds GAIA hasn't tested stay out unless one is already your chat\n"
-         "model, and a model on a backend GAIA hasn't tested is tagged **Untested backend**.",
+         "model, a model on a backend GAIA hasn't tested is tagged **Untested backend**, and\n"
+         "Qwen4 35B A3B on Loom is tagged **Experimental**.",
      "",
      "settings.setup|settings.model"},
     {"agent_ui",
@@ -2003,7 +2004,7 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models \342\200\272 Switching models and providers, loading and the model pill",
      "The run-mode chip in the composer lists the same models under **Local**,\n"
-         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified** or **Untested** tag on each local model and\n"
+         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified**, **Untested** or **Experimental** tag on each local model and\n"
          "the verified ones first among those to download. It fits the window and scrolls\n"
          "inside. While GAIA is answering, a mode or model you pick there applies to your\n"
          "next message. On most PCs, a local\n"
@@ -3582,7 +3583,7 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom (Qwen4-35B-A3B-Loom is tested, so always shown). Each is tagged **Untested backend**. Turning it off hides them again; a\n"
+         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**). Each is tagged **Untested backend**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
@@ -3594,9 +3595,12 @@ constexpr SectionEntry kSections[] = {
          "```\n"
          "\n"
          "**Change model** opens Settings \342\206\222 Model provider. To use a different server, enter its\n"
-         "address under **Settings \342\206\222 Advanced \342\206\222 Model server** (see Use a Lemonade you already run).\n"
-         "\n"
-         "**Settings \342\206\222 Advanced \342\206\222 Model server** switches between GAIA's own Lemonade\n"
+         "address under **Settings \342\206\222 Advanced \342\206\222 Model server** (see Use a Lemonade you already run).",
+     "",
+     "settings.model|settings.advanced"},
+    {"agent_ui",
+     "Settings and troubleshooting \342\200\272 The model server \342\200\272 Which server and which GPU backend \342\200\272 Which server and which GPU backend, in full",
+     "**Settings \342\206\222 Advanced \342\206\222 Model server** switches between GAIA's own Lemonade\n"
          "Server and one you already run: enter its address (and its API key, if it needs\n"
          "one) and choose **Use this server**. Chats already open move to it with their\n"
          "next message. The setup screen offers a Lemonade it finds\n"
@@ -3608,7 +3612,7 @@ constexpr SectionEntry kSections[] = {
          "installed; `gaia init --gaia-lemonade` installs it and switches. See\n"
          "Use a Lemonade you already run.",
      "",
-     "settings.model|settings.advanced"},
+     "settings.advanced"},
     {"agent_ui",
      "Settings and troubleshooting \342\200\272 Logs",
      "Every log GAIA keeps is readable in the app, so you can see what went wrong and share it without a terminal. Press **View logs** under **Settings \342\206\222 Advanced \342\206\222 Logs**, or **Model server log** under a reply that failed on a local model. **Save all logs** writes one file to attach to a bug report.",
@@ -4161,6 +4165,10 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "**Verified** models passed GAIA's evaluations. **Untested** ones are used at your\n"
          "own risk: they may run, but tools, documents or images might not work well.\n"
+         "**Experimental** marks Qwen4-35B-A3B-Loom, offered where Lemonade runs Loom but never\n"
+         "picked for you, because it may crash mid-chat. Choose it and setup warns: switch to\n"
+         "Qwen4 35B A3B if chat stops. The model picker (`/model`) tags it the same way and lists\n"
+         "it under **All models**, not **Recommended**.\n"
          "\n"
          "Picking a chat model updates the rest:\n"
          "\n"
@@ -5452,7 +5460,7 @@ constexpr SectionEntry kSections[] = {
          "NPU, chosen by picking that model. It applies the next time the chat model\n"
          "loads. With `gaia config set experimental_backends true`, the model pickers also\n"
          "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is\n"
-         "tested and listed without it where Loom runs), tagged\n"
+         "listed without it where Loom runs, tagged **Experimental**), tagged\n"
          "**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
      "",
      "settings.advanced"},
