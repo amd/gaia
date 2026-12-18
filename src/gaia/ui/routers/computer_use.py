@@ -13,6 +13,7 @@ confirmation, or by ``gaia computer-use enable`` at a terminal.
 
 from __future__ import annotations
 
+import threading
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -34,6 +35,7 @@ SWITCH = "computer_use"
 
 # A saved change the running agent has not picked up, because a chat was answering.
 _restart_pending = False
+_restart_lock = threading.Lock()
 
 
 class LowerRequest(BaseModel):
@@ -81,7 +83,7 @@ def _view(db: ChatDatabase) -> Dict[str, Any]:
     harness = fetch.saved_flagship()
     model = _chat_model(db)
     return {
-        "level": saved_store().load().value,
+        "level": _saved_level(saved_store()).value,
         # Whether chat asks for the tools; the level still decides what they may do.
         "in_chat": hm.current_switches()[SWITCH],
         "unavailable": _unavailable(harness, model),
@@ -91,7 +93,30 @@ def _view(db: ChatDatabase) -> Dict[str, Any]:
     }
 
 
-def _restart_agent() -> None:
+def _saved_level(store):
+    from gaia.computer.errors import ComputerError
+
+    try:
+        return store.read_saved()
+    except ComputerError as exc:
+        raise _unreadable(exc) from exc
+
+
+async def apply_pending_restart() -> None:
+    """Apply a deferred change even when the person closed Settings."""
+    if _restart_pending:
+        import asyncio
+
+        await asyncio.to_thread(_restart_agent, pending_only=True)
+
+
+def _restart_agent(*, pending_only: bool = False) -> None:
+    with _restart_lock:
+        if not pending_only or _restart_pending:
+            _restart_when_idle()
+
+
+def _restart_when_idle() -> None:
     """Start the next message on a fresh agent, or leave it pending while one answers."""
     global _restart_pending
     if _busy():
@@ -142,7 +167,7 @@ def get_computer_use(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     try:
         if _restart_pending and not _busy():
             try:
-                _restart_agent()
+                _restart_agent(pending_only=True)
             except HTTPException as e:
                 # Still pending, and the answer says so.
                 logger.warning("Computer use: %s", e.detail["message"])
@@ -175,7 +200,7 @@ def lower_computer_use(
             },
         ) from e
     store = saved_store()
-    current = store.load()
+    current = _saved_level(store)
     if not current.allows(wanted):
         raise HTTPException(
             status_code=403,
@@ -189,6 +214,8 @@ def lower_computer_use(
     try:
         if current is not wanted:
             store.save(wanted)
+            if _saved_level(store) is not wanted:
+                raise ComputerError("The saved computer-use level did not change.")
             logger.info(
                 "Computer use lowered from %s to %s", current.value, wanted.value
             )
@@ -219,7 +246,7 @@ def sync_computer_use(db: ChatDatabase = Depends(get_db)) -> Dict[str, Any]:
     from gaia.computer.store import saved_store
 
     try:
-        on = saved_store().load() is not Level.OFF
+        on = _saved_level(saved_store()) is not Level.OFF
         if on and _busy() and not hm.current_switches()[SWITCH]:
             raise HTTPException(
                 status_code=409,

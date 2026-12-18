@@ -71,6 +71,7 @@ export function ComputerUseControl({ labelledBy, onView, onLoadError }: Props) {
     const [error, setError] = useState<string | null>(null);
     const [pending, setPending] = useState<ComputerUseLevel | 'chat' | null>(null);
     const inFlight = useRef(false);
+    const readGeneration = useRef(0);
     const told = useRef({ onView, onLoadError });
     told.current = { onView, onLoadError };
 
@@ -80,22 +81,39 @@ export function ComputerUseControl({ labelledBy, onView, onLoadError }: Props) {
     }, []);
 
     const load = useCallback(async () => {
+        const generation = ++readGeneration.current;
         setLoadError(null);
         try {
-            show(await api.getComputerUse());
+            const next = await api.getComputerUse();
+            if (generation === readGeneration.current) show(next);
         } catch (err) {
+            if (generation !== readGeneration.current) return;
             setLoadError(requestErrorText(err));
             told.current.onLoadError?.();
         }
     }, [show]);
-    useEffect(() => { void load(); }, [load]);
+    useEffect(() => {
+        void load();
+        return () => { ++readGeneration.current; };
+    }, [load]);
 
     // Busy and a pending restart are true only as of the last read.
     const waiting = view?.busy === true || view?.restart_pending === true;
     useEffect(() => {
         if (!waiting) return undefined;
-        const timer = setInterval(() => {
-            api.getComputerUse().then(show, (err) => log.ui.warn('Could not re-read computer use while a chat answers', err));
+        let polling = false;
+        const timer = setInterval(async () => {
+            if (inFlight.current || polling) return;
+            polling = true;
+            const generation = ++readGeneration.current;
+            try {
+                const next = await api.getComputerUse();
+                if (generation === readGeneration.current) show(next);
+            } catch (err) {
+                log.ui.warn('Could not re-read computer use while a chat answers', err);
+            } finally {
+                polling = false;
+            }
         }, COMPUTER_USE_POLL_MS);
         return () => clearInterval(timer);
     }, [waiting, show]);
@@ -103,6 +121,7 @@ export function ComputerUseControl({ labelledBy, onView, onLoadError }: Props) {
     const run = async (shown: ComputerUseLevel | 'chat', change: () => Promise<ComputerUseView | null>) => {
         if (inFlight.current) return;
         inFlight.current = true;
+        ++readGeneration.current;
         setPending(shown);
         setError(null);
         try {

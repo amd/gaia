@@ -10,7 +10,7 @@ Computer use lets GAIA work on your PC the way you would: turn on dark mode,
 set the volume, arrange windows, open and close apps, pause the music, or
 press a button inside an app you allow. Everything on the PC is something GAIA
 can find, read and change through the same nine `pc_` tools, and every change
-is recorded so it can be undone.
+is recorded in the action log.
 
 <Info>
 Windows only for now. On other systems the tools say that computer use is not
@@ -175,7 +175,10 @@ Some changes need your answer every time, whatever the level:
 ## Undo and the action log
 
 A change is read back to confirm it took effect, then recorded. `pc_restore`
-undoes the last change, or returns the desktop to a point saved with `pc_save`.
+can undo a reversible change or restore a point saved with `pc_save`.
+Undo history lasts while the computer-use process is running. Restarting it
+clears that history. The log remains available for inspection. If you have
+changed a setting yourself since GAIA set it, GAIA leaves your newer value alone.
 Each change is also written to `~/.gaia/computer/actions.log` (shown by
 `gaia computer-use status`), so you can see what was done.
 

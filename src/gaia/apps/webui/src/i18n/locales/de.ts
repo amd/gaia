@@ -3254,7 +3254,7 @@ const messages: Messages = {
     'computerUse.more.person': 'Nur du kannst das einschalten. GAIA kann es nicht selbst einschalten oder erweitern.',
     'computerUse.more.asks': 'GAIA fragt weiterhin vor allem, was sich nicht rückgängig machen lässt, etwa Senden, Bezahlen, Löschen oder Installieren.',
     'computerUse.more.apps': 'Bei „Auch Apps“ fragt GAIA für jede App einzeln nach, und die Erlaubnis endet mit dem Chat. Passwortmanager, Banking-Apps und Anmeldedialoge steuert GAIA nie.',
-    'computerUse.more.undo': 'Jede Änderung wird aufgezeichnet, damit sie rückgängig gemacht werden kann.',
+    'computerUse.more.undo': 'GAIA protokolliert Änderungen. Nur umkehrbare Änderungen lassen sich in der aktuellen Sitzung rückgängig machen.',
     'computerUse.setup.title': 'Optional: Computersteuerung',
     'harnessNotice.title': 'GAIA läuft auf diesem PC im Modus {mode}, um Speicher zu sparen.',
     'harnessNotice.off': 'Ausgeschaltet: {parts}.',

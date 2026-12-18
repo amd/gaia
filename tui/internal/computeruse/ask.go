@@ -50,7 +50,7 @@ var HowLines = []string{
 	"GAIA still asks before anything that can't be undone, such as sending, paying, deleting or installing.",
 	"With Apps too, GAIA asks for each app by name, and the permission ends with the chat. " +
 		"It never controls password managers, banking apps or sign-in prompts.",
-	"Each change is recorded so it can be undone.",
+	"GAIA logs changes. Undo is available for reversible changes in this session.",
 }
 
 // Why names what stands in the way of computer use on this PC.
@@ -118,7 +118,7 @@ func Explain(level Level, agent string) []string {
 	text := Text[level]
 	return []string{
 		"[!] " + text.Name + " would let " + agent + " change this PC for you: " + text.Lets,
-		"It still asks before anything that can't be undone, and each change is recorded so it can be undone.",
+		"It asks before irreversible actions. Undo applies to reversible changes in this session.",
 	}
 }
 

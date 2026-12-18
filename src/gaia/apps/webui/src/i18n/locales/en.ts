@@ -3396,7 +3396,7 @@ export const enMessages = {
     'computerUse.more.person': 'Only you can turn this on. GAIA can\'t turn it on or raise it for itself.',
     'computerUse.more.asks': 'GAIA still asks before anything that can\'t be undone, such as sending, paying, deleting or installing.',
     'computerUse.more.apps': 'With Apps too, GAIA asks for each app by name, and the permission ends with the chat. It never controls password managers, banking apps or sign-in prompts.',
-    'computerUse.more.undo': 'Each change is recorded so it can be undone.',
+    'computerUse.more.undo': 'GAIA logs changes. Only reversible changes can be undone during the current session.',
     'computerUse.setup.title': 'Optional: computer use',
     'harnessNotice.title': 'GAIA is running in {mode} on this PC to save memory.',
     'harnessNotice.off': 'Turned off: {parts}.',

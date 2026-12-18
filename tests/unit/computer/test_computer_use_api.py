@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import itertools
 
 import pytest
@@ -230,6 +231,36 @@ def test_apps_drops_to_system_and_stays_in_chat(client, saved, restarts):
     body = client.post("/api/computer-use/lower", json={"level": "system"}).json()
     assert (body["level"], body["in_chat"]) == ("system", True)
     assert restarts == ["gaia"]
+
+
+def test_unreadable_level_never_looks_like_a_successful_disable(
+    client, saved, monkeypatch
+):
+    saved.level = Level.APPS
+
+    def unreadable():
+        raise ComputerError("Credential store unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(saved, "read_saved", unreadable)
+        assert client.get("/api/computer-use").status_code == 500
+        response = client.post("/api/computer-use/lower", json={"level": "off"})
+        assert response.status_code == 500
+        assert response.json()["detail"]["status"] == "computer_use_unreadable"
+    assert client.get("/api/computer-use").json()["level"] == "apps"
+
+
+def test_pending_restart_runs_once_after_leaving_settings(
+    client, saved, host, restarts
+):
+    saved.level = Level.SYSTEM
+    host["busy"] = True
+    client.post("/api/computer-use/lower", json={"level": "off"}).raise_for_status()
+    host["busy"] = False
+    asyncio.run(router.apply_pending_restart())
+    asyncio.run(router.apply_pending_restart())
+    assert restarts == ["gaia"]
+    assert not router._restart_pending
 
 
 def test_the_same_level_changes_nothing(client, saved, restarts):

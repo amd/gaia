@@ -112,6 +112,21 @@ describe('where it cannot be turned on', () => {
         expect(mockedApi.syncComputerUse).not.toHaveBeenCalled();
     });
 
+    it('ignores a busy poll that finishes after the person turns access off', async () => {
+        vi.useFakeTimers();
+        mockedApi.getComputerUse.mockResolvedValue(view('system', { busy: true }));
+        render(<ComputerUseControl labelledBy="cu" />);
+        await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+        let resolve!: (value: ComputerUseView) => void;
+        mockedApi.getComputerUse.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+        await act(async () => { await vi.advanceTimersByTimeAsync(COMPUTER_USE_POLL_MS); });
+        mockedApi.lowerComputerUse.mockResolvedValue(view('off'));
+        await act(async () => { radio('Off').click(); });
+        expect(radio('Off')).toHaveAttribute('aria-checked', 'true');
+        await act(async () => { resolve(view('system', { busy: true })); });
+        expect(radio('Off')).toHaveAttribute('aria-checked', 'true');
+    });
+
     it('waits while a chat is answering, then offers it again', async () => {
         vi.useFakeTimers();
         mockedApi.getComputerUse.mockResolvedValue(view('off', { busy: true }));

@@ -3341,7 +3341,7 @@ const messages: Messages = {
     'computerUse.more.person': 'Só você pode ativar isto. O GAIA não pode ativar nem ampliar por conta própria.',
     'computerUse.more.asks': 'O GAIA continua perguntando antes de qualquer coisa que não possa ser desfeita, como enviar, pagar, excluir ou instalar.',
     'computerUse.more.apps': 'Com “Apps também”, o GAIA pede cada app pelo nome, e a permissão termina com a conversa. Ele nunca controla gerenciadores de senhas, apps de banco nem telas de login.',
-    'computerUse.more.undo': 'Cada mudança é registrada para poder ser desfeita.',
+    'computerUse.more.undo': 'O GAIA registra as alterações. Só é possível desfazer alterações reversíveis na sessão atual.',
     'computerUse.setup.title': 'Opcional: uso do computador',
     'harnessNotice.title': 'O GAIA está funcionando no modo {mode} neste PC para economizar memória.',
     'harnessNotice.off': 'Recursos desligados: {parts}.',
