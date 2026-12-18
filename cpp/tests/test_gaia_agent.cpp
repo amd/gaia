@@ -5996,13 +5996,13 @@ TEST(GaiaAgentTest, AnImageReplyCutOffWhileReasoningSaysSoAndTwoTurnTheToolOff) 
     mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})");
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     const std::string first = lookAt(agent, w.path / "dot.png")["error"];
-    EXPECT_NE(first.find("whole"), std::string::npos) << first;
-    EXPECT_NE(first.find("reasoning about the image"), std::string::npos) << first;
+    EXPECT_NE(first.find("-token limit"), std::string::npos) << first;
+    EXPECT_NE(first.find("even with thinking off"), std::string::npos) << first;
     EXPECT_EQ(first.find("off for the rest"), std::string::npos) << "one failure is not enough: " << first;
     ASSERT_EQ(mock.requestCount(), 2);
     EXPECT_EQ(json::parse(mock.receivedBodies()[1])["chat_template_kwargs"], json({{"enable_thinking", false}}));
     const std::string second = lookAt(agent, w.path / "dot.png")["error"];
-    EXPECT_NE(second.find("reasoning about the image"), std::string::npos) << second;
+    EXPECT_NE(second.find("even with thinking off"), std::string::npos) << second;
     EXPECT_NE(second.find("off for the rest of this run"), std::string::npos) << second;
     const int asked = mock.requestCount();
     ASSERT_EQ(asked, 3);
@@ -6124,7 +6124,7 @@ TEST(GaiaAgentTest, AnEmptyReplyErrorWithHttp200SaysTheReplyRanOut) {
     mock.pushResponse(kCutOff500, 200);
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     const std::string why = lookAt(agent, w.path / "dot.png")["error"];
-    EXPECT_NE(why.find("reasoning about the image"), std::string::npos) << why;
+    EXPECT_NE(why.find("even with thinking off"), std::string::npos) << why;
     EXPECT_EQ(why.find("json.exception"), std::string::npos) << why;
     ASSERT_EQ(mock.requestCount(), 2);
     EXPECT_EQ(json::parse(mock.receivedBodies()[1])["chat_template_kwargs"], json({{"enable_thinking", false}}));
@@ -6316,7 +6316,7 @@ TEST(GaiaAgentTest, AnalyzeImageDoesNotRetryWhenThinkingAlreadyOffOrOnCloud) {
         GaiaAgent agent(cfg, optionsFor(w));
         const json r = lookAt(agent, w.path / "dot.png");
         EXPECT_EQ(r["status"], "error") << r.dump();
-        EXPECT_NE(r["error"].get<std::string>().find("reasoning about the image"), std::string::npos) << r.dump();
+        EXPECT_NE(r["error"].get<std::string>().find("even with thinking off"), std::string::npos) << r.dump();
         EXPECT_EQ(mock.requestCount(), 1);
     }
 
@@ -6334,7 +6334,7 @@ TEST(GaiaAgentTest, AnalyzeImageDoesNotRetryWhenThinkingAlreadyOffOrOnCloud) {
         ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
         const json call2 = lookAt(agent, w.path / "dot.png");
         EXPECT_EQ(call2["status"], "error") << call2.dump();
-        EXPECT_NE(call2["error"].get<std::string>().find("reasoning about the image"), std::string::npos)
+        EXPECT_NE(call2["error"].get<std::string>().find("even with thinking off"), std::string::npos)
             << call2.dump();
         EXPECT_EQ(mock.requestCount(), 3);
     }
@@ -6356,6 +6356,24 @@ TEST(GaiaAgentTest, AnalyzeImageDoesNotRetryWhenThinkingAlreadyOffOrOnCloud) {
         EXPECT_NE(r["error"].get<std::string>().find("reasoning about the image"), std::string::npos) << r.dump();
         EXPECT_EQ(mock.requestCount(), 1);
     }
+}
+
+TEST(GaiaAgentTest, AnalyzeImageCancelledAfterCutOffDoesNotRetry) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Thinking..."}}]})");
+    mock.pushResponse(answer("Should never be requested."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3.8-27B-GGUF";
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.setCancelCheck([&mock] { return mock.requestCount() >= 1; });
+
+    const json r = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_EQ(r["error"], "Cancelled") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 // Terminal-Bench compile-compcert (holdout): `echo "=== make up-to-date check ==="; make -j2` timed
