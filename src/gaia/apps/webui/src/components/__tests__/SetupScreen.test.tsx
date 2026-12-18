@@ -1694,6 +1694,8 @@ describe('SetupScreen: testing', () => {
             const card = await chooseAnother(onDisk(QWEN.id, GEMMA.id, EMBED.id));
             await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
             await toModels();
+            expect(screen.getByText('Everything is already on this PC.')).toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
             const row = job('Chat').getByText(QWEN.name).closest('li')!;
             expect(row).toHaveTextContent('On this PC');
             expect(row).not.toHaveTextContent('23.3 GB');
