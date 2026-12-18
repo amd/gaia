@@ -43,15 +43,15 @@ func computerUseRig(t *testing.T, level computeruse.Level, config string) (*fake
 	t.Helper()
 	store := &fakeLevelStore{level: level}
 	oldSaved, oldSupported, oldEnv := computeruse.Saved, computeruse.Supported, computeruse.Env
-	oldKeys, oldTerminal := keysCanBeInjected, atATerminal
+	oldKeys, oldTerminal := computeruse.KeysCanBeInjected, computeruse.AtATerminal
 	computeruse.Saved = func() computeruse.Store { return store }
 	computeruse.Supported = func() bool { return true }
 	computeruse.Env = func(string) string { return "" }
-	keysCanBeInjected = func() bool { return false }
-	atATerminal = func() bool { return true }
+	computeruse.KeysCanBeInjected = func() bool { return false }
+	computeruse.AtATerminal = func() bool { return true }
 	t.Cleanup(func() {
 		computeruse.Saved, computeruse.Supported, computeruse.Env = oldSaved, oldSupported, oldEnv
-		keysCanBeInjected, atATerminal = oldKeys, oldTerminal
+		computeruse.KeysCanBeInjected, computeruse.AtATerminal = oldKeys, oldTerminal
 	})
 	path := featuresConfig(t, config)
 	m := nativeChat(t).WithAgentPrograms()
@@ -166,8 +166,8 @@ func TestAnythingTypedInBetweenCancelsTheAsk(t *testing.T) {
 // Nothing but a person at a terminal may raise the level: every other way in is refused, at both steps.
 func TestOnlyAPersonAtTheKeyboardCanRaiseIt(t *testing.T) {
 	blocks := map[string]func(m *ChatModel){
-		"the control API is on":       func(*ChatModel) { keysCanBeInjected = func() bool { return true } },
-		"the keyboard is no terminal": func(*ChatModel) { atATerminal = func() bool { return false } },
+		"the control API is on":       func(*ChatModel) { computeruse.KeysCanBeInjected = func() bool { return true } },
+		"the keyboard is no terminal": func(*ChatModel) { computeruse.AtATerminal = func() bool { return false } },
 		"locked off": func(*ChatModel) {
 			computeruse.Env = func(k string) string { return map[string]string{computeruse.LockEnv: "off"}[k] }
 		},
@@ -194,8 +194,8 @@ func TestOnlyAPersonAtTheKeyboardCanRaiseIt(t *testing.T) {
 			// Blocked only at the confirm: asked while allowed, then the block appears.
 			computeruse.Env = func(string) string { return "" }
 			computeruse.Supported = func() bool { return true }
-			keysCanBeInjected = func() bool { return false }
-			atATerminal = func() bool { return true }
+			computeruse.KeysCanBeInjected = func() bool { return false }
+			computeruse.AtATerminal = func() bool { return true }
 			armed, _, _ := runFeatures(t, m, "/computer-use apps")
 			if armed.computerUseArmed != computeruse.Apps {
 				t.Fatalf("%s from %s: the unblocked ask was not accepted", name, from)
@@ -215,7 +215,7 @@ func TestOnlyAPersonAtTheKeyboardCanRaiseIt(t *testing.T) {
 
 func TestTheControlAPIRefusalSaysWhy(t *testing.T) {
 	_, m, _ := computerUseRig(t, computeruse.Off, "")
-	keysCanBeInjected = func() bool { return true }
+	computeruse.KeysCanBeInjected = func() bool { return true }
 	_, out, _ := runFeatures(t, m, "/computer-use system")
 	for _, want := range []string{"Only a person at the keyboard", "--control", "Nothing was changed"} {
 		if !strings.Contains(out, want) {
@@ -256,8 +256,8 @@ func TestOffAndLowerAreOneCommandAndNeverRefused(t *testing.T) {
 	} {
 		// Even with every block on raising in place.
 		store, m, path := computerUseRig(t, c.from, `{"harness_switches":{"computer_use":true}}`)
-		keysCanBeInjected = func() bool { return true }
-		atATerminal = func() bool { return false }
+		computeruse.KeysCanBeInjected = func() bool { return true }
+		computeruse.AtATerminal = func() bool { return false }
 		m.modelID = "Gemma-4-E4B-it-GGUF"
 		_, out, relaunch := runFeatures(t, m, "/computer-use "+string(c.to))
 		if store.level != c.to {

@@ -148,7 +148,11 @@ func (credentialLevel) Save(level Level) error {
 	if level.rank() < 0 {
 		return fmt.Errorf("%q is not a computer-use level", string(level))
 	}
-	if err := writeCredential(CredentialTarget, string(level)); err != nil {
+	target, err := credentialTarget()
+	if err != nil {
+		return err
+	}
+	if err := writeCredential(target, string(level)); err != nil {
 		return fmt.Errorf("could not save the computer-use level in the OS credential store: %w", err)
 	}
 	return nil
@@ -167,15 +171,4 @@ func TooSmall(chatModel string) bool {
 		return false
 	}
 	return catalog.CompactChatModel(chatModel)
-}
-
-// SetupOffer is the line first-run setup ends on where computer use can be
-// turned on: native is whether the gaiacpp agent answers. "" where it cannot,
-// so setup offers nothing that would be refused.
-func SetupOffer(chatModel string, native bool) string {
-	if !Supported() || Locked() || Simulated() || !native || TooSmall(chatModel) {
-		return ""
-	}
-	return "Optional: GAIA can change this PC's settings for you (computer use). It is off: " +
-		"type /computer-use in chat to see the levels and turn it on."
 }

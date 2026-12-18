@@ -6,15 +6,12 @@ package chat
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
-	xterm "golang.org/x/term"
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/computeruse"
-	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/lemonade"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
@@ -36,12 +33,8 @@ func isComputerUseCommand(query string) bool {
 	return trimmed == computerUseCommand || strings.HasPrefix(trimmed, computerUseCommand+" ")
 }
 
-// Seams, so tests never read or write the real credential store or config.
+// Seams, so tests never write the real config.
 var (
-	// keysCanBeInjected reports whether a program can type into this GAIA.
-	keysCanBeInjected = control.Serving
-	// atATerminal reports whether the keyboard is a real terminal.
-	atATerminal          = func() bool { return xterm.IsTerminal(int(os.Stdin.Fd())) }
 	computerUseSwitch    = preflight.ReadComputerUseSwitch
 	setComputerUseSwitch = func(on bool) error {
 		_, err := preflight.WriteComputerUseSwitch(on)
@@ -49,23 +42,9 @@ var (
 	}
 )
 
-// computerUseLevelText is one level: its name, one line on what it allows, and that line inside a sentence.
-type computerUseLevelText struct{ name, what, lets string }
+var computerUseLevels = computeruse.Text
 
-var computerUseLevels = map[computeruse.Level]computerUseLevelText{
-	computeruse.Off: {name: "Off", what: "GAIA can't change anything on this PC."},
-	computeruse.System: {name: "System settings", what: "Settings, windows, devices and media, and opening or closing apps.",
-		lets: "settings, windows, devices and media, and opening or closing apps."},
-	computeruse.Apps: {name: "Apps too", what: "Also the buttons and fields inside apps you allow, one app at a time.",
-		lets: "everything in System settings, plus the buttons and fields inside apps you allow, one app at a time."},
-}
-
-const computerUseHow = "How computer use works:\n" +
-	"  Only you can turn this on. GAIA can't turn it on or raise it for itself.\n" +
-	"  GAIA still asks before anything that can't be undone, such as sending, paying, deleting or installing.\n" +
-	"  With Apps too, GAIA asks for each app by name, and the permission ends with the chat. " +
-	"It never controls password managers, banking apps or sign-in prompts.\n" +
-	"  Each change is recorded so it can be undone."
+var computerUseHow = "How computer use works:\n  " + strings.Join(computeruse.HowLines, "\n  ")
 
 // computerUseChatModel is the model this session's chat runs on.
 func (m ChatModel) computerUseChatModel() string {
@@ -76,56 +55,32 @@ func (m ChatModel) computerUseChatModel() string {
 }
 
 // computerUseUnavailable is why computer use cannot be turned on in this
-// session, or "" when it can.
+// session, with what to do about it, or "" when it can.
 func (m ChatModel) computerUseUnavailable() string {
-	if !computeruse.Supported() {
-		return "Computer use works on Windows only for now."
-	}
-	if computeruse.Locked() {
-		return "Locked off on this PC by " + computeruse.LockEnv + "."
-	}
-	if m.agentID != setupAgentID {
+	if m.agentID != setupAgentID && computeruse.Supported() && !computeruse.Locked() {
 		return m.agentName + " has no computer use. /computer-use is for the GAIA agent."
 	}
-	if !m.nativeAgent() {
-		return fmt.Sprintf("Computer use needs the %s agent. Switch to it with /agent %s.",
-			catalog.HarnessLabel(catalog.NativeAgentBinary), catalog.NativeAgentBinary)
+	kind, why := computeruse.Unavailable(m.computerUseChatModel(), m.nativeAgent())
+	switch kind {
+	case computeruse.WhyAgent:
+		return why + " Switch to it with /agent " + catalog.NativeAgentBinary + "."
+	case computeruse.WhyModel:
+		return why + " Choose a larger chat model with /model to use it."
 	}
-	model := m.computerUseChatModel()
-	if computeruse.TooSmall(model) {
-		if model == "" {
-			return "The chat model is too small for computer use. Choose a larger one with /model to use it."
-		}
-		return lemonade.LocalLabel(model) + " is too small for computer use. Choose a larger chat model with /model to use it."
-	}
-	return ""
-}
-
-// computerUseNotByAPerson is why this session cannot take a person's yes, or "".
-func computerUseNotByAPerson() string {
-	if keysCanBeInjected() {
-		return "Only a person at the keyboard can turn computer use on, and this GAIA was started with its " +
-			"control API (--control or --dev), which lets a program type here. Start GAIA without it to turn " +
-			"computer use on or raise it. Nothing was changed."
-	}
-	if !atATerminal() {
-		return "Only a person at the keyboard can turn computer use on, and this GAIA is not reading from a " +
-			"terminal. Nothing was changed."
-	}
-	return ""
+	return why
 }
 
 // computerUseListing is /computer-use alone: the state, each level in one line, and what to type.
 func (m ChatModel) computerUseListing(level computeruse.Level, inChat bool) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Computer use: %s\n", computerUseLevels[level].name)
+	fmt.Fprintf(&b, "Computer use: %s\n", computerUseLevels[level].Name)
 	for _, l := range computeruse.Levels {
 		marker := "○"
 		if l == level {
 			marker = "●"
 		}
 		// The transcript folds runs of spaces, so the level is set off by a colon, not a column.
-		fmt.Fprintf(&b, "\n%s %s: %s", marker, string(l), computerUseLevels[l].what)
+		fmt.Fprintf(&b, "\n%s %s: %s", marker, string(l), computerUseLevels[l].What)
 	}
 	b.WriteString("\n\n")
 	why := m.computerUseUnavailable()
@@ -146,14 +101,6 @@ func (m ChatModel) computerUseListing(level computeruse.Level, inChat bool) stri
 	}
 	b.WriteString(" /computer-use help says how it works.")
 	return b.String()
-}
-
-// computerUseSaveError is a failed save as one sentence.
-func computerUseSaveError(err error) string {
-	if errors.Is(err, computeruse.ErrSimulated) {
-		return fmt.Sprintf("This GAIA drives a simulated PC: its level comes from %s, so it is not saved.", computeruse.SimLevelEnv)
-	}
-	return "GAIA " + err.Error() + "."
 }
 
 func (m *ChatModel) appendComputerUseError(text string) {
@@ -192,7 +139,7 @@ func (m ChatModel) runComputerUseCommand(arg string) (tea.Model, tea.Cmd) {
 
 	wanted, isLevel := computeruse.ParseLevel(verb)
 	switch {
-	case verb == "confirm":
+	case verb == computeruse.ConfirmWord:
 		if armed == "" {
 			m.AppendStatus("Nothing to confirm. Type /computer-use system or /computer-use apps first: " +
 				"it says what you would be turning on.")
@@ -210,17 +157,8 @@ func (m ChatModel) runComputerUseCommand(arg string) (tea.Model, tea.Cmd) {
 		return m.lowerComputerUse(store, level, wanted, inChat)
 	}
 
-	// First: a program typing here is told so, whatever else would also refuse it.
-	if why := computerUseNotByAPerson(); why != "" {
+	if why := computeruse.RaiseRefusal(m.computerUseUnavailable()); why != "" {
 		m.appendComputerUseError(why)
-		return done()
-	}
-	if why := m.computerUseUnavailable(); why != "" {
-		m.appendComputerUseError(why + " Nothing was changed.")
-		return done()
-	}
-	if computeruse.Simulated() {
-		m.appendComputerUseError(computerUseSaveError(computeruse.ErrSimulated) + " Nothing was changed.")
 		return done()
 	}
 	if m.streaming {
@@ -229,28 +167,26 @@ func (m ChatModel) runComputerUseCommand(arg string) (tea.Model, tea.Cmd) {
 		return done()
 	}
 
-	if verb != "confirm" {
+	if verb != computeruse.ConfirmWord {
 		m.computerUseArmed = wanted
-		text := computerUseLevels[wanted]
-		m.AppendStatus("[!] " + text.name + " would let " + m.agentName + " change this PC for you: " +
-			text.lets + "\n" +
-			"    It still asks before anything that can't be undone, and each change is recorded so it can be undone.\n" +
-			"    Type /computer-use confirm to turn it on, or anything else to leave it as it is. " +
+		m.AppendStatus(strings.Join(computeruse.Explain(wanted, m.agentName), "\n    ") + "\n" +
+			"    Type /computer-use " + computeruse.ConfirmWord + " to turn it on, or anything else to leave it as it is. " +
 			"/computer-use off turns it back off at any time.")
 		return done()
 	}
 
-	if err := store.Save(wanted); err != nil {
-		m.appendComputerUseError(computerUseSaveError(err) + " Nothing was changed.")
-		return done()
-	}
-	said := "[!] Computer use is ON: " + computerUseLevels[wanted].name + ". /computer-use off turns it off."
-	if err := setComputerUseSwitch(true); err != nil {
+	var switchErr2 *computeruse.SwitchError
+	err := computeruse.TurnOn(store, wanted, setComputerUseSwitch)
+	switch {
+	case errors.As(err, &switchErr2):
 		m.appendComputerUseError(fmt.Sprintf("The level is saved, but chat could not be set to use it: %v. "+
 			"Run /computer-use %s again once that is fixed.", err, wanted))
 		return done()
+	case err != nil:
+		m.appendComputerUseError(computeruse.SaveError(err) + " Nothing was changed.")
+		return done()
 	}
-	return m.computerUseTakesEffect(said)
+	return m.computerUseTakesEffect("[!] Computer use is ON: " + computerUseLevels[wanted].Name + ". /computer-use off turns it off.")
 }
 
 // lowerComputerUse saves a level at or below the current one. The level is
@@ -263,8 +199,8 @@ func (m ChatModel) lowerComputerUse(store computeruse.Store, level, wanted compu
 	}
 	if wanted != level {
 		if err := store.Save(wanted); err != nil {
-			m.appendComputerUseError(computerUseSaveError(err) + " Computer use is still " +
-				computerUseLevels[level].name + ".")
+			m.appendComputerUseError(computeruse.SaveError(err) + " Computer use is still " +
+				computerUseLevels[level].Name + ".")
 			m.updateViewport()
 			return m, nil
 		}
@@ -279,11 +215,11 @@ func (m ChatModel) lowerComputerUse(store computeruse.Store, level, wanted compu
 	}
 	said := "[✓] Computer use is off. GAIA can't change anything on this PC."
 	if wantChat {
-		said = "[✓] Computer use: " + computerUseLevels[wanted].name + "."
+		said = "[✓] Computer use: " + computerUseLevels[wanted].Name + "."
 	}
 	if wantChat == inChat {
 		if wanted == level {
-			said = "Computer use is already " + computerUseLevels[level].name + "."
+			said = "Computer use is already " + computerUseLevels[level].Name + "."
 		}
 		m.AppendStatus(said)
 		m.updateViewport()

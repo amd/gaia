@@ -88,35 +88,3 @@ func TestTheSimulatedLevelIsIgnoredOnTheRealPC(t *testing.T) {
 		t.Fatal("the real PC reads its level from the simulated PC's variable")
 	}
 }
-
-func TestSetupOffersItOnlyWhereItCanBeTurnedOn(t *testing.T) {
-	old := Supported
-	t.Cleanup(func() { Supported = old })
-	Supported = func() bool { return true }
-	withEnv(t, nil)
-	const full, compact = "Qwen3.6-35B-A3B-GGUF", "Gemma-4-E4B-it-GGUF"
-	if offer := SetupOffer(full, true); offer == "" {
-		t.Error("no offer for gaiacpp on a full model")
-	}
-	if offer := SetupOffer(compact, true); offer != "" {
-		t.Errorf("offered on a compact model: %q", offer)
-	}
-	if offer := SetupOffer(full, false); offer != "" {
-		t.Errorf("offered to the Python agent: %q", offer)
-	}
-	for name, env := range map[string]map[string]string{
-		"locked":       {LockEnv: "off"},
-		"simulated":    {BackendEnv: "sim"},
-		"compact tier": {TierEnv: "compact"},
-	} {
-		withEnv(t, env)
-		if offer := SetupOffer(full, true); offer != "" {
-			t.Errorf("%s: offered %q", name, offer)
-		}
-	}
-	withEnv(t, nil)
-	Supported = func() bool { return false }
-	if offer := SetupOffer(full, true); offer != "" {
-		t.Errorf("offered off Windows: %q", offer)
-	}
-}

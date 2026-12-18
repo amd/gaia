@@ -9,7 +9,7 @@ import (
 	"os"
 
 	"github.com/amd/gaia/tui/internal/catalog"
-	"github.com/amd/gaia/tui/internal/computeruse"
+	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 )
 
 // ComputerUseSwitch is the harness switch that has chat ask gaiacpp for the
@@ -51,13 +51,20 @@ func WriteComputerUseSwitch(on bool) (string, error) {
 	})
 }
 
-// computerUseSetupOffer is the line first-run setup ends on where computer use
-// can be turned on for chatModel, read off the agent program that will answer.
-func computerUseSetupOffer(chatModel string) string {
+// computerUseStep is first-run setup's optional computer-use step, for the
+// agent program that will answer.
+func computerUseStep() *modelsetup.ComputerUseStep {
 	agent, err := ReadFlagshipAgent()
 	if err != nil {
 		// The launch that follows reports an unreadable agent choice; setup offers nothing it cannot back.
-		return ""
+		return nil
 	}
-	return computeruse.SetupOffer(chatModel, agent.Effective() == FlagshipAgentNative)
+	return &modelsetup.ComputerUseStep{
+		Native: agent.Effective() == FlagshipAgentNative,
+		Agent:  "GAIA",
+		SetSwitch: func(on bool) error {
+			_, err := WriteComputerUseSwitch(on)
+			return err
+		},
+	}
 }

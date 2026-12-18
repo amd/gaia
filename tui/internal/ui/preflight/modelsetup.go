@@ -60,7 +60,7 @@ func (m Model) openModelSetup() (tea.Model, tea.Cmd) {
 		StepsBefore: before,
 		StepsTotal:  m.rep.StepCount(),
 		Keep:        m.setupChoices,
-		ReadyNote:   computerUseSetupOffer,
+		ComputerUse: computerUseStep(),
 	})
 	s, _ = s.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
 	m.setup = &s

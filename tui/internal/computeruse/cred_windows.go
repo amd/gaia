@@ -74,7 +74,11 @@ func readTarget(target string) (user, secret string, found bool, err error) {
 // readCredential is the saved level as Python's keyring reads it: the entry
 // named for the service when its user matches, else the compound one.
 func readCredential() (string, bool, error) {
-	for _, target := range []string{CredentialTarget, CredentialUser + "@" + CredentialTarget} {
+	base, err := credentialTarget()
+	if err != nil {
+		return "", false, err
+	}
+	for _, target := range []string{base, CredentialUser + "@" + base} {
 		user, secret, found, err := readTarget(target)
 		if err != nil {
 			return "", false, err

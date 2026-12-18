@@ -1964,33 +1964,3 @@ func TestATightModelIsMarkedAndSaysWhy(t *testing.T) {
 	h.focusID(qwen2b)
 	h.expectNot(tightLine)
 }
-
-// The first-run Ready screen ends on the host's optional note, for the chat model picked.
-func TestReadyEndsOnTheHostsOptionalNote(t *testing.T) {
-	reach := func(mode Mode, note func(string) string) (*harness, *f.Fake) {
-		api := &f.Fake{P: warmPlan(), G: discreteGPU()}
-		h := newHarness(t, mode, api, func(o *Options) { o.ReadyNote = note })
-		return h, api
-	}
-	var asked []string
-	h, api := reach(ModeFirstRun, func(chatModel string) string {
-		asked = append(asked, chatModel)
-		return "Optional: something to turn on later."
-	})
-	h.key("enter")
-	api.SetRunState(setupapi.RunReady)
-	h.poll()
-	if h.m.Screen() != "ready" {
-		t.Fatalf("screen = %s, want ready", h.m.Screen())
-	}
-	h.expect("Optional: something to turn on later.")
-	if len(asked) == 0 || asked[len(asked)-1] != h.m.sel.chat || h.m.sel.chat == "" {
-		t.Fatalf("the note was asked for %q, want the chat model %q", asked, h.m.sel.chat)
-	}
-
-	h, api = reach(ModeFirstRun, func(string) string { return "" })
-	h.key("enter")
-	api.SetRunState(setupapi.RunReady)
-	h.poll()
-	h.expectNot("Optional:")
-}
