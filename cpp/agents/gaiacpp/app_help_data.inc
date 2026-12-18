@@ -453,26 +453,30 @@ constexpr SectionEntry kSections[] = {
          "goes back to **Your setup**, where you can switch to a cloud model or\n"
          "**Customize** the local ones. A model that failed for\n"
          "any other reason, such as too little free memory or an empty answer,\n"
-         "keeps its file: its **Retry** tests it again without downloading it. A\n"
+         "keeps its file: its **Retry** tests it again without downloading it. When\n"
+         "the model server stops partway through a test, or can't get the graphics\n"
+         "memory it needs, setup says the file is fine and that another program may be\n"
+         "using the PC's graphics memory: close it and choose **Test again**, or choose\n"
+         "a smaller model. A\n"
          "test that doesn't finish in time stops with an error instead of hanging. Running `gaia init`\n"
-         "yourself beforehand also works.\n"
-         "\n"
-         "The real message is answered by the agent you chose. If you chose **Fast and\n"
+         "yourself beforehand also works.",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Setup in detail \342\200\272 Test \342\200\272 What is tested, and what a failure offers",
+     "The real message is answered by the agent you chose. If you chose **Fast and\n"
          "light** and that message fails after the model passed its own test, the failure\n"
          "names Fast and light instead of the model, shows what the agent said went wrong,\n"
          "and offers **Finish setup on Full-featured** beside **Test again**. That button saves\n"
          "gaiapy as your agent and runs the tests again on it; setup is ready only when\n"
-         "they pass. You can switch back in Settings \342\200\272 Agent.",
-     "",
-     "settings.agent"},
-    {"agent_ui",
-     "Getting started \342\200\272 Setup in detail \342\200\272 Test \342\200\272 What is tested, and what a failure offers",
-     "If the message fails because Fast and light's file is missing or fails its\n"
+         "they pass. You can switch back in Settings \342\200\272 Agent.\n"
+         "\n"
+         "If the message fails because Fast and light's file is missing or fails its\n"
          "check, setup says so and offers the same two buttons as the new-chat screen:\n"
          "**Download gaiacpp again**, which runs the tests again once it's in, and **Use\n"
          "Full-featured**, which saves gaiapy and runs them again on it.",
      "",
-     ""},
+     "settings.agent"},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 If setup has trouble",
      "Open **Having trouble\?** at the bottom of any step for its log and **Save a troubleshooting report**.",
