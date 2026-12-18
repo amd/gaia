@@ -735,9 +735,10 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     // dropping the template too would leave the model with no protocol at all.
     const bool willSendTools = cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
 
-    // The prose list helps a full model weigh tools before calling one (Python
-    // keeps it too); a compact model re-reads it every step for little gain.
-    std::string toolsDesc = willSendTools && cfg.compactFeatures() ? std::string() : tools_.formatForPrompt();
+    // When the schemas are sent they already describe every listed tool, so the
+    // prose copy would only restate them at every step. Without schemas the
+    // prose list is the only tool protocol there is, so it stays.
+    std::string toolsDesc = willSendTools ? std::string() : tools_.formatForPrompt();
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }

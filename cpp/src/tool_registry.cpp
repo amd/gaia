@@ -280,10 +280,34 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
     return result;
 }
 
+bool ToolRegistry::setListed(const std::string& name, bool listed) {
+    auto it = tools_.find(name);
+    if (it == tools_.end()) return false;
+    it->second.listed = listed;
+    return true;
+}
+
+bool ToolRegistry::isListed(const std::string& name) const {
+    const ToolInfo* tool = findTool(name);
+    return tool && tool->listed;
+}
+
+json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
+    // A tool that is already listed needs no detour: the model can call it
+    // directly, and saying so keeps one route per tool rather than two. An
+    // unknown name falls through to executeTool, which names it as missing.
+    if (tools_.count(name) && findTool(name)->listed) {
+        return json{{"status", "error"},
+                    {"error", "Tool '" + name + "' is already in your tool list: call it directly, not through call_tool."},
+                    {"executed", false}};
+    }
+    return executeTool(name, args);
+}
+
 std::string ToolRegistry::formatForPrompt() const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
         oss << "- " << name << "(";
 
         bool first = true;
@@ -320,7 +344,7 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 json ToolRegistry::buildOpenAiToolSchemas() const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || !tool.listed) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(

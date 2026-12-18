@@ -6295,12 +6295,17 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
-    const std::string prompt =
-        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
-    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
-    ASSERT_NE(toolsPos, std::string::npos);
-    EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
-    EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
+    const json body = json::parse(mock().receivedBodies().back());
+    const std::string prompt = body["messages"][0]["content"].get<std::string>();
+    // The full tier lists the extra tools in its schemas; the prose copy that
+    // used to restate them is gone whenever schemas are sent.
+    EXPECT_EQ(prompt.find("==== AVAILABLE TOOLS ===="), std::string::npos);
+    std::set<std::string> offered;
+    for (const auto& tool : body.value("tools", json::array())) {
+        offered.insert(tool["function"].value("name", ""));
+    }
+    EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
+    EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
 }
 
 // ---- The settings file's role ----

@@ -2559,9 +2559,11 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
     EXPECT_TRUE(has(toolNamesIn(fullBody), "generate_image"));
     EXPECT_TRUE(has(toolNamesIn(fullBody), "list_sd_models"));
-    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // Native schemas carry the list now, on this tier too: the prose copy would
+    // only restate them. The tier still widens which tools are listed at all.
+    EXPECT_EQ(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
-    EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
+    EXPECT_GT(fullBody.dump().size(), compactBody.dump().size());
 }
 
 TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {
