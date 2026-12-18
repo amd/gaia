@@ -10,12 +10,18 @@ Sits in front of Lemonade like evaluate/fake_pc_proxy.py (same fake small PC), b
   student as loaded, so GAIA keeps the student's prompt, tools and thinking schedule
   while nothing touches the local GPU.
 
+With --handoff the real student is loaded and answers the first k replies of each user
+turn, then the teacher takes over; every recorded row says which one answered ("by").
+The student's own load, unload and health calls then pass through untouched.
+
 usage: record_proxy.py --listen PORT --upstream LEMONADE_URL --record calls.jsonl \
     --teacher TEACHER_MODEL_ID [--student Qwen3.5-2B-GGUF] [--tag TAG] \
-    [--teacher-url OTHER_LEMONADE_URL]  (its key is read from FT_TEACHER_KEY)
+    [--teacher-url OTHER_LEMONADE_URL]  (its key is read from FT_TEACHER_KEY) \
+    [--handoff 1,2,4,7,999,999]
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -84,6 +90,51 @@ def merge_stream(raw: bytes) -> dict:
     return msg
 
 
+def text_of(content) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return ""
+
+
+def handoff_plan(messages: list, choices: list, salt: str = "") -> tuple:
+    """(step, k) for one call: student for a turn's first k replies, then teacher.
+
+    step counts the assistant replies since the last user message. k is fixed per turn by
+    a hash of that message, so every call of a turn agrees with no state in the proxy.
+    """
+    users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
+    if not users:
+        return 0, choices[0]
+    last = users[-1]
+    step = sum(1 for m in messages[last + 1 :] if m.get("role") == "assistant")
+    key = f"{salt}|{len(users)}|{text_of(messages[last].get('content'))}"
+    digest = int(hashlib.sha256(key.encode("utf-8")).hexdigest(), 16)
+    return step, choices[digest % len(choices)]
+
+
+def who_answers(messages: list, handoff: list, salt: str) -> tuple:
+    """("student" or "teacher", step, k) for one of the student's chat calls."""
+    if not handoff:
+        return "teacher", None, None
+    step, k = handoff_plan(messages, handoff, salt)
+    return ("student" if step < k else "teacher"), step, k
+
+
+def parse_handoff(spec: str) -> list:
+    """--handoff's comma list of k values; empty means the teacher answers every call."""
+    try:
+        ks = [int(x) for x in spec.split(",") if x.strip()]
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(
+            f"--handoff wants comma-separated integers such as 1,2,4,999, got {spec!r}"
+        ) from e
+    if any(k < 0 for k in ks):
+        raise argparse.ArgumentTypeError(f"--handoff values must be >= 0, got {spec!r}")
+    return ks
+
+
 def to_teacher(req: dict, teacher: str) -> dict:
     """The student's chat request, re-addressed to the teacher."""
     out = dict(req, model=teacher)
@@ -116,13 +167,27 @@ def reply_of(raw: bytes, streamed: bool) -> dict:
     return dict(ch["message"], finish_reason=ch.get("finish_reason"))
 
 
-def record_row(req: dict, reply: dict, status: int, t0: float, secs: float, tag: str):
+def record_row(
+    req: dict,
+    reply: dict,
+    status: int,
+    t0: float,
+    secs: float,
+    tag: str,
+    *,
+    by: str,
+    step=None,
+    handoff_k=None,
+):
     """One JSONL row: the student's request (teacher-only fields dropped) and the reply."""
     return {
         "t": t0,
         "secs": round(secs, 2),
         "status": status,
         "tag": tag,
+        "by": by,
+        "step": step,
+        "handoff_k": handoff_k,
         "request": {k: req[k] for k in RECORDED_FIELDS if k in req},
         "reply": reply,
     }
@@ -187,26 +252,35 @@ def make_handler(a):
                     req = json.loads(body)
                 except ValueError:
                     req = None
-            if route.endswith("/load") and req and req.get("model_name") == a.student:
+            fake_student = not a.handoff
+            if (
+                fake_student
+                and route.endswith("/load")
+                and req
+                and req.get("model_name") == a.student
+            ):
                 return self._send_json(
                     200,
                     {"status": "success", "message": f"{a.student} (teacher-backed)"},
                 )
             if (
-                route.endswith("/unload")
+                fake_student
+                and route.endswith("/unload")
                 and req
-                and req.get("model_name")
-                in (
-                    a.student,
-                    None,
-                )
+                and req.get("model_name") in (a.student, None)
             ):
                 return self._send_json(200, {"status": "success"})
-            teach = bool(
+            record = bool(
                 route.endswith("/chat/completions")
                 and req
                 and req.get("model") == a.student
             )
+            by = step = handoff_k = None
+            if record:
+                by, step, handoff_k = who_answers(
+                    req.get("messages") or [], a.handoff, a.tag
+                )
+            teach = by == "teacher"
             if teach:
                 body = json.dumps(to_teacher(req, a.teacher)).encode()
             headers = {
@@ -228,7 +302,7 @@ def make_handler(a):
                 stream=True,
                 timeout=(10, 3600),
             )
-            if route.endswith("/health") and r.status_code == 200:
+            if fake_student and route.endswith("/health") and r.status_code == 200:
                 info = r.json()
                 info.setdefault("all_models_loaded", []).insert(0, fake_health)
                 info["model_loaded"] = a.student
@@ -246,12 +320,12 @@ def make_handler(a):
             raw = b""
             for chunk in r.iter_content(chunk_size=None):
                 if chunk:
-                    if teach:
+                    if record:
                         raw += chunk
                     self.wfile.write(f"{len(chunk):X}\r\n".encode() + chunk + b"\r\n")
                     self.wfile.flush()
             self.wfile.write(b"0\r\n\r\n")
-            if teach:
+            if record:
                 row = record_row(
                     req,
                     reply_of(raw, bool(req.get("stream"))),
@@ -259,6 +333,9 @@ def make_handler(a):
                     t0,
                     time.time() - t0,
                     self.headers.get("X-Record-Tag") or a.tag,
+                    by=by,
+                    step=step,
+                    handoff_k=handoff_k,
                 )
                 with LOCK, open(a.record, "a", encoding="utf-8") as f:
                     f.write(json.dumps(row) + "\n")
@@ -287,6 +364,13 @@ def main():
     )
     ap.add_argument("--record", required=True)
     ap.add_argument("--tag", default="")
+    ap.add_argument(
+        "--handoff",
+        type=parse_handoff,
+        default=[],
+        help="comma list of k: the loaded student answers a turn's first k replies, "
+        "then the teacher takes over (999 = student only); k is picked per turn",
+    )
     ap.add_argument("--ctx", type=int, default=65536)
     ap.add_argument("--ram", type=float, default=8.0)
     ap.add_argument("--carve-out", type=float, default=2.0)
@@ -295,7 +379,8 @@ def main():
     teacher_target(a.upstream, "", {}, a.teacher_url, a.teacher_key)
     server = ThreadingHTTPServer(("127.0.0.1", a.listen), make_handler(a))
     print(
-        f"recording {a.student} -> {a.teacher} on :{a.listen}, to {a.record}",
+        f"recording {a.student} -> {a.teacher} on :{a.listen}, to {a.record}"
+        + (f", handoff after {a.handoff}" if a.handoff else ""),
         flush=True,
     )
     server.serve_forever()

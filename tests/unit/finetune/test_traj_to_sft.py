@@ -152,3 +152,90 @@ def test_cli_writes_only_kept_rows(tmp_path):
     rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
     assert [r["scenario"] for r in rows] == ["ok"]
     assert "kept 1 calls from 1 scenarios" in res.stdout
+
+
+def _cand(by, scenario="sc", turn=1, path="calls.jsonl", step=0):
+    row = {"messages": [{"role": "user", "content": str(step)}], "scenario": scenario}
+    return path, by, dict(row, turn=turn)
+
+
+def _select(t2s, cands, max_self_steps=10):
+    rows, why = t2s.select(cands, max_self_steps)
+    return [r["kind"] for r in rows], dict(why)
+
+
+def test_select_rows_without_by_are_teacher(t2s):
+    assert _select(t2s, [_cand(None), _cand(None)]) == (["teacher", "teacher"], {})
+
+
+def test_select_keeps_only_the_teachers_replies_after_a_handoff(t2s):
+    cands = [
+        _cand("student", step=0),
+        _cand("student", step=1),
+        _cand("teacher", step=2),
+    ]
+    kinds, why = _select(t2s, cands)
+    assert kinds == ["correct"]
+    assert why == {"student reply before handoff": 2}
+
+
+def test_select_a_turn_the_teacher_answered_alone_is_teacher(t2s):
+    assert _select(t2s, [_cand("teacher"), _cand("teacher")]) == (
+        ["teacher", "teacher"],
+        {},
+    )
+
+
+def test_select_keeps_a_short_student_only_turn_whole(t2s):
+    cands = [_cand("student", step=s) for s in range(3)]
+    assert _select(t2s, cands, max_self_steps=3) == (["self"] * 3, {})
+
+
+def test_select_drops_a_student_only_turn_longer_than_the_limit(t2s):
+    cands = [_cand("student", step=s) for s in range(4)]
+    assert _select(t2s, cands, max_self_steps=3) == (
+        [],
+        {"student-only turn too long": 4},
+    )
+
+
+def test_select_judges_each_turn_and_calls_file_separately(t2s):
+    cands = [
+        _cand("student", turn=1),
+        _cand("teacher", turn=2),
+        _cand("student", turn=2),
+        _cand("student", turn=2, path="other.jsonl"),
+    ]
+    kinds, why = _select(t2s, cands)
+    assert kinds == ["self", "correct", "self"]
+    assert why == {"student reply before handoff": 1}
+
+
+def test_cli_labels_a_handoff_turn(tmp_path):
+    card = _scorecard(tmp_path / "s.json", [("ok", "alpha", True)])
+    calls = tmp_path / "calls.jsonl"
+    calls.write_text(
+        "".join(
+            json.dumps(dict(_call("alpha", REPLY), by=by)) + "\n"
+            for by in ("student", "teacher")
+        ),
+        encoding="utf-8",
+    )
+    out = tmp_path / "train.jsonl"
+    res = subprocess.run(
+        [
+            sys.executable,
+            str(FINETUNE / "record" / "traj_to_sft.py"),
+            str(out),
+            "--calls",
+            str(calls),
+            "--scorecards",
+            str(card),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert [r["kind"] for r in rows] == ["correct"]
+    assert "student reply before handoff" in res.stdout

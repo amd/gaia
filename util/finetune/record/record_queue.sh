@@ -6,6 +6,8 @@
 # student on a fake small PC, record_proxy.py answers its chat calls with FT_TEACHER, and
 # the eval judge scores each turn. One proxy and one calls file per round; aborts if any
 # local model other than the embedder loads, since the student must never touch the GPU.
+# With FT_HANDOFF set (e.g. 1,2,4,7,999,999) the untuned student loads and answers each
+# turn's first k replies before the teacher takes over, so the student may load too.
 # Windows (Git Bash) only: it reads free RAM and stops the proxy through PowerShell.
 # usage: bash record_queue.sh ROUND [CATEGORY ...]
 #   output: $FT_WORK/traj/rROUND.calls.jsonl and rROUND.scorecards.txt
@@ -28,15 +30,20 @@ free_gb() { powershell -NoProfile -Command "[math]::Round((Get-CimInstance Win32
 # A cloud teacher (provider.accounts/...) also logs loads under its provider name.
 CLOUD=$FT_TEACHER
 case "$FT_TEACHER" in *.*/*) CLOUD=${FT_TEACHER%%.*} ;; esac
+ALLOWED=(-e embeddinggemma -e "$FT_TEACHER" -e "$CLOUD")
+if [ -n "$FT_HANDOFF" ]; then
+  ALLOWED+=(-e "$FT_STUDENT")
+  ft_load_condition base > /dev/null || exit 3
+fi
 local_loads() {
   tail -n +$((MARK + 1)) "$LOG" | grep "Ensuring model loaded\|Loading model" \
-    | grep -v -F -e embeddinggemma -e "$FT_TEACHER" -e "$CLOUD"
+    | grep -v -F "${ALLOWED[@]}"
 }
 
 kill_proxy
 "$FT_PYTHON" -u "$FT_HOME/record/record_proxy.py" --listen "$FT_RECORD_PORT" --upstream "$FT_LEMONADE_URL" \
   --record "$T/r$R.calls.jsonl" --tag "r$R" --student "$FT_STUDENT" --teacher "$FT_TEACHER" \
-  ${FT_TEACHER_URL:+--teacher-url "$FT_TEACHER_URL"} --ctx "$FT_CTX" --ram "$FT_FAKE_RAM_GB" --carve-out "$FT_FAKE_CARVE_OUT_GB" > "$T/r$R.proxy.log" 2>&1 &
+  ${FT_TEACHER_URL:+--teacher-url "$FT_TEACHER_URL"} ${FT_HANDOFF:+--handoff "$FT_HANDOFF"} --ctx "$FT_CTX" --ram "$FT_FAKE_RAM_GB" --carve-out "$FT_FAKE_CARVE_OUT_GB" > "$T/r$R.proxy.log" 2>&1 &
 sleep 4
 MARK=$(wc -l < "$LOG")
 for cat in $CATS; do

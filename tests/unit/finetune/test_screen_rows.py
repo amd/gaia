@@ -105,3 +105,78 @@ def test_cli_fails_when_nothing_is_kept(tmp_path):
     )
     assert run.returncode == 1
     assert not out.exists()
+
+
+def _calls(*names):
+    return {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"type": "function", "function": {"name": n, "arguments": {}}}
+            for n in names
+        ],
+    }
+
+
+FAILED = '{"error": "File not found: data.csv"}'
+OK = '{"rows": 42}'
+
+
+def _screen(sr, tmp_path, rows):
+    path = tmp_path / "rows.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    kept, counts = sr.screen([str(path)])
+    return [len(r["messages"]) for r in kept], counts
+
+
+@pytest.mark.parametrize(
+    "content,bad",
+    [
+        (FAILED, True),
+        ('{"exit_code": 2, "stdout": ""}', True),
+        ('{"exit_code": 0, "stdout": "Traceback (most recent call last):\\n"}', True),
+        ("Traceback (most recent call last):\n  File ...", True),
+        ([{"type": "text", "text": FAILED}], True),
+        (OK, False),
+        ('{"exit_code": 0, "stdout": "done", "error": null}', False),
+        ("42 rows", False),
+    ],
+)
+def test_failed_reads_a_tool_result(sr, content, bad):
+    assert sr.failed(content) is bad
+
+
+def test_drops_a_call_that_all_failed_and_keeps_the_recovery(sr, tmp_path):
+    first = _row(_calls("read_file"))
+    recovery = _row(_calls("read_file"), _tool(FAILED), _calls("list_dir"))
+    answer = _row(
+        _calls("read_file"),
+        _tool(FAILED),
+        _calls("list_dir"),
+        _tool(OK),
+        _answer("There are 42 rows."),
+    )
+    kept, counts = _screen(sr, tmp_path, [first, recovery, answer])
+    assert kept == [5, 7]
+    assert counts["every tool call failed"] == 1
+
+
+def test_keeps_a_call_that_only_partly_failed(sr, tmp_path):
+    call = _row(_calls("read_file", "list_dir"))
+    answer = _row(
+        _calls("read_file", "list_dir"),
+        _tool(FAILED),
+        _tool(OK),
+        _answer("There are 42 rows."),
+    )
+    kept, counts = _screen(sr, tmp_path, [call, answer])
+    assert kept == [3, 6]
+    assert "every tool call failed" not in counts
+
+
+def test_judges_a_call_only_by_its_own_trajectory(sr, tmp_path):
+    ours = _row(_calls("read_file"))
+    other_run = _row(_calls("list_dir"), _tool(FAILED), _answer("No file."))
+    kept, counts = _screen(sr, tmp_path, [ours, other_run])
+    assert kept == [3, 5]
+    assert counts["tool calls not judged: no later row"] == 1

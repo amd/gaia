@@ -9,7 +9,13 @@ follow their turn). Calls that match no turn, or a failed turn, are dropped.
 
 usage: traj_to_sft.py OUT.jsonl --calls a.jsonl [b.jsonl ...] --scorecards s1.json [s2.json ...]
 Each row: {"messages": [..., reply], "tools": [...], "enable_thinking": bool,
-           "scenario": id, "turn": n}
+           "scenario": id, "turn": n, "kind": "teacher" | "correct" | "self"}
+
+Calls from a handoff recording (record_proxy.py --handoff) say who answered ("by"). In a
+passed turn the teacher took over, only the teacher's replies are kept ("correct": it
+recovers from where the student left things). A passed turn the student finished alone
+is kept whole ("self") unless it ran longer than --max-self-steps replies. Calls with no
+"by" come from a teacher-only recording ("teacher").
 """
 
 import argparse
@@ -104,28 +110,62 @@ def to_row(call, idx, max_reasoning_chars):
     return row, None
 
 
+def select(cands, max_self_steps):
+    """Apply the handoff rules to (calls file, by, row) of passed turns.
+
+    Returns the kept rows, each with its "kind", and a Counter of why the rest dropped.
+    """
+    turns = {}
+    for path, by, row in cands:
+        turns.setdefault((path, row["scenario"], row["turn"]), []).append(by)
+    kept, why = [], Counter()
+    for path, by, row in cands:
+        bys = turns[(path, row["scenario"], row["turn"])]
+        if by is None:
+            kind = "teacher"
+        elif "teacher" in bys:
+            if by == "student":
+                why["student reply before handoff"] += 1
+                continue
+            kind = "correct" if "student" in bys else "teacher"
+        elif len(bys) > max_self_steps:
+            why["student-only turn too long"] += 1
+            continue
+        else:
+            kind = "self"
+        kept.append(dict(row, kind=kind))
+    return kept, why
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("out")
     ap.add_argument("--calls", nargs="+", required=True)
     ap.add_argument("--scorecards", nargs="+", required=True)
     ap.add_argument("--max-reasoning-chars", type=int, default=4000)
+    ap.add_argument("--max-self-steps", type=int, default=10)
     a = ap.parse_args()
     idx = turn_index(a.scorecards)
     why = Counter()
-    kept_by = Counter()
+    cands = []
+    for path in a.calls:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                call = json.loads(line)
+                row, reason = to_row(call, idx, a.max_reasoning_chars)
+                if row is None:
+                    why[reason] += 1
+                    continue
+                cands.append((path, call.get("by"), row))
+    rows, dropped = select(cands, a.max_self_steps)
+    why.update(dropped)
     with open(a.out, "w", encoding="utf-8") as out:
-        for path in a.calls:
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    row, reason = to_row(json.loads(line), idx, a.max_reasoning_chars)
-                    if row is None:
-                        why[reason] += 1
-                        continue
-                    out.write(json.dumps(row) + "\n")
-                    kept_by[row["scenario"]] += 1
+        for row in rows:
+            out.write(json.dumps(row) + "\n")
+    kept_by = Counter(row["scenario"] for row in rows)
+    kinds = Counter(row["kind"] for row in rows)
     print(
-        f"kept {sum(kept_by.values())} calls from {len(kept_by)} scenarios; "
+        f"kept {len(rows)} calls from {len(kept_by)} scenarios; kinds {dict(kinds)}; "
         f"dropped {dict(why)}"
     )
 

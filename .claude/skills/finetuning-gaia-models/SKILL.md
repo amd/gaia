@@ -55,6 +55,9 @@ other.
 2. Scenarios for those failure types, each checked against its own fixtures.
 3. Record with `record/record_queue.sh`. A local teacher needs the GPU; either kind of
    teacher waits for the eval lock.
+   Prefer handoff recording to teacher-only (`FT_HANDOFF`, see the README): the untuned
+   student starts each turn and the teacher takes over, so the rows show recovering from
+   the student's own state. It loads the student, so it runs under the lock.
 4. Convert with `record/traj_to_sft.py`, merge and screen with `record/screen_rows.py`,
    verify with `record/check_template.py`. Read what the teacher failed: its misses show
    what even a strong model gets wrong, and only passed turns are kept.
@@ -68,6 +71,15 @@ other.
    under the lock, on the same build the data was recorded on.
 8. Read the result's traces, not only the totals (next section). Then decide what the next data
    set needs.
+
+## What handoff data has measured
+
+On ai-pc-evals everyday (30 tasks, three runs each) the handoff-trained adapter averaged 9.7
+passes against 10.3 for the untuned 2B: level, within run-to-run spread. The earlier
+teacher-only adapter scored 4 of 30. So handoff recording avoids the harm teacher-only data
+did, but has not yet produced a gain.
+Treat a new handoff adapter as unproven until it beats the untuned model across three
+runs.
 
 ## Reading a result
 

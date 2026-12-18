@@ -38,7 +38,8 @@ env.sh     settings every script sources
   `.claude/skills/finetuning-gaia-models/SKILL.md` lists the traps earlier runs hit.
 - While recording, the student never loads: the proxy answers its calls with the teacher,
   and `record_queue.sh` aborts if any local model other than the teacher loads. A local
-  teacher uses the GPU, so run that recording under `hold_lock.py` too.
+  teacher uses the GPU, so run that recording under `hold_lock.py` too. Handoff
+  recording (below) loads the student, so it always needs the lock.
 
 ## Prerequisites
 
@@ -83,8 +84,30 @@ python util/finetune/record/check_template.py template.jinja train.jsonl
 ```
 
 `screen_rows.py` merges several rounds and drops duplicates, rows whose conversation holds
-a shell command the harness refused for want of approval, and final answers that claim a
-check no tool call in that turn made. It prints how many rows each rule dropped.
+a shell command the harness refused for want of approval, final answers that claim a
+check no tool call in that turn made, and replies whose tool calls all failed (a row that
+recovers from a failure stays). It prints how many rows each rule dropped.
+
+**Handoff recording.** Instead of the teacher answering everything, the untuned student
+gives each turn's first k replies and the teacher takes over from where it left things.
+k is picked per turn from `FT_HANDOFF`; 999 lets the student finish alone.
+
+```bash
+export FT_HANDOFF=1,2,4,7,999,999
+python util/finetune/evaluate/hold_lock.py rec1 -- bash util/finetune/record/record_queue.sh 1
+python util/finetune/record/traj_to_sft.py r1.jsonl --calls $FT_WORK/traj/r1.calls.jsonl \
+  --scorecards $(sed 's#$#/scorecard.json#' $FT_WORK/traj/r1.scorecards.txt)
+python util/finetune/record/screen_rows.py train.jsonl r1.jsonl
+```
+
+Then check the template and train as below. In a passed turn the teacher took over,
+`traj_to_sft.py` keeps only the teacher's replies; a passed turn the student finished
+alone is kept whole if it took at most `--max-self-steps` (10) replies.
+
+On ai-pc-evals everyday (30 tasks, three runs each) the handoff-trained adapter averaged 9.7
+passes against 10.3 for the untuned 2B: level, within run-to-run spread. The earlier
+teacher-only adapter scored 4 of 30. So handoff recording avoids the harm teacher-only data
+did, but has not yet produced a gain.
 
 **3. Train.** One unattended run: create a pod, train, download the adapter, terminate.
 Extra arguments go to `ft_train_unsloth.py` (`--epochs`, `--lr`, `--rank`, `--max-len`).
@@ -135,6 +158,7 @@ All of them live in `env.sh`. Set any of them in the environment to override.
 | `FT_TEACHER` | **required** (record) | Lemonade model id that answers for the student |
 | `FT_TEACHER_URL` | unset | Another Lemonade's `/api/v1` that serves the teacher, when `FT_LEMONADE_URL` doesn't |
 | `FT_TEACHER_KEY` | unset | That Lemonade's API key; required with `FT_TEACHER_URL`, never written to disk |
+| `FT_HANDOFF` | unset | Handoff recording: comma list of k, e.g. `1,2,4,7,999,999` |
 | `FT_CTX` | `65536` | Context window the student loads with |
 | `FT_GAIACPP` | `gaiacpp` on PATH | Harness binary for record and evaluate |
 | `FT_CLAUDE_EXE` | `claude` on PATH | Eval driver and judge |
