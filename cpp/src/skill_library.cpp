@@ -640,15 +640,21 @@ void SkillLibrary::refresh() {
     }
 }
 
-std::string SkillLibrary::toolsNotice(const Skill& skill) const {
-    // Skills name the Python agent's tools; these do the same job here under another name.
+namespace {
+// Skills name the Python agent's tools; these do the same job here under another name.
+bool renamedHere(const std::string& tool) {
     static const std::set<std::string> kRenamed = {
         "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
         "run_python", "search_web", "fetch_page", "search_code_index"};
+    return kRenamed.count(tool) > 0;
+}
+}  // namespace
+
+std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
     if (registry_) {
         for (const auto& tool : skill.gaia.toolsRequired) {
-            if (kRenamed.count(tool) || registry_->hasTool(tool)) continue;
+            if (renamedHere(tool) || registry_->hasTool(tool)) continue;
             names += (names.empty() ? "" : ", ") + tool;
         }
     }
@@ -664,10 +670,23 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
            "terminal app.";
 }
 
-bool SkillLibrary::needsWithheldTool(const Skill& skill) const {
+std::string SkillLibrary::cannotOffer(const Skill& skill) const {
+    const auto& needed = skill.gaia.toolsRequired;
+    if (!registry_ || needed.empty()) return "";
     // Listed, it would only cost a failed load.
-    return registry_ && std::any_of(skill.gaia.toolsRequired.begin(), skill.gaia.toolsRequired.end(),
-                                    [this](const std::string& tool) { return registry_->isWithheld(tool); });
+    for (const auto& tool : needed) {
+        if (registry_->isWithheld(tool) || (registry_->hasTool(tool) && !registry_->isEnabled(tool))) {
+            return "it needs " + tool + ", which this model is not offered";
+        }
+    }
+    if (!hideUnrunnable_) return "";
+    const bool runsAny = std::any_of(needed.begin(), needed.end(), [this](const std::string& tool) {
+        return renamedHere(tool) || registry_->hasTool(tool);
+    });
+    if (runsAny) return "";
+    std::string names;
+    for (const auto& tool : needed) names += (names.empty() ? "" : ", ") + tool;
+    return "it needs " + names + ", and this agent has none of them";
 }
 
 std::string SkillLibrary::renderPrompt() const {
@@ -678,7 +697,7 @@ std::string SkillLibrary::renderPrompt() const {
             return r.label == skill.root && r.listed;
         });
         if (!listed) continue;
-        if (needsWithheldTool(skill)) continue;
+        if (!cannotOffer(skill).empty()) continue;
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
@@ -748,7 +767,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
-            if (needsWithheldTool(s)) continue;
+            if (!cannotOffer(s).empty()) continue;
             items.push_back({{"name", name},
                              {"description", s.description},
                              {"root", s.root},
@@ -777,6 +796,13 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
+        }
+        const std::string why = cannotOffer(s);
+        if (!why.empty()) {
+            return json{{"status", "error"},
+                        {"error", "The " + s.name + " skill can't be used here: " + why +
+                                      ". Do the task with the tools you have, and don't call another tool "
+                                      "in place of a missing one."}};
         }
         if (!s.directory().empty()) {
             std::lock_guard<std::mutex> lock(loadedMutex_);

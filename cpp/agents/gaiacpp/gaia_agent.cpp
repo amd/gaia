@@ -2003,6 +2003,7 @@ void GaiaAgent::onTurnStart() {
     }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
+    if (skills_) skills_->setHideUnrunnable(compact);
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
     const bool memOff = memoryOff();
     const bool memPrivate = memoryPrivate();

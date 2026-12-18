@@ -5437,6 +5437,48 @@ TEST(GaiaAgentTest, NewlyInstalledSkillIsDiscoveredOnTheNextTurn) {
     EXPECT_NE(loaded.value("instructions", "").find("FRESH_OK"), std::string::npos) << loaded.dump();
 }
 
+// A compact model is never shown a skill it can run none of the tools for; a full model still is,
+// and reads which tools are missing when it loads it.
+TEST(GaiaAgentTest, ACompactModelIsNotOfferedASkillItCannotRun) {
+    Workdir w;
+    Workdir home;
+    auto putHome = [](const std::string& v) {
+#ifdef _WIN32
+        _putenv_s("GAIA_HOME", v.c_str());
+#else
+        if (!v.empty()) setenv("GAIA_HOME", v.c_str(), 1);
+        else unsetenv("GAIA_HOME");
+#endif
+    };
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    putHome(home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        decltype(putHome) fn;
+        ~RestoreEnv() { fn(prev); }
+    } restore{prevHome, putHome};
+    const fs::path skillDir = home.path / "skills" / "table-math";
+    fs::create_directories(skillDir);
+    std::ofstream(skillDir / "SKILL.md") << "---\nname: table-math\ndescription: Sum columns in tables.\nmetadata:\n"
+                                            "  gaia:\n    tools_required:\n      - create_table\n      - query_data\n"
+                                            "---\n\nMake a table.\n";
+
+    const auto promptFor = [&](const std::string& model) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Done."));
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = model;
+        GaiaAgent agent(cfg, o);
+        agent.processQuery("Total the amount column in sales.csv.");
+        const auto bodies = mock.receivedBodies();
+        return bodies.empty() ? std::string() : bodies[0];
+    };
+    EXPECT_EQ(promptFor("Gemma-4-E4B-it-GGUF").find("table-math"), std::string::npos);
+    EXPECT_NE(promptFor("Qwen4-35B-A3B-GGUF").find("table-math"), std::string::npos);
+}
+
 namespace {
 // Keeps every step list the agent shows.
 class PlanConsole : public SilentConsole {

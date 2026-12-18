@@ -177,6 +177,53 @@ TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
     EXPECT_EQ(listed[0]["name"], "notes");
 }
 
+// A tool switched off for this model counts as withheld. A compact model is also never offered a skill
+// it can run none of the tools for: it improvised one, calling create_automation to make a table.
+TEST(SkillLibraryTest, ASkillThisModelCannotRunIsNeitherListedNorLoaded) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::vector<std::string>& tools) {
+        std::string req;
+        for (const auto& tool : tools) req += "      - " + tool + "\n";
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: A skill.\nmetadata:\n  gaia:\n    tools_required:\n" + req +
+                  "---\n\nCall them.\n");
+    };
+    skill("data-explore", {"create_table", "query_data"});
+    skill("file-ops", {"file_read", "get_file_info"});
+    skill("notes", {"remember"});
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("file_read", "Read.", [](const json&) { return json{}; });
+    reg.registerTool("remember", "Remember.", [](const json&) { return json{}; });
+
+    const auto listedNames = [&] {
+        std::set<std::string> names;
+        const json listed = reg.executeTool("list_skills", json::object());
+        for (const auto& s : listed["skills"]) names.insert(s["name"].get<std::string>());
+        return names;
+    };
+    EXPECT_EQ(listedNames(), (std::set<std::string>{"data-explore", "file-ops", "notes"}))
+        << "a full model reads which tools are missing";
+
+    reg.setEnabled("remember", false);
+    EXPECT_EQ(listedNames(), (std::set<std::string>{"data-explore", "file-ops"}));
+    const json off = reg.executeTool("load_skill", json{{"name", "notes"}});
+    EXPECT_EQ(off["status"], "error") << off.dump();
+    EXPECT_NE(off.value("error", "").find("remember"), std::string::npos) << off.dump();
+
+    lib.setHideUnrunnable(true);
+    EXPECT_EQ(listedNames(), (std::set<std::string>{"file-ops"})) << "it can still run file_read";
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("data-explore"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("file-ops"), std::string::npos) << prompt;
+    const json none = reg.executeTool("load_skill", json{{"name", "data-explore"}});
+    EXPECT_EQ(none["status"], "error") << none.dump();
+    EXPECT_NE(none.value("error", "").find("create_table, query_data"), std::string::npos) << none.dump();
+    EXPECT_NE(none.value("error", "").find("don't call another tool"), std::string::npos) << none.dump();
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "file-ops"}})["status"], "success");
+}
+
 TEST(SkillLibraryTest, NoSkillsMeansNoCatalog) {
     TempTree t;
     SkillLibrary lib({t.root("user", "missing-dir")});
