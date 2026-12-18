@@ -7260,7 +7260,11 @@ def handle_config_command(args):
         sys.exit(1)
 
     # Before the load: this is how an unreadable saved value gets fixed.
-    if action == "set" and args.key in ("harness_mode", "harness_parts"):
+    if action == "set" and args.key in (
+        "harness_mode",
+        "harness_parts",
+        "harness_switches",
+    ):
         _set_features(args.key, args.value, path, config_file)
         return
 
@@ -7337,14 +7341,14 @@ def handle_config_command(args):
 
 
 def _set_features(key, value, path, config_file) -> None:
-    """``gaia config set harness_mode|harness_parts``, even over an unreadable saved value."""
+    """``gaia config set harness_mode|harness_parts|harness_switches``, even over an unreadable saved value."""
     from gaia import harness_modes
     from gaia.config import GaiaConfig, GaiaConfigError
 
-    other = "harness_parts" if key == "harness_mode" else "harness_mode"
     check = {
         "harness_mode": harness_modes.validate_mode,
         "harness_parts": harness_modes.validate_parts,
+        "harness_switches": harness_modes.validate_switches,
     }
     dropped = []
     try:
@@ -7354,11 +7358,13 @@ def _set_features(key, value, path, config_file) -> None:
 
         def mutate(doc: dict) -> None:
             doc[key] = stored
-            if other in doc:
+            for other in check:
+                if other == key or other not in doc:
+                    continue
                 try:
                     check[other](doc[other])
                 except ValueError:
-                    dropped.append(doc.pop(other))
+                    dropped.append((other, doc.pop(other)))
 
         GaiaConfig.edit_doc(mutate, path)
     except GaiaConfigError as e:
@@ -7367,8 +7373,8 @@ def _set_features(key, value, path, config_file) -> None:
     print(
         f"✅ Set {key} = {stored if stored not in (None, {}) else 'automatic' if key == 'harness_mode' else stored}"
     )
-    if dropped:
-        print(f"   Removed {other}, which could not be read: {dropped[0]!r}")
+    for other, value in dropped:
+        print(f"   Removed {other}, which could not be read: {value!r}")
     print(f"   Saved to {config_file}")
 
 

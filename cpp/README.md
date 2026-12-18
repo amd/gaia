@@ -201,6 +201,8 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
+| `GAIA_COMPUTER_MCP` | gaiacpp | - | Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use server it starts, which will not serve without it |
+| `GAIA_COMPUTER_USE_CLI` | gaiacpp | the `gaia` beside gaiacpp, else on `PATH` | The `gaia` program `--computer-use` starts as `gaia mcp computer` |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library, gaiacpp | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |

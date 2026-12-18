@@ -2147,7 +2147,16 @@ json mcpToolResultForModel(const json& result) {
     } else {
         out["content"] = text;
     }
-    if (result.contains("structuredContent")) out["structuredContent"] = result["structuredContent"];
+    if (!result.contains("structuredContent")) return out;
+    // A server sends structured content again as text, often indented: the model reads it once.
+    const json& structured = result["structuredContent"];
+    const json said = json::parse(text, nullptr, false);
+    const bool wrapped = structured.is_object() && structured.size() == 1 && structured.contains("result");
+    if (!said.is_discarded() && said.is_structured() && (said == structured || (wrapped && said == structured["result"]))) {
+        out[out.contains("error") ? "error" : "content"] = said.dump(-1, ' ', false, json::error_handler_t::replace);
+        return out;
+    }
+    out["structuredContent"] = structured;
     return out;
 }
 

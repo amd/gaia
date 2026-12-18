@@ -467,3 +467,101 @@ func TestTextTwinsMapBothWays(t *testing.T) {
 		}
 	}
 }
+
+// The table's switches: off by default, no part of any mode.
+func TestHarnessSwitchesAreParsedAndBelongToNoMode(t *testing.T) {
+	want := []HarnessSwitch{{ID: "computer_use", AppliesTo: []string{"gaiacpp"}, GaiacppFlagsWhenOn: []string{"--computer-use"}}}
+	if got := HarnessSwitches(); !reflect.DeepEqual(got, want) {
+		t.Fatalf("HarnessSwitches() = %+v, want %+v", got, want)
+	}
+	for _, sw := range HarnessSwitches() {
+		if _, isPart := HarnessPartNamed(sw.ID); isPart {
+			t.Errorf("switch %s is also a part", sw.ID)
+		}
+		for _, mode := range HarnessModes() {
+			parts, err := ModeHarnessParts(mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, set := parts[sw.ID]; set {
+				t.Errorf("mode %s sets the switch %s", mode, sw.ID)
+			}
+		}
+	}
+}
+
+// A table from before switches existed still parses; a switch named like a part does not.
+func TestParseHarnessModesChecksSwitchIDs(t *testing.T) {
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(harnessModesJSON, &doc); err != nil {
+		t.Fatal(err)
+	}
+	with := func(switches string) []byte {
+		if switches == "" {
+			delete(doc, "switches")
+		} else {
+			doc["switches"] = json.RawMessage(switches)
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	if table, err := parseHarnessModes(with("")); err != nil || len(table.switches) != 0 {
+		t.Errorf("no switches key: %d switches, err=%v", len(table.switches), err)
+	}
+	for _, bad := range []string{`[{"id":"memory"}]`, `[{"id":""}]`, `[{"id":"a"},{"id":"a"}]`} {
+		if _, err := parseHarnessModes(with(bad)); err == nil {
+			t.Errorf("switches %s were accepted", bad)
+		}
+	}
+}
+
+func TestHarnessSwitchesFromConfig(t *testing.T) {
+	for _, raw := range []string{"", `{}`, `{"harness_switches":null}`, `{"harness_switches":{}}`,
+		`{"harness_switches":{"computer_use":false}}`, `{"harness_switches":{"from_a_newer_gaia":"x"}}`} {
+		got, err := HarnessSwitchesFromConfig([]byte(raw))
+		if err != nil || !reflect.DeepEqual(got, map[string]bool{"computer_use": false}) {
+			t.Errorf("%q: %v err=%v, want computer_use off", raw, got, err)
+		}
+	}
+	got, err := HarnessSwitchesFromConfig([]byte(`{"harness_mode":"light","harness_switches":{"computer_use":true}}`))
+	if err != nil || !got["computer_use"] {
+		t.Errorf("computer_use on read as %v err=%v", got, err)
+	}
+	for _, bad := range []string{`{"harness_switches":{"computer_use":"yes"}}`, `{"harness_switches":{"computer_use":1}}`, `{"harness_switches":[1]}`} {
+		if _, err := HarnessSwitchesFromConfig([]byte(bad)); err == nil || !strings.Contains(err.Error(), HarnessSwitchesKey) {
+			t.Errorf("%s: err = %v, want one naming %s", bad, err, HarnessSwitchesKey)
+		}
+	}
+}
+
+// A switch gives gaiacpp its flag only when it is on and that gaiacpp lists the flag.
+func TestGaiacppSwitchFlags(t *testing.T) {
+	on := map[string]bool{"computer_use": true}
+	cases := []struct {
+		name        string
+		switches    map[string]bool
+		known       map[string]bool
+		flags, left []string
+	}{
+		{"off", map[string]bool{"computer_use": false}, nil, []string{}, nil},
+		{"none saved", nil, nil, []string{}, nil},
+		{"on, unchecked", on, nil, []string{"--computer-use"}, nil},
+		{"on, a gaiacpp that has it", on, map[string]bool{"--computer-use": true}, []string{"--computer-use"}, nil},
+		{"on, an older gaiacpp", on, map[string]bool{"--no-web": true}, []string{}, []string{"computer_use"}},
+		{"on, a gaiacpp listing nothing", on, map[string]bool{}, []string{}, []string{"computer_use"}},
+	}
+	for _, c := range cases {
+		flags, left := GaiacppSwitchFlags(c.switches, c.known)
+		if !reflect.DeepEqual(flags, c.flags) || !reflect.DeepEqual(left, c.left) {
+			t.Errorf("%s: flags=%v leftOff=%v, want %v %v", c.name, flags, left, c.flags, c.left)
+		}
+	}
+	// A switch changes nothing about the part flags.
+	full, err := ResolveHarness("full", nil, HarnessHost{})
+	if err != nil || len(GaiacppFlags(full)) != 0 {
+		t.Errorf("full has part flags %v (err=%v)", GaiacppFlags(full), err)
+	}
+}

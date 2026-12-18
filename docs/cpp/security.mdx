@@ -117,6 +117,8 @@ A server can stop in the middle of a tool call and ask the user a yes-or-no ques
 - **Limits.** A question over 4 KB, a form over 16 KB, or a malformed request gets a JSON-RPC error instead of a card. A form with more than eight fields is declined. One tool call may ask three times; later questions in that call are declined. Time you take to answer does not count against the server's `timeout`.
 - **Stdio servers only.** The capability is offered to a server GAIA starts itself (`command`). An HTTP server is not told it may ask, and one that asks anyway fails that call with an error instead of leaving it waiting. URL-mode elicitation is not supported.
 
+GAIA's own computer-use server relies on this: `gaiacpp --computer-use` connects it, and every change it judges risky, and every request to control an app, reaches you as such a card. See [Computer use](/cpp/gaia-agent#computer-use).
+
 From your own code, `Agent::setMcpQuestionPrompt()` is the opt-in: without it no server is offered the capability. The callback gets `kMcpQuestionPrompt` and `{server, message, confirms}` and must return a person's own answer.
 
 ### Changing the Default Policy

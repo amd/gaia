@@ -7,7 +7,8 @@ description: Where GAIA's desktop control stands, and what is still to do
 
 <Info>
 **Status:** The backend, its MCP server and the `gaia computer-use` command have
-shipped (Windows). Wiring the tools into GAIA's own chat is next. How to use it:
+shipped (Windows), and GAIA's native agent connects them with `--computer-use`.
+A switch for it in the apps' settings screens is next. How to use it:
 [Computer Use guide](/guides/computer-use).
 </Info>
 
@@ -20,7 +21,10 @@ and nine general `pc_` tools find, read and change any of them.
 
 - **One engine, many providers.** Settings, windows, apps, devices, displays,
   media and the controls inside app windows each have a Windows provider behind
-  the same verbs. A simulated PC (`GAIA_COMPUTER_BACKEND=sim`) backs tests.
+  the same verbs. A simulated PC (`GAIA_COMPUTER_BACKEND=sim`) backs tests: its
+  level comes from `GAIA_COMPUTER_SIM_LEVEL` (never the credential store), and
+  `GAIA_COMPUTER_SIM_STATE` names a JSON file it starts from and rewrites after
+  every change. A process on the real PC ignores all three.
 - **Permission gate.** Off by default; levels `system` and `apps`, saved in the
   OS credential store by `gaia computer-use enable` at an interactive terminal;
   per-app grants and app tiers; risky calls always ask a person. See
@@ -32,10 +36,18 @@ and nine general `pc_` tools find, read and change any of them.
   as the backup.
 - **MCP server.** `gaia mcp computer` serves the same tools over stdio to a local
   MCP client.
+- **In the native agent.** `gaiacpp --computer-use` starts that server itself
+  and offers its tools; the apps pass the flag when `harness_switches.computer_use`
+  is on. Its shell tool refuses commands that name the saved level's credential
+  or `computer-use enable`
+  ([how it is wired](/cpp/gaia-agent#computer-use)).
 
 ## Next
 
-- Load the tools in GAIA's own agent harnesses, through the MCP server.
-- Refuse shell commands that name the saved level's credential
-  (`gaia.computer.store.touches_saved_level`) in each harness's shell tool.
+- A computer-use switch in the Agent UI's and the terminal app's settings, in
+  place of `gaia config set harness_switches`.
+- The same wiring and shell guard (`gaia.computer.store.touches_saved_level`) in
+  the Python agent.
+- Tell the native agent before a call whether the server will ask a person, so
+  a risky change in ask mode shows one card instead of two.
 - Prove a backend on Linux and macOS before offering it there.

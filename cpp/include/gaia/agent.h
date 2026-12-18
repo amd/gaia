@@ -607,6 +607,16 @@ protected:
     /// their clean user message and per-turn prompt state.
     virtual void prepareTurnMessages(std::vector<Message>& /*userMessages*/) {}
 
+    /// The first half of connectMcpServer(): start the server and shake hands. Touches no tool or
+    /// connection of this agent, so it may run on another thread while the agent is otherwise idle.
+    /// `abandoned` returning true gives the handshake up. Null with the reason in `why` on failure.
+    /// @throws std::invalid_argument for an entry that is wrong.
+    std::unique_ptr<MCPClient> openMcpClient(const std::string& name, const json& config, std::string& why,
+                                             std::function<bool()> abandoned = nullptr);
+    /// The second half: register an open client's tools. On the agent's own thread only.
+    bool adoptMcpClient(const std::string& name, const json& config, std::unique_ptr<MCPClient> client,
+                        std::string& why);
+
     /// Called once when processQueryInternal exits (normal return or exception),
     /// to clear any per-turn state installed by prepareTurnMessages().
     virtual void onTurnEnd() {}

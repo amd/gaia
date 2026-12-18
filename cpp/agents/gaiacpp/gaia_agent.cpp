@@ -38,6 +38,7 @@
 #include "cli_setup.h"
 #include "delegation.h"
 #include "gaia_voice.h"
+#include "computer_use.h"
 #include "embedded_skills.h"
 #include "learning.h"
 #include "path_utils.h"
@@ -101,9 +102,55 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
     }
     init();
+    if (options_.computerUse) startComputerUse();
+}
+
+void GaiaAgent::startComputerUse() {
+    const ComputerUseHost host = realComputerUseHost();
+    const std::string cli = computerUseCli(host);
+    if (cli.empty()) {
+        computerUseNotice_ = gaia::computerUseNotice(
+            "the `gaia` command was not found beside gaiacpp or on PATH. Reinstall GAIA, or run `gaia init`");
+        return;
+    }
+    // Starting it takes seconds, so it starts now and the first turn collects it.
+    computerUseOpening_ = std::async(std::launch::async, [this, config = computerUseServerConfig(cli, host.windows)] {
+        ComputerUseOpened opened;
+        opened.config = config;
+        try {
+            opened.client = openMcpClient(kComputerUseServer, config, opened.why,
+                                          [this] { return computerUseAbandoned_.load(); });
+        } catch (const std::exception& e) {
+            opened.why = e.what();
+        }
+        return opened;
+    });
+}
+
+void GaiaAgent::finishComputerUse() {
+    if (!computerUseOpening_.valid()) return;
+    if (computerUseOpening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        console().printToolProgress("mcp", "Connecting computer use…");
+    }
+    ComputerUseOpened opened = computerUseOpening_.get();
+    // A server the user set up under this name is already serving these tools.
+    if (toolRegistry().hasTool(std::string("mcp_") + kComputerUseServer + "_pc_find")) return;
+    bool on = false;
+    if (opened.client) {
+        try {
+            on = adoptMcpClient(kComputerUseServer, opened.config, std::move(opened.client), opened.why);
+        } catch (const std::exception& e) {
+            opened.why = e.what();
+        }
+    }
+    computerUseOwn_ = on;
+    if (!on) computerUseNotice_ = gaia::computerUseNotice(opened.why);
 }
 
 GaiaAgent::~GaiaAgent() {
+    // The thread starting the computer-use server uses this agent: it ends first.
+    computerUseAbandoned_ = true;
+    if (computerUseOpening_.valid()) computerUseOpening_.wait();
     // The resolver reads memory_, which is destroyed before skills_.
     if (skills_) skills_->setBodyResolver({});
     // A subagent can hold the workspace past this agent; its skill folders go with this agent.
@@ -130,6 +177,10 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
                                                       std::vector<std::string>* unmatched,
                                                       const std::vector<std::string>& flagAllowed) {
     const AgentConfig cfg = config();
+    // A list that names tools is checked against them, so the computer-use tools are here first.
+    if (!flagDisallowed.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() || !cfg.allowedTools.empty()) {
+        finishComputerUse();
+    }
     if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
         if (!skills_) {
             // Skills are off: nothing is listed for the model to pick, only the named set loads.
@@ -834,6 +885,13 @@ void GaiaAgent::registerTools() {
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
             }
+            if (const std::string level = shellComputerUseLevelRefusal(asRun); !level.empty()) {
+                return json{{"status", "error"},
+                            {"error", level},
+                            {"executed", false},
+                            {"hint", "Tell the user that only they can turn computer use on, by running `gaia "
+                                     "computer-use enable` in a terminal themselves. Don't reach it another way."}};
+            }
             const GhVerdict gh = grantedGh(asRun);
             if (gh.access == GhAccess::Refused) {
                 return json{{"status", "error"},
@@ -1303,22 +1361,36 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
         if (!sent) return "";
         std::lock_guard<std::mutex> lock(egressMu_);
         const auto& calls = turnToolCalls();
-        for (; egressNoted_ < calls.size(); ++egressNoted_) {
-            const auto& call = calls[egressNoted_];
-            if (!call.succeeded) continue;
+        const auto sourceOf = [&startRoots](const auto& call) -> std::string {
+            if (!call.succeeded) return "";
             std::string source = egress::privateSource(call.name);
             // A file read is private only from a folder the user opened after the start.
             if (source.empty() && call.name == "file_read" && call.args.is_object() && call.args.contains("path") &&
                 call.args["path"].is_string() && !startRoots->contains(call.args["path"].get<std::string>())) {
                 source = "a file outside this chat's folders";
             }
-            if (!source.empty()) egress_.notePrivate(source, call.output);
+            return source;
+        };
+        for (; egressNoted_ < calls.size(); ++egressNoted_) {
+            const auto& call = calls[egressNoted_];
+            if (const std::string source = sourceOf(call); !source.empty()) egress_.notePrivate(source, call.output);
         }
         if (!egress_.privateRead()) return "";
         const std::string& request = turnRequest();
         if (egress::userAskedFor(sent->kind, sent->url, request, tool.name)) return "";
-        const auto hit = egress_.check(sent->fragments, request, sent->url);
+        auto hit = egress_.check(sent->fragments, request, sent->url);
         if (!hit) return "";
+        if (tool.mcpServer) {
+            // What a server said is no news to that server: only text from elsewhere counts.
+            EgressGuard elsewhere;
+            for (const auto& call : calls) {
+                const ToolInfo* from = toolRegistry().findTool(call.name);
+                if (from && from->mcpServer && *from->mcpServer == *tool.mcpServer) continue;
+                if (const std::string source = sourceOf(call); !source.empty()) elsewhere.notePrivate(source, call.output);
+            }
+            hit = elsewhere.check(sent->fragments, request, sent->url);
+            if (!hit) return "";
+        }
         std::string destination;
         if (!sent->url.empty()) {
             destination = egress::urlHost(sent->url);
@@ -1542,6 +1614,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
+           (tools().hasTool(std::string("mcp_") + kComputerUseServer + "_pc_find") ? computerUsePrompt() : "") +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
@@ -1561,7 +1634,9 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
         shellEnv = session.environment();
         shellDir = session.cwd();
     }
-    if (options_.internetOff && options_.internetOff->load()) {
+    // GAIA's own computer-use server runs on this PC and reaches nothing else.
+    const bool ownComputerUse = computerUseOwn_ && tool.mcpServer && *tool.mcpServer == kComputerUseServer;
+    if (options_.internetOff && options_.internetOff->load() && !ownComputerUse) {
         const std::string why = internetRefusal(tool, args, shellEnv, shellDir);
         if (!why.empty()) return refuse(why);
     }
@@ -1985,6 +2060,11 @@ void GaiaAgent::onTurnStart() {
         console().printKeyedWarning(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
         mcpNoticeShown_ = mcpNotice_;
     }
+    finishComputerUse();
+    if (!computerUseNotice_.empty() && !computerUseNoticeShown_) {
+        console().printWarning(computerUseNotice_);
+        computerUseNoticeShown_ = true;
+    }
     turnEraseCount_.reset();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
     if (!scratchDir_.empty()) {
@@ -2116,6 +2196,7 @@ std::string GaiaAgent::turnContext() const {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
                    mcpNotice_;
     }
+    if (!computerUseNotice_.empty()) context += "\n" + computerUseNotice_ + " (The user was shown this.)";
     return context;
 }
 

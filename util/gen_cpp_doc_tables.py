@@ -126,6 +126,15 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
         "GAIA's `config.json`, read for the model picked in GAIA",
     ),
+    "GAIA_COMPUTER_MCP": EnvVar(
+        "-",
+        "Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use "
+        "server it starts, which will not serve without it",
+    ),
+    "GAIA_COMPUTER_USE_CLI": EnvVar(
+        "the `gaia` beside gaiacpp, else on `PATH`",
+        "The `gaia` program `--computer-use` starts as `gaia mcp computer`",
+    ),
     "GAIA_CONFIRM_TIMEOUT_MS": EnvVar(
         "`600000` (10 minutes)",
         "Daemon sidecar: how long an approval card waits before its call is refused. "

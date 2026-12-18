@@ -3431,3 +3431,43 @@ TEST_F(GaiacppCli, AHeadlessRunChangesAMemoryTheUserAskedToChange) {
     const std::string plain = reply("Tell me a joke", "forget", {{"id", "mem-0001"}}, 0, "");
     EXPECT_NE(plain.find("No memory with id"), std::string::npos) << "a plain run held the forget: " << plain;
 }
+
+// --computer-use starts GAIA's computer-use server (here tests/support/fake_gaia_cli) before the
+// first model call. A server that says computer use is off costs one line, not the run.
+TEST_F(GaiacppCli, ComputerUseOffersItsToolsOnlyWhenAskedForAndSwitchedOn) {
+    const std::map<std::string, std::string> on = {{"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN}};
+    std::map<std::string, std::string> off = on;
+    off["FAKE_GAIA_COMPUTER"] = "off";
+    const auto firstRequest = [&](const std::string& flags, const std::map<std::string, std::string>& env,
+                                  std::string* said = nullptr) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("ok"), 100, 0, 5));
+        const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check" + flags, env);
+        EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+        if (said) *said = r.stderr_output + r.stdout_output;
+        const auto bodies = mock.receivedBodies();
+        return bodies.empty() ? std::string() : bodies[0];
+    };
+    const std::string asked = firstRequest(" --computer-use", on);
+    EXPECT_NE(asked.find("mcp_gaia-computer_pc_find"), std::string::npos);
+    EXPECT_NE(asked.find("## Computer use"), std::string::npos);
+
+    const std::string plain = firstRequest("", on);
+    EXPECT_EQ(plain.find("mcp_gaia-computer_"), std::string::npos) << "the flag was not passed";
+    EXPECT_EQ(plain.find("## Computer use"), std::string::npos);
+
+    std::string said;
+    const std::string switchedOff = firstRequest(" --computer-use", off, &said);
+    EXPECT_EQ(switchedOff.find("mcp_gaia-computer_"), std::string::npos);
+    EXPECT_NE(switchedOff.find("Computer use is off on this PC"), std::string::npos) << "the model is told";
+    EXPECT_NE(said.find("Computer use is off on this PC"), std::string::npos) << "the user is told: " << said;
+    EXPECT_NE(said.find("gaia computer-use enable"), std::string::npos);
+}
+
+TEST_F(GaiacppCli, HelpListsComputerUse) {
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const gaia::ProcessResult r = gaia::ProcessRunner::run(bin + " --help", 60000, dir_.string(), isolated());
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_NE(r.stdout_output.find("--computer-use"), std::string::npos);
+}

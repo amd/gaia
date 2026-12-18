@@ -740,7 +740,9 @@ public:
 `content` string, so the model reads the tool's answer rather than protocol JSON: text as
 written, a text resource's text, and a short line in place of an image, audio, binary resource
 or link (their data is not passed on). A block of a type the client doesn't know is kept as
-JSON. `structuredContent` is kept as sent. A result with `isError: true` comes back as
+JSON. `structuredContent` is kept as sent, unless the text is that same content as JSON
+(whole, or the value under its only key `result`): then the model gets it once, without
+indentation. A result with `isError: true` comes back as
 `{"isError": true, "error": "<the text>"}`, and one with no `content` array is returned as the
 server sent it. `mcpToolResultForModel()` does the same to a result you got another way.
 

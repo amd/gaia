@@ -980,6 +980,7 @@ private:
         o.documentsOff = opts_.noDocuments;
         o.vision = !opts_.noVision;
         o.visionOff = opts_.noVision;
+        o.computerUse = opts_.computerUse;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;

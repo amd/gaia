@@ -71,9 +71,11 @@ GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const 
 
 /// A `tools/call` result as the model reads it: the `content[]` blocks joined into one
 /// `content` string (text as written, a text resource's text, a line naming an image,
-/// audio, binary resource or link), with `structuredContent` kept. `isError: true` comes
-/// back as `{"isError": true, "error": <the text>}`. A result with no `content` array
-/// is returned unchanged.
+/// audio, binary resource or link), with `structuredContent` kept. When the text is that
+/// same structured content as JSON (whole, or the value under its only key `result`), it
+/// is kept once, without indentation. `isError: true` comes back as
+/// `{"isError": true, "error": <the text>}`. A result with no `content` array is
+/// returned unchanged.
 GAIA_API json mcpToolResultForModel(const json& result);
 
 /// A request the caller stopped waiting for (its cancel check returned true). The

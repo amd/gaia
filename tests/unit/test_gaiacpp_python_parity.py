@@ -26,6 +26,7 @@ from gaia.agents.base.memory_store import (
     CONFIDENCE_BUMP_PER_RECALL,
     MAX_FTS_QUERY_LENGTH,
 )
+from gaia.computer import store as computer_store
 from gaia.security import STARTUP_EXECUTION_FILE_NAMES
 from gaia.ui import whats_new
 from gaia.web.client import _DDG_CHALLENGE_MARKERS, SEARCH_BLOCK_STATUSES
@@ -93,7 +94,21 @@ class Mirror:
     expected: Callable[[], Any]
 
 
+def _saved_level_pattern(body: str) -> str:
+    """The regex gaiacpp's three words make, as Python spells it."""
+    credential, command, verb = _strings(body)
+    return re.escape(credential) + "|" + command + r"\s+" + verb
+
+
 MIRRORS = [
+    Mirror(
+        "computer use: lines that name the saved level",
+        "cpp/src/security.cpp",
+        r"(const char kComputerUseCredential\[\].*?const char kComputerUseEnable\[\] = [^;]*;)",
+        _saved_level_pattern,
+        "gaia.computer.store._TOUCHES_LEVEL",
+        lambda: computer_store._TOUCHES_LEVEL.pattern,
+    ),
     Mirror(
         "neutral programs",
         "cpp/src/tool_registry.cpp",

@@ -2895,9 +2895,19 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
                                     name + "\") first, or connect this one under another name.");
     }
-    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
+    (void)mcpAlwaysAllow(name, config);  // a wrong list is thrown before anything starts
     // A connection lost under this name leaves its tools and their pre-approval behind.
     dropMcpServerTools(name);
+    std::unique_ptr<MCPClient> client = openMcpClient(name, config, why);
+    if (!client) {
+        console_->printError("Failed to connect to MCP server '" + name + "': " + why);
+        return false;
+    }
+    return adoptMcpClient(name, config, std::move(client), why);
+}
+
+std::unique_ptr<MCPClient> Agent::openMcpClient(const std::string& name, const json& config, std::string& why,
+                                                std::function<bool()> abandoned) {
     bool debugMode;
     {
         std::lock_guard<std::mutex> lock(configMutex_);
@@ -2911,16 +2921,29 @@ bool Agent::connectMcpServer(const std::string& name, const json& config, std::s
         throw;
     } catch (const std::exception& e) {
         why = e.what();
-        console_->printError("Error connecting to MCP server '" + name + "': " + why);
-        return false;
+        return nullptr;
     }
+    if (abandoned) client->setCancelCheck(std::move(abandoned));
     answerMcpQuestions(*client);
     try {
-        if (!client->connect()) {
-            why = client->lastError();
-            console_->printError("Failed to connect to MCP server '" + name + "': " + why);
-            return false;
-        }
+        if (client->connect()) return client;
+        why = client->lastError();
+    } catch (const std::exception& e) {
+        why = e.what();
+    }
+    return nullptr;
+}
+
+bool Agent::adoptMcpClient(const std::string& name, const json& config, std::unique_ptr<MCPClient> client,
+                           std::string& why) {
+    if (mcpClients_.count(name)) {
+        throw std::invalid_argument("MCP server '" + name + "' is already connected. Call disconnectMcpServer(\"" +
+                                    name + "\") first, or connect this one under another name.");
+    }
+    const std::vector<std::string> alwaysAllow = mcpAlwaysAllow(name, config);
+    // A connection lost under this name leaves its tools and their pre-approval behind.
+    dropMcpServerTools(name);
+    try {
         client->setProgressLineCallback(
             [this](const std::string& line) { console_->printToolProgress("mcp", line); });
 
