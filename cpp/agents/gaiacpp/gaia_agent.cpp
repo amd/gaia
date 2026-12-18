@@ -102,10 +102,49 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
     }
     init();
-    if (options_.computerUse) startComputerUse();
+    if (options_.computerUse && computerUseFitsModel()) startComputerUse();
+}
+
+// Mirrors COMPACT.computer_use in gaia/agents/base/model_features.py.
+bool GaiaAgent::computerUseFitsModel() const { return !config().compactFeatures(); }
+
+void GaiaAgent::applyComputerUseTier() {
+    const bool fits = computerUseFitsModel();
+    if (fits) {
+        if (options_.computerUse && !computerUseStarted_) startComputerUse();
+        finishComputerUse();
+    } else if (computerUseOpening_.valid()) {
+        // Started for a model that has since been swapped for a small one: it is let go.
+        computerUseAbandoned_ = true;
+        computerUseOpening_.get();
+        computerUseAbandoned_ = false;
+        computerUseStarted_ = false;
+    }
+    std::vector<std::string> names;
+    for (const auto& [name, tool] : toolRegistry().allTools()) {
+        if (tool.mcpServer && *tool.mcpServer == kComputerUseServer) names.push_back(name);
+    }
+    bool changed = false;
+    for (const auto& name : names) {
+        if (toolRegistry().isEnabled(name) == fits) continue;
+        toolRegistry().setEnabled(name, fits);
+        changed = true;
+    }
+    computerUseTierNotice_ = !fits && (options_.computerUse || !names.empty()) ? computerUseNeedsLargerModel() : "";
+    if (changed) rebuildSystemPrompt();
+}
+
+bool GaiaAgent::computerUseOffered() const {
+    const std::string find = std::string("mcp_") + kComputerUseServer + "_pc_find";
+    return tools().hasTool(find) && tools().isEnabled(find);
+}
+
+const std::string& GaiaAgent::computerUseNotice() const {
+    return computerUseTierNotice_.empty() ? computerUseNotice_ : computerUseTierNotice_;
 }
 
 void GaiaAgent::startComputerUse() {
+    computerUseStarted_ = true;
     const ComputerUseHost host = realComputerUseHost();
     const std::string cli = computerUseCli(host);
     if (cli.empty()) {
@@ -179,7 +218,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
     const AgentConfig cfg = config();
     // A list that names tools is checked against them, so the computer-use tools are here first.
     if (!flagDisallowed.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() || !cfg.allowedTools.empty()) {
-        finishComputerUse();
+        applyComputerUseTier();
     }
     if (checkSkillConfig(cfg.skillManifest, cfg.skillSet)) {
         if (!skills_) {
@@ -1614,7 +1653,7 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "at, and say. If create_automation notes that Discord is not connected yet, mention that "
                       "automations deliver through Discord under Settings > Messaging.")
                 : std::string()) +
-           (tools().hasTool(std::string("mcp_") + kComputerUseServer + "_pc_find") ? computerUsePrompt() : "") +
+           (computerUseOffered() ? computerUsePrompt() : "") +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
            (skills_ ? "\n" + skills_->renderPrompt() : std::string()) +
@@ -2060,10 +2099,11 @@ void GaiaAgent::onTurnStart() {
         console().printKeyedWarning(mcpNotice_, mcpNoticeKey_, mcpNoticeParams_);
         mcpNoticeShown_ = mcpNotice_;
     }
-    finishComputerUse();
-    if (!computerUseNotice_.empty() && !computerUseNoticeShown_) {
-        console().printWarning(computerUseNotice_);
-        computerUseNoticeShown_ = true;
+    applyComputerUseTier();
+    // Said once, and again only when it changes (a model switch).
+    if (const std::string& notice = computerUseNotice(); notice != computerUseNoticeShown_) {
+        if (!notice.empty()) console().printWarning(notice);
+        computerUseNoticeShown_ = notice;
     }
     turnEraseCount_.reset();
     // The prompt names this folder, and another GAIA process on the project may have removed it.
@@ -2196,7 +2236,9 @@ std::string GaiaAgent::turnContext() const {
         context += "\nMCP servers the user set up that have no tools this session (the user was shown this): " +
                    mcpNotice_;
     }
-    if (!computerUseNotice_.empty()) context += "\n" + computerUseNotice_ + " (The user was shown this.)";
+    if (const std::string& notice = computerUseNotice(); !notice.empty()) {
+        context += "\n" + notice + " (The user was shown this.)";
+    }
     return context;
 }
 

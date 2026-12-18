@@ -84,16 +84,19 @@ _CONFIRM_KEY = "confirm"
 #: Unanswered confirmations kept at once, and how long each stays answerable.
 PENDING_LIMIT = 64
 PENDING_SECONDS = 120.0
+#: Where a person turns computer use on or up: the app's control first.
+_IN_THE_APP = (
+    "in GAIA's Settings under Computer use, or `/computer-use` in the terminal app"
+)
 _ENABLE_HINT = (
-    "a person turns it on by running `gaia computer-use enable` in a terminal "
-    "(an agent cannot run it for them), or with GAIA's own computer-use "
-    "setting where the GAIA app offers one"
+    f"a person turns it on {_IN_THE_APP} (an agent cannot do it for them). "
+    "With no GAIA app, they run `gaia computer-use enable` in a terminal"
 )
 #: Over MCP there is no tool that raises the level, so a refusal names what does.
 _HOW_TO_RAISE = (
-    "they run `gaia computer-use enable` in a terminal themselves (add "
-    "`--level apps` for the controls inside apps). Tell them that; nothing you "
-    "can call raises it."
+    f"they raise it themselves {_IN_THE_APP}. With no GAIA app, they run "
+    "`gaia computer-use enable` in a terminal (add `--level apps` for the "
+    "controls inside apps). Tell them that; nothing you can call raises it."
 )
 _TRUST_NOTE = (
     "Approval over MCP is answered by the connected app, so it is only as "
@@ -372,8 +375,9 @@ class ComputerMCPServer(MCPServer):
                 raise ToolError(
                     "Controlling an app's windows needs computer use at the 'apps' "
                     f"level, and it is at {gate.level().value!r}. GAIA does not raise "
-                    "the level over MCP; a person sets it by running "
-                    "`gaia computer-use enable --level apps` in a terminal."
+                    f"the level over MCP; a person sets it {_IN_THE_APP}. With no "
+                    "GAIA app, they run `gaia computer-use enable --level apps` "
+                    "in a terminal."
                 )
             current = gate.tier(key)
             if current is not None:

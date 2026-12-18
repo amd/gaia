@@ -93,10 +93,17 @@ std::string computerUseNotice(const std::string& why) {
     if (computerUseIsOff(why)) {
         return "Computer use is off on this PC, so GAIA has no tools to change its settings, windows or apps. "
                "When the user asks to change a setting, window or app on this PC, say that computer use is off. "
-               "Only the user can turn it on, by running `gaia computer-use enable` in a terminal.";
+               "Only the user can turn it on: in GAIA's Settings under Computer use, or `/computer-use` in the "
+               "terminal app. With no GAIA app, they run `gaia computer-use enable` in a terminal.";
     }
     return "Computer use could not start, so its tools are missing this session: " +
            visible(utf8Clip(why, 300), Shown::Line);
+}
+
+const char* computerUseNeedsLargerModel() {
+    return "Computer use needs a larger model than the one this chat is using, so GAIA has no tools to change "
+           "this PC's settings, windows or apps. When the user asks for that, say so. Switching to a larger "
+           "model brings the tools back.";
 }
 
 const char* computerUsePrompt() {
@@ -105,8 +112,8 @@ const char* computerUsePrompt() {
            "connector or skill that fits, and the web tools for web pages. Call pc_find first; never guess an "
            "address. Two or more changes: one pc_batch. A change is done only when its result says confirmed. "
            "App not granted: call request_app_access. Never change PC settings through the shell: pc_restore "
-           "cannot undo that. If these tools cannot do it, say so. Only the user turns computer use on, with "
-           "`gaia computer-use enable` in a terminal.";
+           "cannot undo that. If these tools cannot do it, say so. Only the user turns computer use on or up: "
+           "in GAIA's Settings under Computer use, or `/computer-use` in the terminal app.";
 }
 
 }  // namespace gaia

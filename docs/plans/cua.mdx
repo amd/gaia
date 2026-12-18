@@ -36,6 +36,10 @@ and nine general `pc_` tools find, read and change any of them.
   as the backup.
 - **MCP server.** `gaia mcp computer` serves the same tools over stdio to a local
   MCP client.
+- **Not for a compact model.** `computer_use` is a feature in the one tier
+  table (`gaia/agents/base/model_features.py`), off for the compact tier.
+  `gaiacpp` enforces it each turn: no server, no tools, one line saying it
+  needs a larger model.
 - **In the native agent.** `gaiacpp --computer-use` starts that server itself
   and offers its tools; the apps pass the flag when `harness_switches.computer_use`
   is on. Its shell tool refuses commands that name the saved level's credential

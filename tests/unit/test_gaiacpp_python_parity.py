@@ -373,6 +373,20 @@ def test_both_harnesses_let_a_compact_model_forget():
     assert not withheld_tools(COMPACT) & deletion, "gaiapy withholds a forget tool"
 
 
+def test_both_harnesses_keep_computer_use_from_a_compact_model():
+    """The tier comes from one table in Python; gaiacpp gates on the same tier."""
+    from gaia.agents.base.model_features import COMPACT, FEATURE_TOOLS, FULL
+    from gaia.computer.names import ALL_TOOLS
+
+    assert FULL.computer_use and not COMPACT.computer_use
+    assert FEATURE_TOOLS["computer_use"] == frozenset(ALL_TOOLS)
+    gate = _source(
+        "cpp/agents/gaiacpp/gaia_agent.cpp",
+        r"bool GaiaAgent::computerUseFitsModel\(\) const \{ return (.*?); \}",
+    )
+    assert gate == "!config().compactFeatures()"
+
+
 def test_the_named_mutator_differences_are_real():
     """A name listed as one side's only must not have reached the other."""
     python = _PATH_MUTATORS | _PATH_DELETERS

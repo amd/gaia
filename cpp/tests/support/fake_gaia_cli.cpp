@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
                   {"error",
                    {{"code", -32000},
                     {"message", "GAIA's computer-use MCP server did not start: computer use is off; a person turns "
-                                "it on by running `gaia computer-use enable` in a terminal. Both must be on."}}}});
+                                "it on in GAIA's Settings under Computer use. Both must be on."}}}});
             return 1;
         }
         if (method == "initialize") {

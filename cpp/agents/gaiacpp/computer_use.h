@@ -48,6 +48,9 @@ bool computerUseIsOff(const std::string& why);
 /// One line for the user and the model when --computer-use was asked for and there are no tools.
 std::string computerUseNotice(const std::string& why);
 
+/// The line for the user and the model while the chat's model is too small for computer use.
+const char* computerUseNeedsLargerModel();
+
 /// The system prompt's section while the tools are connected.
 const char* computerUsePrompt();
 

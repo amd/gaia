@@ -20,7 +20,8 @@ available. A pip or source install needs the `computer` extra:
 
 ## It is off until you turn it on
 
-Nothing can turn computer use on except you, at a terminal:
+Nothing can turn computer use on except you: in GAIA's Settings under
+**Computer use**, with `/computer-use` in the terminal app, or at a terminal:
 
 ```bash
 gaia computer-use enable                 # the 'system' level
@@ -48,7 +49,11 @@ The Agent UI and the terminal app then start GAIA's agent with `--computer-use`
 (or pass that flag to `gaiacpp` yourself). The switch only asks for the tools;
 the level you saved with `gaia computer-use enable` still decides what they may
 do. With the switch on and computer use off, the chat tells you once that
-computer use is off and how you turn it on, and carries on without the tools.
+computer use is off and where you turn it on, and carries on without the tools.
+
+The tools need a larger model. A chat on a compact model such as Gemma 4 E4B is
+not offered them and says so once; switch the chat to a larger model and they
+are offered from the next message.
 
 What you see in a chat:
 

@@ -268,7 +268,7 @@ public:
     /// mid-chat; calling it earlier is safe. Does nothing after the first call.
     void finishComputerUse();
     /// Why computer use was asked for and has no tools ("" while it has, or was not asked for).
-    const std::string& computerUseNotice() const { return computerUseNotice_; }
+    const std::string& computerUseNotice() const;
 
     explicit GaiaAgent(const AgentConfig& config);
     GaiaAgent(const AgentConfig& config, Options options);
@@ -677,10 +677,16 @@ private:
         std::string why;
     };
     void startComputerUse();
+    bool computerUseFitsModel() const;
+    /// Starts, collects, offers or takes away the computer-use tools for the model this turn runs on.
+    void applyComputerUseTier();
+    bool computerUseOffered() const;
+    bool computerUseStarted_ = false;
+    std::string computerUseTierNotice_;  // set while the model is too small for computer use
     std::future<ComputerUseOpened> computerUseOpening_;
     std::atomic<bool> computerUseAbandoned_{false};
     std::string computerUseNotice_;
-    bool computerUseNoticeShown_ = false;
+    std::string computerUseNoticeShown_;
     bool computerUseOwn_ = false;  // the connected gaia-computer server is the one this agent started
     // analyze_image off for the rest of the run, and why: the model can't take images, or every
     // try so far failed. Later calls answer at once instead of spending another request.

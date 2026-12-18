@@ -231,7 +231,7 @@ def test_main_exits_with_the_message(monkeypatch):
     assert "computer use is off" in str(e.value.code)
 
 
-def test_a_level_refusal_names_the_terminal_command_not_a_tool_it_lacks(monkeypatch):
+def test_a_level_refusal_names_the_app_control_not_a_tool_it_lacks(monkeypatch):
     monkeypatch.setenv(MCP_SWITCH_ENV, "1")
     computer = build_computer(Store(Level.SYSTEM))
     try:
@@ -239,6 +239,8 @@ def test_a_level_refusal_names_the_terminal_command_not_a_tool_it_lacks(monkeypa
     finally:
         computer.close()
     assert "gaia computer-use enable" in said and "--level apps" in said
+    assert said.index("Settings under Computer use") < said.index("gaia computer-use")
+    assert "`/computer-use` in the terminal app" in said
     assert "request_computer_use" not in said
 
 
@@ -706,7 +708,9 @@ async def test_app_grant_never_raises_the_level(approvals):
             "request_app_access", {"app": "notepad", "reason": "x"}
         )
     assert result.is_error
-    assert "gaia computer-use enable --level apps" in result.content[0].text
+    said = result.content[0].text
+    assert "gaia computer-use enable --level apps" in said
+    assert said.index("Settings under Computer use") < said.index("gaia computer-use")
     assert asker.asked == [] and approvals == []
     assert computer.gate.level() is Level.SYSTEM and store.level is Level.SYSTEM
 
@@ -789,13 +793,15 @@ def test_person_approval_is_built_in_exactly_one_place():
 # -- messages ------------------------------------------------------------------
 
 
-def test_off_message_names_what_exists_today():
+def test_off_message_names_the_app_control_before_the_command():
     with pytest.raises(ComputerMCPDisabled) as e:
         build_computer(Store(Level.OFF))
     text = str(e.value)
-    assert "gaia computer-use enable" in text
-    assert "an agent cannot run it" in text
-    assert "Settings > Computer use" not in text
+    assert text.index("Settings under Computer use") < text.index(
+        "gaia computer-use enable"
+    )
+    assert "`/computer-use` in the terminal app" in text
+    assert "an agent cannot do it" in text
     assert "only as trustworthy as that app" in text
 
 

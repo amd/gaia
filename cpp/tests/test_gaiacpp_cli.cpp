@@ -3461,7 +3461,18 @@ TEST_F(GaiacppCli, ComputerUseOffersItsToolsOnlyWhenAskedForAndSwitchedOn) {
     EXPECT_EQ(switchedOff.find("mcp_gaia-computer_"), std::string::npos);
     EXPECT_NE(switchedOff.find("Computer use is off on this PC"), std::string::npos) << "the model is told";
     EXPECT_NE(said.find("Computer use is off on this PC"), std::string::npos) << "the user is told: " << said;
-    EXPECT_NE(said.find("gaia computer-use enable"), std::string::npos);
+    EXPECT_NE(said.find("Settings under Computer use"), std::string::npos);
+
+    std::map<std::string, std::string> forced = on;
+    forced["GAIA_FEATURE_TIER"] = "compact";
+    forced["FAKE_GAIA_LOG"] = (dir_ / "starts.log").string();
+    const std::string compact = firstRequest(" --computer-use", forced, &said);
+    EXPECT_EQ(compact.find("mcp_gaia-computer_"), std::string::npos) << "GAIA_FEATURE_TIER=compact withholds it";
+    EXPECT_NE(compact.find("needs a larger model"), std::string::npos) << "the model is told";
+    EXPECT_NE(said.find("needs a larger model"), std::string::npos) << "the user is told: " << said;
+    EXPECT_FALSE(fs::exists(dir_ / "starts.log")) << "the server was never started";
+    EXPECT_NE(firstRequest(" --computer-use --feature-tier compact", on).find("needs a larger model"),
+              std::string::npos);
 }
 
 TEST_F(GaiacppCli, HelpListsComputerUse) {
