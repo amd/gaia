@@ -269,9 +269,11 @@ def test_history_ignores_other_benchmark_releases_and_refuses_an_empty_run_folde
 
 def test_verdict_fails_a_stable_or_protected_task_only_on_its_second_failure_in_a_row():
     stable = [results({"a": "PASS", "p": "PASS"})] * 8
-    verdict = lambda now, history, **kw: tool.build_verdict(
-        [run(now)], history, {"p"}, enforce=True, require_full=True, **kw
-    )
+
+    def verdict(now, history, **kw):
+        return tool.build_verdict(
+            [run(now)], history, {"p"}, enforce=True, require_full=True, **kw
+        )
 
     assert verdict({"a": "FAIL", "p": "FAIL"}, stable) == {
         "schema": tool.VERDICT_SCHEMA,
@@ -400,9 +402,12 @@ def test_minutes_must_be_real_numbers():
 
 def test_verdict_fails_when_a_result_the_last_graded_run_had_is_gone():
     history = [results({"a": "PASS", "b": "PASS", "web": "SKIPPED_NOT_RUN"})] * 8
-    verdict = lambda current: tool.build_verdict(
-        current, history, set(), enforce=True, require_full=False
-    )
+
+    def verdict(current):
+        return tool.build_verdict(
+            current, history, set(), enforce=True, require_full=False
+        )
+
     # A task that was never run stays not run without failing anything.
     ok = verdict([run({"a": "PASS", "b": "FAIL", "web": "SKIPPED_NOT_RUN"})])
     assert (ok["verdict"], ok["reasons"]) == ("PASS", [])
