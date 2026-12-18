@@ -6914,8 +6914,14 @@ bool claimsInSentence(const std::string& text, const std::regex& claim) {
 }
 // A memory tool call that did its work: not refused, skipped or failed.
 bool memoryToolDid(const GaiaAgent::CallSeen& c) {
-    return c.succeeded && c.output.find("\"skipped\"") == std::string::npos &&
-           c.output.find("\"error\"") == std::string::npos;
+    if (!c.succeeded) return false;
+    const json out = json::parse(c.output, nullptr, false);
+    if (out.is_object()) {
+        const std::string status = out.value("status", "");
+        return status == "success" || status == "cleared";
+    }
+    // A clipped output can't be parsed; a refusal or failure still names itself.
+    return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 }  // namespace
 
@@ -6966,13 +6972,9 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
         }
         if (fact.empty() || fact == "NONE" || fact.size() > 400) return "";
         // The reply restates the user: most of its longer words come from the request.
-        const auto lower = [](std::string s) {
-            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-            return s;
-        };
-        const std::string said = lower(request);
+        const std::string said = detail::lowerAscii(request);
         int longWords = 0, fromUser = 0;
-        std::istringstream words(lower(fact));
+        std::istringstream words(detail::lowerAscii(fact));
         for (std::string w; words >> w;) {
             while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.back()))) w.pop_back();
             while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.front()))) w.erase(w.begin());
@@ -7010,28 +7012,30 @@ std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& ans
         if (text.empty()) text = result.value("error", "");
         return text.empty() ? text : ": " + text;
     };
-    // A wipe asked for in so many words (the test that waives its approval card), answered as done
-    // without the tool: the request is honoured, not faked.
-    if (MemoryStore::asksToForgetEverything(request) && !ran({"forget_everything"}) && offered("forget_everything")) {
+    // A wipe asked for in so many words (the test that waives its approval card) and answered as
+    // done without the tool: the request is honoured, not faked. A turn that answered otherwise,
+    // or ran a forget call, is left alone.
+    if (MemoryStore::asksToForgetEverything(request) && claimsMemoryErase(answer) &&
+        !ran({"forget", "forget_everything"}) && offered("forget_everything")) {
         json result;
         try {
             result = runToolForTurn("forget_everything", json::object());
         } catch (const std::exception& e) {
             result = {{"status", "error"}, {"error", e.what()}};
         }
-        if (result.is_object() && result.value("status", "") == "cleared") {
-            if (claimsMemoryErase(answer)) return std::nullopt;
-            return std::string("forget_everything has just erased everything GAIA remembered about the user, as "
-                               "they asked. Tell them plainly that it is erased.");
-        }
-        return "The user asked to forget everything, but nothing was erased" + why(result) +
+        if (result.is_object() && result.value("status", "") == "cleared") return std::nullopt;
+        return "The answer says memory was erased, but nothing was erased" + why(result) +
                " Say plainly that nothing was erased; never say it was.";
     }
-    if (MemoryStore::asksToStore(request) && !ran({"remember", "update_memory"}) && offered("remember")) {
+    // The same for a save claimed without the tool. A reminder made with create_automation is the
+    // right answer to "remind me", not a memory.
+    if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) &&
+        !ran({"remember", "update_memory", "create_automation"}) && offered("remember")) {
         const std::string fact = factToKeep(request);
         if (fact.empty()) {
-            return std::string("The user asked you to remember this, but no remember call ran, so nothing was "
-                               "saved. Call remember now with what they asked you to keep, then give your answer.");
+            return std::string("The answer says it was saved to memory, but no remember call ran, so nothing was "
+                               "saved. Call remember now with what the user asked you to keep, or correct the "
+                               "answer so it doesn't say it was saved.");
         }
         json result;
         try {
@@ -7039,11 +7043,8 @@ std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& ans
         } catch (const std::exception& e) {
             result = {{"status", "error"}, {"error", e.what()}};
         }
-        if (result.is_object() && result.value("status", "") == "success") {
-            if (claimsMemorySave(answer)) return std::nullopt;
-            return "remember has just saved \"" + fact + "\", as the user asked. Tell them plainly that it is saved.";
-        }
-        return "The user asked you to remember this, and remember refused it" + why(result) +
+        if (result.is_object() && result.value("status", "") == "success") return std::nullopt;
+        return "The answer says it was saved to memory, but remember refused it" + why(result) +
                " Say plainly that it was not saved, and why. Do not call remember again.";
     }
     if (auto gap = unbackedMemoryClaim(request, answer, seen)) {

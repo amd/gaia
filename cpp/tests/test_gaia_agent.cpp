@@ -47,6 +47,13 @@ std::string editResponse(const std::string& path, const std::string& oldText, co
     return json{{"choices", json::array({{{"message", msg}}})}}.dump();
 }
 
+std::string toolCallResponse(const std::string& name, const json& args) {
+    const json fn = {{"name", name}, {"arguments", args.dump()}};
+    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    return json{{"choices", json::array({{{"message", msg}}})}}.dump();
+}
+
 std::string readText(const fs::path& path) {
     std::ifstream in(path);
     return std::string(std::istreambuf_iterator<char>(in), {});
@@ -1960,6 +1967,110 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
                                                 {{"forget", {{"id", "m2"}}, R"({"status":"success","erased":"old address"})", true}}));
     // Files deleted on request are not memory.
     EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Delete the temp files in build/.", "I deleted all the temp files.", {}));
+}
+
+namespace {
+std::string systemMessageText(const std::string& requestBody);  // defined with the memory-toggle tests below
+}  // namespace
+
+// A save or wipe the model announced without calling the tool is done by gaiacpp when the user
+// asked for it in so many words, and declared undone when it can't be.
+TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
+    const std::string saveClaim = "I have remembered that your dog is called Pixel.";
+    {
+        // Claimed save, no tool: the user's statement is saved and the answer stands.
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(saveClaim));
+        mock.pushResponse(answer("my dog is called Pixel"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(r["result"], saveClaim);
+        EXPECT_EQ(r["tool_calls"], 1);
+        auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_NE(bodies[1].find("statement to keep"), std::string::npos);
+
+        mock.pushResponse(answer("Pixel."));
+        agent.processQuery("What is my dog called?");
+        bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        EXPECT_NE(systemMessageText(bodies[2]).find("my dog is called Pixel"), std::string::npos)
+            << "the saved statement should be in the next turn's memory block";
+    }
+    {
+        // A restatement that is mostly the model's own words is not saved; the answer is sent back.
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(saveClaim));
+        mock.pushResponse(answer("The moon is made of green cheese"));
+        mock.pushResponse(answer("I could not save that; nothing was saved."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(r["tool_calls"], 0);
+        EXPECT_EQ(r["result"], "I could not save that; nothing was saved.");
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        EXPECT_NE(bodies[2].find("nothing was saved"), std::string::npos);
+    }
+    {
+        // Claimed wipe, no tool: forget_everything runs and the memory block empties.
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallResponse("remember", {{"fact", "I live in Oslo"}}));
+        mock.pushResponse(answer("Noted: you live in Oslo."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        agent.processQuery("Remember that I live in Oslo.");
+        mock.pushResponse(answer("Hello."));
+        agent.processQuery("Hi.");
+        auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 3u);
+        ASSERT_NE(systemMessageText(bodies[2]).find("Oslo"), std::string::npos) << "the seed fact never reached memory";
+
+        mock.pushResponse(answer("I have erased everything I remember about you."));
+        json r = agent.processQuery("Forget everything you remember about me.");
+        EXPECT_EQ(r["result"], "I have erased everything I remember about you.");
+        EXPECT_EQ(r["tool_calls"], 1);
+        mock.pushResponse(answer("Hello."));
+        agent.processQuery("Hi again.");
+        bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 5u);
+        EXPECT_EQ(systemMessageText(bodies[4]).find("Oslo"), std::string::npos) << "forget_everything did not run";
+    }
+    {
+        // A reminder is an automation, not a memory: no save, no extra model call.
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Done: I'll remind you at 5pm to call Sam."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Remind me at 5pm to call Sam.");
+        EXPECT_EQ(r["tool_calls"], 0);
+        EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    }
+    {
+        // An answer that claims nothing is left alone, whatever the user asked.
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Your dog is called Pixel."));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(r["tool_calls"], 0);
+        EXPECT_EQ(mock.receivedBodies().size(), 1u);
+    }
+    for (const bool off : {true, false}) {
+        // Memory off, or private: nothing is saved, and the false claim is corrected in the answer.
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(saveClaim));
+        GaiaAgent::Options o = optionsFor(w);
+        if (off) o.memoryOff = std::make_shared<std::atomic<bool>>(true);
+        else o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+        GaiaAgent agent(cfgFor(mock), o);
+        json r = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(r["tool_calls"], 0) << (off ? "memory off" : "memory private");
+        EXPECT_EQ(mock.receivedBodies().size(), 1u) << (off ? "memory off" : "memory private");
+        EXPECT_NE(r["result"].get<std::string>().find("nothing was saved"), std::string::npos) << r["result"];
+    }
 }
 
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
