@@ -7851,6 +7851,11 @@
         ],
         "title": "Device"
       },
+      "experimental": {
+        "default": false,
+        "title": "Experimental",
+        "type": "boolean"
+      },
       "model_type": {
         "anyOf": [
           {
