@@ -3757,6 +3757,7 @@ const messages: Messages = {
     'banner.pickLoad.noReason': 'Das Laden wurde ohne Angabe eines Grundes gestoppt.',
     'banner.pickLoad.lostTrack': 'GAIA konnte den Ladevorgang nicht prüfen: {reason}',
     'banner.pickLoad.startFailed': 'GAIA konnte den Ladevorgang nicht starten: {reason}',
+    'banner.pickLoad.serverStopped': 'Der Modellserver wurde beim Laden beendet. Versuche es erneut.',
     'banner.dismiss': 'Schließen',
     'banner.httpError': 'HTTP {status}: {message}',
     'banner.download.failed': 'Download von {model} fehlgeschlagen.',
