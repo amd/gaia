@@ -513,8 +513,29 @@ void JsonEventOutputHandler::printGoal(const std::string& goal) {
           {"message", goal}});
 }
 
+json planOnWire(const json& plan, int currentStep) {
+    json steps = json::array();
+    for (const auto& step : plan) {
+        if (step.is_string()) {
+            steps.push_back({{"description", step}});
+        } else if (step.is_object() && step.contains("tool") && step["tool"].is_string()) {
+            json s = {{"tool", step["tool"]}};
+            if (step.contains("tool_args") && step["tool_args"].is_object()) s["args"] = step["tool_args"];
+            if (step.contains("description") && step["description"].is_string()) s["description"] = step["description"];
+            steps.push_back(std::move(s));
+        }
+    }
+    return {{"steps", std::move(steps)}, {"current_step", currentStep}};
+}
+
 void JsonEventOutputHandler::printPlan(const json& plan, int currentStep) {
-    if (stdio()) return;
+    if (stdio()) {
+        // -1 is a plan the model only sketched in its JSON reply; the checklist it keeps has a step.
+        if (currentStep < 0 || !plan.is_array() || plan.empty()) return;
+        flushTokens();
+        emit({{"type", "status"}, {"message", ""}, {"plan", planOnWire(plan, currentStep)}});
+        return;
+    }
     emit({{"type", "plan"},
           {"steps", plan},
           {"current_step", currentStep}});
@@ -544,6 +565,8 @@ void JsonEventOutputHandler::printToolComplete() {
 void JsonEventOutputHandler::prettyPrintJson(const json& data,
                                               const std::string& title) {
     if (stdio()) {
+        // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
+        if (currentTool_ == "update_plan") return;
         if (title == "Tool Args") {
             json event = {{"type", "tool_call"}, {"tool", currentTool_},
                           {"args", data.is_object() ? data : json::object()}};

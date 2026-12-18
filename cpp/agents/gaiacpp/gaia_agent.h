@@ -45,6 +45,9 @@ public:
         bool learnedSkills = true;
         // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
         bool learning = false;
+        // update_plan: the step list an app draws over a multi-step task. Only the apps show one,
+        // so a headless or MCP run neither offers the tool nor spends a model call deciding on a list.
+        bool stepList = false;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -612,6 +615,7 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();
+    void registerPlanTool();
     void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";

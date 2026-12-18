@@ -874,6 +874,7 @@ TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
         agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
 
         ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        EXPECT_EQ(mock.stageCheckCount(), 0) << model;
         EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format")) << model;
         EXPECT_TRUE(plans.empty()) << model;
     }

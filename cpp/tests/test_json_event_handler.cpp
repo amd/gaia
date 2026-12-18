@@ -770,6 +770,27 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     expectStdioContract(sink.lines());
 }
 
+// The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.
+TEST(JsonEventStdio, AKeptStepListIsAStatusPlanAndItsToolCallIsNotSent) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    h.printPlan(json::array({{{"tool", "file_read"}, {"tool_args", {{"path", "a.txt"}}}}}), -1);  // only sketched
+    h.printToolUsage("update_plan");
+    h.prettyPrintJson(json{{"items", json::array({{{"content", "Gather prices"}, {"status", "completed"}}})}},
+                      "Tool Args");
+    h.printPlan(json::array({"Gather prices", "Compare trends"}), 1);
+    h.prettyPrintJson(json{{"status", "ok"}}, "Tool Result");
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 1u) << sink.lines().size();
+    EXPECT_EQ(ev[0], json({{"type", "status"},
+                           {"message", ""},
+                           {"plan",
+                            {{"steps", json::array({{{"description", "Gather prices"}}, {{"description", "Compare trends"}}})},
+                             {"current_step", 1}}}}));
+}
+
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     LineSink sink;
     std::ostream out(&sink);

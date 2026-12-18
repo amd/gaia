@@ -130,6 +130,32 @@ _MODEL_SERVER_RE = re.compile(
 SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
 
 
+def _plan_event(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The sidecar's checklist (a status event's ``plan``) as the chat's ``plan`` event."""
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return None
+    labels: List[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        text = str(step.get("description") or "").strip()
+        if not text and step.get("tool"):
+            tool, args = as_flagship_call(str(step["tool"]), step.get("args") or {})
+            text = derive_narration(tool, args if isinstance(args, dict) else {})
+        if text:
+            labels.append(text)
+    if not labels:
+        return None
+    current = plan.get("current_step")
+    return {
+        "type": "plan",
+        "steps": labels,
+        "step_narrations": labels,
+        "current_step": current if isinstance(current, int) else 0,
+    }
+
+
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
     """A relayed set_loop_state call as the agent loop reads it, checked as the tool checks it."""
     state = str(args.get("state") or "")
@@ -520,6 +546,14 @@ def _dispatch_one(
                 # on its own and then 404s a deny.
                 raise _NobodyToApprove(_unattended_approval_text(shown_tool, profile))
             handler._emit(request)
+            return False
+
+    if etype == "status" and isinstance(event.get("plan"), dict):
+        plan_event = _plan_event(event["plan"])
+        if plan_event:
+            handler._emit(plan_event)
+        # A plan's status line is empty: the checklist is the whole update.
+        if not str(event.get("message") or "").strip():
             return False
 
     if etype == "status":
