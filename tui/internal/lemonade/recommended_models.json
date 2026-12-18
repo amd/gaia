@@ -89,6 +89,7 @@
       "device": "npu",
       "option": true,
       "listed_only": true,
+      "untested": true,
       "size_gb": 45.0,
       "vision": true,
       "min_ctx_size": 65536,

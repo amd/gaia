@@ -32,6 +32,10 @@ type Recommended struct {
 	// untested NPU model an older Lemonade cannot pull. Its SizeGB wins over
 	// Lemonade's, which leaves out what the model reads from disk.
 	ListedOnly bool `json:"listed_only"`
+	// Untested marks an NPU build GAIA's evals haven't covered
+	// (gaia.llm.lemonade_client.NPU_OPTIONAL_CHAT_MODELS): offered, tagged
+	// Untested backend, only with Experimental backends on or once chosen.
+	Untested bool `json:"untested"`
 	// Floor marks the smallest default (DEFAULT_MODEL_LADDER[-1]): never shown
 	// as tight, since there is no smaller model to suggest instead.
 	Floor bool `json:"floor"`
