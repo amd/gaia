@@ -144,8 +144,10 @@ def test_the_mcp_server_builds_the_shared_engine_with_connector_hints(monkeypatc
         computer.close()
 
 
-def test_the_mcp_server_reads_the_keyring_store():
+def test_the_mcp_server_reads_the_keyring_store(monkeypatch):
     from gaia.computer.store import KeyringCapabilityStore
+
+    monkeypatch.delenv("GAIA_COMPUTER_BACKEND", raising=False)
     from gaia.mcp.servers import computer_mcp
 
     assert isinstance(computer_mcp.saved_store(), KeyringCapabilityStore)

@@ -26,11 +26,13 @@ use off with ``GAIA_COMPUTER_USE=off`` holds whatever is saved.
 
 from __future__ import annotations
 
+import os
 import re
 
 from gaia.computer.errors import ComputerError
 from gaia.computer.gate import CapabilityStore
 from gaia.computer.model import Level
+from gaia.computer.providers import simulated
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -38,6 +40,9 @@ logger = get_logger(__name__)
 #: Where the saved level lives in the OS credential store.
 KEYRING_SERVICE = "gaia-computer-use"
 KEYRING_LEVEL_KEY = "level"
+#: The simulated PC's level (off, system or apps). Read only while the
+#: simulated PC is what this process drives; the real PC never sees it.
+SIM_LEVEL_ENV = "GAIA_COMPUTER_SIM_LEVEL"
 
 _TOUCHES_LEVEL = re.compile(
     re.escape(KEYRING_SERVICE) + r"|computer-use\s+enable", re.IGNORECASE
@@ -101,3 +106,39 @@ class KeyringCapabilityStore(CapabilityStore):
                 f"Could not save the computer-use level in the OS credential store: "
                 f"{e}. Check that the credential store is available."
             ) from e
+
+
+class SimCapabilityStore(CapabilityStore):
+    """The simulated PC's level, from ``GAIA_COMPUTER_SIM_LEVEL``.
+
+    Stands in for the credential store in tests and evals, so they never write
+    the real one. It reports a level only while the simulated PC is what this
+    process drives, and cannot be saved to.
+    """
+
+    def load(self) -> Level:
+        if not simulated():
+            return Level.OFF
+        raw = os.environ.get(SIM_LEVEL_ENV, "").strip().lower() or Level.OFF.value
+        try:
+            return Level(raw)
+        except ValueError as e:
+            raise ComputerError(
+                f"{SIM_LEVEL_ENV} must be off, system or apps, got {raw!r}."
+            ) from e
+
+    def save(self, level: Level) -> None:
+        raise ComputerError(
+            f"The simulated PC's level comes from {SIM_LEVEL_ENV}; set that "
+            "variable to change it. Nothing was saved."
+        )
+
+
+def saved_store() -> CapabilityStore:
+    """The store holding the level a person saved for this PC.
+
+    The OS credential store, except while this process drives the simulated PC
+    (:func:`gaia.computer.providers.simulated`, the check that also picks the
+    providers): then the simulated PC's own.
+    """
+    return SimCapabilityStore() if simulated() else KeyringCapabilityStore()

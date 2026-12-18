@@ -215,8 +215,12 @@ class CapabilityStore:
 class Gate:
     """The capability level and this session's app grants. Thread-safe."""
 
-    def __init__(self, store: Optional[CapabilityStore] = None) -> None:
+    def __init__(
+        self, store: Optional[CapabilityStore] = None, how_to_raise: str = ""
+    ) -> None:
         self._store = store or CapabilityStore()
+        #: What a refusal tells the model to do, where the host has no tool to ask.
+        self._how_to_raise = how_to_raise
         self._lock = threading.Lock()
         self._session_level: Optional[Level] = None
         self._grants: Dict[str, str] = {}
@@ -283,7 +287,7 @@ class Gate:
         current = self.level()
         if current is Level.OFF or not current.allows(Level(needed)):
             shown = needed if needed is not Level.OFF else Level.SYSTEM
-            raise CapabilityOff(Level(shown).value, current.value)
+            raise CapabilityOff(Level(shown).value, current.value, self._how_to_raise)
 
     # -- apps ----------------------------------------------------------------
 

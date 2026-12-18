@@ -17,12 +17,15 @@ class ComputerError(Exception):
 class CapabilityOff(ComputerError):
     """Computer use is switched off, or switched to a lower level than needed."""
 
-    def __init__(self, needed: str, current: str) -> None:
+    #: How a level is asked for where the host offers a tool for it.
+    ASK = "call request_computer_use with what you need it for, and they will be asked."
+
+    def __init__(self, needed: str, current: str, how: str = "") -> None:
         self.needed, self.current = needed, current
         super().__init__(
             f"Computer use is {'off' if current == 'off' else f'limited to {current!r}'}; "
-            f"this needs the {needed!r} level. Only the user can turn it on: call "
-            "request_computer_use with what you need it for, and they will be asked."
+            f"this needs the {needed!r} level. Only the user can turn it on: "
+            f"{how or self.ASK}"
         )
 
 

@@ -46,10 +46,10 @@ def handle(args) -> int:
     from gaia.computer.gate import LOCK_ENV, Gate, PersonApproval
     from gaia.computer.model import LEVEL_SUMMARY, Level
     from gaia.computer.providers import supported
-    from gaia.computer.store import KeyringCapabilityStore
+    from gaia.computer.store import saved_store
 
     action = getattr(args, "computer_use_action", None) or "status"
-    store = KeyringCapabilityStore()
+    store = saved_store()
     gate = Gate(store)
 
     try:

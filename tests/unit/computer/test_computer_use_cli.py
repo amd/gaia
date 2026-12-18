@@ -31,7 +31,7 @@ class FakeStore(CapabilityStore):
 def fake_store(monkeypatch):
     FakeStore.saved = []
     FakeStore.level = Level.OFF
-    monkeypatch.setattr(store_module, "KeyringCapabilityStore", FakeStore)
+    monkeypatch.setattr(store_module, "saved_store", FakeStore)
     monkeypatch.delenv("GAIA_COMPUTER_USE", raising=False)
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     return FakeStore
@@ -119,3 +119,14 @@ def test_the_cli_parses_both_commands():
     # The frozen app must offer both.
     assert "computer-use" not in SOURCE_ONLY_COMMANDS
     assert "mcp" not in SOURCE_ONLY_COMMANDS
+
+
+def test_the_simulated_pc_reads_its_level_from_the_environment(monkeypatch, capsys):
+    monkeypatch.undo()
+    monkeypatch.delenv("GAIA_COMPUTER_USE", raising=False)
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    monkeypatch.setenv("GAIA_COMPUTER_SIM_LEVEL", "apps")
+    assert computer_use_cli.handle(_args("status")) == 0
+    assert "Computer use: apps" in capsys.readouterr().out
+    assert computer_use_cli.handle(_args("disable")) == 1
+    assert "GAIA_COMPUTER_SIM_LEVEL" in capsys.readouterr().err

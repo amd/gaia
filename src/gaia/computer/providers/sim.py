@@ -14,7 +14,10 @@ from __future__ import annotations
 
 import copy
 import functools
+import json
+import os
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from gaia.computer.errors import NotFound, NotSupported
@@ -157,6 +160,45 @@ def _locked(method):
     return wrapper
 
 
+def _changes(method):
+    """A locked method that changes the PC: the state file follows it."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:  # pylint: disable=protected-access
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self.write_state_file()
+
+    return wrapper
+
+
+#: Tables keyed by a number, which JSON can only write as text.
+_NUMBERED = ("windows", "displays", "media")
+
+
+def load_state(path: Path) -> Dict[str, Any]:
+    """The simulated PC saved at *path*, laid over a fresh one."""
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise ValueError(
+            f"The simulated PC's state file {path} could not be read: {e}. "
+            "Fix or delete it."
+        ) from e
+    if not isinstance(saved, dict):
+        raise ValueError(
+            f"The simulated PC's state file {path} must hold a JSON object."
+        )
+    state = new_state()
+    state.update(saved)
+    for table in _NUMBERED:
+        state[table] = {int(k): v for k, v in state[table].items()}
+    state["order"] = [int(n) for n in state["order"]]
+    return state
+
+
 def _match(query: str, *texts: Any) -> bool:
     if not query:
         return True
@@ -172,13 +214,29 @@ class SimPC(Provider):
     scopes = ("layout",)
     layout_kinds = ("window",)
 
-    def __init__(self, state: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(
+        self,
+        state: Optional[Dict[str, Any]] = None,
+        state_file: Optional[Path] = None,
+    ) -> None:
         self.state = state if state is not None else new_state()
+        #: Rewritten after every change, so a test can read what really changed.
+        self.state_file = state_file
         #: Addresses whose next ``set`` is accepted but does not take effect.
         self.sticky: set = set()
         #: When False, the wallpaper cannot be put back (as with a rotating one).
         self.wallpaper_restorable = True
         self._lock = threading.RLock()
+
+    def write_state_file(self) -> None:
+        """Write the state to the state file, whole or not at all."""
+        if self.state_file is None:
+            return
+        with self._lock:
+            text = json.dumps(self.state, indent=1, default=str)
+        partial = self.state_file.with_name(self.state_file.name + ".part")
+        partial.write_text(text, encoding="utf-8")
+        os.replace(partial, self.state_file)
 
     # -- describe ------------------------------------------------------------
 
@@ -318,7 +376,7 @@ class SimPC(Provider):
             raise NotSupported(f"{address} has no property {name!r}.")
         return r.properties[name]
 
-    @_locked
+    @_changes
     def set(self, address: str, name: str, value: Any) -> Any:
         kind, key = split_address(address)
         s = self.state
@@ -367,7 +425,7 @@ class SimPC(Provider):
             s["devices"][key]["default"] = value
         return value
 
-    @_locked
+    @_changes
     def act(self, address: str, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         kind, key = split_address(address)
         s = self.state
@@ -433,7 +491,7 @@ class SimPC(Provider):
     def capture(self, scope: str) -> Any:
         return copy.deepcopy((self.state["windows"], self.state["order"]))
 
-    @_locked
+    @_changes
     def restore(self, scope: str, state: Any, skip: Any = None) -> Dict[str, Any]:
         windows, order = state
         skipped = []
@@ -515,10 +573,21 @@ class SimControls(Provider):
         settings = self.pc.state["settings"]
         settings[name] = "off" if settings[name] == "on" else "on"
         self.pc.state["events"].append(("act", address, action))
+        self.pc.write_state_file()
         return {"confirmed": True, "now": settings[name]}
 
 
-def sim_providers(state: Optional[Dict[str, Any]] = None) -> List[Provider]:
-    """The providers of one simulated PC, in the order the engine should try them."""
-    pc = SimPC(state)
+def sim_providers(
+    state: Optional[Dict[str, Any]] = None, state_file: Optional[str] = None
+) -> List[Provider]:
+    """The providers of one simulated PC, in the order the engine should try them.
+
+    With *state_file*, the PC starts from that JSON file when it exists and
+    rewrites it after every change.
+    """
+    path = Path(state_file) if state_file else None
+    if path is not None and state is None and path.exists():
+        state = load_state(path)
+    pc = SimPC(state, path)
+    pc.write_state_file()
     return [pc, SimControls(pc)]

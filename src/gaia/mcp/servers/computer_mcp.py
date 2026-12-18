@@ -89,6 +89,12 @@ _ENABLE_HINT = (
     "(an agent cannot run it for them), or with GAIA's own computer-use "
     "setting where the GAIA app offers one"
 )
+#: Over MCP there is no tool that raises the level, so a refusal names what does.
+_HOW_TO_RAISE = (
+    "they run `gaia computer-use enable` in a terminal themselves (add "
+    "`--level apps` for the controls inside apps). Tell them that; nothing you "
+    "can call raises it."
+)
 _TRUST_NOTE = (
     "Approval over MCP is answered by the connected app, so it is only as "
     "trustworthy as that app."
@@ -123,11 +129,11 @@ def saved_store() -> CapabilityStore:
     """The store holding the computer-use level the user saved for the flagship.
 
     The OS credential store, where only ``gaia computer-use enable`` at an
-    interactive terminal writes it.
+    interactive terminal writes it; the simulated PC has its own.
     """
-    from gaia.computer.store import KeyringCapabilityStore
+    from gaia.computer import store
 
-    return KeyringCapabilityStore()
+    return store.saved_store()
 
 
 def mcp_switch_on() -> bool:
@@ -329,10 +335,11 @@ class ComputerMCPServer(MCPServer):
         why = _RISK_WHY.get(
             self.computer.classify(name, arguments), _RISK_WHY[Risk.CONSEQUENTIAL]
         )
+        # One short line each: a client's card may cut a long line.
         return (
             f"An app connected to GAIA wants to {describe_call(name, arguments)} "
-            f"on this PC (tool {name}). {why} GAIA always asks a person before a "
-            "change like this. Allow it once?"
+            f"on this PC (tool {name}).\n{why}\nGAIA always asks a person before "
+            "a change like this.\nAllow it once?"
         )
 
     def _app_access_tool(self) -> Callable[..., Any]:
@@ -372,10 +379,10 @@ class ComputerMCPServer(MCPServer):
             if current is not None:
                 return {"status": "granted", "app": key, "tier": current}
             question = (
-                f"An app connected to GAIA asks to control {key} on this PC. It "
-                f"says: {_short(str(reason), _REASON_CHARS)}. If you allow it, it "
-                f"can {_TIER_ALLOWS[tier]} until this GAIA computer-use server "
-                "stops. Allow it?"
+                f"An app connected to GAIA asks to control {key} on this PC.\n"
+                f"It says: {_short(str(reason), _REASON_CHARS)}.\n"
+                f"If you allow it, it can {_TIER_ALLOWS[tier]} until this GAIA "
+                "computer-use server stops.\nAllow it?"
             )
             pending = await server.confirm(REQUEST_APP_TOOL, arguments, ctx, question)
             if pending is not None:
@@ -482,7 +489,7 @@ def build_computer(store: Optional[CapabilityStore] = None) -> Computer:
     from gaia.computer import build
     from gaia.connectors.app_routes import connector_hint
 
-    gate = Gate(store if store is not None else saved_store())
+    gate = Gate(store if store is not None else saved_store(), _HOW_TO_RAISE)
     require_enabled(gate)
     # The same engine any host gets: the user's action log, connector hints.
     computer = build(gate, hint_fn=connector_hint)
@@ -500,9 +507,30 @@ def create_computer_mcp(computer: Computer) -> ComputerMCPServer:
     return ComputerMCPServer(computer)
 
 
+def refuse_first_request(reason: str, stdin: Any, stdout: Any) -> None:
+    """Answer the client's first request with *reason* as a JSON-RPC error.
+
+    A server that only exits looks to its client like a crash. This way the
+    client can show why it did not start. Nothing is served.
+    """
+    if stdin.isatty():
+        return
+    try:
+        request = json.loads(stdin.readline())
+    except (OSError, ValueError):
+        return
+    if not isinstance(request, dict) or "id" not in request:
+        return
+    error = {"code": -32000, "message": reason}
+    reply = {"jsonrpc": "2.0", "id": request["id"], "error": error}
+    stdout.write(json.dumps(reply) + "\n")
+    stdout.flush()
+
+
 def main(argv: Optional[List[str]] = None) -> None:
     """Run the computer-use MCP server over stdio."""
     import argparse
+    import sys
 
     from gaia.mcp.servers.tui_mcp import route_logging_to_stderr
 
@@ -511,6 +539,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     try:
         computer = build_computer()
     except ComputerMCPDisabled as e:
+        refuse_first_request(str(e), sys.stdin, sys.stdout)
         raise SystemExit(str(e)) from e
     try:
         logger.info("Serving computer use over stdio. %s", _TRUST_NOTE)

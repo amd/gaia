@@ -231,6 +231,53 @@ def test_main_exits_with_the_message(monkeypatch):
     assert "computer use is off" in str(e.value.code)
 
 
+def test_a_level_refusal_names_the_terminal_command_not_a_tool_it_lacks(monkeypatch):
+    monkeypatch.setenv(MCP_SWITCH_ENV, "1")
+    computer = build_computer(Store(Level.SYSTEM))
+    try:
+        said = build_tools(computer)[0]("control", "night light")["error"]
+    finally:
+        computer.close()
+    assert "gaia computer-use enable" in said and "--level apps" in said
+    assert "request_computer_use" not in said
+
+
+def test_a_refused_start_answers_the_first_request_with_the_reason():
+    import io
+
+    asked = io.StringIO(
+        json.dumps({"jsonrpc": "2.0", "id": 7, "method": "initialize"}) + "\n"
+    )
+    said = io.StringIO()
+    computer_mcp.refuse_first_request("computer use is off", asked, said)
+    reply = json.loads(said.getvalue())
+    assert reply["id"] == 7
+    assert reply["error"]["message"] == "computer use is off"
+    assert "result" not in reply
+
+
+@pytest.mark.parametrize("sent", ["", "not json\n", "[1]\n", '{"method": "x"}\n'])
+def test_a_refused_start_answers_nothing_it_was_not_asked(sent):
+    import io
+
+    said = io.StringIO()
+    computer_mcp.refuse_first_request("off", io.StringIO(sent), said)
+    assert said.getvalue() == ""
+
+
+def test_the_simulated_pc_starts_at_its_own_level(monkeypatch):
+    monkeypatch.setenv(MCP_SWITCH_ENV, "1")
+    monkeypatch.setenv("GAIA_COMPUTER_SIM_LEVEL", "system")
+    computer = build_computer()
+    try:
+        assert computer.gate.level() is Level.SYSTEM
+    finally:
+        computer.close()
+    monkeypatch.setenv("GAIA_COMPUTER_SIM_LEVEL", "off")
+    with pytest.raises(ComputerMCPDisabled, match="computer use is off"):
+        build_computer()
+
+
 async def test_engine_rechecks_the_level_on_every_call():
     server, _, store = _server(Level.SYSTEM)
     async with Client(server, mode="legacy") as client:
