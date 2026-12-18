@@ -98,6 +98,30 @@ TEST(ImageTest, FitWithinPassesWebPThroughUndecoded) {
     EXPECT_EQ(img.fitWithin().bytes(), webp);
 }
 
+namespace {
+std::vector<std::uint8_t> vp8xHeader(int w, int h) {
+    std::vector<std::uint8_t> b = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X', 10, 0, 0, 0, 0x10, 0, 0, 0};
+    for (int v : {w - 1, h - 1}) {
+        b.push_back(static_cast<std::uint8_t>(v & 0xff));
+        b.push_back(static_cast<std::uint8_t>((v >> 8) & 0xff));
+        b.push_back(static_cast<std::uint8_t>((v >> 16) & 0xff));
+    }
+    return b;
+}
+}  // namespace
+
+TEST(ImageTest, FitWithinRefusesAWebPOverTheCapAndPassesASmallOne) {
+    EXPECT_THROW(Image::fromBytes(vp8xHeader(1400, 900), "image/webp").fitWithin(), std::invalid_argument);
+    const auto small = vp8xHeader(800, 600);
+    EXPECT_EQ(Image::fromBytes(small, "image/webp").fitWithin().bytes(), small);
+    // A lossy VP8 frame header: 1400x900 refused, 1000x600 kept.
+    std::vector<std::uint8_t> vp8 = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 10, 0, 0, 0,
+                                     0, 0, 0, 0x9d, 0x01, 0x2a, 0x78, 0x05, 0x84, 0x03};
+    EXPECT_THROW(Image::fromBytes(vp8, "image/webp").fitWithin(), std::invalid_argument);
+    vp8[26] = 0xe8; vp8[27] = 0x03; vp8[28] = 0x58; vp8[29] = 0x02;
+    EXPECT_EQ(Image::fromBytes(vp8, "image/webp").fitWithin().bytes(), vp8);
+}
+
 TEST(ImageTest, FitWithinRefusesBytesThatAreNotAnImage) {
     std::vector<std::uint8_t> bytes = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0};
     const Image img = Image::fromBytes(bytes, "image/png");

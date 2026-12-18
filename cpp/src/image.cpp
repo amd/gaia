@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <memory>
 #include <filesystem>
@@ -211,9 +212,46 @@ ContentPart Image::toContentPart() const {
     return ContentPart::makeImageUrl(toDataUri());
 }
 
+namespace {
+// Width and height from a WebP header (VP8, VP8L or VP8X), when the bytes hold one.
+std::optional<std::pair<int, int>> webpDimensions(const std::vector<std::uint8_t>& b) {
+    if (b.size() < 30 || std::memcmp(b.data(), "RIFF", 4) != 0 || std::memcmp(b.data() + 8, "WEBP", 4) != 0) {
+        return std::nullopt;
+    }
+    const auto le24 = [&b](std::size_t at) {
+        return static_cast<int>(b[at]) | (static_cast<int>(b[at + 1]) << 8) | (static_cast<int>(b[at + 2]) << 16);
+    };
+    if (std::memcmp(b.data() + 12, "VP8X", 4) == 0) return std::make_pair(le24(24) + 1, le24(27) + 1);
+    if (std::memcmp(b.data() + 12, "VP8 ", 4) == 0) {
+        if (b[23] != 0x9d || b[24] != 0x01 || b[25] != 0x2a) return std::nullopt;
+        const int w = (static_cast<int>(b[26]) | (static_cast<int>(b[27]) << 8)) & 0x3fff;
+        const int h = (static_cast<int>(b[28]) | (static_cast<int>(b[29]) << 8)) & 0x3fff;
+        return std::make_pair(w, h);
+    }
+    if (std::memcmp(b.data() + 12, "VP8L", 4) == 0) {
+        if (b[20] != 0x2f) return std::nullopt;
+        const std::uint32_t bits = static_cast<std::uint32_t>(b[21]) | (static_cast<std::uint32_t>(b[22]) << 8) |
+                                   (static_cast<std::uint32_t>(b[23]) << 16) | (static_cast<std::uint32_t>(b[24]) << 24);
+        return std::make_pair(static_cast<int>(bits & 0x3fff) + 1, static_cast<int>((bits >> 14) & 0x3fff) + 1);
+    }
+    return std::nullopt;
+}
+}  // namespace
+
 Image Image::fitWithin(std::size_t maxPixels) const {
     if (maxPixels == 0) throw std::invalid_argument("Image::fitWithin: maxPixels must be positive");
-    if (mimeType_ == "image/webp") return *this;  // stb has no WebP decoder
+    if (mimeType_ == "image/webp") {  // stb has no WebP decoder: the header still says how big it is
+        if (const auto dims = webpDimensions(bytes_)) {
+            const std::size_t pixels = static_cast<std::size_t>(dims->first) * static_cast<std::size_t>(dims->second);
+            if (pixels > maxPixels) {
+                throw std::invalid_argument("Image::fitWithin: this WebP is " + std::to_string(dims->first) + "x" +
+                                            std::to_string(dims->second) + ", over the " + std::to_string(maxPixels) +
+                                            " pixels a model is sent, and a WebP can't be shrunk here. Convert it to "
+                                            "PNG or JPEG and try again.");
+            }
+        }
+        return *this;
+    }
     const int inSize = static_cast<int>((std::min)(bytes_.size(), static_cast<std::size_t>(INT32_MAX)));
     int w = 0, h = 0, comp = 0;
     if (!stbi_info_from_memory(bytes_.data(), inSize, &w, &h, &comp) || w <= 0 || h <= 0) {

@@ -58,6 +58,23 @@ def test_the_cap_can_be_set_and_is_honoured():
     assert width * height <= 10_000
 
 
+def test_a_16_bit_picture_is_scaled_not_clipped_to_white():
+    deep = io.BytesIO()
+    Image.new("I;16", (1400, 900), 30000).save(deep, format="PNG")
+    out = fit_image_bytes(deep.getvalue())
+    with Image.open(io.BytesIO(out)) as img:
+        assert img.size[0] * img.size[1] <= MAX_MODEL_IMAGE_PIXELS
+        grey = img.convert("L").getpixel((10, 10))
+    assert 110 <= grey <= 124  # 30000 / 256, not 255
+
+
+def test_floating_point_pixels_are_refused_with_a_re_export_hint():
+    deep = io.BytesIO()
+    Image.new("F", (1400, 900), 0.5).save(deep, format="TIFF")
+    with pytest.raises(ValueError, match="8-bit PNG or JPEG"):
+        fit_image_bytes(deep.getvalue())
+
+
 def test_bytes_that_are_not_an_image_are_refused():
     with pytest.raises(ValueError, match="Could not read the image"):
         fit_image_bytes(b"not an image at all")
