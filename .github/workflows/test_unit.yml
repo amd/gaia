@@ -483,14 +483,19 @@ jobs:
       # downloaded technical documents (tests/unit/rag/
       # test_retrieval_bench_harness.py). Keyed on the sources manifest, so a
       # re-pinned upstream file invalidates the cache instead of being served
-      # stale; every file is sha256-checked on use either way.
+      # stale; every file is sha256-checked on use either way. The cache lives
+      # in the workspace and both steps name it by GAIA_RETRIEVAL_CACHE: the
+      # unit suite redirects HOME per test, so a ~/.gaia cache is invisible to
+      # the offline fetch there and the case would skip.
       - name: Cache the retrieval corpus
         uses: actions/cache@v6
         with:
-          path: ~/.gaia/cache/eval-retrieval
+          path: .retrieval-corpus-cache
           key: retrieval-corpus-${{ hashFiles('eval/retrieval/sources.json') }}
 
       - name: Download the retrieval corpus if not cached
+        env:
+          GAIA_RETRIEVAL_CACHE: ${{ github.workspace }}/.retrieval-corpus-cache
         run: |
           # Only the labelled datasets' documents, not the whole benchmark corpus.
           python -c "from gaia.eval.retrieval import corpus; ds = corpus.load_labelled('technical_docs'); print(f'{len(ds.documents)} documents ready')"
@@ -507,6 +512,9 @@ jobs:
           # unit tests don't exercise memory functionality (memory has its
           # own dedicated tests with mocked embeddings).
           GAIA_MEMORY_DISABLED: "1"
+          # Where the corpus steps above put the technical documents; the
+          # suite's per-test HOME redirect makes any other location invisible.
+          GAIA_RETRIEVAL_CACHE: ${{ github.workspace }}/.retrieval-corpus-cache
           FULL: ${{ needs.select.outputs.linux_full }}
           # The nightly run records which test ran which line, for the map.
           CONTEXTS: ${{ github.event_name == 'schedule' && '--cov-context=test' || '' }}
