@@ -23,6 +23,7 @@
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
+#include <gaia/media_tools.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
 #include <gaia/web_tools.h>
@@ -939,7 +940,9 @@ TEST(GaiaAgentTest, APathInTheHomeFolderIsOpenedThere) {
     const fs::path project = home.path() / "project";
     fs::create_directories(project);
     std::ofstream(project / "net.py") << "def fetch_with_retries(url):\n    pass\n";
-    std::ofstream(project / "dot.png", std::ios::binary) << "\x89PNG\r\n\x1A\n";
+    // A whole 1x1 PNG: analyze_image decodes it to shrink it, so a bare header is refused.
+    std::ofstream(project / "dot.png", std::ios::binary)
+        << gaia::MediaTools::base64Decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==");
     bench::MockLlmServer mock;
     mock.pushResponse(answer("A dot."));
     GaiaAgent::Options o = optionsFor(w);

@@ -507,8 +507,8 @@ TEST(ApiServerTest, MultiTurnHistoryReachesTheLlm) {
 
 TEST(ApiServerTest, ImagePartBecomesImageContent) {
     Harness h;
-    // 1x1 PNG header bytes, base64.
-    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAAA=";
+    // A whole 1x1 PNG: the server decodes an image to shrink it, so a bare header is refused.
+    const std::string png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     json messages = json::array({{{"role", "user"},
                                   {"content", json::array({
                                       {{"type", "text"}, {"text", "describe"}},
