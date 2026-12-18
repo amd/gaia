@@ -150,13 +150,7 @@ def handle(args):
 
             print("\n=== Context7 Cache Status ===")
             print(f"Cache directory: {cache.cache_dir}")
-            # Use glob to count library ID files since _load_json is protected
-            library_id_count = (
-                len(list(cache.cache_dir.glob("library_*.json")))
-                if hasattr(cache, "cache_dir")
-                else 0
-            )
-            print(f"Library IDs cached: {library_id_count}")
+            print(f"Library IDs cached: {cache.count_library_ids()}")
 
             # Count documentation files
             doc_count = len(list(cache.docs_dir.glob("*.json")))

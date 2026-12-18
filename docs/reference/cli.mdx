@@ -4599,6 +4599,11 @@ gaia cache {status,clear} [OPTIONS]
 | `--all` | Clear every cache `gaia cache clear` manages; today that is only the Context7 cache |
 | `--context7` | Clear only the Context7 MCP library-docs cache |
 
+In `gaia cache status`, **Library IDs cached** counts names with a resolved ID
+less than seven days old. **Documentation entries** counts files on disk, including
+expired entries. The circuit breaker shows **CLOSED** once its five-minute cooldown
+ends. Checking status does not spend a request token.
+
 **Examples:**
 
 <CodeGroup>

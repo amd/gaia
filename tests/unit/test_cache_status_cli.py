@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import sys
@@ -227,3 +228,48 @@ def test_no_action_names_the_actions_and_exits_nonzero(capsys):
         cache_cli.handle(argparse.Namespace(cache_action=None))
     assert stopped.value.code == 1
     assert "status, clear" in capsys.readouterr().out
+
+
+def test_status_counts_live_library_mappings(
+    isolated_cache, monkeypatch, capsys, caplog
+):
+    from gaia.mcp.context7_cache import Context7Cache
+
+    cache = Context7Cache()
+    cache.set_library_id("react", "/facebook/react")
+    cache.set_library_id("vue", "/vuejs/core")
+    cache.set_library_id("unknown", None)
+    cache.set_library_id("old", "/old/project")
+
+    data = json.loads(cache.library_ids_file.read_text(encoding="utf-8"))
+    data["old"]["timestamp"] = "2000-01-01T00:00:00"
+    cache.library_ids_file.write_text(json.dumps(data), encoding="utf-8")
+
+    _status(monkeypatch, True, caplog)
+    assert "Library IDs cached: 2\n" in capsys.readouterr().out
+
+
+def test_status_reports_recovered_breaker_without_spending_tokens(tmp_path):
+
+    from gaia.mcp.context7_cache import Context7RateLimiter
+
+    state = tmp_path / "rate_state.json"
+    state.write_text(
+        json.dumps(
+            {
+                "tokens": 7,
+                "consecutive_failures": 5,
+                "circuit_open_until": "2000-01-01T00:00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    limiter = Context7RateLimiter(state)
+    before = state.read_bytes()
+    status = limiter.get_status()
+    assert not status["circuit_open"]
+    assert status["consecutive_failures"] == 0
+    assert status["tokens_available"] == 7
+    assert state.read_bytes() == before
+    limiter.record_failure(is_rate_limit=True)
+    assert limiter.get_status()["circuit_open"]
