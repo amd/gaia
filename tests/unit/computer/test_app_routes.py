@@ -77,7 +77,7 @@ def test_an_unreadable_state_still_points_at_the_connector(monkeypatch):
 
 
 def test_the_backend_loads_nothing_of_the_agents_or_a_windows_provider():
-    """gaia.computer and its MCP server stand alone, and cost nothing while off."""
+    """gaia.computer stands alone, and cost nothing while off."""
     script = textwrap.dedent("""
         import sys
 
@@ -89,11 +89,6 @@ def test_the_backend_loads_nothing_of_the_agents_or_a_windows_provider():
         import gaia.connectors.app_routes
         import gaia.computer_use_cli
         print("AGENTS", sorted(harness()))
-        # The gaia.mcp package itself imports its client mixin; the server adds nothing.
-        import gaia.mcp
-        before = harness()
-        import gaia.mcp.servers.computer_mcp
-        print("SERVER_AGENTS", sorted(harness() - before))
         print("PROVIDERS", sorted(m for m in sys.modules if m.startswith("gaia.computer.providers.")))
         """)
     done = subprocess.run(
@@ -112,40 +107,4 @@ def test_the_backend_loads_nothing_of_the_agents_or_a_windows_provider():
     )
     assert done.returncode == 0, done.stderr[-3000:]
     assert "\nAGENTS []" in "\n" + done.stdout, done.stdout
-    assert "SERVER_AGENTS []" in done.stdout, done.stdout
     assert "PROVIDERS []" in done.stdout, done.stdout
-
-
-def test_the_mcp_server_builds_the_shared_engine_with_connector_hints(monkeypatch):
-    pytest.importorskip("mcp")
-    import gaia.computer.factory as factory
-    from gaia.computer.gate import CapabilityStore
-    from gaia.computer.model import Level
-    from gaia.computer.providers.sim import sim_providers
-    from gaia.mcp.servers import computer_mcp
-
-    class On(CapabilityStore):
-        def load(self):
-            return Level.SYSTEM
-
-    seen = {}
-
-    def providers(hint_fn=None):
-        seen["hint_fn"] = hint_fn
-        return sim_providers()
-
-    monkeypatch.setenv(computer_mcp.MCP_SWITCH_ENV, "1")
-    monkeypatch.delenv("GAIA_COMPUTER_USE", raising=False)
-    monkeypatch.setattr(factory, "platform_providers", providers)
-    computer = computer_mcp.build_computer(On())
-    try:
-        assert seen["hint_fn"] is app_routes.connector_hint
-    finally:
-        computer.close()
-
-
-def test_the_mcp_server_reads_the_keyring_store():
-    from gaia.computer.store import KeyringCapabilityStore
-    from gaia.mcp.servers import computer_mcp
-
-    assert isinstance(computer_mcp.saved_store(), KeyringCapabilityStore)

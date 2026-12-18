@@ -8,6 +8,10 @@ import ast
 import hashlib
 import inspect
 import json
+import os
+import subprocess
+import sys
+import textwrap
 import typing
 from pathlib import Path
 from types import SimpleNamespace
@@ -757,3 +761,76 @@ async def test_refusal_states_the_trust_limit():
     async with Client(server, mode="legacy") as client:
         result = await client.call_tool("pc_act", QUIT)
     assert "only as trustworthy as that app" in result.content[0].text
+
+
+REPO = Path(__file__).resolve().parents[3]
+
+
+def test_the_server_loads_nothing_of_the_agents_or_a_windows_provider():
+    """gaia.computer and its MCP server stand alone, and cost nothing while off."""
+    script = textwrap.dedent("""
+        import sys
+
+        def harness():
+            prefixes = ("gaia.agents", "gaia.ui", "gaiapy", "gaia_agent")
+            return {m for m in sys.modules if m.startswith(prefixes)}
+
+        import gaia.computer, gaia.computer.store, gaia.computer.tools
+        import gaia.connectors.app_routes
+        import gaia.computer_use_cli
+        print("AGENTS", sorted(harness()))
+        # The gaia.mcp package itself imports its client mixin; the server adds nothing.
+        import gaia.mcp
+        before = harness()
+        import gaia.mcp.servers.computer_mcp
+        print("SERVER_AGENTS", sorted(harness() - before))
+        print("PROVIDERS", sorted(m for m in sys.modules if m.startswith("gaia.computer.providers.")))
+        """)
+    done = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=180,
+        cwd=REPO,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(REPO / "src"),
+            "LEMONADE_BASE_URL": "http://127.0.0.1:9",
+        },
+    )
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert "\nAGENTS []" in "\n" + done.stdout, done.stdout
+    assert "SERVER_AGENTS []" in done.stdout, done.stdout
+    assert "PROVIDERS []" in done.stdout, done.stdout
+
+
+def test_the_mcp_server_builds_the_shared_engine_with_connector_hints(monkeypatch):
+    import gaia.computer.factory as factory
+    from gaia.connectors import app_routes
+
+    class On(CapabilityStore):
+        def load(self):
+            return Level.SYSTEM
+
+    seen = {}
+
+    def providers(hint_fn=None):
+        seen["hint_fn"] = hint_fn
+        return sim_providers()
+
+    monkeypatch.setenv(computer_mcp.MCP_SWITCH_ENV, "1")
+    monkeypatch.delenv("GAIA_COMPUTER_USE", raising=False)
+    monkeypatch.setattr(factory, "platform_providers", providers)
+    computer = computer_mcp.build_computer(On())
+    try:
+        assert seen["hint_fn"] is app_routes.connector_hint
+    finally:
+        computer.close()
+
+
+def test_the_mcp_server_reads_the_keyring_store():
+    from gaia.computer.store import KeyringCapabilityStore
+
+    assert isinstance(computer_mcp.saved_store(), KeyringCapabilityStore)
