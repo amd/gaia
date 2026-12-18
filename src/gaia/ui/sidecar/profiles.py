@@ -454,7 +454,6 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     "install_cli": "Installing a CLI",
     "sign_in_cli": "Signing in to a CLI",
     "search_tools": "Searching for a tool",
-    "call_tool": "Running a found tool",
     "request_user_input": "Asking you a question",
     # Media / desktop
     "transcribe_media": "Transcribing recording",
