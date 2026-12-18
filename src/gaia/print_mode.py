@@ -859,6 +859,52 @@ def _result_text(result: Any) -> str:
     )
 
 
+class _StepLines:
+    """Daemon tool events as gaiacpp-shaped step lines on stdout, as they land.
+
+    Mixed into the daemon's ``ConsoleRenderer`` for ``--output-format
+    stream-json`` on the relayed path; it holds no rendering of its own, so the
+    base class still decides what reaches the discarded console buffers.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._step = 0
+        self._pending: Dict[str, Any] = {}
+
+    def _on_tool_call(self, event: Dict[str, Any]) -> None:
+        self._pending[event.get("tool", "unknown")] = (
+            time.time(),
+            event.get("args") or {},
+        )
+        super()._on_tool_call(event)
+
+    def _on_tool_result(self, event: Dict[str, Any]) -> None:
+        name = event.get("tool", "unknown")
+        started, args = self._pending.pop(name, (None, {}))
+        data = event.get("data")
+        text = _result_text(data)
+        ok = not (isinstance(data, dict) and data.get("status") == "error")
+        self._step += 1
+        print(
+            json.dumps(
+                _step_line(
+                    self._step,
+                    name,
+                    args,
+                    ok,
+                    text,
+                    time.time() - started if started else 0.0,
+                    error=None if ok else text,
+                ),
+                ensure_ascii=False,
+                default=str,
+            ),
+            flush=True,
+        )
+        super()._on_tool_result(event)
+
+
 def _install_step_stream(agent: Any) -> None:
     """Stream one JSON line per tool call to stdout, in gaiacpp's step shape.
 
@@ -1177,47 +1223,10 @@ def _relay_turn(
     cwd = os.getcwd()
     if stream_steps:
 
-        class _StepRenderer(ConsoleRenderer):
+        class _StepRenderer(_StepLines, ConsoleRenderer):
             """The daemon's events as step lines, written to stdout as they land."""
 
-            def __init__(self, **kwargs: Any) -> None:
-                super().__init__(**kwargs)
-                self._step = 0
-                self._pending: Dict[str, Any] = {}
-
-            def _on_tool_call(self, event: Dict[str, Any]) -> None:
-                self._pending[event.get("tool", "unknown")] = (
-                    time.time(),
-                    event.get("args") or {},
-                )
-                super()._on_tool_call(event)
-
-            def _on_tool_result(self, event: Dict[str, Any]) -> None:
-                name = event.get("tool", "unknown")
-                started, args = self._pending.pop(name, (None, {}))
-                data = event.get("data")
-                text = _result_text(data)
-                ok = not (isinstance(data, dict) and data.get("status") == "error")
-                self._step += 1
-                print(
-                    json.dumps(
-                        _step_line(
-                            self._step,
-                            name,
-                            args,
-                            ok,
-                            text,
-                            time.time() - started if started else 0.0,
-                            error=None if ok else text,
-                        ),
-                        ensure_ascii=False,
-                        default=str,
-                    ),
-                    flush=True,
-                )
-                super()._on_tool_result(event)
-
-        renderer = _StepRenderer(out=io.StringIO(), err=io.StringIO())
+        renderer: Any = _StepRenderer(out=io.StringIO(), err=io.StringIO())
     else:
         renderer = ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
     started = time.time()
