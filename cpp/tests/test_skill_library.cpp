@@ -152,6 +152,31 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
 }
 
+TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tool) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Needs " + tool + ".\nmetadata:\n  gaia:\n    tools_required:\n"
+              "      - " + tool + "\n---\n\nCall it.\n");
+    };
+    skill("image-gen", "generate_image");
+    skill("notes", "remember");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("generate_image", "Draw.", [](const json&) { return json{}; });
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+    EXPECT_NE(lib.renderPrompt().find("- image-gen:"), std::string::npos) << "offered tools keep the skill listed";
+
+    reg.withholdTools({"generate_image"});
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("image-gen"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- notes: Needs remember."), std::string::npos) << prompt;
+    const json listed = reg.executeTool("list_skills", json::object())["skills"];
+    ASSERT_EQ(listed.size(), 1u) << listed.dump();
+    EXPECT_EQ(listed[0]["name"], "notes");
+}
+
 TEST(SkillLibraryTest, NoSkillsMeansNoCatalog) {
     TempTree t;
     SkillLibrary lib({t.root("user", "missing-dir")});

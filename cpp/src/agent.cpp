@@ -736,8 +736,11 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     const bool willSendTools = cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
 
     // The prose list helps a full model weigh tools before calling one (Python
-    // keeps it too); a compact model re-reads it every step for little gain.
-    std::string toolsDesc = willSendTools && cfg.compactFeatures() ? std::string() : tools_.formatForPrompt();
+    // keeps it too); a compact model re-reads it every step for little gain. With
+    // a `tools` array the descriptions are already in it, so the list is names only.
+    std::string toolsDesc;
+    if (!willSendTools) toolsDesc = tools_.formatForPrompt();
+    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
@@ -2744,6 +2747,10 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }
 }  // namespace
 
+std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
+    return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+}
+
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);
@@ -4485,6 +4492,26 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             return std::nullopt;
         }
         if (turnToolCalls_.size() <= 1 && !turnMayHaveChangedFiles()) return std::nullopt;
+        // Saving a note or a list, setting a reminder: nothing ran and no code changed, so there is
+        // nothing a check could run, and a small model answers it with a recital of the check.
+        const auto plainCall = [](const ToolCallRecord& c) {
+            static const std::set<std::string> kPlain = {
+                "file_read",         "file_search",       "list_directory",   "remember",
+                "recall",            "update_memory",     "forget",           "create_automation",
+                "edit_automation",   "list_automations",  "pause_automation", "resume_automation",
+                "remove_automation", "update_plan"};
+            if (kPlain.count(c.name)) return true;
+            if (c.name != "file_write" && c.name != "file_edit") return false;
+            const std::filesystem::path path = std::filesystem::u8path(pathArgument(c.args));
+            // Build and dependency lists end in .txt too, and a change there wants the check.
+            const std::string name = detail::lowerAscii(path.filename().u8string());
+            if (name == "cmakelists.txt" || name.rfind("requirements", 0) == 0 || name.rfind("constraints", 0) == 0) {
+                return false;
+            }
+            static const std::set<std::string> kPlainExt = {".txt", ".md", ".csv", ".tsv", ".log", ".rtf"};
+            return kPlainExt.count(detail::lowerAscii(path.extension().u8string())) > 0;
+        };
+        if (std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), plainCall)) return std::nullopt;
         if (turnDeadline_ && turnClock() >
                                  *turnDeadline_ - std::chrono::seconds((std::max)(60, cfg.timeLimitSec / 4))) {
             return std::nullopt;
@@ -4549,7 +4576,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             "tests, and any you keep must build on their "
             "own. Last, after any commit, rename or deletion, build and run the whole suite once more on "
             "exactly what you leave. Then give your whole final answer again, with the result itself in it, "
-            "not only that it checks out.";
+            "not only that it checks out. This check is GAIA's, not the user's request: never describe it, "
+            "list its steps or quote it in the answer.";
         return m;
     };
     // The answer after a send-back is final; what it still gets wrong is told to the user.
