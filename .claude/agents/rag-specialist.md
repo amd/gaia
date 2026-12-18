@@ -65,6 +65,8 @@ config = RAGConfig(
 rag = RAGSDK(config)
 rag.index_document("manual.pdf")
 response = rag.query("What's the NPU quant flow?")
+if not response.chunks or not response.chunk_scores:
+    raise RuntimeError("No scored document chunks returned")
 for chunk, score in zip(response.chunks, response.chunk_scores):
     log.debug("score=%.3f: %s", score, chunk[:80])
 ```
@@ -77,13 +79,25 @@ Opt in via the mixin:
 
 ```python
 # In hub/agents/<id>/python/gaia_agent_<id>/agent.py
-from gaia.agents.tools.rag_tools import RAGToolsMixin
 from gaia.agents.base.agent import Agent
+from gaia.agents.base.tools import _TOOL_REGISTRY, tool_build
+from gaia.agents.tools.rag_tools import RAGToolsMixin
+from gaia.rag.sdk import RAGSDK
 
-class MyAgent(Agent, RAGToolsMixin):   # Agent FIRST (GAIA convention)
+
+class MyAgent(Agent, RAGToolsMixin):
+    def __init__(self, **kwargs):
+        self.rag = RAGSDK()
+        self.indexed_files = set()
+        super().__init__(**kwargs)
+
+    def _get_system_prompt(self) -> str:
+        return "Answer from indexed documents. Say when evidence is missing."
+
     def _register_tools(self):
-        super()._register_tools()      # registers rag tools from the mixin
-        # ... additional tools
+        with tool_build() as names:
+            self.register_rag_tools()
+        self._instance_tools = {name: _TOOL_REGISTRY[name] for name in names}
 ```
 
 Agents compose `RAGToolsMixin` directly in the class declaration; resolve it dynamically via `KNOWN_TOOLS["rag"]` (see [`src/gaia/agents/registry.py`](../../src/gaia/agents/registry.py)) when scaffolding.
@@ -92,7 +106,7 @@ Agents compose `RAGToolsMixin` directly in the class declaration; resolve it dyn
 
 | Strategy | Pros | Cons |
 |----------|------|------|
-| Fixed-size (500 chars, 100 overlap) | Simple, deterministic | Crosses semantic boundaries |
+| Fixed-size (about 500 tokens, 100 overlap) | Simple, deterministic | Crosses semantic boundaries |
 | Sentence/paragraph-aware | Cleaner boundaries | Variable chunk size |
 | LLM-semantic chunking | Highest quality | Expensive, non-deterministic |
 | Structure-aware (PDF headings) | Great for technical docs | Requires good PDF parse |
@@ -129,6 +143,6 @@ CI: `.github/workflows/test_rag.yml`, `test_embeddings.yml`.
 
 - **Silent fallback to parametric answers** when retrieval is empty — violates CLAUDE.md rule; raise or return `no-context` state
 - **Chunk size mismatch with embedding context** — embeddings truncate; oversized chunks lose their tail
-- **Not persisting the index** — users re-index on every run; cache to `~/.gaia/rag/`
+- **Not persisting the index** — users re-index on every run; use `default_rag_cache_dir()` (normally `~/.gaia/cache/rag/`)
 - **Ignoring re-ranking** — top-1 embedding match is often wrong; rerank top-10
 - **PDF text extraction quirks** — scanned PDFs need OCR; test with a known-tricky file

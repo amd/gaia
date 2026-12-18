@@ -162,5 +162,5 @@ python -m pytest tests/ -xvs
 - **Broad `except Exception`** — narrow it and re-raise with context
 - **Blocking calls inside `async def`** — use `asyncio.to_thread`
 - **Mutable default args** — `def f(x=[])` leaks state between calls
-- **Hardcoded URLs** — `os.getenv("LEMONADE_BASE_URL", default)`
+- Use `resolve_lemonade_base_url()` from `gaia.llm.lemonade_client` for API URLs. A fixed port or a direct environment lookup misses the embedded server and saved server choice.
 - **Tool decorator at module top-level** — only use inside `_register_tools` so `self` is captured
