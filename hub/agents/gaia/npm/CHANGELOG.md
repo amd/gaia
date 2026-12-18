@@ -70,6 +70,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Fixed
 
+- **A request to remember or forget is done or declared undone, never faked.** On the
+  NPU build of Gemma 4 the model answered "I have remembered that…" and "I have
+  erased everything…" without calling a memory tool, so nothing was saved or erased.
+  gaiacpp now saves the statement or erases memory itself when the user's words asked
+  for exactly that, and otherwise corrects the reply to say nothing was saved or
+  erased (#10983).
 - **gaiacpp on a compact model can forget.** On Gemma 4 E4B and the other
   compact-tier models, `forget` and `forget_everything` were left out of the
   tool set, so "forget everything you know about me" ran nothing and the model

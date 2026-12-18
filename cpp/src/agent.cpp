@@ -2744,6 +2744,10 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }
 }  // namespace
 
+std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
+    return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+}
+
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {
     // Too deep to copy or print: the registry refuses the call, and the record keeps no arguments.
     const bool deepArgs = !jsonDepthWithin(rawToolArgs);

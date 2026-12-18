@@ -577,6 +577,11 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
+    json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
+    /// One plain reply from the model with no tools offered and thinking off: a short side answer.
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
+
     /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
     /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
     /// The base agent can't tell what its tools do, so it says yes.

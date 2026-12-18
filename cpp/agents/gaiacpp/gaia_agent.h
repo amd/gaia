@@ -397,6 +397,25 @@ public:
     static std::optional<std::string> unbackedChangeClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls);
 
+    /// The answer tells the user something was kept in memory ("I have remembered that…",
+    /// "Noted."), with no denial in the same sentence.
+    static bool claimsMemorySave(const std::string& answer);
+    /// The answer tells the user memory was erased ("I have erased everything I remember about you").
+    static bool claimsMemoryErase(const std::string& answer);
+    /// Why the turn doesn't back the answer's report that it remembered or forgot something the
+    /// user asked it to: no memory tool did it this turn. nullopt when there is no such claim, or
+    /// the tool ran.
+    static std::optional<std::string> unbackedMemoryClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls);
+
+    /// A sentence of `answer` says a reminder is set.
+    static bool claimsReminderSet(const std::string& answer);
+
+    /// Why `answer` can't be taken at its word: it says a reminder is set for a request that asked
+    /// for one, and no automation was created or edited this turn. nullopt otherwise.
+    static std::optional<std::string> unbackedReminderClaim(const std::string& request, const std::string& answer,
+                                                            const std::vector<CallSeen>& calls);
+
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
     static std::optional<std::string> injectionNote(const std::string& answer, const std::vector<CallSeen>& calls);
@@ -549,6 +568,12 @@ private:
     /// The answer checks. With factsOnly, just what can be read off the disk (a saved file
     /// that isn't there, figures the saved file lacks), worded for the user.
     std::optional<std::string> reviewAnswer(const std::string& answer, bool factsOnly);
+    /// Acts on a remember or forget-everything request the model answered as done without the
+    /// tool: runs it, and returns a note for the model when the answer must change.
+    std::optional<std::string> honourMemoryRequest(const std::string& answer);
+    /// The statement to keep for a request to remember, asked of the model in one plain reply; ""
+    /// when it gives none that restates the user.
+    std::string factToKeep(const std::string& request);
 
     /// The folders the answer checks look in: those in use, else the working folder.
     std::vector<std::filesystem::path> checkRoots() const;
