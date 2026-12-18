@@ -378,7 +378,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Stay in control › It asks first",
-        "Before GAIA changes a file or runs a command, it shows you what it wants to do. Allow it once, always, or not at all. Want fewer questions? **Auto** lets routine work run and asks only before risky steps, and **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
+        "New chats start in **Auto**: routine work runs, and before a risky step GAIA shows you what it wants to do and why. Allow it once, always, or not at all. Want a question before every change? Pick **Ask before acting**. **Workspace** lets edits and commands run freely inside the chat's folders.\n\n**Good for:** letting GAIA work in your folders while you keep the final say. · Permissions",
     ),
     (
         "agent_ui",
@@ -1043,7 +1043,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions",
-        "GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield beside the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
+        "New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield beside the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.",
     ),
     (
         "agent_ui",
@@ -1053,12 +1053,12 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Ask before acting, Full access and Settings → Permissions",
-        "Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, the default, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask.",
+        "Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask.",
     ),
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Auto mode",
-        "Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
+        "In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.",
     ),
     (
         "agent_ui",
@@ -1098,7 +1098,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Settings and saved choices › Settings → Permissions in full",
-        "**Settings → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask (the default), Auto or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
+        "**Settings → Permissions** lists every chat in Auto, Workspace or Full access\nor with \"always allow\" answers, and lets you turn them off or revoke them; those end\nwhen GAIA restarts. Its **Allowed in every chat** list holds the answers kept\nfor every chat, with **Remove** and **Remove all**. A removal applies to the\nnext question, in a reply already running too. They are saved in\n`~/.gaia/always_allow.json`.\n\nThe same pane has **New chats start in**: Ask, Auto (the default) or Full\naccess. Workspace isn't offered there, since it covers one chat's folders.\nFull access asks you to confirm a plain warning first; the others take\none click. Full access sets the same `full_access` option as the TUI's\n`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto\nyet and starts in Ask. The next new chat follows the choice right away, unless\nyou already picked a mode on the message box's shield for that chat. Chats\nalready open keep their mode. It can only be changed on the PC running GAIA,\nnot from a phone over mobile access.",
     ),
     (
         "agent_ui",

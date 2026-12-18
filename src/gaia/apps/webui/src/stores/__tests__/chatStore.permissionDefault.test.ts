@@ -14,6 +14,20 @@ beforeEach(() => {
 });
 
 describe('draft permission mode', () => {
+    it('before the backend answers, a new chat is shown starting in Auto', () => {
+        const s = useChatStore.getInitialState();
+        expect(s.defaultPermissionMode).toBe('auto');
+        expect(s.draftPermissionMode).toBe('auto');
+        expect(s.draftPermissionModeChosen).toBe(false);
+        expect(s.defaultPermissionModeKnown).toBe(false);
+    });
+
+    it('a saved Ask moves an untouched Auto draft to Ask', () => {
+        useChatStore.setState(useChatStore.getInitialState());
+        useChatStore.getState().setDefaultPermissionMode('ask');
+        expect(useChatStore.getState().draftPermissionMode).toBe('ask');
+    });
+
     it('an untouched draft follows the default when it arrives', () => {
         useChatStore.getState().setDefaultPermissionMode('full_access');
         const s = useChatStore.getState();

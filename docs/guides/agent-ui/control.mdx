@@ -418,7 +418,7 @@ answers already in your chats.
 
 ## Permissions
 
-GAIA asks before it changes files, runs commands or uses tools that act for you. Answer with **Allow once**, **Always allow** or **Deny**. To be asked less, pick a mode from the shield beside the message box: **Ask before acting** (the default), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
+New chats start in **Auto**: routine work runs, and GAIA asks before anything that could do lasting harm. Answer with **Allow once**, **Always allow** or **Deny**. To change how much it asks, pick a mode from the shield beside the message box: **Ask before acting** (asks before it changes files, runs commands or uses tools that act for you), **Auto**, **Workspace** or **Full access**. In **Ask before acting**, GAIA refuses a delete and tells you what to run yourself.
 
 <AccordionGroup>
 
@@ -456,7 +456,7 @@ tool or a riskier call gets no hint.
 Pick **Full access** from the shield to stop these questions in a chat
 (you confirm once). It opens the shell too: `run_shell_command` runs any
 command, a delete or `git add` included, without asking, and Python code runs
-as written. With **Ask before acting**, the default, a delete is not asked about but refused (the
+as written. With **Ask before acting**, a delete is not asked about but refused (the
 agent tells you the command to run yourself), so to have GAIA delete something,
 switch the chat to Full access first. A calendar change and an outgoing email
 still ask.
@@ -467,7 +467,7 @@ still ask.
 
 ### Auto mode
 
-Pick **Auto** from the shield and GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.
+In **Auto**, the mode new chats start in, GAIA decides which actions need you. Routine work toward what you asked runs without a question; anything that could do lasting harm, reach outside the chat's folders or go beyond what you asked still asks, and says why.
 
 <Accordion title="How Auto decides, and what it always asks about">
 
@@ -584,11 +584,11 @@ for every chat, with **Remove** and **Remove all**. A removal applies to the
 next question, in a reply already running too. They are saved in
 `~/.gaia/always_allow.json`.
 
-The same pane has **New chats start in**: Ask (the default), Auto or Full
+The same pane has **New chats start in**: Ask, Auto (the default) or Full
 access. Workspace isn't offered there, since it covers one chat's folders.
 Full access asks you to confirm a plain warning first; the others take
 one click. Full access sets the same `full_access` option as the TUI's
-`/full-access always`, and Auto sets `auto_mode`. The terminal UI has no Auto
+`/full-access always`, and Ask sets `ask_mode`. The terminal UI has no Auto
 yet and starts in Ask. The next new chat follows the choice right away, unless
 you already picked a mode on the message box's shield for that chat. Chats
 already open keep their mode. It can only be changed on the PC running GAIA,
