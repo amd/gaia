@@ -4491,7 +4491,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
-        if (turnToolCalls_.size() <= 1 && !turnMayHaveChangedFiles()) return std::nullopt;
+        // Reads beside shell commands that wrote no file, such as a scratch clone to search, are a lookup.
+        const auto readOrShell = [&](const ToolCallRecord& c) {
+            return c.name == "bash_execute" || onlyReads(tools_.findTool(c.name), c.name, c.args);
+        };
+        if ((turnToolCalls_.size() <= 1 || std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), readOrShell)) &&
+            !turnMayHaveChangedFiles()) {
+            return std::nullopt;
+        }
         // Saving a note or a list, setting a reminder: nothing ran and no code changed, so there is
         // nothing a check could run, and a small model answers it with a recital of the check.
         const auto plainCall = [](const ToolCallRecord& c) {

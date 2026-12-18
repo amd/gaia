@@ -1012,6 +1012,34 @@ TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
     EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
 }
 
+// A `**` search for text in every file of a large tree, as a model searches a cloned repository,
+// keeps the same time limit as a name search.
+TEST_F(FileToolsTest, FileSearch_AContentSearchOfALargeTreeStopsAtItsTimeLimit) {
+    const std::string body = std::string(9000, 'x') + "\n";
+    std::string lines;
+    for (int i = 0; i < 5000; ++i) lines += "line " + std::to_string(i) + "\n";
+    for (int d = 0; d < 20; ++d) {
+        for (int f = 0; f < 20; ++f) {
+            writeFile("repo/d" + std::to_string(d) + "/f" + std::to_string(f) + ".py", f % 2 ? body : lines);
+        }
+    }
+    const json args = {{"pattern", "**"}, {"path", (tempDir_ / "repo").string()}, {"content_pattern", "def x"}};
+    json cut;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_LT(took, std::chrono::seconds(3)) << "the 200 ms limit held only after every file was read";
+}
+
 TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
     writeFile("proj/src/a.txt", "x\n");
     writeFile("proj/src/deep/b.txt", "x\n");
