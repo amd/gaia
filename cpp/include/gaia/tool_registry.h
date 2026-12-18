@@ -206,6 +206,11 @@ public:
     /// If no callback is set and policy is CONFIRM, the tool is denied (fail-closed).
     void setConfirmCallback(ToolConfirmCallback cb);
 
+    /// Puts a question that is not a tool call (`prompt` names its card) to the confirm
+    /// callback. Only that answer counts: no policy, pre-approval or saved grant is read.
+    /// UNATTENDED when no callback is set.
+    ToolConfirmResult askPerson(const std::string& prompt, const json& args) const;
+
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);
 

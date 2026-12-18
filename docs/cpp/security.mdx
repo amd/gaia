@@ -106,6 +106,19 @@ This is a convenience, not a security boundary: it trusts the server to name its
 
 `ToolRegistry::preApprove(name)` does the same for one registered tool from code (not for a tool approved per command or folder, such as `bash_execute`, which it refuses), and `ToolRegistry::withholdTools(globs)` takes tools away, now and when registered later. `ToolRegistry::allowOnlyTools(globs)` is the allow-list form: every tool the globs don't match is taken away, including one an MCP server or skill registers later, so a scoped agent stays scoped.
 
+### When an MCP server asks you to confirm
+
+A server can stop in the middle of a tool call and ask the user a yes-or-no question (MCP *elicitation*), typically "may I really do this?". `gaiacpp` passes the question to you as an approval card and sends your answer back to that server only.
+
+- **Only a person answers.** Full access (`--full-access`, `--yolo`), `--dangerously-skip-permissions`, `--accept-edits`, `GAIA_AUTO_APPROVE_TOOLS`, a saved "always" and the server's own `alwaysAllow` list answer *tool* prompts; none of them answers a server's question with a yes, and its card offers no "always".
+- **With nobody to ask, the answer is no, at once.** A `-p` run, `--mcp`, `serve`, an interactive run started with `--dangerously-skip-permissions`, and a scheduled or unattended turn send `decline` without showing a card; so does a card nobody answers in time. A turn you stop sends `cancel`.
+- **The card shows the server's words as the server's.** Its message is indented under a line that names the server and says the words are not GAIA's, with hidden characters written as `[U+XXXX]`.
+- **Only yes-or-no forms.** A form with no fields, or with only boolean fields, is a yes or a no: a yes answers each *required* boolean `true` and leaves optional ones to the server's default. A form that asks for anything else (text, a number, a choice) is declined without asking, and both you and the model are told the server asked for input GAIA can't collect.
+- **Limits.** A question over 4 KB, a form over 16 KB, or a malformed request gets a JSON-RPC error instead of a card. A form with more than eight fields is declined. One tool call may ask three times; later questions in that call are declined. Time you take to answer does not count against the server's `timeout`.
+- **Stdio servers only.** The capability is offered to a server GAIA starts itself (`command`). An HTTP server is not told it may ask, and one that asks anyway fails that call with an error instead of leaving it waiting. URL-mode elicitation is not supported.
+
+From your own code, `Agent::setMcpQuestionPrompt()` is the opt-in: without it no server is offered the capability. The callback gets `kMcpQuestionPrompt` and `{server, message, confirms}` and must return a person's own answer.
+
 ### Changing the Default Policy
 
 The framework default is `ToolPolicy::ALLOW`. For a high-security agent — one where every side-effecting local tool should prompt — you can change the blanket default:

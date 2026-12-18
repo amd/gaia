@@ -1216,8 +1216,9 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
+        const bool question = tool == kMcpQuestionPrompt;
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess             ? approvalSummary(tool, args)
+                                    : pathAccess || question ? approvalSummary(tool, args)
                                     : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
@@ -1230,7 +1231,8 @@ private:
                    {"args", args}};
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
-            ev["tool_label"] = shownTool;
+            // The desktop app words its heading from this: "Allow answering ...?".
+            ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
         }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
