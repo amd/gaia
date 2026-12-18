@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState, type MutableRefObject } from 'react';
 import { useChatStore, type PendingPrompt } from '../stores/chatStore';
 import type { Message } from '../types';
+import { log } from '../utils/logger';
 
 /** A new chat's first message, drawn before it is sent; the sent copy keeps its key, so nothing redraws. */
 const OPENING_MESSAGE_ID = -2;
@@ -25,6 +26,8 @@ interface OpeningOptions {
     initializing: boolean;
     mountedRef: MutableRefObject<boolean>;
     send: MutableRefObject<(text: string, options: { opening: true }) => Promise<boolean>>;
+    /** Puts a first message the chat didn't send back in its box. */
+    keep: (text: string) => void;
 }
 
 /**
@@ -32,10 +35,12 @@ interface OpeningOptions {
  * "Ask GAIA" from the file browser), and draws it from the first frame.
  */
 export function useOpeningMessage({
-    sessionId, pendingPrompt, messages, messageCount, isLoadingMessages, initializing, mountedRef, send,
+    sessionId, pendingPrompt, messages, messageCount, isLoadingMessages, initializing, mountedRef, send, keep,
 }: OpeningOptions) {
     // Left pendingPrompt, not yet sent.
     const openingRef = useRef(false);
+    const keepRef = useRef(keep);
+    keepRef.current = keep;
     const [openingText, setOpeningText] = useState<string | null>(null);
     useEffect(() => {
         const pending = pendingPrompt?.text;
@@ -62,7 +67,21 @@ export function useOpeningMessage({
                 return;
             }
             store.setPendingPrompt(null);
+            // Refused before it went out (GAIA still starting, its model missing): the text is never dropped.
+            const unsent = () => {
+                if (mountedRef.current) {
+                    keepRef.current(handed.text);
+                    return;
+                }
+                const now = useChatStore.getState();
+                if (!now.pendingPrompt) now.setPendingPrompt({ sessionId: handed.sessionId, text: handed.text });
+                else log.chat.error(`The first message of chat ${handed.sessionId} was not sent, and another chat's first message holds its place`);
+            };
             void send.current(pending, { opening: true })
+                .then((sent) => { if (!sent) unsent(); }, (err) => {
+                    log.chat.error(`The first message of chat ${handed.sessionId} could not be sent`, err);
+                    unsent();
+                })
                 .finally(() => { if (mountedRef.current) setOpeningText(null); });
         }, 0);
     }, [pendingPrompt, isLoadingMessages, initializing]);
