@@ -111,6 +111,23 @@ def format_of(path: Path) -> Optional[str]:
     )
 
 
+def scratch_destination_error(output_path: str, destination: Path) -> Optional[dict]:
+    """The tool error for saving audio where the chat deletes it, else ``None``."""
+    from gaia.security import is_scratch_path
+
+    if not is_scratch_path(destination):
+        return None
+    return {
+        "status": "error",
+        "error": (
+            f"output_path '{output_path}' is in the scratch folder, which is "
+            "deleted when the chat ends, so the user would lose the audio. Leave "
+            "output_path empty to keep it in GAIA's audio folder, or use a folder "
+            "the user named."
+        ),
+    }
+
+
 class CopyFailed(OSError):
     """The recording exists in GAIA's audio folder but a copy could not be saved."""
 
@@ -252,6 +269,7 @@ class DictationToolsMixin:
         from gaia.agents.tools.workspace_paths import _workspace_target
         from gaia.audio.lemonade_tts import SPEECH_FILE_FORMATS
 
+        audio_format = audio_format.strip().lower()
         if audio_format not in SPEECH_FILE_FORMATS:
             return (
                 None,
@@ -289,6 +307,9 @@ class DictationToolsMixin:
                     },
                 )
             audio_format = named
+        lost = scratch_destination_error(output_path, destination)
+        if lost:
+            return None, audio_format, lost
         denied = write_access_error(self, destination)
         return destination, audio_format, denied
 

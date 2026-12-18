@@ -570,6 +570,8 @@ private:
     /// folder it had drifted to, "" when it was inside.
     static std::string returnShellInside(const Workspace& ws, ShellSession& session);
     bool memoryOff() const { return options_.memoryOff && options_.memoryOff->load(); }
+    /// True when a connected tool (an MCP mail server) reads or sends mail.
+    bool hasMailTool() const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;

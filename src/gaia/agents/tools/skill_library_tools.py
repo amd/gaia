@@ -520,9 +520,11 @@ class SkillLibraryToolsMixin:
                 )
             elif not hub_offered:
                 payload["hint"] = (
-                    "Searching and installing skills from the hub needs a larger "
-                    "model. If the user wants a skill not listed here, tell them "
-                    "so; they can switch to a larger model in the model list."
+                    "You can't search for or install new skills: that needs a "
+                    "larger model. Asked for a skill not listed here, say so and "
+                    "name both ways to get it: a larger model (the user picks one "
+                    "in the model list), or adding it in Settings > Skills > Add "
+                    "skills. Don't offer a workaround instead."
                 )
             return payload
 
