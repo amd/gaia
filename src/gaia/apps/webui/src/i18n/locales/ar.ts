@@ -3081,6 +3081,7 @@ const messages: Messages = {
     'setup.confirm.changeModels': 'تغيير النماذج',
     'setup.download.title': 'جارٍ التنزيل',
     'setup.plan.diskAfter': 'المساحة المتبقية بعده',
+    'setup.plan.refreshFailed': 'تعذّر تحديث قائمة النماذج، لذا قد لا يكون ما يظهر كمُنزَّل محدَّثًا.',
     'setup.job.lede': 'اختر ما تستخدمه كل مهمة. لن يبدأ أي تنزيل حتى تتابع.',
     'setup.download.extrasLeftNote': 'نُزِّلت النماذج التي يحتاجها GAIA. يمكنك الإنهاء الآن وإضافة {names} لاحقًا من الإعدادات ← الإعداد.',
     'setup.download.finishWithoutExtras': 'الإنهاء دون الإضافات',

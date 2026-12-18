@@ -1701,6 +1701,23 @@ describe('SetupScreen: testing', () => {
             expect(row).not.toHaveTextContent('23.3 GB');
         });
 
+        it('says the list may be out of date when reading it again fails, and reads it on Try again', async () => {
+            mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
+            await startLocal();
+            const choose = await screen.findByRole('button', { name: 'Choose another model' });
+            mockedApi.getSetupPlan.mockRejectedValueOnce(new Error('Lemonade answered 500'));
+            fireEvent.click(choose);
+            await screen.findByRole('region', { name: 'Recommended setup' });
+            const alert = await screen.findByText("Couldn't refresh the model list, so what shows as downloaded may be out of date.");
+            expect(alert.closest('[role="alert"]')).toHaveTextContent('Lemonade answered 500');
+
+            mockedApi.getSetupPlan.mockResolvedValue(onDisk(QWEN.id, GEMMA.id, EMBED.id));
+            fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Try again' }));
+            await waitFor(() => expect(screen.queryByText(/Couldn't refresh the model list/)).toBeNull());
+            const card = within(screen.getByRole('region', { name: 'Recommended setup' }));
+            await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
+        });
+
         it('still offers a model the run did not download as a download', async () => {
             const card = await chooseAnother(onDisk(GEMMA.id, EMBED.id));
             expect(await card.findByText('Download', { exact: true })).toBeInTheDocument();

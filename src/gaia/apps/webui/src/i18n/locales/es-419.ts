@@ -3035,6 +3035,7 @@ const messages: Messages = {
     'setup.confirm.changeModels': 'Cambiar modelos',
     'setup.download.title': 'Descargando',
     'setup.plan.diskAfter': 'Espacio que queda después',
+    'setup.plan.refreshFailed': 'No se pudo actualizar la lista de modelos, así que lo que aparece como descargado puede no estar al día.',
     'setup.job.lede': 'Elige qué usa cada tarea. No se descarga nada hasta que continúes.',
     'setup.download.extrasLeftNote': 'Los modelos que GAIA necesita están descargados. Puedes terminar ahora y agregar {names} después en Configuración → Configuración inicial.',
     'setup.download.finishWithoutExtras': 'Terminar sin los extras',
