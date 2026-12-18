@@ -59,9 +59,7 @@ export function ModelRow({ model: m, label, current, remote, busy, onUse, onDown
                         </details>
                     )}
                 </div>
-                {remote && (
-                    <span className={`model-row-meta${m.price ? '' : ' is-unknown-price'}`}>{formatPrice(m.price, t)}</span>
-                )}
+                {remote && m.price && <span className="model-row-meta">{formatPrice(m.price, t)}</span>}
                 {m.placement?.warning && <span className="model-row-meta is-warning" role="alert"><bdi>{m.placement.warning}</bdi></span>}
                 {m.npu_problems?.length ? (
                     <NpuNotReady problems={m.npu_problems} disabled={busy !== null} onRecheck={onNpuRecheck} id={`npu-problems-${m.id}`} />

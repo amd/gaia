@@ -182,7 +182,18 @@ Agent: "Noted. I'll remind you as it gets closer."
 
 You: "I always want dark mode in code examples"
 Agent: "Got it, I'll apply that preference going forward."
+
+You: "Correction: my favourite colour is now ochre, not teal"
+Agent: "Updated -- ochre it is. Teal is no longer kept."
+       [the new fact retires the one it corrects; only ochre is recalled]
 ```
+
+When your message corrects a saved fact ("correction", "actually", "no longer",
+"moved to", "is now"), the new fact replaces the one it corrects instead of sitting
+beside it: the old entry is kept in the fact history (see
+[Fact lineage](#how-memory-improves-over-time)) but is no longer recalled,
+listed or summarised. A fact about a different subject, or one that merely
+repeats what is saved, is left alone.
 
 ### recall
 
@@ -212,7 +223,8 @@ Modifies an existing memory entry. The agent uses `recall` first to find the ID,
 ```
 You: "Actually, we switched from React to Vue"
 Agent: "Updated -- I've changed your project's framework from React to Vue 3."
-       [agent recalls the React fact, updates it in place, marks old as superseded]
+       [agent recalls the React fact and updates it in place; saving the
+        correction with remember would retire the React fact the same way]
 
 You: "What's today looking like?"
 Agent: "You have a busy afternoon. By the way, your online course
@@ -434,7 +446,7 @@ The Agent UI has a **Memory** page for seeing and correcting what GAIA knows abo
 gaia chat --ui
 ```
 
-Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent & model**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
+Full-featured (`gaiapy`) and Fast and light (`gaiacpp`) share one memory, so what one remembered the other knows, and the page shows the same memory whichever agent is chosen under **Settings › Agent**. Reminders, due dates and where an item came from work the same on both. Switching agents changes nothing on the page.
 
 **Goals** run on Full-featured. While Fast and light is the agent, the **Goals** tab says so; the rest of the page works as usual.
 

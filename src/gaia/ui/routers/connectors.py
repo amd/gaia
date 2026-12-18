@@ -54,8 +54,8 @@ from gaia.connectors.activations import (
     list_agent_activations,
     load_activations,
 )
-from gaia.connectors.api import activate as activate_connector_for_agent
-from gaia.connectors.api import deactivate as deactivate_connector_for_agent
+from gaia.connectors.api import activate_async as activate_connector_for_agent
+from gaia.connectors.api import deactivate_async as deactivate_connector_for_agent
 from gaia.connectors.api import resolve_declared_scopes
 from gaia.connectors.errors import (
     AccountChoiceRequiredError,
@@ -1551,7 +1551,8 @@ async def put_grant(
     route already returns.
     """
     try:
-        grant_agent(connector_id, agent_id, body.scopes)
+        # Off the loop: the save can wait on a program that has the file open.
+        await asyncio.to_thread(grant_agent, connector_id, agent_id, body.scopes)
     except ConnectorsError as e:
         raise _raise_http_for(e) from e
     await _emitter.emit(
@@ -1567,7 +1568,7 @@ async def put_grant(
     dependencies=[Depends(_require_ui_header)],
 )
 async def delete_grant(connector_id: str, agent_id: str) -> Response:
-    revoke_agent_grant(connector_id, agent_id)
+    await asyncio.to_thread(revoke_agent_grant, connector_id, agent_id)
     await _emitter.emit(
         "connector.grant.changed",
         {"connector_id": connector_id, "agent_id": agent_id, "scopes": []},
@@ -1604,7 +1605,7 @@ async def put_activation(
     """
     _require_mcp_server(connector_id)
     try:
-        auto_granted = activate_connector_for_agent(
+        auto_granted = await activate_connector_for_agent(
             connector_id, agent_id, scopes_for_grant=body.scopes
         )
     except ConfigurationError as e:
@@ -1650,7 +1651,7 @@ async def delete_activation(connector_id: str, agent_id: str) -> Response:
     # (#1226). Previously this called the bare ledger function and emitted
     # inline, bypassing the guard.
     _require_mcp_server(connector_id)
-    deactivate_connector_for_agent(connector_id, agent_id)
+    await deactivate_connector_for_agent(connector_id, agent_id)
     return Response(status_code=204)
 
 
@@ -1778,8 +1779,8 @@ async def revoke_forwarded_connection(provider: str) -> Response:
     revoke_result = await connections.revoke_connection_async(
         provider, all_accounts=True
     )
-    clear_provider_credentials(provider)
-    revoke_all_grants_for(provider)
+    await asyncio.to_thread(clear_provider_credentials, provider)
+    await asyncio.to_thread(revoke_all_grants_for, provider)
     _provider_registry.pop(provider, None)
     for key in [k for k in _token_cache if k[0] == provider]:
         _token_cache.pop(key, None)

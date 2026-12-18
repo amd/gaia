@@ -451,6 +451,9 @@ def run_once(
         "--max-steps",
         "12",
         "--dangerously-skip-permissions",
+        # A plain -p run has full access; naming a folder holds it there.
+        "--allow-dir",
+        str(work),
         "--no-memory",
         "--no-skills",
     ]

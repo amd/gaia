@@ -240,7 +240,7 @@ TEST(SkillUnavailableReasonTest, PythonOnlyToolsPointToFullFeaturedOnAnyModel) {
         EXPECT_NE(why.find("needs transcribe_media, which only GAIA's Full-featured agent (gaiapy) has"),
                   std::string::npos)
             << why;
-        EXPECT_NE(why.find("Settings > Agent & model"), std::string::npos) << why;
+        EXPECT_NE(why.find("Settings > Agent"), std::string::npos) << why;
     }
     for (const char* tool : {"dictate_document", "generate_music", "browser_open", "list_inbox"}) {
         EXPECT_NE(skillUnavailableReason("s", {tool}, "m", false, false), "") << tool;
@@ -265,6 +265,59 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, read text aloud"),
               std::string::npos)
         << full;
+}
+
+TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {
+    TempTree t;
+    t.raw("user", "triage",
+          "---\nname: triage\ndescription: Triage a log.\nmetadata:\n  gaia:\n    tools:\n"
+          "      - name: triage_logs\n        description: Count the errors.\n---\n\n"
+          "Call triage_logs first.\n");
+    t.skill("user", "plain", "No tools.", "Just read the file.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const auto expectNoticeFirst = [](const std::string& text) {
+        const size_t notice = text.find("do not exist in this agent: triage_logs.");
+        const size_t body = text.find("Call triage_logs first.");
+        ASSERT_NE(notice, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos) << text;
+        EXPECT_LT(notice, body);
+    };
+    expectNoticeFirst(reg.executeTool("load_skill", json{{"name", "triage"}})["instructions"].get<std::string>());
+    ASSERT_TRUE(lib.loadSkill("triage"));
+    expectNoticeFirst(lib.renderPrompt());
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "plain"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tools) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Test.\nmetadata:\n  gaia:\n    tools_required:\n" + tools +
+                  "---\n\nCall the tools.\n");
+    };
+    skill("meeting", "      - transcribe_media\n      - remember\n      - read_file\n");
+    skill("notes", "      - remember\n      - read_file\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    // Registered after the library, as the agent does it.
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+
+    const std::string told =
+        reg.executeTool("load_skill", json{{"name", "meeting"}})["instructions"].get<std::string>();
+    const size_t notice = told.find("do not exist in this agent: transcribe_media.");
+    ASSERT_NE(notice, std::string::npos) << told;
+    EXPECT_LT(notice, told.find("Call the tools."));
+    ASSERT_TRUE(lib.loadSkill("meeting"));
+    EXPECT_NE(lib.renderPrompt().find("do not exist in this agent: transcribe_media."), std::string::npos);
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "notes"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {

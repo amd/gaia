@@ -17,14 +17,24 @@ TESTED_CHAT_RECIPES = frozenset({"llamacpp", "flm"})
 
 
 def recipe_untested(entry: Dict[str, Any]) -> bool:
-    """True for a local Lemonade ``/models`` entry on an engine GAIA hasn't tested."""
-    from gaia.llm.lemonade_client import is_cloud_model_entry
+    """True for a local Lemonade ``/models`` entry on an engine GAIA hasn't tested.
+
+    A model GAIA's evals cover (``VERIFIED_MODELS``) is tested on its own
+    engine, such as Qwen4's Loom build, while that engine's other models stay
+    untested.
+    """
+    from gaia.llm.lemonade_client import (
+        VERIFIED_MODELS,
+        _model_ids_match,
+        is_cloud_model_entry,
+    )
 
     recipe = str(entry.get("recipe") or "").lower()
     return (
         bool(recipe)
         and recipe not in TESTED_CHAT_RECIPES
         and not is_cloud_model_entry(entry)
+        and not any(_model_ids_match(m, entry.get("id")) for m in VERIFIED_MODELS)
     )
 
 

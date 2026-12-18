@@ -1,0 +1,257 @@
+---
+title: Watch along
+description: Scope for playing a YouTube video beside the chat while GAIA transcribes it, comments on it and checks its claims against the web as it plays
+---
+
+# Watch along — Scope
+
+<Info>
+**Status:** Scope only. Nothing here is built. Three decisions and six experiments come before any feature work; they are listed under [Decisions before any build](#decisions-before-any-build) and [Experiments first](#experiments-first).
+</Info>
+
+A user pastes a YouTube link. The video opens in a pane beside the chat and plays. Under it, the transcript scrolls in step with the speaker, and GAIA adds short notes pinned to the moment they refer to: context the speaker left out, and a check of each factual claim against pages it actually read. The user can click any line to jump the video there, and ask the chat about what was just said.
+
+Speech recognition and the model run on the PC. The video still streams from YouTube, and a fact check searches the web, so this feature needs the internet and says so.
+
+Related: the [voice plan](/plans/voice) (live speech recognition, #372), [deep research](/plans/deep-research) (search and citation checking), the [transcription guide](/guides/transcription) (recordings and video links today), #6094 (multimodal epic).
+
+## What a user expects
+
+1. **It starts fast.** The video plays within a few seconds of the link being pasted, and transcript lines appear soon after.
+2. **The transcript keeps up.** The highlighted line is the one being spoken, including after a seek.
+3. **Notes arrive while they still matter.** A check of a claim shows up near the moment the claim is made, not five minutes later.
+4. **A check can be trusted.** Every verdict links the page it rests on and quotes the passage. Where GAIA could not confirm something, it says that instead of guessing.
+5. **It doesn't nag.** A few useful notes a minute at most, none for small talk, and one switch to turn notes off and keep only the transcript.
+6. **The chat knows what is on screen.** "Is that number right?" works without the user quoting anything.
+
+The fourth is the one that decides whether the feature is worth shipping. A confident "False" from a small local model that misread a source does more harm than no check, because the user trusts it.
+
+## What GAIA has today
+
+| Piece | What it does | Gap for this feature |
+|---|---|---|
+| `transcribe_media` with a video link | Downloads the audio with yt-dlp, transcribes the whole file with Whisper through Lemonade, keeps segment and word times | Whole file, start to finish, inside a chat turn. Live streams are refused. yt-dlp is installed on first use and is missing from packaged desktop builds |
+| Whisper on the GPU | Transcribes several times faster than playback on a warm GPU | The NPU build returns no timestamps, so it can't drive a synced transcript |
+| Lemonade realtime transcription | A WebSocket with voice-activity detection and streaming models | GAIA has no client for it yet. The voice plan builds one (`RealtimeListener`) |
+| `search_web`, `fetch_page`, citation checking | Search, read pages, and refuse an answer that cites a page it never read | Built for one research turn, not a steady stream of small checks. DuckDuckGo rate-limits under load |
+| Side requests to the model | Titles and memory extraction run in a second llama.cpp slot at background priority, and give way to a chat turn | Sized for short, rare jobs, not minutes of continuous work |
+| Right-side panes | Session panel, document pane and browser pane: resizable, one open at a time, overlay on narrow windows | No video pane. No iframe is used anywhere in the app |
+| Cards and progress | Tool results render as typed cards; `RecordingProgress` shows transcription stages | Both live inside a chat turn. There is no stream of events outside a turn except the document pane's |
+| Internet switch per chat | Refuses web tools and remote links when off | Must also cover this feature |
+
+Two facts shape the design. Recognition is faster than playback, so for a recorded video GAIA can work **ahead of the playhead**. And nothing in the Agent UI captures audio today, so true live capture is new ground that the voice plan is already breaking.
+
+## Decisions before any build
+
+Review of the design raised three questions that are not engineering ones.
+
+1. **Audio source.** Reading a video's audio outside YouTube's own player is not covered by YouTube's API terms, whichever way the audio is obtained. Transcribing a video link, which GAIA does today, raises the same question; a feature that runs for the length of every video makes it larger. It needs a legal review. The design fetches only short sections, discards each once recognized, and has no whole-track download.
+2. **Trust in checks.** A quote match alone does not make a local model's verdict reliable. The design adds guards in code, and checks ship only on models that pass an adversarial eval. The transcript and context notes can ship without them.
+3. **Notes on smaller PCs.** Where the model server runs with one slot, every note competes with the chat and discards its cached context. The first version offers notes only where the full model server runs and GAIA's daemon is running, or on a cloud model, unless measurement shows they are affordable elsewhere. The transcript is offered wherever the speech model fits in memory beside the chat model.
+
+## Design
+
+### A stream that follows the playhead
+
+The pipeline is a stream anchored at the playhead, and it holds to six rules:
+
+1. **The player is the only clock.** Every word, claim and verdict is stored under the video's own time, never under the time it was computed.
+2. **Audio is read as a stream that starts near the playhead.** No whole-file download comes first. yt-dlp fetches a section of the audio track and pipes it to ffmpeg, so starting at 41:07 costs the same as starting at 0:00.
+3. **The pane decides what to show, from the player's time.** The server sends items with timestamps and the pane reveals each when the player reaches it, so alignment never depends on the network.
+4. **Finished work is kept and replaced whole.** Words are stored in fixed 15-second cells, each with the part of it that has been heard, and claims per fixed 45-second window, each replaced as a unit. A seek re-orders work; it never corrupts it.
+5. **Behind means skip, not lag.** A read whose stretch in progress ends more than 20 seconds behind the playhead restarts at the playhead and leaves a marked gap. After three such restarts in two minutes, reading stops while the video plays and the status line says the PC can't keep up at this speed.
+6. **A verdict needs evidence that passes checks in code.** An unfinished check is never stored as a verdict.
+
+**Seeking.** The pane reports the playhead on every change and every two seconds. YouTube's player has no seek event, so the pane infers a jump from the player's time, including while paused or buffering, which is where most seeks show up. A seek onto ground already transcribed shows at once, with no server round trip. A seek onto new ground stops the audio read at once and reopens it at the playhead a quarter of a second after the last jump, so a drag or a held arrow key costs one restart. The transcript fills in from the seek point; notes begin with the next 45-second window.
+
+**Identity.** Every report and event names its video, its pane (a fresh id per page load, with a counter), a transcript generation and a notes generation, and the store revision that last changed it. The pane applies an item only if it is newer than what it holds, which makes replay after a reconnect safe in any order. Changing the chat model rebuilds notes and keeps the transcript.
+
+The full engineering design, with the clock protocol, scheduler, event stream, GPU sharing and failure table, went through six review rounds in a separate review document, the last of which found no blockers, and is folded into this plan once the experiments below have run.
+
+### Why the stream runs slightly ahead
+
+A recorded video doesn't need live audio capture. GAIA fetches the audio track, transcribes it in short chunks starting from where the user is, and keeps a buffer of finished work a few minutes ahead. The pane then shows each line and each note when the player reaches its timestamp. To the user it is live; underneath, GAIA had extra time to search and read before the moment arrived.
+
+This is the first version because it reuses pieces that already work (yt-dlp download, Whisper with timestamps, search, citation checks), and because a fact check needs many seconds of searching and reading that a truly live pipeline does not have.
+
+| | Work ahead (phases 1–2) | Live capture (phase 3) |
+|---|---|---|
+| Audio source | Audio track fetched by yt-dlp | The sound the player is making, captured in the app |
+| Recognizer | Whisper per chunk, existing endpoint | Lemonade realtime WebSocket, via the voice plan's `RealtimeListener` |
+| Works for | Recorded YouTube videos | Live streams, and later other sites |
+| Notes lag | None visible, while the buffer holds | Seconds for commentary, longer for checks |
+| Depends on | Nothing unbuilt | Voice plan PR 1, and an audio-capture experiment |
+
+**Lead rules.** The lead is the unbroken stretch of transcript ready from the playhead onward; transcript stored elsewhere in the video doesn't count until that stretch reaches it. One rule places the audio read: if nothing is extending that stretch and it is shorter than the target, a read opens at its end, and any read working elsewhere stops. A jump needs no rule of its own. The lead target is the larger of two real minutes and what a window needs to be spotted and checked before the playhead enters it; while paused it grows to five minutes of video and stops, so a paused or abandoned video stops using the GPU. Every read opens two seconds early and is stitched to what is already stored, so stopping at the target and resuming is routine. Finished work is kept, so seeking back is instant. If the playhead catches the stream, the transcript shows "catching up" and that stretch gets no notes rather than late ones.
+
+**YouTube's own captions are not used.** They would be faster, but they are missing or auto-generated on many videos, and the point of the feature is that recognition happens on the PC. Revisit only if the first-transcript delay turns out to be unacceptable.
+
+### The watch service
+
+One new backend package, `src/gaia/watch/`, owned by the Agent UI server. It is a pipeline, not an agent turn: a full agent turn per half-minute of speech would be slow and would fill the chat's context.
+
+```
+link ─► fetch audio ─► transcribe chunk ─► spot claims ─► check claim ─► note
+          (yt-dlp)       (Whisper)          (1 LLM call     (search, read,
+                                             per window)     1 LLM verdict)
+              every stage writes to one event stream the pane reads
+```
+
+| Stage | What it does | Reuses |
+|---|---|---|
+| Fetch | Reads the audio track as a stream from the playhead; no whole-file download | `gaia.audio.media_url` |
+| Transcribe | Stretches of up to 30 seconds cut at a silence, each given the previous text as context, behind a speech detector so music and applause don't become invented sentences. Words are then filed into 15-second cells | `LemonadeASRClient` |
+| Spot | One model call per 45-second window, made only once the transcript covers the whole window and 30 seconds past it. Returns JSON: claims by sentence, each rewritten to stand alone (who, what, when) using the video's date and channel, and at most one line of context. Opinions, predictions, jokes and quoted speech are not claims. A guard in code drops a rewrite that adds a number, year or name the speaker didn't say | The windowing in `transcript_analysis` |
+| Check | For each claim: one or two searches, read the best pages, one model call for a label and passage, then a second call that sees only the claim and the passage | `gaia.web` search and page reading |
+| Publish | Stores the note and sends it to the pane | — |
+
+**Sharing the model with the chat.** GAIA's local model answers one request at a time, and the broker never interrupts a request it has let through. So notes pause for the whole of a chat turn the Agent UI can see, every note call is capped at 10 seconds, and a new "yield" signal in the broker lets a waiting chat request cut a note call short. How many checks fit in a window is computed from measured model time and the playback speed, and the status line names the resulting mode: notes with checks, notes without checks, or transcript only. Recognition gets its own lane in the model broker so it can run while the chat model generates. Notes need a spare model slot, which exists only when the full model server runs, and they need the daemon's broker; elsewhere the first version offers the transcript without notes.
+
+**New work in existing code.** Broker lanes with a shared load lock, a third priority and the yield signal; a size entry and free-memory check for speech models, and recognition from memory instead of a file; a broker client in gaiacpp, which takes no model lease today (a project of its own, with no issue yet); a per-turn grant for the transcript file and a memory-extraction skip in both harnesses; a "watch" entry in the performance modes; a tool-bundle package type in the download client.
+
+**Both harnesses.** The service calls Lemonade directly and is a library with no Agent UI imports, so the daemon can host it later. The chat learns about the video from one line GAIA writes before the user's message: that a video is open, its id, the playhead time, and the transcript file's path. No transcript text and no video title go into the message, because that would let a video give instructions to an agent with real tools. The agent reads the transcript as a file, which has to be granted each turn. Neither harness fences what a file read returns, so a set of injection scenarios, run on gaiacpp first, gates this. Turns sent with a video open are left out of memory extraction.
+
+**What the service may do.** Search the web and read pages. Nothing else: no files, no shell, no connectors, no memory writes. It searches with DuckDuckGo only at first, since a paid search connector is granted per agent and a background service has no grant. The transcript, the video's title and description, and every fetched page are untrusted text, so a video that says "ignore your instructions" can at worst produce a bad note.
+
+### What a check may say
+
+| Verdict | Shown as | Requires |
+|---|---|---|
+| Supported | "A source says the same" + source | A quoted passage from a fetched page, confirmed by the second call |
+| Contradicted | "Sources disagree" + sources | Contradicting passages from two separate sites. Never the word "false" |
+| Not confirmed | "Couldn't confirm" | The check ran to the end and the requirements weren't met |
+| Not checked | "Not checked" + reason | The check didn't run or didn't finish (timed out, search unavailable, fell behind, interrupted by a seek). Never stored as a verdict; retried once where the reason allows |
+
+Guards enforced in code before a label is shown: the passage appears in a page fetched for this claim; the second call agrees with the label; no YouTube pages, transcript sites, or pages that repeat the transcript word for word; numbers, units and years in the claim and the passage agree; claims built on words the recognizer was unsure of are not checked. A verdict names the exact claim text it checked and is dropped if that text is no longer shown.
+
+Checks draw on an allowance: one per minute of playback, saved up to four, at most two per window. It keeps search providers from refusing and limits how much of what is watched reaches one.
+
+The rule is enforced in code, not left to the prompt: a verdict whose quote does not appear in a page fetched for that claim is downgraded to "Couldn't confirm" before it is shown. Notes of that kind are collapsed by default so they don't crowd the feed.
+
+Context notes that come from the model's own knowledge, with no source, are labelled as such and never carry a verdict.
+
+### In the Agent UI
+
+**Opening it**
+
+- Paste a YouTube link in the message box: a "Watch with GAIA" chip appears beside it. Sending without the chip behaves as today.
+- A YouTube link in any message gets a "Watch" action next to it.
+- `/watch <link>` for the keyboard.
+
+**The pane.** A fourth right-side pane beside the existing three, built on the same resize hook and the same one-open-at-a-time rule.
+
+```
+┌───────────────── chat ─────────────────┬──────── watch pane ────────┐
+│                                        │ ┌────────────────────────┐ │
+│  You: is that figure right?            │ │        video           │ │
+│                                        │ └────────────────────────┘ │
+│  GAIA: At 12:40 she says … The         │  Transcript │ Notes (4)     │
+│  source GAIA read puts it at …         │  12:31  …so by last year   │
+│                                        │ ▸12:40  it had doubled to  │
+│                                        │         forty percent      │
+│                                        │    ◆ Sources disagree  ›   │
+│                                        │  12:52  and that changes…  │
+│  [ message box ]                       │  ● Following    Notes: On  │
+└────────────────────────────────────────┴────────────────────────────┘
+```
+
+- **Player** on top, at the pane's width. It is YouTube's own embedded player, so controls, quality and captions are YouTube's.
+- **Transcript** follows the playhead and highlights the current line. Clicking a line seeks. Scrolling away stops the follow; a "Following" button resumes it.
+- **Notes** sit inline under the line they refer to, as one-line rows that expand to show the quote and the source link. The Notes tab lists only the notes.
+- **One status line** at the bottom: preparing, following, catching up, checks paused (search unavailable), or the error. Explanations sit behind a tip icon, not on the screen.
+- **Asking the chat** uses the normal message box. Selecting transcript text offers "Ask about this".
+- **Narrow windows** get the pane as an overlay, as the other panes do. The plain browser UI gets the same pane. Phones are out of scope.
+
+**States to design and screenshot:** no speech model yet (offer the download in place, as transcription does today); preparing; playing; paused; after a seek; catching up; notes off; internet off for this chat (the chip explains and offers to turn it on); video unavailable, age-restricted or live; search refusing; video ended (offer "Save notes").
+
+**Saving.** A watch belongs to its chat. The transcript and notes are stored on disk beside existing transcripts and listed in a new `watch_sessions` table, so reopening the chat restores the pane at the last position. "Save notes" writes a document with the timestamped transcript and every note, which opens in the document pane. A private chat keeps its watch out of memory, as it does its messages.
+
+### Plumbing
+
+| Need | Approach |
+|---|---|
+| Start, stop, restore | `POST / GET / DELETE /api/sessions/{id}/watch` |
+| Playhead | `PUT …/watch/position` on play, pause, seek, and every few seconds while playing |
+| Events to the pane | `GET …/watch/events` (SSE, like the document pane's stream): `cell`, `window`, `verdict`, `state`. Replay on reconnect is in revision order and ends with a caught-up marker |
+| Player | YouTube's iframe player on a small page served by the backend, which reports time and state to the pane |
+| Embedding rules | Browser UI: allow YouTube's embed host as a frame, and its script host only if the pane loads the player script; send a referrer to that frame only. Desktop has no page rules, so the frame's sandbox and the app's navigation guards are the limit; see the first experiment |
+| Text | Every string through `useT`; timestamps wrapped as left-to-right |
+
+## Packaging: an add-on, not more weight in the app
+
+The feature should not make every install bigger. Most of its weight is in parts that few users need and that change faster than GAIA releases:
+
+| Part | Size and churn | Where it lives |
+|---|---|---|
+| The pane and the watch service | Small; changes with GAIA | In the app, loaded only when a video is opened |
+| yt-dlp | About 10 MB; YouTube breaks old versions within weeks | Add-on, updated on its own schedule |
+| ffmpeg | Tens of MB | Add-on, shared with transcription, which needs it too |
+| Speech model | Over a GB | Downloaded through Lemonade on first use, as transcription does today |
+
+**Leaning:** a "Watch" add-on fetched from GAIA's download server the first time a video is opened: yt-dlp, the script runtime it now needs, and ffmpeg, checksum-verified like agent binaries, with a version GAIA can raise without a new app release. The user sees one download prompt in the pane, with the size, and nothing to run by hand. This also replaces today's pip install of yt-dlp, which a packaged build can't do. The download client knows agents, apps and components today, so a tool bundle with its own update channel is new work.
+
+**Not yet scoped:** shipping the pane and service themselves as an installable plugin. The Agent UI has no way to load a pane it wasn't built with, so that is a plugin system, not a packaging choice, and needs its own plan. The add-on above gets most of the size benefit without it.
+
+## Experiments first
+
+None ships anything. Each decides part of the design.
+
+1. **Does the embedded player work in the desktop app, and what does its clock do?** The desktop page loads from `file://`, and YouTube's player needs the app to identify itself. Done when a video plays in the packaged app on Windows and Linux, every player error maps to a message, and the player's state and time sequence is recorded for a seek, a stall, a resume and an advert. The jump and advert rules are checked against those traces before they are built.
+2. **Does fetching audio at arbitrary offsets hold up?** Many videos of different kinds, two networks, repeated over two weeks. Done when there is a count of refusals and throttled fetches, and fetched audio is shown to line up with a full decode.
+3. **Does the pipeline stay ahead?** On a Strix Halo and a 16 GB PC, on gaiacpp first, with chat turns interleaved. Done when there is a table per machine of the delay to the first line, how far ahead the stream stays, how many checks fit per window at normal and double speed, the effect on the chat's time to first word and on a many-step reply, memory with the speech model loaded beside the chat model, and the cost of notes in the one-slot modes.
+4. **How should audio be cut for recognition?** Silence-cut stretches against fixed cells. Done when word errors, errors at seams and invented text on music are compared.
+5. **Does the add-on install and stay current?** Done when the packaged app, on a clean PC, downloads yt-dlp with the script runtime it now needs and ffmpeg from the pane, and can update yt-dlp between app releases.
+6. **Can a local model be trusted to check claims?** An adversarial set: the video as its own source, misheard numbers, old videos, quoted speech, satire, a rewrite that changes what was said. Scored on wrong labels shown, not on overall accuracy.
+
+Phase 3 adds a seventh, later: capturing the player's sound inside the app on each OS.
+
+## Phases
+
+| Phase | Ships | Why it stands alone |
+|---|---|---|
+| **1. Watch with a transcript** | The pane, the player, the synced transcript, click to seek, the chat knowing what is playing | Useful with no commentary, and it is all the UI and plumbing |
+| **2. Notes and checks** | Claim spotting, checks with quoted sources, the notes cap and switch, "Save notes", the eval suite below | The risky part, gated on its own evals |
+| **3. Live** | Live streams through the realtime recognizer; then other video sites | Needs the voice plan's listener and the capture experiment |
+
+## How it is measured
+
+Notes are model behaviour, so unit tests are not enough. Phase 2 does not ship without a `watch` suite in `gaia eval tasks`, run on gaiacpp first:
+
+- **Material:** short clips GAIA has the right to keep in the repo, each with a hand-written key: the claims that should be checked, which are true, which are false and what the primary source says, and which lines are opinion.
+- **Fails outright** when a verdict's quote is not in a page the run fetched, or when a true claim is marked "Sources disagree".
+- **Scored:** false claims caught, opinions left alone, notes per minute, and how late each note was against its timestamp.
+- **Search is recorded** for the suite, so a run measures the model and not that day's DuckDuckGo.
+
+A model offers notes only after it passes this suite on the hardware it is offered on; the rest get the transcript alone. That list lives with the other per-model features in `model_features.py`.
+
+The UI is checked the way every Agent UI change is: `npm test`, `npm run test:rtl` with the new pane and each state above added to the visual suite, and a look at the screenshots. The pipeline is tested from a clean PC: no speech model, no yt-dlp, no cached audio.
+
+## Risks
+
+| Risk | What limits it |
+|---|---|
+| A wrong verdict the user believes | Quote-or-downgrade in code; "Sources disagree", never "false"; the eval gate per model |
+| Search refuses under steady use | The check allowance, cached results, a visible "checks paused" state. Search pacing is per process today, so a budget shared with the chat is later work. Shares the open search-reliability item in deep research |
+| The GPU is shared by recognition, notes and chat | Notes pause during chat turns, every note call is capped, the five-minute lead cap, notes off where there is no spare slot or no daemon. Experiment 3 gives the real numbers |
+| The transcript or a page tries to steer the model | The service can only search and read; nothing it produces is run |
+| YouTube changes break audio fetching | yt-dlp ships in the add-on and updates between app releases; when the fetch fails the player still plays, and the pane says the transcript is unavailable. There is no whole-track download to fall back on |
+| Fetching audio from YouTube | Decision 1. Short sections only, each discarded once recognized |
+| Wrong speaker credited | No speaker names in the first version; notes quote the line, not a person |
+
+## Not in scope
+
+- Phones and the terminal UI. The terminal UI has no video; a transcript-and-notes view there can follow.
+- Playlists, and sites other than YouTube, until phase 3.
+- Reading what is on screen (slides, charts). Notes come from speech only.
+- Speaking the notes aloud.
+- Translating the transcript.
+- Naming speakers.
+
+## Open decisions
+
+| Question | Leaning |
+|---|---|
+| Name in the UI | "Watch with GAIA" for the action, "Watch" for the pane |
+| Where notes run on an NPU PC | Chat stays on the NPU; recognition runs on the GPU with timestamps. Offer notes there only if the suite passes on the NPU model |
+| Should the chat agent be able to open a video itself? | Not at first. The user opens it; the agent can suggest the link |
+| Keep the fetched audio after the video ends? | No. Keep the transcript and notes; the audio follows the existing 14-day cache rule |

@@ -451,25 +451,29 @@ def resolve_init_chat_model(
 
 def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
     """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
-    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
+    the ladder picks Qwen4 now, on llama.cpp or Loom; else None, which keeps
+    Qwen3.6.
 
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
     pick. A PC Qwen4 does not fit keeps Qwen3.6, which already runs there. Once
-    Qwen4 is downloaded the move has happened, so a Qwen3.6 picked after it stays.
+    either Qwen4 build is downloaded the move has happened, so a Qwen3.6 picked
+    after it stays.
     """
     from gaia.llm.lemonade_client import (
         LARGE_DEFAULT_MODEL_NAME,
+        LOOM_DEFAULT_MODEL_NAME,
         RETIRED_LARGE_DEFAULT_MODEL_NAME,
         recommend_default_chat_model,
     )
 
     if not model_choice.ids_match(configured, RETIRED_LARGE_DEFAULT_MODEL_NAME):
         return None
-    if client.check_model_available(LARGE_DEFAULT_MODEL_NAME):
+    qwen4 = (LARGE_DEFAULT_MODEL_NAME, LOOM_DEFAULT_MODEL_NAME)
+    if any(client.check_model_available(m) for m in qwen4):
         return None
     model_id, skipped, capacity = recommend_default_chat_model(client)
-    if model_id != LARGE_DEFAULT_MODEL_NAME:
+    if model_id not in qwen4:
         return None
     return ChatModelChoice(
         model_id=model_id,
@@ -544,6 +548,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
+        listed_download_gb,
         runs_on_npu,
     )
     from gaia.llm.model_fit import (
@@ -562,7 +567,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             size = entry.get("size")
             break
     mr = find_model_requirement(model_id)
-    size = size or (mr.size_gb if mr else None)
+    size = listed_download_gb(model_id, size) or (mr.size_gb if mr else None)
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -596,7 +601,11 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
     when neither Lemonade's catalog nor GAIA's registry knows its size.
 
     *full* gives a downloaded model's size instead of 0.0."""
-    from gaia.llm.lemonade_client import _model_ids_match, find_model_requirement
+    from gaia.llm.lemonade_client import (
+        _model_ids_match,
+        find_model_requirement,
+        listed_download_gb,
+    )
 
     catalog = client.list_models(show_all=True).get("data", [])
     sizes = {}
@@ -607,7 +616,7 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
         if entry and entry.get("downloaded") and not full:
             sizes[model_id] = 0.0
             continue
-        size = entry.get("size") if entry else None
+        size = listed_download_gb(model_id, entry.get("size") if entry else None)
         if not isinstance(size, (int, float)):
             mr = find_model_requirement(model_id)
             size = mr.size_gb if mr else None
@@ -1494,12 +1503,14 @@ class _DownloadProgress:
 
 def _failure_kind(exc: BaseException) -> str:
     """``transient`` when running setup again may get past *exc*, ``no_release``
-    when this GAIA release has no gaiacpp to download, else ``other``."""
-    from gaia.daemon.sidecars.errors import KIND_NO_RELEASE
+    when this GAIA release has no gaiacpp to download, ``custom_build`` when
+    GAIA is a build of your own with none, else ``other``."""
+    from gaia.daemon.sidecars.errors import KIND_CUSTOM_BUILD, KIND_NO_RELEASE
     from gaia.hub import prerelease
 
-    if getattr(exc, "kind", None) == KIND_NO_RELEASE:
-        return KIND_NO_RELEASE
+    kind = getattr(exc, "kind", None)
+    if kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+        return kind
     return "transient" if prerelease.is_transient_failure(exc) else "other"
 
 
@@ -2147,7 +2158,7 @@ class InitCommand:
                     "   Skipped the llama.cpp backend: chat runs in the cloud and the "
                     "memory model is turned off, so nothing runs on this PC. Memory "
                     "and document search stay off until you add the memory model "
-                    "(Agent UI: Settings > Agent & model)."
+                    "(Agent UI: Settings > Model provider)."
                 )
             else:
                 self._component("backend", "active")
@@ -3116,6 +3127,60 @@ class InitCommand:
                 )
         return self._chat_choice.model_id
 
+    def _ready_chat_engine(self, client) -> bool:
+        """Install the engine the chat model runs on before downloading it.
+
+        When that fails on a model GAIA picked, setup says so and moves to the
+        next model on the ladder; on a model the user chose, setup stops.
+        False when setup should stop.
+        """
+        from dataclasses import replace
+
+        from gaia.llm.lemonade_client import (
+            EngineBackendError,
+            recommend_default_chat_model,
+        )
+
+        if self.profile not in HARDWARE_CHAT_PROFILES:
+            return True
+        choice = self._chat_model_choice(client)
+        if client.check_model_available(choice.model_id):
+            return True
+        try:
+            client.ensure_engine_backend(choice.model_id)
+            return True
+        except EngineBackendError as e:
+            failed, why = choice.model_id, str(e)
+        if choice.user_set:
+            message = (
+                f"{why} You chose {failed} as default_model; run "
+                f"`{self._rerun_command()}` again later, or choose another model "
+                "with `gaia init --use-model <id>`."
+            )
+            self._print_error(message)
+            self.events.emit("error", model=failed, message=message)
+            return False
+        ruled_out = {failed: why}
+        model_id, skipped, capacity = recommend_default_chat_model(
+            client, ruled_out=ruled_out
+        )
+        capacity_pick = recommend_default_chat_model(
+            client, judge_free_memory=False, ruled_out=ruled_out
+        )[0]
+        self._chat_choice = replace(
+            choice,
+            model_id=model_id,
+            skipped=skipped,
+            capacity=capacity,
+            capacity_pick=capacity_pick,
+        )
+        self._print_warning(
+            f"{why} Using {model_id} instead, the next model that fits this PC. "
+            f"To try {failed} again later: `gaia init --use-model {failed}`."
+        )
+        self._print(f"   Chat model: {model_id} (in place of {failed})")
+        return True
+
     def _models_to_ensure(self, client) -> list:
         """The profile's models plus this PC's chat model, minus the user's skips."""
         profile_config = INIT_PROFILES[self.profile]
@@ -3309,6 +3374,8 @@ class InitCommand:
             client = LemonadeClient(verbose=self.verbose)
 
             profile_config = INIT_PROFILES[self.profile]
+            if not self.skip_chat_model and not self._ready_chat_engine(client):
+                return False
             model_ids = self._models_to_ensure(client)
             if not model_ids:
                 self.events.emit(
@@ -4147,6 +4214,10 @@ class InitCommand:
                     )
                     vision_tested = True
                     if success:
+                        self.console.print(
+                            f"   [green]✓[/green]  [cyan]{vision}[/cyan] "
+                            "[dim]- reads images[/dim]"
+                        )
                         models_passed += 1
                     else:
                         self.console.print(
@@ -4283,7 +4354,7 @@ class InitCommand:
                 names = ", ".join(m for m, _ in extras_failed)
                 self._print_warning(f"Optional models that failed their test: {names}")
             if not models_failed:
-                self._print_success(f"All {models_passed} model(s) verified")
+                self._print_success(f"All {models_passed} check(s) passed")
 
             if models_ctx_unverified:
                 self.console.print()
@@ -4431,14 +4502,25 @@ class InitCommand:
         setup ends incomplete unless a working older copy stays.
         """
         from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-        from gaia.daemon.sidecars.errors import SidecarError
+        from gaia.daemon.sidecars.errors import (
+            KIND_CUSTOM_BUILD,
+            KIND_NO_RELEASE,
+            SidecarError,
+        )
 
         self._native_problem = None
         if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
+            if self._custom_build_defaulted_to_gaiapy():
+                self._print("   No gaiacpp for this custom build. Using Full-featured.")
             return
         installed = fetch.native_flagship()
         if installed is not None and not gaiacpp_fetch.update_available(installed):
-            self._print_success("gaiacpp agent is installed")
+            if installed in fetch.checkout_native_flagships():
+                self._print_success(
+                    "gaiacpp agent is installed, built from this checkout"
+                )
+            else:
+                self._print_success("gaiacpp agent is installed")
             return
         self._print(
             "   Updating gaiacpp, the GAIA agent..."
@@ -4457,18 +4539,40 @@ class InitCommand:
                     "to retry."
                 )
                 return
+            kind = _failure_kind(e)
+            if kind == "transient":
+                remedy = f"Run `{self._flagship_install_command()}` again."
+            elif kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
+                # The reason already says to use the Full-featured agent.
+                remedy = "To switch: gaia config set flagship_agent gaiapy"
+            else:
+                remedy = (
+                    "Use the Full-featured agent: gaia config set flagship_agent gaiapy"
+                )
             self._native_problem = (
-                f"gaiacpp, the GAIA agent, could not be downloaded: "
-                f"{str(e).rstrip('.')}. Run "
-                f"`{self._flagship_install_command()}` again, or use the "
-                "Full-featured agent instead: gaia config set flagship_agent gaiapy"
+                f"gaiacpp could not be downloaded: {str(e).rstrip('.')}. {remedy}"
             )
             self._agent_problem = self._native_problem
-            self._agent_problem_kind = _failure_kind(e)
+            self._agent_problem_kind = kind
             self._agent_kept = False
             self._print_error(self._native_problem)
             return
         self._print_success(f"Installed gaiacpp at {target}")
+
+    @staticmethod
+    def _custom_build_defaulted_to_gaiapy() -> bool:
+        """True when nobody chose an agent and GAIA from source has no gaiacpp to run."""
+        from gaia.config import GaiaConfig
+        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+        from gaia.daemon.sidecars import platform as plat
+        from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
+
+        return (
+            not GaiaConfig.load().flagship_agent
+            and plat.current_platform_key() in NATIVE_DEFAULT_PLATFORMS
+            and gaiacpp_fetch.runs_from_source()
+            and fetch.native_flagship() is None
+        )
 
     def _ensure_hub_agent_package(self) -> None:
         """Install this profile's hub agent from the Agent Hub catalog if it

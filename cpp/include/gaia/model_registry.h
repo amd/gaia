@@ -58,6 +58,11 @@ GAIA_API std::optional<bool> knownToolCalling(const std::string& modelId);
 /// so an agent keeps its no-tools default for a server that reports nothing.
 GAIA_API std::optional<bool> propsToolCalling(const nlohmann::json& props);
 
+/// The download size in GB of a model whose download is larger than what it
+/// loads, since Lemonade lists the smaller figure; 0 for every other model.
+/// Mirrors ``size_gb`` of the ``MODELS`` entries that set ``ram_gb``.
+GAIA_API double knownDownloadGb(const std::string& modelId);
+
 /// The smallest context window GAIA loads ``modelId`` with, or 0 for a model it
 /// does not list. Mirrors ``min_ctx_size`` in Python's ``MODELS``.
 GAIA_API int knownMinContext(const std::string& modelId);

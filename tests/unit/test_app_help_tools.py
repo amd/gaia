@@ -380,7 +380,7 @@ def test_asking_about_any_settings_tab_answers(label):
     assert result["sections"], label
 
 
-def test_run_mode_opens_its_tab():
-    assert {"open": "settings.mode"} in _items(
+def test_run_mode_opens_the_model_provider_tab():
+    assert {"open": "settings.model"} in _items(
         _ask("how do I switch to cloud run mode")
     )

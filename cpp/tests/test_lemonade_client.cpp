@@ -1360,6 +1360,34 @@ TEST(LemonadeClientLoadParity, NoGpuTokenEmbdOnTheUsersOwnServer) {
     }
 }
 
+TEST(LemonadeClientLoadParity, NoGpuTokenEmbdWhenModelSavesNonVulkanBackend) {
+    TempGaiaConfig cfg;
+    LoadParityMockServer srv;
+    srv.models = {
+        {"data", json::array({
+                     {{"id", "Gemma-CPU"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_backend", "cpu"}}}},
+                     {{"id", "Gemma-ROCm"},
+                      {"recipe", "llamacpp"},
+                      {"recipe_options", {{"llamacpp_backend", "rocm"}}}},
+                 })},
+    };
+    srv.systemInfo = {
+        {"recipes", {{"llamacpp", {{"default_backend", "vulkan"}}}}},
+        {"devices", {{"amd_igpu", {{"available", true}}}}},
+    };
+
+    LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
+    c.loadModel("Gemma-CPU", 65536);
+    c.loadModel("Gemma-ROCm", 65536);
+
+    ASSERT_EQ(srv.loadBodies.size(), 2u);
+    for (const auto& body : srv.loadBodies) {
+        EXPECT_EQ(body.value("llamacpp_args", ""), LEMONADE_CHAT_LLAMACPP_ARGS) << body.dump();
+    }
+}
+
 TEST(LemonadeClientLoadParity, PreservesUserSavedLlamacppArgsAndUpgradesGaiaSavedArgs) {
     TempGaiaConfig cfg;
     LoadParityMockServer srv;
@@ -1417,18 +1445,37 @@ TEST(LemonadeClientLoadParity, AppliesLlamacppBackendFromConfigAndSkipsSaveOnExt
         << "FLM recipe must not receive llamacpp_args";
 }
 
-TEST(LemonadeClientLoadParity, UsesCompactArgsWhenFullModelServerIsDisabled) {
-    TempGaiaConfig cfg({{"harness_mode", "compact"}});
+namespace {
+std::string llamacppArgsLoadedWith(const json& gaiaConfig) {
+    TempGaiaConfig cfg(gaiaConfig);
     LoadParityMockServer srv;
     srv.models = {
         {"data", json::array({{{"id", "Qwen3.5-2B-GGUF"}, {"recipe", "llamacpp"}}})},
     };
-
     LemonadeClient c(LemonadeClientConfig{srv.baseUrl()});
     c.loadModel("Qwen3.5-2B-GGUF", 32768);
+    EXPECT_EQ(srv.loadBodies.size(), 1u);
+    return srv.loadBodies.empty() ? "" : srv.loadBodies[0].value("llamacpp_args", "");
+}
+} // namespace
 
-    ASSERT_EQ(srv.loadBodies.size(), 1u);
-    EXPECT_EQ(srv.loadBodies[0].value("llamacpp_args", ""), LEMONADE_COMPACT_LLAMACPP_ARGS);
+TEST(LemonadeClientLoadParity, UsesCompactArgsInLightAndBalancedModes) {
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "light"}}), LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "balanced"}}), LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "full"}}), LEMONADE_CHAT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "full"}, {"harness_parts", {{"full_model_server", false}}}}),
+              LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith({{"harness_mode", "balanced"}, {"harness_parts", {{"full_model_server", true}}}}),
+              LEMONADE_CHAT_LLAMACPP_ARGS);
+}
+
+// The launcher resolves an automatic mode and passes --no-full-model-server.
+TEST(LemonadeClientLoadParity, UsesCompactArgsWhenTheLauncherTurnsTheFullServerOff) {
+    setFullModelServerOff(true);
+    const std::string args = llamacppArgsLoadedWith(json::object());
+    setFullModelServerOff(false);
+    EXPECT_EQ(args, LEMONADE_COMPACT_LLAMACPP_ARGS);
+    EXPECT_EQ(llamacppArgsLoadedWith(json::object()), LEMONADE_CHAT_LLAMACPP_ARGS);
 }
 
 TEST(LemonadeClientLoadParity, FailsLoudlyWhenCatalogUnreadableWithExplicitBackend) {

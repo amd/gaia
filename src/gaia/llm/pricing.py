@@ -12,21 +12,22 @@ from __future__ import annotations
 from typing import Dict, Optional, Tuple
 
 #: USD per million tokens: (uncached input, cached input, output). Checked
-#: against https://docs.fireworks.ai/serverless/pricing on 2026-09-19. A model
-#: with no published card is left out on purpose: its cost reads "n/a".
+#: against https://fireworks.ai/pricing on 2026-12-14. A model with no
+#: published card is left out on purpose: its cost reads "n/a". Every
+#: undated name here is also offered while Fireworks' model list is down
+#: (``fireworks_known_models``), so add only models GAIA has validated.
 RATES: Dict[str, Tuple[float, float, float]] = {
     "deepseek-v4p1-flash": (0.30, 0.006, 1.20),
     # A dated snapshot no longer on the list, priced at its successor's card so
     # a comparison never flatters it.
     "deepseek-v4-flash-0731": (0.30, 0.006, 1.20),
-    "deepseek-v4-pro-0813": (1.32, 0.044, 3.96),
     "glm-5p3-flash": (0.15, 0.03, 0.50),
     "glm-5p3": (1.40, 0.26, 4.40),
     "minimax-m3": (0.30, 0.06, 1.20),
-    "kimi-k2p7-code": (0.95, 0.19, 4.00),
     "nemotron-3-ultra-nvfp4": (0.60, 0.12, 2.40),
     "kimi-k3": (3.00, 0.30, 15.00),
     "qwen3p8-max": (2.00, 0.25, 6.00),
+    "hy4-flash": (0.07, 0.003, 0.281),
 }
 #: Router aliases resolve server-side to the plain model and share its card.
 _ALIASES = {

@@ -63,6 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
+from gaia.ui.error_wording import plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
@@ -89,6 +90,7 @@ from gaia.ui.sidecar.profiles import (
 from gaia.ui.turn_changes import TurnRecording
 from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.markdown_text import strip_markdown_links
 
 from . import followups
@@ -514,7 +516,7 @@ def _save_owned_models() -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(sorted(_owned_models())), encoding="utf-8")
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except OSError as exc:
         logger.warning("Could not record the Agent UI's loaded models: %s", exc)
 
@@ -592,7 +594,7 @@ def _refuse_unrunnable_model(model_id: str) -> None:
     raise LemonadeModelUnavailableError(
         user_message=(
             f"{display_name(model_id)} can't run on this PC: {reason.rstrip('.')}. "
-            "Open Settings › Agent & model to fix it on the model's card, or switch to "
+            "Open Settings › Model provider to fix it on the model's card, or switch to "
             "another model there."
         )
     )
@@ -3215,7 +3217,7 @@ def _cloud_not_connected_text(model_id: str) -> str:
 
     return (
         f"{display_name(model_id)} isn't connected, so GAIA can't answer. "
-        f"Reconnect {cloud_provider_name(model_id)} under Settings > Agent & model, "
+        f"Reconnect {cloud_provider_name(model_id)} under Settings > Model provider, "
         "or pick another model."
     )
 
@@ -3239,7 +3241,7 @@ def _missing_local_model_text(init_body: dict) -> str:
         if cloud_blocked():
             return (
                 f"Local only is on, so {name} can't answer. Pick a local model "
-                "under Settings > Agent & model, or turn off Local only under Settings > "
+                "under Settings > Model provider, or turn off Local only under Settings > "
                 "Privacy."
             )
         return _cloud_not_connected_text(model_id)
@@ -3247,12 +3249,12 @@ def _missing_local_model_text(init_body: dict) -> str:
     if cloud_blocked():
         return (
             f"Local only is on and {name} isn't downloaded yet, so GAIA can't "
-            "answer. Get a local model under Settings > Agent & model, or turn off Local "
+            "answer. Get a local model under Settings > Model provider, or turn off Local "
             "only under Settings > Privacy to use a cloud model."
         )
     return (
         f"{name} isn't downloaded yet, so GAIA can't answer. Get it, or pick "
-        "another model, under Settings > Agent & model."
+        "another model, under Settings > Model provider."
     )
 
 
@@ -3295,7 +3297,7 @@ def _replay_cloud_key_for_relay(sse_handler, model_id: str | None) -> bool:
                 "type": "status",
                 "message": _agent_ui_wording(
                     f"Could not reconnect {cloud_provider_name(model_id)}: {exc}. If the answer says "
-                    "the model is unavailable, reconnect it in Settings > Agent & model."
+                    "the model is unavailable, reconnect it in Settings > Model provider."
                 ),
             }
         )
@@ -3346,7 +3348,7 @@ def _refuse_cloud_under_local_only(sse_handler: Any, model_id: str | None) -> bo
         sse_handler._emit(
             {
                 "type": "agent_error",
-                "content": _agent_ui_wording(str(exc)),
+                "content": _agent_ui_wording(plain_error(exc)),
                 "fatal": True,
                 "failure": MODEL_UNAVAILABLE,
             }
@@ -3608,10 +3610,12 @@ def _dispatch_sidecar_query(
     except SidecarError as exc:
         # The daemon's text names its internals and can carry a traceback.
         logger.error("chat: could not start the %s agent: %s", agent_type, exc)
+        # Parsed for the agent's own last line and its log folder; never shown whole.
+        start_detail = str(exc)
         sse_handler._emit(
             {
                 "type": "agent_error",
-                "content": profile.start_failed_text(exc.kind, str(exc)),
+                "content": profile.start_failed_text(exc.kind, start_detail),
                 # Ends the turn, so the saved reply carries the cause and its buttons.
                 "fatal": True,
                 "failure": AGENT_FAILED,
@@ -3681,7 +3685,7 @@ def _dispatch_sidecar_query(
             # In process, the agent's validator raises this same error. The
             # sidecar may not see this environment, so say it here instead of
             # sending a scope that refuses every file without saying why.
-            sse_handler._emit({"type": "agent_error", "content": str(exc)})
+            sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
             return
 
     relayed_working_directory = None
@@ -3729,7 +3733,7 @@ def _dispatch_sidecar_query(
     try:
         status_code, init_body = proxy.init()
     except SidecarError as exc:
-        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
     except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as exc:
         # The agent stopped answering (crashed, hung or shutting down): not the model server.
@@ -3842,7 +3846,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     "Could not size this chat's earlier messages to the model's "
-                    f"context window: {exc}"
+                    f"context window: {plain_error(exc)}"
                 ),
             }
         )
@@ -3867,7 +3871,7 @@ def _dispatch_sidecar_query(
                     "content": (
                         f"Couldn't check what the {profile.display_name} agent "
                         f"may do without asking in this chat, so this turn was "
-                        f"stopped: {exc}. Send the message again; if it keeps "
+                        f"stopped: {plain_error(exc)}. Send the message again; if it keeps "
                         "failing, restart the agent from its card."
                     ),
                 }
@@ -3884,7 +3888,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     f"Couldn't ask the {profile.display_name} agent which model "
-                    f"reads pictures, so this turn was stopped: {exc}. Send the "
+                    f"reads pictures, so this turn was stopped: {plain_error(exc)}. Send the "
                     "message again; if it keeps failing, restart the agent from "
                     "its card."
                 ),
@@ -3895,7 +3899,7 @@ def _dispatch_sidecar_query(
     try:
         thinking_level = _relayed_thinking_level(proxy, agent_type, model_id)
     except ThinkingChoiceError as exc:
-        sse_handler._emit({"type": "agent_error", "content": str(exc)})
+        sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
         return
     except (SidecarError, requests.exceptions.RequestException) as exc:
         sse_handler._emit(
@@ -3903,7 +3907,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     f"Couldn't ask the {profile.display_name} agent whether it "
-                    f"takes a thinking level, so this turn was stopped: {exc}. "
+                    f"takes a thinking level, so this turn was stopped: {plain_error(exc)}. "
                     "Send the message again; if it keeps failing, restart the "
                     "agent from its card."
                 ),
@@ -3925,7 +3929,7 @@ def _dispatch_sidecar_query(
                 "type": "agent_error",
                 "content": (
                     f"Could not work out the context window for {model_id}, so "
-                    f"this turn was stopped: {exc}"
+                    f"this turn was stopped: {plain_error(exc)}"
                 ),
             }
         )
@@ -4869,13 +4873,11 @@ async def _add_indexed_documents_to_library(
     )
 
 
-# Tight timeout for pre-flight load_model. The default Lemonade
+# Timeout for pre-flight load_model. The default Lemonade
 # DEFAULT_MODEL_LOAD_TIMEOUT is 12000 s (200 min) — a hung Lemonade
-# would block the chat thread that long. Cold-load of a 4B GGUF on
-# consumer hardware fits comfortably in 120 s; if it hasn't completed
-# in that window something is genuinely wrong and we'd rather surface
-# the failure than hang.
-_PREFLIGHT_LOAD_TIMEOUT_S = 120
+# would block the chat thread that long. The first message does the cold
+# load, and a 20-40 GB model from a hard disk takes minutes.
+_PREFLIGHT_LOAD_TIMEOUT_S = 900
 
 
 def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
@@ -4975,9 +4977,9 @@ def _preflight_load(
          when ``active_ctx`` was 0 / missing, leaving a 0-ctx model
          in place.  The new guard treats missing ctx as "needs reload".
 
-    On reload we use a tight ``_PREFLIGHT_LOAD_TIMEOUT_S`` (120 s)
-    so a hung Lemonade fails fast instead of blocking the chat thread
-    for the default 200-minute timeout.
+    On reload the wait is capped at ``_PREFLIGHT_LOAD_TIMEOUT_S`` (15 min),
+    so a hung Lemonade doesn't block the chat thread for the default
+    200-minute timeout.
 
     VLMs (``type="vlm"``) count as valid chat models for the model-name
     check, since the multimodal backbone serves text completions.
@@ -5099,9 +5101,7 @@ def _preflight_load(
             _refuse_unrunnable_model(model_id)
         logger.info("Pre-flight load: %s → loading %s", reason, model_id)
         if sse_handler is not None:
-            sse_handler._emit(
-                {"type": "status", "status": "info", "message": "Loading LLM model..."}
-            )
+            sse_handler.report_phase("loading_model", f"Loading {model_id} into memory")
 
         from gaia.daemon.broker_client import model_lease
         from gaia.llm.lemonade_client import LemonadeClient
@@ -5230,6 +5230,25 @@ def _preflight_load(
             f"Could not load {model_id} before answering: {exc}. Send the "
             f"message again. {APP_RESTART_HINT}"
         ) from exc
+
+
+def _load_for_sidecar_turn(model_id: Optional[str], sse_handler, cancel_event) -> None:
+    """Load a local model the sidecar turn needs, showing the load in the chat.
+
+    The sidecar would load it silently; loading here first says what the wait
+    is. A model already loaded is left at its window: that is the sidecar's.
+    """
+    from gaia.llm.lemonade_client import LemonadeClient
+
+    # Hybrid picks its model per turn inside the sidecar.
+    if not model_id or _ui_cloud_provider(model_id) or is_hybrid_model(model_id):
+        return
+    client = LemonadeClient(verbose=False)
+    status = client.get_status(include_catalog=False)
+    # pylint: disable=protected-access
+    if status.running and client._find_loaded_entry(status, model_id):
+        return
+    _maybe_load_expected_model(model_id, sse_handler, cancel_event)
 
 
 def _maybe_load_expected_model(
@@ -5924,13 +5943,17 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     # returns HERE, before the shared trunk below (which
                     # assumes a constructed in-process `agent` and calls
                     # `agent.process_query`/`_maybe_load_expected_model`).
-                    # The sidecar owns its own model lifecycle; nothing below
-                    # this branch may run for a sidecar turn.
+                    # The UI loads a missing local model first so the wait
+                    # shows; the sidecar owns everything after that, and
+                    # nothing below this branch may run for a sidecar turn.
                     logger.info(
                         "chat: relaying %s query (sidecar) for session %s",
                         agent_type,
                         session_id[:8],
                     )
+                    _load_for_sidecar_turn(model_id, sse_handler, cancel_event)
+                    if sse_handler.cancelled.is_set() or cancel_event.is_set():
+                        return
                     relayed_env = load_environment(db, session_id)
                     _dispatch_sidecar_query(
                         sse_handler,
@@ -6399,7 +6422,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "timestamp": int(asyncio.get_running_loop().time() * 1000),
                         }
                     )
-                elif event_type == "commentary":
+                elif event_type == "commentary" and event.get("content"):
                     step_id += 1
                     for s in captured_steps:
                         s["active"] = False
@@ -6948,7 +6971,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                     for k, v in route.items()
                 }
                 inference_stats = {**(inference_stats or {}), "route": shown}
-            # Settings › Agent & model shows each model's speed measured on this PC.
+            # Settings › Model provider shows each model's speed measured on this PC.
             if inference_stats is not None and ran_on:
                 inference_stats["measured_model"] = ran_on
             # The model that wrote this answer, so a later model switch can't relabel it.

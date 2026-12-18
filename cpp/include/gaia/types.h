@@ -46,6 +46,10 @@ using json = nlohmann::json;
 /// the caller to supply an explicit mimeType.
 GAIA_API std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
 
+/// Why a FastFlowLM (NPU) model can't be sent an image of this MIME type, or "".
+/// FastFlowLM 1.0.15 takes PNG, JPEG and WebP only.
+GAIA_API std::string npuImageRefusal(const std::string& modelId, const std::string& mimeType);
+
 /// A single piece of message content — either text or a base64 data-URI image.
 struct ContentPart {
     enum class Kind { TEXT, IMAGE_URL };
@@ -246,8 +250,8 @@ struct ToolParameter {
     ToolParamType type = ToolParamType::UNKNOWN;
     bool required = true;
     std::string description;
-    /// The JSON schema sent for this parameter in place of the bare type, for an array or
-    /// object whose shape the model must be told. Null = type and description only.
+    /// The JSON schema sent for this parameter in place of the bare type, for a parameter
+    /// whose shape the model must be told. Null = type and description only.
     json schema = nullptr;
 };
 
@@ -394,6 +398,8 @@ struct ParsedResponse {
     std::optional<std::string> malformedToolCall;
     // Further tag-written calls in the same reply; only the first one is run.
     size_t droppedToolCalls = 0;
+    // A call written in a text reply, as written: one copied out of a file read is a quote.
+    std::string callText;
 };
 
 // ---- Agent Configuration ----
