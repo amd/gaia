@@ -29,10 +29,7 @@ from gaia.installer.init_command import (
 from gaia.llm.lemonade_client import (
     InsufficientMemoryError as LemonadeInsufficientMemory,
 )
-from gaia.llm.lemonade_client import (
-    LemonadeClientError,
-    LemonadeUnresponsiveError,
-)
+from gaia.llm.lemonade_client import LemonadeClientError, LemonadeUnresponsiveError
 from gaia.ui import setup_plan, setup_runner
 
 
@@ -81,10 +78,20 @@ def _pixels(png: bytes):
 
 
 def test_the_test_image_is_a_valid_red_png():
-    (width, height, depth, colour, *_), raw = _pixels(_solid_red_png(8))
-    assert (width, height, depth, colour) == (8, 8, 8, 2)
-    assert len(raw) == 8 * (1 + 8 * 3)
+    (width, height, depth, colour, *_), raw = _pixels(_solid_red_png(8, 6))
+    assert (width, height, depth, colour) == (8, 6, 8, 2)
+    assert len(raw) == 6 * (1 + 8 * 3)
     assert raw[0] == 0 and raw[1:4] == b"\xdc\x14\x14"
+
+
+def test_the_test_image_is_screenshot_sized_but_within_the_cap_a_picture_is_sent_at():
+    from gaia.utils.image_fit import MAX_MODEL_IMAGE_PIXELS, fit_image_bytes
+
+    png = _solid_red_png()
+    (width, height, *_), _ = _pixels(png)
+    assert width * height > MAX_MODEL_IMAGE_PIXELS * 9 // 10
+    assert width * height <= MAX_MODEL_IMAGE_PIXELS
+    assert fit_image_bytes(png) is png
 
 
 def test_the_test_tone_is_16khz_mono(tmp_path):

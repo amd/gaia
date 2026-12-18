@@ -7,8 +7,13 @@
 
 #include "text_util.h"
 
+#include "stb_image.h"
+#include "stb_image_write.h"
+
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -204,6 +209,71 @@ std::string Image::toDataUri() const {
 
 ContentPart Image::toContentPart() const {
     return ContentPart::makeImageUrl(toDataUri());
+}
+
+Image Image::fitWithin(std::size_t maxPixels) const {
+    if (maxPixels == 0) throw std::invalid_argument("Image::fitWithin: maxPixels must be positive");
+    if (mimeType_ == "image/webp") return *this;  // stb has no WebP decoder
+    const int inSize = static_cast<int>((std::min)(bytes_.size(), static_cast<std::size_t>(INT32_MAX)));
+    int w = 0, h = 0, comp = 0;
+    if (!stbi_info_from_memory(bytes_.data(), inSize, &w, &h, &comp) || w <= 0 || h <= 0) {
+        throw std::invalid_argument(std::string("Image::fitWithin: can't read the image: ") +
+                                    stbi_failure_reason());
+    }
+    const std::size_t pixels = static_cast<std::size_t>(w) * static_cast<std::size_t>(h);
+    if (pixels <= maxPixels) return *this;
+
+    // floor(w*s) * floor(h*s) <= w*h*s*s = maxPixels, so the result always fits.
+    const double scale = std::sqrt(static_cast<double>(maxPixels) / static_cast<double>(pixels));
+    const int nw = (std::max)(1, static_cast<int>(std::floor(w * scale)));
+    const int nh = (std::max)(1, static_cast<int>(std::floor(h * scale)));
+
+    int n = 0;
+    std::unique_ptr<stbi_uc, void (*)(void*)> px(stbi_load_from_memory(bytes_.data(), inSize, &w, &h, &n, 4),
+                                                 stbi_image_free);
+    if (!px) {
+        throw std::invalid_argument(std::string("Image::fitWithin: can't decode the image: ") +
+                                    stbi_failure_reason());
+    }
+
+    // Area average: each output pixel is the mean of the source block it covers,
+    // with transparency flattened onto white, as the Python path does.
+    std::vector<std::uint8_t> out(static_cast<std::size_t>(nw) * static_cast<std::size_t>(nh) * 3);
+    for (int y = 0; y < nh; ++y) {
+        const int y0 = static_cast<int>(static_cast<std::int64_t>(y) * h / nh);
+        const int y1 = (std::max)(y0 + 1, static_cast<int>(static_cast<std::int64_t>(y + 1) * h / nh));
+        for (int x = 0; x < nw; ++x) {
+            const int x0 = static_cast<int>(static_cast<std::int64_t>(x) * w / nw);
+            const int x1 = (std::max)(x0 + 1, static_cast<int>(static_cast<std::int64_t>(x + 1) * w / nw));
+            std::uint64_t sum[3] = {0, 0, 0};
+            for (int sy = y0; sy < y1; ++sy) {
+                const stbi_uc* p = px.get() + (static_cast<std::size_t>(sy) * static_cast<std::size_t>(w) +
+                                               static_cast<std::size_t>(x0)) * 4;
+                for (int sx = x0; sx < x1; ++sx, p += 4) {
+                    const unsigned a = p[3];
+                    for (int c = 0; c < 3; ++c) sum[c] += (p[c] * a + 255u * (255u - a)) / 255u;
+                }
+            }
+            const std::uint64_t count = static_cast<std::uint64_t>(y1 - y0) * static_cast<std::uint64_t>(x1 - x0);
+            std::uint8_t* o = &out[(static_cast<std::size_t>(y) * static_cast<std::size_t>(nw) +
+                                    static_cast<std::size_t>(x)) * 3];
+            for (int c = 0; c < 3; ++c) o[c] = static_cast<std::uint8_t>((sum[c] + count / 2) / count);
+        }
+    }
+
+    std::vector<std::uint8_t> png;
+    const auto sink = [](void* ctx, void* data, int size) {
+        auto* v = static_cast<std::vector<std::uint8_t>*>(ctx);
+        const auto* b = static_cast<const std::uint8_t*>(data);
+        v->insert(v->end(), b, b + size);
+    };
+    if (!stbi_write_png_to_func(sink, &png, nw, nh, 3, out.data(), nw * 3) || png.empty()) {
+        throw std::runtime_error("Image::fitWithin: PNG encoding failed");
+    }
+    Image img;
+    img.bytes_ = std::move(png);
+    img.mimeType_ = "image/png";
+    return img;
 }
 
 } // namespace gaia
