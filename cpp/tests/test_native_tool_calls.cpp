@@ -1025,8 +1025,9 @@ TEST(NativeToolCallsTest, ToolCallingModelDropsTheResponseFormatTemplate) {
 
     const std::string prompt = systemPromptOf(json::parse(mock.receivedBodies().back()));
     EXPECT_EQ(prompt.find("==== RESPONSE FORMAT ===="), std::string::npos);
-    // The tool list stays — it is what lets the model pick a tool.
-    EXPECT_NE(prompt.find("==== AVAILABLE TOOLS ===="), std::string::npos);
+    // The prose tool list goes too, on this tier as on compact: when the schemas
+    // are sent they carry the list, and restating it only costs tokens (#10696).
+    EXPECT_EQ(prompt.find("==== AVAILABLE TOOLS ===="), std::string::npos);
     EXPECT_NE(prompt.find("You are a tool agent."), std::string::npos);
 }
 
