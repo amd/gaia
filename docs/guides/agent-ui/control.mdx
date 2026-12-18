@@ -449,6 +449,18 @@ When the same question comes back after you allowed it once, the prompt says
 so and highlights **Always allow**. It never answers for you, and a different
 tool or a riskier call gets no hint.
 
+Some questions have no **Always allow**, on purpose, because a standing yes
+would defeat the reason for asking:
+
+- letting the chat use a folder it can't reach yet, or trusting a project
+  folder: these are answered for this chat only;
+- a call GAIA warns about (one that could delete, overwrite or reach outside
+  what you asked), and a shell command that chains several commands
+  (`a && b`), so one yes never covers a different command;
+- sharing context with a coding app in developer mode.
+
+Each of these asks every time.
+
 </Accordion>
 
 <Accordion title="Ask before acting, Full access and Settings → Permissions">

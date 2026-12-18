@@ -2316,7 +2316,22 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "When the same question comes back after you allowed it once, the prompt says\n"
          "so and highlights **Always allow**. It never answers for you, and a different\n"
-         "tool or a riskier call gets no hint.",
+         "tool or a riskier call gets no hint.\n"
+         "\n"
+         "Some questions have no **Always allow**, on purpose, because a standing yes\n"
+         "would defeat the reason for asking:",
+     "",
+     ""},
+    {"agent_ui",
+     "Models, control and privacy \342\200\272 Permissions \342\200\272 The three answers",
+     "- letting the chat use a folder it can't reach yet, or trusting a project\n"
+         "  folder: these are answered for this chat only;\n"
+         "- a call GAIA warns about (one that could delete, overwrite or reach outside\n"
+         "  what you asked), and a shell command that chains several commands\n"
+         "  (`a && b`), so one yes never covers a different command;\n"
+         "- sharing context with a coding app in developer mode.\n"
+         "\n"
+         "Each of these asks every time.",
      "",
      ""},
     {"agent_ui",
