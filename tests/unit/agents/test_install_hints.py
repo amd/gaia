@@ -435,6 +435,17 @@ class TestGaiaExtraRequirements:
         with pytest.raises(RuntimeError, match="cannot evaluate"):
             install_hints.gaia_extra_requirements(["rag"])
 
+    def test_another_extras_platform_condition_is_skipped(self, monkeypatch):
+        """[computer] is Windows-only; adding [ui] must not trip over its marker."""
+        self._declare(
+            monkeypatch,
+            self.DECLARED
+            + ['comtypes>=1.4; sys_platform == "win32" and extra == "computer"'],
+        )
+        assert install_hints.gaia_extra_requirements(["ui"]) == ["fastapi", "pypdf"]
+        with pytest.raises(RuntimeError, match="cannot evaluate"):
+            install_hints.gaia_extra_requirements(["computer"])
+
     def test_gaia_not_installed_is_loud(self, monkeypatch):
         def missing(_name):
             raise install_hints.importlib.metadata.PackageNotFoundError("amd-gaia")

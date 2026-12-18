@@ -110,6 +110,9 @@ setup(
         "gaia.connectors",
         "gaia.connectors.catalog",
         "gaia.connectors.providers",
+        "gaia.computer",
+        "gaia.computer.providers",
+        "gaia.computer.providers.windows",
         "gaia.skills",
         "gaia.skills.audit",
     ],
@@ -214,6 +217,15 @@ setup(
         # nothing when it is absent.
         "browser": [
             "playwright>=1.45.0",
+        ],
+        # Computer use (gaia.computer): the Windows providers' COM, audio and
+        # media-session bindings. Windows only today; elsewhere computer use is
+        # not offered and this installs nothing.
+        "computer": [
+            'comtypes>=1.4; sys_platform == "win32"',
+            'pycaw>=20240316; sys_platform == "win32"',
+            'winrt-runtime>=3.0; sys_platform == "win32"',
+            'winrt-Windows.Media.Control>=3.0; sys_platform == "win32"',
         ],
         "image": [
             "term-image>=0.7.0,<0.8",
