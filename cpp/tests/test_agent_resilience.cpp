@@ -3521,7 +3521,11 @@ TEST(AgentHeadlessChecks, ANoteOrAReminderIsNotSentBack) {
 // Code written, or a program run, is still checked, and the check says not to recite itself.
 TEST(AgentHeadlessChecks, CodeOrAProgramRunIsStillChecked) {
     for (const auto& [tool, args] : std::vector<std::pair<std::string, std::string>>{
-             {"file_write", R"({"path":"app.py"})"}, {"bash_execute", R"({"path":"x"})"}}) {
+             {"file_write", R"({"path":"app.py"})"},
+             {"file_write", R"({"path":"CMakeLists.txt"})"},
+             {"file_write", R"({"path":"requirements-dev.txt"})"},
+             {"file_write", R"({"path":null})"},
+             {"bash_execute", R"({"path":"x"})"}}) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "file_write", R"({"path":"notes.txt"})"));
         mock.pushResponse(call("c2", tool, args));
@@ -3531,9 +3535,9 @@ TEST(AgentHeadlessChecks, CodeOrAProgramRunIsStillChecked) {
         cfg.headless = true;
         NotesAgent agent(cfg);
         agent.initForTest();
-        EXPECT_EQ(agent.processQuery("build it")["result"], "Done and checked.") << tool;
+        EXPECT_EQ(agent.processQuery("build it")["result"], "Done and checked.") << args;
         const auto bodies = mock.receivedBodies();
-        ASSERT_EQ(bodies.size(), 4u) << tool;
+        ASSERT_EQ(bodies.size(), 4u) << args;
         EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
         EXPECT_NE(bodies[3].find("never describe it"), std::string::npos);
     }

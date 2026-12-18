@@ -4489,15 +4489,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // nothing a check could run, and a small model answers it with a recital of the check.
         const auto plainCall = [](const ToolCallRecord& c) {
             static const std::set<std::string> kPlain = {
-                "file_read", "file_search", "list_directory", "remember", "recall", "update_memory",
-                "create_automation", "edit_automation", "list_automations"};
+                "file_read",         "file_search",       "list_directory",   "remember",
+                "recall",            "update_memory",     "forget",           "create_automation",
+                "edit_automation",   "list_automations",  "pause_automation", "resume_automation",
+                "remove_automation", "update_plan"};
             if (kPlain.count(c.name)) return true;
             if (c.name != "file_write" && c.name != "file_edit") return false;
+            const std::filesystem::path path = std::filesystem::u8path(pathArgument(c.args));
+            const auto lower = [](std::string s) {
+                std::transform(s.begin(), s.end(), s.begin(),
+                               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                return s;
+            };
+            // Build and dependency lists end in .txt too, and a change there wants the check.
+            const std::string name = lower(path.filename().u8string());
+            if (name == "cmakelists.txt" || name.rfind("requirements", 0) == 0 || name.rfind("constraints", 0) == 0) {
+                return false;
+            }
             static const std::set<std::string> kPlainExt = {".txt", ".md", ".csv", ".tsv", ".log", ".rtf"};
-            std::string ext = std::filesystem::u8path(c.args.value("path", "")).extension().u8string();
-            std::transform(ext.begin(), ext.end(), ext.begin(),
-                           [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-            return kPlainExt.count(ext) > 0;
+            return kPlainExt.count(lower(path.extension().u8string())) > 0;
         };
         if (std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), plainCall)) return std::nullopt;
         if (turnDeadline_ && turnClock() >
