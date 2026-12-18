@@ -133,21 +133,33 @@ def tier_override() -> Tuple[str, bool]:
     return saved, False
 
 
-def features_for_model(model_id: Optional[str]) -> ModelFeatures:
-    """The features *model_id* gets; a model GAIA does not list gets them all."""
+def tier_for_model(model_id: Optional[str]) -> str:
+    """The feature tier *model_id* runs at; a model GAIA does not list is full."""
     from gaia.llm.lemonade_client import find_model_requirement
 
     tier, _locked = tier_override()
     if not tier:
         requirement = find_model_requirement(model_id) if model_id else None
         tier = requirement.feature_tier if requirement else "full"
-    try:
-        return TIERS[tier]
-    except KeyError as e:
+    if tier not in TIERS:
         raise ValueError(
             f"Model {model_id!r} names feature tier {tier!r}; "
             f"expected one of {sorted(TIERS)} (gaia/agents/base/model_features.py)"
-        ) from e
+        )
+    return tier
+
+
+def features_for_model(model_id: Optional[str]) -> ModelFeatures:
+    """The features *model_id* gets; a model GAIA does not list gets them all."""
+    return TIERS[tier_for_model(model_id)]
+
+
+def offers_computer_use(model_id: Optional[str]) -> bool:
+    """Whether *model_id* may be offered computer use.
+
+    No compact model has passed its evals, so only the full tier is offered it.
+    """
+    return tier_for_model(model_id) == "full"
 
 
 #: Tools that speak with GAIA's local voice, withheld wherever it isn't proven.

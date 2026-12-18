@@ -59,6 +59,10 @@ _GAIACPP_FLAGS: Dict[str, Tuple[str, ...]] = {
 }
 #: Off until the user turns them on; no mode sets them.
 SWITCHES: Tuple[str, ...] = tuple(s["id"] for s in _SPEC["switches"])
+#: Switch -> the harnesses it does anything on.
+SWITCH_APPLIES_TO: Dict[str, Tuple[str, ...]] = {
+    s["id"]: tuple(s["applies_to"]) for s in _SPEC["switches"]
+}
 _GAIACPP_SWITCH_FLAGS: Dict[str, Tuple[str, ...]] = {
     s["id"]: tuple(s["gaiacpp_flags_when_on"]) for s in _SPEC["switches"]
 }

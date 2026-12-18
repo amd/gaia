@@ -8,10 +8,13 @@ on nothing above :mod:`gaia.computer`. The credential store is reached through
 :mod:`gaia.connectors.keyring_access`, imported on first use, so a weak keyring
 backend is refused here as it is for every other GAIA secret.
 
-Two things write it, both only on a real person's answer: ``gaia computer-use
-enable`` at an interactive terminal (typed confirmation), and
+Four things write it, each only on a real person's answer: ``gaia computer-use
+enable`` at an interactive terminal (typed confirmation),
 ``request_computer_use(keep=true)`` when the person approves a prompt that says
-it keeps computer use on.
+it keeps computer use on, the desktop app's main process after its own native
+dialog (``apps/webui/services/computer-use.cjs``), and the terminal app after a
+typed ``/computer-use confirm`` (``tui/internal/computeruse``). The Agent UI's
+HTTP API only lowers it (``gaia.ui.routers.computer_use``).
 
 What is protected: it is not a file, so GAIA's file tools cannot write it, and
 ``gaia config set`` has no key for it. The shell tool refuses a command line
