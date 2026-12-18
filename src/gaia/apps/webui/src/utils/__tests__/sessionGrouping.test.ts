@@ -91,6 +91,21 @@ describe('groupSessionsForList (#5221)', () => {
         ]);
     });
 
+    it("groups a repository's chats under its name, the repository last worked in first", () => {
+        const sessions = [
+            at('plain', daysAgo(0)), at('gaia-old', daysAgo(9)), at('widgets', daysAgo(1)), at('gaia-new', daysAgo(2)),
+            { ...at('gaia-pinned', daysAgo(3)), pinned: true },
+        ];
+        const repoOf = (id: string) => (id.startsWith('gaia') ? 'gaia' : id === 'widgets' ? 'widgets' : undefined);
+        const groups = groupSessionsForList(sessions, idle, { now: NOW, repoOf });
+        expect(groups.map((g) => [g.repo ?? g.label, g.sessions.map((s) => s.id)])).toEqual([
+            ['Pinned', ['gaia-pinned']],
+            ['widgets', ['widgets']],
+            ['gaia', ['gaia-new', 'gaia-old']],
+            ['Today', ['plain']],
+        ]);
+    });
+
     it('hides eval and scheduled runs unless asked', () => {
         const sessions = [at('mine', NOW), { ...at('ev', NOW), kind: 'eval' as const }, { ...at('sc', NOW), kind: 'scheduled' as const }];
         expect(groupSessionsForList(sessions, idle, { now: NOW }).flatMap((g) => g.sessions.map((s) => s.id))).toEqual(['mine']);

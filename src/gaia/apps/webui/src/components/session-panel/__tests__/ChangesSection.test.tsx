@@ -1,12 +1,12 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Changes (#5278): totals, review, Undo all and git, with nothing run unconfirmed. */
+/** Changes (#5278): totals, review and Undo all, with nothing run unconfirmed. */
 
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChangesSection, totalText } from '../ChangesSection';
-import type { ChatFileChange, GitRepo, SessionChanges } from '../../../types/sessionPanel';
+import type { ChatFileChange, SessionChanges } from '../../../types/sessionPanel';
 import { NO_CHANGES, resetPanelState, SID, stubPanelApi } from './testUtils';
 
 vi.mock('../../../services/api');
@@ -42,19 +42,6 @@ const CHANGES: SessionChanges = {
     pending: false,
     untracked: [],
     incomplete: false,
-};
-
-const REPO: GitRepo = {
-    root: 'C:\\repo',
-    branch: 'feature/totals',
-    remote: 'origin',
-    default_branch: 'main',
-    gh: true,
-    files: ['app.py', 'util.py', 'old.txt'],
-    uncommitted: ['app.py', 'util.py', 'old.txt'],
-    ignored: [],
-    draft: { title: 'Add a helper for the totals', body: 'Files:\n- app.py\n- util.py\n- old.txt' },
-    pr_blocked: null,
 };
 
 function conflictError(detail: string) {
@@ -185,9 +172,15 @@ describe('ChangesSection', () => {
             ],
         });
         renderSection();
-        expect(await screen.findByRole('note')).toHaveTextContent(
-            "In this chat, GAIA ran 2 Python snippets and 1 command. Undo all only restores files GAIA edited itself, so anything they changed or installed stays.",
-        );
+        const note = await screen.findByRole('note');
+        expect(note).toHaveTextContent("In this chat, GAIA ran 2 Python snippets and 1 command. Undo all can't reverse their effects.");
+        // A standing caveat, not an alert: read out, shown only in its ⓘ bubble, never orange.
+        expect(note).toHaveClass('visually-hidden');
+        expect(document.querySelector('.sp-warn-text')).toBeNull();
+        const icon = screen.getByRole('button', { name: "What Undo can't restore" });
+        expect(icon).not.toHaveClass('is-warning');
+        fireEvent.mouseEnter(icon);
+        expect(screen.getByRole('tooltip')).toHaveTextContent('Undo all can');
     });
 
     it('re-reads totals when a reply ends', async () => {
@@ -196,113 +189,6 @@ describe('ChangesSection', () => {
         rerender(<ChangesSection sessionId={SID} busy onJumpToMessage={() => true} />);
         rerender(<ChangesSection sessionId={SID} busy={false} onJumpToMessage={() => true} />);
         await waitFor(() => expect(mocked.getSessionChanges).toHaveBeenCalledTimes(2));
-    });
-});
-
-describe('ChangesSection git', () => {
-    beforeEach(() => {
-        mocked.getSessionGit.mockResolvedValue({ available: true, repos: [REPO] });
-    });
-
-    it('commits only after the drafted message is shown and confirmed, with the user’s edits', async () => {
-        mocked.commitChanges.mockResolvedValue({ root: REPO.root, commit: 'abc1234', files: ['app.py', 'util.py', 'old.txt'], ignored: [] });
-        renderSection();
-        fireEvent.click(await screen.findByRole('button', { name: /Commit…/ }));
-        expect(mocked.commitChanges).not.toHaveBeenCalled();
-        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
-        const summary = within(dialog).getByLabelText('Summary');
-        expect(summary).toHaveValue('Add a helper for the totals');
-        fireEvent.change(summary, { target: { value: 'Add totals helper' } });
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Commit 3 files' }));
-        await waitFor(() => expect(mocked.commitChanges).toHaveBeenCalledWith(
-            SID, 'C:\\repo', 'Add totals helper\n\nFiles:\n- app.py\n- util.py\n- old.txt',
-        ));
-        expect(await screen.findByText('Committed 3 files as abc1234.')).toBeInTheDocument();
-    });
-
-    it('names the files git ignores as left out of the commit', async () => {
-        mocked.getSessionGit.mockResolvedValue({
-            available: true,
-            repos: [{ ...REPO, files: ['app.py'], uncommitted: ['app.py'], ignored: ['out/summary.csv'] }],
-        });
-        renderSection();
-        fireEvent.click(await screen.findByRole('button', { name: /Commit…/ }));
-        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
-        expect(within(dialog).getByText(/Left out, because git ignores it: out\/summary\.csv/)).toBeInTheDocument();
-        expect(within(dialog).getByRole('button', { name: 'Commit 1 file' })).toBeInTheDocument();
-    });
-
-    it('a repo whose only changes are ignored is not shown as committed', async () => {
-        mocked.getSessionGit.mockResolvedValue({
-            available: true,
-            repos: [{ ...REPO, files: [], uncommitted: [], ignored: ['build/a.bin'] }],
-        });
-        renderSection();
-        expect(await screen.findByRole('button', { name: /Commit…/ })).toBeDisabled();
-        expect(screen.queryByText(/· committed/)).not.toBeInTheDocument();
-    });
-
-    it('closing the commit dialog runs nothing', async () => {
-        renderSection();
-        fireEvent.click(await screen.findByRole('button', { name: /Commit…/ }));
-        fireEvent.click(within(screen.getByRole('dialog', { name: 'Commit this chat’s changes' })).getByRole('button', { name: 'Cancel' }));
-        expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-        expect(mocked.commitChanges).not.toHaveBeenCalled();
-    });
-
-    it('opens a pull request only after confirmation, and shows where', async () => {
-        mocked.createPullRequest.mockResolvedValue({ root: REPO.root, url: 'https://github.com/o/r/pull/7' });
-        renderSection();
-        fireEvent.click(await screen.findByRole('button', { name: /Create PR…/ }));
-        const dialog = screen.getByRole('dialog', { name: 'Create a pull request' });
-        expect(dialog).toHaveTextContent('Pushes feature/totals to origin (never forced)');
-        expect(mocked.createPullRequest).not.toHaveBeenCalled();
-        fireEvent.click(within(dialog).getByRole('button', { name: 'Push and open PR' }));
-        await waitFor(() => expect(mocked.createPullRequest).toHaveBeenCalledWith(SID, 'C:\\repo', REPO.draft.title, REPO.draft.body));
-        expect(await screen.findByText('Opened https://github.com/o/r/pull/7')).toBeInTheDocument();
-    });
-
-    it('explains why a PR cannot be opened from here', async () => {
-        mocked.getSessionGit.mockResolvedValue({
-            available: true,
-            repos: [{ ...REPO, branch: 'main', pr_blocked: "You're on main. Switch to a new branch to open a pull request." }],
-        });
-        renderSection();
-        expect(await screen.findByRole('button', { name: /Create PR…/ })).toBeDisabled();
-        expect(screen.getByText(/Switch to a new branch/)).toBeInTheDocument();
-    });
-
-    it('says why it did not check a repo whose config names programs, and still offers the commit', async () => {
-        const why = "This repository's git settings name programs that `git status` would run, so GAIA didn't check which of these files are committed.";
-        mocked.getSessionGit.mockResolvedValue({
-            available: true,
-            repos: [{ ...REPO, uncommitted: [], status_unchecked: why }],
-        });
-        renderSection();
-        const commit = await screen.findByRole('button', { name: /Commit…/ });
-        expect(screen.getByText(why)).toBeInTheDocument();
-        expect(screen.queryByText(/· committed/)).not.toBeInTheDocument();
-        expect(commit).toBeEnabled();
-        fireEvent.click(commit);
-        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
-        expect(within(dialog).getByRole('button', { name: 'Commit 3 files' })).toBeInTheDocument();
-        expect(mocked.commitChanges).not.toHaveBeenCalled();
-    });
-
-    it('shows a refused commit in the dialog and keeps it open', async () => {
-        mocked.commitChanges.mockRejectedValue(new Error('`git commit -F` failed: pre-commit hook failed'));
-        renderSection();
-        fireEvent.click(await screen.findByRole('button', { name: /Commit…/ }));
-        const dialog = screen.getByRole('dialog', { name: 'Commit this chat’s changes' });
-        await act(async () => { fireEvent.click(within(dialog).getByRole('button', { name: 'Commit 3 files' })); });
-        expect(within(dialog).getByRole('alert')).toHaveTextContent('pre-commit hook failed');
-    });
-
-    it('offers nothing when the changed files are not in a git repository', async () => {
-        mocked.getSessionGit.mockResolvedValue({ available: true, repos: [] });
-        renderSection();
-        await screen.findByText('3 files changed, +13 −4');
-        expect(screen.queryByRole('button', { name: /Commit…/ })).not.toBeInTheDocument();
     });
 });
 
@@ -333,25 +219,5 @@ describe('ChangesSection marks hidden characters in names', () => {
         const dialog = screen.getByRole('dialog', { name: "Review this chat's changes" });
         expect(dialog).toHaveTextContent('C:\\repo\\invoice[U+202E]txt.md');
         expect(document.body.textContent).not.toContain('\u202E');
-    });
-});
-
-describe('ChangesSection git line marks hidden characters', () => {
-    it('shows an override in the repository folder and branch as a code', async () => {
-        const rlo = String.fromCodePoint(0x202e);
-        mocked.getSessionGit.mockResolvedValue({
-            available: true, repos: [{ ...REPO, root: `C:\\repo${rlo}x`, branch: `fix${rlo}y` }],
-        });
-        renderSection();
-        const line = await waitFor(() => {
-            const found = document.querySelector('.sp-git-repo .sp-meta');
-            expect(found).not.toBeNull();
-            return found!;
-        });
-        expect(line.textContent).toContain('repo[U+202E]x · fix[U+202E]y');
-        expect(line.getAttribute('title')).toBe('C:\\repo[U+202E]x');
-        fireEvent.click(screen.getByRole('button', { name: /Commit…/ }));
-        expect(screen.getByRole('dialog')).toHaveTextContent('In C:\\repo[U+202E]x on fix[U+202E]y.');
-        expect(document.body.innerHTML).not.toContain(rlo);
     });
 });

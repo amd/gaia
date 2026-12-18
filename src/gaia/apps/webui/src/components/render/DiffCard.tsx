@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { UnsupportedCard } from './UnsupportedCard';
-import { DIFF_HUNK_GAP, diffBodyLines, isDiffPayload, diffTitle } from '../../utils/renderCards.core';
-import { lineClass } from './primitiveShared';
+import { isDiffPayload, diffTitle } from '../../utils/renderCards.core';
+import { DiffLines } from './DiffLines';
 import { visibleName } from '../CalendarApproval';
 
 /** *path* with a break opportunity after each separator, so it wraps between folders. */
@@ -17,7 +17,6 @@ export function DiffCard({ data }: { data: unknown }) {
     if (!isDiffPayload(data)) {
         return <UnsupportedCard variant="invalid" render="diff" data={data} />;
     }
-    const lines = diffBodyLines(data.unified);
     const title = diffTitle(data);
     return (
         <div className="render-diff">
@@ -30,16 +29,9 @@ export function DiffCard({ data }: { data: unknown }) {
             {data.path && <div className="render-diff__path" dir="ltr">{wrappablePath(visibleName(data.path))}</div>}
             {data.note && <div className="render-diff__note">{data.note}</div>}
             {data.unified && (
-                <pre className="render-diff__body">
-                    {lines.map((line, i) => (
-                        <div
-                            className={line === DIFF_HUNK_GAP ? 'render-diff__line render-diff__line--hunk' : lineClass(line)}
-                            key={i}
-                        >
-                            {visibleName(line)}
-                        </div>
-                    ))}
-                </pre>
+                <div className="render-diff__body">
+                    <DiffLines unified={data.unified} />
+                </div>
             )}
         </div>
     );

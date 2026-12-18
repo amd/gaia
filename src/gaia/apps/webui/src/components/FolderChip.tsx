@@ -1,9 +1,14 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import type { ReactNode } from 'react';
-import { Folder, X } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Folder, FolderGit2, GitBranch, X } from 'lucide-react';
+import * as gitApi from '../services/gitApi';
+import { log } from '../utils/logger';
+import type { GitHead } from '../types/git';
 import type { AddItem } from './AddMenu';
+import { visibleName } from './CalendarApproval';
+import './git/Git.css';
 import { useFolderPicker } from '../hooks/useFolderPicker';
 import { useSessionEnvironment } from '../hooks/useSessionEnvironment';
 import { useChatStore } from '../stores/chatStore';
@@ -68,24 +73,88 @@ export function useDraftFolder(folder: WorkingFolder | undefined, disabled?: boo
             key: 'folder', Icon: Folder, label: t('folderChip.add'), note: t('folderChip.addHint'),
             title: `${where} ${t('folderChip.addHint')}`, disabled, leaves: true, onPick: () => open(folder.path),
         } : null,
-        chips: <>{working}{given}</>,
+        chips: <>{working}{given}<WorktreeOption folder={picked ?? (folder.gaia_folder ? null : folder.path)} disabled={disabled} /></>,
         picker,
         error,
     };
 }
 
+/** A short, unlikely-to-clash branch name the user can replace. */
+function suggestBranch(): string {
+    return `gaia/${new Date().toISOString().slice(5, 10).replace('-', '')}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+/**
+ * When the new chat's folder is a git repository: its branch, and the choice
+ * to work on a new branch in a separate worktree, so the chat's changes never
+ * touch the checkout the user has open.
+ */
+function WorktreeOption({ folder, disabled }: { folder: string | null; disabled?: boolean }) {
+    const t = useT();
+    const worktree = useChatStore((s) => s.draftWorktree);
+    const setWorktree = useChatStore((s) => s.setDraftWorktree);
+    const [repo, setRepo] = useState<GitHead | null>(null);
+
+    useEffect(() => {
+        let live = true;
+        setRepo(null);
+        if (!folder) return undefined;
+        Promise.resolve()
+            .then(() => gitApi.inspectFolder(folder))
+            .then((res) => { if (live) setRepo(res.repo ?? null); })
+            // No branch line is shown; the chat itself still starts in the folder.
+            .catch((err) => log.ui.warn(`Could not check whether ${folder} is a git repository`, err));
+        return () => { live = false; };
+    }, [folder]);
+
+    if (!folder || !repo) return null;
+    const on = worktree?.repo === folder;
+    return (
+        <span className="new-chat-worktree">
+            <span className="new-chat-folder" title={t('folderChip.branchTitle', { repo: repo.name })}>
+                <GitBranch size={13} aria-hidden="true" />
+                <bdi className="new-chat-folder-name" dir="ltr">{visibleName(repo.branch)}</bdi>
+            </span>
+            <label className="new-chat-worktree" title={t('folderChip.worktreeHint')}>
+                <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={disabled}
+                    onChange={(e) => setWorktree(e.target.checked ? { repo: folder, branch: suggestBranch() } : null)}
+                />
+                <FolderGit2 size={13} aria-hidden="true" />
+                <span>{t('folderChip.worktree')}</span>
+            </label>
+            {on && worktree && (
+                <input
+                    type="text"
+                    value={worktree.branch}
+                    disabled={disabled}
+                    onChange={(e) => setWorktree({ repo: folder, branch: e.target.value })}
+                    aria-label={t('folderChip.worktreeBranch')}
+                    title={t('folderChip.worktreeBranch')}
+                    dir="ltr"
+                    spellCheck={false}
+                />
+            )}
+        </span>
+    );
+}
+
 /** The folder a chat started in, beside the plus menu in its composer; opens the panel where it can be changed. */
 export function SessionFolderChip({ sessionId, onOpen }: { sessionId: string; onOpen: () => void }) {
+    const t = useT();
     const { env } = useSessionEnvironment(sessionId);
-    const folder = env?.folders.find((f) => f.source === 'working_folder');
+    const folder = env?.folders.find((f) => f.kind === 'folder' && f.source === 'added')
+        ?? env?.folders.find((f) => f.source === 'working_folder');
     if (!folder) return null;
     const name = baseName(folder.path);
     return (
         <button
             type="button"
             className="composer-chip folder-chip"
-            title={`GAIA works in ${folder.path}`}
-            aria-label={`Working folder ${name}, show the chat's folders`}
+            title={t('folderChip.sessionTitle', { path: folder.path })}
+            aria-label={t('folderChip.sessionAria', { name })}
             onClick={onOpen}
         >
             <Folder size={13} aria-hidden="true" />

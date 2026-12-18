@@ -16,6 +16,22 @@ function spills(row: Element | null, box: Element): boolean {
     return inner.left < outer.left - 1 || inner.right > outer.right + 1;
 }
 
+/** The chip's branch is cut for want of room, not for being longer than the chip ever gets. */
+function squeezed(chip: Element | null): boolean {
+    const branch = chip?.querySelector('.git-chip-branch');
+    return !!chip && !!branch && branch.scrollWidth > branch.clientWidth + 1 && chip.clientWidth < parseFloat(getComputedStyle(chip).maxWidth) - 4;
+}
+
+/** The chip's parts need more than its room, so they would paint over the buttons beside it. */
+function overflows(chip: Element | null): boolean {
+    return !!chip && (chip.scrollWidth > chip.clientWidth + 1 || spills(chip, chip.parentElement ?? chip));
+}
+
+/** Whether *row* had to drop under *before* for want of room. */
+function below(row: Element | null, before: Element | null): boolean {
+    return !!row && !!before && row.getBoundingClientRect().top >= before.getBoundingClientRect().bottom;
+}
+
 /**
  * The fullest header that doesn't cut the title short or push a button out of the window. *content* is everything
  * else that changes its width, so a new title or language measures again.
@@ -35,10 +51,12 @@ export function useHeaderFit(content: string) {
         const title = el?.querySelector('.task-title > span');
         const next = NEXT[fit];
         if (!el || !title || !next) return;
-        // On a phone the title has a row of its own, so there only the buttons' own room counts.
+        // On a phone the title has a row of its own, so there only the buttons' room counts, beside the git chip if there is one.
+        const right = el.querySelector('.task-header-right');
+        const chip = el.querySelector('.git-chip');
         const tight = getComputedStyle(el).flexWrap === 'wrap'
-            ? spills(el.querySelector('.task-header-right'), el)
-            : title.scrollWidth > title.clientWidth + 1;
+            ? spills(right, el) || below(right, chip)
+            : title.scrollWidth > title.clientWidth + 1 || overflows(chip) || (fit === 'full' && squeezed(chip));
         if (tight) setFit(next);
     }, [fit, content, resized]);
     useLayoutEffect(() => {
@@ -56,7 +74,7 @@ export function useHeaderFit(content: string) {
         });
         observer.observe(el);
         // A button can join the row late, once the chat's messages arrive.
-        for (const part of Array.from(el.querySelectorAll('.task-title, .task-header-right'))) observer.observe(part);
+        for (const part of Array.from(el.querySelectorAll('.task-title, .task-header-right, .git-chip-slot'))) observer.observe(part);
         return () => observer.disconnect();
     }, []);
     return { header, fit };

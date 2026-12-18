@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { isFreshFocus, useSessionPanelStore, type PanelSectionId } from '../../stores/sessionPanelStore';
 import { scrollBehavior } from '../../utils/motion';
@@ -12,6 +12,8 @@ interface PanelSectionProps {
     title: string;
     /** A short fact shown beside the title, visible even when collapsed. */
     summary?: ReactNode;
+    /** Start folded in this chat whatever was remembered, because another section already shows this. */
+    startCollapsed?: boolean;
     children: ReactNode;
 }
 
@@ -21,8 +23,11 @@ interface PanelSectionProps {
  * that shows only when it has content reads that content itself, collapsed or
  * not, to know whether to show.
  */
-export function PanelSection({ id, title, summary, children }: PanelSectionProps) {
-    const open = useSessionPanelStore((s) => s.sections[id]);
+export function PanelSection({ id, title, summary, startCollapsed = false, children }: PanelSectionProps) {
+    const remembered = useSessionPanelStore((s) => s.sections[id]);
+    // The user's own click in this chat wins; it is not remembered for other chats.
+    const [chosen, setChosen] = useState<boolean | null>(null);
+    const open = chosen ?? (startCollapsed ? false : remembered);
     const setSection = useSessionPanelStore((s) => s.setSection);
     const focus = useSessionPanelStore((s) => s.focus);
     const ref = useRef<HTMLElement>(null);
@@ -31,7 +36,10 @@ export function PanelSection({ id, title, summary, children }: PanelSectionProps
 
     useEffect(() => {
         // A section that turns up later must not jump into view for a chip clicked a while ago.
-        if (focus?.section === id && isFreshFocus(focus)) ref.current?.scrollIntoView?.({ block: 'start', behavior: scrollBehavior() });
+        if (focus?.section === id && isFreshFocus(focus)) {
+            setChosen(true);
+            ref.current?.scrollIntoView?.({ block: 'start', behavior: scrollBehavior() });
+        }
     }, [focus, id]);
 
     return (
@@ -43,7 +51,7 @@ export function PanelSection({ id, title, summary, children }: PanelSectionProps
                     className="sp-section-head"
                     aria-expanded={open}
                     aria-controls={bodyId}
-                    onClick={() => setSection(id, !open)}
+                    onClick={() => (startCollapsed ? setChosen(!open) : setSection(id, !open))}
                 >
                     <ChevronRight size={13} className={`sp-chevron${open ? ' is-open' : ''}`} aria-hidden="true" />
                     <span className="sp-section-title">{title}</span>

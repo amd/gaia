@@ -67,8 +67,10 @@ export function isAutomated(s: Session): boolean {
 }
 
 export interface ListGroup {
-    label: 'Needs you' | 'Pinned' | RecencyGroup['label'];
+    label: 'Needs you' | 'Pinned' | 'Repository' | RecencyGroup['label'];
     sessions: Session[];
+    /** For a 'Repository' group: the repository's name. */
+    repo?: string;
 }
 
 /**
@@ -78,16 +80,24 @@ export interface ListGroup {
 export function groupSessionsForList(
     sessions: Session[],
     live: LiveRuns,
-    { showAutomated = false, now = new Date() }: { showAutomated?: boolean; now?: Date } = {},
+    { showAutomated = false, now = new Date(), repoOf }: { showAutomated?: boolean; now?: Date; repoOf?: (id: string) => string | undefined } = {},
 ): ListGroup[] {
     const visible = showAutomated ? sessions : sessions.filter((s) => !isAutomated(s));
     const byRecency = (a: Session, b: Session) => updatedAtMs(b) - updatedAtMs(a);
     const needsYou = visible.filter((s) => sessionRowStatus(s, live) === 'waiting').sort(byRecency);
     const pinned = visible.filter((s) => s.pinned && !needsYou.includes(s)).sort(byRecency);
-    const rest = visible.filter((s) => !needsYou.includes(s) && !pinned.includes(s));
+    const others = visible.filter((s) => !needsYou.includes(s) && !pinned.includes(s));
     const groups: ListGroup[] = [];
     if (needsYou.length) groups.push({ label: 'Needs you', sessions: needsYou });
     if (pinned.length) groups.push({ label: 'Pinned', sessions: pinned });
+    // Chats that work in a repository sit together under its name, the repository last worked in first.
+    const byRepo = new Map<string, Session[]>();
+    for (const s of [...others].sort(byRecency)) {
+        const repo = repoOf?.(s.id);
+        if (repo) byRepo.set(repo, [...(byRepo.get(repo) ?? []), s]);
+    }
+    for (const [repo, list] of byRepo) groups.push({ label: 'Repository', repo, sessions: list });
+    const rest = others.filter((s) => !repoOf?.(s.id));
     return [...groups, ...groupSessionsByRecency(rest, now)];
 }
 
