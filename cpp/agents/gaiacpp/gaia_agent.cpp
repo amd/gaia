@@ -1405,7 +1405,7 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
             std::string source = egress::privateSource(call.name);
             // A file read is private only from a folder the user opened after the start.
             if (source.empty() && call.name == "file_read" && call.args.is_object() && call.args.contains("path") &&
-                call.args["path"].is_string() && !startRoots->contains(call.args["path"].get<std::string>())) {
+                call.args["path"].is_string() && !startRoots->contains(call.args["path"].template get<std::string>())) {
                 source = "a file outside this chat's folders";
             }
             return source;
