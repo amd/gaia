@@ -4589,7 +4589,7 @@ gaia cache {status,clear} [OPTIONS]
 
 | Action | Description |
 |--------|-------------|
-| `status` | List each folder in the cache directory with its size and file count, largest first, then Context7's service and rate-limit status |
+| `status` | List each folder in the cache directory with its size and file count, largest first, then Context7's local setup and rate-limit status |
 | `clear` | Clear the Context7 cache (flags below) |
 
 **Flags for `clear`:**
@@ -4602,7 +4602,8 @@ gaia cache {status,clear} [OPTIONS]
 In `gaia cache status`, **Library IDs cached** counts names with a resolved ID
 less than seven days old. **Documentation entries** counts files on disk, including
 expired entries. The circuit breaker shows **CLOSED** once its five-minute cooldown
-ends. Checking status does not spend a request token.
+ends. Status checks for `npx` on your PATH. It does not launch Context7,
+verify connectivity or spend a request token.
 
 **Examples:**
 

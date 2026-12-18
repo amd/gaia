@@ -8,6 +8,7 @@ import argparse
 import json
 import logging
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -27,8 +28,11 @@ def _status(monkeypatch, available, caplog):
     from gaia.mcp.external_services import Context7Service
 
     monkeypatch.setattr(
-        Context7Service, "check_availability", classmethod(lambda cls: available)
+        Context7Service,
+        "check_availability",
+        lambda: pytest.fail("cache status must not start Context7"),
     )
+    monkeypatch.setattr(shutil, "which", lambda name: "npx" if available else None)
     with caplog.at_level(logging.DEBUG):
         cache_cli.handle(argparse.Namespace(cache_action="status"))
 
@@ -44,13 +48,14 @@ def test_unavailable_context7_is_marked_optional(
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-def test_available_context7_status_unchanged(
+def test_npx_presence_does_not_claim_service_availability(
     isolated_cache, monkeypatch, capsys, caplog
 ):
     _status(monkeypatch, True, caplog)
     out = capsys.readouterr().out
-    assert "Context7 is AVAILABLE" in out
+    assert "npx found" in out
     assert "To enable Context7" not in out
+    assert "AVAILABLE" not in out
 
 
 def test_missing_npx_logs_below_warning(monkeypatch, caplog):
@@ -93,7 +98,7 @@ def test_status_lists_every_cache_folder_with_its_size(
         ["context7", "10", "B", "1", "file"],
         ["Total", "3.0", "KB", "3", "files"],
     ]
-    assert "Context7 is AVAILABLE" in out, "the Context7 status still follows"
+    assert "npx found" in out, "the Context7 status still follows"
 
 
 def test_status_says_so_when_there_are_no_caches_yet(

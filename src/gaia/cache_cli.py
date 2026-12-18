@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -122,25 +123,17 @@ def handle(args):
         sys.exit(1)
 
     from gaia.mcp.context7_cache import Context7Cache, Context7RateLimiter
-    from gaia.mcp.external_services import Context7Service
 
     try:
         if args.cache_action == "status":
             _print_cache_folders()
 
-            is_available = Context7Service.check_availability()
-
-            print("\n=== Context7 Service Status ===")
-            if is_available:
-                print("✓ Context7 is AVAILABLE (npx found, service working)")
+            has_npx = shutil.which("npx") is not None
+            print("\n=== Context7 Setup ===")
+            if has_npx:
+                print("Context7 (optional): npx found. Service not contacted.")
             else:
-                print(
-                    "- Context7 (optional) is not available: npx not found or "
-                    "the service failed"
-                )
-                print(
-                    "  Library documentation search is off; nothing else is affected."
-                )
+                print("Context7 (optional) is not available: npx not found.")
 
             # Show cache and rate limiter status
             cache = Context7Cache()
@@ -166,7 +159,7 @@ def handle(args):
             if status["tokens_available"] < 5:
                 print("\n⚠️  Warning: Low token count. Rate limiting may occur soon.")
 
-            if not is_available:
+            if not has_npx:
                 print("\n💡 To enable Context7:")
                 print("   1. Install Node.js and npm")
                 print("   2. Ensure 'npx' is in your PATH")
