@@ -2813,6 +2813,14 @@ TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"bash_execute", {{"command", "rm -rf out"}},
                                              R"({"executed":false,"error":"denied"})", false}}))
         << "refused before it ran";
+    for (const char* state : {"remember", "update_memory", "forget", "forget_everything", "create_automation",
+                              "edit_automation", "pause_automation", "resume_automation", "remove_automation",
+                              "update_plan"}) {
+        EXPECT_FALSE(GaiaAgent::mayChangeFiles({{state, json::object(), "{}", true}})) << state;
+    }
+    EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"create_automation", json::object(), "{}", true},
+                                           {"file_write", {{"path", "a.md"}}, "{}", true}}))
+        << "a reminder next to a file write still changes the turn";
     EXPECT_TRUE(GaiaAgent::mayChangeFiles({edit("stats.py")}));
     EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"file_write", {{"path", "a.md"}}, "{}", true}}));
     EXPECT_TRUE(GaiaAgent::mayChangeFiles({{"generate_image", {{"prompt", "x"}}, "{}", true}}));

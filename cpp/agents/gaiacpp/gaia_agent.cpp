@@ -6914,9 +6914,14 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     // Output sent into a file: `>` or `>>`, but not 2>&1 or into the null device.
     static const std::regex redirect(R"((?:^|[^0-9&<>-])>>?\s*(?!&|/dev/null\b|nul\b|\$null\b)[^\s&|;])",
                                      std::regex::icase);
+    // Tools that only change GAIA's own state (memory, automations, the plan), never a file. Named one by one so
+    // an unknown tool still counts as a write.
+    static const std::set<std::string> gaiaState = {
+        "remember",        "update_memory",    "forget",            "forget_everything", "create_automation",
+        "edit_automation", "pause_automation", "resume_automation", "remove_automation", "update_plan"};
     for (const auto& c : calls) {
         if (c.name != "bash_execute") {
-            if (!std::regex_search(c.name, lookup)) return true;
+            if (!std::regex_search(c.name, lookup) && !gaiaState.count(c.name)) return true;
             continue;
         }
         if (!readShellRun(c.output).ran) continue;
