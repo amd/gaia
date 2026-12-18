@@ -40,7 +40,7 @@ const HALF = job({ indexed: 1, documents: [DOC_A], files: [{ file: 'a.txt', stat
 const DONE = job({ state: 'done', indexed: 2, documents: [DOC_A, { ...DOC_A, id: 'doc-b', filename: 'b.txt' }], files: [{ file: 'a.txt', state: 'done', doc_id: 'doc-a', chunk_count: 2 }, { file: 'b.txt', state: 'done', doc_id: 'doc-b', chunk_count: 4 }] });
 
 function submitPath(path: string) {
-    fireEvent.change(screen.getByLabelText('File path to add'), { target: { value: path } });
+    fireEvent.change(screen.getByLabelText('Add a file or folder by path'), { target: { value: path } });
     fireEvent.click(screen.getByRole('button', { name: 'Add' }));
 }
 
@@ -75,7 +75,7 @@ describe('adding a folder from the library', () => {
         expect(box.textContent).toContain('Reading');
         expect(box.textContent).toContain('Waiting');
         // The path box is free again while the folder goes on in the background.
-        expect(screen.getByLabelText('File path to add')).toHaveValue('');
+        expect(screen.getByLabelText('Add a file or folder by path')).toHaveValue('');
         expect(screen.getByRole('button', { name: 'Stop adding' })).toBeEnabled();
 
         mockedApi.listDocuments.mockResolvedValue({ ...emptyList, documents: [DOC_A], total: 1 });
