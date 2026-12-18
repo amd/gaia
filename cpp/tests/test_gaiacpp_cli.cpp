@@ -2946,14 +2946,14 @@ TEST_F(GaiacppCli, ATimeLimitIsToldToTheModel) {
 }
 
 // A -p run that changed something checks its answer once before it stands; --no-final-check and
-// GAIA_FINAL_CHECK=0 take the first answer as given. A run that only read is never sent back.
+// GAIA_FINAL_CHECK=0 take the first answer as given. A run that only read, or only saved a note, is never sent back.
 TEST_F(GaiacppCli, AHeadlessAnswerAfterWorkIsCheckedOnceUnlessTurnedOff) {
     int written = 0;
     const auto calls = [this, &written](const std::string& args, const std::map<std::string, std::string>& env,
                                         const std::string& tool = "file_write") {
         bench::MockLlmServer mock;
         const json toolArgs = tool == "file_write"
-                                  ? json{{"path", "out" + std::to_string(++written) + ".txt"}, {"content", "x"}}
+                                  ? json{{"path", "out" + std::to_string(++written) + ".py"}, {"content", "x"}}
                                   : json{{"path", "note.txt"}};
         mock.pushResponse(withUsage(toolCall(tool, toolArgs.dump()), 100, 0, 5));
         mock.pushResponse(withUsage(finalAnswer("all done"), 100, 0, 5));
