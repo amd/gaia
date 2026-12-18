@@ -81,9 +81,11 @@ def test_the_transcript_is_uploaded_on_failed_runs(job):
     assert upload["with"]["retention-days"] == 7
     assert upload["with"]["if-no-files-found"] == "warn"
     names = [s["name"] for s in job["steps"]]
-    assert names.index("Check the auto-fix outcome") < names.index(
-        "Upload the execution transcript"
-    ) < names.index("Notify on auto-fix failure")
+    assert (
+        names.index("Check the auto-fix outcome")
+        < names.index("Upload the execution transcript")
+        < names.index("Notify on auto-fix failure")
+    )
 
 
 def test_the_prompt_runs_no_command_that_writes_git_config(job):
@@ -353,7 +355,11 @@ def run_notify(job, tmp_path):
     (bin_dir / "gh").chmod(0o755)
 
     def run(
-        exec_file, outcome, label_fails=False, failure_kind="agent", failure_subtype="success"
+        exec_file,
+        outcome,
+        label_fails=False,
+        failure_kind="agent",
+        failure_subtype="success",
     ):
         env = {
             **os.environ,
@@ -422,7 +428,10 @@ def test_an_infrastructure_stop_stays_silent_on_the_issue(run_notify):
 @pytest.mark.parametrize("outcome", ["A", "B", "C"])
 def test_a_recorded_decision_is_not_reported_as_a_failure(run_notify, outcome):
     result, calls = run_notify(
-        "/tmp/exec.json", outcome, failure_kind="infra", failure_subtype="error_max_turns"
+        "/tmp/exec.json",
+        outcome,
+        failure_kind="infra",
+        failure_subtype="error_max_turns",
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ""
@@ -538,7 +547,10 @@ def test_no_outcome_puts_the_last_reply_in_the_summary(tmp_path):
 
 def result_transcript(subtype, is_error, text="", usage=None):
     msgs = [
-        {"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}}
+        {
+            "type": "assistant",
+            "message": {"content": [{"type": "text", "text": "working"}]},
+        }
     ]
     msgs.append(
         {
@@ -573,9 +585,7 @@ def result_transcript(subtype, is_error, text="", usage=None):
                 [
                     {
                         "type": "assistant",
-                        "message": {
-                            "content": [{"type": "text", "text": "working"}]
-                        },
+                        "message": {"content": [{"type": "text", "text": "working"}]},
                     }
                 ]
             ),
@@ -627,9 +637,7 @@ def test_a_decline_stated_before_the_turn_ceiling_is_recovered(run_step, tmp_pat
         {
             "type": "assistant",
             "message": {
-                "content": [
-                    {"type": "text", "text": "Outcome: C\nA feature request."}
-                ]
+                "content": [{"type": "text", "text": "Outcome: C\nA feature request."}]
             },
         },
         {

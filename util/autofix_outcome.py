@@ -68,7 +68,48 @@ def stated_outcome(texts: list[str]) -> str | None:
     return None
 
 
+_SUBTYPE = re.compile(r"^[a-z0-9_]+$")
+
+
+def classify_transcript(raw: str) -> tuple[str, str]:
+    """How the run stopped, from the final result record's structured fields.
+
+    ``infra`` when the stop was the harness's (an error result, a refusal that
+    billed nothing, or no result record at all); ``agent`` when the turn ended
+    cleanly and whatever happened next was Claude's own stopping point.
+    """
+    try:
+        messages = _messages(raw)
+    except ValueError:
+        return ("infra", "no_result")
+    result = None
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("type") == "result":
+            result = msg
+            break
+    if result is None:
+        return ("infra", "no_result")
+    subtype = result.get("subtype")
+    if not isinstance(subtype, str) or not _SUBTYPE.match(subtype):
+        subtype = "unknown"
+    if result.get("is_error"):
+        return ("infra", subtype)
+    return ("agent", subtype)
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 2 and argv[1] == "classify":
+        if len(argv) != 3:
+            print(__doc__, file=sys.stderr)
+            return 2
+        try:
+            raw = Path(argv[2]).read_text(encoding="utf-8")
+        except OSError as e:
+            print(f"Could not read the transcript {argv[2]}: {e}", file=sys.stderr)
+            return 1
+        kind, subtype = classify_transcript(raw)
+        print(f"{kind} {subtype}")
+        return 0
     if len(argv) != 4:
         print(__doc__, file=sys.stderr)
         return 2
