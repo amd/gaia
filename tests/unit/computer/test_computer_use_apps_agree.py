@@ -13,13 +13,17 @@ import inspect
 import re
 from pathlib import Path
 
-from gaia.computer import store
+from gaia.computer import origin, store
 from gaia.computer.gate import LOCK_ENV, Gate
 from gaia.llm.lemonade_client import MODELS
 
 REPO = Path(__file__).resolve().parents[3]
 GO = REPO / "tui" / "internal" / "computeruse" / "computeruse.go"
 GO_COMPACT = REPO / "tui" / "internal" / "catalog" / "compactmodels.go"
+GO_ORIGIN = REPO / "tui" / "internal" / "computeruse" / "origin.go"
+TERMINAL = (
+    REPO / "src" / "gaia" / "apps" / "webui" / "services" / "terminal-manager.cjs"
+)
 ELECTRON = REPO / "src" / "gaia" / "apps" / "webui" / "services" / "computer-use.cjs"
 
 
@@ -84,3 +88,24 @@ def test_nothing_that_ships_is_built_with_the_test_credential_tag():
         and tag in path.read_text(encoding="utf-8", errors="ignore")
     ]
     assert named == []
+
+
+def test_the_command_and_the_terminal_app_agree_on_what_counts_as_gaia():
+    go = GO_ORIGIN.read_text(encoding="utf-8")
+    assert f'const AgentShellEnv = "{origin.AGENT_SHELL_ENV}"' in go
+    assert f'const interpreterPrefix = "{origin.INTERPRETER_PREFIX}"' in go
+    for opening, python in (
+        ("var agentProcessNames = []string{", origin.AGENT_PROCESS_NAMES),
+        ("var interpreterNames = []string{", origin.INTERPRETER_NAMES),
+        ("var agentCommandMarkers = []string{", origin.AGENT_COMMAND_MARKERS),
+    ):
+        assert tuple(_strings(go, opening)) == python, opening
+    # Names and markers are matched in lower case on both sides.
+    for word in origin.AGENT_PROCESS_NAMES + origin.AGENT_COMMAND_MARKERS:
+        assert word == word.lower()
+
+
+def test_the_desktop_terminal_sets_the_marker_the_command_reads():
+    terminal = TERMINAL.read_text(encoding="utf-8")
+    assert f'const AGENT_SHELL_ENV = "{origin.AGENT_SHELL_ENV}";' in terminal
+    assert 'commandEnv[AGENT_SHELL_ENV] = "1";' in terminal

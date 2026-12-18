@@ -47,6 +47,7 @@ func computerUseStepRig(t *testing.T, level computeruse.Level, prep func(*Comput
 	computeruse.Env = func(string) string { return "" }
 	computeruse.KeysCanBeInjected = func() bool { return false }
 	computeruse.AtATerminal = func() bool { return true }
+	computeruse.OwnTerminal(t)
 	t.Cleanup(func() {
 		computeruse.Saved, computeruse.Supported, computeruse.Env = oldSaved, oldSupported, oldEnv
 		computeruse.KeysCanBeInjected, computeruse.AtATerminal = oldKeys, oldTerminal
@@ -162,14 +163,23 @@ func TestEscAtTheConfirmationLeavesItOff(t *testing.T) {
 
 func TestTheStepIsUnavailableWhereAProgramCouldType(t *testing.T) {
 	for name, block := range map[string]func(){
-		"the control API is on":       func() { computeruse.KeysCanBeInjected = func() bool { return true } },
-		"the keyboard is no terminal": func() { computeruse.AtATerminal = func() bool { return false } },
+		"the control API is on":        func() { computeruse.KeysCanBeInjected = func() bool { return true } },
+		"the keyboard is no terminal":  func() { computeruse.AtATerminal = func() bool { return false } },
+		"the agent's shell started it": func() { computeruse.AgentShell = func() bool { return true } },
+		"an agent started it": func() {
+			computeruse.Ancestors = func() ([]computeruse.Process, error) {
+				return []computeruse.Process{{Name: "pwsh.exe"}, {Name: "gaiacpp.exe"}}, nil
+			}
+		},
+		"who started it cannot be read": func() {
+			computeruse.Ancestors = func() ([]computeruse.Process, error) { return nil, errors.New("access denied") }
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h, store, switches := computerUseStepRig(t, computeruse.Off, nil)
 			block()
 			h.expect("Optional: computer use is off and can't be turned on here.")
-			h.expect("Only a person at the keyboard can turn computer use on")
+			h.expect("can turn computer use on")
 			h.expectNot("c computer use")
 			h.key("c")
 			if h.m.Screen() != "ready" {

@@ -93,7 +93,8 @@ func NotByAPerson() string {
 	if !AtATerminal() {
 		return "Only a person at the keyboard can turn computer use on, and this GAIA is not reading from a terminal."
 	}
-	return ""
+	// A terminal the agent types into is a terminal too: ask who started this GAIA.
+	return StartedInsideGAIA()
 }
 
 // RaiseRefusal is why a higher level cannot be asked for or saved here, or "".

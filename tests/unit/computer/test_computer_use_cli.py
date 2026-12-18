@@ -9,10 +9,18 @@ import sys
 
 import pytest
 
+import gaia.computer.origin as origin
 import gaia.computer.store as store_module
 from gaia import computer_use_cli
 from gaia.computer.gate import CapabilityStore
 from gaia.computer.model import Level
+from gaia.computer.origin import Process
+
+OWN_TERMINAL = [
+    Process("pwsh.exe", ["pwsh.exe"]),
+    Process("WindowsTerminal.exe", None),
+    Process("explorer.exe", None),
+]
 
 
 class FakeStore(CapabilityStore):
@@ -34,6 +42,9 @@ def fake_store(monkeypatch):
     monkeypatch.setattr(store_module, "saved_store", FakeStore)
     monkeypatch.delenv("GAIA_COMPUTER_USE", raising=False)
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    # The suite itself may run inside GAIA: each test says who started the command.
+    monkeypatch.delenv(origin.AGENT_SHELL_ENV, raising=False)
+    monkeypatch.setattr(origin, "read_chain", lambda: OWN_TERMINAL)
     return FakeStore
 
 
@@ -130,3 +141,97 @@ def test_the_simulated_pc_reads_its_level_from_the_environment(monkeypatch, caps
     assert "Computer use: apps" in capsys.readouterr().out
     assert computer_use_cli.handle(_args("disable")) == 1
     assert "GAIA_COMPUTER_SIM_LEVEL" in capsys.readouterr().err
+
+
+def _refused_enable(monkeypatch, capsys) -> str:
+    _tty(monkeypatch, True)
+    monkeypatch.setattr("builtins.input", lambda _p: pytest.fail("must not ask"))
+    assert computer_use_cli.handle(_args("enable", "apps")) == 2
+    assert FakeStore.saved == []
+    err = capsys.readouterr().err
+    assert "Nothing changed" in err
+    assert "Settings > Permissions > Computer use" in err
+    assert "your own terminal, outside GAIA" in err
+    return err
+
+
+def test_enable_refuses_with_the_agent_shell_marker(monkeypatch, capsys):
+    monkeypatch.setenv(origin.AGENT_SHELL_ENV, "1")
+    assert origin.AGENT_SHELL_ENV in _refused_enable(monkeypatch, capsys)
+
+
+@pytest.mark.parametrize(
+    "ancestor",
+    [
+        Process("gaiacpp.exe", None),
+        Process("gaia-agent.exe", ["gaia-agent.exe"]),
+        Process("GAIA Agent UI.exe", None),
+        Process("gaia-cli.exe", ["gaia-cli.exe"]),
+        Process("gaia.exe", ["gaia.exe", "chat", "--ui"]),
+        Process("python.exe", ["python.exe", "-m", "gaia.ui.server"]),
+        Process("python3.12.exe", ["python3.12.exe", "-m", "gaia.daemon"]),
+        Process("python.exe", ["python.exe", r"C:\venv\Scripts\gaia.exe", "-p", "hi"]),
+        Process("node.exe", ["node.exe", r"node_modules\@amd-gaia\agent\run.js"]),
+    ],
+)
+def test_enable_refuses_when_gaia_started_it_at_any_depth(
+    monkeypatch, capsys, ancestor
+):
+    chain = [Process("cmd.exe", ["cmd.exe"]), Process("pwsh.exe", None), ancestor]
+    monkeypatch.setattr(origin, "read_chain", lambda: chain + OWN_TERMINAL)
+    assert ancestor.name in _refused_enable(monkeypatch, capsys)
+
+
+def test_enable_refuses_when_the_chain_cannot_be_read(monkeypatch, capsys):
+    def unreadable():
+        raise OSError("access denied")
+
+    monkeypatch.setattr(origin, "read_chain", unreadable)
+    err = _refused_enable(monkeypatch, capsys)
+    assert "could not check" in err and "access denied" in err
+
+
+def test_enable_refuses_when_an_interpreter_hides_what_it_runs(monkeypatch, capsys):
+    chain = [Process("python.exe", None)] + OWN_TERMINAL
+    monkeypatch.setattr(origin, "read_chain", lambda: chain)
+    assert "could not check" in _refused_enable(monkeypatch, capsys)
+
+
+def test_the_commands_own_launchers_are_not_its_caller(monkeypatch):
+    tail = ["computer-use", "enable", "--level", "apps"]
+    launchers = [
+        Process("python.exe", ["python.exe", r"C:\venv\Scripts\gaia.exe"] + tail),
+        Process("gaia.exe", ["gaia"] + tail),
+    ]
+    monkeypatch.setattr(sys, "argv", ["gaia"] + tail)
+    monkeypatch.setattr(origin, "read_chain", lambda: launchers + OWN_TERMINAL)
+    assert origin.started_inside_gaia() is None
+
+    # The same launchers under an agent's shell are still refused.
+    agent = [Process("sh.exe", ["sh.exe"]), Process("gaiacpp.exe", None)]
+    monkeypatch.setattr(origin, "read_chain", lambda: launchers + agent)
+    assert "gaiacpp.exe" in origin.started_inside_gaia()
+
+    # A GAIA that hosts an agent does not end with this command's arguments.
+    host = [Process("gaia.exe", ["gaia", "-p", "computer-use enable --level apps"])]
+    monkeypatch.setattr(origin, "read_chain", lambda: host + OWN_TERMINAL)
+    assert "gaia.exe" in origin.started_inside_gaia()
+
+
+def test_a_python_that_is_not_gaia_is_someone_elses_program(monkeypatch):
+    chain = [Process("python.exe", ["python.exe", "build.py"])] + OWN_TERMINAL
+    monkeypatch.setattr(origin, "read_chain", lambda: chain)
+    assert origin.started_inside_gaia() is None
+
+
+def test_turning_it_off_works_from_inside_gaia(monkeypatch):
+    FakeStore.level = Level.APPS
+    monkeypatch.setenv(origin.AGENT_SHELL_ENV, "1")
+    monkeypatch.setattr(origin, "read_chain", lambda: [Process("gaiacpp.exe", None)])
+    assert computer_use_cli.handle(_args("disable")) == 0
+    assert FakeStore.saved == [Level.OFF]
+
+
+def test_the_real_chain_reads_on_this_machine():
+    chain = origin.read_chain()
+    assert chain and all(process.name for process in chain)

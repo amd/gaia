@@ -35,6 +35,7 @@ func aPerson(t *testing.T) {
 	t.Helper()
 	oldKeys, oldTerminal, oldSupported := KeysCanBeInjected, AtATerminal, Supported
 	t.Cleanup(func() { KeysCanBeInjected, AtATerminal, Supported = oldKeys, oldTerminal, oldSupported })
+	OwnTerminal(t)
 	KeysCanBeInjected = func() bool { return false }
 	AtATerminal = func() bool { return true }
 	Supported = func() bool { return true }

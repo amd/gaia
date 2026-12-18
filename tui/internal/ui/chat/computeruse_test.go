@@ -49,6 +49,7 @@ func computerUseRig(t *testing.T, level computeruse.Level, config string) (*fake
 	computeruse.Env = func(string) string { return "" }
 	computeruse.KeysCanBeInjected = func() bool { return false }
 	computeruse.AtATerminal = func() bool { return true }
+	computeruse.OwnTerminal(t)
 	t.Cleanup(func() {
 		computeruse.Saved, computeruse.Supported, computeruse.Env = oldSaved, oldSupported, oldEnv
 		computeruse.KeysCanBeInjected, computeruse.AtATerminal = oldKeys, oldTerminal
@@ -166,8 +167,22 @@ func TestAnythingTypedInBetweenCancelsTheAsk(t *testing.T) {
 // Nothing but a person at a terminal may raise the level: every other way in is refused, at both steps.
 func TestOnlyAPersonAtTheKeyboardCanRaiseIt(t *testing.T) {
 	blocks := map[string]func(m *ChatModel){
-		"the control API is on":       func(*ChatModel) { computeruse.KeysCanBeInjected = func() bool { return true } },
-		"the keyboard is no terminal": func(*ChatModel) { computeruse.AtATerminal = func() bool { return false } },
+		"the control API is on":        func(*ChatModel) { computeruse.KeysCanBeInjected = func() bool { return true } },
+		"the keyboard is no terminal":  func(*ChatModel) { computeruse.AtATerminal = func() bool { return false } },
+		"the agent's shell started it": func(*ChatModel) { computeruse.AgentShell = func() bool { return true } },
+		"an agent started it": func(*ChatModel) {
+			computeruse.Ancestors = func() ([]computeruse.Process, error) {
+				return []computeruse.Process{{Name: "pwsh.exe"}, {Name: "gaiacpp.exe"}}, nil
+			}
+		},
+		"the desktop app's terminal started it": func(*ChatModel) {
+			computeruse.Ancestors = func() ([]computeruse.Process, error) {
+				return []computeruse.Process{{Name: "pwsh.exe"}, {Name: "GAIA Agent UI.exe"}}, nil
+			}
+		},
+		"who started it cannot be read": func(*ChatModel) {
+			computeruse.Ancestors = func() ([]computeruse.Process, error) { return nil, errors.New("access denied") }
+		},
 		"locked off": func(*ChatModel) {
 			computeruse.Env = func(k string) string { return map[string]string{computeruse.LockEnv: "off"}[k] }
 		},
@@ -196,6 +211,7 @@ func TestOnlyAPersonAtTheKeyboardCanRaiseIt(t *testing.T) {
 			computeruse.Supported = func() bool { return true }
 			computeruse.KeysCanBeInjected = func() bool { return false }
 			computeruse.AtATerminal = func() bool { return true }
+			computeruse.OwnTerminal(t)
 			armed, _, _ := runFeatures(t, m, "/computer-use apps")
 			if armed.computerUseArmed != computeruse.Apps {
 				t.Fatalf("%s from %s: the unblocked ask was not accepted", name, from)

@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: MIT
 """CLI for ``gaia computer-use {status|enable|disable}``: GAIA's control of this PC.
 
-Only a person at an interactive terminal who types the confirmation turns it
-on, so an agent's own shell tool can never enable it.
+Only a person at their own terminal who types the confirmation turns it on.
+A terminal GAIA's agent can type into does not count: ``enable`` refuses when
+it was started by GAIA (``gaia.computer.origin``).
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ def handle(args) -> int:
     from gaia.computer.errors import ComputerError
     from gaia.computer.gate import LOCK_ENV, Gate, PersonApproval
     from gaia.computer.model import LEVEL_SUMMARY, Level
+    from gaia.computer.origin import started_inside_gaia
     from gaia.computer.providers import supported
     from gaia.computer.store import saved_store
 
@@ -75,6 +77,11 @@ def handle(args) -> int:
                 "terminal, and this one is not. Nothing changed.",
                 file=sys.stderr,
             )
+            return 2
+        # A terminal the agent types into is a terminal too: ask who started this.
+        inside_gaia = started_inside_gaia()
+        if inside_gaia:
+            print(f"❌ {inside_gaia} Nothing changed.", file=sys.stderr)
             return 2
         if not supported():
             print(

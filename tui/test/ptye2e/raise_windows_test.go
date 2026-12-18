@@ -250,15 +250,15 @@ func switchOn(t *testing.T, dir string) bool {
 	return doc.Switches["computer_use"]
 }
 
-func TestAPersonAtARealTerminalTurnsComputerUseOn(t *testing.T) {
-	if testing.Short() {
-		t.Skip("builds and runs the terminal app")
-	}
+// launch starts the real terminal app on a pseudo-console, in a home of its
+// own, saving the level to a throwaway entry, and waits for chat.
+func launch(t *testing.T, extraEnv ...string) (term *Terminal, home, argsFile, realBefore string) {
+	t.Helper()
 	bin, home := t.TempDir(), tempDir(t)
 	app := build(t, bin, "gaia-cli.exe", "./cmd/gaia", "computerusetest")
 	mock := build(t, bin, "mock-agent.exe", "./test/mockagent")
 	agent := build(t, bin, "gaiacpp.exe", "./test/ptye2e/fakegaiacpp")
-	argsFile := filepath.Join(home, "agent-args.txt")
+	argsFile = filepath.Join(home, "agent-args.txt")
 	// A PC that already chose its chat model, so the launch goes to chat.
 	config := fmt.Sprintf(`{"default_model": %q}`, chatModel)
 	if err := os.WriteFile(filepath.Join(home, "config.json"), []byte(config), 0o600); err != nil {
@@ -272,27 +272,35 @@ func TestAPersonAtARealTerminalTurnsComputerUseOn(t *testing.T) {
 			t.Errorf("the throwaway entry %s was not removed: %v", target, err)
 		}
 	})
-	realBefore := realEntry(t)
+	realBefore = realEntry(t)
 	if level := savedLevel(t); level != computeruse.Off {
 		t.Fatalf("the throwaway entry starts at %q", level)
 	}
 
-	env := isolatedEnv(home,
-		"LEMONADE_BASE_URL="+modelServer(t),
-		computeruse.TestTargetEnv+"="+target,
-		"FAKEGAIACPP_MOCK="+mock,
-		"FAKEGAIACPP_ARGS="+argsFile,
-	)
+	env := isolatedEnv(home, append([]string{
+		"LEMONADE_BASE_URL=" + modelServer(t),
+		computeruse.TestTargetEnv + "=" + target,
+		"FAKEGAIACPP_MOCK=" + mock,
+		"FAKEGAIACPP_ARGS=" + argsFile,
+	}, extraEnv...)...)
 	term, err := Start(fmt.Sprintf(`"%s" --agent-program "%s"`, app, agent), env, 120, 40)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer term.Close()
+	t.Cleanup(func() { term.Close() })
 	intoChat(t, term)
 	// The agent is up: nothing else is about to redraw the input line.
 	if _, err := term.WaitFor(time.Minute, "has read its instructions"); err != nil {
 		t.Fatal(err)
 	}
+	return term, home, argsFile, realBefore
+}
+
+func TestAPersonAtARealTerminalTurnsComputerUseOn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the terminal app")
+	}
+	term, home, argsFile, realBefore := launch(t)
 
 	say(t, term, "/computer-use", "Turn it on with /computer-use system or /computer-use apps.")
 	keep(t, term, "1-off")
@@ -340,6 +348,98 @@ func TestAPersonAtARealTerminalTurnsComputerUseOn(t *testing.T) {
 	keep(t, term, "4-off-again")
 	if level, on := savedLevel(t), switchOn(t, home); level != computeruse.Off || on {
 		t.Fatalf("after off: level %q, switch %v", level, on)
+	}
+	if after := realEntry(t); after != realBefore {
+		t.Fatalf("the real saved level changed.\nbefore:\n%s\nafter:\n%s", realBefore, after)
+	}
+}
+
+// A terminal GAIA's agent can type into is a real terminal too. The app the
+// agent starts there carries the marker, and refuses to raise the level.
+func TestATerminalAppStartedByTheAgentRefusesToTurnComputerUseOn(t *testing.T) {
+	if testing.Short() {
+		t.Skip("builds and runs the terminal app")
+	}
+	term, home, _, realBefore := launch(t, computeruse.AgentShellEnv+"=1")
+
+	say(t, term, "/computer-use apps", "this GAIA was started by GAIA")
+	keep(t, term, "5-refused-under-the-agent")
+	screen := term.Screen.Text()
+	for _, want := range []string{"Only you can turn computer use on", "Nothing was changed."} {
+		if !strings.Contains(screen, want) {
+			t.Fatalf("the refusal lacks %q:\n%s", want, screen)
+		}
+	}
+	if strings.Contains(screen, "would let") {
+		t.Fatalf("the level was explained as if it could be confirmed:\n%s", screen)
+	}
+	say(t, term, "/computer-use confirm", "Nothing to confirm.")
+	if level, on := savedLevel(t), switchOn(t, home); level != computeruse.Off || on {
+		t.Fatalf("raised under the agent: level %q, switch %v", level, on)
+	}
+
+	// Turning it off stays one command, wherever the app was started.
+	if err := computeruse.Saved().Save(computeruse.System); err != nil {
+		t.Fatal(err)
+	}
+	say(t, term, "/computer-use off", "Computer use is off.")
+	if level := savedLevel(t); level != computeruse.Off {
+		t.Fatalf("after off: level %q", level)
+	}
+	if after := realEntry(t); after != realBefore {
+		t.Fatalf("the real saved level changed.\nbefore:\n%s\nafter:\n%s", realBefore, after)
+	}
+}
+
+// The real `gaia computer-use enable`, on a real terminal that GAIA started.
+// It must refuse before it asks: this test never types, so nothing can be saved.
+// Needs PTYE2E_PYTHON, a Python that can import this checkout's gaia.
+func TestTheCommandStartedByGAIARefusesOnARealTerminal(t *testing.T) {
+	python := os.Getenv("PTYE2E_PYTHON")
+	if python == "" {
+		t.Skip("set PTYE2E_PYTHON to a Python with GAIA's dependencies")
+	}
+	src, err := filepath.Abs(filepath.Join("..", "..", "..", "src"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	agent := build(t, bin, "gaiacpp.exe", "./test/ptye2e/fakegaiacpp")
+	script := filepath.Join(bin, "enable.cmd")
+	line := fmt.Sprintf(`"%s" -m gaia.cli computer-use enable --level apps`, python)
+	if err := os.WriteFile(script, []byte("@"+line+"\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	realBefore := realEntry(t)
+	for name, run := range map[string]struct {
+		command string
+		env     []string
+		want    string
+	}{
+		"the agent-shell marker":                       {line, []string{computeruse.AgentShellEnv + "=1"}, computeruse.AgentShellEnv + " is set"},
+		"an agent among the processes that started it": {`"` + agent + `"`, []string{"FAKEGAIACPP_MOCK=" + script}, "by gaiacpp.exe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := append(isolatedEnv(tempDir(t), "PYTHONPATH="+src, "PYTHONIOENCODING=utf-8"), run.env...)
+			term, err := Start(run.command, env, 160, 30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer term.Close()
+			if _, err := term.WaitFor(2*time.Minute, "Nothing changed", "Type 'enable'"); err != nil {
+				t.Fatal(err)
+			}
+			keep(t, term, "6-cli-"+strings.Fields(name)[1])
+			screen := strings.Join(strings.Fields(term.Screen.Text()), " ")
+			if strings.Contains(screen, "Type 'enable'") {
+				t.Fatalf("the command asked for the confirmation:\n%s", screen)
+			}
+			for _, want := range []string{"Only you can turn computer use on", run.want, "outside GAIA", "Nothing changed"} {
+				if !strings.Contains(screen, want) {
+					t.Errorf("the refusal lacks %q:\n%s", want, screen)
+				}
+			}
+		})
 	}
 	if after := realEntry(t); after != realBefore {
 		t.Fatalf("the real saved level changed.\nbefore:\n%s\nafter:\n%s", realBefore, after)
