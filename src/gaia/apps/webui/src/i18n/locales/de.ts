@@ -2949,6 +2949,7 @@ const messages: Messages = {
     'setup.confirm.changeModels': 'Modelle ändern',
     'setup.download.title': 'Wird heruntergeladen',
     'setup.plan.diskAfter': 'Danach freier Platz',
+    'setup.plan.refreshFailed': 'Die Modellliste konnte nicht aktualisiert werden. Was als heruntergeladen angezeigt wird, ist vielleicht nicht aktuell.',
     'setup.job.lede': 'Wähle, was jede Aufgabe nutzt. Nichts wird heruntergeladen, bis du fortfährst.',
     'setup.download.extrasLeftNote': 'Die Modelle, die GAIA braucht, sind heruntergeladen. Du kannst jetzt abschließen und {names} später unter Einstellungen → Einrichtung hinzufügen.',
     'setup.download.finishWithoutExtras': 'Ohne die Extras abschließen',

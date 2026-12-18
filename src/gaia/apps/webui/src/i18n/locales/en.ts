@@ -3082,6 +3082,7 @@ export const enMessages = {
     'setup.confirm.changeModels': 'Change models',
     'setup.download.title': 'Downloading',
     'setup.plan.diskAfter': 'Space left after',
+    'setup.plan.refreshFailed': "Couldn't refresh the model list, so what shows as downloaded may be out of date.",
     'setup.job.lede': 'Pick what each job uses. Nothing downloads until you continue.',
     'setup.download.extrasLeftNote': 'The models GAIA needs are downloaded. You can finish now and add {names} later in Settings → Setup.',
     'setup.download.finishWithoutExtras': 'Finish without the extras',
