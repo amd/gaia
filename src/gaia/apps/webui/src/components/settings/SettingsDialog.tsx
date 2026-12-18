@@ -51,6 +51,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const scroller = useRef<HTMLDivElement>(null);
 
     const isOpen = section !== null;
+    // A read that ran before the backend answered left the tab hidden; opening Settings asks again.
+    useEffect(() => { if (isOpen) void useDeviceStore.getState().refreshIfUnknown(); }, [isOpen]);
     // The next open starts with the section list, not the last search.
     useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
     useEscapeToClose(isOpen, close);
