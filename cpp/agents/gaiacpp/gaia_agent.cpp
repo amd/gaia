@@ -2437,6 +2437,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         const std::string model = !turnVisionModel_.empty()      ? turnVisionModel_
                                   : !options_.visionModel.empty() ? options_.visionModel
                                                                   : c.modelId;
+        bool noThinking = false;
         {
             std::lock_guard<std::mutex> lock(visionOffMu_);
             if (visionStateModel_ != model) {
@@ -2444,6 +2445,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                 visionOffWhy_.clear();
                 visionFailures_ = 0;
                 visionSuccesses_ = 0;
+                visionNoThinking_ = false;
             }
             if (!visionOffWhy_.empty()) {
                 return {{"status", "error"},
@@ -2451,6 +2453,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                                   "again. Work from the image's file name, its metadata or other files, or say what "
                                   "you could not see."}};
             }
+            noThinking = visionNoThinking_;
         }
         if (const std::string why = npuImageRefusal(model, img->mimeType()); !why.empty()) {
             return {{"status", "error"}, {"error", why}};
@@ -2467,14 +2470,19 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                      {"max_tokens", limit},
                      {"temperature", 0.1},
                      {"messages", json::array({m.toJson()})}};
-        // Same per-model choice as the main request and Python's vision path.
-        if (const auto thinking = knownThinking(model)) {
+        AgentConfig readerCfg = c;
+        readerCfg.modelId = model;
+        const std::string readerCloud = resolveCloudProvider(readerCfg);
+        const std::optional<bool> thinking = knownThinking(model);
+        // Same per-model choice as the main request and Python's vision path, unless an earlier
+        // reasoning cut-off on this local model already switched thinking off.
+        if (readerCloud.empty() && noThinking) {
+            body["chat_template_kwargs"] = {{"enable_thinking", false}};
+        } else if (thinking) {
             body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
         } else {
             // At its default, DeepSeek on Venice spent all 8192 tokens reasoning about one image and never answered.
-            AgentConfig readerCfg = c;
-            readerCfg.modelId = model;
-            if (resolveCloudProvider(readerCfg) == "venice") body["reasoning_effort"] = "none";
+            if (readerCloud == "venice") body["reasoning_effort"] = "none";
         }
         // A failure, with the run's tally: two with none that worked, or a model that can't take
         // images at all, turn the tool off so no more time goes into it.
@@ -2515,12 +2523,18 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             const std::string lower = detail::lowerAscii(said);
             const std::string clipped = lower.substr(0, 2000);
             // Lemonade answers 500 (or 200 with an error) with this when a reply had no content: most
-            // likely cut off while reasoning.
+            // likely cut off while reasoning unless thinking was already off.
             if (clipped.find("type must be string, but is null") != std::string::npos) {
-                return failed("The model " + model + " gave no description: it probably spent its whole " +
-                                  std::to_string(limit) + "-token reply reasoning about the image (the server "
-                                  "reported a reply with no content).",
-                              false);
+                const bool thinkingWasOff = noThinking || thinking == std::optional<bool>(false);
+                return failed(
+                    thinkingWasOff
+                        ? "The model " + model + " hit its " + std::to_string(limit) +
+                              "-token limit without giving a description even with thinking off (the server "
+                              "reported a reply with no content)."
+                        : "The model " + model + " gave no description: it probably spent its whole " +
+                              std::to_string(limit) + "-token reply reasoning about the image (the server "
+                              "reported a reply with no content).",
+                    false);
             }
             // Only wording that says the model takes no images: "image input is not supported",
             // "does not support images", "text-only model", "modality", "image_url is only supported
@@ -2564,38 +2578,87 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             while (!shown.empty() && (shown.back() == '.' || shown.back() == ' ')) shown.pop_back();
             return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
-        try {
-            // A separate vision model would otherwise unload the model another chat is replying from.
-            std::shared_ptr<void> modelHold;
-            if (modelGate()) {
-                modelHold = modelGate()(model, [this] { return isCancelled(); });
-                if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
-            }
-            const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
-            const json& choice = resp.at("choices").at(0);
-            const json& msg = choice.at("message");
-            const std::string text = msg.contains("content") && msg["content"].is_string()
-                                         ? stripReasoning(msg["content"].get<std::string>())
-                                         : std::string();
-            if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
-                const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
-                                    choice["finish_reason"].get<std::string>() == "length";
-                return failed(cutOff ? "The model " + model + " spent its whole " + std::to_string(limit) +
-                                           "-token reply reasoning about the image and gave no description."
-                                     : "The model " + model + " returned no description; it may not accept images.",
-                              false);
-            }
+        // A separate vision model would otherwise unload the model another chat is replying from.
+        std::shared_ptr<void> modelHold;
+        if (modelGate()) {
+            modelHold = modelGate()(model, [this] { return isCancelled(); });
+            if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
+        }
+        const auto canRetryWithoutThinking = [&](int attempt, bool reasoningCutOff) {
+            return attempt == 0 && readerCloud.empty() && !noThinking &&
+                   thinking != std::optional<bool>(false) && reasoningCutOff;
+        };
+        const auto isNullContentCutOff = [](const std::string& raw) {
+            return detail::lowerAscii(raw).find("type must be string, but is null") != std::string::npos;
+        };
+        const auto switchOffThinkingForRetry = [&] {
+            body["chat_template_kwargs"] = {{"enable_thinking", false}};
+            body.erase("reasoning_effort");
+            noThinking = true;
             {
                 std::lock_guard<std::mutex> lock(visionOffMu_);
-                if (visionStateModel_ == model) ++visionSuccesses_;
+                if (visionStateModel_ == model) visionNoThinking_ = true;
             }
-            return {{"status", "success"}, {"model", model}, {"answer", text}};
-        } catch (const HttpError& e) {
-            return classify(e.status(), e.body(), e.what());
-        } catch (const std::exception& e) {
-            // An error body with HTTP 200 (Lemonade) arrives here, as the client's description of it.
-            return classify(-1, e.what(), e.what());
+            console().printInfo("Trying again without extended reasoning");
+        };
+        json out;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (attempt > 0 && isCancelled()) {
+                out = {{"status", "error"}, {"error", "Cancelled"}};
+                break;
+            }
+            try {
+                const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+                const json& choice = resp.at("choices").at(0);
+                const json& msg = choice.at("message");
+                const std::string text = msg.contains("content") && msg["content"].is_string()
+                                             ? stripReasoning(msg["content"].get<std::string>())
+                                             : std::string();
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
+                                        choice["finish_reason"].get<std::string>() == "length";
+                    if (canRetryWithoutThinking(attempt, cutOff)) {
+                        if (isCancelled()) {
+                            out = {{"status", "error"}, {"error", "Cancelled"}};
+                            break;
+                        }
+                        switchOffThinkingForRetry();
+                        continue;
+                    }
+                    const bool thinkingWasOff = noThinking || thinking == std::optional<bool>(false);
+                    out = failed(cutOff ? (thinkingWasOff
+                                               ? "The model " + model + " hit its " + std::to_string(limit) +
+                                                     "-token limit without giving a description even with thinking off."
+                                               : "The model " + model + " spent its whole " + std::to_string(limit) +
+                                                     "-token reply reasoning about the image and gave no description.")
+                                        : "The model " + model + " returned no description; it may not accept images.",
+                                 false);
+                    break;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(visionOffMu_);
+                    if (visionStateModel_ == model) ++visionSuccesses_;
+                }
+                out = {{"status", "success"}, {"model", model}, {"answer", text}};
+                break;
+            } catch (const std::exception& e) {
+                // An error body with HTTP 200 (Lemonade) arrives as a non-HttpError std::exception.
+                const auto* http = dynamic_cast<const HttpError*>(&e);
+                const int status = http ? http->status() : -1;
+                const std::string raw = http ? http->body() : std::string(e.what());
+                if (canRetryWithoutThinking(attempt, isNullContentCutOff(raw))) {
+                    if (isCancelled()) {
+                        out = {{"status", "error"}, {"error", "Cancelled"}};
+                        break;
+                    }
+                    switchOffThinkingForRetry();
+                    continue;
+                }
+                out = classify(status, raw, e.what());
+                break;
+            }
         }
+        return out;
     };
     toolRegistry().registerTool(std::move(info));
 }

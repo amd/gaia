@@ -667,6 +667,7 @@ private:
     std::string visionOffWhy_;
     int visionFailures_ = 0;   // the model's own failures (no description), not the server's
     int visionSuccesses_ = 0;
+    bool visionNoThinking_ = false;
 
     json delegateTasks(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access

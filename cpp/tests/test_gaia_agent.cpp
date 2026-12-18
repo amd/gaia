@@ -6250,17 +6250,24 @@ TEST(GaiaAgentTest, AnImageReplyCutOffWhileReasoningSaysSoAndTwoTurnTheToolOff) 
     Workdir w;
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
     bench::MockLlmServer mock;
+    // Call 1 retries once with thinking off before counting as one failed analyze_image call.
     mock.pushResponse(kCutOff500, 500);
+    mock.pushResponse(kCutOff500, 500);
+    // Call 2 starts with thinking off (remembered from call 1) and does not retry again.
     mock.pushResponse(R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null}}]})");
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     const std::string first = lookAt(agent, w.path / "dot.png")["error"];
-    EXPECT_NE(first.find("whole"), std::string::npos) << first;
-    EXPECT_NE(first.find("reasoning about the image"), std::string::npos) << first;
+    EXPECT_NE(first.find("-token limit"), std::string::npos) << first;
+    EXPECT_NE(first.find("even with thinking off"), std::string::npos) << first;
     EXPECT_EQ(first.find("off for the rest"), std::string::npos) << "one failure is not enough: " << first;
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["chat_template_kwargs"], json({{"enable_thinking", false}}));
     const std::string second = lookAt(agent, w.path / "dot.png")["error"];
-    EXPECT_NE(second.find("reasoning about the image"), std::string::npos) << second;
+    EXPECT_NE(second.find("even with thinking off"), std::string::npos) << second;
     EXPECT_NE(second.find("off for the rest of this run"), std::string::npos) << second;
     const int asked = mock.requestCount();
+    ASSERT_EQ(asked, 3);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[2])["chat_template_kwargs"], json({{"enable_thinking", false}}));
     EXPECT_EQ(lookAt(agent, w.path / "dot.png")["status"], "error");
     EXPECT_EQ(mock.requestCount(), asked);
 }
@@ -6375,10 +6382,13 @@ TEST(GaiaAgentTest, AnEmptyReplyErrorWithHttp200SaysTheReplyRanOut) {
     fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
     bench::MockLlmServer mock;
     mock.pushResponse(kCutOff500, 200);
+    mock.pushResponse(kCutOff500, 200);
     GaiaAgent agent(cfgFor(mock), optionsFor(w));
     const std::string why = lookAt(agent, w.path / "dot.png")["error"];
-    EXPECT_NE(why.find("reasoning about the image"), std::string::npos) << why;
+    EXPECT_NE(why.find("even with thinking off"), std::string::npos) << why;
     EXPECT_EQ(why.find("json.exception"), std::string::npos) << why;
+    ASSERT_EQ(mock.requestCount(), 2);
+    EXPECT_EQ(json::parse(mock.receivedBodies()[1])["chat_template_kwargs"], json({{"enable_thinking", false}}));
 }
 
 // A reply with "finish_reason": null and no content is a model failure, not a parse error.
@@ -6472,6 +6482,159 @@ TEST(GaiaAgentTest, ASeparateVisionModelKeepsTheSmallerReplyLimit) {
     GaiaAgent agent(cfg, o);
     ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
     EXPECT_EQ(json::parse(mock.receivedBodies().back())["max_tokens"], 2048);
+}
+
+TEST(GaiaAgentTest, AnalyzeImageCutOffWhileReasoningRetriesOnceWithoutThinking) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Let me inspect the image carefully..."}}]})");
+    mock.pushResponse(answer("A tiny dot."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3.8-27B-GGUF";
+    GaiaAgent agent(cfg, optionsFor(w));
+
+    const json first = lookAt(agent, w.path / "dot.png");
+    ASSERT_EQ(first["status"], "success") << first.dump();
+    EXPECT_EQ(first["answer"], "A tiny dot.");
+    ASSERT_EQ(mock.requestCount(), 2);
+
+    const json req1 = json::parse(mock.receivedBodies()[0]);
+    EXPECT_FALSE(req1.contains("chat_template_kwargs")) << req1.dump();
+    EXPECT_FALSE(req1.contains("reasoning_effort")) << req1.dump();
+
+    const json req2 = json::parse(mock.receivedBodies()[1]);
+    EXPECT_EQ(req2["chat_template_kwargs"], json({{"enable_thinking", false}})) << req2.dump();
+    EXPECT_FALSE(req2.contains("reasoning_effort")) << req2.dump();
+}
+
+TEST(GaiaAgentTest, AnalyzeImageRemembersNoThinkingForSubsequentCallsOnSameModel) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":null,"reasoning_content":"Thinking..."}}]})");
+    mock.pushResponse(answer("First pixel."));
+    mock.pushResponse(answer("Second pixel."));
+    mock.pushResponse(answer("Third pixel."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3.8-27B-GGUF";
+    GaiaAgent agent(cfg, optionsFor(w));
+
+    const json call1 = lookAt(agent, w.path / "dot.png");
+    ASSERT_EQ(call1["status"], "success") << call1.dump();
+    EXPECT_EQ(call1["answer"], "First pixel.");
+    ASSERT_EQ(mock.requestCount(), 2);
+
+    const json call2 = lookAt(agent, w.path / "dot.png");
+    ASSERT_EQ(call2["status"], "success") << call2.dump();
+    EXPECT_EQ(call2["answer"], "Second pixel.");
+    ASSERT_EQ(mock.requestCount(), 3);
+    const json reqCall2 = json::parse(mock.receivedBodies()[2]);
+    EXPECT_EQ(reqCall2["chat_template_kwargs"], json({{"enable_thinking", false}})) << reqCall2.dump();
+
+    AgentConfig other = agent.config();
+    other.modelId = "other-unknown-vlm";
+    agent.setConfig(other);
+    const json call3 = lookAt(agent, w.path / "dot.png");
+    ASSERT_EQ(call3["status"], "success") << call3.dump();
+    EXPECT_EQ(call3["answer"], "Third pixel.");
+    ASSERT_EQ(mock.requestCount(), 4);
+    const json reqCall3 = json::parse(mock.receivedBodies()[3]);
+    EXPECT_FALSE(reqCall3.contains("chat_template_kwargs")) << reqCall3.dump();
+}
+
+TEST(GaiaAgentTest, AnalyzeImageHttp200NullContentCutOffRetriesOnceWithoutThinking) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(kCutOff500, 200);
+    mock.pushResponse(answer("A dot after retry."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3.8-27B-GGUF";
+    GaiaAgent agent(cfg, optionsFor(w));
+
+    const json r = lookAt(agent, w.path / "dot.png");
+    ASSERT_EQ(r["status"], "success") << r.dump();
+    EXPECT_EQ(r["answer"], "A dot after retry.");
+    ASSERT_EQ(mock.requestCount(), 2);
+    const json req2 = json::parse(mock.receivedBodies()[1]);
+    EXPECT_EQ(req2["chat_template_kwargs"], json({{"enable_thinking", false}})) << req2.dump();
+}
+
+TEST(GaiaAgentTest, AnalyzeImageDoesNotRetryWhenThinkingAlreadyOffOrOnCloud) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+
+    // Known-off local model already sends enable_thinking: false.
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(
+            R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Thinking anyway"}}]})");
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen3.5-4B-GGUF";
+        GaiaAgent agent(cfg, optionsFor(w));
+        const json r = lookAt(agent, w.path / "dot.png");
+        EXPECT_EQ(r["status"], "error") << r.dump();
+        EXPECT_NE(r["error"].get<std::string>().find("even with thinking off"), std::string::npos) << r.dump();
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
+
+    // Second call on an unknown local model after noThinking was remembered starts with thinking off.
+    {
+        bench::MockLlmServer mock;
+        mock.pushResponse(
+            R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Thinking..."}}]})");
+        mock.pushResponse(answer("First pixel."));
+        mock.pushResponse(
+            R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Still cut off"}}]})");
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "Qwen3.8-27B-GGUF";
+        GaiaAgent agent(cfg, optionsFor(w));
+        ASSERT_EQ(lookAt(agent, w.path / "dot.png")["status"], "success");
+        const json call2 = lookAt(agent, w.path / "dot.png");
+        EXPECT_EQ(call2["status"], "error") << call2.dump();
+        EXPECT_NE(call2["error"].get<std::string>().find("even with thinking off"), std::string::npos)
+            << call2.dump();
+        EXPECT_EQ(mock.requestCount(), 3);
+    }
+
+    // Venice cloud model already receives reasoning_effort: "none".
+    {
+        bench::MockLlmServer mock;
+        mock.setModelsList(
+            R"({"data":[{"id":"venice.deepseek-fast","recipe":"cloud","cloud_provider":"venice","labels":["cloud","chat","vision"]}]})");
+        mock.pushResponse(
+            R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Thinking..."}}]})");
+        AgentConfig cfg = cfgFor(mock);
+        cfg.modelId = "venice.deepseek-fast";
+        GaiaAgent::Options o = optionsFor(w);
+        o.visionModel = "venice.deepseek-fast";
+        GaiaAgent agent(cfg, o);
+        const json r = lookAt(agent, w.path / "dot.png");
+        EXPECT_EQ(r["status"], "error") << r.dump();
+        EXPECT_NE(r["error"].get<std::string>().find("reasoning about the image"), std::string::npos) << r.dump();
+        EXPECT_EQ(mock.requestCount(), 1);
+    }
+}
+
+TEST(GaiaAgentTest, AnalyzeImageCancelledAfterCutOffDoesNotRetry) {
+    Workdir w;
+    fs::copy_file(fs::path(GAIA_TEST_FIXTURES_DIR) / "tiny.png", w.path / "dot.png");
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        R"({"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"","reasoning_content":"Thinking..."}}]})");
+    mock.pushResponse(answer("Should never be requested."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.modelId = "Qwen3.8-27B-GGUF";
+    GaiaAgent agent(cfg, optionsFor(w));
+    agent.setCancelCheck([&mock] { return mock.requestCount() >= 1; });
+
+    const json r = lookAt(agent, w.path / "dot.png");
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_EQ(r["error"], "Cancelled") << r.dump();
+    EXPECT_EQ(mock.requestCount(), 1);
 }
 
 // Terminal-Bench compile-compcert (holdout): `echo "=== make up-to-date check ==="; make -j2` timed
