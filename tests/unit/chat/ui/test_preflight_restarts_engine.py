@@ -321,3 +321,64 @@ def test_the_agent_loop_words_a_server_failure_for_a_cloud_model():
     assert shown is not None and "local LLM" not in shown
     agent.model_id = LOCAL
     assert "local LLM" in agent._extract_lemonade_user_message(failure)
+
+
+def _health_checking_the_key(engine, on_first=None):
+    """Health that answers 401 unless the request carries the live server's key."""
+    keys_sent = []
+
+    def health(url, headers=None, **_kwargs):
+        keys_sent.append((headers or {}).get("Authorization"))
+        if on_first is not None and len(keys_sent) == 1:
+            on_first()
+        if f":{engine.live_port}/" not in url:
+            raise httpx.ConnectError("actively refused it")
+        live_key = json.loads(engine.embedded.state_path.read_text())["api_key"]
+        resp = type("Resp", (), {})()
+        if headers != {"Authorization": f"Bearer {live_key}"}:
+            resp.status_code = 401
+            resp.json = lambda: {"error": "Unauthorized"}
+            return resp
+        resp.status_code = 200
+        resp.json = lambda: {"all_models_loaded": list(engine.resident)}
+        return resp
+
+    return health, keys_sent
+
+
+def test_a_check_racing_the_daemons_restart_uses_the_restarted_servers_key(
+    engine, monkeypatch
+):
+    """The key was read while the record still named the dead server, so the
+    check went out without one and the restarted server answered 401."""
+    engine.resident = [{"model_name": CLOUD, "type": "llm", "recipe": "cloud"}]
+    state = json.loads(engine.embedded.state_path.read_text())
+    engine.kill()  # The record still names pid 1: GAIA reads no key from it.
+    health, keys_sent = _health_checking_the_key(
+        engine,
+        # The daemon restarts it on the same port while the request is in flight.
+        on_first=lambda: engine.run(pid=2, port=OLD_PORT, key=state["api_key"]),
+    )
+    monkeypatch.setattr(httpx, "get", health)
+
+    helpers._preflight_load(CLOUD, _Sse(), lambda: False)
+
+    assert keys_sent == [None, f"Bearer {OLD_KEY}"]
+
+
+def test_gaias_server_refusing_its_recorded_key_is_worded_as_down(engine, monkeypatch):
+    engine.resident = [{"model_name": CLOUD, "type": "llm", "recipe": "cloud"}]
+    health, keys_sent = _health_checking_the_key(engine)
+    monkeypatch.setattr(httpx, "get", health)
+    # The server on GAIA's port holds a key GAIA has no record of.
+    monkeypatch.setattr(
+        lc, "resolve_lemonade_api_key", lambda *_a, **_k: "not-the-servers-key"
+    )
+
+    with pytest.raises(lc.LemonadeServerDownError) as raised:
+        helpers._preflight_load(CLOUD, _Sse(), lambda: False)
+
+    assert len(keys_sent) == 1  # Same key on a re-read: nothing is sent again.
+    shown = classify_lemonade_exception(raised.value).user_message
+    assert shown.startswith("The model server isn't answering, so GAIA couldn't reply.")
+    assert "401" not in shown and "/health" not in shown

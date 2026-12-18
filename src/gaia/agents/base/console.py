@@ -60,11 +60,18 @@ except ImportError:
     )
 
 
+# Error handlers that never raise while encoding; any other one (strict, and
+# the surrogateescape Windows CPython gives a redirected stdout) can raise.
+_NON_RAISING_ENCODE_ERRORS = frozenset(
+    {"replace", "backslashreplace", "xmlcharrefreplace", "namereplace", "ignore"}
+)
+
+
 def _tolerate_unencodable_output() -> None:
     """Let a non-UTF-8 stdout/stderr replace emoji instead of raising.
 
     Embedding apps skip ``gaia.logger.configure()``, so a redirected stdout on
-    Windows stays strict cp1252 and the first emoji raises UnicodeEncodeError.
+    Windows keeps cp1252 and the first emoji raises UnicodeEncodeError.
     The host's encoding is kept; only the error handler changes.
     """
     for name in ("stdout", "stderr"):
@@ -76,7 +83,10 @@ def _tolerate_unencodable_output() -> None:
         ):
             continue
         encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
-        if encoding.startswith("utf") or getattr(stream, "errors", None) != "strict":
+        if (
+            encoding.startswith("utf")
+            or getattr(stream, "errors", None) in _NON_RAISING_ENCODE_ERRORS
+        ):
             continue
         try:
             stream.reconfigure(errors="replace")

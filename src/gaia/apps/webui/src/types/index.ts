@@ -728,6 +728,8 @@ export interface WarmUpStatus {
     prompt_tokens?: number | null;
     cached_tokens?: number | null;
     error?: string | null;
+    /** The failure's named cause; the UI words this one itself. */
+    error_cause?: 'model_server_down' | null;
     /** The model the warm-up loads, once it is resolved. */
     model?: string | null;
     /** Where that model runs; null when Lemonade did not say. */
