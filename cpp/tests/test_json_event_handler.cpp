@@ -791,6 +791,23 @@ TEST(JsonEventStdio, AKeptStepListIsAStatusPlanAndItsToolCallIsNotSent) {
                              {"current_step", 1}}}}));
 }
 
+// A turn whose only call kept its step list used no tools.
+TEST(JsonEventStdio, StepListCallsAreNotCountedAsToolsUsed) {
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOutputHandler h(stdioOptions(out));
+    const json plan = {{"name", "update_plan"}};
+    h.emitRunResult({{"status", "success"}, {"result", "Done."}, {"tool_calls", 2},
+                     {"telemetry", {{"tool_calls", json::array({plan, {{"name", "file_read"}}})}}}});
+    h.emitRunResult({{"status", "success"}, {"result", "Done."}, {"tool_calls", 1},
+                     {"telemetry", {{"tool_calls", json::array({plan})}}}});
+    const auto ev = sink.events();
+    expectStdioContract(sink.lines());
+    ASSERT_EQ(ev.size(), 2u);
+    EXPECT_EQ(ev[0]["usage"]["tools_used"], 1) << ev[0].dump();
+    EXPECT_FALSE(ev[1].contains("usage") && ev[1]["usage"].contains("tools_used")) << ev[1].dump();
+}
+
 TEST(JsonEventStdio, AStepErrorIsAStatusAndTheRunEndsInOneTerminalEvent) {
     LineSink sink;
     std::ostream out(&sink);

@@ -503,7 +503,6 @@ _GAIA_TOOL_LABELS: Dict[str, str] = {
     # Agent internals the user still sees scroll past
     "read_tool_output": "Re-reading a tool result",
     "set_loop_state": "Tracking progress",
-    "update_plan": "Updating the step list",
 }
 
 GAIA_PROFILE = RelayProfile(

@@ -411,7 +411,16 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         }
         if (u.value("completion_tokens", 0) > 0) usage["tokens"] = u["completion_tokens"];
     }
-    if (result.value("tool_calls", 0) > 0) usage["tools_used"] = result["tool_calls"];
+    // The step list's own calls are bookkeeping, not tools the turn used.
+    long toolsUsed = result.value("tool_calls", 0L);
+    if (result.contains("telemetry") && result["telemetry"].is_object() &&
+        result["telemetry"].contains("tool_calls") && result["telemetry"]["tool_calls"].is_array()) {
+        const json& calls = result["telemetry"]["tool_calls"];
+        toolsUsed = static_cast<long>(std::count_if(calls.begin(), calls.end(), [](const json& c) {
+            return !(c.is_object() && c.value("name", "") == "update_plan");
+        }));
+    }
+    if (toolsUsed > 0) usage["tools_used"] = toolsUsed;
     if (result.value("cleared_tool_results", 0) > 0) {
         usage["cleared_tool_results"] = result["cleared_tool_results"];
         usage["cleared_tool_tokens"] = result.value("cleared_tool_tokens", 0L);
