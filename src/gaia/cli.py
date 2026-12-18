@@ -4677,6 +4677,8 @@ def _handle_eval_memory(args):
 
 def _handle_eval_learning(args):
     """gaia eval learning: see gaia.eval.learning.runner."""
+    import requests
+
     from gaia.eval.learning import runner
     from gaia.eval.learning.cases import CaseError, load_cases, load_journeys
     from gaia.eval.learning.harness import HarnessError
@@ -4691,25 +4693,41 @@ def _handle_eval_learning(args):
     if args.trials < 1 or args.everyday < 0:
         print("--trials must be at least 1 and --everyday at least 0.")
         sys.exit(2)
-    if args.list:
-        for case in load_cases():
-            kind = "correction" if case.expected else "ordinary"
-            print(f"{case.id:28} {kind:11} {case.kind:12} {case.message[:70]}")
-        for journey in load_journeys():
-            print(f"{journey.id:28} {'journey':11} {'':12} {journey.correction[:70]}")
-        return
+    if args.suite == "pr" and args.part and set(args.part) <= {"cost"}:
+        print(
+            "--part cost runs only in --suite full. Add --suite full, or pick "
+            "cases or journeys."
+        )
+        sys.exit(2)
     out_dir = Path(
         args.out
         or f"eval/results/learning-{args.suite}-{time.strftime('%Y%m%d-%H%M%S')}"
     )
     try:
+        if args.list:
+            for case in load_cases():
+                kind = "correction" if case.expected else "ordinary"
+                print(f"{case.id:28} {kind:11} {case.kind:12} {case.message[:70]}")
+            for journey in load_journeys():
+                print(
+                    f"{journey.id:28} {'journey':11} {'':12} {journey.correction[:70]}"
+                )
+            return
         result = runner.run_from_cli(args)
-    except (CaseError, HarnessError, HarnessLaunchError) as e:
+    except (
+        CaseError,
+        HarnessError,
+        HarnessLaunchError,
+        requests.RequestException,
+    ) as e:
         print(f"[ERROR] {e}", file=sys.stderr)
         sys.exit(2)
     runner.write_outputs(result, out_dir)
     print((out_dir / "report.md").read_text(encoding="utf-8"))
     print(f"[OUTPUT] {(out_dir / 'results.json').resolve()}")
+    if result.suite == "pr" and not result.checks:
+        print("[GATE] FAILED: nothing was checked. See --list for case names.")
+        sys.exit(1)
     if result.suite == "pr" and result.failing():
         print(f"[GATE] FAILED: {len(result.failing())} check(s). See report.md.")
         sys.exit(1)

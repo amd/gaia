@@ -146,6 +146,7 @@ class Relay:
             url = to.base_url.rstrip("/") + _API_PREFIX.sub("", handler.path)
             if to.api_key:
                 headers["Authorization"] = f"Bearer {to.api_key}"
+        started = False
         try:
             with requests.request(
                 handler.command,
@@ -155,6 +156,7 @@ class Relay:
                 stream=True,
                 timeout=(10, 600),
             ) as reply:
+                started = True
                 handler.send_response(reply.status_code)
                 handler.send_header(
                     "Content-Type", reply.headers.get("Content-Type", "")
@@ -167,7 +169,9 @@ class Relay:
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
         except requests.RequestException as e:
-            handler.send_error(502, f"relay: {type(e).__name__}")
+            # Once the reply has begun, a second status line would corrupt it: hang up instead.
+            if not started:
+                handler.send_error(502, f"relay: {type(e).__name__}")
         except (BrokenPipeError, ConnectionError):
             pass  # gaiacpp hung up on a review a chat turn interrupted
         handler.close_connection = True

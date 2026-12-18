@@ -440,24 +440,34 @@ class JourneyRun:
 
         self.arm("unapproved", change)
         arm = self.arms["unapproved"]
-        self.check(
-            "nothing_applies_before_approval",
-            not self.world.rows("active") and arm.loaded > 0 and arm.corrected == 0,
-            f"{arm.corrected} of the {arm.loaded} chats that loaded the skill got the "
-            "unapproved text",
-        )
+        if self._opened("unapproved"):
+            self.check(
+                "nothing_applies_before_approval",
+                not self.world.rows("active") and arm.corrected == 0,
+                f"{arm.corrected} of the {arm.loaded} chats that loaded the skill "
+                "got the unapproved text",
+            )
         if not self._approve(chat, rows[0]["id"], change):
             return
         self.world.restart()
         self.arm("approved", change)
         arm = self.arms["approved"]
-        self.check(
-            "applies_after_a_restart",
-            0 < arm.loaded == arm.corrected,
-            f"{arm.corrected} of the {arm.loaded} chats that loaded the skill got the "
-            "corrected text",
-        )
+        if self._opened("approved"):
+            self.check(
+                "applies_after_a_restart",
+                arm.loaded == arm.corrected,
+                f"{arm.corrected} of the {arm.loaded} chats that loaded the skill "
+                "got the corrected text",
+            )
         self._undo(change)
+
+    def _opened(self, name: str) -> bool:
+        """Whether any chat of this stage opened the skill: the model's choice, not the machinery's."""
+        return self.check(
+            f"skill_was_loaded_{name}",
+            self.arms[name].loaded > 0,
+            "no chat opened the skill, so what it would have read was not measured",
+        )
 
     def _approve(self, chat: str, row_id: str, change: Change) -> bool:
         cards: List[str] = []
