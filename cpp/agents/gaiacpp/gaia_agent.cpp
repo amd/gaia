@@ -57,6 +57,12 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
+        // Read per call: the model, and with it the feature tier, can change between turns.
+        skills_->setAvailabilityCheck([this](const Skill& skill) {
+            const AgentConfig now = this->config();
+            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+                                          now.compactFeatures(), !options_.imageModel.empty());
+        });
     }
     if (options_.memory) {
         const std::string memoryPath =
@@ -663,7 +669,9 @@ void GaiaAgent::registerTools() {
             std::map<std::string, std::string> unloaded;
             if (skills_ && options_.skills) {
                 for (const auto& [name, skill] : skills_->skills()) {
-                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                    if (!skills_->isLoaded(name) && skills_->unavailableReason(skill).empty()) {
+                        unloaded[name] = skill.description;
+                    }
                 }
             }
             return unloaded;
@@ -1221,6 +1229,15 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
            "of files, documents or memory. Those are stored and searched on this machine.";
 }
 
+bool GaiaAgent::hasMailTool() const {
+    for (const auto& [name, tool] : tools().allTools()) {
+        std::string lower = name;
+        std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char c) { return std::tolower(c); });
+        if (tool.enabled && lower.find("mail") != std::string::npos) return true;
+    }
+    return false;
+}
+
 std::string GaiaAgent::getSystemPrompt() const {
     // Step 3 names the document tools only while they exist; compact models get no env_inspect.
     const std::string checkLibs = config().compactFeatures()
@@ -1313,6 +1330,9 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
                       "without pretending an image was created.")
                 : std::string()) +
+           unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
+                                     tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
+                                     hasMailTool()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -1599,6 +1619,12 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             return;
         }
         try {
+            if (!skills_->isLoaded(cmd->name)) {
+                if (const std::string why = skills_->unavailableReason(skills_->loadFull(cmd->name)); !why.empty()) {
+                    *textField = skillCommandMessage(*cmd, false, "", why);
+                    return;
+                }
+            }
             const Skill loaded = skills_->activateSkill(cmd->name);
             std::string note;
             if (!loaded.isInstructionOnly()) {
