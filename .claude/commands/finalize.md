@@ -81,9 +81,9 @@ Repeat this loop until **all four conditions pass**:
 
 ### 3a. Lint
 
-Run the linter across the project. Limit automatic edits to files in scope.
+Run the linter with auto-fix:
 ```
-python util/lint.py --all
+python util/lint.py --all --fix
 ```
 
 Check the output. If the linter reports issues it could not auto-fix, fix them manually. Common issues:
@@ -95,7 +95,7 @@ Re-run lint to confirm it passes cleanly before continuing.
 
 ### 3b. Re-run Code Review (Opus agent)
 
-Review the working tree against the merge base with `git diff --merge-base origin/main`. Include new files listed by `git ls-files --others --exclude-standard` separately. Launch the **code-reviewer** agent again on that complete change to check if your fixes introduced any new issues or if any Critical/Important items remain unresolved.
+Launch the **code-reviewer** agent again on the current diff (`git diff origin/main...HEAD`) to check if your fixes introduced any new issues or if any Critical/Important items remain unresolved.
 
 Fix any newly found Critical or Important issues.
 
@@ -124,8 +124,7 @@ CLAUDE.md makes this **required, not optional** — skipping it is how #1030 shi
 
 **First, decide whether it applies.** Check the changed files for an LLM-affecting surface:
 ```
-git diff --name-only --merge-base origin/main
-git ls-files --others --exclude-standard
+git diff --name-only origin/main...HEAD
 ```
 It applies if the diff touches any of: a `_get_system_prompt()` or prompt fragment, the
 base agent's prompt assembly, `@tool` registration or tool docstrings (the model sees the
@@ -137,9 +136,9 @@ run an eval on a docs-only or CI-only change.
 ```
 python -m gaia.ui.server --port 4200 --host 127.0.0.1     # terminal 1
 gaia eval agent --category <category>                      # terminal 2 — prints the run dir
-gaia eval agent --compare <baseline-dir>/scorecard_<category>.json <run-dir>/scorecard.json
+gaia eval agent --compare tests/fixtures/eval_baselines/gaia-flagship/scorecard_<category>.json <run-dir>/scorecard.json
 ```
-`--compare` only diffs two scorecards; it does not run anything. Select `<baseline-dir>` from `harness_baselines` in [eval/ci_tiers.json](../../eval/ci_tiers.json) using the actual harness and model ID. Check the judge against `eval_model` in `meta.json`. If a matching scorecard is missing, report the comparison as unavailable and leave the gate unresolved. Re-run a lone PASS→FAIL before calling it a regression, and report FAIL→PASS flips as progress. Never hand-author or edit a baseline number; replace it from a newer real CI run.
+`--compare` only diffs two scorecards; it does not run anything. The baseline is a single nightly run (59%, target 80%), so re-run a lone PASS→FAIL before calling it a regression, and report FAIL→PASS flips as progress. Never hand-author or edit a baseline number; replace it from a newer real CI run.
 
 ⚠️ **Run evals SERIALLY — never two at once.** Concurrent runs race-evict each other's
 models on the shared Lemonade backend and produce garbage failures (`ctx_size` errors,
@@ -161,8 +160,6 @@ After completing 3a–3d:
 ---
 
 ## Completion
-
-Verify `git status --short` before reporting readiness. Commit fixes only when the project commit policy allows it. If edits remain uncommitted, name them and explain that a push would omit them.
 
 Report per [CLAUDE.md → How You Communicate](../../CLAUDE.md#how-you-communicate): open
 with one plain sentence on where the branch stands and what the user does next, then the

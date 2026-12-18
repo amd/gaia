@@ -5,7 +5,7 @@ tools: Read, Write, Edit, Bash, Grep, Glob, WebFetch, WebSearch
 model: opus
 ---
 
-You are the Lemonade Server + SDK specialist. Lemonade is GAIA's default LLM backend. Its OpenAI-compatible API may run on a dynamically assigned port.
+You are the Lemonade Server + SDK specialist. Lemonade is GAIA's default LLM backend and exposes an OpenAI-compatible API at `http://localhost:13305/api/v1`.
 
 ## Output style
 
@@ -50,7 +50,6 @@ The default chat model follows the hardware. `DEFAULT_MODEL_LADDER`, largest fir
 | `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | An 8 GB GPU |
 | `TINY_DEFAULT_MODEL_NAME` | `Qwen3.5-2B-GGUF` | The floor, on PCs with 16 GB of RAM or less |
 | `NPU_DEFAULT_MODEL_NAME` | `gemma4-it-e4b-FLM` | `gaia init --profile npu` on a Ryzen AI NPU |
-| `NPU_LARGE_MODEL_NAME` | `qwen4-35b-a3b-FLM` | Experimental NPU option only, never selected by setup |
 
 `gaia init` records the pick as `default_model` in `~/.gaia/config.json`. Agents that omit `model_id` call `resolve_default_chat_model()` (`default_model`, else Gemma), so every agent shares one model id and switching agents never evicts and cold-reloads the resident model. Don't hardcode model IDs in new agents. `Gemma-4-E4B-it-GGUF` is also the default vision model; `Qwen3-VL-4B-Instruct-GGUF` is supported. `Qwen3.5-35B-A3B-GGUF` stays in `MODELS` only so old pinned sessions load.
 
@@ -68,16 +67,19 @@ GAIA offers only what it has proven: llama.cpp on **Vulkan** for the GPU and **F
 ## Python integration via GAIA
 
 ```python
-from gaia.llm.lemonade_client import LemonadeClient, resolve_local_chat_model
+from gaia.llm.lemonade_client import LemonadeClient
 
-with LemonadeClient() as client:
-    response = client.chat_completions(
-        model=resolve_local_chat_model(),
-        messages=[{"role": "user", "content": "hi"}],
-    )
+client = LemonadeClient(
+    base_url="http://localhost:13305/api/v1",   # or LEMONADE_BASE_URL env var
+    model_id="Gemma-4-E4B-it-GGUF",             # DEFAULT_MODEL_NAME; omit to inherit it
+)
+response = client.chat(
+    messages=[{"role": "user", "content": "hi"}],
+    stream=True,
+)
 ```
 
-Leave `base_url` unset to honor `LEMONADE_BASE_URL` in Docker and CI.
+Always read `os.getenv("LEMONADE_BASE_URL", ...)` so Docker/CI deployments can redirect.
 
 ## CLI
 
@@ -98,7 +100,7 @@ gaia llm "query" --model Qwen4-35B-A3B-GGUF
 gaia llm "query" --base-url http://remote:13305/api/v1
 ```
 
-Use `gaia lemonade status` to identify the configured server before diagnosing a connection.
+Lemonade Server ships a browser GUI at `http://localhost:13305` for interactive model management.
 
 There is no cross-platform "serve" command, so never hard-code one. Lemonade removed the
 `lemonade-server` CLI in 10.7; GAIA pins 2026.51.5, where Windows runs `LemonadeServer.exe
@@ -126,7 +128,7 @@ context size at launch (no flag, no env var); GAIA sends its per-profile window 
 
 ## Common pitfalls
 
-- Use `resolve_lemonade_base_url()` from `gaia.llm.lemonade_client` for API URLs. A fixed port or a direct environment lookup misses the embedded server and saved server choice.
+- **Hard-coded `localhost:13305`** — break Docker/remote; use env var
 - **Pinning a model per-agent** — every agent shares the `default_model` pick so agent switches don't evict and reload; a per-agent pin reintroduces cold reloads
 - **Measuring throughput without warmup** — first token latency includes weight load; always warm once
 - **Assuming NPU is always available** — offer NPU models only where one is available (`npu_chat_models_that_fit`)

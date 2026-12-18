@@ -1,4 +1,4 @@
-# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 """Expose GAIA's repository skills to Codex without copying workflow bodies."""
 
