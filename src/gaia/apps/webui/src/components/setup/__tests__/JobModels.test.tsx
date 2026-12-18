@@ -64,13 +64,13 @@ describe('models by job: support labels', () => {
         expect(screen.getByRole('note')).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
     });
 
-    it('tags a model on an untested backend apart from its own Untested tag', () => {
+    it('tags an untested model on an untested backend once, as Untested backend', () => {
         const loom = entry({ id: 'Qwen3-8B-Loom', name: 'Qwen3 8B Loom', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', backend_untested: true, recipe: 'loom' });
         render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
         fireEvent.click(screen.getByText('Show untested models (1)'));
         const row = chat(/Qwen3 8B Loom/).closest('li')!;
         expect(within(row).getByText('Untested backend')).toHaveClass('is-untested-backend');
-        expect(within(row).getByText('Untested')).toHaveClass('is-untested');
+        expect(within(row).queryByText('Untested')).not.toBeInTheDocument();
         expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).not.toHaveTextContent('Untested backend');
     });
 
