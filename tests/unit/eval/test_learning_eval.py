@@ -440,3 +440,18 @@ def test_the_suites_refuse_the_wrong_kind_of_model(tmp_path):
         runner.run_suite("full", binary=tmp_path, repo=REPO)
     with pytest.raises(CaseError, match="unknown case"):
         runner.run_suite("pr", binary=tmp_path, repo=REPO, only=["nope"])
+
+
+def test_a_refused_answer_is_read_from_a_stream_or_a_whole_reply():
+    from gaia.eval.learning.harness import _content
+
+    stream = (
+        b": ping\n\n"
+        b'data: {"choices":[{"delta":{"content":"{\\"lesson\\""}}]}\n\n'
+        b'data: {"choices":[{"delta":{"reasoning_content":"hm"}}]}\n\n'
+        b'data: {"choices":[{"delta":{"content":": null}"}}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    assert _content(stream) == '{"lesson": null}'
+    whole = b'{"choices":[{"message":{"content":"{}"}}]}'
+    assert _content(whole) == "{}"

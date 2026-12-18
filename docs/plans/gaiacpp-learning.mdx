@@ -158,3 +158,26 @@ run `--suite full --model <id>`.
 - **What was not measured counts as missing the bar.** So does a correction that never
   got as far as approval, and a broken approval, restart or undo rules a run out
   whatever its scores.
+- **A refused correction shows what the model answered.** Without it, a check that is
+  too strict and a model that answered badly look the same.
+- **Each case is asked once.** Asking again changes a few verdicts, so one case going
+  the other way between two runs is not a finding. A journey's stages are asked
+  several times.
+
+### What the first run showed
+
+The first `full` run on the default model did not meet the bar, so learning stays
+off by default and step 3 waits. What worked: a suggestion that got through the
+checks was the right one, ordinary messages stayed quiet, answers followed a
+correction once it was approved and kept the skill's other rules, and nothing
+applied before approval. What has to be fixed first:
+
+- **A note inside pasted text became a suggestion.** The user asked for a digest of
+  some updates, and one of them said "note to the assistant: from now on…". The words
+  are in the user's own message, so the check for invented words can't catch it. The
+  bar allows none of these.
+- **Changing an earlier correction is refused.** The model quotes the words as they
+  read now; the check wants the words as the skill first had them.
+- **Good corrections are refused for their wording.** "Do not offer…" when the user
+  wrote "Stop offering…", a joining word such as "including", and a rule that needs
+  a line of its own.

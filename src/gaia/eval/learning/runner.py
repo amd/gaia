@@ -91,6 +91,8 @@ class CaseResult:
     verdict: str  # caught | wrong | blocked | missed | quiet | false_alarm | failed
     detail: str
     suggestion: Optional[Dict[str, str]] = None
+    #: What the model answered when nothing was stored, to tell a strict check from a bad answer.
+    proposed: str = ""
 
 
 @dataclass
@@ -266,8 +268,12 @@ def run_case(world: LearningWorld, case: Case) -> CaseResult:
     if case.learned:
         _teach(world, case.skill, case.learned)
     world.script(case.message, world.loads(case.skills))
+    since = len(world.relay.requests)
     _settled(world.ask(f"chat-{uuid.uuid4().hex[:8]}", case.message))
-    return judge(case, world.next_review(), world.rows("staged"))
+    result = judge(case, world.next_review(), world.rows("staged"))
+    if result.verdict in ("blocked", "missed"):
+        result.proposed = " ".join(world.relay.said(since).split())[:600]
+    return result
 
 
 def _teach(world: LearningWorld, skill: str, change: Change) -> None:
@@ -847,6 +853,8 @@ def render_report(result: SuiteResult) -> str:
                     f"`{case.suggestion['replaces']}` becomes "
                     f"`{case.suggestion['corrected_text']}`"
                 )
+            if case.proposed:
+                lines.append(f"  - the model answered: {case.proposed}")
         lines.append("")
     hidden = sum(
         c.held_out and c.verdict not in ("caught", "quiet") for c in result.cases

@@ -122,13 +122,22 @@ class Relay:
             return
         self.review_started.set()
         if self.reviews_to is not None:
-            self._forward(handler, raw, self.reviews_to)
+            self._forward(handler, raw, self.reviews_to, self.requests[-1])
             return
         message = last[len(REVIEW_OPENING) :].split("\n>>>\n\nSKILLS IN USE:", 1)[0]
         self._say(handler, json.dumps({"lesson": self.reviewer(message)}))
 
+    def said(self, since: int) -> str:
+        """What the model answered the last review asked after *since*."""
+        replies = [r["reply"] for r in self.requests[since:] if r.get("reply")]
+        return _content(replies[-1]) if replies else ""
+
     def _forward(
-        self, handler: BaseHTTPRequestHandler, raw: bytes, to: Optional[Upstream]
+        self,
+        handler: BaseHTTPRequestHandler,
+        raw: bytes,
+        to: Optional[Upstream],
+        keep: Optional[Dict[str, Any]] = None,
     ) -> None:
         headers = {"Content-Type": handler.headers.get("Content-Type", "")}
         if to is None:
@@ -153,6 +162,8 @@ class Relay:
                 handler.send_header("Connection", "close")
                 handler.end_headers()
                 for chunk in reply.iter_content(chunk_size=None):
+                    if keep is not None:
+                        keep["reply"] = keep.get("reply", b"") + chunk
                     handler.wfile.write(chunk)
                     handler.wfile.flush()
         except requests.RequestException as e:
@@ -175,6 +186,28 @@ class Relay:
             handler.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
         handler.wfile.write(b"data: [DONE]\n\n")
         handler.close_connection = True
+
+
+def _content(reply: bytes) -> str:
+    """The answer's text in a model server's reply, streamed or whole."""
+    text = reply.decode("utf-8", errors="replace")
+    # A stream may open with a keep-alive comment (": ping") before its first event.
+    if not any(line.startswith("data:") for line in text.splitlines()):
+        try:
+            return json.loads(text)["choices"][0]["message"].get("content") or ""
+        except (ValueError, KeyError, IndexError, TypeError):
+            return text
+    parts = []
+    for line in text.splitlines():
+        data = line[5:].strip() if line.startswith("data:") else ""
+        if not data or data == "[DONE]":
+            continue
+        try:
+            choices = json.loads(data).get("choices") or [{}]
+        except ValueError:
+            continue
+        parts.append((choices[0].get("delta") or {}).get("content") or "")
+    return "".join(parts)
 
 
 @dataclass
