@@ -2424,7 +2424,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         }
         std::optional<Image> img;
         try {
-            img = Image::fromFile(path);
+            img = Image::fromFile(path).fitWithin();
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }
