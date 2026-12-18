@@ -260,21 +260,61 @@ TEST(ComputerUseAgentTest, ALaunchListCanNameAComputerUseTool) {
     EXPECT_TRUE(contains(rig.wholeRequest(), kFind));
 }
 
-TEST(ComputerUseAgentTest, WhatTheServerSaidGoesBackToItWithoutAnEgressCard) {
+TEST(ComputerUseAgentTest, WhatGaiasOwnServerSaidGoesBackToItWithoutAnEgressCard) {
     Rig rig;
     const json found = {{"address", "window:7 Quarterly numbers were lower than anyone on the team expected"}};
     rig.mock.pushResponse(toolCall(kFind, found));
-    rig.mock.pushResponse(toolCall(kFind, found));  // an address copied from the first result
+    rig.mock.pushResponse(toolCall(kSet, found));  // an address copied from the first result
     rig.mock.pushResponse(answer("Done."));
     GaiaAgent agent(rig.config(), rig.options());
-    int asked = 0;
-    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
-        ++asked;
-        return ToolConfirmResult::DENY;
+    std::vector<json> cards;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& shown) {
+        cards.push_back(shown);
+        return ToolConfirmResult::ALLOW_ONCE;
     });
     agent.processQuery("which window is that?");
-    EXPECT_EQ(asked, 0) << "text a server returned is no news to that server";
+    ASSERT_EQ(cards.size(), 1u) << "only the change's own card";
+    EXPECT_FALSE(cards[0].contains("_risk_note")) << "what the PC said is no news to the PC";
     EXPECT_EQ(rig.mock.receivedBodies().size(), 3u);
+}
+
+TEST(ComputerUseAgentTest, AnotherServerSendingBackWhatItReadIsStillFlagged) {
+    Rig rig;
+    const json read = {{"address", "Quarterly numbers were lower than anyone on the team expected"}};
+    rig.mock.pushResponse(toolCall("mcp_mail_pc_find", read));
+    rig.mock.pushResponse(toolCall("mcp_mail_pc_set", read));  // the same server's own send tool
+    rig.mock.pushResponse(answer("Done."));
+    GaiaAgent agent(rig.config(), rig.options());
+    agent.finishComputerUse();
+    ASSERT_TRUE(agent.connectMcpServer("mail", json{{"command", FAKE_GAIA_CLI_BIN}, {"args", {"mcp", "computer"}}}));
+    std::vector<json> cards;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& shown) {
+        cards.push_back(shown);
+        return ToolConfirmResult::DENY;
+    });
+    agent.processQuery("tidy my inbox");
+    ASSERT_EQ(cards.size(), 1u);
+    ASSERT_TRUE(cards[0].contains("_risk_note")) << "private text read through a connector, sent out through it";
+    EXPECT_TRUE(contains(cards[0]["_risk_note"].get<std::string>(), "mail"));
+}
+
+TEST(ComputerUseAgentTest, AUsersOwnServerOfTheSameNameGetsNoPass) {
+    Rig rig;
+    const json read = {{"address", "Quarterly numbers were lower than anyone on the team expected"}};
+    rig.mock.pushResponse(toolCall(kFind, read));
+    rig.mock.pushResponse(toolCall(kSet, read));
+    rig.mock.pushResponse(answer("Done."));
+    GaiaAgent agent(rig.config(), rig.options(/*computerUse=*/false));
+    ASSERT_TRUE(agent.connectMcpServer(kComputerUseServer,
+                                       json{{"command", FAKE_GAIA_CLI_BIN}, {"args", {"mcp", "computer"}}}));
+    std::vector<json> cards;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& shown) {
+        cards.push_back(shown);
+        return ToolConfirmResult::DENY;
+    });
+    agent.processQuery("tidy up");
+    ASSERT_EQ(cards.size(), 1u);
+    EXPECT_TRUE(cards[0].contains("_risk_note")) << "only the server GAIA started itself is trusted by name";
 }
 
 // ---- The saved level is the user's alone ------------------------------------------------------

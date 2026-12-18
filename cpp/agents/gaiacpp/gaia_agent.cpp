@@ -1380,12 +1380,12 @@ void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
         if (egress::userAskedFor(sent->kind, sent->url, request, tool.name)) return "";
         auto hit = egress_.check(sent->fragments, request, sent->url);
         if (!hit) return "";
-        if (tool.mcpServer) {
-            // What a server said is no news to that server: only text from elsewhere counts.
+        if (computerUseOwn_ && tool.mcpServer && *tool.mcpServer == kComputerUseServer) {
+            // GAIA's own local server sends nothing out, so what it said is no news to it.
             EgressGuard elsewhere;
             for (const auto& call : calls) {
                 const ToolInfo* from = toolRegistry().findTool(call.name);
-                if (from && from->mcpServer && *from->mcpServer == *tool.mcpServer) continue;
+                if (from && from->mcpServer && *from->mcpServer == kComputerUseServer) continue;
                 if (const std::string source = sourceOf(call); !source.empty()) elsewhere.notePrivate(source, call.output);
             }
             hit = elsewhere.check(sent->fragments, request, sent->url);
