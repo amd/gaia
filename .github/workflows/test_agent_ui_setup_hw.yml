@@ -126,7 +126,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '26'
 
       - name: Build the Agent UI and install Chromium
         working-directory: src/gaia/apps/webui

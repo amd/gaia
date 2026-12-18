@@ -1,4 +1,4 @@
-# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+﻿# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 #
 # One phase of one Windows installer journey:
@@ -264,7 +264,7 @@ function Setup-Journey {
     $env:PLAYWRIGHT_BROWSERS_PATH = "$work\playwright-browsers"
     Push-Location "$repo\src\gaia\apps\webui"
     try {
-        # Dependabot writes the Agent UI lockfile with npm 11; the runner's Node 22 ships npm 10.
+        # Dependabot writes the Agent UI lockfile with npm 11; pin npm 11 explicitly so lockfile installs match.
         & npx -y npm@11 ci --ignore-scripts
         if ($LASTEXITCODE -ne 0) { Fail 'npm ci failed in the web UI' }
         & npx playwright install chromium

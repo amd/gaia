@@ -1,7 +1,7 @@
 # Demo/staging container for the GAIA Agent Hub Worker on Railway.
 # Runs `wrangler dev` (Miniflare) with simulated R2 persisted to a volume at
 # /data — NOT a production Cloudflare deployment (see README.md "Deploying").
-FROM node:22-slim
+FROM node:26.15.1-slim
 
 WORKDIR /app
 
