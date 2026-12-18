@@ -383,64 +383,82 @@ std::string readBytes(const std::string& path) {
 }
 }  // namespace
 
-TEST_F(FileToolsTest, FileWrite_AppendingALineStartsItOnANewLine) {
+TEST_F(FileToolsTest, FileWrite_NewLineStartsTheAppendOnANewLine) {
     ToolInfo tool = FileIOTools::fileWrite();
+    const auto appendLine = [&](const std::string& path, const std::string& content) {
+        return tool.callback({{"path", path}, {"content", content}, {"append", true}, {"new_line", true}});
+    };
 
     const std::string bare = writeFile("bare.txt", "alpha");
-    json added = tool.callback({{"path", bare}, {"content", "gamma"}, {"append", true}});
+    json added = appendLine(bare, "gamma");
     ASSERT_FALSE(added.contains("error")) << added.dump();
     EXPECT_EQ(readBytes(bare), "alpha\ngamma");
     EXPECT_EQ(added["line_break_added"], true);
     EXPECT_EQ(added["bytes_written"], 6);
 
     const std::string ended = writeFile("ended.txt", "alpha\n");
-    json plain = tool.callback({{"path", ended}, {"content", "gamma\n"}, {"append", true}});
+    json plain = appendLine(ended, "gamma\n");
     ASSERT_FALSE(plain.contains("error")) << plain.dump();
     EXPECT_EQ(readBytes(ended), "alpha\ngamma\n") << "a file that ends in a line break gets no blank line";
     EXPECT_FALSE(plain.contains("line_break_added"));
 
     const std::string empty = writeFile("empty.txt", "");
-    ASSERT_FALSE(tool.callback({{"path", empty}, {"content", "gamma"}, {"append", true}}).contains("error"));
+    ASSERT_FALSE(appendLine(empty, "gamma").contains("error"));
     EXPECT_EQ(readBytes(empty), "gamma") << "an empty file gets no leading line break";
 
     const std::string crlf = writeFile("crlf.txt", "one\r\ntwo");
-    ASSERT_FALSE(tool.callback({{"path", crlf}, {"content", "three"}, {"append", true}}).contains("error"));
+    ASSERT_FALSE(appendLine(crlf, "three").contains("error"));
     EXPECT_EQ(readBytes(crlf), "one\r\ntwo\r\nthree") << "the break follows the file's own style";
 
     const std::string led = writeFile("led.txt", "alpha");
-    ASSERT_FALSE(tool.callback({{"path", led}, {"content", "\ngamma"}, {"append", true}}).contains("error"));
+    ASSERT_FALSE(appendLine(led, "\ngamma").contains("error"));
     EXPECT_EQ(readBytes(led), "alpha\ngamma") << "content that starts with a break gets no second one";
+
+    const std::string joined = writeFile("joined.txt", "alpha");
+    json exact = tool.callback({{"path", joined}, {"content", "gamma"}, {"append", true}});
+    ASSERT_FALSE(exact.contains("error")) << exact.dump();
+    EXPECT_EQ(readBytes(joined), "alphagamma") << "without new_line an append is byte for byte";
+    EXPECT_FALSE(exact.contains("line_break_added"));
 }
 
 TEST_F(FileToolsTest, FileWrite_AppendedPartsOfALongFileJoinByteForByte) {
-    // The parts split mid-line and mid-word; joined, they must be the file itself.
-    std::string wanted;
-    for (int i = 0; i < 400; ++i) wanted += "def f" + std::to_string(i) + "(x):\n    return x * " + std::to_string(i) + "\n";
-    wanted += "print(f1(2))";
-    const std::vector<size_t> cuts = {0, 1000, 1500, 4321, 9000, wanted.size() - 20, wanted.size()};
-    const std::string path = (tempDir_ / "long.py").string();
     ToolInfo tool = FileIOTools::fileWrite();
-    for (size_t i = 0; i + 1 < cuts.size(); ++i) {
-        const std::string part = wanted.substr(cuts[i], cuts[i + 1] - cuts[i]);
-        json r = tool.callback({{"path", path}, {"content", part}, {"append", i > 0}});
-        ASSERT_FALSE(r.contains("error")) << r.dump();
-        EXPECT_FALSE(r.contains("line_break_added")) << "part " << i;
-    }
-    EXPECT_EQ(readBytes(path), wanted);
+    const auto writeInParts = [&](const std::string& name, const std::string& wanted, const std::vector<size_t>& cuts) {
+        const std::string path = (tempDir_ / name).string();
+        for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+            const std::string part = wanted.substr(cuts[i], cuts[i + 1] - cuts[i]);
+            json r = tool.callback({{"path", path}, {"content", part}, {"append", i > 0}});
+            ASSERT_FALSE(r.contains("error")) << r.dump();
+            EXPECT_FALSE(r.contains("line_break_added")) << name << " part " << i;
+        }
+        EXPECT_EQ(readBytes(path), wanted) << name;
+    };
+
+    // No line break anywhere (minified JSON, base64), split mid-token into four parts.
+    std::string minified = "{\"rows\":[";
+    for (int i = 0; i < 500; ++i) minified += "{\"id\":" + std::to_string(i) + ",\"v\":\"abc\"},";
+    minified += "{}]}";
+    writeInParts("min.json", minified, {0, 3001, 7777, 9876, minified.size()});
+
+    // Lines split mid-line, ending in a part that is a single line with no break.
+    std::string code;
+    for (int i = 0; i < 400; ++i) code += "def f" + std::to_string(i) + "(x):\n    return x * " + std::to_string(i) + "\n";
+    code += "print(f1(2))";
+    writeInParts("long.py", code, {0, 1000, 1500, 4321, code.size() - 6, code.size()});
 }
 
 TEST_F(FileToolsTest, FileWrite_TheAppendCardShowsWhereTheTextLands) {
     const std::string bare = writeFile("card.txt", "first\nalpha");
-    EXPECT_EQ(approvalSummary("file_write", {{"path", bare}, {"content", "gamma"}, {"append", true}}),
+    EXPECT_EQ(approvalSummary("file_write",
+                              {{"path", bare}, {"content", "gamma"}, {"append", true}, {"new_line", true}}),
               bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", bare}, {"content", "gamma"}, {"append", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added to the end of that line:\n    gamma")
+        << "without new_line the join is shown before it is approved";
 
     const std::string crlf = writeFile("card_crlf.txt", "first\r\nalpha\r\n");
     EXPECT_EQ(approvalSummary("file_write", {{"path", crlf}, {"content", "gamma"}, {"append", true}}),
               crlf + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
-
-    EXPECT_EQ(approvalSummary("file_write", {{"path", bare}, {"content", "b\nc"}, {"append", true}}),
-              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added to the end of that line:\n    b\n    c")
-        << "several lines go on as given, and the card says so";
 
     const std::string missing = (tempDir_ / "missing.txt").string();
     EXPECT_EQ(approvalSummary("file_write", {{"path", missing}, {"content", "gamma"}, {"append", true}}),

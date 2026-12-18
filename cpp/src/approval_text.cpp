@@ -157,7 +157,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const bool adds = append != args.end() && append->is_boolean() && append->get<bool>();
         const std::string content = argOf(args, "content");
         if (!adds) return one("path") + "\n\nWhat will be saved:\n" + shownBlock(content);
-        const FileIOTools::AppendLanding landing = FileIOTools::appendLanding(argOf(args, "path"), content);
+        const auto newLine = args.find("new_line");
+        const bool breaks = newLine != args.end() && newLine->is_boolean() && newLine->get<bool>();
+        const FileIOTools::AppendLanding landing = FileIOTools::appendLanding(argOf(args, "path"), content, breaks);
         if (!landing.fileHasText) return one("path") + "\n\nWhat will be added to the end:\n" + shownBlock(content);
         return one("path") + "\n\nThe file ends with:\n" + shownBlock(landing.lastLine) +
                (landing.newLine ? "\n\nWhat will be added on a new line:\n"

@@ -227,11 +227,11 @@ public:
     static ToolInfo fileRead();
 
     /// file_write: Write content to a file (creates parent dirs).
-    /// Args: {"path": string, "content": string, "append"?: bool}
+    /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
     /// Returns: {"success": true, "path": string, "bytes_written": int,
     ///           "content_hash": string, "line_break_added"?: true}
-    /// An append of one line to a file that doesn't end in a line break
-    /// starts it on a new line (see breakBeforeAppend).
+    /// An append adds the content byte for byte; with new_line it first adds
+    /// the line break the file lacks (see breakBeforeAppend).
     /// Rejected with {"error": ..., "stale": true} when the file changed
     /// since it was read.
     /// On error: {"error": string}
@@ -277,11 +277,9 @@ public:
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
 
-    /// The line break file_write's append puts before `content` on a file holding
-    /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text,
-    /// doesn't end in a line break, and `content` is one line that doesn't start
-    /// with one; "" otherwise. Several lines go on as given, so the parts of a
-    /// long file written in turns join byte for byte.
+    /// The line break a new_line append puts before `content` on a file holding
+    /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text
+    /// and neither it ends nor `content` starts with a line break; "" otherwise.
     static std::string breakBeforeAppend(const std::string& existing, const std::string& content);
 
     /// Where an append of `content` to `path` lands, for the approval card.
@@ -290,7 +288,7 @@ public:
         std::string lastLine;      ///< its last line, without the line break
         bool newLine = false;      ///< the content starts on a line of its own
     };
-    static AppendLanding appendLanding(const std::string& path, const std::string& content);
+    static AppendLanding appendLanding(const std::string& path, const std::string& content, bool newLine);
 
 private:
     // Implementation callbacks
