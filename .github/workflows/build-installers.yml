@@ -496,7 +496,13 @@ jobs:
             exit 1
           fi
           DEB=$(find dist-app -maxdepth 1 -name '*.deb' -print -quit)
-          if [ -z "${DEB}" ] || ! dpkg-deb -c "${DEB}" | grep -q 'opt/GAIA/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node$'; then
+          if [ -z "${DEB}" ]; then
+            echo "::error::No .deb in dist-app." >&2
+            exit 1
+          fi
+          # Listed first: grep -q closing the pipe early fails dpkg-deb under pipefail.
+          DEB_FILES=$(dpkg-deb -c "${DEB}")
+          if ! grep -q 'opt/GAIA/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node$' <<<"${DEB_FILES}"; then
             echo "::error::The .deb (${DEB:-none}) does not contain the terminal's pty.node." >&2
             exit 1
           fi
