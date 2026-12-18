@@ -686,6 +686,9 @@ class Computer:
                     f"Values: {', '.join(str(v) for v in spec.values)}."
                 )
             value = match[0]
+        identity = str(provider.identity(address))
+        if _undo_of is not None and identity != _undo_of.target_identity:
+            raise Refused("The original target changed. The new target was left alone.")
         if _undo_of is None:
             self._spend_approval(
                 "set",
@@ -693,7 +696,7 @@ class Computer:
                     "address": address,
                     "property": name,
                     "value": value,
-                    "identity": str(provider.identity(address)),
+                    "identity": identity,
                 },
                 self._set_risk(provider, address, name),
                 f"Changing {name!r} on {address}",
@@ -701,8 +704,16 @@ class Computer:
         shown = (
             (lambda v: f"<text, {len(str(v))} chars>") if spec.typing else (lambda v: v)
         )
-        with self._change_lock:
+        with self._change_lock, provider.bind_target(address, identity):
             old = provider.get(address, name)
+            if _undo_of is not None and not same_value(old, _undo_of.new):
+                raise Refused(
+                    f"{address} {name} changed since GAIA set it. "
+                    "The newer value was left alone."
+                )
+            # The read or another operation holding the lock may have blocked.
+            self._authorize(provider, address, acting=True, typing=spec.typing)
+            self._check_cancelled()
             entry = Entry(
                 "undo" if _undo_of is not None else "set",
                 address,
@@ -711,6 +722,7 @@ class Computer:
                 None,
                 confirmed=False,
                 restorable=spec.restorable and not spec.typing,
+                target_identity=identity,
             )
             try:
                 expected = provider.set(address, name, value)
@@ -769,6 +781,8 @@ class Computer:
             f"{action} on {address}",
         )
         with self._change_lock:
+            self._authorize(provider, address, acting=True, typing=typing)
+            self._check_cancelled()
             entry = Entry("act", address, action, None, None, False, restorable=False)
             try:
                 result = dict(provider.act(address, action, args) or {})
@@ -983,9 +997,10 @@ class Computer:
                     "stopped_at": number,
                     "results": results,
                     "note": (
-                        f"Steps {number} to {len(steps)} did not run."
+                        f"Step {number} failed. Check its effect before retrying. "
+                        f"The remaining {len(steps) - number} step(s) did not run."
                         if number < len(steps)
-                        else "The last step failed."
+                        else "The last step failed. Check its effect before retrying."
                     ),
                 }
             outputs.append(out)

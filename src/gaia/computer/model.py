@@ -11,6 +11,7 @@ never a new verb.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -200,6 +201,10 @@ class Provider:
     def act(self, address: str, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         """Perform an action. Returns ``{"confirmed": bool, ...}`` with what changed."""
         raise NotSupported(f"{type(self).__name__} does not support act.")
+
+    def bind_target(self, address: str, identity: str):
+        """Keep a dynamic resource bound across read, write and verification."""
+        return nullcontext()
 
     def identity(self, address: str) -> str:  # pylint: disable=unused-argument
         """What the resource at *address* is right now, beyond its address.

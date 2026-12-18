@@ -39,6 +39,8 @@ class Entry:
     at: float = 0.0
     #: Position in the journal, set when recorded.
     seq: int = 0
+    # Only used by this live session to avoid restoring a different device.
+    target_identity: str = ""
 
     @property
     def open(self) -> bool:
@@ -96,7 +98,9 @@ class Journal:
         try:
             self._log_path.parent.mkdir(parents=True, exist_ok=True)
             with self._log_path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(asdict(entry), default=str) + "\n")
+                record = asdict(entry)
+                del record["target_identity"]
+                f.write(json.dumps(record, default=str) + "\n")
         except OSError as e:
             # The action log is the user's record of what GAIA did; losing it
             # silently would hide exactly the thing it exists to show.

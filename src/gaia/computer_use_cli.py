@@ -54,7 +54,7 @@ def handle(args) -> int:
 
     try:
         if action == "status":
-            print(f"Computer use: {store.load().value}")
+            print(f"Computer use: {store.read_saved().value}")
             if Gate.locked_off():
                 print(f"  Locked off on this PC by {LOCK_ENV}=off.")
             if not supported():
