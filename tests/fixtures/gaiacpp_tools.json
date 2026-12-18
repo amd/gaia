@@ -4,6 +4,7 @@
     "analyze_image",
     "app_help",
     "bash_execute",
+    "call_tool",
     "check_cli_setup",
     "clear_code_index",
     "create_automation",

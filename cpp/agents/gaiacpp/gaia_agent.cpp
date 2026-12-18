@@ -594,6 +594,10 @@ bool GaiaAgent::mcpSettingsChanged() const {
 }
 
 void GaiaAgent::registerTools() {
+    // A new registration starts a new run: whatever the last run held back is
+    // listed again, and its starting set is picked afresh on its first turn.
+    heldBackTools_.clear();
+    startingSetPicked_ = false;
     std::shared_ptr<Workspace> ws;
     // A read-only command whose every path is a granted file or inside a granted folder.
     std::function<bool(const std::string&)> readStaysInside;
@@ -749,6 +753,7 @@ void GaiaAgent::registerTools() {
     }
     if (options_.visionOff) toolRegistry().setOffNotice("analyze_image", visionOffNotice());
     if (automations_) automations_->registerTools(toolRegistry());
+    toolRegistry().registerTool(callToolTool(toolRegistry()));
     toolRegistry().registerTool(searchToolsTool(
         toolRegistry(),
         [this] {
@@ -1153,6 +1158,42 @@ void GaiaAgent::registerTools() {
                          [ws](const std::string& p) { return ws->checkPath(p); })
                    : std::function<std::string(const std::string&)>()));
         }
+    }
+    // Hold back every tool outside the critical set: it costs no prompt room
+    // until the run's first turn picks it in or the model reaches it through
+    // call_tool. The sent list is then fixed for the run, so the prompt cache
+    // behind it survives every step.
+    {
+        static const std::set<std::string> kCritical = {
+            "bash_execute", "file_read", "file_write", "file_edit", "file_search",
+            "search_tools", "call_tool", "list_skills", "load_skill",
+            "set_loop_state", "update_plan", "delegate_task", "app_help",
+            "get_current_time", "web_search", "web_fetch",
+            "index_document", "query_documents", "list_indexed_documents",
+            "index_codebase", "search_code", "get_index_status", "clear_code_index", "analyze_image",
+            "env_inspect", "get_shell_state", "reset_shell_session", "wait_for_condition",
+            "git_status", "git_diff", "git_log", "git_show",
+            "recall", "remember", "search_past_conversations",
+            "update_memory", "forget", "forget_everything",
+            "list_automations",
+        };
+        // A switch that was turned off comes out of the critical set with its
+        // notice: listed-but-refused would name tools the run may not use.
+        static const std::set<std::string> kDocumentsOff = {
+            "index_document", "query_documents", "list_indexed_documents",
+            "index_codebase", "search_code", "get_index_status", "clear_code_index",
+        };
+        // Only the built-in tools registered above are held back. Tools added
+        // later (a user's MCP servers, skill tools) stay listed on purpose:
+        // they are registered once, before the first turn, so the sent list is
+        // still fixed for the run, and a server the user configured is the
+        // point of configuring it.
+        for (const auto& [name, tool] : toolRegistry().allTools()) {
+            if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
+            if (options_.documentsOff && kDocumentsOff.count(name)) continue;
+            if (toolRegistry().setListed(name, false)) heldBackTools_.push_back(name);
+        }
+        rebuildSystemPrompt();
     }
 }
 
@@ -1958,6 +1999,19 @@ void GaiaAgent::onTurnStart() {
         ++turnCount_;
         pendingGuardRemovals_.clear();
     }
+    // Pick the run's starting set once, from its first request, before anything
+    // rebuilds the prompt for this turn. Later turns never re-pick: a tool the
+    // run finds mid-task is reached through call_tool, so the sent list (and
+    // the prompt cache behind it) cannot change under a long task.
+    if (!startingSetPicked_) {
+        startingSetPicked_ = true;
+        const auto picked = startingToolSet(toolRegistry(), turnRequest());
+        for (const auto& name : picked) {
+            heldBackTools_.erase(std::remove(heldBackTools_.begin(), heldBackTools_.end(), name),
+                                 heldBackTools_.end());
+        }
+        if (!picked.empty()) rebuildSystemPrompt();
+    }
     {
         std::lock_guard<std::mutex> lock(egressMu_);
         egress_.reset();
@@ -2016,7 +2070,17 @@ void GaiaAgent::onTurnStart() {
         if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
             on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
-        if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != on) toolRegistry().setEnabled(name, on);
+        // Listed follows the same decision, except for a held-back tool: the tier
+        // switching it on must not list it mid-run, or the sent list changes under
+        // the prompt cache. A held-back tool the run picked is no longer held back.
+        const bool heldBack =
+            std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
+        const bool wantListed = on && !heldBack;
+        if (toolRegistry().hasTool(name) &&
+            (toolRegistry().isEnabled(name) != on || toolRegistry().isListed(name) != wantListed)) {
+            toolRegistry().setEnabled(name, on);
+            toolRegistry().setListed(name, wantListed);
+        }
     }
     // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.
     const bool learn = learningAllowed();
