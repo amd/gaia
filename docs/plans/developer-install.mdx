@@ -1,0 +1,242 @@
+---
+title: Developer Install Plan
+description: The easiest way for a developer to get the gaia and gaiacode terminal apps on Windows, Linux and macOS — what exists, what was measured, the gaps, and which distribution channels to add first
+---
+
+# Developer Install Plan
+
+<Note>
+**Status:** Scoping. Nothing here is built yet except two doc corrections that ship with this page.
+**Scope:** the terminal apps a developer starts from a shell: `gaia` (the CLI), `gaia-cli` (the Terminal UI), `gaia-agent` and `gaiacpp` (the two agent programs), and `gaiacode` (the native coding agent, arriving through [#8788](https://github.com/amd/gaia/pull/8788), [#8795](https://github.com/amd/gaia/pull/8795) and [#8808](https://github.com/amd/gaia/pull/8808)). The desktop app's installers are covered by the [Desktop Installer Plan](/plans/desktop-installer).
+</Note>
+
+## The short version
+
+The one-line installer is already the right front door. On a clean machine it put `gaia`, `gaia-cli`, `gaia-agent` and `gaiacpp` on disk in 11 to 16 seconds with no admin rights, no Python and no model download, on Windows 11, Ubuntu 24.04 and Fedora 44.
+
+```powershell
+irm https://amd-gaia.ai/install.ps1 | iex
+```
+
+```bash
+curl -fsSL https://amd-gaia.ai/install.sh | sh
+```
+
+What stands between that and "trivially usable":
+
+1. **`gaiacode` is in no build, no release and no installer.** It exists only as a name in the harness table.
+2. **Nothing is signed.** Every Windows binary is unsigned, the macOS package is unsigned, and the `.deb` and `.rpm` carry no signature.
+3. **You cannot install less than everything.** A developer who wants only the coding agent still downloads the Python CLI and the Python agent, about 450 MB.
+4. **Arm PCs get a terminal with no agent.** No agent is built for Windows on Arm or Linux on Arm.
+5. **No package manager installs the terminal apps and keeps them updated**: no winget, Scoop, Homebrew, or apt or dnf repository. The npm route that the docs offer installs a terminal two minor versions old that stalls at its first check, because it installs no `gaia`.
+6. **A pipeline has no supported path.** On Linux the install lands, but a non-interactive shell does not find `gaia` on `PATH`.
+
+The plan: keep the one-liner as the command developers are told, make it carry `gaiacode` and a component choice, publish one archive per platform that every other channel can point at, then add a setup action, winget and a Homebrew tap. Signing needs credentials only the maintainer can obtain.
+
+The Linux command needs curl, which the Ubuntu base image used here did not have; it was added as root before the timed run. The script also accepts wget, and that path was not run.
+
+## What was run, and where
+
+Everything marked **Ran** was run on one Windows 11 Pro x64 PC on 2026-11-29 against release v0.27.0. Timings are from a fast home connection and are wall-clock for the install command only.
+
+| Sandbox | How it was made clean |
+|---|---|
+| Windows 11 x64, Windows PowerShell 5.1 | The live `install.ps1`, with `USERPROFILE` pointed at an empty folder and the one line naming the user `PATH` registry key pointed at a scratch key. Files and `PATH` handling are real; the developer's own profile was untouched |
+| Ubuntu 24.04 | A new WSL distro imported from Canonical's `ubuntu-base` root filesystem: no curl, no Python, no sudo. A fresh non-root user per test |
+| Fedora 44 | A new WSL distro imported from Fedora's container base image. A fresh non-root user per test |
+
+**Not run, read from the scripts and workflows only:** macOS on either architecture, Windows on Arm, Linux on Arm, and Arch. Windows on Arm was approximated by re-running the installer with the architecture reported as ARM64, which shows what it downloads and skips but not whether the result runs. No model was downloaded and no agent turn was made, so "time to first answer" was not measured; the measurements stop at the first setup screen.
+
+## What exists today
+
+### Ways to get `gaia` in a terminal
+
+| Route | Installs | Where | Admin | Measured |
+|---|---|---|---|---|
+| One-line installer | `gaia`, `gaia-mcp`, `gaia-cli`, `gaia-agent`, `gaiacpp` | `~/.gaia/bin` (Linux and macOS also `~/.gaia/core`); user `PATH` | No | **Ran.** Windows 11.4 s, 446 MB. Ubuntu 14.1 s, 488 MB. Fedora 16.2 s, 488 MB |
+| One-liner with `GAIA_CLI_ONLY=1` (Linux and macOS only) | `gaia`, `gaia-mcp` | `~/.gaia` | No | **Ran** on Ubuntu: 6.0 s, 254 MB |
+| One-liner with `GAIA_RELEASE_TAG=v0.27.0-rc24` | The same five, all from that candidate | `~/.gaia` | No | **Ran** on Ubuntu: 20.0 s; `gaia`, `gaia-cli` and `gaiacpp` reported the candidate's version, and the agent was the one frozen on that candidate |
+| Terminal `.deb` | `gaia`, `gaia-cli`, `gaia-agent`, `gaiacpp` | `/usr/bin`, `/usr/lib/gaia` | Yes | **Ran** on Ubuntu: 7.5 s download, 5.8 s install, about 500 MB on disk; `gaia`, `gaia-cli` and `gaiacpp` answered `--version` for a fresh user |
+| Terminal `.rpm` | The same four | `/usr/bin`, `/usr/lib/gaia` | Yes | **Ran** on Fedora: 10.9 s download, 20.9 s install, the same payload; `gaia`, `gaia-cli` and `gaiacpp` answered `--version` for a fresh user |
+| Windows setup (`gaia-<version>-win-x64-setup.exe`) | Desktop app, terminal, or both | `%LOCALAPPDATA%\Programs\gaia-tui` | No | Read. Silent with `/S /COMPONENTS=tui` |
+| macOS `.pkg` (arm64, x64) | `gaia`, `gaia-cli`, `gaia-agent`, `gaiacpp` (arm64 only) | `/usr/local/bin`, `/usr/local/lib/gaia` | Yes | Read |
+| PyPI (`uv tool install amd-gaia`) | `gaia`, `gaia-mcp` only | uv's tool folder | No | **Ran** on Ubuntu: 2.8 s once uv was there, 197 MB. No terminal UI and no agent program |
+| npm (`npx @amd-gaia/gaia`) | `gaia-agent`, and a `gaia-cli` from release 0.25.0 | `~/.gaia/agents`, `~/.gaia/npm-cache` | No | **Ran** on Ubuntu: downloads 212 MB, then stops at "Background service not running" because no `gaia` is installed. Nothing lands on `PATH` |
+| From source | Whatever you build | The checkout | No | Read. Needs Go for the terminal, Python for `gaia`, CMake and a C++17 compiler for `gaiacpp` |
+
+### What the one-liner leaves behind
+
+Each point says where it was run, or that it was read.
+
+- **Updating** is re-running the same command (**ran**, Ubuntu), or `/update` inside the Terminal UI (read). A re-run with nothing new took 16.8 s, as long as a first install; a second re-run, on the pinned candidate, showed all four files being downloaded again.
+- **Pinning** is `GAIA_RELEASE_TAG` (**ran**, Ubuntu). A bad value (`0.27.0` without the `v`) stops before anything installs and says what a valid tag looks like.
+- **Uninstalling** is `gaia uninstall --purge --yes` (**ran**, Ubuntu): 1.6 s. It removed `~/.gaia/bin`, `~/.gaia/core` and the line the installer added to `.bashrc`, and left a 12 KB `~/.gaia` holding a token file and an empty folder.
+- **`PATH`**: Windows writes the user `PATH` and tells you to open a new terminal (**ran**); it also updates the session that ran it (read). Linux appends one line to `.bashrc` (**ran**, Ubuntu and Fedora). A zsh user gets `.zshrc`, a macOS bash user `.bash_profile` or `.profile`, and a fish user a printed hint and no edit (read).
+- **Start-up cost** (**ran**, all three): `gaiacpp --version` answers in well under a second, `gaia-cli --version` in 0.5 to 3.6 s, the frozen `gaia --version` in 0.8 to 4.6 s. On Fedora and Windows the slow figure was the first run after install.
+- **First launch of `gaia-cli`** (**ran**, Ubuntu) checks the agent, the model server and the model, then asks where chat should run before anything downloads: a local model (about 6 GB), or a cloud model through an API key ("downloads under 1 GB"). The `--use-claude` flag's help says it skips that setup and starts no local server (read; not run).
+
+### How the binaries are built and delivered
+
+Read from the workflows; the asset list was checked against the published v0.27.0 release.
+
+| Binary | Windows x64 | Windows Arm | Linux x64 | Linux Arm | macOS Apple silicon | macOS Intel | Comes from |
+|---|---|---|---|---|---|---|---|
+| `gaia-cli` | Yes | Yes | Yes | Yes | Yes | Yes | GitHub release, `gaia-cli-<os>-<arch>` |
+| `gaia` | Yes | Runs the x64 build | Yes | Yes | Yes | Yes | GitHub release, `gaia-core-<platform>.tar.gz` |
+| `gaia-agent` | Yes | No | Yes | No | Yes | Yes | The download server, on its own version |
+| `gaiacpp` | Yes | No | Yes | No | Yes | No | GitHub release, `gaiacpp-<os>-<arch>` |
+| `gaiacode` | No | No | No | No | No | No | Nothing yet |
+
+Every download is checked against a SHA-256 published beside it, and that is the only check: no binary carries a signature. The Linux Arm and macOS Intel builds of `gaia` are allowed to fail without failing a release, so a release may ship without them.
+
+If the download server is unreachable, the one-liner still installs `gaia`, `gaia-cli` and `gaiacpp` from GitHub, warns that the Python agent was skipped, and finishes. If GitHub is unreachable, nothing installs. Two environment variables, `GAIA_RELEASES_URL` and `GAIA_HUB_BASE_URL`, point the installer at a mirror; neither is documented.
+
+### What `gaiacode` needs to ship the same way
+
+Today `gaiacode` appears in the harness table as known but not runnable, and nowhere else. Shipping it beside `gaiacpp` means adding it to each place `gaiacpp` is named:
+
+- the build matrix and release-asset list (`build_agents.yml`, `publish.yml`, the release-asset checks)
+- a checksum file on the release, or a shared one for both native agents
+- both one-line installers
+- the `.deb`, `.rpm`, `.pkg` and Windows setup payloads
+- the fetch-and-verify code the daemon and both apps use to find a native agent
+- the harness table, once it is runnable
+
+## Gaps
+
+### By platform
+
+| Platform | What is missing or wrong |
+|---|---|
+| Windows x64 | Every `.exe` is unsigned. The one-liner's downloads carry no "downloaded from the internet" mark, so they ran here without a SmartScreen prompt; the setup `.exe` fetched by a browser does get one. No winget, Scoop or other package-manager entry |
+| Windows on Arm | The installer finishes and says to run `gaia-cli`, which then opens with no agent: no `gaia-agent` and no `gaiacpp` are built. `gaia` itself is the x64 build under emulation |
+| Linux x64 | Works once curl or wget is present; a minimal Ubuntu has neither. Packages are unsigned and sit on a release page, not in a repository, so `apt upgrade` and `dnf upgrade` never see a new version. Nothing for Arch |
+| Linux on Arm | `gaia` and `gaia-cli` install; no agent is built, so there is nothing to chat with. No package |
+| macOS Apple silicon | Read only. The `.pkg` is unsigned, so Gatekeeper blocks a double-click until the user allows it in System Settings. The one-liner's files come through curl; whether they run unprompted on a current macOS was not tested here |
+| macOS Intel | Read only. No `gaiacpp`. The `gaia` and `gaia-agent` builds are best-effort |
+
+### By what a developer is trying to do
+
+| Goal | Today |
+|---|---|
+| Only the coding agent, with a cloud key or a model server already running | No such install. The smallest working set is everything (446 to 488 MB). No local model is forced: setup offers a cloud provider, and `--use-claude` skips setup. The cloud providers that setup offers are routed through the local model server, so that server is still installed |
+| Terminal apps without the desktop app | The one-liner, the `.deb`, the `.rpm` and the `.pkg` already do this. On Windows it is a component choice in the setup |
+| Offline or air-gapped | The Windows setup, the `.deb`, the `.rpm` and the `.pkg` carry everything and install without a network; the one-liner does not. It can be pointed at a mirror, but nothing says how to build one |
+| No admin rights | The one-liner and the Windows setup need none. The `.deb`, `.rpm` and `.pkg` do |
+| Update | Re-run the one-liner or use `/update`, which also fetches and installs the newer `.deb`, `.rpm`, `.pkg` or Windows setup (read). `apt upgrade` and `dnf upgrade` never see a new version |
+| Pin a version, or try a release candidate | `GAIA_RELEASE_TAG` works. The install guide named it without showing how to set it; the Quickstart now shows both shells |
+| Uninstall | `gaia uninstall --purge` for the one-liner; the package manager for packages. A macOS `.pkg` is removed by hand |
+| Shell completion | `gaia-cli completion` exists and is not documented anywhere. `gaia` has none |
+| CI | On Linux the files install, but a non-interactive shell does not read `.bashrc`, so `gaia` is not found until the job adds `~/.gaia/bin` to `PATH` itself (**ran**, Ubuntu; Fedora's login shell did find it). On Windows the installing session finds it and later steps need the folder added (read). No setup action |
+| Container | No image. The [container plan](/plans/docker-containers) has not started and assumes a pip install |
+| Bare `gaia` opens the Terminal UI | Today bare `gaia` starts the desktop app's backend on port 4200. Changing that is separate work already under way |
+| Bare `gaiacode` | No binary to start |
+
+### Docs that disagreed with what ships
+
+The first three were corrected together with this page; the last two are open.
+
+- The Quickstart told one-liner users to install uv first and to run `gaia init --profile minimal` next. The installer needs no Python and its own closing message says to open `gaia-cli`.
+- The Quickstart's second tab was labelled Linux; the script also installs on macOS.
+- The Terminal UI guide said the macOS and Linux packages carry only the binaries and that first launch installs the `gaia` command. The `.deb` and `.rpm` both install `/usr/bin/gaia` (**ran**); the macOS builder stages the same payload (read).
+- The CLI reference, the GAIA agent guide and the email guide tell readers to get `gaia-cli` through `npx @amd-gaia/gaia`. That route currently dead-ends. Left for the work item below, because the fix is a decision about the npm package, not a wording change.
+- `gaia uninstall --venv` is still documented though no current install has a venv. Left as a follow-up.
+
+## Distribution channels
+
+Requirements below were read from each channel's own documentation on 2026-11-29. Where a page could not be fetched the point is marked unverified.
+
+| Channel | Carries prebuilt binaries | Signing it demands | Review and upkeep | Verdict |
+|---|---|---|---|---|
+| One-line installer and GitHub Releases | Yes, already | None | None; already in the release workflow | **Keep as the primary route** |
+| One archive per platform on the release | Yes | None | One packaging step | **Add first.** Every channel below needs a single URL and hash per platform |
+| winget | Yes: a zip of portable executables, each with its own command name. `gaia.exe` needs its `_internal` folder beside it, so the manifest must put the install folder on `PATH` (`ArchiveBinariesDependOnPath`) instead of linking each program | None stated; submissions are virus-scanned and an unresolved detection is a rejection | A pull request per version, automated checks then a moderator; a command-line tool or a workflow action can open it. Delay not documented | **Add.** Ships on Windows 11, so it is the one Windows command with no script to trust |
+| Scoop, own bucket | Yes | None | No review; a version check in the manifest updates it | **Add.** Cheap, no admin, and the fallback while a winget submission is in review |
+| Scoop main or extras | Yes | None | Main expects a well-known tool and stable releases only | Later, once the bucket has users |
+| Chocolatey | Yes | None stated; checksums required | Every version passes automated checks and a human moderator | Skip. winget and Scoop cover the same developers with less upkeep |
+| Homebrew tap | Yes | None for a tap. Since Homebrew 6 a tap must be trusted; the full `owner/tap/name` form trusts just that one item | No review. A token for the tap repository; release tooling can bump it | **Add.** One command for Apple silicon and Linux x64, the two platforms with every program built; the formula should refuse the others until an agent exists there. Whether Homebrew marks a tap's downloads as quarantined is unverified, so an unsigned macOS binary is a risk here |
+| Homebrew core | No: must build from source | n/a | Notability thresholds, tripled for a self-submission | Skip. A source build of five programs in three languages is not realistic |
+| Homebrew cask | Yes | Must pass Gatekeeper, so signed and notarized | Review; command-line tools are steered to core | Skip until signing exists |
+| apt and dnf repositories | Yes | A PGP key for the repository | Static files on any web host; the download server's storage would do. dnf specifics are unverified | Later. Real value (updates through the system) but needs a signing key and a publish step. The plain `.deb` and `.rpm` stay |
+| AUR `-bin` package | Yes | None | No review; an action can push each version | Later, low cost. The only Arch route |
+| Nix | A flake in the repository: yes. nixpkgs prefers a source build and needs a maintainer | None | None for a flake | Later, if asked for |
+| Snap | Yes | n/a | A tool that reads and writes your files needs classic confinement, which is a manual review | Skip |
+| Flatpak | Flathub does not accept console software | n/a | n/a | Skip. The standing decision that the Fedora desktop app ships as a self-built `.flatpak` is unaffected |
+| npm | Yes, through per-platform optional packages; install scripts are now blocked by default in three of the four common clients | Publishing by workflow identity | Automated | **Fix or stop documenting.** Today's package fetches at run time, ships a stale terminal and no `gaia` |
+| PyPI, `pipx`, `uv tool` | Wheels can carry a binary, but the default limit is 100 MB per file and the frozen `gaia` alone is larger | Publishing by workflow identity | Automated | Keep for the SDK only, which is the standing decision |
+| `go install` | Only the Terminal UI, built from source; cannot deliver the agents | n/a | n/a | Skip |
+| `cargo binstall` style | Only through a hand-written manifest | n/a | n/a | Skip |
+| Container image | Yes | None | A build step and a registry; images start private and are made public once | Later. Useful for pipelines once a headless coding run exists |
+| Dev container feature | A script that runs the one-liner at image build | None | Published to a registry by an action; packages are made public by hand | Later, cheap |
+| Setup action for CI | A wrapper that downloads, caches and adds to `PATH` | None | A public repository with one `action.yml`; listing is immediate | **Add.** Fixes the pipeline `PATH` gap and gives version pinning in one line |
+
+### Signing
+
+- **Windows.** A signature removes the unknown-publisher warning on the setup `.exe` and lowers the odds of a virus-scanner false positive blocking a winget submission. Microsoft's managed signing service is open to organizations in the United States, Canada, the EU, the UK and several other countries, and starts at about ten dollars a month; identity validation takes from a day to several weeks. A free foundation-run service for open-source projects exists, but the publisher shown is the foundation, not AMD.
+- **macOS.** A Developer ID signature and notarization are what a double-clicked `.pkg` and any Homebrew cask need. That is an Apple Developer Program membership and credentials in the release workflow, where the secrets are already wired but empty. Whether a bare command-line binary can be notarized without a wrapping archive is unverified.
+- **Linux.** One PGP key, needed only when a repository is added.
+
+## Recommendation
+
+### The command to tell developers
+
+Unchanged, on every OS, and the same line whether the developer wants `gaia` or `gaiacode`:
+
+| OS | Command |
+|---|---|
+| Windows | `irm https://amd-gaia.ai/install.ps1 \| iex` |
+| Linux, macOS | `curl -fsSL https://amd-gaia.ai/install.sh \| sh` |
+
+It already meets the target of under a minute before any model download. Once the work below lands it also puts `gaiacode` on `PATH`, and model setup stays where it is now: the first screen of the app.
+
+### Channels to add first
+
+In the order they can land:
+
+1. **A setup action**, because pipelines are where the coding agent's headless mode will be used, there is no path today, and it needs no review.
+2. **winget**, because it is already on every Windows 11 PC and needs no script to be piped into a shell.
+3. **A Homebrew tap**, because one formula covers Apple silicon and Linux x64 and updates with `brew upgrade`.
+
+A Scoop bucket rides along with winget at almost no cost.
+
+### What to stop documenting
+
+- `npx @amd-gaia/gaia` as a way to get the terminal, until the package tracks the release.
+- `gaia uninstall --venv`, and uv as a prerequisite of the one-liner.
+
+### Work items, in order
+
+Each is sized to be one issue.
+
+| # | Item | Cost | Depends on |
+|---|---|---|---|
+| 1 | Build `gaiacode` for Windows x64, Linux x64 and macOS Apple silicon and attach it to the release with a checksum | Small: a second entry in the native agent's build matrix and asset list | The three `gaiacode` PRs merging |
+| 2 | One-line installers install `gaiacode` | Small: a copy of the `gaiacpp` step in each script, with the same tests | 1 |
+| 3 | Component choice in the one-liner (for example terminal apps without the Python agent, or the coding agent alone), on both OSes; today only `GAIA_CLI_ONLY` exists and only on Linux and macOS | Medium. The Terminal UI must start without the pieces left out, which today it does not: it needs `gaia` for its background service | A decision on what `gaiacode` needs at run time |
+| 4 | Skip files that are already current on a re-run | Small | None |
+| 4a | Both installers add their folder to the pipeline's path file when one is set (`GITHUB_PATH`), and print the folder for other pipelines | Small. Closes the CI `PATH` gap without a new repository | None |
+| 4b | `/update` recognises an install a package manager owns and hands the update to it, as it already does for the `.deb`, `.rpm`, `.pkg` and Windows setup. The one-liner, which today detects none of these and would put a second copy in `~/.gaia/bin`, says so and stops | Small to medium | None; needed before 8, 9 and 10 |
+| 5 | One archive per platform on the release (`gaia-terminal-<os>-<arch>`), holding every terminal binary, with one checksum file | Small: a packaging step after the existing builds | None; add `gaiacode` when 1 lands |
+| 6 | Document mirrors and offline installs: the two URL variables and how to lay out a mirror from the archive | Small, docs and one test | 5 |
+| 7 | A setup action: download, verify, cache, add to `PATH`, accept a version | Small. Needs a new public repository | 5 |
+| 8 | winget manifest and a release step that opens the update. Test that `gaia` starts from a winget install before submitting | Medium: first submission is manual and reviewed; later ones are automated with a token | 4b, 5. Better after 11 |
+| 9 | Scoop bucket | Small. Needs a new public repository | 4b, 5 |
+| 10 | Homebrew tap and a release step that bumps it | Small to medium. Needs a new public repository and a token | 4b, 5. macOS risk until 12 |
+| 11 | Sign Windows binaries and the setup | Medium in the workflow | The maintainer obtaining a signing identity |
+| 12 | Sign and notarize the macOS binaries and `.pkg` | Medium in the workflow | The maintainer obtaining Apple credentials |
+| 13 | Arm builds of an agent, starting with `gaiacpp` and `gaiacode` on Linux on Arm and Windows on Arm | Medium: new build targets and runners. Until then, make the installer say plainly that there is no agent for this PC | A decision that Arm is worth proving; nothing is offered there until it is |
+| 14 | Make the npm package track the release and install `gaia`, or retire it as an install route | Medium to fix, small to retire | A decision |
+| 15 | Shell completion: document `gaia-cli completion` and have the installers offer to set it up | Small | None |
+| 16 | apt and dnf repositories on the download server's storage | Medium | A PGP key; 5 |
+| 17 | AUR `-bin` package, dev container feature, container image | Small each | 5; the image also wants a headless coding run |
+
+Items 1 and 2 are the minimum for `gaiacode` to be installable at all, and they wait on the three open PRs. Item 5 unblocks every channel after it. Items 7, 9 and 10 each need a new public repository, 8 a reviewed submission, and 11, 12 and 16 credentials only the maintainer can obtain.
+
+## What could not be tested here
+
+- macOS, on either architecture: no Mac was available. Everything about Gatekeeper and about the one-liner on macOS is read from the script, the workflows and the vendor's documentation.
+- Real Arm hardware, Windows or Linux.
+- Arch Linux.
+- A first answer from a model, local or cloud.
+- A fresh Windows account or Windows Sandbox: the Windows run used a scratch profile folder inside an existing account, so it does not show what a brand-new account's SmartScreen or policy settings would do.
+- Any package-manager submission. The channel requirements are from documentation, not from a submitted manifest.
