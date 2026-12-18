@@ -151,6 +151,8 @@ def unload(base: str, model: str) -> None:
 def measure(base: str, binary: str, model: str, home: str) -> Dict[str, Any]:
     """One cold first turn and one decode run of ``binary`` on ``model``."""
     # Unloading drops every cached prompt; /stats never counts the reload.
+    # /stats holds only a run's last request, so both prompts must answer in one model call;
+    # a second call reads warm, and cold_numbers refuses it.
     unload(base, model)
     first = _run(binary, model, FIRST_TURN_PROMPT, home)
     cold = _request(base, "GET", "/stats")

@@ -735,9 +735,11 @@ jobs:
   gaiacpp-release-compare:
     name: gaiacpp against the last release
     needs: [eval-gate, lanes]
+    # Release and RC tags only: the nightly and weekly runs share a scarce pool.
     if: >-
       !cancelled() && needs.eval-gate.result == 'success' &&
-      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success'
+      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag'
     concurrency:
       group: ${{ github.workflow }}-release-compare-${{ github.ref }}
       cancel-in-progress: false

@@ -317,7 +317,7 @@ git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 
 ### gaiacpp against the last release
 
-Every flagship eval run also compares the gaiacpp built from the tagged commit with the
+Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
 last final release's, on the same runner, for each model on the default ladder
 (`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
 prompt cache, then write a longer reply. The job fails when this build's first-turn

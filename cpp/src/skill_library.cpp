@@ -664,6 +664,12 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
            "terminal app.";
 }
 
+bool SkillLibrary::needsWithheldTool(const Skill& skill) const {
+    // Listed, it would only cost a failed load.
+    return registry_ && std::any_of(skill.gaia.toolsRequired.begin(), skill.gaia.toolsRequired.end(),
+                                    [this](const std::string& tool) { return registry_->isWithheld(tool); });
+}
+
 std::string SkillLibrary::renderPrompt() const {
     std::ostringstream out;
     bool any = false;
@@ -672,11 +678,7 @@ std::string SkillLibrary::renderPrompt() const {
             return r.label == skill.root && r.listed;
         });
         if (!listed) continue;
-        // A skill needing a tool this model is not offered would only cost a failed load.
-        if (registry_ && std::any_of(skill.gaia.toolsRequired.begin(), skill.gaia.toolsRequired.end(),
-                                     [this](const std::string& tool) { return registry_->isWithheld(tool); })) {
-            continue;
-        }
+        if (needsWithheldTool(skill)) continue;
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
@@ -746,6 +748,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
+            if (needsWithheldTool(s)) continue;
             items.push_back({{"name", name},
                              {"description", s.description},
                              {"root", s.root},

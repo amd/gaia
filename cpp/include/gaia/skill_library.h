@@ -194,6 +194,8 @@ private:
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
     std::string toolsNotice(const Skill& skill) const;
+    /// Whether the skill needs a tool this model is not offered; such a skill is never listed.
+    bool needsWithheldTool(const Skill& skill) const;
 
     const ToolRegistry* registry_ = nullptr;  // owned by the agent that owns this library
 

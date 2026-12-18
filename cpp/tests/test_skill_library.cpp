@@ -172,6 +172,9 @@ TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
     const std::string prompt = lib.renderPrompt();
     EXPECT_EQ(prompt.find("image-gen"), std::string::npos) << prompt;
     EXPECT_NE(prompt.find("- notes: Needs remember."), std::string::npos) << prompt;
+    const json listed = reg.executeTool("list_skills", json::object())["skills"];
+    ASSERT_EQ(listed.size(), 1u) << listed.dump();
+    EXPECT_EQ(listed[0]["name"], "notes");
 }
 
 TEST(SkillLibraryTest, NoSkillsMeansNoCatalog) {
