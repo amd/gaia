@@ -6,7 +6,9 @@ The scriptable counterpart of ``claude -p``. stdout carries only the answer
 (``--output-format text``), one JSON object (``--output-format json``), or one
 JSON line per step then the final record (``--output-format stream-json``);
 progress, logs and failure reasons go to stderr. The exit code is 0 when the
-turn succeeded and 1 otherwise. ``--quiet`` drops the stderr trace entirely.
+turn succeeded and 1 otherwise. ``--quiet`` drops the stderr trace; a failure
+still prints its one line there. The Python agent's stream-json step lines cover
+its tool calls; model-call and review steps are gaiacpp's.
 """
 
 from __future__ import annotations
@@ -274,14 +276,13 @@ def _describe(exc: BaseException) -> str:
 
 
 def _emit_failure(
-    output_format: str,
-    message: str,
-    code: int = 1,
-    kind: str = "setup",
-    *,
-    quiet: bool = False,
+    output_format: str, message: str, code: int = 1, kind: str = "setup"
 ) -> int:
-    """Report a run that never produced a turn, in the shape stdout promises."""
+    """Report a run that never produced a turn, in the shape stdout promises.
+
+    The stderr line prints even under ``--quiet``: quiet drops the trace, never
+    the reason a run failed.
+    """
     message = _cli(message)
     if output_format in ("json", "stream-json"):
         print(
@@ -297,9 +298,8 @@ def _emit_failure(
                 ensure_ascii=False,
             )
         )
-    if not quiet:
-        prefix = "" if message.startswith("gaia -p") else "gaia -p: "
-        print(f"❌ {prefix}{message}", file=sys.stderr)
+    prefix = "" if message.startswith("gaia -p") else "gaia -p: "
+    print(f"❌ {prefix}{message}", file=sys.stderr)
     return code
 
 
@@ -336,7 +336,6 @@ def run(
             output_format,
             "--time-limit can't be combined with --attempts yet. Drop one of them.",
             code=2,
-            quiet=quiet,
         )
     route = settings = None
     try:
@@ -377,13 +376,9 @@ def run(
                     _explain_routed(settings, route, record["error"]) or record["error"]
                 )
     except KeyboardInterrupt:
-        return _emit_failure(
-            output_format, "interrupted", code=130, kind="cancelled", quiet=quiet
-        )
+        return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except PrintModeError as exc:
-        return _emit_failure(
-            output_format, str(exc), code=exc.code, kind=exc.kind, quiet=quiet
-        )
+        return _emit_failure(output_format, str(exc), code=exc.code, kind=exc.kind)
     except Exception as exc:  # noqa: BLE001 - CLI boundary: report, never a traceback
         # DEBUG, not INFO: the console handler prints INFO, traceback and all.
         log.debug("gaia -p failed", exc_info=True)
@@ -391,7 +386,6 @@ def run(
             output_format,
             _explain_routed(settings, route, exc) or _describe(exc),
             kind=failure_kind(exc),
-            quiet=quiet,
         )
 
     if output_format in ("json", "stream-json"):
@@ -403,11 +397,10 @@ def run(
         # answer or its answer is the error, which stderr says once below.
         print(record["result"])
     if record["is_error"]:
-        if not quiet:
-            ended = f"the turn ended with status '{record['status']}'"
-            error = record.get("error")
-            detail = f": {error}" if error and error != ended else ""
-            print(f"❌ gaia -p: {ended}{detail}", file=sys.stderr)
+        ended = f"the turn ended with status '{record['status']}'"
+        error = record.get("error")
+        detail = f": {error}" if error and error != ended else ""
+        print(f"❌ gaia -p: {ended}{detail}", file=sys.stderr)
         return 1
     return 0
 
@@ -827,38 +820,94 @@ def require_service_runs_python() -> None:
         )
 
 
+def _clipped_args(args: Any) -> str:
+    """A tool call's arguments for a step line: enough to see, not a whole file body."""
+    text = json.dumps(args, ensure_ascii=False, default=str)
+    return text if len(text) <= 300 else text[:300] + "..."
+
+
+def _step_line(
+    step: int,
+    name: str,
+    args: Any,
+    ok: bool,
+    result_text: str,
+    wall_s: float,
+    error: Optional[str] = None,
+) -> Dict[str, Any]:
+    """One stream-json step line, shaped like gaiacpp's step-log lines."""
+    line: Dict[str, Any] = {
+        "schema": "gaiacpp.step/1",
+        "kind": "tool",
+        "step": step,
+        "name": name,
+        "args": _clipped_args(args),
+        "wall_s": round(wall_s, 3),
+        "ok": ok,
+        "result_chars": len(result_text),
+    }
+    if error:
+        line["error"] = error[:600]
+    return line
+
+
+def _result_text(result: Any) -> str:
+    return (
+        result
+        if isinstance(result, str)
+        else json.dumps(result, ensure_ascii=False, default=str)
+    )
+
+
 def _install_step_stream(agent: Any) -> None:
     """Stream one JSON line per tool call to stdout, in gaiacpp's step shape.
 
     Wraps the agent's tool execution for this turn only: the line is written
-    after the call returns, so a caller reading the stream sees progress and
-    kept partial results before the final record, exactly as the native
-    step log lines read. The call itself is unchanged.
+    after the call returns (or raises), so a caller reading the stream sees
+    progress and kept partial results before the final record, exactly as the
+    native step log lines read. The call itself is unchanged. This agent
+    emits tool steps only; its model-call and review steps stay internal.
     """
     original = agent._execute_tool
     counter = {"step": 0}
 
     def streamed(tool_name: str, tool_args: Dict[str, Any]) -> Any:
-        result = original(tool_name, tool_args)
+        started = time.time()
+        try:
+            result = original(tool_name, tool_args)
+        except Exception as exc:
+            counter["step"] += 1
+            print(
+                json.dumps(
+                    _step_line(
+                        counter["step"],
+                        tool_name,
+                        tool_args,
+                        False,
+                        "",
+                        time.time() - started,
+                        error=str(exc),
+                    ),
+                    ensure_ascii=False,
+                    default=str,
+                ),
+                flush=True,
+            )
+            raise
         counter["step"] += 1
-        text = (
-            json.dumps(result, ensure_ascii=False, default=str)
-            if not isinstance(result, str)
-            else result
-        )
+        text = _result_text(result)
+        ok = not (isinstance(result, dict) and result.get("status") == "error")
         print(
             json.dumps(
-                {
-                    "schema": "gaiacpp.step/1",
-                    "kind": "tool",
-                    "step": counter["step"],
-                    "name": tool_name,
-                    "args": tool_args,
-                    "ok": not (
-                        isinstance(result, dict) and result.get("status") == "error"
-                    ),
-                    "result_chars": len(text),
-                },
+                _step_line(
+                    counter["step"],
+                    tool_name,
+                    tool_args,
+                    ok,
+                    text,
+                    time.time() - started,
+                    error=None if ok else text,
+                ),
                 ensure_ascii=False,
                 default=str,
             ),
@@ -919,6 +968,8 @@ def _run_turn(
             disallowed_tools=disallowed_tools,
             no_web=no_web,
             no_skills=no_skills,
+            quiet=quiet,
+            stream_steps=stream_steps,
         )
     detected_base_url = _start_server(model, base_url)
 
@@ -942,14 +993,10 @@ def _run_turn(
         agent, disallowed_tools, no_web=no_web, no_skills=no_skills
     )
     configure_console(agent.console, skip_permissions, full_access)
-    if quiet:
-        # The turn's own tracing goes through this console; quieting it keeps
-        # stderr to failures, matching what --quiet promises a caller.
-        agent.console.silence_final_answer = True
     if stream_steps:
         _install_step_stream(agent)
     agent.no_one_to_ask = True  # one shot: a question would go unanswered
-    if full_access:
+    if full_access and not quiet:
         _warn_full_access()
     agent._ensure_tool_loader_reset()  # pylint: disable=protected-access
 
@@ -1101,11 +1148,15 @@ def _relay_turn(
     disallowed_tools: Sequence[str] = (),
     no_web: bool = False,
     no_skills: bool = False,
+    quiet: bool = False,
+    stream_steps: bool = False,
 ) -> Dict[str, Any]:
     """Run the turn on the GAIA agent's own binary, through the daemon.
 
     The agent applies this run's flags to this run alone: it is a one-shot,
-    so no chat on the same service inherits a permission override.
+    so no chat on the same service inherits a permission override. Progress
+    renders into buffers this path discards, so ``quiet`` needs nothing here;
+    ``stream_steps`` writes its step lines to stdout as tool events arrive.
     """
     import io
 
@@ -1120,11 +1171,55 @@ def _relay_turn(
             "point GAIA itself at that server with `gaia lemonade connect <its "
             "address>`."
         )
-    if full_access:
+    if full_access and not quiet:
         _warn_full_access()
 
     cwd = os.getcwd()
-    renderer = ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
+    if stream_steps:
+
+        class _StepRenderer(ConsoleRenderer):
+            """The daemon's events as step lines, written to stdout as they land."""
+
+            def __init__(self, **kwargs: Any) -> None:
+                super().__init__(**kwargs)
+                self._step = 0
+                self._pending: Dict[str, Any] = {}
+
+            def _on_tool_call(self, event: Dict[str, Any]) -> None:
+                self._pending[event.get("tool", "unknown")] = (
+                    time.time(),
+                    event.get("args") or {},
+                )
+                super()._on_tool_call(event)
+
+            def _on_tool_result(self, event: Dict[str, Any]) -> None:
+                name = event.get("tool", "unknown")
+                started, args = self._pending.pop(name, (None, {}))
+                data = event.get("data")
+                text = _result_text(data)
+                ok = not (isinstance(data, dict) and data.get("status") == "error")
+                self._step += 1
+                print(
+                    json.dumps(
+                        _step_line(
+                            self._step,
+                            name,
+                            args,
+                            ok,
+                            text,
+                            time.time() - started if started else 0.0,
+                            error=None if ok else text,
+                        ),
+                        ensure_ascii=False,
+                        default=str,
+                    ),
+                    flush=True,
+                )
+                super()._on_tool_result(event)
+
+        renderer = _StepRenderer(out=io.StringIO(), err=io.StringIO())
+    else:
+        renderer = ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
     started = time.time()
     outcome = run_query(
         "gaia",
