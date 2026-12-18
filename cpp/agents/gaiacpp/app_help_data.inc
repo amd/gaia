@@ -2008,7 +2008,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models \342\200\272 Switching models and providers, loading and the model pill",
      "The run-mode chip in the composer lists the same models under **Local**,\n"
-         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified**, **Untested** or **Experimental** tag on each local model and\n"
+         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified**, **Untested** or **Experimental** tag on each local model\n"
+         "(**Untested backend** in place of **Untested** for one on a backend GAIA hasn't tested) and\n"
          "the verified ones first among those to download. It fits the window and scrolls\n"
          "inside. While GAIA is answering, a mode or model you pick there applies to your\n"
          "next message. On most PCs, a local\n"
