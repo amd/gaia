@@ -107,12 +107,12 @@ seen. Do it the way a person would, not a script.
 ## Where things live (for pointing users at the right place)
 
 **Code:**
-- In-core agent framework: `src/gaia/agents/` — `base/`, `tools/`, `code_index/`, `registry.py`
-- Packaged agents: `hub/agents/<id>/python/` — `gaia` (the flagship), `chat` (its base
-  class), and `email`. The one reference agent package `gaia agent init` mirrors is
-  `tests/fixtures/agents/hello-world/`.
-  Per-task capabilities (coding, data exploration, document briefs, …) are skills under
-  `hub/skills/`.
+- Agent framework: `src/gaia/agents/` — `base/`, `tools/`, `registry.py`. The code index lives in `src/gaia/code_index/`.
+- GAIA ships one agent. Its Python harness lives in `hub/agents/gaia/python/gaiapy/`
+  (`agent.py` and its base in `chat_agent.py`). The native harness lives in `cpp/`.
+  The example for `gaia agent init` is `tests/fixtures/agents/hello-world/`.
+- Per-task capabilities such as sending email are skills under `hub/skills/`
+  (see `hub/skills/send-email/`).
 - CLI: `src/gaia/cli.py` · MCP: `src/gaia/mcp/` · LLM backends: `src/gaia/llm/` (+ `providers/`)
 - RAG: `src/gaia/rag/` · Audio: `src/gaia/audio/` · Eval: `src/gaia/eval/` · API: `src/gaia/api/`
 - Agent SDK: `src/gaia/chat/` (`AgentSDK`) · Agent UI: `src/gaia/ui/` (backend), `src/gaia/apps/webui/` (frontend)

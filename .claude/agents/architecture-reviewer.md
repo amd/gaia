@@ -54,7 +54,7 @@ Severity, the nit budget, and length caps come from [`REVIEW.md`](../../REVIEW.m
 - **Architectural impact** — High / Medium / Low, with one-line rationale
 - **Dependency direction** — clean / violates upward or circular
 - **Layering** — correct layer? Could it be pushed down for more reuse?
-- **Consistency** — matches the shape of existing hub agent packages (`hub/agents/gaia/`, `email/`)?
+- **Consistency** — does the change follow the flagship package layout in `hub/agents/gaia/`?
 - **Breaking changes** — surface area affected, migration path
 - **Recommendations** — concrete refactors with file paths
 
@@ -65,6 +65,6 @@ Severity, the nit budget, and length caps come from [`REVIEW.md`](../../REVIEW.m
 - **`Agent` subclass with wrong MRO** — `Agent` precedes the tool mixins; a state mixin like `MemoryMixin` may precede `Agent` (see `ChatAgent`). Mixins lazy-init since `Agent.__init__` doesn't call `super()`
 - **Importing `gaia.cli` from a library module** — upward dependency
 - **Duplicated tool logic** — should be a mixin
-- **Hard-coded `http://localhost:13305`** — use `os.getenv("LEMONADE_BASE_URL", ...)` so Docker/CI can override
+- Use `resolve_lemonade_base_url()` from `gaia.llm.lemonade_client` for API URLs. A fixed port or a direct environment lookup misses the embedded server and saved server choice.
 
 Good architecture enables change. Flag anything that makes future changes harder.
