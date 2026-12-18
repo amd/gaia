@@ -1059,6 +1059,65 @@ TEST(LemonadeClientReplyLimits, AStreamThatNeverStopsGrowingEndsAtTheSizeLimit) 
     EXPECT_LE(tokens * tokenEvent("more").size(), (2u << 20));
 }
 
+namespace {
+/// One streamed delta that begins tool call number `index` with complete arguments.
+std::string toolCallEvent(int index) {
+    return "data: " +
+           json{{"choices",
+                 json::array({{{"delta",
+                                {{"tool_calls",
+                                  json::array({{{"index", index},
+                                                {"id", "call_" + std::to_string(index)},
+                                                {"type", "function"},
+                                                {"function",
+                                                 {{"name", "add"},
+                                                  {"arguments", "{\"a\":" + std::to_string(index) + "}"}}}}})}}}}})}}
+               .dump() +
+           "\n\n";
+}
+}  // namespace
+
+TEST(LemonadeClientReplyLimits, AStreamThatKeepsBeginningToolCallsIsCutOffAtTheCallCap) {
+    // A looping model: one more tool call every 20 ms, for as long as anyone reads (#10968).
+    PiecewiseServer server("text/event-stream", [](int step) { return Piece{20, toolCallEvent(step)}; });
+    LemonadeClient client(server.baseUrl());
+    client.setMaxToolCallsPerReply(48);
+    std::vector<ToolCall> calls;
+    bool flood = false;
+    const Outcome out = runFor(server, 30000, [&] {
+        try {
+            client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, calls, 60);
+        } catch (const ToolCallFlood& e) {
+            flood = true;
+            EXPECT_EQ(e.limit, 48u);
+            EXPECT_NE(std::string(e.what()).find("more than 48 tool calls"), std::string::npos) << e.what();
+            EXPECT_NE(std::string(e.what()).find("none of them ran"), std::string::npos) << e.what();
+        }
+    });
+
+    EXPECT_TRUE(out.ended);
+    EXPECT_TRUE(flood) << out.error;
+    EXPECT_TRUE(calls.empty()) << "a cut-off reply hands back no calls to run";
+    EXPECT_LT(out.tookMs, 5000) << "the stream was read past the 49th call";
+}
+
+TEST(LemonadeClientReplyLimits, WithoutACallCapEveryStreamedToolCallIsKept) {
+    PiecewiseServer server("text/event-stream", [](int step) -> std::optional<Piece> {
+        if (step < 60) return Piece{0, toolCallEvent(step)};
+        if (step == 60) return Piece{0, "data: [DONE]\n\n"};
+        return std::nullopt;
+    });
+    LemonadeClient client(server.baseUrl());
+    EXPECT_EQ(client.maxToolCallsPerReply(), 0u);
+    std::vector<ToolCall> calls;
+    const Outcome out = runFor(server, 30000, [&] {
+        client.chatCompletionsStreaming(kRequest, [](const std::string&) {}, calls, 60);
+    });
+
+    EXPECT_EQ(out.error, "");
+    EXPECT_EQ(calls.size(), 60u);
+}
+
 TEST(LemonadeClientReplyLimits, AReplyBodyThatNeverEndsIsCutOffAtTheTimeLimit) {
     const std::string burst(32 * 1024, ' ');
     PiecewiseServer server("application/json", [&](int) { return Piece{20, burst}; });
