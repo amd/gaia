@@ -379,9 +379,11 @@ def _fetch_vision_models(entry: Dict[str, Any]) -> Optional[frozenset[str]]:
         except cloud_keys.CloudKeyError:
             key = None
         if not key:
-            key = (
-                os.environ.get(f"LEMONADE_{entry['id'].upper()}_API_KEY") or ""
-            ).strip() or None
+            try:
+                env_name = cloud_keys.env_var_for(entry["id"])
+            except cloud_keys.CloudKeyError:
+                env_name = None
+            key = (os.environ.get(env_name) or "").strip() or None if env_name else None
         if key:
             headers[entry["auth_header_name"]] = f"{entry['auth_header_prefix']}{key}"
 

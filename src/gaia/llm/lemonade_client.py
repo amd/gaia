@@ -849,7 +849,8 @@ def vision_reader(
     catalog entry carries the ``vision`` label (cloud, or downloaded local) —
     or, for a user-added cloud provider whose catalog entry omits ``vision``,
     the provider's upstream ``/models`` metadata reports vision — the active
-    chat model reads images directly so it isn't evicted. Otherwise falls back to :func:`resolve_default_vision_model`, a loaded vision model
+    chat model reads images directly so it isn't evicted. Otherwise falls back to
+    :func:`resolve_default_vision_model`, a loaded vision model
     first (:func:`resident_vision_model`), and a downloaded tested model when
     the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry that
     says ``downloaded: false`` refuses, as in the VLM client; a catalog that
