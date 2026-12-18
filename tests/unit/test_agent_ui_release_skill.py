@@ -53,7 +53,7 @@ def test_gaiacpp_changes_count_as_the_agent():
     ]
     assert scope.surfaces_for(files) == ["agent"]
     assert scope.classify("fix", scope.surfaces_for(files))[0] == "P1"
-    assert scope.surfaces_for(["cpp/tests/test_gaiacpp_cli.cpp"]) == []
+    assert scope.surfaces_for(["cpp/tests/test_example.cpp"]) == []
 
 
 def test_electron_shell_wins_over_the_webui_folder():
