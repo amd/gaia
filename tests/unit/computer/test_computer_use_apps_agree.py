@@ -68,3 +68,19 @@ def test_the_terminal_app_calls_the_same_chat_models_too_small():
     )
     assert set(listed) == compact
     assert len(listed) == len(set(listed))
+
+
+def test_nothing_that_ships_is_built_with_the_test_credential_tag():
+    # Only a build with this tag can be pointed at a throwaway credential entry.
+    tag = "computerusetest"
+    shipped = [REPO / ".github", REPO / "scripts", REPO / "installer", REPO / "util"]
+    named = [
+        str(path.relative_to(REPO))
+        for folder in shipped
+        if folder.is_dir()
+        for path in folder.rglob("*")
+        if path.is_file()
+        and path.suffix not in {".png", ".ico", ".icns", ".exe", ".zip"}
+        and tag in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert named == []
