@@ -44,10 +44,9 @@ def test_queued_runs_wait_instead_of_being_cancelled(lane):
     assert (
         concurrency["cancel-in-progress"] is False
     ), f"{lane} cancels the running or queued run when a newer push arrives"
-    assert concurrency["queue"] == "max", (
-        f"{lane} has no FIFO queue, so a queued run is dropped when the "
-        "next run for the same ref arrives"
-    )
+    # No queue: max: running every superseded push would put the head commit
+    # behind every stale one on a pool the issue already calls saturated.
+    assert "queue" not in concurrency, f"{lane} queues every superseded run"
 
 
 @pytest.mark.parametrize("lane", LANES)

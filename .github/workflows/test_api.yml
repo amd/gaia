@@ -103,7 +103,6 @@ concurrency:
   # push to the same ref, while different refs keep separate groups.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: false
-  queue: max
 
 permissions:
   contents: read
