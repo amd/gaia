@@ -199,9 +199,10 @@ def _is_local(lemonade: Dict[str, Any]) -> bool:
 
 def _known_chat_models(capacity=None, listed=None) -> List[str]:
     """GAIA's chat models, with its NPU ones on a PC whose NPU holds them.
-    *listed* is the ids Lemonade lists."""
+    *listed* is the ids Lemonade lists. An experimental one follows the ladder."""
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        EXPERIMENTAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
         OPTIONAL_CHAT_MODELS,
         npu_chat_models_that_fit,
@@ -209,7 +210,8 @@ def _known_chat_models(capacity=None, listed=None) -> List[str]:
 
     npu = npu_chat_models_that_fit(capacity, listed) if capacity is not None else []
     return [
-        *DEFAULT_MODEL_LADDER,
+        *(m for m in DEFAULT_MODEL_LADDER if m not in EXPERIMENTAL_CHAT_MODELS),
+        *(m for m in DEFAULT_MODEL_LADDER if m in EXPERIMENTAL_CHAT_MODELS),
         *npu,
         *OPTIONAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
@@ -422,7 +424,7 @@ def _catalog(
         is_embedding_model_id,
         remaining_download_gb,
     )
-    from gaia.llm.backend_support import recipe_untested
+    from gaia.llm.backend_support import model_experimental, recipe_untested
     from gaia.llm.custom_models import list_custom_models
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
@@ -569,6 +571,8 @@ def _catalog(
                 "support": None if is_image else model_choice.support_label(model_id),
                 # Its engine isn't one GAIA has tested; separate from ``support``.
                 "backend_untested": entry is not None and recipe_untested(entry),
+                # Tagged Experimental with a crash warning; never setup's own pick.
+                "experimental": model_experimental(model_id),
                 "reads_images": model_choice.reads_images(model_id),
                 # An image model already on the server, offered beside SDXL-Turbo.
                 "image_choice": is_image

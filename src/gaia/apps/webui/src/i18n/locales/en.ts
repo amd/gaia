@@ -2459,6 +2459,8 @@ export const enMessages = {
     'setup.label.verified': 'Verified',
     'setup.label.untested': 'Untested',
     'setup.label.untestedBackend': 'Untested backend',
+    'setup.label.experimental': 'Experimental',
+    'setup.label.experimentalWarning': 'Experimental: may crash. If chat stops, switch to Qwen4 35B A3B.',
     'setup.job.chat': 'Chat',
     'setup.job.verifiedNote': 'Verified models are tested by GAIA on PCs like this one.',
     'setup.job.untestedNote': 'Untested models are used at your own risk. They may run, but tools, documents or images might not work well.',

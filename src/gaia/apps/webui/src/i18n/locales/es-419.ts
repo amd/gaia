@@ -2412,6 +2412,8 @@ const messages: Messages = {
     'setup.label.verified': 'Verificado',
     'setup.label.untested': 'Sin probar',
     'setup.label.untestedBackend': 'Backend sin probar',
+    'setup.label.experimental': 'Experimental',
+    'setup.label.experimentalWarning': 'Experimental: puede fallar. Si el chat se detiene, cambia a Qwen4 35B A3B.',
     'setup.job.chat': 'Chat',
     'setup.job.verifiedNote': 'Los modelos verificados están probados por GAIA en PCs como esta.',
     'setup.job.untestedNote': 'Los modelos sin probar se usan bajo tu propio riesgo. Pueden funcionar, pero las herramientas, los documentos o las imágenes podrían no funcionar bien.',

@@ -113,6 +113,8 @@ export interface SetupCatalogEntry {
     support: 'verified' | 'untested' | null;
     /** Runs on a Lemonade backend GAIA hasn't tested; separate from `support`. */
     backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental, never setup's own pick. */
+    experimental?: boolean;
     /** GAIA reads images with this model itself, so no second model loads. */
     reads_images: boolean;
     /** Lemonade labels it `vision`; GAIA may not have tested it for reading images. */

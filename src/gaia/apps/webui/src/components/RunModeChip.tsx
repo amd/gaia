@@ -709,7 +709,7 @@ export function RunModeChip() {
                                             </span>
                                             <span className="popover-item-body is-inline">
                                                 <span className="popover-item-title is-model">{modelName}</span>
-                                                {!provider.remote && <SupportTag support={m.support} />}
+                                                {!provider.remote && <SupportTag support={m.support} experimental={!!m.experimental} />}
                                                 <UntestedBackendTag show={!provider.remote && !!m.backend_untested} />
                                                 {!provider.remote && m.size_gb ? (
                                                     <span className="popover-item-meta"><bdi dir="ltr">{m.size_gb} GB</bdi></span>

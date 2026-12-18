@@ -38,6 +38,17 @@ def recipe_untested(entry: Dict[str, Any]) -> bool:
     )
 
 
+def model_experimental(model_id: Optional[str]) -> bool:
+    """True for a model every picker tags Experimental and setup never picks on
+    its own (``EXPERIMENTAL_CHAT_MODELS``). The TUI mirrors the set under a drift test.
+    """
+    from gaia.llm.lemonade_client import EXPERIMENTAL_CHAT_MODELS, _model_ids_match
+
+    return bool(model_id) and any(
+        _model_ids_match(m, model_id) for m in EXPERIMENTAL_CHAT_MODELS
+    )
+
+
 def llamacpp_backend_untested(name: Optional[str]) -> bool:
     """True for a llama.cpp backend (``rocm``, ``cpu``...) GAIA hasn't tested."""
     from gaia.config import GaiaConfig

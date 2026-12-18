@@ -254,7 +254,7 @@ a chat model updates the jobs that depend on it:
 
 | Job | What you choose |
 |---|---|
-| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. A model too big for this PC isn't listed, unless it is already your chat model |
+| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |
 | Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read |
 | Documents and memory | The embedding model |
 | Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |
@@ -371,7 +371,8 @@ downloads in progress, which also show in the sidebar while they run.
 
 The **Default chat model** list offers the same models as the **Models** list on
 that page: NPU builds GAIA hasn't tested stay out unless one is already your chat
-model, and a model on a backend GAIA hasn't tested is tagged **Untested backend**.
+model, a model on a backend GAIA hasn't tested is tagged **Untested backend**, and
+Qwen4 35B A3B on Loom is tagged **Experimental**.
 
 </Accordion>
 

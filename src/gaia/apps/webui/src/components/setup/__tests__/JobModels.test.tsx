@@ -74,6 +74,20 @@ describe('models by job: support labels', () => {
         expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).not.toHaveTextContent('Untested backend');
     });
 
+    it('tags Qwen4 on Loom Experimental in place of Verified, with a crash warning, and never recommends it', () => {
+        const loom = entry({ id: 'Qwen4-35B-A3B-Loom', name: 'Qwen4 35B A3B on Loom', recipe: 'loom', experimental: true });
+        render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
+        const row = chat(/Qwen4 35B A3B on Loom/).closest('li')!;
+        expect(within(row).getByText('Experimental')).toHaveClass('is-experimental');
+        expect(row).not.toHaveTextContent('Verified');
+        expect(row).not.toHaveTextContent('Recommended for this PC');
+        expect(within(row).getByRole('note')).toHaveTextContent('Experimental: may crash. If chat stops, switch to Qwen4 35B A3B.');
+        // The model setup picked keeps its own Verified tag and no warning.
+        const pick = chat(/Qwen3\.6-35B-A3B/).closest('li')!;
+        expect(pick).toHaveTextContent('Verified');
+        expect(pick).not.toHaveTextContent('Experimental');
+    });
+
     it('opens the untested models when the chat model already is one', () => {
         const mine = entry({ id: 'my-model', name: 'My own model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true });
         render(<Harness plan={plan([mine, GEMMA_CHAT, EMBED])} />);

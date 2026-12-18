@@ -451,8 +451,7 @@ def resolve_init_chat_model(
 
 def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
     """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
-    the ladder picks Qwen4 now, on llama.cpp or Loom; else None, which keeps
-    Qwen3.6.
+    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
 
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
@@ -3206,6 +3205,8 @@ class InitCommand:
             self._print_error(message)
             self.events.emit("error", model=failed, message=message)
             return False
+        # No ladder pick needs an engine install today (Loom is experimental,
+        # so only a user's choice); kept for an engine a future pick needs.
         ruled_out = {failed: why}
         model_id, skipped, capacity = recommend_default_chat_model(
             client, ruled_out=ruled_out

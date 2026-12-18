@@ -33,6 +33,13 @@ func RecipeUntested(m Model) bool {
 // UntestedBackendTag is the Agent UI's tag for such a model (setup.label.untestedBackend).
 const UntestedBackendTag = "Untested backend"
 
+// ExperimentalTag and ExperimentalWarning are the Agent UI's setup.label.experimental
+// and setup.label.experimentalWarning: a model offered that may crash.
+const (
+	ExperimentalTag     = "Experimental"
+	ExperimentalWarning = "Experimental: may crash. If chat stops, switch to Qwen4 35B A3B."
+)
+
 // BackendUntested reports a row whose model runs on an engine GAIA hasn't
 // tested. A recommendation is a model GAIA's evals cover, such as Qwen4's Loom
 // build, so it is tested on its own engine.

@@ -188,6 +188,8 @@ class LoadedModelInfo(BaseModel):
     # requested | launch | lemonade_default; None for remote/NPU/unknown.
     backend_source: Optional[str] = None
     ctx_size: Optional[int] = None
+    # Tagged Experimental, with a warning that it may crash.
+    experimental: bool = False
 
 
 class BackendOption(BaseModel):

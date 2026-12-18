@@ -6,6 +6,7 @@ import { useT } from '../../i18n/useT';
 import { measuredText, modelFacts, RANK_NOTES } from '../../utils/modelList.core';
 import { isDownloading } from '../modelMeta';
 import { NpuNotReady } from '../setup/NpuNotReady';
+import { ExperimentalWarning } from '../ExperimentalTag';
 import { SupportTag } from '../SupportTag';
 import { UntestedBackendTag } from '../UntestedBackendTag';
 import { formatPrice } from './cloudPrice';
@@ -43,7 +44,7 @@ export function ModelRow({ model: m, label, current, remote, busy, onUse, onDown
                     {m.state === 'loaded' && <span className="model-badge is-loaded">{t('settings.model.loaded')}</span>}
                     {m.fits === true && m.available !== false && !m.tight && <span className="model-badge is-fit">{t('settings.model.fits')}</span>}
                     {m.fits === true && m.available !== false && m.tight && <span className="model-badge is-tight" title={t('setup.models.warn.tight')}>{t('settings.model.tight')}</span>}
-                    {!remote && <SupportTag support={m.support} />}
+                    {!remote && <SupportTag support={m.support} experimental={!!m.experimental} />}
                     <UntestedBackendTag show={!remote && !!m.backend_untested} />
                     {m.custom && <span className="model-badge is-custom">{t('settings.model.custom')}</span>}
                     {!!m.size_gb && <bdi dir="ltr" className="model-badge is-size">{m.size_gb} GB</bdi>}
@@ -60,6 +61,7 @@ export function ModelRow({ model: m, label, current, remote, busy, onUse, onDown
                     )}
                 </div>
                 {remote && m.price && <span className="model-row-meta">{formatPrice(m.price, t)}</span>}
+                <ExperimentalWarning show={!remote && !!m.experimental} className="model-row-meta is-warning" />
                 {m.placement?.warning && <span className="model-row-meta is-warning" role="alert"><bdi>{m.placement.warning}</bdi></span>}
                 {m.npu_problems?.length ? (
                     <NpuNotReady problems={m.npu_problems} disabled={busy !== null} onRecheck={onNpuRecheck} id={`npu-problems-${m.id}`} />
