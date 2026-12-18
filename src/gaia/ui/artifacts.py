@@ -99,12 +99,35 @@ def stamp_of(path: Path) -> Optional[Stamp]:
     return st.st_mtime_ns, st.st_size
 
 
+def _written_keys(db: ChatDatabase, session_id: str) -> set:
+    """Every file the chat's turns changed, as :func:`_key` keys.
+
+    A snapshot taken before a change that hasn't happened, or never did, is
+    not a write: a script run snapshots files it may leave alone.
+    """
+    from ._chat_helpers import active_turn_written_files
+
+    keys = set()
+    for answer in db.get_turn_summaries(session_id):
+        for f in answer["summary"].get("files") or []:
+            keys.add(_key(f["path"]))
+    for turn in file_snapshots.list_turns(session_id):
+        for f in turn["files"]:
+            if f["change"] in ("created", "edited"):
+                keys.add(_key(f["path"]))
+    keys.update(_key(path) for path in active_turn_written_files(session_id))
+    return keys
+
+
 def _recorded_documents(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
     """The documents this chat wrote that are still on disk, newest first."""
+    written = _written_keys(db, session_id)
     items = []
     for out in session_outputs.list_outputs(db, session_id)["items"]:
         path = out.get("path")
         if out["kind"] != "file" or not path or out.get("change") == "deleted":
+            continue
+        if _key(path) not in written:
             continue
         kind = kind_of(path)
         # Undoing a later edit leaves the earlier version on disk: still a document.
@@ -132,8 +155,9 @@ def _granted_folders(db: ChatDatabase, session_id: str) -> List[str]:
     return [entry["path"] for entry in scope["folders"]]
 
 
-#: Windows reparse tags that redirect a path: symbolic links and junctions.
-_LINK_REPARSE_TAGS = frozenset({0xA000000C, 0xA0000003})
+#: Set in every Windows reparse tag that redirects to another name: symbolic
+#: links, junctions, WSL links. Cloud-file placeholders don't carry it.
+_NAME_SURROGATE_BIT = 0x20000000
 
 
 def _is_link(path: str) -> bool:
@@ -144,7 +168,7 @@ def _is_link(path: str) -> bool:
         logger.debug("Treating %s as a link: %s", path, e)
         return True
     return stat.S_ISLNK(st.st_mode) or (
-        getattr(st, "st_reparse_tag", 0) in _LINK_REPARSE_TAGS
+        getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE_BIT
     )
 
 

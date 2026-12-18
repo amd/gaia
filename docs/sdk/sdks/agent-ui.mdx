@@ -1978,7 +1978,9 @@ agent at once, so they take effect on its next step.
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
     (**413**, over 1 MB) and `not_text` (**415**). A document the chat wrote
     opens wherever it is, including outside its folders (Full access, or a write
-    allowed for this chat alone). `outside` means the file is neither under the
+    allowed for this chat alone), and stays open after a folder is taken away
+    from the chat. A file counts once the chat changed it: a finished write, or
+    a turn that ended with the file changed. `outside` means the file is neither under the
     document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a folder this chat
     was given, and a folder on its path is a link or junction, which could now
     point somewhere other than where the chat wrote.
