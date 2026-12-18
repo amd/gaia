@@ -762,6 +762,12 @@ struct UnreadableLlmReply : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
 
+/// Tool calls one reply may carry; the rest are dropped and the model told so.
+constexpr size_t kMaxToolCallsPerReply = 24;
+/// A streamed reply that begins more than this many is a model repeating itself: it is cut off
+/// there instead of being read to the token limit, and asked again.
+constexpr size_t kMaxStreamedToolCallsPerReply = 2 * kMaxToolCallsPerReply;
+
 /// The whole reply limit went by with no answer. Sent again, the request would end the same way.
 struct ReplyLimitReached : std::runtime_error {
     ReplyLimitReached(const std::string& what, bool reasoned) : std::runtime_error(what), reasoned(reasoned) {}
@@ -1240,6 +1246,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             about.peakContextTokens = about.totalTokens;
             return about;
         };
+        lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
@@ -1266,6 +1273,11 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                                                " tokens of reasoning with no answer or tool call",
                                            static_cast<int>(reasonedBytes / 4), reasoningTail(reasonedText, kTailBytes),
                                            stoppedUsage(UsageStats{}));
+            }
+            // A flood of tool calls is a discarded reply, whatever text came with it.
+            if (dynamic_cast<const ToolCallFlood*>(&e)) {
+                if (!accumulated.empty()) console_->printStreamEnd();
+                throw;
             }
             if (accumulated.empty() || cancelRequested()) throw;
             console_->printStreamEnd();
@@ -1873,6 +1885,8 @@ Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
             return r;
         } catch (const std::exception& e) {
             if (cancelRequested() || dynamic_cast<const TimeLimitReached*>(&e)) throw;
+            // The loop asks again with a note; sent as it is, the reply would loop the same way.
+            if (dynamic_cast<const ToolCallFlood*>(&e)) throw;
             if (const auto* spent = dynamic_cast<const ReasoningBudgetSpent*>(&e)) {
                 LlmResult cut;
                 cut.finishReason = "length";
@@ -4371,7 +4385,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     const auto llmFailure = [&] {
         return atReplyLimit || modelNotListed ? llmError : "Unable to complete task due to LLM error: " + llmError;
     };
-    constexpr size_t kMaxToolCallsPerReply = 24;
     int malformedStreak = 0;
     std::string stopReason;  // why the loop ended without an answer: loop | empty | tool_call_format
     std::string malformedReport;  // why the turn gave up, when a closing answer is asked for instead
@@ -4783,6 +4796,36 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printWarning(std::string("Model call failed with no time left: ") + e.what());
                 stopReason = "time";
                 break;
+            }
+            // A streamed reply cut off for repeating tool calls: nothing from it ran. It is asked
+            // again, told the cap, like a batch cut off at the length limit; three in a row end the
+            // turn.
+            if (const auto* flood = dynamic_cast<const ToolCallFlood*>(&e)) {
+                if (++malformedStreak > 2) {
+                    finalAnswer = "Unable to complete task: three replies in a row each began more than " +
+                                  std::to_string(flood->limit) +
+                                  " tool calls, so the model is repeating itself. Ask for a smaller step.";
+                    failed = true;
+                    break;
+                }
+                console_->printWarning("The model's reply was cut off after it began more than " +
+                                       std::to_string(flood->limit) + " tool calls; asking again.");
+                if (stepLogger_) {
+                    stepLogger_({{"kind", "llm_error"},
+                                 {"step", stepsTaken},
+                                 {"error", std::string(e.what()).substr(0, 600)},
+                                 {"llm_retries", turnLlmRetries_ - retriesBefore},
+                                 {"rate_limited", turnRateLimited_ - rateLimitedBefore}});
+                }
+                Message note;
+                note.role = MessageRole::USER;
+                note.content = "[Your reply was cut off after it began more than " + std::to_string(flood->limit) +
+                               " tool calls, and none of them ran. Send at most " +
+                               std::to_string(kMaxToolCallsPerReply) +
+                               " tool calls in one reply, each with complete arguments, and wait for their "
+                               "results before sending more.]";
+                messages.push_back(note);
+                continue;
             }
             // A streamed reply that thought to the reply limit with someone watching: once more
             // with thinking off before the turn ends on it.

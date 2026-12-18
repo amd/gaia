@@ -1030,6 +1030,66 @@ TEST(AgentStreaming, AStreamedAnswerReportsItsTokenUsage) {
     EXPECT_EQ(sent["stream_options"]["include_usage"], true);
 }
 
+namespace {
+std::string lastUserText(const std::string& body);  // defined with the resilience tests below
+
+/// A streamed reply that begins `count` tool calls, each complete, then ends.
+std::string streamedCalls(int count) {
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+        out += "data: " +
+               delta({{"tool_calls",
+                       json::array({{{"index", i},
+                                     {"id", "call_" + std::to_string(i)},
+                                     {"type", "function"},
+                                     {"function", {{"name", "add"}, {"arguments", "{\"a\":" + std::to_string(i) + "}"}}}}})}})
+                   .dump() +
+               "\n\n";
+    }
+    return out + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST(AgentStreaming, AFloodOfStreamedToolCallsIsCutOffAndAskedAgain) {
+    // #10968: a looping reply streamed 898 tool calls for 43 minutes before the per-reply cap
+    // applied. Now the stream is cut off at the cap, nothing from it runs, and the model is asked
+    // again with the cap stated.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedCalls(400));
+    mock.pushSseStream(sse({delta({{"content", "done"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["result"], "done") << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_TRUE(agent.executed.empty()) << "no call from the cut-off reply ran";
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const std::string note = lastUserText(bodies[1]);
+    EXPECT_NE(note.find("began more than 48 tool calls"), std::string::npos) << note;
+    EXPECT_NE(note.find("Send at most 24 tool calls"), std::string::npos) << note;
+}
+
+TEST(AgentStreaming, ThreeFloodsInARowEndTheTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(streamedCalls(100));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("repeating itself"), std::string::npos) << r.dump();
+    EXPECT_TRUE(agent.executed.empty());
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
 TEST(AgentStreaming, AStreamedCallTimesItsFirstWord) {
     bench::MockLlmServer mock;
     mock.enableSseStreaming(true);
