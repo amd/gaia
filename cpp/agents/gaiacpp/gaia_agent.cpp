@@ -3805,11 +3805,17 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
         R"(\b(?:haven't|have not|didn't|did not|not yet|before i|could not|couldn't|wasn't able|i (?:still )?need to)\b)",
         std::regex::icase);
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
+    // "look into getting SDXL-Turbo set up": the step is a change the user must agree to first.
+    static const std::regex offersAChange(
+        R"(\b(?:set(?:ting)?\s+(?:it\s+|them\s+|\S+\s+)?up|install\w*|download\w*|creat\w*|send\w*)"
+        R"(|delet\w*|remov\w*|uninstall\w*|configur\w*|enabl\w*|disabl\w*|purchas\w*|buy\w*)\b)",
+        std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     if (auto note = announcedStepNote(answer, calls)) return note;
     std::smatch m;
     if (!std::regex_search(tail, m, offer)) return std::nullopt;
+    if (std::regex_search(m[2].str(), offersAChange)) return std::nullopt;
     // With no tool call the turn was conversation: only an offer to open a named file is a hand-back.
     const bool offersAFile = std::regex_search(m[2].str(), namesFile);
     if (calls.empty() ? !offersAFile : !(offersAFile || std::regex_search(plain, undone))) {

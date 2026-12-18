@@ -3489,6 +3489,13 @@ TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
     EXPECT_FALSE(GaiaAgent::handBackNote("Here is the summary you asked for.", worked));
     EXPECT_FALSE(GaiaAgent::handBackNote(
         "The first quarter total was 5M, up from 2.10M. Would you like me to compare it with Q2?", worked));
+    // Answered, then offers a download the user did not ask for: asking first is right.
+    const std::vector<GaiaAgent::CallSeen> listedModels = {{"list_sd_models", json::object()}};
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "None are downloaded yet \xE2\x80\x94 the models list is empty. Your configured default is SDXL-Turbo, but no "
+        "image generation models (SD.cpp or TheNoise) are currently on this machine, so I couldn't generate images "
+        "until one is downloaded. Want me to look into getting SDXL-Turbo set up?",
+        listedModels));
 }
 
 TEST(GaiaAgentTest, ConversationWithNoToolsIsNotSentBack) {
