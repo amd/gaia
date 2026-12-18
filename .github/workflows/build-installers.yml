@@ -470,7 +470,7 @@ jobs:
           APP=dist-app/linux-unpacked
           PTY="${APP}/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node"
           if [ ! -f "${PTY}" ]; then
-            echo "::error::No node-pty pty.node in ${APP}; the desktop terminal cannot start. Check that npm ci compiled node-pty and asarUnpack in electron-builder.yml." >&2
+            echo "::error::No node-pty pty.node in ${APP}; the desktop terminal cannot start. Check that the npm install compiled node-pty and asarUnpack in electron-builder.yml." >&2
             exit 1
           fi
           if ! objdump -f "${PTY}" | grep -q 'file format elf64-x86-64'; then
