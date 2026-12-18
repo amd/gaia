@@ -755,3 +755,26 @@ def test_numbers_refuse_non_finite_and_junk(value):
     for codec in (Number(0, 100), Minutes()):
         with pytest.raises(NotSupported):
             codec.encode(value)
+
+
+def test_find_offers_the_closest_catalogue_entries_for_a_wordy_query():
+    pc = _computer(
+        SettingsProvider(
+            _fake_catalogue(
+                wallpaper=Memory("C:/old.jpg"),
+                volume=Memory(40),
+                mute=Memory(0),
+                do_not_disturb=Memory(0),
+                dark_mode=Memory((1, 1)),
+            )
+        )
+    )
+    out = pc.find("setting", "wallpaper background picture frame")
+    assert out["results"][0]["address"] == "setting:wallpaper"
+    assert "closest" in out["note"]
+    out = pc.find("setting", "sound volume mute")
+    assert {r["address"] for r in out["results"]} == {"setting:volume", "setting:mute"}
+    out = pc.find("setting", "do not disturb focus notifications")
+    assert out["results"][0]["address"] == "setting:do_not_disturb"
+    out = pc.find("setting", "spaceship rocket")
+    assert out["results"] == [] and "closest" not in out["note"]

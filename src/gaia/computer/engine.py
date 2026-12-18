@@ -83,6 +83,28 @@ def _number(value: Any, what: str, default: float) -> float:
         raise NotSupported(f"{what} must be a number, not {value!r}.") from e
 
 
+_FILLER_WORDS = frozenset("a an and do for in is my not of on or the to".split())
+_MAX_QUERY_WORDS = 6
+
+
+def _meaningful_words(query: str) -> List[str]:
+    """The distinct words of *query* worth searching for one at a time."""
+    words = dict.fromkeys(query.casefold().replace("_", " ").split())
+    return [w for w in words if len(w) > 2 and w not in _FILLER_WORDS][
+        :_MAX_QUERY_WORDS
+    ]
+
+
+def _no_action(address: str, action: str, resource: Resource) -> NotSupported:
+    actions = ", ".join(resource.actions) or "none"
+    if not action:
+        return NotSupported(
+            f'An act needs "action" (a property is changed with set). '
+            f"Actions on {address}: {actions}."
+        )
+    return NotSupported(f"{address} has no action {action!r}. Actions: {actions}.")
+
+
 def _level_rank(level: Level) -> int:
     return (Level.OFF, Level.SYSTEM, Level.APPS).index(level)
 
@@ -450,20 +472,10 @@ class Computer:
 
     # -- reading -------------------------------------------------------------
 
-    def find(
-        self, kind: str, query: str = "", limit: Any = DEFAULT_LIMIT, offset: Any = 0
-    ) -> Dict[str, Any]:
-        """Search resources of one kind.
-
-        Returns at most *limit* results and says how many there are in all, so
-        a long list is paged on purpose and never cut silently.
-        """
-        kind = str(kind or "").strip().lower()
-        query = str(query or "").strip()
-        limit = int(_number(limit, "limit", DEFAULT_LIMIT)) or DEFAULT_LIMIT
-        limit = max(1, min(limit, MAX_LIMIT))
-        offset = max(0, int(_number(offset, "offset", 0)))
-        providers = self._enter(kind)
+    def _search(
+        self, providers: List[Provider], kind: str, query: str
+    ) -> Tuple[List[Resource], set]:
+        """What the caller may see of *kind* matching *query*, and the apps left out."""
         found: List[Resource] = []
         seen: set = set()
         ungranted: set = set()
@@ -488,11 +500,51 @@ class Computer:
                     continue  # matched only on text the caller is not shown
                 seen.add(resource.address)
                 found.append(shown)
+        return found, ungranted
+
+    def _closest(
+        self, providers: List[Provider], kind: str, words: List[str]
+    ) -> Tuple[List[Resource], set]:
+        """Resources matching at least one of *words*, most words first.
+
+        Each word goes through the same search as a whole query, so a word
+        counts only where the caller is shown the text it matched.
+        """
+        hits: Dict[str, List[Any]] = {}
+        ungranted: set = set()
+        for word in words:
+            found, missing = self._search(providers, kind, word)
+            ungranted |= missing
+            for resource in found:
+                hits.setdefault(resource.address, [resource, 0])[1] += 1
+        ranked = sorted(hits.values(), key=lambda hit: -hit[1])
+        return [hit[0] for hit in ranked], ungranted
+
+    def find(
+        self, kind: str, query: str = "", limit: Any = DEFAULT_LIMIT, offset: Any = 0
+    ) -> Dict[str, Any]:
+        """Search resources of one kind.
+
+        Returns at most *limit* results and says how many there are in all, so
+        a long list is paged on purpose and never cut silently.
+        """
+        kind = str(kind or "").strip().lower()
+        query = str(query or "").strip()
+        limit = int(_number(limit, "limit", DEFAULT_LIMIT)) or DEFAULT_LIMIT
+        limit = max(1, min(limit, MAX_LIMIT))
+        offset = max(0, int(_number(offset, "offset", 0)))
+        providers = self._enter(kind)
+        found, ungranted = self._search(providers, kind, query)
         if not found and not ungranted:
             # Nothing a lower level may see; say so if a higher level exists.
             highest = max((p.level for p in providers), key=_level_rank)
             if not self.gate.level().allows(highest):
                 self.gate.require(highest)
+        closest = False
+        words = _meaningful_words(query)
+        if not found and not ungranted and len(words) > 1:
+            found, ungranted = self._closest(providers, kind, words)
+            closest = bool(found)
         page = found[offset : offset + limit]
         out: Dict[str, Any] = {
             "results": [r.to_dict() for r in page],
@@ -507,9 +559,15 @@ class Computer:
             out["not_granted"] = (
                 "The user has not granted these apps this session: "
                 f"{', '.join(sorted(ungranted))}. "
-                "Their contents are hidden until the user allows them."
+                "Their contents are hidden until the user allows them. "
+                "To ask the user, call request_app_access with the app and a reason."
             )
-        elif not found:
+        if closest:
+            out["note"] = (
+                f"Nothing of kind {kind!r} matches every word of {query!r}. "
+                "These are the closest; one or two words work best."
+            )
+        elif not found and not ungranted:
             out["note"] = (
                 f"Nothing of kind {kind!r} matches {query!r}."
                 if query
@@ -686,10 +744,7 @@ class Computer:
         provider, resource = self._resolve(address)
         spec = provider.action_spec(address, action)
         if spec is None:
-            raise NotSupported(
-                f"{address} has no action {action!r}. Actions: "
-                f"{', '.join(resource.actions) or 'none'}."
-            )
+            raise _no_action(address, action, resource)
         if spec.risk is Risk.REFUSED:
             raise Refused(
                 f"GAIA does not {action} {address}. {spec.description}".strip()
@@ -778,10 +833,7 @@ class Computer:
             action = str(args.get("action", ""))
             spec = provider.action_spec(address, action)
             if spec is None:
-                raise NotSupported(
-                    f"{address} has no action {action!r}. Actions: "
-                    f"{', '.join(resource.actions) or 'none'}."
-                )
+                raise _no_action(address, action, resource)
             if spec.risk is Risk.REFUSED:
                 raise Refused(
                     f"GAIA does not {action} {address}. {spec.description}".strip()

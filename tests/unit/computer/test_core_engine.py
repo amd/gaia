@@ -666,3 +666,70 @@ def test_lookalike_addresses_neither_resolve_nor_spend_an_approval(address):
         computer.set(address, "value", "PST")
     assert pc.state["settings"]["time_zone"] == "UTC"
     assert computer.set("setting:time_zone", "value", "PST")["confirmed"] is True
+
+
+# -- a query with too many words ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "query, first",
+    [
+        ("wallpaper background", "setting:wallpaper"),
+        ("do not disturb focus notifications", "setting:do_not_disturb"),
+        ("night light warm screen", "setting:night_light"),
+    ],
+)
+def test_find_offers_the_closest_when_no_resource_has_every_word(query, first):
+    computer, _ = make()
+    out = computer.find("setting", query)
+    assert out["results"][0]["address"] == first
+    assert "every word" in out["note"] and "closest" in out["note"]
+    assert out["total"] == len(out["results"])
+
+
+def test_find_ranks_the_closest_by_words_matched():
+    computer, _ = make()
+    out = computer.find("setting", "screen timeout brightness")
+    assert out["results"][0]["address"] == "setting:screen_timeout"
+    out = computer.find("setting", "sound volume mute")
+    assert {r["address"] for r in out["results"]} == {"setting:volume", "setting:mute"}
+
+
+def test_find_closest_is_paged_like_any_other_search():
+    computer, _ = make()
+    whole = computer.find("setting", "mode light disturb zzz")
+    assert whole["total"] == 3
+    page = computer.find("setting", "mode light disturb zzz", limit=1, offset=1)
+    assert [r["address"] for r in page["results"]] == [whole["results"][1]["address"]]
+    assert "more" in page and "closest" in page["note"]
+
+
+def test_find_with_one_word_or_no_shared_word_still_says_nothing_matches():
+    computer, _ = make()
+    for query in ("spaceship", "spaceship rocket", "the of spaceship"):
+        out = computer.find("setting", query)
+        assert out["results"] == [] and out["total"] == 0
+        assert "closest" not in out["note"]
+
+
+def test_find_that_matches_every_word_says_nothing_about_closest():
+    computer, _ = make()
+    assert "note" not in computer.find("setting", "dark mode")
+
+
+def test_an_act_without_an_action_says_what_an_act_needs():
+    computer, _ = make()
+    with pytest.raises(NotSupported) as e:
+        computer.act("setting:dark_mode", "")
+    assert '"action"' in str(e.value) and "set" in str(e.value)
+    out = computer.batch(
+        [
+            {
+                "do": "act",
+                "address": "setting:dark_mode",
+                "property": "value",
+                "value": "on",
+            }
+        ]
+    )
+    assert '"action"' in str(out)

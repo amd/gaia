@@ -92,6 +92,7 @@ bool computerUseIsOff(const std::string& why) { return why.find("computer use is
 std::string computerUseNotice(const std::string& why) {
     if (computerUseIsOff(why)) {
         return "Computer use is off on this PC, so GAIA has no tools to change its settings, windows or apps. "
+               "When the user asks to change a setting, window or app on this PC, say that computer use is off. "
                "Only the user can turn it on, by running `gaia computer-use enable` in a terminal.";
     }
     return "Computer use could not start, so its tools are missing this session: " +
@@ -102,9 +103,10 @@ const char* computerUsePrompt() {
     return "\n\n## Computer use\n"
            "The mcp_gaia-computer_ tools change this PC: settings, windows, apps, devices, media. Prefer a "
            "connector or skill that fits, and the web tools for web pages. Call pc_find first; never guess an "
-           "address. Put several changes in one pc_batch. A change is done only when its result says confirmed. "
-           "When an app is not granted, call request_app_access. Only the user turns computer use on or up, by "
-           "running `gaia computer-use enable` in a terminal.";
+           "address. Two or more changes: one pc_batch. A change is done only when its result says confirmed. "
+           "App not granted: call request_app_access. Never change PC settings through the shell: pc_restore "
+           "cannot undo that. If these tools cannot do it, say so. Only the user turns computer use on, with "
+           "`gaia computer-use enable` in a terminal.";
 }
 
 }  // namespace gaia

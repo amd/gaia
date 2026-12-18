@@ -81,7 +81,7 @@ def build_tools(computer: Computer) -> List[Callable[..., Dict[str, Any]]]:
             kind: What to look for: setting, window, app, device, display,
                 media, session, or control (the buttons and fields inside an
                 open app window). An unknown kind returns the kinds available.
-            query: Words to narrow the search, e.g. "dark mode" or "chrome"
+            query: One or two words work best, e.g. "dark mode" or "chrome"
             limit: Most results to return (default 10, at most 25)
             offset: Skip this many results, to read the next page
         """

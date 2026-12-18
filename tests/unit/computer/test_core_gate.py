@@ -1068,6 +1068,46 @@ def test_find_query_cannot_probe_a_never_app_title():
     assert out["results"] == []
 
 
+def test_closest_matches_cannot_probe_a_never_app_title():
+    computer, _ = _with_vault()
+    out = computer.find("window", "bank secret chrome")
+    assert [r["address"] for r in out["results"]] == ["window:1"]
+    assert "Bank" not in str(out) and "window:9" not in str(out)
+    out = computer.find("window", "bank secret vault")
+    assert out["results"] == [] and "closest" not in out.get("note", "")
+
+
+def test_closest_matches_cannot_probe_an_ungranted_window_title():
+    state = new_state()
+    state["windows"][2]["title"] = "Slack - payroll dispute"
+    gate = Gate()
+    gate.set_level(Level.APPS, APPROVAL, keep=False)
+    computer = Computer(sim_providers(state), gate=gate, verify_seconds=0.2)
+    out = computer.find("window", "payroll dispute")
+    assert out["results"] == [] and "closest" not in out.get("note", "")
+    out = computer.find("window", "payroll chrome")
+    assert [r["address"] for r in out["results"]] == ["window:1"]
+    assert "payroll" not in str(out["results"])
+    gate.grant_app("slack", APPROVAL)
+    out = computer.find("window", "payroll zebra")
+    assert [r["address"] for r in out["results"]] == ["window:2"]
+
+
+def test_closest_matches_never_list_an_ungranted_apps_controls():
+    controls = AppControls()
+    computer, _ = make(level=Level.APPS, grants=["notepad"], extra=[controls])
+    out = computer.find("ctl", "notes editor page")
+    assert [r["address"] for r in out["results"]] == ["ctl:notes"]
+    assert "request_app_access" in out["not_granted"]
+
+
+def test_the_not_granted_note_names_the_tool_that_asks():
+    computer, _ = make(level=Level.APPS)
+    computer.act("app:settings", "launch")
+    note = computer.find("control")["not_granted"]
+    assert "request_app_access" in note and "reason" in note
+
+
 def test_layout_restore_leaves_never_app_windows_alone():
     computer, state = _with_vault()
     handle = computer.save("layout")["handle"]
