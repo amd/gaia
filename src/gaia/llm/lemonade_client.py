@@ -652,10 +652,12 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     active cloud chat model when Lemonade's cached catalog marks it with the
-    ``vision`` label; else the model chat reopens on, then the default chat
-    model, whichever reads images first, because those are already downloaded;
-    else :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
-    reads with :func:`downloaded_vision_model` instead.
+    ``vision`` label (or, for a user-added provider whose catalog entry omits
+    ``vision``, the provider's upstream ``/models`` capability metadata says
+    so); else the model chat reopens on, then the default chat model, whichever
+    reads images first, because those are already downloaded; else
+    :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client reads
+    with :func:`downloaded_vision_model` instead.
     """
     from gaia.config import GaiaConfig
 
@@ -675,11 +677,29 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
         return chosen
     if cloud:
         info = cloud_model_info(current)
-        if info and "vision" in (info.get("labels") or []):
+        if (info and _entry_has_vision_label(info)) or _added_provider_has_vision(
+            current
+        ):
             return current
     if not cloud and current in VISION_CHAT_MODELS:
         return current
     return model if model in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
+
+
+def _added_provider_has_vision(
+    model_id: str, entry: Optional[Dict[str, Any]] = None
+) -> bool:
+    """True when an added provider's upstream ``/models`` says *model_id* has vision."""
+    if not cloud_model_provider(model_id, entry):
+        return False
+    from gaia.config import GaiaConfigError
+    from gaia.llm import cloud_providers
+
+    try:
+        return bool(cloud_providers.model_supports_vision(model_id))
+    except GaiaConfigError as e:
+        log.warning("Checking added-provider vision for %s: %s", model_id, e)
+        return False
 
 
 def _entry_has_vision_label(entry: Optional[Dict[str, Any]]) -> bool:
@@ -826,9 +846,10 @@ def vision_reader(
 
     Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
     When no separate ``vision_model`` is pinned and *chat_model*'s Lemonade
-    catalog entry carries the ``vision`` label (cloud, or downloaded local),
-    the active chat model reads images directly so it isn't evicted. Otherwise
-    falls back to :func:`resolve_default_vision_model`, a loaded vision model
+    catalog entry carries the ``vision`` label (cloud, or downloaded local) —
+    or, for a user-added cloud provider whose catalog entry omits ``vision``,
+    the provider's upstream ``/models`` metadata reports vision — the active
+    chat model reads images directly so it isn't evicted. Otherwise falls back to :func:`resolve_default_vision_model`, a loaded vision model
     first (:func:`resident_vision_model`), and a downloaded tested model when
     the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry that
     says ``downloaded: false`` refuses, as in the VLM client; a catalog that
@@ -866,8 +887,11 @@ def vision_reader(
             if (
                 entry is not None
                 and not untested_npu
-                and _entry_has_vision_label(entry)
                 and (is_cloud or entry.get("downloaded") is not False)
+                and (
+                    _entry_has_vision_label(entry)
+                    or (is_cloud and _added_provider_has_vision(effective_chat, entry))
+                )
             ):
                 return effective_chat, None
 
