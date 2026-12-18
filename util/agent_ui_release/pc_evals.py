@@ -138,6 +138,32 @@ def get(port: int, path: str) -> dict:
         return json.loads(r.read().decode("utf-8"))
 
 
+def post(port: int, path: str, body: dict) -> dict:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={**HEADERS, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def session_for_task(port: int, task: dict) -> str | None:
+    """The chat that starts with *task*'s prompt, newest first.
+
+    The most recently updated chat is not it: a chat that outlived its cap
+    keeps updating while the next task runs.
+    """
+    sessions = get(port, "/api/sessions").get("sessions", [])
+    for s in sorted(sessions, key=lambda s: s.get("updated_at", ""), reverse=True):
+        msgs = get(port, f"/api/sessions/{s['id']}/messages?limit=3")["messages"]
+        first = next((m for m in msgs if m["role"] == "user"), None)
+        if first and task["prompt"][:80] in first["content"]:
+            return s["id"]
+    return None
+
+
 def ts(s: str) -> dt.datetime:
     t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
     return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
@@ -155,16 +181,11 @@ def cmd_record(a) -> None:
             sys.exit(
                 "An answer is still being written; wait for it (app_state.py wait) before recording."
             )
-    sid = a.session
+    sid = a.session or session_for_task(a.port, task)
     if not sid:
-        sessions = get(a.port, "/api/sessions").get("sessions", [])
-        sid = (
-            max(sessions, key=lambda s: s.get("updated_at", ""))["id"]
-            if sessions
-            else None
+        sys.exit(
+            f"No chat starts with {a.task}'s prompt; pass --session for the right chat."
         )
-    if not sid:
-        sys.exit("No chat found to record.")
     session = get(a.port, f"/api/sessions/{sid}")
     msgs = get(a.port, f"/api/sessions/{sid}/messages?limit=10000")["messages"]
     users = [m for m in msgs if m["role"] == "user"]
@@ -319,6 +340,16 @@ def cmd_drive(a) -> None:
         page.close()
         timed_out = time.time() >= deadline
         print(f"{task['id']}: {'TIMED OUT' if timed_out else 'answered'}")
+        if timed_out:
+            # Stop the turn, or it keeps the model busy while the next task runs.
+            sid = session_for_task(a.port, task)
+            if sid:
+                post(a.port, "/api/chat/cancel", {"session_id": sid})
+                for _ in range(30):
+                    wip = get(a.port, "/api/system/work-in-progress")["answers"]
+                    if not any(w["session_id"] == sid for w in wip):
+                        break
+                    time.sleep(2)
         cmd_record(
             argparse.Namespace(
                 run=a.run,
