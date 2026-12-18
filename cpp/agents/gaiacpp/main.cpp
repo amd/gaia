@@ -139,6 +139,7 @@ struct Cli {
     std::string jsonSchema;                          // --json-schema FILE|JSON
     bool noSessionPersistence = false;               // --no-session-persistence
     std::string outputFormat = "text";
+    bool quiet = false;  // -p --quiet: no step trace on stderr, only the record/answer
     std::string model;
     std::string baseUrl;
     std::string provider;
@@ -268,7 +269,9 @@ void printUsage() {
         "                            file, or the schema itself): returned as\n"
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
-        "  --output-format FMT       text (default) or json\n"
+        "  --output-format FMT       text (default), json, or stream-json (one JSON\n"
+        "                            line per step, then the final record)\n"
+        "  --quiet                   With -p: no step trace on stderr, only the answer/record\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
         "  --cwd DIR                 Work in DIR\n"
@@ -572,6 +575,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--no-session-persistence") cli.noSessionPersistence = true;
         else if (a == "--json-schema") cli.jsonSchema = need(i, a);
         else if (a == "--output-format") cli.outputFormat = need(i, a);
+        else if (a == "--quiet") cli.quiet = true;
         else if (a == "-m" || a == "--model") cli.model = need(i, a);
         else if (a == "--base-url") cli.baseUrl = need(i, a);
         else if (a == "--provider") cli.provider = need(i, a);
@@ -677,8 +681,11 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
     }
-    if (cli.outputFormat != "text" && cli.outputFormat != "json") {
-        usageError("--output-format must be text or json");
+    if (cli.outputFormat != "text" && cli.outputFormat != "json" && cli.outputFormat != "stream-json") {
+        usageError("--output-format must be text, json or stream-json");
+    }
+    if (cli.quiet && cli.mode != Cli::Mode::Print) {
+        usageError("--quiet goes with -p");
     }
     if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
         usageError("--accept-edits goes with --stdio or -p");
@@ -1766,7 +1773,8 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
 
 int runPrint(const Cli& cli) {
     // Another program reads this run's output: colour codes would only be noise in it.
-    gaia::ansi::setColourOff(cli.outputFormat == "json" || !gaia::ReplRunner::isInteractiveTerminal());
+    gaia::ansi::setColourOff(cli.outputFormat != "text" || !gaia::ReplRunner::isInteractiveTerminal());
+    const bool streamJson = cli.outputFormat == "stream-json";
     std::string prompt;
     if (cli.prompt) prompt = *cli.prompt;
     else if (!cli.promptFile.empty()) {
@@ -1855,11 +1863,26 @@ int runPrint(const Cli& cli) {
     }
     std::ofstream stepLog;
     writeStepLog(agent, stepLog);
+    // stream-json: the step lines GAIA_STEP_LOG writes to its file go to stdout instead,
+    // one per step as it happens, then the final record. Set before the trace redirect
+    // below, so the logger writes through std::cout, which the redirect puts on stderr:
+    // keep a handle on the real stdout buffer and write there.
+    std::streambuf* wireBuf = std::cout.rdbuf();
+    if (streamJson) {
+        agent.setStepLogger([wireBuf](const gaia::json& step) {
+            gaia::json line = step;
+            line["schema"] = "gaiacpp.step/1";
+            std::ostream wire(wireBuf);
+            wire << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        });
+    }
 
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();
-    // Progress goes to stderr; stdout carries only the answer.
-    std::streambuf* stdoutBuf = std::cout.rdbuf(std::cerr.rdbuf());
+    // Progress goes to stderr; stdout carries only the answer. With --quiet the trace
+    // goes nowhere instead: stdout is pointed at a null sink, so stderr stays clean too.
+    std::ostringstream quietSink;
+    std::streambuf* stdoutBuf = std::cout.rdbuf(cli.quiet ? quietSink.rdbuf() : std::cerr.rdbuf());
     gaia::json result;
     try {
         const gaia::TurnMarker busy;  // another gaiacpp holds off its idle review while this run has the model
@@ -1974,15 +1997,15 @@ int runPrint(const Cli& cli) {
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
     }
     if (!refusal.empty()) {
-        std::cerr << refusal << "\n";
-        if (cli.outputFormat == "json") {
+        if (!cli.quiet) std::cerr << refusal << "\n";
+        if (cli.outputFormat == "json" || streamJson) {
             out["result"] = refusal;
             out["error"] = refusal;
             std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
         }
         return 1;
     }
-    if (cli.outputFormat == "json") {
+    if (cli.outputFormat == "json" || streamJson) {
         out["result"] = result.value("result", "");
         if (structured) out["structured_result"] = *structured;
         std::cout << out.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
