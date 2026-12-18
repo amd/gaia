@@ -1783,6 +1783,58 @@ std::string stripReasoning(const std::string& text) {
     return first == std::string::npos ? std::string() : out.substr(first);
 }
 
+namespace {
+
+// Length of the tool-call tag at text[pos], or 0; `opens` says whether it opens one. An opening tag
+// cut off before its '>' runs to the end of the text.
+size_t toolCallTagAt(const std::string& text, size_t pos, bool& opens) {
+    static const std::string kClosers[] = {"</tool_call>", "</function>", "</parameter>"};
+    for (const std::string& closer : kClosers) {
+        if (text.compare(pos, closer.size(), closer) == 0) {
+            opens = false;
+            return closer.size();
+        }
+    }
+    // A name must end where the tag's name does: <function_calls> is another family.
+    static const std::string kOpeners[] = {"<tool_call>", "<function", "<parameter"};
+    for (const std::string& opener : kOpeners) {
+        if (text.compare(pos, opener.size(), opener) != 0) continue;
+        const size_t after = pos + opener.size();
+        if (opener.back() != '>' && after < text.size()) {
+            const char next = text[after];
+            if (next != '>' && next != '=' && !std::isspace(static_cast<unsigned char>(next))) continue;
+        }
+        opens = true;
+        const size_t end = text.find('>', after - 1);
+        return end == std::string::npos ? text.size() - pos : end + 1 - pos;
+    }
+    return 0;
+}
+
+}  // namespace
+
+std::string stripToolCallMarkup(const std::string& text) {
+    std::string kept;
+    bool found = false;
+    int depth = 0;  // open tags; text inside one is a call's name or values
+    size_t from = 0;
+    for (size_t lt = text.find('<'); lt != std::string::npos; lt = text.find('<', lt + 1)) {
+        bool opens = false;
+        const size_t len = toolCallTagAt(text, lt, opens);
+        if (len == 0) continue;
+        found = true;
+        if (depth == 0) kept.append(text, from, lt - from);
+        depth = opens ? depth + 1 : std::max(0, depth - 1);
+        from = lt + len;
+        lt = from - 1;
+    }
+    if (!found) return text;
+    if (depth == 0) kept.append(text, from, std::string::npos);
+    const size_t first = kept.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return std::string();
+    return kept.substr(first, kept.find_last_not_of(" \t\r\n") + 1 - first);
+}
+
 Agent::LlmResult Agent::callLlmResilient(std::vector<Message>& messages,
                                          std::map<std::string, std::string>& originals,
                                          const std::string& sysPrompt, const AgentConfig& cfg,
@@ -4916,7 +4968,13 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             // structuredEvents consumers (TUI/WebUI) expect a thought per step;
             // a native turn's reasoning is whatever prose came with the calls.
             if (!cfg.streaming || cfg.structuredEvents) {
-                console_->printThought(response);
+                // Markup beside a real call is a hand-written copy of it, not a note to the user.
+                const std::string note = stripToolCallMarkup(response);
+                if (cfg.debug && note.size() != response.size()) {
+                    std::cerr << "[native-call] dropped " << (response.size() - note.size())
+                              << " chars of tool-call markup beside the call" << std::endl;
+                }
+                console_->printThought(note);
             }
 
             bool loopDetected = false;

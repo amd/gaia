@@ -6422,7 +6422,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "timestamp": int(asyncio.get_running_loop().time() * 1000),
                         }
                     )
-                elif event_type == "commentary":
+                elif event_type == "commentary" and event.get("content"):
                     step_id += 1
                     for s in captured_steps:
                         s["active"] = False
