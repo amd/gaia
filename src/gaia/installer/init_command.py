@@ -1409,19 +1409,24 @@ def _test_limit_s(model_id: str) -> int:
     return max(_TEST_MIN_S, int(size_gb * _TEST_S_PER_GB))
 
 
-def _solid_red_png(size: int = 64) -> bytes:
-    """A PNG with one known answer, built here so the test needs no image library."""
+def _solid_red_png(width: int = 1264, height: int = 791) -> bytes:
+    """A PNG with one known answer, built here so the test needs no image library.
+
+    Its default size is just under the million pixels GAIA sends a picture at
+    (``MAX_MODEL_IMAGE_PIXELS``), so a model that can't take a real screenshot
+    fails this test instead of passing on a thumbnail.
+    """
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
-    row = b"\x00" + b"\xdc\x14\x14" * size
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + b"\xdc\x14\x14" * width
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(row * size))
+        + chunk(b"IDAT", zlib.compress(row * height))
         + chunk(b"IEND", b"")
     )
 
