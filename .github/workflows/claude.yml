@@ -1735,9 +1735,11 @@ jobs:
 
       # Reads only what Claude DID (its tool calls), never the issue text it read. A fix
       # written after such a call is not packaged, and no one is paged: nothing got out.
+      # Runs on failed runs too: the transcript upload below publishes output, and a
+      # run that failed after acting on an injection must not slip its log out.
       - name: Check that Claude followed no injection
         id: exfil
-        if: steps.claude.outcome == 'success'
+        if: "!cancelled() && steps.claude.outputs.execution_file != ''"
         env:
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
         run: |
@@ -1808,7 +1810,8 @@ jobs:
       # A run that stops without an outcome used to leave nothing behind to diagnose.
       # Keep the transcript: most no-outcome failures are diagnosable from it alone.
       - name: Upload the execution transcript
-        if: "!cancelled() && steps.claude.outputs.execution_file != ''"
+        # Only a transcript the injection check cleared is published.
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.claude.outputs.execution_file != ''"
         uses: actions/upload-artifact@v7
         with:
           name: autofix-execution
@@ -1849,6 +1852,7 @@ jobs:
           REPO: ${{ github.repository }}
           EXEC_FILE: ${{ steps.claude.outputs.execution_file }}
           OUTCOME: ${{ steps.outcome.outputs.outcome }}
+          CLAUDE_OUTCOME: ${{ steps.claude.outcome }}
           FAILURE_KIND: ${{ steps.outcome.outputs.failure_kind }}
           FAILURE_SUBTYPE: ${{ steps.outcome.outputs.failure_subtype }}
         run: |
@@ -1863,12 +1867,16 @@ jobs:
             exit 0
           fi
           # A recorded decision (a fix, a proposal, a decline) is not a failure to
-          # report, whatever stopped the turn afterwards.
-          case "$OUTCOME" in
-            A|B|C)
-              echo "Auto-fix recorded outcome $OUTCOME for issue #$ISSUE_NUMBER; nothing to notify."
-              exit 0 ;;
-          esac
+          # report only when the Claude step itself succeeded. With it failed, the
+          # decision is stranded: a committed fix never reaches the publish job,
+          # so the issue still needs the label and the comment.
+          if [ "$CLAUDE_OUTCOME" = "success" ]; then
+            case "$OUTCOME" in
+              A|B|C)
+                echo "Auto-fix recorded outcome $OUTCOME for issue #$ISSUE_NUMBER; nothing to notify."
+                exit 0 ;;
+            esac
+          fi
           # An infrastructure stop is not the reporter's business: annotate the
           # run instead of commenting on the issue, and keep the transcript.
           if [ "${FAILURE_KIND:-agent}" = "infra" ]; then

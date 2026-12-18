@@ -92,7 +92,9 @@ def classify_transcript(raw: str) -> tuple[str, str]:
     subtype = result.get("subtype")
     if not isinstance(subtype, str) or not _SUBTYPE.match(subtype):
         subtype = "unknown"
-    if result.get("is_error"):
+    # A turn/step ceiling is the agent running out of road, not a quota or
+    # runner fault: it stays the agent's stop, so the issue still gets its label.
+    if result.get("is_error") and subtype != "error_max_turns":
         return ("infra", subtype)
     return ("agent", subtype)
 

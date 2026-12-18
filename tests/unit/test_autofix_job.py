@@ -360,6 +360,7 @@ def run_notify(job, tmp_path):
         label_fails=False,
         failure_kind="agent",
         failure_subtype="success",
+        claude_outcome="success",
     ):
         env = {
             **os.environ,
@@ -370,6 +371,7 @@ def run_notify(job, tmp_path):
             "REPO": "amd/gaia",
             "EXEC_FILE": exec_file,
             "OUTCOME": outcome,
+            "CLAUDE_OUTCOME": claude_outcome,
             "FAILURE_KIND": failure_kind,
             "FAILURE_SUBTYPE": failure_subtype,
         }
@@ -436,6 +438,17 @@ def test_a_recorded_decision_is_not_reported_as_a_failure(run_notify, outcome):
     assert result.returncode == 0, result.stdout + result.stderr
     assert calls == ""
     assert "Auto-fix failed" not in result.stdout
+
+
+@needs_bash
+@pytest.mark.parametrize("outcome", ["A", "B", "C"])
+def test_a_decision_is_silent_only_when_the_claude_step_succeeded(run_notify, outcome):
+    # A committed fix followed by a turn-limit stop never reaches publish, so
+    # the issue must still be labelled and told, not left with a quiet A.
+    result, calls = run_notify("/tmp/exec.json", outcome, claude_outcome="failure")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "issue edit 42 --repo amd/gaia --add-label needs-human" in calls
+    assert "issue comment 42" in calls
 
 
 def test_the_notice_reads_the_classification_from_the_outcome_step(job):
@@ -569,9 +582,10 @@ def result_transcript(subtype, is_error, text="", usage=None):
     "raw, expected",
     [
         (result_transcript("success", False, "Looked around."), ("agent", "success")),
+        # The agent ran out of road, not the harness: still the agent's stop.
         (
             result_transcript("error_max_turns", True, "", {"m": {}}),
-            ("infra", "error_max_turns"),
+            ("agent", "error_max_turns"),
         ),
         (
             result_transcript("error_during_execution", True, "", {"m": {}}),
@@ -599,23 +613,25 @@ def test_the_final_result_classifies_the_stop(raw, expected):
 
 def test_the_classify_command_prints_only_the_classification(tmp_path, capsys):
     exec_file = tmp_path / "exec.json"
-    exec_file.write_text(result_transcript("error_max_turns", True, "", {"m": {}}))
+    exec_file.write_text(
+        result_transcript("error_during_execution", True, "", {"m": {}})
+    )
     assert autofix_outcome.main(["x", "classify", str(exec_file)]) == 0
-    assert capsys.readouterr().out == "infra error_max_turns\n"
+    assert capsys.readouterr().out == "infra error_during_execution\n"
 
 
 @needs_bash
 def test_an_infrastructure_stop_is_classified_by_the_outcome_check(run_step, tmp_path):
     exec_file = tmp_path / "exec.json"
     exec_file.write_text(
-        result_transcript("error_max_turns", True, "still working", {"m": {}})
+        result_transcript("error_during_execution", True, "still working", {"m": {}})
     )
     result, _, outputs = run_step(
         "Check the auto-fix outcome", exec_file=str(exec_file)
     )
     assert result.returncode == 1
     assert "failure_kind=infra" in outputs
-    assert "failure_subtype=error_max_turns" in outputs
+    assert "failure_subtype=error_during_execution" in outputs
 
 
 @needs_bash
