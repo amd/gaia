@@ -1940,7 +1940,9 @@ agent at once, so they take effect on its next step.
   <Accordion title="GET /api/sessions/{session_id}/artifacts">
     The documents this chat wrote that the document pane can show: `.md`,
     `.markdown`, `.mdx` and `.txt` files from the chat's outputs that are still
-    on disk, newest first.
+    on disk, newest first. A document the routes below would refuse with
+    `symlink`, `outside` or `protected` is left out, so the pane never opens it
+    on its own.
 
     ```json
     {
@@ -1974,10 +1976,12 @@ agent at once, so they take effect on its next step.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
-    (**413**, over 1 MB) and `not_text` (**415**). `outside` means the file is
-    neither under the document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a
-    folder this chat was given, so a document GAIA wrote on another drive the
-    chat may use still opens.
+    (**413**, over 1 MB) and `not_text` (**415**). A document the chat wrote
+    opens wherever it is, including outside its folders (Full access, or a write
+    allowed for this chat alone). `outside` means the file is neither under the
+    document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a folder this chat
+    was given, and a folder on its path is a link or junction, which could now
+    point somewhere other than where the chat wrote.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">

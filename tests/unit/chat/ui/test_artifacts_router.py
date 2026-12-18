@@ -136,8 +136,6 @@ def test_a_document_in_a_folder_granted_outside_home_opens_and_saves(
     plan = granted / "plan.md"
     _wrote(client, session_id, plan)
 
-    assert _read(client, session_id, plan).json()["detail"]["status"] == "outside"
-
     session_environment.grant_folder(client.app.state.db, session_id, str(granted))
     read = _read(client, session_id, plan)
     assert read.status_code == 200, read.text
@@ -146,6 +144,118 @@ def test_a_document_in_a_folder_granted_outside_home_opens_and_saves(
     )
     assert saved.status_code == 200, saved.text
     assert plan.read_text(encoding="utf-8") == "# Plan\n\nEdited.\n"
+
+
+@pytest.fixture
+def outside(tmp_path, monkeypatch):
+    """A folder outside home, the document roots and every folder of the chat."""
+    # The OS temp dir sits inside the real home on Windows runners.
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    folder = tmp_path / "work"
+    folder.mkdir()
+    return folder
+
+
+def _link_folder(link, target):
+    """Make *link* a folder link to *target*: a junction on Windows."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as e:
+        if os.name != "nt":
+            pytest.skip(f"cannot create folder links here: {e}")
+    import _winapi  # pylint: disable=import-outside-toplevel
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_a_document_the_chat_wrote_outside_its_folders_opens_and_saves(
+    client, session_id, outside
+):
+    plan = outside / "colors.txt"
+    _wrote(client, session_id, plan, "red\n")
+
+    items = client.get(_url(session_id)).json()["items"]
+    assert [i["name"] for i in items] == ["colors.txt"]
+    read = _read(client, session_id, plan)
+    assert read.status_code == 200, read.text
+    assert read.json()["content"] == "red\n"
+    saved = _save(client, session_id, plan, "red\nblue\n", read.json()["version"])
+    assert saved.status_code == 200, saved.text
+    assert plan.read_text(encoding="utf-8") == "red\nblue\n"
+
+
+def test_a_document_a_running_turn_wrote_outside_its_folders_opens(
+    client, session_id, outside
+):
+    notes = outside / "notes.txt"
+    rec = fs.TurnRecorder(session_id, "t-running", fs.snapshots_root())
+    rec.capture(notes, "write_file")
+    notes.write_text("one\n", encoding="utf-8")
+
+    (item,) = client.get(_url(session_id)).json()["items"]
+
+    assert item["name"] == "notes.txt"
+    assert _read(client, session_id, notes).json()["content"] == "one\n"
+
+
+def test_outside_its_folders_only_what_the_chat_wrote_is_served(
+    client, session_id, outside
+):
+    _wrote(client, session_id, outside / "colors.txt")
+    secret = outside / "secret.md"
+    secret.write_text("private notes", encoding="utf-8")
+    traversal = outside / "colors.txt" / ".." / "secret.md"
+
+    for path in (secret, traversal):
+        resp = _read(client, session_id, path)
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["status"] == "not_in_chat"
+        assert _save(client, session_id, path, "x", "0" * 64).status_code == 404
+    events = client.get(_url(session_id, "/events"), params={"path": str(secret)})
+    assert events.status_code == 404
+    assert secret.read_text(encoding="utf-8") == "private notes"
+
+
+def test_another_chat_cannot_open_a_document_written_outside_its_folders(
+    client, session_id, outside
+):
+    plan = outside / "colors.txt"
+    _wrote(client, session_id, plan)
+    other_chat = client.post("/api/sessions", json={}).json()["id"]
+
+    assert client.get(_url(other_chat)).json()["items"] == []
+    assert _read(client, other_chat, plan).status_code == 404
+
+
+def test_a_folder_link_outside_its_folders_is_refused_and_not_offered(
+    client, session_id, outside, tmp_path
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "plan.md").write_text("private notes", encoding="utf-8")
+    link = outside / "linked"
+    _link_folder(link, private)
+    through = link / "plan.md"
+    db = client.app.state.db
+    db.add_message(
+        session_id,
+        "assistant",
+        "done",
+        turn_summary={
+            "files": [{"path": str(through), "name": "plan.md", "openable": True}],
+            "outputs": [],
+        },
+    )
+
+    resp = _read(client, session_id, through)
+
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["status"] == "outside"
+    assert client.get(_url(session_id)).json()["items"] == []
 
 
 def test_a_script_is_never_a_document(client, session_id, home):
