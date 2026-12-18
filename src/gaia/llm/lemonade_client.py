@@ -3523,10 +3523,11 @@ DEFAULT_MODEL_LADDER = (
 #: picks on its own: Qwen4 on Loom can crash mid-chat. One the user chose stays.
 EXPERIMENTAL_CHAT_MODELS = frozenset({LOOM_DEFAULT_MODEL_NAME})
 
-#: Why the pick passed over an experimental model.
+#: Why the pick passed over an experimental model. Shown in the Agent UI too,
+#: so it names no command.
 EXPERIMENTAL_PASSED_OVER = (
-    "experimental: it may crash mid-chat, so GAIA never picks it for you. "
-    "Choose it yourself with `gaia init --use-model {model}`"
+    "experimental: it may crash mid-chat, so GAIA never picks it for you, "
+    "but you can still choose it as your chat model"
 )
 
 #: NPU chat models the pickers offer. Only models whose agent evals ran on the
@@ -3882,9 +3883,7 @@ def recommend_default_chat_model(
     for model_id in DEFAULT_MODEL_LADDER:
         mr = find_model_requirement(model_id)
         if model_id in EXPERIMENTAL_CHAT_MODELS:
-            unsupported.append(
-                (model_id, EXPERIMENTAL_PASSED_OVER.format(model=model_id))
-            )
+            unsupported.append((model_id, EXPERIMENTAL_PASSED_OVER))
             continue
         if model_id != floor and model_id in (ruled_out or {}):
             unsupported.append((model_id, ruled_out[model_id]))

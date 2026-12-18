@@ -1968,7 +1968,19 @@ def test_active_does_not_size_optional_models(client, lemonade):
 def test_local_models_list_verified_first_in_setups_order_and_say_so(client, lemonade):
     """Setup's order and Verified/Untested tags, not the alphabet: an untested
     model whose id sorts first must not lead the list."""
-    ladder = list(lemonade_client.DEFAULT_MODEL_LADDER)
+    # Experimental models follow the other verified defaults.
+    ladder = [
+        *(
+            m
+            for m in lemonade_client.DEFAULT_MODEL_LADDER
+            if m not in lemonade_client.EXPERIMENTAL_CHAT_MODELS
+        ),
+        *(
+            m
+            for m in lemonade_client.DEFAULT_MODEL_LADDER
+            if m in lemonade_client.EXPERIMENTAL_CHAT_MODELS
+        ),
+    ]
     lemonade.models = [
         {"id": "Aardvark-7B-GGUF", "downloaded": True, "labels": []},
         *_GPT_OSS,
