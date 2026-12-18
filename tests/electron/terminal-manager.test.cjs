@@ -634,6 +634,46 @@ describe("GAIA's own commands", () => {
     await expect(ctx.agent.input("chat-1", runId, "")).rejects.toMatchObject({ code: "bad_request" });
   });
 
+  test("every command GAIA runs carries the marker that says GAIA started it", async () => {
+    const ctx = agentSetup();
+    await ctx.enable();
+    ctx.agent.run("chat-1", spec({ env: { gaia_agent_shell: "0", KEEP: "yes" } }));
+    const { env } = ctx.pty.procs[0].options;
+    expect(Object.entries(env).filter(([name]) => name.toUpperCase() === "GAIA_AGENT_SHELL")).toEqual([["GAIA_AGENT_SHELL", "1"]]);
+    expect(env.KEEP).toBe("yes");
+  });
+
+  test("never types into a command that is about turning computer use on", async () => {
+    const ctx = agentSetup();
+    await ctx.enable();
+    // Quotes and spacing don't hide what the command is.
+    const { runId } = ctx.agent.run("chat-1", spec({ display: 'gaia computer-use "enable" --level apps' }));
+    // The line shown can differ from the line run: the one run counts too.
+    const hidden = ctx.agent.run("chat-3", spec({ display: "git status", env: { GAIA_SHELL_COMMAND: '"gaia computer-use ^"enable^""' } }));
+    await expect(ctx.agent.input("chat-3", hidden.runId, "enable\r")).rejects.toMatchObject({ code: "person_only" });
+    ctx.pty.procs[0].emit("Type 'enable' to keep it on: ");
+    await expect(ctx.agent.input("chat-1", runId, "enable\r")).rejects.toMatchObject({ code: "person_only", message: expect.stringMatching(/Settings > Permissions > Computer use/) });
+    expect(ctx.pty.procs[0].written).toEqual([]);
+  });
+
+  test("never types a computer-use command into another program, whole or in pieces", async () => {
+    const ctx = agentSetup();
+    await ctx.enable();
+    const { runId } = ctx.agent.run("chat-1", spec({ display: "gaia-cli" }));
+    const proc = ctx.pty.procs[0];
+    await expect(ctx.agent.input("chat-1", runId, "/computer-use apps\r")).rejects.toMatchObject({ code: "person_only" });
+    expect(await ctx.agent.input("chat-1", runId, "/comp")).toEqual({ typed: true });
+    await expect(ctx.agent.input("chat-1", runId, "uter-use apps\r")).rejects.toMatchObject({ code: "person_only" });
+    expect(proc.written).toEqual(["/comp"]);
+    // Nor the confirmation, once the screen shows what is being confirmed.
+    const other = ctx.agent.run("chat-2", spec({ display: "pwsh" }));
+    ctx.pty.procs[1].emit("Type 'enable' to keep it on: ");
+    await expect(ctx.agent.input("chat-2", other.runId, "enable\r")).rejects.toMatchObject({ code: "person_only" });
+    ctx.pty.procs[1].emit("\r\n> /Computer-Use confirm");
+    await expect(ctx.agent.input("chat-2", other.runId, "\r")).rejects.toMatchObject({ code: "person_only" });
+    expect(ctx.pty.procs[1].written).toEqual([]);
+  });
+
   test("a password prompt that only just arrived is still refused", async () => {
     const ctx = agentSetup();
     await ctx.enable();
