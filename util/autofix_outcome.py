@@ -3,12 +3,16 @@
 """Recover the auto-fix outcome Claude stated in its last reply but didn't save.
 
 Usage: autofix_outcome.py EXEC_FILE OUTCOME_FILE SUMMARY_FILE
+       autofix_outcome.py classify EXEC_FILE
 
 Reads the claude-code-action transcript (EXEC_FILE). When a reply carries an
 ``Outcome: A|B|C|FAILED`` line, writes it and the sentence after it to OUTCOME_FILE.
 Otherwise appends the last reply to SUMMARY_FILE so a maintainer can see why the run
 stopped, and writes nothing: the workflow step then fails. Model text is untrusted,
 so it goes only to files, never to stdout, where a line could act as a workflow command.
+
+The classify form prints ``infra`` or ``agent`` plus the final result subtype,
+from structured fields only, for the workflow step that reports a failed run.
 """
 
 from __future__ import annotations
