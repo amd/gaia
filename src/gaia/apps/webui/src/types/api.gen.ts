@@ -4538,6 +4538,7 @@ export interface WarmUpStatus {
   device?: string | null;
   elapsed_seconds?: number | null;
   error?: string | null;
+  error_cause?: string | null;
   model?: string | null;
   prompt_tokens?: number | null;
   state: string;

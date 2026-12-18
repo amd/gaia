@@ -3867,6 +3867,7 @@ const messages: Messages = {
     'banner.pickLoad.noReason': 'O carregamento parou sem informar o motivo.',
     'banner.pickLoad.lostTrack': 'O GAIA não conseguiu acompanhar o carregamento: {reason}',
     'banner.pickLoad.startFailed': 'O GAIA não conseguiu iniciar o carregamento: {reason}',
+    'banner.pickLoad.serverStopped': 'O servidor de modelos parou enquanto o carregava. Tente novamente.',
     'banner.dismiss': 'Dispensar',
     'banner.httpError': 'HTTP {status}: {message}',
     'banner.download.failed': 'O download de {model} falhou.',

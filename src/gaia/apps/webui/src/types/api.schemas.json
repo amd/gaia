@@ -20004,6 +20004,17 @@
         ],
         "title": "Error"
       },
+      "error_cause": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Cause"
+      },
       "model": {
         "anyOf": [
           {

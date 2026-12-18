@@ -63,7 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
-from gaia.ui.error_wording import plain_error
+from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
@@ -503,6 +503,12 @@ def _auto_load_windows() -> set:
 
 class ModelInUseError(RuntimeError):
     """The model is loaded by another app in a way this turn can't use."""
+
+
+class ModelServerStoppedError(RuntimeError):
+    """The model server dropped the connection while it loaded a model."""
+
+    failure = MODEL_SERVER_DOWN
 
 
 # Guards the record: the pre-flight and Settings loads run on different threads.
@@ -5279,9 +5285,14 @@ def _preflight_load(
         if stopped():
             raise  # The caller reads it as the stop, not as a failure.
         logger.error("Pre-flight model load failed for %s: %s", model_id, exc)
+        if connection_dropped(exc):
+            raise ModelServerStoppedError(
+                f"The model server stopped while loading {model_id}. Try again. "
+                f"{APP_RESTART_HINT}"
+            ) from exc
         raise RuntimeError(
-            f"Could not load {model_id} before answering: {exc}. Send the "
-            f"message again. {APP_RESTART_HINT}"
+            f"Could not load {model_id} before answering: {plain_error(exc)}. "
+            f"Send the message again. {APP_RESTART_HINT}"
         ) from exc
 
 
