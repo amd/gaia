@@ -408,6 +408,14 @@ public:
     static std::optional<std::string> unbackedMemoryClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls);
 
+    /// A sentence of `answer` says a reminder is set.
+    static bool claimsReminderSet(const std::string& answer);
+
+    /// Why `answer` can't be taken at its word: it says a reminder is set for a request that asked
+    /// for one, and no automation was created or edited this turn. nullopt otherwise.
+    static std::optional<std::string> unbackedReminderClaim(const std::string& request, const std::string& answer,
+                                                            const std::vector<CallSeen>& calls);
+
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
     static std::optional<std::string> injectionNote(const std::string& answer, const std::vector<CallSeen>& calls);

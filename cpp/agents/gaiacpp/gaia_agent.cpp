@@ -6870,6 +6870,20 @@ std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& req
 }
 
 namespace {
+const std::regex& memoryWords() {
+    static const std::regex re(R"(\b(?:memor(?:y|ies)|remember(?:ed)?|know\s+about\s+me|data\s+about\s+me)\b)",
+                               std::regex::icase);
+    return re;
+}
+
+// "Saved." after a file was written this turn is about the file, unless the answer names memory.
+bool savedAFileNotAMemory(const std::string& answer, const std::vector<GaiaAgent::CallSeen>& calls) {
+    const bool wroteFile = std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& c) {
+        return (c.name == "file_write" || c.name == "file_edit") && c.succeeded;
+    });
+    return wroteFile && !std::regex_search(answer, memoryWords());
+}
+
 // Python's _SAVE_CLAIM (memory.py): a sentence telling the user something was kept in memory.
 const std::regex& memorySaveClaim() {
     static const std::regex re(
@@ -6929,6 +6943,28 @@ bool GaiaAgent::claimsMemorySave(const std::string& answer) { return claimsInSen
 
 bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
 
+bool GaiaAgent::claimsReminderSet(const std::string& answer) {
+    static const std::regex re(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
+        R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)"
+        R"(|\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)"
+        R"(|\bi(?:'ll|\s+will)\s+remind\s+you\b)",
+        std::regex::icase);
+    return claimsInSentence(answer, re);
+}
+
+std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
+                                                            const std::vector<CallSeen>& calls) {
+    static const std::regex asks(R"(\bremind\s+me\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
+                                 std::regex::icase);
+    if (!std::regex_search(request, asks) || !claimsReminderSet(answer)) return std::nullopt;
+    const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return (c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c);
+    });
+    if (made) return std::nullopt;
+    return std::string("the answer says a reminder is set, but no automation was created, so nothing will remind you");
+}
+
 std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls) {
     const auto did = [&calls](std::initializer_list<const char*> names) {
@@ -6940,14 +6976,13 @@ std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& req
             return false;
         });
     };
-    static const std::regex memoryWords(R"(\b(?:memor(?:y|ies)|remember(?:ed)?|know\s+about\s+me|data\s+about\s+me)\b)",
-                                        std::regex::icase);
     const bool wipeAsked = MemoryStore::asksToForgetEverything(request) ||
-                           (MemoryStore::asksToForget(request) && std::regex_search(request, memoryWords));
+                           (MemoryStore::asksToForget(request) && std::regex_search(request, memoryWords()));
     if (wipeAsked && claimsMemoryErase(answer) && !did({"forget", "forget_everything"})) {
         return std::string("the answer says memory was erased, but no forget call ran, so nothing was erased");
     }
-    if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"})) {
+    if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"}) &&
+        !savedAFileNotAMemory(answer, calls)) {
         return std::string("the answer says it was saved to memory, but no remember call ran, so nothing was saved");
     }
     return std::nullopt;
@@ -7030,7 +7065,8 @@ std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& ans
     // The same for a save claimed without the tool. A reminder made with create_automation is the
     // right answer to "remind me", not a memory.
     if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) &&
-        !ran({"remember", "update_memory", "create_automation"}) && offered("remember")) {
+        !ran({"remember", "update_memory", "create_automation"}) && offered("remember") &&
+        !savedAFileNotAMemory(answer, seen)) {
         const std::string fact = factToKeep(request);
         if (fact.empty()) {
             return std::string("The answer says it was saved to memory, but no remember call ran, so nothing was "
@@ -7076,7 +7112,9 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::st
 bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     static const std::regex lookup(
         R"(^(?:list|get|search|query|read|check|find|show|describe|analyze|web)_)"
-        R"(|^(?:file_read|file_search|recall|app_help|load_skill|take_screenshot|git_(?:status|diff|log|show))$)");
+        R"(|^(?:file_read|file_search|recall|app_help|load_skill|take_screenshot|git_(?:status|diff|log|show))$)"
+        // GAIA's own memory and automations: kept in its stores, never the user's files.
+        R"(|^(?:remember|update_memory|forget|forget_everything)$|_automation$)");
     // A command that starts by writing, moving, deleting or installing.
     static const std::regex writes(
         R"((?:^|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+))"
@@ -7136,6 +7174,7 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     }
     if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
+    if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
     if (gaps.empty()) return std::nullopt;
     std::string out = "I couldn't confirm all of this:\n";
@@ -7364,6 +7403,13 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                         "Make the change with file_edit or file_write, or say it wasn't made.");
     }
     if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
+    if (unbackedReminderClaim(turnRequest(), answer, seen)) {
+        const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
+        notes.push_back(std::string("Your answer says a reminder is set, but no automation was created this turn, so "
+                                    "nothing will remind the user. ") +
+                        (canCreate ? "Create it now with create_automation, or say plainly that it wasn't set."
+                                   : "Reminders can't be set here: say so plainly instead."));
+    }
 
     bool lookedNote = false;
     if (auto note = unlookedAbsentNote(turnRequest(), answer, seen)) {

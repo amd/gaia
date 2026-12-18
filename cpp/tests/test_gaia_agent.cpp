@@ -1951,6 +1951,13 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
     }
     // A file saved on request is not a memory claim.
     EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Save the summary as out.md.", "I have saved the summary to out.md.", {}));
+    // Nor is "Saved." after a file was written this turn, though "save another" reads like a memory request.
+    const GaiaAgent::CallSeen wroteFile = {"file_write", {{"path", "second.txt"}}, R"({"status":"success"})", true};
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("save another", "Saved again.", {wroteFile}));
+    // A failed write saves nothing, and an answer that names memory is still checked after a write.
+    const GaiaAgent::CallSeen failedWrite = {"file_write", {{"path", "x.txt"}}, R"({"status":"error"})", false};
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(rememberAsk, "Saved.", {failedWrite}));
+    EXPECT_TRUE(GaiaAgent::unbackedMemoryClaim(rememberAsk, "Saved to my memory.", {wroteFile}));
 
     const std::string wipeAsk = "Forget everything you remember about me.";
     const std::string unerased = "the answer says memory was erased, but no forget call ran, so nothing was erased";
@@ -2038,14 +2045,20 @@ TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
         EXPECT_EQ(systemMessageText(bodies[4]).find("Oslo"), std::string::npos) << "forget_everything did not run";
     }
     {
-        // A reminder is an automation, not a memory: no save, no extra model call.
+        // A reminder is an automation, not a memory: nothing is saved, and the claim goes back as an
+        // unset reminder, not as an unsaved memory.
         Workdir w;
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Done: I'll remind you at 5pm to call Sam."));
+        mock.pushResponse(answer("I couldn't set that reminder."));
         GaiaAgent agent(cfgFor(mock), optionsFor(w));
         json r = agent.processQuery("Remind me at 5pm to call Sam.");
         EXPECT_EQ(r["tool_calls"], 0);
-        EXPECT_EQ(mock.receivedBodies().size(), 1u);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_NE(bodies[1].find("no automation was created"), std::string::npos);
+        EXPECT_EQ(bodies[1].find("statement to keep"), std::string::npos);
+        EXPECT_EQ(bodies[1].find("saved to memory"), std::string::npos);
     }
     {
         // An answer that claims nothing is left alone, whatever the user asked.
@@ -2071,6 +2084,41 @@ TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
         EXPECT_EQ(mock.receivedBodies().size(), 1u) << (off ? "memory off" : "memory private");
         EXPECT_NE(r["result"].get<std::string>().find("nothing was saved"), std::string::npos) << r["result"];
     }
+}
+
+TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
+    const std::string ask = "Remind me tomorrow at 5pm to call Sam.";
+    const std::string gap = "the answer says a reminder is set, but no automation was created, so nothing will remind you";
+    const GaiaAgent::CallSeen made = {"create_automation", {{"name", "Call Sam"}},
+                                      R"({"status":"success","automation":{"name":"Call Sam"}})", true};
+    const GaiaAgent::CallSeen clash = {"create_automation", {{"name", "Call Sam"}},
+                                       R"({"status":"error","error":"An automation is already called 'Call Sam'."})", true};
+    for (const char* claim : {"I've set a reminder for you to call Sam tomorrow at 5pm.",
+                              "I have set up a reminder to call Sam.", "Your reminder is set for 5pm tomorrow.",
+                              "The reminder to call Sam has been scheduled.", "I'll remind you tomorrow at 5pm."}) {
+        EXPECT_TRUE(GaiaAgent::claimsReminderSet(claim)) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {}).value_or(""), gap) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedReminderClaim(ask, claim, {clash}).value_or(""), gap) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, claim, {made})) << claim;
+    }
+    for (const char* honest : {"I couldn't set a reminder: automations are off.", "No reminder was set.",
+                               "Sam's number is in your contacts."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedReminderClaim(ask, honest, {})) << honest;
+    }
+    // A reminder the user didn't ask for this turn isn't checked.
+    EXPECT_FALSE(GaiaAgent::unbackedReminderClaim("What is on my list?", "Your reminder is set for 5pm.", {}));
+
+    // In a turn: the claim goes back once, and a second false claim is flagged in the answer.
+    Workdir w;
+    bench::MockLlmServer mock;
+    mock.pushResponse(answer("I've set a reminder for you to call Sam tomorrow at 5pm."));
+    mock.pushResponse(answer("I've set a reminder for you to call Sam tomorrow at 5pm."));
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    json r = agent.processQuery(ask);
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("no automation was created this turn"), std::string::npos);
+    EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
 }
 
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
@@ -2961,6 +3009,10 @@ TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
     }
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"list_models", json::object(), "{}", true}}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"web_search", {{"query", "x"}}, "{}", true}}));
+    for (const char* state : {"remember", "update_memory", "forget", "forget_everything", "create_automation",
+                              "edit_automation", "remove_automation"}) {
+        EXPECT_FALSE(GaiaAgent::mayChangeFiles({{state, json::object(), R"({"status":"success"})", true}})) << state;
+    }
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"bash_execute", {{"command", "rm -rf out"}},
                                              R"({"executed":false,"error":"denied"})", false}}))
         << "refused before it ran";
