@@ -684,6 +684,53 @@ TEST(GaiaAgentTest, WhatDiffersBetweenFoldersComesLastInTheSystemPrompt) {
     if (tools != std::string::npos) EXPECT_LT(tools, env);
 }
 
+// What every first turn sends before the user's words: the system prompt and the tool list. It is
+// read in full on every new chat, model switch and cache miss, so its size is time to first
+// token on every device. Raising a budget needs a reason in the PR; a cut lowers it to the new size.
+TEST(GaiaAgentTest, TheFixedPromptStaysWithinItsBudget) {
+    Workdir w;
+    Workdir home;
+    const std::string prevHome = getEnvVar("GAIA_HOME");
+    testsupport::setEnv("GAIA_HOME", home.path.u8string());
+    struct RestoreEnv {
+        std::string prev;
+        ~RestoreEnv() {
+            if (prev.empty()) testsupport::unsetEnv("GAIA_HOME");
+            else testsupport::setEnv("GAIA_HOME", prev);
+        }
+    } restore{prevHome};
+
+    // Characters, about four to a token. Both tiers are measured as the apps run them.
+    const std::map<std::string, size_t> budget = {{"full", 44500}, {"compact", 34000}};
+    for (const auto& [tier, limit] : budget) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer("Hi."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.featureTier = tier;
+        GaiaAgent::Options o = optionsFor(w);
+        o.skills = true;
+        o.webTools = true;
+        {
+            CwdGuard cwd(w.path);
+            GaiaAgent agent(cfg, o);
+            agent.processQuery("Hello");
+        }
+        ASSERT_EQ(mock.receivedBodies().size(), 1u) << tier;
+        const json body = json::parse(mock.receivedBodies()[0]);
+        const std::string system = body["messages"][0]["content"];
+        // The environment block names this test's folders, so it is left out of the count.
+        const size_t env = system.find("## Environment");
+        ASSERT_NE(env, std::string::npos) << tier;
+        const size_t tools = body.contains("tools") ? body["tools"].dump().size() : 0;
+        const size_t sent = env + tools;
+        std::cout << "[prompt budget] " << tier << ": system " << env << " + tools " << tools << " = " << sent
+                  << " chars (budget " << limit << ")\n";
+        EXPECT_LE(sent, limit) << "The " << tier << " prompt grew to " << sent << " characters, past its budget of "
+                               << limit << ". Make room by cutting text elsewhere, or raise the budget in this test "
+                               << "with a reason in the PR.";
+    }
+}
+
 TEST(GaiaAgentTest, WithNoToolsArrayTheResponseFormatStillComesBeforeWhatDiffersBetweenFolders) {
     Workdir a;
     Workdir b;
