@@ -1,6 +1,6 @@
 ---
 name: testing-agent-ui-release
-description: Release-test the GAIA desktop Agent UI end to end with computer use. Plan from what merged since the last RC or final release, drive the real desktop app through the Claude desktop app's computer use, keep a live report of what passed, failed and was never tested, file GitHub issues for what broke, fix them in parallel sessions, merge, retest until a round finds nothing, and optionally run the ai-pc-evals benchmark through the window. Use when asked to test, QA, validate or bug-bash a GAIA release, an RC, or the desktop app as a whole. For a single UI change use reviewing-agent-ui; for one feature's tiered proof use gaia-testing.
+description: Release-test the GAIA desktop Agent UI end to end. Plan from what merged since the last RC or final release, drive the real desktop app over DevTools (computer use for the window, tray and native dialogs), hunt for what CI can't see (claims checked against what was stored, every model and backend the release offers, real-size inputs, the TUI and gaia -p too), keep a live report of what passed, failed and was never tested, file GitHub issues for what broke, fix them in parallel sessions, merge, retest until a round finds nothing, and optionally run the ai-pc-evals benchmark through the window. Use when asked to test, QA, validate or bug-bash a GAIA release, an RC, or the desktop app as a whole. For a single UI change use reviewing-agent-ui; for one feature's tiered proof use gaia-testing.
 ---
 
 # Release-testing the Agent UI
@@ -63,6 +63,11 @@ These come from earlier passes that went wrong:
   looked wrong but was GAIA's deliberate 64K cloud budget, and the issue had to be corrected.
 - **A finding a person reports is a gap in this skill.** Add a check to
   `references/checklist.md` in the same change.
+- **Never block on a long run.** A batch of real-model runs, one after another in the
+  foreground, once took 43 minutes with no word to the person. Run anything longer than a
+  few minutes in the background and keep reporting while it runs.
+- **Newest first.** The report and every update to the person open with what changed
+  since the last one: new findings, fixes landed, and the current verdict.
 
 ## 1. Scope the build
 
@@ -136,7 +141,12 @@ They read the backend's API token from `GAIA_UI_HOME` (or `--home`) the same way
   real profile may have changed. Other GAIA sessions also write there, so read a
   change as "check it", not as proof of a leak.
 
-## 4. Drive it with computer use
+## 4. Drive it
+
+**Drive the app over DevTools first.** `cdp.py` acts on the real desktop app and is many
+times faster than computer use: `type textarea "…"`, `press Enter`, `click "<text>"`,
+`eval`, `shot`. Use computer use for what DevTools can't reach (window controls, tray,
+native dialogs, the installer) and for one look at each screen you test.
 
 Load the `anthropic-skills:computer-use` skill before the first computer-use step.
 
@@ -184,18 +194,12 @@ exits non-zero when the answer lacks it.
 
 What to check in each language is in the `reviewing-agent-ui` skill.
 
-**When access is denied:** dev builds and the taskbar have been denied before. Fall
-back, and say so in the report:
-
-1. Drive through DevTools: `cdp.py --port 9333 click "<button text>"` (or Playwright
-   `chromium.connectOverCDP`). This also reaches a control the app hides from a person,
-   such as a link under the window buttons. Record the bug first, then mark the step
-   "driven through DevTools".
-2. Or open `http://127.0.0.1:<port>/` in the built-in browser pane.
-
-Either way you lose the window controls, tray, native dialogs and installer, so mark
-those items `not-tested` with "computer use denied". **Never call a browser-pane run
-a desktop test.**
+**When computer use is denied:** dev builds and the taskbar have been denied before.
+DevTools still drives the page, and it also reaches a control the app hides from a person,
+such as a link under the window buttons: record that as a bug. The window controls, tray,
+native dialogs and installer are then out of reach, so mark those items `not-tested` with
+"computer use denied". A run in the built-in browser pane
+(`http://127.0.0.1:<port>/`) is not a desktop test; never call it one.
 
 Record each result the moment you have it, not in a batch at the end. `add` prints the
 new item's id; use that id:
@@ -216,6 +220,45 @@ a P1 feature is broken. **medium** means it's wrong but there's a workaround. **
 means cosmetic. Testing never stops at the first failure: record it and keep going.
 `report.md` re-renders on every command; [publish it as an Artifact](#9-publish-the-report)
 early and update it as you go.
+
+## 4b. Hunt for what CI can't see
+
+CI stubs the model, runs on warm machines and covers a few of the combinations users
+run. The bugs that reach users live in the gaps, so every pass spends real time on them.
+Each method below found a release blocker that every unit test passed.
+
+- **Check every claim where it lands, not in the reply.** "I've remembered that" is
+  proved by the Memory page or a recall in a new chat. "Erased everything" means the
+  Memory page is empty. "Reminder set" means Scheduled lists it. "Saved report.md" means
+  the file exists. A claim with no tool call behind it (`app_state.py last`, or
+  `num_tool_calls` from `gaiacpp -p --output-format json`) is a finding. The NPU's Gemma
+  claimed saves, wipes and reminders it never made (#10983, #10991).
+- **Run the same task on every model and backend the release offers on this PC.** That
+  covers the GPU build, the NPU build and Loom, plus each harness the apps can pick. A
+  task that works on one and not another is a finding, and the comparison tells you
+  whether the bug is GAIA's or the model's. For quick A/B runs use the shipped agent in
+  the test profile:
+  `HOME=<home> gaiacpp -p "<task>" -m <model> --output-format json`.
+- **Repeat stateful tasks at least three times.** The NPU's fake reminder showed on one
+  try in three. One pass proves little about a small model.
+- **Use real-size inputs.** That means a real 1400×900 screenshot, a phone photo, a long
+  PDF, a 16-bit PNG and a big WebP, not a 64-pixel thumbnail. A screenshot crashed Qwen4
+  on Loom while setup's thumbnail test passed (#10977).
+- **Start cold.** A fresh `--home`, an empty memory, a model not yet downloaded, no
+  connectors. Warm state hides first-run bugs.
+- **Push the limits.** Long chats, many chats, a full document library, memory
+  corrections and wipes, approvals left to time out, Stop mid-answer, a restart
+  mid-task. Watch memory use and disk growth while you do.
+- **Cover every way in.** The P1 flows also run in the TUI through its control API (the
+  `driving-the-tui` skill, on its own daemon and memory file) and as one-shot
+  `gaia -p` runs. A `-p` run once answered GAIA's internal check instead of the
+  person (#10992).
+- **Tell a regression from old behaviour.** Re-run a finding on the previous release's
+  agent binary before filing it as new.
+- **Read red CI before blaming a PR.** Check whether the same job fails on main and on
+  other branches. When a hardware lane fails and this PC passes, replay the exact
+  request here. The CI runner's Loom was the outlier in #10981, and a stronger setup test
+  that only tripped that runner was backed out of a fix PR.
 
 ## 5. Benchmark (optional)
 

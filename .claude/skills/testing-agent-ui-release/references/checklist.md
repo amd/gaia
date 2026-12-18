@@ -94,6 +94,18 @@ whenever a person finds a bug the pass missed.
 - Arabic is never set in a monospace or letter-spaced face. The Memory tabs' code
   font pulled the letters apart.
 
+## Every model and backend this PC offers
+
+- Run the same short list on each chat model the release offers here (GPU, NPU, Loom):
+  remember a fact, recall it in a new chat, forget everything, set a reminder, write a
+  file, ask about a picture. Check each result where it is stored, not in the reply, and
+  repeat the stateful ones three times. The NPU's Gemma claimed saves, wipes and
+  reminders it never made (#10983, #10991).
+- Ask about a real screenshot, a phone photo, a 16-bit PNG and a large WebP on each
+  model that reads pictures. A screenshot crashed Qwen4 on Loom (#10977).
+- One-shot `gaia -p` runs of a reminder and of a memory request end with an answer about
+  the request, not about GAIA's own check (#10992).
+
 ## Performance
 
 - Time to first token and total answer time against the previous release on the same
