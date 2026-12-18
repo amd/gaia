@@ -1772,8 +1772,8 @@ ToolInfo FileIOTools::fileWrite() {
         "Write content to a file. Creates parent directories if they do not "
         "exist. Overwrites the file if it already exists, unless append is true: "
         "then the content is added at its end, so a long file can be written in "
-        "parts. Rejected if the file changed on disk after the last file_read — "
-        "re-read it first.";
+        "parts; one appended line starts on a new line. Rejected if the file "
+        "changed on disk after the last file_read — re-read it first.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
         {"path", ToolParamType::STRING, /*required=*/true,
@@ -1792,6 +1792,34 @@ ToolInfo FileIOTools::fileWrite() {
         return path.empty() ? path : absoluteResultPath(path);
     };
     return info;
+}
+
+std::string FileIOTools::breakBeforeAppend(const std::string& existing, const std::string& content) {
+    if (existing.empty() || content.empty()) return "";
+    const char last = existing.back();
+    if (last == '\n' || last == '\r' || content.front() == '\n' || content.front() == '\r') return "";
+    const size_t firstBreak = content.find('\n');
+    if (firstBreak != std::string::npos && firstBreak + 1 != content.size()) return "";
+    return lineBreaksOf(existing).crlfFile() ? "\r\n" : "\n";
+}
+
+FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, const std::string& content) {
+    AppendLanding landing;
+    const std::string expanded = paths::expandUser(path);
+    std::error_code ec;
+    if (expanded.empty() || !fs::is_regular_file(fs::u8path(expanded), ec) || ec) return landing;
+    std::string existing;
+    if (!readWholeFile(expanded, existing) || existing.empty()) return landing;
+    landing.fileHasText = true;
+    std::string body = existing;
+    if (!body.empty() && body.back() == '\n') body.pop_back();
+    if (!body.empty() && body.back() == '\r') body.pop_back();
+    const size_t cut = body.find_last_of('\n');
+    landing.lastLine = cut == std::string::npos ? body : body.substr(cut + 1);
+    const bool endsInBreak = existing.back() == '\n' || existing.back() == '\r';
+    const bool startsWithBreak = !content.empty() && (content.front() == '\n' || content.front() == '\r');
+    landing.newLine = endsInBreak || startsWithBreak || !breakBeforeAppend(existing, content).empty();
+    return landing;
 }
 
 json FileIOTools::doFileWrite(const json& args) {
@@ -1871,6 +1899,8 @@ json FileIOTools::doFileWrite(const json& args) {
         if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
             return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
         }
+        const std::string lineBreak = append ? breakBeforeAppend(whole, content) : std::string();
+        whole += lineBreak;
         whole += content;
         const std::string writeError = replaceFileContents(path, whole);
         if (!writeError.empty()) return json{{"error", writeError}};
@@ -1880,10 +1910,11 @@ json FileIOTools::doFileWrite(const json& args) {
         json result{
             {"success", true},
             {"path", absoluteResultPath(path)},
-            {"bytes_written", static_cast<int>(content.size())},
+            {"bytes_written", static_cast<int>(lineBreak.size() + content.size())},
             {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };
         if (append) result["file_bytes"] = static_cast<int>(whole.size());
+        if (!lineBreak.empty()) result["line_break_added"] = true;
         if (keepCrlf) result["line_endings"] = "crlf";
         if (recreated) result["recreated"] = true;
         return result;
