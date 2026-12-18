@@ -26,6 +26,8 @@ import threading
 import time
 import uuid
 from concurrent.futures import Future
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 
@@ -259,8 +261,16 @@ class Together(Source):
         return tuple(p.read() for p in self.parts)
 
     def write(self, raw: Any) -> None:
-        for part, value in zip(self.parts, raw):
-            part.write(value)
+        for index, (part, value) in enumerate(zip(self.parts, raw)):
+            try:
+                part.write(value)
+            except (ComputerError, OSError) as exc:
+                if not index:
+                    raise
+                raise ComputerError(
+                    f"Only part of the setting was written. Check its current "
+                    f"value before retrying. Part {index + 1} failed: {exc}"
+                ) from exc
 
 
 @dataclass(frozen=True)
@@ -320,12 +330,12 @@ class Endpoint(Source):
     def read(self) -> Any:
         from gaia.computer.providers.windows.audio import read_endpoint
 
-        return read_endpoint(self.flow, self.what)
+        return read_endpoint(self.flow, self.what, _bound_endpoint.get())
 
     def write(self, raw: Any) -> None:
         from gaia.computer.providers.windows.audio import write_endpoint
 
-        write_endpoint(self.flow, self.what, raw)
+        write_endpoint(self.flow, self.what, raw, _bound_endpoint.get())
 
 
 def _powrprof():
@@ -1314,6 +1324,9 @@ def matches(entry: Setting, query: str) -> bool:
     return text_matches(query, entry.id, entry.name, *entry.aliases)
 
 
+_bound_endpoint: ContextVar[str] = ContextVar("bound_audio_endpoint", default="")
+
+
 class SettingsProvider(Provider):
     """Windows settings, from :data:`CATALOGUE`."""
 
@@ -1360,6 +1373,22 @@ class SettingsProvider(Provider):
         if entry is None or not self._usable(entry):
             raise NotFound(address, "pc_find kind 'setting' lists what this PC offers.")
         return entry
+
+    def identity(self, address: str) -> str:
+        source = self._entry(address).source
+        if isinstance(source, Endpoint):
+            from gaia.computer.providers.windows.audio import endpoint_identity
+
+            return endpoint_identity(source.flow)
+        return ""
+
+    @contextmanager
+    def bind_target(self, address: str, identity: str):
+        token = _bound_endpoint.set(identity)
+        try:
+            yield
+        finally:
+            _bound_endpoint.reset(token)
 
     def _read(self, entry: Setting) -> Any:
         if entry.source is None:

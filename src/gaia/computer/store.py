@@ -73,30 +73,33 @@ class KeyringCapabilityStore(CapabilityStore):
     """
 
     def load(self) -> Level:
+        try:
+            return self.read_saved()
+        except ComputerError as exc:
+            logger.error("%s Computer use stays off.", exc)
+            return Level.OFF
+
+    def read_saved(self) -> Level:
         from gaia.connectors import keyring_access
         from gaia.connectors.errors import ConnectorsError
 
         try:
             raw = keyring_access.read(KEYRING_SERVICE, KEYRING_LEVEL_KEY)
         except (keyring_access.errors.KeyringError, ConnectorsError) as e:
-            logger.error(
+            raise ComputerError(
                 "Could not read the saved computer-use level from the OS credential "
-                "store (%s); computer use stays off. Check that the credential store "
-                "is available, then run `gaia computer-use status`.",
-                e,
-            )
-            return Level.OFF
+                "store. Check that the credential store is available, then run "
+                "`gaia computer-use status`."
+            ) from e
         if raw is None:
             return Level.OFF
         try:
             return Level(raw)
-        except ValueError:
-            logger.error(
-                "The saved computer-use level %r is not a level; computer use stays "
-                "off. Run `gaia computer-use enable` or `disable` to replace it.",
-                raw,
-            )
-            return Level.OFF
+        except ValueError as exc:
+            raise ComputerError(
+                "The saved computer-use level is invalid. Run "
+                "`gaia computer-use disable` to replace it."
+            ) from exc
 
     def save(self, level: Level) -> None:
         from gaia.connectors import keyring_access

@@ -62,6 +62,16 @@ def layout(pc):
 # -- undo last -----------------------------------------------------------------
 
 
+def test_restore_preserves_a_change_made_outside_gaia():
+    computer, pc = make()
+    computer.set("setting:volume", "value", 40)
+    pc.state["settings"]["volume"] = 55
+    out = computer.restore("last")
+    assert not out["confirmed"]
+    assert "changed since GAIA set it" in out["not_restored"][0]
+    assert pc.state["settings"]["volume"] == 55
+
+
 def test_restore_last_undoes_newest_first():
     computer, pc = make()
     computer.set("setting:dark_mode", "value", "on")

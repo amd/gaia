@@ -80,11 +80,21 @@ def _default_device(flow: str, role: int = 0):
         ) from e
 
 
-def _volume_interface(flow: str):
+def endpoint_identity(flow: str) -> str:
+    """Capture the default endpoint before a volume or mute operation."""
+    return COM.call(lambda: _default_device(flow).GetId(), _TIMEOUT)
+
+
+def _volume_interface(flow: str, expected_id: str = ""):
     import comtypes
     from pycaw.api.endpointvolume import IAudioEndpointVolume
 
     device = _default_device(flow)
+    if expected_id and device.GetId() != expected_id:
+        raise ComputerError(
+            "The default audio device changed. Check the original device "
+            "before trying again."
+        )
     iface = device.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
     return iface.QueryInterface(IAudioEndpointVolume)
 
@@ -99,14 +109,19 @@ _ENDPOINT_WRITE: Dict[str, Callable[[Any, Any], Any]] = {
 }
 
 
-def read_endpoint(flow: str, what: str) -> Any:
+def read_endpoint(flow: str, what: str, expected_id: str = "") -> Any:
     """``volume`` (0-100) or ``mute`` (bool) of the default *flow* device."""
-    return COM.call(lambda: _ENDPOINT_READ[what](_volume_interface(flow)), _TIMEOUT)
+    return COM.call(
+        lambda: _ENDPOINT_READ[what](_volume_interface(flow, expected_id)), _TIMEOUT
+    )
 
 
-def write_endpoint(flow: str, what: str, value: Any) -> None:
+def write_endpoint(flow: str, what: str, value: Any, expected_id: str = "") -> None:
     """Set ``volume`` or ``mute`` on the default *flow* device."""
-    COM.call(lambda: _ENDPOINT_WRITE[what](_volume_interface(flow), value), _TIMEOUT)
+    COM.call(
+        lambda: _ENDPOINT_WRITE[what](_volume_interface(flow, expected_id), value),
+        _TIMEOUT,
+    )
 
 
 def has_default_endpoint(flow: str) -> bool:
