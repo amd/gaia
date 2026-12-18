@@ -1296,7 +1296,7 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
             str(e) if isinstance(e, LemonadeClientError) else f"{type(e).__name__}: {e}"
         )
         reason = _test_error(e)
-        if isinstance(reason, (CheckTimedOut, ServerRefused)):
+        if isinstance(reason, (CheckTimedOut, ServerRefused, MemoryShortfall)):
             return failed(type(reason)(said))
         return failed(said)
     return ModelLoad(model_id, role, size_gb, True)
@@ -1304,6 +1304,15 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
 
 class MemoryShortfall(str):
     """A verification failure from too little free memory, not a broken model."""
+
+    #: Why, more narrowly than the kind: the Test step words the remedy by it.
+    cause: Optional[str] = None
+
+
+class GraphicsMemoryShortfall(MemoryShortfall):
+    """The model server couldn't get graphics memory: another program may hold it."""
+
+    cause = "graphics_memory"
 
 
 class MemoryInUseShortfall(MemoryShortfall):
@@ -1328,6 +1337,14 @@ AGENT_KEPT_EXIT = 5
 
 class CheckTimedOut(str):
     """A verification that never finished, such as a server stuck reloading."""
+
+    cause: Optional[str] = None
+
+
+class ServerCrashed(CheckTimedOut):
+    """The model server died partway through the test: the file loaded, so it isn't broken."""
+
+    cause = "server_crashed"
 
 
 class WrongAnswer(str):
@@ -1363,6 +1380,21 @@ def kind_of_test_failure(error) -> Optional[str]:
     )
 
 
+#: A GPU allocation the driver refused: Windows' STATUS_GRAPHICS_NO_VIDEO_MEMORY,
+#: Vulkan's out-of-device-memory, ROCm's out-of-memory.
+_GRAPHICS_MEMORY_RE = re.compile(
+    r"0xC01E0100|STATUS_GRAPHICS_NO_VIDEO_MEMORY|ErrorOutOfDeviceMemory"
+    r"|VK_ERROR_OUT_OF_DEVICE_MEMORY|out of device memory|hipErrorOutOfMemory"
+    r"|Device memory allocation of size \d+ failed",
+    re.IGNORECASE,
+)
+
+#: Lemonade's watchdog reset a backend (loom-serve, llama-server) that died mid-request.
+_SERVER_CRASHED_RE = re.compile(
+    r"backend_watchdog_reset|backend connection failed during request"
+)
+
+
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
     import requests
@@ -1390,7 +1422,16 @@ def _test_error(e: Exception, limit: int = 200) -> str:
             return CheckTimedOut(f"The model server didn't answer: {str(e)[:limit]}")
         cause = cause.__cause__ or cause.__context__
     text = str(e)
-    return text if len(text) <= limit else text[:limit] + "..."
+    short = text if len(text) <= limit else text[:limit] + "..."
+    # Only the file failing to load is worth a fresh download; these are the server.
+    if _GRAPHICS_MEMORY_RE.search(text):
+        return GraphicsMemoryShortfall(
+            "The model server couldn't get the graphics memory it needed. Another "
+            f"program may be using it: {short}"
+        )
+    if _SERVER_CRASHED_RE.search(text):
+        return ServerCrashed(f"The model server stopped during the test: {short}")
+    return short
 
 
 #: A model gets this long to load and answer, plus _TEST_S_PER_GB per GB of size.
@@ -3904,6 +3945,8 @@ class InitCommand:
         if isinstance(error, MemoryInUseShortfall):
             extra["in_use_models"] = list(error.models)
             extra["in_use_chats"] = list(error.chats)
+        if getattr(error, "cause", None):
+            extra["cause"] = error.cause
         self.events.emit(
             "test",
             job=job,
