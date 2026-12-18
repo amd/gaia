@@ -3057,6 +3057,14 @@ TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
     for (const char* lookup : {"node --version", "perl -ne 'print if /x/' a.log", "bash -c \"ls -la\""}) {
         EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell(lookup)})) << lookup;
     }
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles(
+        {{"load_skill", {{"name", "github-triage"}}, "{}", true},
+         {"check_cli_setup", {{"binary", "gh"}}, "{}", true},
+         shell("ls \"$TEMP\" | grep -i gaia || echo \"no existing clone\""),
+         shell("gh repo clone amd/gaia \"$TEMP/gaia-src\" -- --depth 1"),
+         {"file_search", {{"pattern", "*.py"}}, "{}", true},
+         {"file_read", {{"path", "harness_cli.py"}}, "{}", true}}))
+        << "a repository cloned to a scratch folder and searched there";
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"list_models", json::object(), "{}", true}}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"web_search", {{"query", "x"}}, "{}", true}}));
     for (const char* state : {"remember", "update_memory", "forget", "forget_everything", "create_automation",

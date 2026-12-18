@@ -3602,6 +3602,39 @@ TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
     EXPECT_EQ(mock.requestCount(), 4);
 }
 
+// Reading and shell tools, in a turn known to have changed no file.
+class ShellLookupAgent : public LookupAgent {
+public:
+    using LookupAgent::LookupAgent;
+
+protected:
+    void registerTools() override {
+        LookupAgent::registerTools();
+        for (const char* name : {"file_read", "bash_execute"}) {
+            toolRegistry().registerTool(
+                name, name, [](const json&) -> json { return json{{"status", "success"}}; },
+                {{"command", ToolParamType::STRING, false, "Command"}, {"path", ToolParamType::STRING, false, "Path"}});
+        }
+    }
+};
+
+// A repository cloned to a scratch folder and read there is a lookup: the answer that names the
+// file is not sent back to search the clone again.
+TEST(AgentHeadlessChecks, AScratchCloneSearchedForAnAnswerIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "bash_execute", R"({"command":"gh repo clone amd/gaia \"$TEMP/gaia-src\" -- --depth 1"})"));
+    mock.pushResponse(call("c2", "file_read", R"({"path":"gaia-src/src/gaia/harness_cli.py"})"));
+    mock.pushResponse(answerReply("It is defined in src/gaia/harness_cli.py."));
+    mock.pushResponse(answerReply("Checked: src/gaia/harness_cli.py."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ShellLookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("which file defines resolve_gaiacpp?")["result"],
+              "It is defined in src/gaia/harness_cli.py.");
+    EXPECT_EQ(mock.requestCount(), 3);
+}
+
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {
     bench::MockLlmServer mock;
     mock.pushResponse(call("c1", "add", R"({"a":1})"));
