@@ -500,8 +500,8 @@ jobs:
           echo "Evidence harness failed: $cause"
 
       # --- Attempt 1 ---
-      # continue-on-error: a rate-limit / expired-token / outage / install-crash must
-      # not red-X a contributor's PR CI. Visibility comes from the verification step.
+      # continue-on-error: the verdict steps below decide red vs. warning per outage
+      # class (not_started fails every lane; no_output only require_comment lanes).
       - name: Run Claude (attempt 1)
         id: a1
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
@@ -890,8 +890,8 @@ jobs:
           fi
           echo "::warning title=Claude $KIND crashed before starting::$msg"
 
-      # Last, so the review has already posted. Red on purpose, unlike an outage of the
-      # review itself on optional lanes: a harness failure on a testable PR is a missing
+      # Last, so the review has already posted. Red on purpose, unlike a no_output
+      # crash on optional lanes: a harness failure on a testable PR is a missing
       # gate, and "N/A" must never be what it looks like at merge time (#3855).
       - name: Evidence harness failed — this PR's surface was not exercised
         if: "!cancelled() && steps.evidence_check.outputs.failed == 'true'"
