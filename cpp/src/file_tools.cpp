@@ -1779,7 +1779,7 @@ ToolInfo FileIOTools::fileWrite() {
         {"append", ToolParamType::BOOLEAN, /*required=*/false,
          "Add to the end instead of replacing (default false)"},
         {"new_line", ToolParamType::BOOLEAN, /*required=*/false,
-         "With append: start a new line if the file does not end in one"},
+         "With append, to add a line: start it on a new line. Not for parts of one file"},
     };
     info.callback = doFileWrite;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
