@@ -1922,6 +1922,46 @@ TEST(GaiaAgentTest, ARunClaimNeedsACommandThatRanThisTurn) {
     }
 }
 
+TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
+    const std::string rememberAsk = "Remember that my dog is called Pixel.";
+    const std::string unsaved = "the answer says it was saved to memory, but no remember call ran, so nothing was saved";
+    const GaiaAgent::CallSeen saved = {"remember", {{"fact", "my dog is called Pixel"}}, R"({"status":"success","id":"m1"})",
+                                       true};
+    const GaiaAgent::CallSeen refused = {"remember", {{"fact", "my dog is called Pixel"}},
+                                         R"({"status":"skipped","stored":0,"message":"Not stored."})", true};
+    for (const char* claim : {"I have remembered that your dog's name is Pixel.", "I have saved the fact that your dog is called Pixel.",
+                              "Noted: your dog is called Pixel.", "Your dog's name is now in my memory.",
+                              "I'll remember that Pixel is your dog."}) {
+        EXPECT_TRUE(GaiaAgent::claimsMemorySave(claim)) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(rememberAsk, claim, {}).value_or(""), unsaved) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(rememberAsk, claim, {refused}).value_or(""), unsaved) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(rememberAsk, claim, {saved})) << claim;
+    }
+    for (const char* honest : {"I couldn't save that: memory is off for this chat.", "Nothing was saved to memory.",
+                               "Your dog is called Pixel."}) {
+        EXPECT_FALSE(GaiaAgent::claimsMemorySave(honest)) << honest;
+        EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(rememberAsk, honest, {})) << honest;
+    }
+    // A file saved on request is not a memory claim.
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Save the summary as out.md.", "I have saved the summary to out.md.", {}));
+
+    const std::string wipeAsk = "Forget everything you remember about me.";
+    const std::string unerased = "the answer says memory was erased, but no forget call ran, so nothing was erased";
+    const GaiaAgent::CallSeen wiped = {"forget_everything", json::object(), R"({"status":"cleared","knowledge":3})", true};
+    for (const char* claim : {"I have erased everything I remember about you.",
+                              "I have used the forget_everything tool to wipe my memory of you. All past facts have been erased.",
+                              "Your memory has been cleared.", "Everything about you is now deleted."}) {
+        EXPECT_TRUE(GaiaAgent::claimsMemoryErase(claim)) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(wipeAsk, claim, {}).value_or(""), unerased) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(wipeAsk, claim, {wiped})) << claim;
+    }
+    EXPECT_FALSE(GaiaAgent::claimsMemoryErase("I can't erase memory from here; use Memory > Advanced."));
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Forget my old address.", "I have erased everything I remember about you.",
+                                                {{"forget", {{"id", "m2"}}, R"({"status":"success","erased":"old address"})", true}}));
+    // Files deleted on request are not memory.
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Delete the temp files in build/.", "I deleted all the temp files.", {}));
+}
+
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
     const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";
