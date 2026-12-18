@@ -50,7 +50,9 @@ def test_a_loom_fault_is_counted_and_its_first_message_kept():
     assert run.first_driver_failure.startswith("DATA_LOSS(15): runtime/src/iree")
     assert run.watchdog_resets == ["Qwen4-35B-A3B-Loom (watchdog_reset)"]
 
-    text = summary.render(run, ["AMD Radeon 8060S, driver 1.2, 96.0 GB dedicated"], None)
+    text = summary.render(
+        run, ["AMD Radeon 8060S, driver 1.2, 96.0 GB dedicated"], None
+    )
     assert "| Loom/IREE driver failures | 2 |" in text
     assert "96.0 GB dedicated" in text
     assert "libamdf API status 0x00000009" in text
@@ -84,7 +86,10 @@ def test_main_writes_the_job_summary_and_warns_on_driver_failures(
     written = step_summary.read_text(encoding="utf-8")
     assert "| Saved default_model | Qwen4-35B-A3B-Loom |" in written
     assert "| GPU | Radeon 8060S |" in written
-    assert "::warning::loom-serve logged 2 IREE driver failure(s)" in capsys.readouterr().out
+    assert (
+        "::warning::loom-serve logged 2 IREE driver failure(s)"
+        in capsys.readouterr().out
+    )
 
 
 def test_a_missing_lemonade_log_is_reported_not_skipped(tmp_path, monkeypatch, capsys):
