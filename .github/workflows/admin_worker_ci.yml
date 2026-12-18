@@ -47,7 +47,7 @@ jobs:
           cache-dependency-path: workers/admin/package-lock.json
 
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: npx -y npm@11 ci
 
       - name: Type-check (tsc --noEmit)
@@ -76,7 +76,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: npx -y npm@11 ci
 
       - name: Type-check (tsc --noEmit)

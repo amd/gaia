@@ -114,7 +114,7 @@ jobs:
       - name: Build the web UI
         working-directory: src/gaia/apps/webui
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           npx -y npm@11 ci
           npm run build
 

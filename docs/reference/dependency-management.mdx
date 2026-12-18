@@ -25,7 +25,7 @@ A companion workflow at [`.github/workflows/dependabot-automerge.yml`](https://g
 | `/` | github-actions | 5 | `github-actions` | weekly / monday |
 | `/docs`, `/workers/agent-hub`, `/.devcontainer` | docker | 5 | (none) | weekly / monday |
 
-**Why grouping matters.** Each ecosystem uses a wildcard `groups:` stanza so that a week's worth of updates collapse into a single grouped PR per ecosystem. The standalone npm entry groups only minor and patch bumps, so one breaking major can't block the rest; its majors arrive as separate PRs and count against the cap. Without grouping, the `limit: 5` would be hit by five individual single-package PRs and the rest would queue — defeating the point of the cap.
+**Why grouping matters.** Each package ecosystem (pip, npm, gomod, and github-actions) uses a wildcard `groups:` stanza so that a week's worth of updates collapse into a single grouped PR per ecosystem. The standalone npm entry groups only minor and patch bumps, so one breaking major cannot block the rest; its majors arrive as separate PRs and count against the cap. The `docker` entry watches three base images and is ungrouped. Without grouping on package ecosystems, `limit: 5` would be hit by five single-package PRs and the rest would queue.
 
 **No root package.** The repo root has no `package.json`; every npm package has its own lockfile and its own entry above.
 
@@ -79,7 +79,7 @@ To track a new `package.json` root (e.g., a new app under `src/gaia/apps/`):
 2. Run `python util/check_dependabot.py` to validate. The script enforces three invariants (per [#1157](https://github.com/amd/gaia/issues/1157)):
    - No entry has `open-pull-requests-limit: 0`.
    - Every npm entry has a `groups:` stanza.
-   - Every tracked `package-lock.json`, `go.mod`, and `Dockerfile` sits in a directory an entry of the matching ecosystem watches, or is listed in `EXCLUDED` in the script with a reason ([#3525](https://github.com/amd/gaia/issues/3525)). A standalone npm package only needs its directory added to the existing `directories:` list.
+   - Every tracked `package-lock.json`, `go.mod`, and exact `Dockerfile` (excluding suffixed `Dockerfile.*` build and fixture files) sits in a directory an entry of the matching ecosystem watches, or is listed in `EXCLUDED` in the script with a reason ([#3525](https://github.com/amd/gaia/issues/3525)). A standalone npm package only needs its directory added to the existing `directories:` list.
 
 3. Update this doc's "Current configuration" table.
 

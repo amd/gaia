@@ -54,7 +54,7 @@ jobs:
         # PRs from forks. A malicious lockfile could otherwise execute
         # arbitrary postinstall code on the runner. publish.yml's build-npm
         # job, which runs only on tag pushes from main, omits this flag.
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: npx -y npm@11 ci --ignore-scripts
       - name: Build frontend
         working-directory: src/gaia/apps/webui

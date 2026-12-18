@@ -59,7 +59,7 @@ jobs:
 
       - name: Install Worker dependencies
         working-directory: workers/agent-hub
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: npx -y npm@11 ci
 
       # requests + pyyaml are what the publisher imports at module scope; boto3

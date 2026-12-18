@@ -50,7 +50,7 @@ jobs:
           node-version: '26'
 
       # Type-checking follows @webui imports into the Agent UI, which resolves its own packages.
-      # npm 11 writes both lockfiles; Node 22 bundles npm 10.
+      # Pin npm 11 explicitly so lockfile installs match Dependabot.
       - name: Install Agent UI dependencies
         working-directory: src/gaia/apps/webui
         run: npx -y npm@11 ci

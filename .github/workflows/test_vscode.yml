@@ -41,7 +41,7 @@ jobs:
           cache: 'npm'
           cache-dependency-path: src/vscode/gaia/package-lock.json
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: npx -y npm@11 ci
       - name: Compile and test
         run: npm test

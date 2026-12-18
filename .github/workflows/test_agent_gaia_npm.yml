@@ -80,7 +80,7 @@ jobs:
           cache-dependency-path: hub/agents/gaia/npm/package-lock.json
 
       - name: Install dependencies
-        # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do

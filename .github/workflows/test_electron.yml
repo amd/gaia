@@ -170,7 +170,7 @@ jobs:
       - name: Install dependencies
         working-directory: src/gaia/apps/webui
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           npx -y npm@11 ci
 
       # Also runs src/types/apiContract.ts, the hand-written vs generated API type drift guard.
@@ -297,7 +297,7 @@ jobs:
 
       - name: Install the Agent UI's Electron
         working-directory: src/gaia/apps/webui
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: npx -y npm@11 ci
 
       - name: Install xvfb

@@ -173,7 +173,7 @@ jobs:
         working-directory: src/gaia/apps/webui
         run: |
           set -euo pipefail
-          # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break
@@ -625,7 +625,7 @@ jobs:
         run: |
           set -euo pipefail
           cp "${RUNNER_TEMP}/flagship/binaries.lock.json" binaries.lock.json
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break

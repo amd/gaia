@@ -346,7 +346,7 @@ jobs:
         # No silent fallback: if package-lock.json is broken, we want the
         # build to fail loudly here rather than ship a wheel with an
         # unexpected dependency tree (see CLAUDE.md "No Silent Fallbacks").
-        # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        # Pin npm 11 explicitly so lockfile installs match Dependabot.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do

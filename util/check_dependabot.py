@@ -7,10 +7,11 @@ Per #1157, every ecosystem entry MUST be live (open-pull-requests-limit != 0) an
 npm entry MUST have a `groups:` stanza (without grouping, removing limit:0 produces
 one PR per outdated package and floods the queue).
 
-Per #3525, every tracked npm lockfile, Go module, and Dockerfile MUST have a
-matching entry, or sit in EXCLUDED with a reason. Validating only the entries
-that exist is how the published TUI, both hub npm packages, the website, the
-workers, and the Docker base images went unwatched.
+Per #3525, every tracked npm lockfile, Go module, and exact `Dockerfile` MUST
+have a matching entry, or sit in EXCLUDED with a reason. Suffixed files such as
+`Dockerfile.build` or test fixtures are outside this check. Validating only the
+entries that exist is how the published TUI, both hub npm packages, the
+website, the workers, and the Docker base images went unwatched.
 
 Runs as part of `python util/lint.py --all`. Run directly with
 `python util/check_dependabot.py`.

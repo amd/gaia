@@ -777,7 +777,7 @@ jobs:
       - name: npm install + build + vitest
         working-directory: ${{ env.PKG_DIR }}
         run: |
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break
@@ -822,7 +822,7 @@ jobs:
 
       - name: Install dependencies + build
         run: |
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           for attempt in 1 2 3; do
             npx -y npm@11 ci && break
             [ "$attempt" -lt 3 ] || exit 1
@@ -1310,7 +1310,7 @@ jobs:
       - name: Build npm package
         working-directory: ${{ env.PKG_DIR }}
         run: |
-          # Dependabot writes lockfiles with npm 11; Node 22's npm 10 rejects them.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           # npm does not retry a download that stalls mid-response, so retry the install.
           # --ignore-scripts: `tsc` needs no install script, and this job can publish.
           for attempt in 1 2 3; do

@@ -134,7 +134,7 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; Node 22 ships npm 10.
+          # Pin npm 11 explicitly so lockfile installs match Dependabot.
           npx -y npm@11 ci --ignore-scripts
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm run build
