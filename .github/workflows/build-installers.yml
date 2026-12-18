@@ -481,8 +481,9 @@ jobs:
           # Ubuntu 24.04 is the desktop app's Linux floor (Lemonade needs glibc 2.38).
           python3 ../../../../util/check_glibc_floor.py "${PTY}" --max 2.39 --max-glibcxx 3.4.33
           # Load it from inside app.asar as main.cjs does, and run a shell in a pty.
+          # The real binary: the gaia-ui wrapper adds --no-sandbox, which Node mode rejects.
           OUT=$(ELECTRON_RUN_AS_NODE=1 PTY_PKG="${PWD}/${APP}/resources/app.asar/node_modules/node-pty" \
-            timeout 60 "${APP}/gaia-ui" -e '
+            timeout 60 "${APP}/.gaia-ui-bin" -e '
               const pty = require(process.env.PTY_PKG);
               const p = pty.spawn("/bin/sh", ["-c", "echo pty-ok-$((6*7))"], {cols: 80, rows: 24});
               let out = "";

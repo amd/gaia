@@ -80,6 +80,7 @@ def test_the_linux_build_checks_the_packaged_pty_node():
         script,
     )
     assert "ELECTRON_RUN_AS_NODE=1" in script and "pty.spawn" in script
+    assert '"${APP}/.gaia-ui-bin" -e' in script
     assert "dpkg-deb -c" in script
 
 
