@@ -2179,6 +2179,14 @@ std::string GaiaAgent::systemContext() const {
             }
             out << ".\n";
         }
+        // The Agent UI never sends the library's names here: a chat must not see another chat's files.
+        if (appSurface_ == "agent_ui") {
+            out << "- This chat reads only the documents attached to it; the user's Document library in the app "
+                   "may hold others that you can't see. If the user asks about a document in their library or one "
+                   "that isn't attached, tell them it isn't attached to this chat and that they can attach it from "
+                   "Documents in the sidebar, or with Ask about your documents in a new chat. Don't search the disk "
+                   "or ask for another folder to find it, unless they give its path.\n";
+        }
     }
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
