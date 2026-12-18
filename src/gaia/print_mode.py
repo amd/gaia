@@ -877,7 +877,7 @@ class _StepLines:
             time.time(),
             event.get("args") or {},
         )
-        super()._on_tool_call(event)
+        super()._on_tool_call(event)  # pylint: disable=no-member
 
     def _on_tool_result(self, event: Dict[str, Any]) -> None:
         name = event.get("tool", "unknown")
@@ -902,7 +902,7 @@ class _StepLines:
             ),
             flush=True,
         )
-        super()._on_tool_result(event)
+        super()._on_tool_result(event)  # pylint: disable=no-member
 
 
 def _install_step_stream(agent: Any) -> None:
