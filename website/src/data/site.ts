@@ -27,12 +27,10 @@ export const LEDE =
 
 export const UNIX_INSTALL_COMMAND = 'curl -fsSL https://amd-gaia.ai/install.sh | sh';
 
-// What a visitor pastes into their own AI agent. It asks for an explanation
-// first and for consent before any command, so "help me" is never read as
-// permission to install.
+// Ask for guidance without granting permission to run commands.
 export const AGENT_PROMPT =
-  `Read ${SITE}/llms.txt, then tell me what GAIA is and what installing it would ` +
-  'change on this computer. Ask me before running anything.';
+  `Read ${SITE}/llms.txt, explain GAIA and help me build my first local agent. ` +
+  'Ask me before running anything.';
 
 export interface Path {
   title: string;
