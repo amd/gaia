@@ -8,7 +8,8 @@
 #   pr      - Real embeddings, no LLM, ~40 min. Dispatch default.
 #             Gated against tests/fixtures/eval_baselines/code-retrieval/pr.json.
 #   nightly - sampled SWE-bench Verified + SWE-rebench 2026. Release and RC
-#             tags run this one. Gated against nightly.json.
+#             tags select this suite. The nightly.json baseline is the unedited
+#             results.json from https://github.com/amd/gaia/actions/runs/49706411348.
 #   scale   - five repos from 1.7K to ~97K chunks; most of a day. Dispatch
 #             only, reported, not gated.
 #
@@ -100,7 +101,7 @@ jobs:
         run: |
           $baseline = "tests/fixtures/eval_baselines/code-retrieval/$env:SUITE.json"
           $gate = @()
-          if (($env:SUITE -ne 'scale') -and (Test-Path $baseline)) { $gate = @('--gate', $baseline) }
+          if ($env:SUITE -ne 'scale') { $gate = @('--gate', $baseline) }
           gaia eval retrieval --component code --suite $env:SUITE --out $env:OUT @gate
           if ($LASTEXITCODE -ne 0) { throw "code retrieval benchmark failed (exit $LASTEXITCODE); see report.md in the artifact" }
 
