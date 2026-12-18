@@ -10,6 +10,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/amd/gaia/tui/internal/computeruse"
 	"github.com/amd/gaia/tui/internal/setupapi"
 	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 )
@@ -69,6 +70,8 @@ func (m ChatModel) openModelSetup(mode modelsetup.Mode) (tea.Model, tea.Cmd) {
 	}
 	if mode == modelsetup.ModeFirstRun {
 		opts.Keep = m.setupChoices
+		native := m.nativeAgent()
+		opts.ReadyNote = func(chatModel string) string { return computeruse.SetupOffer(chatModel, native) }
 	}
 	s := modelsetup.New(newChatSetupAPI(), opts)
 	s, _ = s.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})

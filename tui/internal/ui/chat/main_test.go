@@ -14,6 +14,7 @@ import (
 
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/computeruse"
 	"github.com/amd/gaia/tui/internal/control"
 	"github.com/amd/gaia/tui/internal/daemon"
 	"github.com/amd/gaia/tui/internal/lemonade"
@@ -67,6 +68,8 @@ func TestMain(m *testing.M) {
 		}
 		return errors.New("test: no Lemonade")
 	})
+	// No test reads or writes the real saved computer-use level.
+	computeruse.Saved = func() computeruse.Store { return &fakeLevelStore{} }
 	code := m.Run()
 	control.CloseLog()
 	os.RemoveAll(home)

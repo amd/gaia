@@ -103,6 +103,10 @@ type Options struct {
 	// Keep is a choice the user made on an earlier visit, put back once the
 	// plan loads so leaving and coming back loses nothing.
 	Keep *Choices
+	// ReadyNote is an optional line the first-run Ready screen ends on, for
+	// the chat model setup picked ("" when chat runs in the cloud). Nil or ""
+	// shows nothing.
+	ReadyNote func(chatModel string) string
 	// Now is the clock, for tests.
 	Now func() time.Time
 }

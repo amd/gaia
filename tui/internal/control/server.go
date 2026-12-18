@@ -123,6 +123,14 @@ func Debugf(debug bool) func(format string, args ...any) {
 	}
 }
 
+// serving is set once a control API has been started in this process.
+var serving atomic.Bool
+
+// Serving reports whether this process has started a control API, through
+// which a program other than the person at the keyboard can type. It stays
+// true once set: what must be a person's own act is refused for the session.
+func Serving() bool { return serving.Load() }
+
 // Start binds the control API on loopback and registers it for discovery.
 //
 // The returned Server must be stopped with Stop so the discovery file does not
@@ -188,6 +196,8 @@ func Start(sender Sender, state *State, opts Options) (*Server, error) {
 	// typo'd endpoint is a readable message rather than Go's HTML 404 page.
 	mux.HandleFunc("/", s.auth(s.handleNotFound))
 
+	// Before a request can be served.
+	serving.Store(true)
 	s.http = &http.Server{
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,

@@ -1639,6 +1639,16 @@ func (m Model) readyView(w int) (body, foot []string) {
 	keys := [][2]string{{"m", "change models"}}
 	if m.opts.Mode == ModeFirstRun {
 		keys = append(keys, [2]string{"enter", "start chatting"})
+		if m.opts.ReadyNote != nil {
+			chatModel := ""
+			if !m.sel.cloud {
+				chatModel = m.sel.chat
+			}
+			if note := m.opts.ReadyNote(chatModel); note != "" {
+				body = append(body, "")
+				body = append(body, components.IndentAll(wrapStyled(dimStyle, note, width), indentW)...)
+			}
+		}
 	}
 	return body, m.footer(w, append(keys, [2]string{"esc", "back"}))
 }
