@@ -120,9 +120,9 @@ describe("evaluate", () => {
     expect(found).toEqual(expect.arrayContaining([
       "evals.stale:agent=bad",
       "evals.no-results:pcevals=bad",
-      "evals.regressions:pcevals=bad",
+      "evals.regressions@|m|Strix Halo:pcevals=bad",
       "evals.gate:pcevals=bad",
-      "evals.contaminated:pcevals=warn",
+      "evals.contaminated@|m|Strix Halo:pcevals=warn",
     ]));
     expect(found).not.toContain("evals.stale:pcevals=bad");
     expect(ev.findings.find((f) => f.key === "evals.gate:pcevals")!.detail).toContain("STABLE_TASK_FAILED_TWICE (t1)");
@@ -138,9 +138,31 @@ describe("evaluate", () => {
       [11, "files", "t1", "FAIL", "pc-evals", "fp"], [11, "files", "t2", "FAIL", "pc-evals", "fp"],
     ]);
     const found = keys((await evaluate(env(db))).findings.filter((f) => f.page === "evals"));
-    expect(found).toContain("evals.nightly:pcevals=bad");
+    expect(found).toContain("evals.nightly@|m|Strix Halo:pcevals=bad");
     // The older run's ungraded result still counts: the card's share is over every run shown.
-    expect(found).toContain("evals.infra:pcevals=bad");
+    expect(found).toContain("evals.infra@|m|Strix Halo:pcevals=bad");
+  });
+
+  it("judges each harness and model on its own, including one that did not run last", async () => {
+    const db = memoryD1();
+    const RUN = ["run_id", "workflow", "event", "ref", "is_tag", "sha", "created_at", "conclusion", "tier", "agent_model", "harness", "judge_model", "minutes", "lanes", "html_url", "collected_at", "run_attempt"];
+    const run = (id: number, daysAgo: number, harness: string) => [id, "Agent Eval", "schedule", "main", 0, "sha" + id, iso(daysAgo), "success", "full", "m", harness, "j", 10, 1, "u", iso(0), 1];
+    await put(db, "eval_runs", RUN, [run(1, 3, "gaiapy"), run(2, 2, "gaiapy"), run(3, 1, "gaiacpp")]);
+    await put(db, "eval_scenarios", ["run_id", "category", "scenario_id", "status", "kind"], [
+      [1, "rag", "a", "PASS", "scenario"], [1, "rag", "b", "PASS", "scenario"],
+      [2, "rag", "a", "FAIL", "scenario"], [2, "rag", "b", "FAIL", "scenario"],
+      [3, "rag", "a", "PASS", "scenario"], [3, "rag", "b", "PASS", "scenario"],
+    ]);
+    const ev = await evaluate(env(db));
+    expect(ev.errors).toEqual([]);
+    const found = keys(ev.findings.filter((f) => f.page === "evals"));
+    // gaiapy's latest run regressed against gaiapy's run before it, though gaiacpp ran after it.
+    expect(found).toEqual(expect.arrayContaining(["evals.nightly@gaiapy|m|Strix Halo:agent=bad", "evals.regressions@gaiapy|m|Strix Halo:agent=bad"]));
+    // gaiacpp is never compared with gaiapy's failing run.
+    expect(found.filter((k) => k.includes("gaiacpp"))).toEqual([]);
+    const nightly = ev.findings.find((f) => f.key === "evals.nightly@gaiapy|m|Strix Halo:agent")!;
+    expect(nightly.title).toBe("Agent scenarios, gaiapy · m: nightly passed 0.0%");
+    expect(nightly.href).toBe("/admin/evals?suite=agent&harness=gaiapy&model=m&run=2#k-e-nightly");
   });
 
   it("counts a contributor's wait from the same moment the Developers page does", async () => {

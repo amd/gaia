@@ -357,8 +357,11 @@ function drawBell(){var a=D.alerts,b=el('bell-n');if(!b)return;if(!a){b.textCont
   b.parentNode.title=broken?(!a.check?'Alerts have not been checked yet':a.stale?'Alerts were last checked '+a.check.finished_at.slice(0,16).replace('T',' ')+' UTC; the nightly check has stopped':'The last alert check could not finish'):bad+warn?bad+' red and '+warn+' amber alerts open':'No open alerts';}
 function drawPageAlerts(){var box=el('alerts-here'),a=D.alerts;if(!box||!a)return;
   /* A card covers an alert only while it shows what the alert measured: the same window, people, and eval runs. */
-  var same=S.range===String(a.windowDays)&&(PAGE!=='developers'||(!P.exclude.length&&P.bots))&&(PAGE!=='evals'||(P.trig==='main'&&!P.tier&&!P.model&&!P.cat));
-  var carded=function(x){return x.card&&same&&!(x.page==='evals'&&x.key.slice(-P.suite.length-1)!==':'+P.suite);};
+  var same=S.range===String(a.windowDays)&&(PAGE!=='developers'||(!P.exclude.length&&P.bots))&&(PAGE!=='evals'||(P.trig==='main'&&!P.tier&&!P.cat));
+  /* An eval alert names its suite and the harness, model and machine it judged; the cards show the newest shown run's. */
+  var focus=PAGE==='evals'&&D.evals&&D.evals.focus?cfgKey(D.evals.focus):null;
+  var carded=function(x){if(!x.card||!same||x.page!==PAGE)return false;if(PAGE!=='evals')return true;
+    var at=x.key.indexOf('@'),end=x.key.lastIndexOf(':');return x.key.slice(end+1)===P.suite&&(at<0||x.key.slice(at+1,end)===focus);};
   var mine=a.open.filter(function(x){return !x.mutedUntil&&!carded(x)&&(x.page===PAGE||x.page==='data');});
   box.innerHTML=mine.length?'<div class="attn"><b>Alerts</b>'+mine.map(function(x){return '<a href="'+esc(x.href)+'" title="'+esc(x.detail)+'"><span class="lvdot" style="background:'+SEVC[x.severity]+'"></span>'+esc(x.title)+'</a>';}).join('')+'<a href="/admin/alerts" style="color:var(--mute)">All alerts →</a></div>':'';}
 function loadAlerts(){return fetch('/admin/api/alerts').then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));D.alerts=j;});}).catch(function(){D.alerts=null;}).then(function(){drawBell();drawPageAlerts();});}

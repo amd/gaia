@@ -86,10 +86,10 @@ export const RULES: RuleDef[] = [
   { id: "evals.stale", page: "evals", title: "No recent eval result", what: "Days since a suite last produced a result: scenarios and SWE-bench amber after 8, red after 15; AI PC evals amber after 2, red after 4." },
   { id: "evals.no-results", page: "evals", title: "An eval run measured nothing", what: "A nightly or release eval in the last 7 days finished without a single result. Red." },
   { id: "evals.skipped", page: "evals", title: "Evals skipped several times running", what: "The last 3 nightly or release runs of a suite were all skipped. Amber." },
-  { id: "evals.nightly", page: "evals", title: "Nightly eval below target", what: "Pass rate of a suite's latest scheduled run in the last 7 days (backlog runs left out). Amber below 80%, red below 60%.", card: true },
-  { id: "evals.release", page: "evals", title: "Release eval below target", what: "Pass rate of a suite's latest eval on a release tag. Amber below 80%, red below 60%.", card: true },
-  { id: "evals.regressions", page: "evals", title: "Eval regressions", what: "Scenarios or tasks that passed in their previous run and failed or timed out in the latest. Amber for any, red for 5 or more or 10% of the run." },
-  { id: "evals.infra", page: "evals", title: "Eval runs losing results to infrastructure", what: "Share of runs with infrastructure errors. Amber for any, red above 20%.", card: true },
+  { id: "evals.nightly", page: "evals", title: "Nightly eval below target", what: "Pass rate of a suite's latest scheduled run in the last 7 days (backlog runs left out), per harness and model. Amber below 80%, red below 60%.", card: true },
+  { id: "evals.release", page: "evals", title: "Release eval below target", what: "Pass rate of a suite's latest eval on a release tag, per harness and model. Amber below 80%, red below 60%.", card: true },
+  { id: "evals.regressions", page: "evals", title: "Eval regressions", what: "Scenarios or tasks that passed in the previous run of the same harness and model and failed or timed out in its latest. Amber for any, red for 5 or more or 10% of the run." },
+  { id: "evals.infra", page: "evals", title: "Eval runs losing results to infrastructure", what: "Share of runs with infrastructure errors, per harness and model. Amber for any, red above 20%.", card: true },
   { id: "evals.gate", page: "evals", title: "Release gate would block", what: "The latest AI PC evals verdict is FAIL. Red when the gate is enforced, amber while it only reports." },
   { id: "evals.contaminated", page: "evals", title: "Eval results thrown out", what: "The latest AI PC evals run has contaminated results (red) or results nobody graded (amber)." },
   { id: "evals.benchmark-changed", page: "evals", title: "The benchmark's tasks changed", what: "The latest AI PC evals run used different tasks than the one before, so the two are not comparable. Amber, for one run." },
@@ -390,37 +390,44 @@ async function evalRules(db: D1Database, now: number): Promise<Finding[]> {
       out.push({ rule: "evals.skipped", key: key("evals.skipped"), page: "evals", severity: "warn", title: `${name}: the last 3 runs were skipped`, detail: why ? `Reasons given: ${why}.` : "The workflow gave no reason.", href: link("#health") });
     }
     const runs = (e.runs ?? []) as J[];
-    {
-      const night = runs.filter((r) => r.kind === "Nightly" && r.tierLabel !== "backlog" && now - Date.parse(r.created_at) <= 7 * DAY).at(-1);
-      if (night) add("evals.nightly", level(night.passRate, TH.evalPass), `${name}: nightly passed ${pct(night.passRate, 1)}`, `${night.passed} of ${night.scenarios - night.skipped} ${unit} on ${night.created_at.slice(0, 10)} (${night.tierLabel} tier); the target is 80%.`, link(`&run=${night.run_id}#k-e-nightly`));
-      const rel = runs.filter((r) => r.kind === "Release" || r.kind === "Release candidate").at(-1);
-      if (rel) add("evals.release", level(rel.passRate, TH.evalPass), `${name}: ${rel.ref} passed ${pct(rel.passRate, 1)}`, `${rel.passed} of ${rel.scenarios - rel.skipped} ${unit} (${rel.tierLabel} tier); the target is 80%.`, link(`&run=${rel.run_id}#k-e-release`));
+    // Runs of different harnesses, models or machines measure different agents, so each is judged on its own.
+    const configs = new Map<string, J[]>();
+    for (const r of runs) {
+      const cfg = `${r.harness ?? ""}|${r.agent_model ?? ""}|${r.hardware ?? ""}`;
+      configs.set(cfg, [...(configs.get(cfg) ?? []), r]);
     }
-    const latest = runs.at(-1);
-    if (latest) {
-      // The API sends the newest shown run's rows, each beside its last comparable result.
-      const scen = (e.scenarios ?? []) as J[];
+    for (const [cfg, list] of configs) {
+      const first = list[0];
+      const who = `${name}, ${[first.harness, String(first.agent_model ?? "model not recorded").replace(/-GGUF$/i, ""), first.hardware === "Strix Point" ? "Strix Point" : null].filter(Boolean).join(" · ")}`;
+      const ckey = (rule: string) => `${rule}@${cfg}:${suite}`;
+      const clink = (extra: string) => link(`&harness=${encodeURIComponent(first.harness ?? "")}&model=${encodeURIComponent(first.agent_model ?? "")}${extra}`);
+      const cadd = (rule: string, lv: Level, title: string, detail: string, href: string) => out.push(...scored(rule, "evals", lv, title, detail, href, ckey(rule)));
+      const night = list.filter((r) => r.kind === "Nightly" && r.tierLabel !== "backlog" && now - Date.parse(r.created_at) <= 7 * DAY).at(-1);
+      if (night) cadd("evals.nightly", level(night.passRate, TH.evalPass), `${who}: nightly passed ${pct(night.passRate, 1)}`, `${night.passed} of ${night.scenarios - night.skipped} ${unit} on ${night.created_at.slice(0, 10)} (${night.tierLabel} tier); the target is 80%.`, clink(`&run=${night.run_id}#k-e-nightly`));
+      const rel = list.filter((r) => r.kind === "Release" || r.kind === "Release candidate").at(-1);
+      if (rel) cadd("evals.release", level(rel.passRate, TH.evalPass), `${who}: ${rel.ref} passed ${pct(rel.passRate, 1)}`, `${rel.passed} of ${rel.scenarios - rel.skipped} ${unit} (${rel.tierLabel} tier); the target is 80%.`, clink(`&run=${rel.run_id}#k-e-release`));
+      const latest = list.at(-1);
+      // The API sends the selected run's rows, each beside its last result in a run of the same configuration.
+      const scen = (latest.run_id === e.selected ? e.scenarios : (await page(db, "/api/evals", `suite=${suite}&trig=main&run=${latest.run_id}`)).scenarios) as J[];
       // Results lost to infrastructure or thrown out have their own rules; a regression is the agent doing worse.
       const reg = scen.filter((x) => x.previous === "PASS" && x.status !== "PASS" && !String(x.status).startsWith("SKIPPED") && !INFRA.has(x.status));
       const attempted = latest.scenarios - latest.skipped;
       if (reg.length) {
         const lv: Level = reg.length >= 5 || (attempted > 0 && reg.length / attempted >= 0.1) ? "bad" : "warn";
-        add("evals.regressions", lv, `${name}: ${plural(reg.length, unit === "tasks" ? "task" : "scenario")} regressed`, clip(`In ${latest.is_tag ? latest.ref : `the run of ${latest.created_at.slice(0, 10)}`}: ${reg.slice(0, 6).map((x) => x.scenario_id).join(", ")}${reg.length > 6 ? ` and ${reg.length - 6} more` : ""}.`), link(`&run=${latest.run_id}&sf=changed#scen`));
+        cadd("evals.regressions", lv, `${who}: ${plural(reg.length, unit === "tasks" ? "task" : "scenario")} regressed`, clip(`In ${latest.is_tag ? latest.ref : `the run of ${latest.created_at.slice(0, 10)}`}: ${reg.slice(0, 6).map((x) => x.scenario_id).join(", ")}${reg.length > 6 ? ` and ${reg.length - 6} more` : ""}.`), clink(`&run=${latest.run_id}&sf=changed#scen`));
       }
-      {
-        const lost = runs.filter((r) => r.infra > 0).length;
-        add("evals.infra", level(lost / runs.length, TH.evalInfraShare), `${name}: ${lost} of ${plural(runs.length, "run")} lost results to infrastructure`, `Runs in ${W} with results that ended in an infrastructure, setup or harness error, or were thrown out or left ungraded; they say nothing about the agent.`, link("#k-e-infra"));
+      const lost = list.filter((r) => r.infra > 0).length;
+      cadd("evals.infra", level(lost / list.length, TH.evalInfraShare), `${who}: ${lost} of ${plural(list.length, "run")} lost results to infrastructure`, `Runs in ${W} with results that ended in an infrastructure, setup or harness error, or were thrown out or left ungraded; they say nothing about the agent.`, clink("#k-e-infra"));
+      if (suite === "pcevals") {
+        if (latest.contaminated > 0) out.push({ rule: "evals.contaminated", key: ckey("evals.contaminated"), page: "evals", severity: "bad", title: `${who}: ${plural(latest.contaminated, "result")} contaminated`, detail: `Thrown out of the run of ${latest.created_at.slice(0, 10)} because the agent could have seen an answer. Check the isolation of that machine before trusting the rest.`, href: clink(`&run=${latest.run_id}#scen`) });
+        else if (latest.notGraded > 0) out.push({ rule: "evals.contaminated", key: ckey("evals.contaminated"), page: "evals", severity: "warn", title: `${who}: ${plural(latest.notGraded, "result")} not graded`, detail: `The run of ${latest.created_at.slice(0, 10)} finished with tasks nobody graded, usually the judge running out of quota.`, href: clink(`&run=${latest.run_id}#scen`) });
+        const before = list.at(-2);
+        if (before && before.tasks_fingerprint && latest.tasks_fingerprint && before.tasks_fingerprint !== latest.tasks_fingerprint) {
+          out.push({ rule: "evals.benchmark-changed", key: ckey("evals.benchmark-changed"), page: "evals", severity: "warn", title: `${who}: the benchmark's tasks changed`, detail: `The run of ${latest.created_at.slice(0, 10)} used ${latest.bench_version ?? "a new version"}; the one before used ${before.bench_version ?? "another"}. Results on either side are not compared with each other.`, href: clink(`&run=${latest.run_id}`) });
+        }
       }
     }
     if (suite === "pcevals") {
-      if (latest) {
-        if (latest.contaminated > 0) out.push({ rule: "evals.contaminated", key: key("evals.contaminated"), page: "evals", severity: "bad", title: `${name}: ${plural(latest.contaminated, "result")} contaminated`, detail: `Thrown out of the run of ${latest.created_at.slice(0, 10)} because the agent could have seen an answer. Check the isolation of that machine before trusting the rest.`, href: link(`&run=${latest.run_id}#scen`) });
-        else if (latest.notGraded > 0) out.push({ rule: "evals.contaminated", key: key("evals.contaminated"), page: "evals", severity: "warn", title: `${name}: ${plural(latest.notGraded, "result")} not graded`, detail: `The run of ${latest.created_at.slice(0, 10)} finished with tasks nobody graded, usually the judge running out of quota.`, href: link(`&run=${latest.run_id}#scen`) });
-        const before = runs.at(-2);
-        if (before && before.tasks_fingerprint && latest.tasks_fingerprint && before.tasks_fingerprint !== latest.tasks_fingerprint) {
-          out.push({ rule: "evals.benchmark-changed", key: key("evals.benchmark-changed"), page: "evals", severity: "warn", title: `${name}: the benchmark's tasks changed`, detail: `The run of ${latest.created_at.slice(0, 10)} used ${latest.bench_version ?? "a new version"}; the one before used ${before.bench_version ?? "another"}. Results on either side are not compared with each other.`, href: link(`&run=${latest.run_id}`) });
-        }
-      }
       const verdict = ((e.gate ?? []) as J[])[0];
       if (verdict?.verdict === "FAIL") {
         const why = (verdict.reasons as J[]).map((r) => (r.task ? `${r.code} (${r.task})` : r.code));

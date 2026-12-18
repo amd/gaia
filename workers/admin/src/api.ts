@@ -479,7 +479,7 @@ export async function handleApi(db: D1Database, path: string, url: URL): Promise
       categories,
       stability,
       reliability: scenarioReliability(shown, measuredRows).slice(0, 300),
-      focus: focus ? { harness: focus.harness, agent_model: focus.agent_model } : null,
+      focus: focus ? { harness: focus.harness, agent_model: focus.agent_model, hardware: hardware(focus) } : null,
       medianScenarioSeconds: median(measuredRows.filter((r) => focusIds.has(r.run_id)).map((r) => r.elapsed_s).filter((x): x is number => x != null)),
       baselines,
       issues,

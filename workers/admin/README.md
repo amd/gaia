@@ -253,7 +253,7 @@ and closes at the first check that no longer finds it; the page keeps 180 days o
 | Growth | Any scored Growth number below its target |
 | Developers | PRs or issues not keeping up, a growing backlog, old open PRs, slow merges, outside contributors left waiting |
 | CI | Pass rate on main, workflows below 90%, a workflow whose last 3 runs on main failed, flaky commits, failing tests, CI time, coverage under its floor |
-| Evals | A suite with no recent result; a run that measured nothing; 3 skipped runs in a row; a nightly or release eval below target; regressions; results lost to infrastructure; for AI PC evals also a failing release gate, contaminated or ungraded results, and a change of benchmark tasks |
+| Evals | A suite with no recent result; a run that measured nothing; 3 skipped runs in a row; a nightly or release eval below target; regressions; results lost to infrastructure; for AI PC evals also a failing release gate, contaminated or ungraded results, and a change of benchmark tasks. Each harness, agent model and machine is judged on its own, so one agent is never compared with another |
 
 The Alerts tab shows the open count on every page. Alerts that no headline card already
 shows (a failing source, a broken workflow, a night that measured nothing) are also listed
