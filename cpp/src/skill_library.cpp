@@ -15,6 +15,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
+#include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secure_random.h"
 #include "gaia/skill_signing.h"
@@ -674,12 +675,18 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
     const auto& needed = skill.gaia.toolsRequired;
     if (!registry_ || needed.empty()) return "";
     // Listed, it would only cost a failed load.
+    const bool compact = compact_;
+    const auto& tierWithheld = compactWithheldTools();
     for (const auto& tool : needed) {
-        if (registry_->isWithheld(tool) || (registry_->hasTool(tool) && !registry_->isEnabled(tool))) {
+        // Only the PC or the model's tier blocks a skill: one the chat's memory switch turns off doesn't.
+        const bool offForTier = compact &&
+                                std::find(tierWithheld.begin(), tierWithheld.end(), tool) != tierWithheld.end() &&
+                                registry_->hasTool(tool) && !registry_->isEnabled(tool);
+        if (registry_->isWithheld(tool) || offForTier) {
             return "it needs " + tool + ", which this model is not offered";
         }
     }
-    if (!hideUnrunnable_) return "";
+    if (!compact) return "";
     const bool runsAny = std::any_of(needed.begin(), needed.end(), [this](const std::string& tool) {
         return renamedHere(tool) || registry_->hasTool(tool);
     });

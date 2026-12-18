@@ -5462,12 +5462,19 @@ TEST(GaiaAgentTest, ACompactModelIsNotOfferedASkillItCannotRun) {
     std::ofstream(skillDir / "SKILL.md") << "---\nname: table-math\ndescription: Sum columns in tables.\nmetadata:\n"
                                             "  gaia:\n    tools_required:\n      - create_table\n      - query_data\n"
                                             "---\n\nMake a table.\n";
+    // Like price-watch: it saves to memory as an extra, so a private or memory-off chat keeps it.
+    const fs::path watchDir = home.path / "skills" / "price-note";
+    fs::create_directories(watchDir);
+    std::ofstream(watchDir / "SKILL.md") << "---\nname: price-note\ndescription: Report a price.\nmetadata:\n"
+                                            "  gaia:\n    tools_required:\n      - remember\n"
+                                            "---\n\nReport the price.\n";
 
-    const auto promptFor = [&](const std::string& model) {
+    const auto promptFor = [&](const std::string& model, bool memoryOff = false) {
         bench::MockLlmServer mock;
         mock.pushResponse(answer("Done."));
         GaiaAgent::Options o = optionsFor(w);
         o.skills = true;
+        if (memoryOff) o.memoryOff = std::make_shared<std::atomic<bool>>(true);
         AgentConfig cfg = cfgFor(mock);
         cfg.modelId = model;
         GaiaAgent agent(cfg, o);
@@ -5477,6 +5484,11 @@ TEST(GaiaAgentTest, ACompactModelIsNotOfferedASkillItCannotRun) {
     };
     EXPECT_EQ(promptFor("Gemma-4-E4B-it-GGUF").find("table-math"), std::string::npos);
     EXPECT_NE(promptFor("Qwen4-35B-A3B-GGUF").find("table-math"), std::string::npos);
+    for (const char* model : {"Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF"}) {
+        const std::string off = promptFor(model, true);
+        EXPECT_NE(off.find("price-note"), std::string::npos) << model;
+        EXPECT_NE(systemMessageText(off).find("Memory is off for this chat"), std::string::npos) << model;
+    }
 }
 
 namespace {
