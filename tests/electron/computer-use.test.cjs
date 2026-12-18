@@ -176,14 +176,14 @@ describe("the credential", () => {
     await writeLevel("apps", { run, env: { SystemRoot: "D:\\Win" } });
 
     const [file, args] = run.mock.calls[0];
-    expect(file).toBe(path.join("D:\\Win", "System32", "cmdkey.exe"));
+    expect(file).toBe(path.win32.join("D:\\Win", "System32", "cmdkey.exe"));
     expect(args).toEqual([`/generic:${CREDENTIAL_TARGET}`, `/user:${CREDENTIAL_USER}`, "/pass:apps"]);
     expect([CREDENTIAL_TARGET, CREDENTIAL_USER]).toEqual(["gaia-computer-use", "level"]);
   });
 
   test("cmdkey is never looked up on PATH", () => {
-    expect(path.isAbsolute(cmdkeyPath({}))).toBe(true);
-    expect(cmdkeyPath({ windir: "E:\\W" })).toBe(path.join("E:\\W", "System32", "cmdkey.exe"));
+    expect(path.win32.isAbsolute(cmdkeyPath({}))).toBe(true);
+    expect(cmdkeyPath({ windir: "E:\\W" })).toBe(path.win32.join("E:\\W", "System32", "cmdkey.exe"));
   });
 
   test("a refusal from Windows is an error that says so", async () => {

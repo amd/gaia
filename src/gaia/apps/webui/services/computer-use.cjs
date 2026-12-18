@@ -66,7 +66,7 @@ function refusal(code, message) {
 }
 
 function cmdkeyPath(env = process.env) {
-  return path.join(env.SystemRoot || env.windir || "C:\\Windows", "System32", "cmdkey.exe");
+  return path.win32.join(env.SystemRoot || env.windir || "C:\\Windows", "System32", "cmdkey.exe");
 }
 
 /** Save `level` as the credential the backend reads. Rejects when Windows refuses. */

@@ -19,7 +19,6 @@ from gaia.computer.gate import LOCK_ENV, CapabilityStore
 from gaia.computer.model import Level
 from gaia.config import GaiaConfig
 from gaia.daemon.sidecars import fetch
-from gaia.mcp.servers import computer_mcp
 from gaia.ui.routers import computer_use as router
 from gaia.ui.routers import harness as harness_router
 from gaia.ui.server import create_app
@@ -205,12 +204,11 @@ def test_the_harness_route_cannot_set_the_switch(client, saved):
     assert not _switch()
 
 
-def test_the_switch_alone_starts_nothing(saved, monkeypatch):
-    """With chat asking for the tools and the level off, the server refuses."""
+def test_the_switch_alone_starts_nothing(client, saved):
+    """Requesting tools cannot raise the actual level. The MCP lane tests startup."""
     _switch_on()
-    monkeypatch.setenv(computer_mcp.MCP_SWITCH_ENV, "1")
-    with pytest.raises(computer_mcp.ComputerMCPDisabled, match="computer use is off"):
-        computer_mcp.build_computer(saved)
+    assert client.get("/api/computer-use").json()["level"] == "off"
+    assert saved.writes == []
 
 
 # ------------------------------------------------------------------ lowering
