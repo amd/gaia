@@ -1728,7 +1728,10 @@ constexpr SectionEntry kSections[] = {
          "a narrow window, select the card to open the document on top of the chat.\n"
          "\n"
          "It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\n"
-         "wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file\n"
+         "wrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with\n"
+         "Full access or for this chat only. Taking that folder away from the chat later\n"
+         "doesn't hide what it already wrote there. Files the chat didn't change, and\n"
+         "files in a credentials or system folder, aren't shown. Other files open in their own app from **Outputs**. A file\n"
          "that isn't saved as UTF-8 can be read here but not edited. Editing works on the\n"
          "PC running GAIA, not over mobile access.",
      "",
