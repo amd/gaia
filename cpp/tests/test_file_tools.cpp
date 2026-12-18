@@ -1142,13 +1142,16 @@ TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
     ToolInfo info = FileIOTools::fileWrite();
     EXPECT_EQ(info.name, "file_write");
     EXPECT_EQ(info.policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(info.parameters.size(), 3u);
+    EXPECT_EQ(info.parameters.size(), 4u);
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "content");
     EXPECT_TRUE(info.parameters[1].required);
     EXPECT_EQ(info.parameters[2].name, "append");
     EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "new_line");
+    EXPECT_EQ(info.parameters[3].type, ToolParamType::BOOLEAN);
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileEditParams) {
