@@ -3164,6 +3164,8 @@ class InitCommand:
             self._print_error(message)
             self.events.emit("error", model=failed, message=message)
             return False
+        # No ladder pick needs an engine install today (Loom is experimental,
+        # so only a user's choice); kept for an engine a future pick needs.
         ruled_out = {failed: why}
         model_id, skipped, capacity = recommend_default_chat_model(
             client, ruled_out=ruled_out
