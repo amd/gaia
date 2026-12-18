@@ -985,6 +985,27 @@ TEST(AgentResilience, MalformedArgumentsAreNotReplayed) {
     }
 }
 
+TEST(AgentResilience, EmptyArgumentsAreSentBackAsAnObject) {
+    // FastFlowLM 400s a request whose history holds a call with arguments "", even mid-turn.
+    for (const std::string raw : {"", "  \n"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", raw));
+        mock.pushResponse(answer("ok"));
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        agent.processQuery("go");
+        ASSERT_EQ(mock.requestCount(), 2) << json(raw);
+        const json second = json::parse(mock.receivedBodies()[1]);
+        int calls = 0;
+        for (const auto& m : second["messages"]) {
+            if (!m.contains("tool_calls")) continue;
+            ++calls;
+            EXPECT_EQ(m["tool_calls"][0]["function"]["arguments"], "{}") << json(raw);
+        }
+        EXPECT_EQ(calls, 1) << json(raw);
+    }
+}
+
 namespace {
 std::string withUsage(const std::string& body, int prompt, int cached, int completion) {
     json j = json::parse(body);

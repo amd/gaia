@@ -3506,6 +3506,20 @@ std::string loopNudge(const std::string& toolName, int repeats, int period) {
         .dump();
 }
 
+// Strict servers (FastFlowLM) reject a tool call in history whose arguments are
+// not a JSON object, empty included, so every call sent back carries one.
+static void makeArgumentsSendable(ToolCall& tc) {
+    if (tc.arguments.find_first_not_of(" \t\n\r") == std::string::npos) {
+        tc.arguments = "{}";
+        return;
+    }
+    try {
+        (void)tc.parsedArgs();
+    } catch (const std::exception&) {
+        tc.arguments = "{}";
+    }
+}
+
 // Make native tool_calls and their role=tool replies consistent before the
 // history is stored. OpenAI-compatible servers reject both halves of a broken
 // pair, and history is replayed verbatim on the next turn.
@@ -3533,17 +3547,8 @@ void repairToolCallPairing(std::vector<Message>& messages) {
             std::vector<ToolCall> live;
             for (auto& tc : msg.toolCalls) {
                 if (answered.count(tc.id)) {
-                    // Replayed history must satisfy strict servers even when an older run saved
-                    // malformed arguments; the paired tool result retains the original error text.
-                    if (tc.arguments.empty()) {
-                        tc.arguments = "{}";
-                    } else {
-                        try {
-                            (void)tc.parsedArgs();
-                        } catch (const std::exception&) {
-                            tc.arguments = "{}";
-                        }
-                    }
+                    // An older run may have saved malformed arguments; the paired result keeps the error text.
+                    makeArgumentsSendable(tc);
                     requested.insert(tc.id);
                     live.push_back(std::move(tc));
                 }
@@ -5000,8 +5005,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 nativeAssistantMsg.reasoningField = llmResult.reasoningField;
             }
             // Never replay arguments the server's chat template may fail to parse.
-            if (!decodeError.empty()) {
-                for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
+            for (auto& tc : nativeAssistantMsg.toolCalls) {
+                if (decodeError.empty()) {
+                    makeArgumentsSendable(tc);
+                } else {
+                    tc.arguments = "{}";
+                }
             }
             messages.push_back(nativeAssistantMsg);
 
