@@ -202,7 +202,9 @@ class Provider:
         """Perform an action. Returns ``{"confirmed": bool, ...}`` with what changed."""
         raise NotSupported(f"{type(self).__name__} does not support act.")
 
-    def bind_target(self, address: str, identity: str):  # pylint: disable=unused-argument
+    def bind_target(
+        self, address: str, identity: str
+    ):  # pylint: disable=unused-argument
         """Keep a dynamic resource bound across read, write and verification."""
         return nullcontext()
 
