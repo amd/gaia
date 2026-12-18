@@ -53,7 +53,8 @@ def test_an_open_fix_pr_stops_every_step_that_could_push(job):
         if s["name"] in ("Package the fix", "Upload the fix"):
             # Only reachable through the outcome step, which needs Claude to have run.
             assert (
-                s.get("if") == "!cancelled() && steps.outcome.outputs.outcome == 'A'"
+                s.get("if")
+                == "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
             ), s["name"]
             continue
         assert s.get("if") == "steps.existing.outputs.pr == ''", s["name"]

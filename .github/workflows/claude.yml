@@ -1822,7 +1822,7 @@ jobs:
       # This runner ran the agent, so nothing here is trusted: auto-fix-publish re-checks
       # the bundle from scratch. Packaging only fails a malformed fix early, on this run.
       - name: Package the fix
-        if: "!cancelled() && steps.outcome.outputs.outcome == 'A'"
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
         env:
           BASE_SHA: ${{ steps.base.outputs.sha }}
         run: |
@@ -1830,7 +1830,7 @@ jobs:
             --meta-dir /tmp/autofix --out "$RUNNER_TEMP/autofix-fix"
 
       - name: Upload the fix
-        if: "!cancelled() && steps.outcome.outputs.outcome == 'A'"
+        if: "!cancelled() && steps.exfil.outcome == 'success' && steps.outcome.outputs.outcome == 'A'"
         uses: actions/upload-artifact@v7
         with:
           name: autofix-fix
