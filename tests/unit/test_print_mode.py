@@ -51,7 +51,7 @@ def test_no_p_leaves_print_prompt_unset(parser):
     assert parser.parse_args([]).print_prompt is None
 
 
-@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("fmt", ["text", "json", "stream-json"])
 def test_output_format_choices(parser, fmt):
     args = parser.parse_args(["-p", "x", "--output-format", fmt])
     assert args.print_output_format == fmt
@@ -190,6 +190,7 @@ def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
         no_web=False,
         no_skills=False,
         yes=False,
+        quiet=False,
     )
 
 
@@ -2850,3 +2851,28 @@ def test_streamed_text_never_reaches_stdout(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_quiet_flag_parses_and_defaults_off(parser):
+    assert parser.parse_args(["-p", "x"]).print_quiet is False
+    assert parser.parse_args(["-p", "x", "--quiet"]).print_quiet is True
+
+
+def test_stream_json_step_line_carries_the_step_shape(capsys):
+    """The wrapped execution emits one step line, shaped like gaiacpp's."""
+
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success", "echoed": args.get("text", "")}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    result = agent._execute_tool("echo", {"text": "hello"})
+    assert result == {"status": "success", "echoed": "hello"}
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["schema"] == "gaiacpp.step/1"
+    assert step["kind"] == "tool"
+    assert step["name"] == "echo"
+    assert step["ok"] is True
+    assert step["result_chars"] > 0
