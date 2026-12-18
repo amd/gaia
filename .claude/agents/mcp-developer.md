@@ -44,11 +44,11 @@ gaia mcp start [--host H] [--port P] [--background]
 gaia mcp stop
 gaia mcp status
 gaia mcp list              # Configured servers
-gaia mcp tools             # List tools from running servers
+gaia mcp tools <name>      # List tools from a configured server
 gaia mcp test              # Smoke tests
-gaia mcp test-client       # Interactive MCP client for poking servers
-gaia mcp agent             # Expose GAIA agents over MCP
-gaia mcp serve             # Serve an MCP server
+gaia mcp test-client <name>  # Test a configured server connection
+gaia mcp agent "Hello"     # Send a request to the orchestrator agent
+gaia mcp serve             # Start the Agent UI MCP server
 ```
 
 Note: `gaia mcp add`/`remove` were removed in #977 — server configuration now goes through the connectors framework (`gaia connectors configure <id> --set KEY=VALUE`, or `~/.gaia/mcp_servers.json`).
@@ -77,10 +77,11 @@ Check `src/gaia/mcp/servers/` for the canonical pattern before writing anything 
 ## Testing
 
 ```bash
-# Start in background and smoke-test
+# With no existing bridge running, smoke-test a temporary bridge
 gaia mcp start --background
 gaia mcp status
-gaia mcp tools
+gaia mcp test
+gaia mcp stop
 
 # Integration tests live under tests/mcp/
 python -m pytest tests/mcp/ -xvs

@@ -117,7 +117,7 @@ The CLI factory then filters kwargs to valid dataclass fields (see the `_registe
 
 ## Common failures to block in review
 
-- **Hardcoded `http://localhost:13305`** — use env var
+- Use `resolve_lemonade_base_url()` from `gaia.llm.lemonade_client` for API URLs. A fixed port or a direct environment lookup misses the embedded server and saved server choice.
 - **Fallback-to-Sonnet / fallback-model glue** — violates no-silent-fallbacks
 - **New mixin not in `KNOWN_TOOLS`** — Python agents can't compose it by name
 - **Config dataclass without defaults** — breaks factory instantiation

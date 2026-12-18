@@ -106,11 +106,11 @@ gaia eval agent --category <category>
 # → prints the run dir; scorecard lands at <run-dir>/scorecard.json
 
 gaia eval agent --compare \
-  tests/fixtures/eval_baselines/gaia-flagship/scorecard_<category>.json \
+  <baseline-dir>/scorecard_<category>.json \
   <run-dir>/scorecard.json          # --compare only DIFFS; it does not run an eval
 ```
 
-The baseline is a single nightly run (59%, target 80%), so re-run a lone PASS→FAIL before calling it a regression, and report FAIL→PASS flips as progress. Never hand-author or edit a baseline number; replace it from a newer real CI run.
+Select `<baseline-dir>` from `harness_baselines` in [eval/ci_tiers.json](../../eval/ci_tiers.json) using the actual harness and model ID. Check the judge against `eval_model` in `meta.json`. If a matching scorecard is missing, report the comparison as unavailable and leave the gate unresolved. Re-run a lone PASS→FAIL before calling it a regression, and report FAIL→PASS flips as progress. Never hand-author or edit a baseline number; replace it from a newer real CI run.
 
 - **Run evals serially.** Never two `gaia eval agent` processes at once — they race-evict each other's models. Precheck: `ps aux | grep "gaia eval" | grep -v grep | wc -l` must print `0`.
 - **A regression gets fixed before you commit.** Re-run after the fix.
