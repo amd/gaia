@@ -315,6 +315,22 @@ lightweight tag, or one without the marker, runs the evals. A final release
 git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 ```
 
+### gaiacpp against the last release
+
+Every flagship eval run also compares the gaiacpp built from the tagged commit with the
+last final release's, on the same runner, for each model on the default ladder
+(`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
+prompt cache, then write a longer reply. The job fails when this build's first-turn
+prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
+decoding more than 10% slower than the release's on any model. Both run in the same hour
+on the same machine, so no stored timings go stale. The job summary has the table.
+
+Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
+in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
+`test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
+catalogue, which both harnesses send.
+Raise the budget only with a reason in the PR.
+
 ### What Claude spent
 
 Every scenario records the tokens `claude -p` reported for it in `claude_usage`:

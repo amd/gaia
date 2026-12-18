@@ -672,6 +672,11 @@ std::string SkillLibrary::renderPrompt() const {
             return r.label == skill.root && r.listed;
         });
         if (!listed) continue;
+        // A skill needing a tool this model is not offered would only cost a failed load.
+        if (registry_ && std::any_of(skill.gaia.toolsRequired.begin(), skill.gaia.toolsRequired.end(),
+                                     [this](const std::string& tool) { return registry_->isWithheld(tool); })) {
+            continue;
+        }
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";

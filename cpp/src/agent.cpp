@@ -736,8 +736,11 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     const bool willSendTools = cfg.useNativeToolCalls() && !tools_.enabledTools().empty();
 
     // The prose list helps a full model weigh tools before calling one (Python
-    // keeps it too); a compact model re-reads it every step for little gain.
-    std::string toolsDesc = willSendTools && cfg.compactFeatures() ? std::string() : tools_.formatForPrompt();
+    // keeps it too); a compact model re-reads it every step for little gain. With
+    // a `tools` array the descriptions are already in it, so the list is names only.
+    std::string toolsDesc;
+    if (!willSendTools) toolsDesc = tools_.formatForPrompt();
+    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
