@@ -121,6 +121,17 @@ GAIA's own computer-use server relies on this: `gaiacpp --computer-use` connects
 
 From your own code, `Agent::setMcpQuestionPrompt()` is the opt-in: without it no server is offered the capability. The callback gets `kMcpQuestionPrompt` and `{server, message, confirms}` and must return a person's own answer.
 
+### The computer-use switch is the user's alone
+
+Two things keep the agent away from the switch that turns [computer use](/guides/computer-use) on.
+
+- **A refusal in the shell tools.** `bash_execute` and `wait_for_condition` refuse a line that reaches the saved level, before any approval and in every mode, full access included. The check reads the line as a shell would: quotes, backslashes, carets, backticks, `$'..'`, line continuations and runs of spaces, tabs and newlines do not hide a word. It covers `gaia computer-use enable` and its module forms (`-m gaia.cli computer-use`, `gaia.computer_use_cli`), a subcommand built from a variable, the credential's name (`cmdkey`, `keyring`, `secret-tool`), the Python names that write the level, the terminal app's `/computer-use` passed as input, and the marker below. `shellComputerUseLevelRefusal()` is the check; the Python agent's shell tools use the same one, and both run one shared table of spellings.
+- **A marker on what the agent starts.** Every process started through `ProcessRunner`, a `ShellSession` or an MCP stdio server carries `GAIA_AGENT_SHELL=1`, so a program can tell an agent started it. GAIA's CLI and terminal app refuse to turn computer use on under it. GAIA's own computer-use server is started without it.
+
+<Warning>
+This is a tripwire against the model's direct attempts, not a sandbox. Code that runs as you can write your own credential store: a script the agent writes and then runs, a command decoded from base64, or a name assembled piece by piece in code is not caught. `GAIA_COMPUTER_USE=off` keeps computer use off whatever is saved.
+</Warning>
+
 ### Changing the Default Policy
 
 The framework default is `ToolPolicy::ALLOW`. For a high-security agent — one where every side-effecting local tool should prompt — you can change the blanket default:

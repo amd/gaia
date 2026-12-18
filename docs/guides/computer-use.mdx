@@ -72,8 +72,11 @@ What you see in a chat:
   it asks for that app by name, with the same kind of card that only you answer.
   The permission ends with the chat.
 
-The chat's shell tool refuses any command that would turn computer use on or
-write its saved level, in every permission mode.
+The chat's shell tool refuses a command that would turn computer use on or
+write its saved level, in every permission mode. This stops the assistant's
+direct attempts; it is not a sandbox, and code you let run as you can still
+write your own credential store. To keep computer use off whatever is saved,
+set `GAIA_COMPUTER_USE=off`.
 
 The first message of a chat can take a few seconds longer while the tools
 start.

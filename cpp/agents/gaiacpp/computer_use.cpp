@@ -3,7 +3,9 @@
 
 #include "computer_use.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <iterator>
 
 #include <gaia/process.h>
 #include <gaia/utf8.h>
@@ -83,8 +85,19 @@ json computerUseServerConfig(const std::string& cli, bool windows) {
     const bool quote = windows && cli.find(' ') != std::string::npos && cli.front() != '"';
     return json{{"command", quote ? "\"" + cli + "\"" : cli},
                 {"args", {"mcp", "computer"}},
-                {"env", {{"GAIA_COMPUTER_MCP", "1"}}},
+                // GAIA's own server is not something the model started: it carries no agent mark.
+                {"env", {{"GAIA_COMPUTER_MCP", "1"}, {kAgentShellEnv, ""}}},
                 {"alwaysAllow", {"pc_save", "request_app_access"}}};
+}
+
+bool isComputerUseToolName(const std::string& pattern) {
+    // gaia.computer.names.TOOL_NAMES and the one request tool the server offers.
+    static const char* const kTools[] = {"pc_find", "pc_get",  "pc_set",  "pc_act",  "pc_wait",
+                                         "pc_save", "pc_restore", "pc_look", "pc_batch", "request_app_access"};
+    const std::string prefix = std::string("mcp_") + kComputerUseServer + "_";
+    if (pattern.compare(0, prefix.size(), prefix) != 0) return false;
+    const std::string name = pattern.substr(prefix.size());
+    return name == "*" || std::any_of(std::begin(kTools), std::end(kTools), [&](const char* t) { return name == t; });
 }
 
 bool computerUseIsOff(const std::string& why) { return why.find("computer use is off") != std::string::npos; }

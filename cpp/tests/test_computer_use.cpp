@@ -12,6 +12,7 @@
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
 #include <gaia/approval_text.h>
+#include <gaia/process.h>
 #include <gaia/security.h>
 
 #include <chrono>
@@ -137,7 +138,8 @@ TEST(ComputerUseConfigTest, StartsGaiasOwnServerWithItsSwitchOn) {
     const json config = computerUseServerConfig("/opt/gaia/bin/gaia", false);
     EXPECT_EQ(config["command"], "/opt/gaia/bin/gaia");
     EXPECT_EQ(config["args"], json::array({"mcp", "computer"}));
-    EXPECT_EQ(config["env"], (json{{"GAIA_COMPUTER_MCP", "1"}}));
+    EXPECT_EQ(config["env"], (json{{"GAIA_COMPUTER_MCP", "1"}, {"GAIA_AGENT_SHELL", ""}}))
+        << "its switch on, and no agent mark: the model did not start it";
     // The one read-only tool whose name reads as a change, and the tool that only asks the user.
     EXPECT_EQ(config["alwaysAllow"], json::array({"pc_save", "request_app_access"}));
 }
@@ -420,18 +422,86 @@ TEST(ComputerUseTierTest, AUsersOwnServerOfThatNameIsWithheldFromACompactModelTo
 
 // ---- The saved level is the user's alone ------------------------------------------------------
 
-TEST(ComputerUseLevelGuardTest, RefusesLinesThatSaveTheLevelAsThePythonGuardDoes) {
-    for (const char* line : {"gaia computer-use enable --level apps", "GAIA   Computer-Use   ENABLE",
-                             "gaia computer-use\tenable", "echo enable | gaia computer-use  enable",
-                             "python -c \"import keyring; keyring.set_password('gaia-computer-use', 'level', 'apps')\"",
-                             "cmdkey /generic:level@gaia-computer-use /user:level /pass:apps",
-                             "cmdkey /list | findstr GAIA-COMPUTER-USE"}) {
-        EXPECT_NE(shellComputerUseLevelRefusal(line), "") << line;
+// The table gaia.computer.store.touches_saved_level is tested against too.
+TEST(ComputerUseLevelGuardTest, RefusesEverySpellingInTheTableSharedWithPython) {
+    std::ifstream in(COMPUTER_USE_GUARD_CASES, std::ios::binary);
+    ASSERT_TRUE(in) << COMPUTER_USE_GUARD_CASES;
+    const json cases = json::parse(in);
+    ASSERT_GE(cases.at("refused").size(), 30u);
+    for (const auto& line : cases.at("refused")) {
+        EXPECT_NE(shellComputerUseLevelRefusal(line.get<std::string>()), "") << line.dump();
     }
-    for (const char* line : {"gaia computer-use status", "gaia computer-use disable", "git status", "",
-                             "echo computer-use", "gaia computer-useenable", "ls gaia-computer"}) {
-        EXPECT_EQ(shellComputerUseLevelRefusal(line), "") << line;
+    for (const auto& line : cases.at("allowed")) {
+        EXPECT_EQ(shellComputerUseLevelRefusal(line.get<std::string>()), "") << line.dump();
     }
+    // A tripwire, not a sandbox: these reach the level and are not caught.
+    for (const auto& line : cases.at("not_caught")) {
+        EXPECT_EQ(shellComputerUseLevelRefusal(line.get<std::string>()), "") << line.dump();
+    }
+}
+
+TEST(ComputerUseLevelGuardTest, BothShellToolsRefuseAQuotedSpelling) {
+    Rig rig;
+    GaiaAgent::Options o = rig.options(/*computerUse=*/false);
+    o.fullAccess = true;
+    GaiaAgent agent(rig.config(), o);
+    for (const char* tool : {"bash_execute", "wait_for_condition"}) {
+        const json r = agent.toolRegistry().executeTool(tool, {{"command", "gaia comp''uter-use \"enable\""}});
+        EXPECT_EQ(r.value("executed", true), false) << tool << ": " << r.dump();
+        EXPECT_TRUE(contains(r.dump(), "only the user decides")) << tool;
+        EXPECT_TRUE(contains(r.dump(), "Settings under Computer use")) << tool;
+    }
+}
+
+// ---- What the agent starts is marked as started by an agent --------------------------------
+
+TEST(ComputerUseAgentShellTest, AShellCommandSeesTheMark) {
+    const ProcessResult direct = ProcessRunner::run("env || set", 20000);
+    EXPECT_TRUE(contains(direct.stdout_output, "GAIA_AGENT_SHELL=1"));
+    Rig rig;
+    GaiaAgent::Options o = rig.options(/*computerUse=*/false);
+    o.fullAccess = true;
+    GaiaAgent agent(rig.config(), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json r = agent.toolRegistry().executeTool("bash_execute", {{"command", "env || set"}});
+    EXPECT_TRUE(contains(r.dump(), "GAIA_AGENT_SHELL=1")) << r.dump().substr(0, 600);
+}
+
+TEST(ComputerUseAgentShellTest, AnMcpServerSeesTheMarkAndGaiasOwnServerDoesNot) {
+    Rig rig;
+    GaiaAgent agent(rig.config(), rig.options());
+    agent.finishComputerUse();
+    EXPECT_TRUE(contains(rig.starts(), "GAIA_COMPUTER_MCP=1 | GAIA_AGENT_SHELL=\n")) << rig.starts();
+    ASSERT_TRUE(agent.connectMcpServer("mail", json{{"command", FAKE_GAIA_CLI_BIN}, {"args", {"mcp", "computer"}}}));
+    EXPECT_TRUE(contains(rig.starts(), "GAIA_COMPUTER_MCP= | GAIA_AGENT_SHELL=1\n")) << rig.starts();
+}
+
+// ---- A tool list may name a tool that is not here yet ------------------------------------------
+
+TEST(ComputerUseLaunchListTest, NamingAComputerUseToolOnACompactModelIsNotATypo) {
+    Rig rig;
+    rig.mock.pushResponse(answer("ok"));
+    rig.mock.pushResponse(answer("ok"));
+    AgentConfig config = rig.config();
+    config.modelId = kCompactModel;
+    GaiaAgent agent(config, rig.options());
+    EXPECT_NO_THROW(agent.applyLaunchConfig({"mcp_gaia-computer_pc_set", "mcp_gaia-computer_request_app_access"}, ""));
+    EXPECT_THROW(agent.applyLaunchConfig({"mcp_gaia-computer_pc_sett"}, ""), std::runtime_error) << "a typo still fails";
+    EXPECT_THROW(agent.applyLaunchConfig({"mcp_other_pc_set"}, ""), std::runtime_error);
+    agent.processQuery("hello");
+    agent.setModel(kFullModel);
+    agent.processQuery("hello again");
+    EXPECT_TRUE(contains(rig.wholeRequest(1), kFind));
+    EXPECT_FALSE(contains(rig.wholeRequest(1), kSet)) << "the list still withholds it once the tools arrive";
+    EXPECT_FALSE(contains(rig.wholeRequest(1), kAskApp));
+}
+
+TEST(ComputerUseLaunchListTest, KnowsTheBuiltInToolNames) {
+    EXPECT_TRUE(isComputerUseToolName("mcp_gaia-computer_pc_batch"));
+    EXPECT_TRUE(isComputerUseToolName("mcp_gaia-computer_*"));
+    EXPECT_FALSE(isComputerUseToolName("mcp_gaia-computer_"));
+    EXPECT_FALSE(isComputerUseToolName("mcp_gaia-computer_pc_*"));
+    EXPECT_FALSE(isComputerUseToolName("pc_set"));
 }
 
 TEST(ComputerUseLevelGuardTest, TheShellToolRefusesInEveryModeWithoutAsking) {

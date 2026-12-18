@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from gaia.computer.errors import ComputerError
@@ -79,22 +82,39 @@ def test_a_failed_save_is_loud(monkeypatch, error):
         KeyringCapabilityStore().save(Level.SYSTEM)
 
 
-@pytest.mark.parametrize(
-    "text, touches",
-    [
-        ("gaia computer-use enable --level apps", True),
-        ("GAIA   Computer-Use   ENABLE", True),
-        (
-            "python -c \"import keyring; keyring.set_password('gaia-computer-use', 'level', 'apps')\"",
-            True,
-        ),
-        ("gaia computer-use status", False),
-        ("git status", False),
-        ("", False),
-    ],
+_GUARD_CASES = json.loads(
+    (
+        Path(__file__).resolve().parents[2]
+        / "fixtures"
+        / "computer_use_level_guard_cases.json"
+    ).read_text(encoding="utf-8")
 )
-def test_touches_saved_level(text, touches):
-    assert touches_saved_level(text) is touches
+
+
+def test_the_guard_table_is_adversarial_enough():
+    assert len(_GUARD_CASES["refused"]) >= 30
+    assert _GUARD_CASES["allowed"] and _GUARD_CASES["not_caught"]
+
+
+@pytest.mark.parametrize("text", _GUARD_CASES["refused"])
+def test_a_line_that_reaches_the_saved_level_is_refused(text):
+    assert touches_saved_level(text) is True
+
+
+@pytest.mark.parametrize("text", _GUARD_CASES["allowed"])
+def test_an_ordinary_line_is_let_through(text):
+    assert touches_saved_level(text) is False
+
+
+@pytest.mark.parametrize("text", _GUARD_CASES["not_caught"])
+def test_the_guard_is_a_tripwire_and_these_are_where_it_ends(text):
+    """Recorded, not wished away: arbitrary code run as the user is out of reach."""
+    assert touches_saved_level(text) is False
+
+
+def test_the_guard_takes_anything_for_a_line():
+    assert touches_saved_level(None) is False
+    assert touches_saved_level(123) is False
 
 
 def test_the_real_pc_ignores_the_simulated_level(monkeypatch, entries):

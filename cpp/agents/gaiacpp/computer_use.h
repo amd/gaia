@@ -42,6 +42,10 @@ std::string computerUseCli(const ComputerUseHost& host = realComputerUseHost());
 /// the second does nothing but put the server's own question to the user.
 json computerUseServerConfig(const std::string& cli, bool windows);
 
+/// True for a tool list entry that names one of the built-in server's tools (or all of them with
+/// `mcp_gaia-computer_*`), whether or not the server is connected.
+bool isComputerUseToolName(const std::string& pattern);
+
 /// Why the server gave for not starting means computer use is switched off, not broken.
 bool computerUseIsOff(const std::string& why);
 
