@@ -2283,11 +2283,13 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
         const size_t drop = failedPrefix_->drop - rawOffset;
         const std::string block = failedPrefix_->block;
-        if (static_cast<double>(bytesBetween(messages, drop, messages.size()) + block.size()) * perByte <=
+        const size_t noteBytes = block.size() + std::string(hs::kHiddenTurnsNote).size() + 2;
+        if (static_cast<double>(bytesBetween(messages, drop, messages.size()) + noteBytes) * perByte <=
             static_cast<double>(budget)) {
             messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
             turnStart -= drop;
             removed += drop;
+            rawOffset += drop;
             openWithHiddenTurnsNote(messages.front(), block);
             foldedPrefix_.reset();
             used = static_cast<double>(historyBytes(messages)) * perByte;
