@@ -570,8 +570,9 @@ places, each of which takes the yes somewhere the agent cannot reach:
   native dialog and writes the level itself. The backend's HTTP API can lower
   the level or turn it off, never raise it, because the agent's shell can read
   that API's token and call it.
-- **Terminal app**, `/computer-use`: a typed `/computer-use confirm`, refused
-  while the control API is on or the keyboard is not a terminal.
+- **Terminal app**, `/computer-use` and the optional step in first-run setup: a
+  typed confirmation, refused while the control API is on or the keyboard is
+  not a terminal.
 - **Command line**, at an interactive terminal, by typing a confirmation:
 
 ```bash
@@ -583,10 +584,40 @@ A browser tab has no such place, so it shows the level and can only lower it.
 
 The level (`off`, `system`, `apps`) is kept in the OS credential store, not in a
 GAIA file, so GAIA's file tools cannot write it and `gaia config` has no key for
-it. `GAIA_COMPUTER_USE=off` keeps it off whatever is saved. Any program running
-as the user can still write the user's own credential store, so code the user
-lets run (a shell under full access, or anything outside GAIA) is outside this
-protection.
+it. `GAIA_COMPUTER_USE=off` keeps it off whatever is saved.
+
+**Threat model.** Code running as the user can always write the user's own
+credential store, so this is not a sandbox. The bar is that none of the agent's
+own tools (its shell, the desktop app's agent terminal and what the agent types
+into it, GAIA's HTTP APIs) offers a working route to a higher level. That holds
+under full access and when the model is following planted instructions.
+
+**A terminal the agent types into is not a person's terminal.** The desktop app
+runs the agent's commands on a real pseudo-terminal and lets the agent type
+into them, so "stdin is a terminal" does not prove a person. Both terminal
+paths therefore ask who started them, and refuse to raise the level when the
+answer is GAIA:
+
+| Sign | Rule |
+|------|------|
+| `GAIA_AGENT_SHELL=1` in the environment | Refuse. The desktop app sets it on every command it runs for the agent, and the native agent sets it on everything its shell starts |
+| A GAIA program among the processes that started this one, at any depth | Refuse. By name: the native agent, the Python agent's binary, the `gaia` command, the terminal app, the desktop app. An interpreter (Python, `uv`, Node) counts when its command line runs GAIA |
+| The chain of processes, or an interpreter's command line, cannot be read | Refuse, and say why |
+
+The refusal points the person to Settings › Permissions in the desktop app, or
+to their own terminal outside GAIA. Lowering the level and turning it off are
+never refused. One rule serves `gaia computer-use enable`
+(`src/gaia/computer/origin.py`) and the terminal app
+(`tui/internal/computeruse/origin.go`); a test keeps their lists the same.
+
+As a second lock, the desktop app's terminal does not pass on what the agent
+types when the command, the text typed (whole or in pieces) or the line being
+answered is about turning computer use on.
+
+What these checks do not cover: a process that hides both signs (clears the
+marker and detaches from its parent) is code running as the user, which is the
+limit above. The agent's shell guard is what stops the agent from writing such
+a command.
 
 ### 9.2 Levels, Grants and App Tiers
 

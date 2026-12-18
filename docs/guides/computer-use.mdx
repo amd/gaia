@@ -69,6 +69,29 @@ Turning it on is always your own act, and GAIA has no way to do it for itself:
   its control API is on (`--control` or `--dev`), because a program can type
   there.
 - `gaia computer-use enable` refuses when no person is at the terminal.
+- A terminal that GAIA's agent can type into is not your terminal. Both the
+  terminal app and `gaia computer-use enable` refuse to turn computer use on
+  when GAIA started them: inside the desktop app's terminal panel, or from a
+  command the agent ran. They also refuse when they cannot tell what started
+  them. Use **Settings › Permissions › Computer use** in the desktop app, or
+  your own terminal outside GAIA. Turning it off works anywhere.
+- In the desktop app's terminal, GAIA does not type into a command that is
+  about turning computer use on.
+
+<Accordion title="What this protects against, and what it does not">
+  None of the agent's own tools gives it a way to turn computer use on: not its
+  shell, not the terminal it types into, not GAIA's local API. That holds in
+  every permission mode, including full access, and when a page or file the
+  agent reads tells it to try.
+
+  It is not a sandbox. Any program running as you can write your own credential
+  store, where the level is kept. GAIA's checks close the routes its agent has;
+  they cannot stop other software you run.
+
+  GAIA tells its own commands apart two ways: it marks everything its agent
+  starts with `GAIA_AGENT_SHELL=1`, and it looks at which programs started the
+  command, all the way up.
+</Accordion>
 
 The level is kept in your operating system's credential store, not in a GAIA
 file, and `gaia config` has no setting for it. To keep it off on a PC whatever
