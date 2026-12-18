@@ -1183,6 +1183,11 @@ void GaiaAgent::registerTools() {
             "index_document", "query_documents", "list_indexed_documents",
             "index_codebase", "search_code", "get_index_status", "clear_code_index",
         };
+        // Only the built-in tools registered above are held back. Tools added
+        // later (a user's MCP servers, skill tools) stay listed on purpose:
+        // they are registered once, before the first turn, so the sent list is
+        // still fixed for the run, and a server the user configured is the
+        // point of configuring it.
         for (const auto& [name, tool] : toolRegistry().allTools()) {
             if (!tool.enabled || !tool.listed || kCritical.count(name)) continue;
             if (options_.documentsOff && kDocumentsOff.count(name)) continue;
@@ -2065,12 +2070,16 @@ void GaiaAgent::onTurnStart() {
         if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
             on = on && !memOff && !memPrivate;
         // Written only on a change, so a turn doesn't race readers on other threads for nothing.
-        // Listed follows the same decision: a tool the tier withholds is held
-        // back, and one it offers is listed, so the two never disagree.
+        // Listed follows the same decision, except for a held-back tool: the tier
+        // switching it on must not list it mid-run, or the sent list changes under
+        // the prompt cache. A held-back tool the run picked is no longer held back.
+        const bool heldBack =
+            std::find(heldBackTools_.begin(), heldBackTools_.end(), name) != heldBackTools_.end();
+        const bool wantListed = on && !heldBack;
         if (toolRegistry().hasTool(name) &&
-            (toolRegistry().isEnabled(name) != on || toolRegistry().isListed(name) != on)) {
+            (toolRegistry().isEnabled(name) != on || toolRegistry().isListed(name) != wantListed)) {
             toolRegistry().setEnabled(name, on);
-            toolRegistry().setListed(name, on);
+            toolRegistry().setListed(name, wantListed);
         }
     }
     // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.

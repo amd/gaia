@@ -372,6 +372,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |
 | Other | `search_tools`, `read_tool_output` | Free | Always |
+| Other | `call_tool` (runs a held-back tool `search_tools` found, by name, with its arguments; every check a direct call gets applies) | Free | Always |
 | Other | `app_help` (answers questions about the GAIA app from its guides, compiled in) | Free | Always |
 | Other | `set_loop_state` | Free; refused outside a background goal run | Always |
 | Other | `update_plan` (the step list the app shows over a multi-step task) | Free | In the Agent UI and the TUI (`--stdio`) |

@@ -5070,6 +5070,35 @@ TEST_F(GaiacppSidecar, InvalidWorkingDirectoryIsRejectedAndDoesNotPoisonSession)
     }
 }
 
+TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // A chat whose shell tool sleeps holds the process's working folder. A
+    // second chat reaching a folder-using tool (check_cli_setup is held back
+    // by default) through call_tool must wait for that folder, not run in
+    // whatever folder the first chat left the process in.
+#ifdef _WIN32
+    mock().pushResponse(toolReply("bash_execute", {{"command", "ping -n 11 127.0.0.1 > nul"}}));
+#else
+    mock().pushResponse(toolReply("bash_execute", {{"command", "sleep 10"}}));
+#endif
+    mock().pushResponse(answerReply("Blocker done."));
+    Turn blocker(port_, queryBody("r-folder-blocker", "hold the working folder",
+                                  {{"surface", "cli"}, {"full_access", true}}));
+    ASSERT_TRUE(waitUntil([&] { return indexOf(blocker.events(), "tool_call") >= 0; }, seconds(30)))
+        << blocker.describe();
+
+    mock().pushResponse(toolReply("call_tool", {{"name", "check_cli_setup"},
+                                                {"arguments", {{"binary", "gh"}}}}));
+    mock().pushResponse(answerReply("Checked."));
+    const auto t0 = std::chrono::steady_clock::now();
+    Turn victim(port_, queryBody("r-folder-victim", "check the gh setup",
+                                 {{"surface", "cli"}, {"full_access", true}}));
+    ASSERT_TRUE(victim.waitDone()) << victim.describe();
+    ASSERT_TRUE(blocker.waitDone()) << blocker.describe();
+    const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
+}
+
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     const fs::path xls = root_ / "home" / "chat" / "uploads" / "legacy_budget.xls";

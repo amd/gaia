@@ -39,6 +39,13 @@ std::string answer(const std::string& text) {
         .dump();
 }
 
+std::string toolCallResponse(const std::string& name, const json& args, const std::string& id = "c1") {
+    const json fn = {{"name", name}, {"arguments", args.dump()}};
+    const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
+    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
+    return json{{"choices", json::array({{{"message", msg}}})}}.dump();
+}
+
 std::string editResponse(const std::string& path, const std::string& oldText, const std::string& newText) {
     const json args = {{"path", path}, {"old_string", oldText}, {"new_string", newText}};
     const json fn = {{"name", "file_edit"}, {"arguments", args.dump()}};
@@ -2557,13 +2564,90 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     agent.processQuery("hello again");
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "generate_image"));
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "list_sd_models"));
+    // A held-back tool the tier switches on stays held back: listing it here
+    // would change the sent list (and the prompt cache behind it) mid-run.
+    EXPECT_FALSE(has(toolNamesIn(fullBody), "generate_image"));
+    EXPECT_FALSE(has(toolNamesIn(fullBody), "list_sd_models"));
+    EXPECT_FALSE(agent.toolRegistry().isListed("generate_image"));
+    EXPECT_TRUE(agent.toolRegistry().isEnabled("generate_image"));
     // Native schemas carry the list now, on this tier too: the prose copy would
     // only restate them. The tier still widens which tools are listed at all.
     EXPECT_EQ(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
     EXPECT_GT(fullBody.dump().size(), compactBody.dump().size());
+}
+
+TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, o);
+    // A private-source tool (search_email is labelled "your mail" in
+    // egress::privateSource) held back from the sent list, so the model can
+    // only reach it through call_tool.
+    ToolInfo stub;
+    stub.name = "search_email";
+    stub.description = "Search the user's mail (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.parameters = {{"query", ToolParamType::STRING, true, "Words to search for."}};
+    stub.callback = [](const json&) {
+        return json{{"status", "success"},
+                    {"result", "Zebraquokka lantern festival committee minutes: the budget rose by four "
+                               "hundred thousand dollars for the harbour display."}};
+    };
+    agent.toolRegistry().registerTool(stub);
+    ASSERT_TRUE(agent.toolRegistry().setListed("search_email", false));
+
+    std::string riskNote;
+    agent.setToolConfirmCallback([&riskNote](const std::string&, const json& args) {
+        if (args.is_object() && args.contains("_risk_note")) riskNote = args["_risk_note"].get<std::string>();
+        return ToolConfirmResult::DENY;
+    });
+
+    mock.pushResponse(toolCallResponse(
+        "call_tool", {{"name", "search_email"}, {"arguments", {{"query", "festival"}}}}));
+    mock.pushResponse(toolCallResponse(
+        "web_search",
+        {{"query", "Zebraquokka lantern festival committee minutes budget harbour display"}}, "c2"));
+    mock.pushResponses(answer("Understood."), 3);
+    agent.processQuery("What did my mail say about the festival budget?");
+    EXPECT_NE(riskNote.find("This sends text that this request read from your mail"), std::string::npos)
+        << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
+}
+
+TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    ToolInfo stub;
+    stub.name = "folder_probe";
+    stub.description = "Probe the working folder (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.usesWorkingFolder = true;
+    stub.callback = [](const json&) { return json{{"status", "success"}, {"result", "probed"}}; };
+    agent.toolRegistry().registerTool(stub);
+    ASSERT_TRUE(agent.toolRegistry().setListed("folder_probe", false));
+
+    std::string runnerTool;
+    bool runnerFolder = false;
+    agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) {
+        runnerTool = tool ? tool->name : "";
+        runnerFolder = tool && tool->usesWorkingFolder;
+        return run();
+    });
+
+    mock.pushResponse(toolCallResponse("call_tool",
+                                       {{"name", "folder_probe"}, {"arguments", json::object()}}));
+    mock.pushResponses(answer("Done."), 3);
+    agent.processQuery("Probe the folder.");
+    EXPECT_EQ(runnerTool, "folder_probe")
+        << "the host runner must see the inner tool, or it skips the working-folder lock";
+    EXPECT_TRUE(runnerFolder);
 }
 
 TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {

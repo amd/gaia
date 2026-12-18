@@ -597,7 +597,8 @@ private:
     long turnCount_ = 0;
     // Tools held back from the sent list for this run's starting set. Picked on
     // the first turn from the request's words; setListed is restored when the
-    // run resets (registerTools), never changed mid-run on its own.
+    // run resets (registerTools). The per-turn tier gate reads this list so
+    // switching a held-back tool on never lists it mid-run.
     std::vector<std::string> heldBackTools_;
     bool startingSetPicked_ = false;
     static std::string guardTargetKey(const std::filesystem::path& path);
