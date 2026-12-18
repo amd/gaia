@@ -1677,6 +1677,38 @@ describe('SetupScreen: testing', () => {
         await toModels();
     });
 
+    describe('after Choose another model', () => {
+        const onDisk = (...ids: string[]) => plan(COLD_BIG().catalog!.map((e) => (ids.includes(e.id) ? { ...e, downloaded: true } : e)));
+        async function chooseAnother(after: SetupPlan) {
+            mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
+            await startLocal();
+            const choose = await screen.findByRole('button', { name: 'Choose another model' });
+            mockedApi.getSetupPlan.mockResolvedValue(after);
+            const reads = mockedApi.getSetupPlan.mock.calls.length;
+            fireEvent.click(choose);
+            await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+            return within(await screen.findByRole('region', { name: 'Recommended setup' }));
+        }
+
+        it('shows the models the run downloaded as on this PC, not as a download', async () => {
+            const card = await chooseAnother(onDisk(QWEN.id, GEMMA.id, EMBED.id));
+            await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
+            await toModels();
+            const row = job('Chat').getByText(QWEN.name).closest('li')!;
+            expect(row).toHaveTextContent('On this PC');
+            expect(row).not.toHaveTextContent('23.3 GB');
+        });
+
+        it('still offers a model the run did not download as a download', async () => {
+            const card = await chooseAnother(onDisk(GEMMA.id, EMBED.id));
+            expect(await card.findByText('Download', { exact: true })).toBeInTheDocument();
+            await toModels();
+            const row = job('Chat').getByText(QWEN.name).closest('li')!;
+            expect(row).toHaveTextContent(/Download.*23\.3 GB/);
+            expect(row).not.toHaveTextContent('On this PC');
+        });
+    });
+
     // The Customize list holds only local models, so a failed local test left no way to the cloud.
     it('offers the cloud model after a failed local chat test', async () => {
         mockedApi.startSetup.mockResolvedValue(failedRun('stuck'));
