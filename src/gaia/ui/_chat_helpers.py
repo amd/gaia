@@ -4918,6 +4918,45 @@ def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
     return True
 
 
+def _preflight_health(model_id: str, sse_handler):
+    """GET the model server's ``/health`` with the key it is recorded with now.
+
+    A refused connection to GAIA's own stopped server has the daemon start it
+    first, then asks the restarted one.
+
+    Returns:
+        ``(base_url, api_key, response)``: where it asked, and with which key.
+
+    Raises:
+        httpx.ConnectError: nothing answered, and it is not GAIA's stopped server.
+    """
+    import httpx
+
+    from gaia.llm.lemonade_client import (
+        lemonade_auth_headers,
+        resolve_lemonade_api_key,
+        resolve_lemonade_base_url,
+    )
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    def ask():
+        base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+        api_key = resolve_lemonade_api_key(base_url=base_url)
+        resp = httpx.get(
+            f"{base_url}/health",
+            timeout=5.0,
+            headers=lemonade_auth_headers(api_key),
+        )
+        return base_url, api_key, resp
+
+    try:
+        return ask()
+    except httpx.ConnectError:
+        if not _restart_stopped_gaia_lemonade(model_id, sse_handler):
+            raise
+        return ask()
+
+
 def _refuse_turn_on_stopped_users_server() -> None:
     """Fail a turn at once when the model server the user chose refuses connections.
 
@@ -5025,25 +5064,39 @@ def _preflight_load(
 
         from gaia.llm.lemonade_choice import is_users_server
         from gaia.llm.lemonade_client import (
+            _endpoint_label,
             _model_ids_match,
             lemonade_auth_headers,
             resolve_ctx_size,
             resolve_lemonade_api_key,
-            resolve_lemonade_base_url,
             runs_on_npu,
         )
-        from gaia.llm.lemonade_manager import LemonadeManager
+        from gaia.llm.lemonade_launcher import gaia_runs_lemonade
+        from gaia.llm.surface_hints import APP_SERVER_DOWN_HINT
+        from gaia.ui.sidecar.relay import SERVER_DOWN_MESSAGE
 
-        base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-        _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-        try:
-            resp = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
-        except httpx.ConnectError:
-            if not _restart_stopped_gaia_lemonade(model_id, sse_handler):
-                raise
-            base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-            _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-            resp = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
+        base_url, api_key, resp = _preflight_health(model_id, sse_handler)
+        if resp.status_code == 401 and gaia_runs_lemonade(base_url):
+            # The key was read while GAIA's server was restarting; its record has it now.
+            if resolve_lemonade_api_key(base_url=base_url) not in (None, api_key):
+                logger.info(
+                    "Pre-flight for %s: GAIA's Lemonade Server was restarted "
+                    "under this check; checking again with its current key",
+                    model_id,
+                )
+                base_url, api_key, resp = _preflight_health(model_id, sse_handler)
+            if resp.status_code == 401:
+                logger.error(
+                    "Pre-flight for %s: GAIA's Lemonade Server at %s refused "
+                    "GAIA's recorded key (HTTP 401)",
+                    model_id,
+                    redact_url_userinfo(base_url),
+                )
+                raise LemonadeServerDownError(
+                    _endpoint_label(base_url),
+                    message=f"{SERVER_DOWN_MESSAGE} {APP_SERVER_DOWN_HINT}",
+                )
+        _auth = lemonade_auth_headers(api_key)
         if resp.status_code != 200:
             raise RuntimeError(f"its /health check returned HTTP {resp.status_code}")
         data = resp.json()
