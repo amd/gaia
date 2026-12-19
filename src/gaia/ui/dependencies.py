@@ -34,6 +34,11 @@ def get_indexing_tasks(request: Request) -> dict:
     return request.app.state.indexing_tasks
 
 
+def get_index_jobs(request: Request):
+    """Return the :class:`~gaia.ui.index_jobs.IndexJobs` registry on ``app.state``."""
+    return request.app.state.index_jobs
+
+
 def get_upload_locks(request: Request) -> dict:
     """Return the dict of per-file upload locks."""
     return request.app.state.upload_locks

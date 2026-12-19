@@ -1433,7 +1433,27 @@ constexpr SectionEntry kSections[] = {
          "While a large document indexes, its row in the library shows how far it has\n"
          "got: \"Reading page 37 of 229\" for a PDF, then \"Embedding 412 of 1,180\", each\n"
          "with a percent. Formats without a page count show a moving bar and the count\n"
-         "so far.\n"
+         "so far.",
+     "",
+     ""},
+    {"agent_ui",
+     "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
+     "Type or paste a folder's path into the library's path box and GAIA adds the\n"
+         "documents directly inside it, one at a time, while you carry on. The dialog\n"
+         "lists every file in the folder with what it is doing: **Waiting**, **Reading**,\n"
+         "**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason\n"
+         "beside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Each\n"
+         "document shows in the library the moment it finishes, so you can attach and\n"
+         "ask about the first ones before the last one is done. Large spreadsheets and\n"
+         "text files are read in a helper process, so chat and the rest of the app keep\n"
+         "answering while a big CSV is cut into passages.\n"
+         "\n"
+         "**Stop adding** leaves the file it is on and the rest; the files already\n"
+         "added stay in the library, and the summary says how far it got. Closing the\n"
+         "dialog doesn't stop anything: reopen it and the list is still there. When the\n"
+         "folder is done, a line sums up what was added, skipped and couldn't be read,\n"
+         "and a file that failed keeps a row in the library with its reason, to retry\n"
+         "from.\n"
          "\n"
          "When an answer names a document from your library, the name is a link that\n"
          "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"

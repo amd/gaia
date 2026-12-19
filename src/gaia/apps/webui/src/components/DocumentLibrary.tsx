@@ -19,12 +19,13 @@ import { INDEX_POLL_MS, REMOVE_UNDO_MS, countText, elapsed, failureHint, formatF
 export { INDEX_POLL_MS, REMOVE_UNDO_MS };
 import { UploadErrorToast } from './UnsupportedFeature';
 import { fileExtension, unsupportedTypeMessage } from '../utils/uploadErrors.core';
-import type { Document, IndexFolderResponse } from '../types';
+import type { Document, IndexFolderResponse, IndexJob } from '../types';
 import { useT, type Translate } from '../i18n/useT';
-import { pluralKey, type MessageKey } from '../i18n/registry';
+import { pluralKey } from '../i18n/registry';
 import { shownTitle } from '../utils/sessionTitle';
 import { IndexingProgress } from './IndexingProgress';
 import { describeSkippedFiles } from './folderIndexResult';
+import { FOLDER_FAILURE_REASONS, FolderIndexProgress, folderNameOf } from './FolderIndexProgress';
 import { needsRetry, serverFailureText, serverNotAddedText, waitsForServerReturn } from '../utils/documentFailure';
 import { setVisibleInterval } from '../utils/visibleInterval';
 import './DocumentLibrary.css';
@@ -39,23 +40,14 @@ function folderErrorSentence(error: string): string {
     return /[.!?]$/.test(line) ? line : `${line}.`;
 }
 
-/** Folder-summary reasons for the backend's error kinds, so the reason reads in the UI's language. */
-const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
-    corrupted: 'docs.folder.reason.corrupted',
-    encrypted: 'docs.folder.reason.encrypted',
-    empty: 'docs.folder.reason.empty',
-    empty_file: 'docs.folder.reason.emptyFile',
-    unsupported_workbook: 'docs.folder.reason.unsupportedWorkbook',
-    workbook_too_large: 'docs.folder.reason.workbookTooLarge',
-    model_server_down: 'docs.folder.reason.serverDown',
-    model_server_busy: 'docs.folder.reason.serverBusy',
-};
-
 /** One sentence on what folder indexing added, skipped and couldn't read. */
-function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse, recursive: boolean): string {
+function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse | IndexJob, recursive: boolean): string {
     const skipped = result.skipped ?? 0;
     return t.compose((say) => {
         const parts: string[] = [];
+        if ('state' in result && result.state === 'cancelled') {
+            parts.push(say('docs.folder.stopped', { done: result.indexed + result.failed, total: result.total }));
+        }
         if (result.indexed > 0) {
             parts.push(say(pluralKey('docs.folder.indexed', result.indexed), { n: result.indexed, name: folderName }));
         } else if (result.failed === 0) {
@@ -126,6 +118,36 @@ function DocName({ name }: { name: string }) {
     );
 }
 
+type FolderJobReport = (job: IndexJob) => void;
+
+/** Folder jobs a watcher in this window polls, so a reopen doesn't start a second poller. */
+const watchedFolderJobs = new Set<string>();
+/** Every open dialog that shows a job: one poller's reports fan out to all of them. */
+const folderJobFollowers = new Map<string, Set<FolderJobReport>>();
+
+function reportFolderJob(job: IndexJob): void {
+    folderJobFollowers.get(job.job_id)?.forEach((report) => report(job));
+}
+
+function followFolderJob(jobId: string, report: FolderJobReport): () => void {
+    let followers = folderJobFollowers.get(jobId);
+    if (!followers) {
+        followers = new Set();
+        folderJobFollowers.set(jobId, followers);
+    }
+    followers.add(report);
+    return () => {
+        followers?.delete(report);
+        if (followers?.size === 0) folderJobFollowers.delete(jobId);
+    };
+}
+
+/** Forget the watched jobs and their followers: for tests, which render the library many times. */
+export function resetFolderJobWatchers(): void {
+    watchedFolderJobs.clear();
+    folderJobFollowers.clear();
+}
+
 export function DocumentLibrary() {
     const t = useT();
     const { documents, setDocuments, setShowDocLibrary, openFileBrowserFromLibrary, openSettings,
@@ -173,6 +195,8 @@ export function DocumentLibrary() {
     const [uploadError, setUploadError] = useState<{ filename: string; error: string; status?: number; kind?: string | null } | null>(null);
     // Outcome of indexing a folder typed into the path box
     const [folderNotice, setFolderNotice] = useState<string | null>(null);
+    // The folder being added right now, file by file; null when none is
+    const [folderJob, setFolderJob] = useState<IndexJob | null>(null);
     // Why the last remove, cancel or open-folder failed
     const [actionError, setActionError] = useState<string | null>(null);
     // A removed document stays on the server until its Undo runs out
@@ -449,28 +473,134 @@ export function DocumentLibrary() {
         }
     }, [attachToTarget, targetChatName, setDocuments, t]);
 
-    /** Index the documents directly inside a folder typed into the path box. */
+    /** Each report of a running folder job: show it, and list the files it has added so far. */
+    const showFolderJob = useCallback(() => {
+        let listed = -1;
+        return (job: IndexJob) => {
+            setFolderJob(job);
+            if (job.state === 'running' && job.indexed !== listed) {
+                listed = job.indexed;
+                api.listDocuments()
+                    .then((data) => setDocuments(data.documents || []))
+                    .catch((err) => log.doc.warn('Could not list the documents a folder added so far', err));
+            }
+        };
+    }, [setDocuments]);
+
+    /**
+     * A folder job ended: attach what it added, sum it up, and list the library
+     * again. A dialog that only follows a job another one started skips the
+     * attach, which that one does.
+     */
+    const finishFolderJob = useCallback(async (result: IndexJob | IndexFolderResponse, folderName: string, recursive: boolean, attach = true) => {
+        setFolderJob(null);
+        if (attach) await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
+        setFolderNotice(describeFolderResult(t, folderName, result, recursive));
+        const data = await api.listDocuments();
+        setDocuments(data.documents || []);
+    }, [attachIndexed, setDocuments, t]);
+
+    // The jobs this dialog shows; it stops following them when it closes.
+    const unfollowRef = useRef(new Map<string, () => void>());
+    const followJob = useCallback((jobId: string, report: FolderJobReport) => {
+        if (unfollowRef.current.has(jobId)) return;
+        unfollowRef.current.set(jobId, followFolderJob(jobId, report));
+    }, []);
+    useEffect(() => {
+        const unfollow = unfollowRef.current;
+        return () => {
+            unfollow.forEach((stop) => stop());
+            unfollow.clear();
+        };
+    }, []);
+
+    const reportFolderError = useCallback((err: unknown, folder: string, folderName: string) => {
+        log.doc.error(`Failed to index folder "${folder}"`, err);
+        setFolderJob(null);
+        const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
+        const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
+        setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
+    }, []);
+
+    /**
+     * Index the documents directly inside a folder typed into the path box.
+     * Resolves once the server has taken the folder; the job then runs on,
+     * shown file by file, and closing the dialog doesn't stop it.
+     */
     const indexFolderPath = useCallback(async (folder: string, folderName: string): Promise<boolean> => {
         log.doc.info(`"${folder}" is a folder; indexing its documents`);
         setUploadStatus(t('docs.indexingFolder', { name: folderName }));
+        let onStarted: () => void = () => {};
+        const started = new Promise<void>((resolve) => { onStarted = resolve; });
+        const show = showFolderJob();
+        let jobId: string | null = null;
+        // Subfolders only when asked: a typed home folder would otherwise index everything below it.
+        const finished = api.indexFolder(folder, includeSubfolders, (job) => {
+            jobId = job.job_id;
+            watchedFolderJobs.add(job.job_id);
+            // This dialog owns the job's end; a follower only shows it running.
+            followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+            reportFolderJob(job);
+            onStarted();
+        });
         try {
-            // Subfolders only when asked: a typed home folder would otherwise index everything below it.
-            const result = await api.indexFolder(folder, includeSubfolders);
-            await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
-            setFolderNotice(describeFolderResult(t, folderName, result, includeSubfolders));
-            const data = await api.listDocuments();
-            setDocuments(data.documents || []);
-            return true;
+            await Promise.race([started, finished]);
         } catch (err) {
-            log.doc.error(`Failed to index folder "${folder}"`, err);
-            const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
-            const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
-            setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
+            reportFolderError(err, folder, folderName);
             return false;
         } finally {
             setUploadStatus('');
         }
-    }, [attachIndexed, includeSubfolders, setDocuments, t]);
+        finished.then(
+            (result) => finishFolderJob(result, folderName, includeSubfolders),
+            (err) => reportFolderError(err, folder, folderName),
+        ).finally(() => { if (jobId) watchedFolderJobs.delete(jobId); });
+        return true;
+    }, [finishFolderJob, followJob, includeSubfolders, reportFolderError, showFolderJob, t]);
+
+    // A folder still being added when the dialog last closed shows again on
+    // reopen. A job this window already polls is shown from that poller's
+    // reports; any other gets a poller of its own here.
+    useEffect(() => {
+        let open = true;
+        (async () => {
+            try {
+                const jobs = (await api.listIndexJobs())?.jobs ?? [];
+                const job = jobs.find((j) => j.state === 'running');
+                if (!job || !open) return;
+                const name = folderNameOf(job.folder);
+                const show = showFolderJob();
+                const recursive = job.recursive ?? true;
+                if (watchedFolderJobs.has(job.job_id)) {
+                    followJob(job.job_id, (j) => {
+                        if (j.state === 'running') show(j);
+                        else void finishFolderJob(j, name, recursive, false);
+                    });
+                    show(job);
+                    return;
+                }
+                watchedFolderJobs.add(job.job_id);
+                followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+                api.watchIndexJob(job, reportFolderJob).then(
+                    (result) => finishFolderJob(result, name, recursive),
+                    (err) => reportFolderError(err, job.folder, name),
+                ).finally(() => watchedFolderJobs.delete(job.job_id));
+            } catch (err) {
+                log.doc.warn('Could not ask which folders are being added', err);
+            }
+        })();
+        return () => { open = false; };
+    }, [finishFolderJob, followJob, reportFolderError, showFolderJob]);
+
+    /** Stop a folder job: the file it is on and the rest are left; what it added stays. */
+    const cancelFolderJob = useCallback(async (jobId: string) => {
+        try {
+            await api.cancelIndexJob(jobId);
+        } catch (err) {
+            log.doc.error(`Could not cancel folder job ${jobId}`, err);
+            setActionError(t('docs.job.cancelFailed', { error: requestErrorParam(err) }));
+        }
+    }, [t]);
 
     /** Index a document by a server-side filesystem path (used by the file browser and path input). */
     const uploadFile = useCallback(async (filepath: string, filename: string) => {
@@ -905,6 +1035,8 @@ export function DocumentLibrary() {
                     </form>
 
                     {notice && <p className="doc-target-notice" role="status">{notice}</p>}
+
+                    {folderJob && <FolderIndexProgress job={folderJob} onCancel={cancelFolderJob} />}
 
                     {/* Upload error toast */}
                     {uploadError && (
