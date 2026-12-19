@@ -1411,6 +1411,9 @@ async def _maybe_update_session_title(
     # chat, so a trivial follow-up cannot rename it.
     if session_id not in _AUTO_TITLE_NO_TOPIC or not _is_short_opener(user_msg):
         latest_msg = ""
+    # The model may not save or flag the fact, so a private request never names the chat.
+    if says_sensitive(user_msg) or says_sensitive(latest_msg):
+        return
     if not _should_retitle(
         current_title, title_is_custom, _title_from_question(user_msg)
     ):
