@@ -58,6 +58,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         args = Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
     }
     if (args.operation === 'open' && args.query === 'Google Flights') return 'activity.flightOpen';
+    if (!args.app && args.operation === 'controls' && step.desktopObservation === 'pending')
+        return 'activity.flightPending';
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
     if (args.operation === 'refresh') return step.active ? 'activity.desktop_refresh.active' : 'activity.desktop_refresh.done';
     if (step.desktopObservation === 'pending') return 'activity.flightPending';
@@ -98,6 +100,9 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     }
     const arrow = /^(Departure|Return) (previous|next) day arrow$/.exec(control);
     if (arrow) {
+        if (!step.active && step.success === true &&
+            /^Result with keys: (?:\w+, )*compared_listings(?:, |$)/.test(result))
+            return 'activity.flightCompared';
         const earlier = arrow[2] === 'previous';
         if (arrow[1] === 'Departure') return !step.active ? 'activity.flightDepartureChanged'
             : earlier ? 'activity.flightEarlierDeparture' : 'activity.flightLaterDeparture';
@@ -108,8 +113,9 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
     // Dismissing the baggage popover during a grid lookup is part of the
     // same flight check. A standalone dialog has no such context.
-    if (control === 'Close dialog' && previous === 'activity.flightCheck')
-        return step.active ? 'activity.flightChecking' : previous;
+    if (control === 'Close dialog' && (search || previous === 'activity.flightCheck'
+        || previous === 'activity.flightClosed'))
+        return step.active ? 'activity.flightChecking' : 'activity.flightCheck';
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
         && (grid || previous === 'activity.flightGrid' || previous === 'activity.flightPending'
             || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
@@ -546,7 +552,8 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         if (row.type === 'tool') {
             previousFlight = row.tool === 'pc_app' && row.success === true && !row.active
                 ? flightSummary(row, previousFlight) : undefined;
-            if (!row.desktopObservation && previousFlight === 'activity.flightApply') row.desktopObservation = 'search';
+            if (!row.desktopObservation && (previousFlight === 'activity.flightApply'
+                || previousFlight === 'activity.flightClosed')) row.desktopObservation = 'search';
             if (!row.desktopObservation && previousFlight === 'activity.flightGrid') row.desktopObservation = 'grid';
         } else if (row.type === 'error' || row.type === 'policy_alert') previousFlight = undefined;
         const span = planSpan.get(row.id);

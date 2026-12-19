@@ -1008,6 +1008,7 @@ const messages: Messages = {
     'activity.flightPreview': 'Datas visualizadas',
     'activity.flightApply': 'Datas aplicadas',
     'activity.flightCheck': 'Voos consultados',
+    'activity.flightCompared': 'Duas tarifas de ida e volta comparadas',
     'activity.desktopPrices': 'Comparando preços no calendário',
     'activity.desktopPermission': 'Aguardando sua permissão',
     'activity.desktopFind': 'Verificando apps instalados',

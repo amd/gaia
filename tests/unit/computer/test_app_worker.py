@@ -829,7 +829,8 @@ def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
 @pytest.mark.parametrize(
     "scenario", ["current", "changed", "ambiguous", "disabled", "missing"]
 )
-def test_loaded_departure_step_only_offers_verified_return_arrow(scenario):
+@pytest.mark.parametrize("direction", ["previous", "next"])
+def test_loaded_departure_step_only_offers_verified_return_arrow(scenario, direction):
     from unittest.mock import Mock
     from gaia.computer.providers.windows.managed_site import flight_request
 
@@ -839,22 +840,26 @@ def test_loaded_departure_step_only_offers_verified_return_arrow(scenario):
         "from": "Seattle SEA",
         "to": "Las Vegas LAS",
         "trip": "Round trip",
-        "dates_iso": ["2027-01-24", "2027-01-28"],
+        "dates_iso": [
+            "2027-01-22" if direction == "previous" else "2027-01-24",
+            "2027-01-28",
+        ],
         "results_status": "loaded",
-        "nights": 4,
+        "nights": 6 if direction == "previous" else 4,
     }
     result = dict(
-        address="Departure next day arrow [0123456789ab]",
+        address=f"Departure {direction} day arrow [0123456789ab]",
         stepped_dates=search["dates_iso"],
         flight_search=search,
     )
     current = dict(search)
     if scenario == "changed":
         current["dates_iso"] = ["2027-01-25", "2027-01-29"]
-    arrow = dict(address="Return next day arrow [111111111111]", actions=["click"])
+    label = f"Return {direction} day arrow"
+    arrow = dict(address=f"{label} [111111111111]", actions=["click"])
     rows = [arrow]
     if scenario == "ambiguous":
-        rows.append(dict(arrow, address="Return next day arrow [222222222222]"))
+        rows.append(dict(arrow, address=f"{label} [222222222222]"))
     if scenario == "disabled":
         arrow["actions"] = []
     if scenario == "missing":
@@ -863,6 +868,9 @@ def test_loaded_departure_step_only_offers_verified_return_arrow(scenario):
     session._refresh_step(result, PersonApproval("test"), 5)
     assert ("results" in result) == (scenario == "current")
     session.dispatch.assert_called_once()
+    assert session.dispatch.call_args.args[0]["query"] == label
+    if scenario == "current":
+        assert label in result["note"]
     session.pc.act.assert_not_called()
 
 
@@ -1003,10 +1011,16 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
 
 
 @pytest.mark.parametrize(
-    "same_turn,loaded", [(True, True), (True, False), (False, True)]
+    "same_turn,loaded,popup",
+    [
+        (True, True, False),
+        (True, False, False),
+        (False, True, False),
+        (True, True, True),
+    ],
 )
 def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
-    monkeypatch, same_turn, loaded
+    monkeypatch, same_turn, loaded, popup
 ):
     from unittest.mock import Mock
     from gaia.computer import app_worker
@@ -1031,12 +1045,45 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
         PersonApproval("test"),
     )
     assert "click Cancel" in page["note"] and "flexible" in page["note"]
+    for query in ("Cancel", "arrow", "Departure previous day arrow"):
+        note = session._pending_note(page["results"], query)
+        assert "grid hides" in note and "read-only" in note
     pc.act.assert_not_called()
     session.controls.calendar_pending = False
     session.controls.calendar = session.controls.date_picker = None
+    if popup:
+        session.controls.bags_dialog = True
+        pc.act.return_value = {"confirmed": True, "bags_dialog": True}
+        pc.find.return_value = {
+            "results": [
+                {"name": "Close dialog", "actions": ["click"], "address": "close"}
+            ]
+        }
+        page = session.dispatch(
+            dict(
+                operation="click",
+                app=address,
+                control=page["results"][0]["address"],
+                _turn=1,
+            ),
+            PersonApproval("test"),
+        )
+        assert page["results"][0]["address"].startswith("Close dialog [")
+        assert session.grid_pending and not session.grid_baseline
+        pc.act.assert_called_once()
+        session.controls.bags_dialog = False
     pc.find.return_value = {
         "results": [
-            {"name": "Departure next day arrow", "actions": ["click"], "address": "new"}
+            {
+                "name": "Departure next day arrow",
+                "actions": ["click"],
+                "address": "new",
+            },
+            {
+                "name": "Departure previous day arrow",
+                "actions": ["click"],
+                "address": "earlier",
+            },
         ]
     }
     pc.act.return_value = {
@@ -1051,6 +1098,8 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
         },
     }
     session.controls.flight_search = pc.act.return_value["flight_search"]
+    if popup:
+        pc.act.return_value = {"confirmed": True, "control_gone": True}
     result = session.dispatch(
         dict(
             operation="click",
@@ -1060,17 +1109,18 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
         ),
         PersonApproval("test"),
     )
-    assert ("Departure next day arrow" in result.get("note", "")) == (
-        same_turn and loaded
-    )
+    assert ("previous for earlier" in result.get("note", "")) == (same_turn and loaded)
     assert bool(session.grid_baseline) == (same_turn and loaded)
     if same_turn and loaded:
         ref = result["results"][0]["address"]
         assert session.listed[ref][3] == "new"
         assert ref.startswith("Departure next day arrow [")
+        earlier = result["results"][1]["address"]
+        assert earlier.startswith("Departure previous day arrow [")
+        assert session.listed[earlier][3] == "earlier"
     else:
         assert "results" not in result
-    pc.act.assert_called_once()
+    assert pc.act.call_count == (2 if popup else 1)
 
 
 def test_compare_only_verified_listings_with_matching_stay_length():

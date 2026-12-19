@@ -45,13 +45,21 @@ class AppSession:
         ):
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
 
-    def _pending_note(self, rows):
+    def _pending_note(self, rows, query=""):
         available = {
             row["address"].split(" [", 1)[0]
             for row in rows
             if "click" in row["actions"]
         }
         can_compare = self.flight and self.flight.dates and "Cancel" in available
+        if can_compare and (
+            query.casefold() == "cancel" or "arrow" in query.casefold().split()
+        ):
+            return (
+                "The grid hides the listing arrows. To close it or compare individual "
+                "listings, click this Cancel once before looking for arrows. "
+                "For read-only requests, leave it open and report pending prices."
+            )
         if self.grid_retry and not can_compare:
             return "The fresh calendar is still loading. Stop. No calendar comparison verified."
         if self.flight:
@@ -161,10 +169,7 @@ class AppSession:
             if label == "Date grid":
                 return
             result["note"] = (
-                "Grid closed. For a requested flexible comparison, use the returned Departure next day arrow directly. "
-                "Keep the requested stay length. Compare the two listings."
-                if label.startswith("Departure")
-                else "The stay is one night short. Use the returned Return next day arrow directly to restore the requested length."
+                f"Use the returned {label} directly to restore the requested stay length."
             )
 
     def _compare_step(self, result, nights):
@@ -197,12 +202,13 @@ class AppSession:
         """Read one fresh listing for a verified day step, without replaying input."""
         dates = tuple(result.get("stepped_dates") or ())
         search = result.get("flight_search") or {}
-        continuing = (
-            type(nights) is int
-            and nights > 0
-            and result["address"].startswith("Departure next day arrow [")
+        direction = re.match(
+            r"Departure (next|previous) day arrow \[", result.get("address", "")
         )
-        next_arrow = "Return next day arrow"
+        continuing = type(nights) is int and nights > 0 and direction is not None
+        if continuing:
+            next_arrow = f"Return {direction[1]} day arrow"
+            intermediate = nights + (1 if direction[1] == "previous" else -1)
         if (
             dates
             and self.flight
@@ -220,7 +226,7 @@ class AppSession:
             )
             if self.site and not os.getenv("GAIA_MANAGED_SITE_URL"):
                 self.site.url = self.flight.url
-            if continuing and search.get("nights") == nights - 1:
+            if continuing and search.get("nights") == intermediate:
                 self._offer_button(result, approval, next_arrow)
             return
         if not (
@@ -282,7 +288,7 @@ class AppSession:
                 "Fresh search verified the new dates and fares. Old controls expired. "
                 "If another date must change, query arrow again first. Otherwise report now."
             )
-            if continuing and fresh.get("nights") == nights - 1:
+            if continuing and fresh.get("nights") == intermediate:
                 self._offer_button(result, approval, next_arrow, page)
 
             try:
@@ -823,7 +829,7 @@ class AppSession:
                     and page.get("status") == "loading"
                     and not page.get("calendar")
                 ):
-                    page["note"] = self._pending_note(page["results"])
+                    page["note"] = self._pending_note(page["results"], query)
                 return page
             control = request.get("control", "")
             previous = self.listed.get(control)
@@ -883,8 +889,32 @@ class AppSession:
             if result.get("stepped_dates"):
                 self._refresh_step(result, approval, request.get("_stay_nights"))
                 self._compare_step(result, request.get("_stay_nights"))
-            if control.startswith("Cancel [") and self.flight and self.grid_pending:
+            closing = control.startswith("Cancel [")
+            if closing and self.flight and result.get("bags_dialog"):
+                try:
+                    page = self.dispatch(
+                        dict(operation="controls", app=address, query="Date grid"),
+                        approval,
+                    )
+                except Cancelled:
+                    raise
+                except ComputerError as exc:
+                    result["observation_error"] = str(exc)
+                    return result
+                if self.controls.bags_dialog is True and page.get("results"):
+                    result.update(
+                        app=address, results=page["results"], note=page["note"]
+                    )
+                    return result
+            if (
+                (closing or control.startswith("Close dialog ["))
+                and self.flight
+                and self.grid_pending
+            ):
                 self.grid_pending = False
+                observed = bool(result.get("flight_search"))
+                if not observed:
+                    self._offer_button(result, approval, "arrow")
                 search = result.get("flight_search")
                 if (
                     self.flight.matches(search)
@@ -892,13 +922,14 @@ class AppSession:
                     and search.get("lowest_listed_round_trip_usd")
                     and search.get("dates_iso")
                 ):
+                    if observed:
+                        self._offer_button(result, approval, "arrow")
                     result["note"] = (
-                        "Grid closed. Only for a requested flexible comparison, use controls query arrow, "
-                        "click Departure next day arrow once. For a fixed stay length, query arrow again "
-                        "and move Return one day later too before comparing. "
-                        "Report both date pairs and prices. The full grid was unavailable."
+                        "Grid closed. Only for a requested comparison, use the matching "
+                        "arrow directly (previous for earlier, next for later). Query arrow "
+                        "only if missing. Keep any fixed return date. For a fixed stay "
+                        "length shift both dates equally. Report both verified listings."
                     )
-                    self._offer_button(result, approval, "Departure next day arrow")
                     self.grid_baseline = search
             if result.get("calendar"):
                 self.pending_shifts.clear()

@@ -393,6 +393,33 @@ def test_click_preview_aborts_before_input(monkeypatch, interrupt):
     provider._pointer.pulse.assert_not_called()
 
 
+@pytest.mark.parametrize("popup", [True, False])
+def test_grid_cancel_observes_replacement_instead_of_probing_gone_button(
+    monkeypatch, popup
+):
+    from unittest.mock import Mock
+
+    provider = ControlProvider()
+    provider._win = Mock()
+    provider.managed_site = Mock()
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    before = ["Cancel", "Loading prices, Jan 24 to Jan 28"]
+    after = (
+        (["Close dialog", "Bags filter"], None)
+        if popup
+        else (["Date grid"], {"trip": "Round trip"})
+    )
+    provider._com = Mock(
+        side_effect=[(30, 40, {}), (before, None), NotFound("control"), after]
+    )
+    result = provider._click(10, 1, 1, ident("Cancel"), Risk.REVERSIBLE)
+    assert result == {
+        "confirmed": True,
+        ("bags_dialog" if popup else "grid_closed"): True,
+    }
+    provider._win.click.assert_called_once_with(30, 40, 10)
+
+
 def test_click_only_when_no_pattern_applies():
     assert actions_for(set()) == ["click"]
     for patterns in ({c.INVOKE}, {c.TOGGLE}, {c.SELECT}, {c.EXPAND}, {c.VALUE}):

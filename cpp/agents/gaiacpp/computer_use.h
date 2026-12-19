@@ -61,6 +61,9 @@ bool gridButton(const std::string& ref);
 /// A view-only click has already waited for the grid in the desktop worker.
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
 
+/// Resolve a two-departure fare question from the worker's verified listing pair.
+std::string comparedListingAnswer(const std::string& request, const json& result);
+
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 int requestedStayNights(const std::string& request);
 
@@ -76,5 +79,7 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
 
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);
+/// Resolve an ID-first reference against one clickable result on the named app.
+std::string issuedClickReference(const json& page, const std::string& app, const std::string& control);
 
 }  // namespace gaia

@@ -3,6 +3,8 @@
 
 #include "computer_use.h"
 
+#include <algorithm>
+#include <ctime>
 #include <filesystem>
 #include <regex>
 
@@ -111,6 +113,75 @@ const char* computerUseNeedsLargerModel() {
 bool gridButton(const std::string& ref) {
     static const std::regex button(R"(Date grid \[[0-9a-f]{12}\])");
     return std::regex_match(ref, button);
+}
+
+std::string comparedListingAnswer(const std::string& request, const json& result) {
+    if (!result.contains("compared_listings") || !result.contains("confirmed") ||
+        result.at("confirmed") != true || result.contains("error") || result.contains("observation_error") ||
+        request.size() > 512) return {};
+    const auto& rows = result.at("compared_listings");
+    if (!rows.is_array() || rows.size() != 2) return {};
+    // Only finish a direct price comparison. Leave follow-up actions, other
+    // constraints, or a larger set of alternatives to the normal agent loop.
+    const auto text = detail::lowerAscii(request);
+    static const std::regex question(R"(\b(cheaper|less expensive|costs? less)\b)");
+    static const std::regex more(R"(\b(then|also|after|nonstop|direct|bags?|baggage|airlines?|times?|hours?|nights?|save|write|send|schedule|restore|reset|reopen|switch back|change back|leave|select|choose|book(?! anything))\b)");
+    if (!std::regex_search(text, question) || std::regex_search(text, more)) return {};
+    static const std::regex date(R"(\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) +([0-3]?\d)\b)");
+    std::vector<std::string> named;
+    for (std::sregex_iterator it(text.begin(), text.end(), date), end; it != end; ++it)
+        named.push_back(it->str(1).substr(0, 3) + " " + std::to_string(std::stoi(it->str(2))));
+    if (named.size() != 3 || named[0] == named[1]) return {};
+    static const std::regex year(R"(\b20\d\d\b)");
+    static const char* months[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    static const char* weekdays[] = {"Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"};
+    static const std::regex iso(R"(20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01]))");
+    struct Fare { std::string day; int price; };
+    Fare fares[2];
+    std::string returning;
+    for (size_t i = 0; i < 2; ++i) {
+        const auto& row = rows[i];
+        if (!row.contains("dates_iso") || !row.contains("lowest_listed_round_trip_usd")) return {};
+        const auto& dates = row.at("dates_iso");
+        const auto& price = row.at("lowest_listed_round_trip_usd");
+        if (!dates.is_array() || dates.size() != 2 || !price.is_number_integer() ||
+            price <= 0 || price > 999999 || dates[0] >= dates[1] || dates[1] != rows[0]["dates_iso"][1]) return {};
+        fares[i].price = price.get<int>();
+        for (size_t j = 0; j < 2; ++j) {
+            if (!dates[j].is_string()) return {};
+            const auto& value = dates[j].get_ref<const std::string&>();
+            if (!std::regex_match(value, iso)) return {};
+            for (std::sregex_iterator it(text.begin(), text.end(), year), end; it != end; ++it)
+                if (value.compare(0, 4, it->str()) != 0) return {};
+            const int month = std::stoi(value.substr(5, 2)) - 1, day = std::stoi(value.substr(8));
+            std::tm d{};
+            d.tm_year = std::stoi(value.substr(0, 4)) - 1900;
+            d.tm_mon = month;
+            d.tm_mday = day;
+            d.tm_hour = 12;
+            d.tm_isdst = -1;
+            if (std::mktime(&d) == -1 || d.tm_mon != month) return {};
+            const auto label = std::string(months[month]) + " " + std::to_string(day);
+            if (j == 1) {
+                if (named[2] != detail::lowerAscii(label)) return {};
+                returning = label;
+            } else {
+                const auto match = std::find(named.begin(), named.begin() + 2, detail::lowerAscii(label));
+                if (match == named.begin() + 2) return {};
+                match->clear();
+                fares[i].day = std::string(weekdays[d.tm_wday]) + ", " + label;
+            }
+        }
+    }
+    if (fares[1].price < fares[0].price) std::swap(fares[0], fares[1]);
+    const auto& low = fares[0];
+    const auto& high = fares[1];
+    const auto amount = "$" + std::to_string(low.price);
+    const auto answer = low.price == high.price
+        ? low.day + " and " + high.day + " both cost " + amount
+        : low.day + " is $" + std::to_string(high.price - low.price) + " cheaper. It's " + amount +
+          " versus $" + std::to_string(high.price) + " for " + high.day;
+    return answer + ". Both round-trip listings return " + returning + ".";
 }
 
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
@@ -321,6 +392,27 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         return true;
     }
     return false;
+}
+
+std::string issuedClickReference(const json& page, const std::string& app, const std::string& control) {
+    static const std::regex prefix(R"((\[[0-9a-f]{12}\])(?: (.{1,64}))?)");
+    std::smatch parts;
+    if (!std::regex_match(control, parts, prefix) || !page.contains("app") || page.at("app") != app ||
+        !page.contains("results") || !page.at("results").is_array() || page.contains("error")) return {};
+    const auto suffix = " " + parts.str(1);
+    std::string match;
+    for (const auto& row : page.at("results")) {
+        if (!row.contains("address") || !row.at("address").is_string()) continue;
+        const auto& address = row.at("address").get_ref<const std::string&>();
+        if (address.size() <= suffix.size() ||
+            address.compare(address.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
+        if (!match.empty() || !row.contains("actions") || !row.at("actions").is_array()) return {};
+        const auto& actions = row.at("actions");
+        if (std::find(actions.begin(), actions.end(), "click") == actions.end()) return {};
+        match = address;
+    }
+    if (parts[2].matched && match != parts.str(2) + suffix) return {};
+    return match;
 }
 
 bool listedDesktopControl(const json& page, const std::string& control) {

@@ -490,6 +490,50 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, ResolveOnlyUniqueIssuedClickIdsOnTheSameApp) {
+    const std::string id = "[489ce810bfc2]", app = "app:managedchrome";
+    const json button = {{"address", "Date grid " + id}, {"actions", json::array({"click"})}};
+    json page = {{"app", app}, {"results", json::array({button})}};
+    EXPECT_EQ(issuedClickReference(page, app, id), "Date grid " + id);
+    EXPECT_EQ(issuedClickReference(page, app, id + " Date grid"), "Date grid " + id);
+    EXPECT_TRUE(issuedClickReference(page, app, id + " Cancel").empty());
+    EXPECT_TRUE(issuedClickReference(page, "app:other", id).empty());
+    EXPECT_TRUE(issuedClickReference(page, app, "Date grid").empty());
+    EXPECT_TRUE(issuedClickReference(page, app, "[489ce810bfc3]").empty());
+    page["results"].push_back(button);
+    EXPECT_TRUE(issuedClickReference(page, app, id).empty());
+    page["results"] = json::array({button});
+    page["results"][0]["actions"] = json::array({"press"});
+    EXPECT_TRUE(issuedClickReference(page, app, id).empty());
+}
+
+TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
+    const std::string ask = "Is it cheaper to fly on Friday January 22 or Saturday January 23, "
+                            "coming back January 28 either way? Don't book anything.";
+    const auto fare = [](const char* date, int usd) {
+        return json{{"dates_iso", json::array({date, "2027-01-28"})}, {"lowest_listed_round_trip_usd", usd}};
+    };
+    json result = {{"confirmed", true}, {"compared_listings", json::array({
+        fare("2027-01-23", 111), fare("2027-01-22", 58)})}};
+    const auto answer = comparedListingAnswer(ask, result);
+    EXPECT_EQ(answer, "Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. "
+                      "Both round-trip listings return Jan 28.");
+    auto& rows = result["compared_listings"];
+    std::swap(rows[0], rows[1]);
+    EXPECT_EQ(comparedListingAnswer(ask, result), answer);
+    EXPECT_TRUE(comparedListingAnswer(ask + " Then restore the original dates.", result).empty());
+    EXPECT_TRUE(comparedListingAnswer("Is Jan 22 or Jan 24 cheaper returning Jan 28?", result).empty());
+    rows[1]["lowest_listed_round_trip_usd"] = 58;
+    EXPECT_NE(comparedListingAnswer(ask, result).find("both cost $58"), std::string::npos);
+    rows[1]["dates_iso"][1] = "2027-01-29";
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+    rows[1] = fare("2027-01-23", 0);
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+    rows[1] = fare("2027-01-23", 111);
+    result["confirmed"] = false;
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+}
+
 TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {
     const json click = {{"operation", "click"}, {"control", "Date grid [abcdef123456]"}};
     json result = {{"confirmed", true}, {"calendar_status", "loading"}};

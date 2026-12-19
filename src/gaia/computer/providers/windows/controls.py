@@ -2468,6 +2468,7 @@ class ControlProvider(Provider):
             calendar_axis,
             calendar_effect,
             calendar_prices,
+            pending_calendar,
             date_picker,
             flight_dialog_effect,
             picker_done_effect,
@@ -2513,12 +2514,19 @@ class ControlProvider(Provider):
         )
         previous_axis = ()
         prior_search = None
+        cancelling_grid = False
         selected = None
         if managed and (
             ident.name.startswith("Scroll ") or ident.name in {"OK", "Cancel", "Reload"}
         ):
             labels, prior = self._com(snapshot)
             previous_axis = calendar_axis(ident.name, labels)
+            # A modal grid can hide the entire results tree. In that case
+            # probing the old Cancel element after the click can fail even
+            # though Chrome has already replaced the dialog.
+            cancelling_grid = ident.name == "Cancel" and (
+                pending_calendar(labels) or bool(calendar_prices(labels))
+            )
             if ident.name in {"OK", "Cancel"} and "Dates" in labels:
                 selected = (calendar_prices(labels) or {}).get("selected")
                 prior_search = prior
@@ -2534,6 +2542,7 @@ class ControlProvider(Provider):
             or ident.date_step
             or previous_axis
             or prior_search
+            or cancelling_grid
             or ident.name == "Date grid"
             or calendar_prices([ident.name])
         )
@@ -2609,6 +2618,12 @@ class ControlProvider(Provider):
                     if time.monotonic() >= deadline:
                         break
                     continue
+                if cancelling_grid and not {"Dates", "Cancel"}.intersection(labels):
+                    if {"Bags filter", "Close dialog"}.issubset(labels):
+                        return {"confirmed": True, "bags_dialog": True}
+                    if not prior_search and search:
+                        # The worker verifies route and dates before exposing fares.
+                        return {"confirmed": True, "grid_closed": True}
                 if prior_search:
                     effect = flight_dialog_effect(
                         ident.name, prior_search, search, selected, labels

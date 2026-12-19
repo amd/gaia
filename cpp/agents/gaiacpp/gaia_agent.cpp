@@ -592,13 +592,21 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 namespace {
 
 bool previousManagedWindow(const std::vector<Message>& messages) {
+    const Message* result = nullptr;
     for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
         if (it->role == MessageRole::USER) break;
+        if (it->role == MessageRole::TOOL && !result) result = &*it;
         if (it->toolCalls.empty()) continue;
         const auto& call = it->toolCalls.back();
         if (call.name != "pc_app") return false;
         const auto args = json::parse(call.arguments, nullptr, false);
-        return args.contains("app") && args.at("app") == "app:managedchrome";
+        if (args.contains("app")) return args.at("app") == "app:managedchrome";
+        // Native history keeps the original model arguments, even if the
+        // validator resolved a read against the session's managed window.
+        if (!args.contains("operation") || args.at("operation") != "controls" ||
+            !result || call.id.empty() || result->toolCallId != call.id) return false;
+        const auto page = json::parse(result->content, nullptr, false);
+        return page.contains("app") && page.at("app") == "app:managedchrome" && !page.contains("error");
     }
     return false;
 }
@@ -850,10 +858,15 @@ void GaiaAgent::registerTools() {
                 const bool grid = label == "date grid" && request.find("grid") != std::string::npos;
                 const bool cancel = label == "cancel" && request.find("date grid") != std::string::npos &&
                                     request.find("cancel") != std::string::npos;
-                if (desktopLookup_ && (alias || grid || cancel) &&
+                const bool scroll = label == "scroll" && existingGridPrices(turnRequest());
+                const bool listing = target.empty() && request.find("grid") != std::string::npos &&
+                    request.find("flight") != std::string::npos &&
+                    (label == "date" || label == "departure" || label == "return" || label == "arrow" ||
+                     label == "cancel" || label == "flight_search");
+                if (desktopLookup_ && (alias || grid || cancel || scroll || listing) &&
                     (target.empty() || target == "Managed Chrome" || target == "app:managedchrome") &&
                     options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history())) {
-                    args["query"] = cancel ? "Cancel" : "Date grid";
+                    if (!listing) args["query"] = scroll ? "Scroll" : cancel ? "Cancel" : "Date grid";
                     args["app"] = "app:managedchrome";
                     return args;
                 }
@@ -894,6 +907,14 @@ void GaiaAgent::registerTools() {
             if (!std::regex_match(args.value("app", ""), std::regex("app:[A-Za-z0-9_.+-]+")))
                 throw std::invalid_argument("Use the app: address from controls and the full control reference.");
             if (op == "launch" || op == "controls") return args;
+            if (op == "click" && args.value("control", "").rfind("[", 0) == 0 && !turnToolCalls().empty()) {
+                const auto& latest = turnToolCalls().back();
+                if (latest.name == "pc_app" && latest.succeeded) {
+                    const auto ref = issuedClickReference(json::parse(latest.output, nullptr, false),
+                                                          args.at("app"), args.at("control"));
+                    if (!ref.empty()) args["control"] = ref;
+                }
+            }
             if (gridViewOnly(turnRequest())) {
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
                     !gridButton(args.value("control", "")))
@@ -2431,6 +2452,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
         std::regex_search(text, fareContext) &&
         !mixedFlightTask()) {
+        if (previousManagedWindow(history)) return true;
         bool crossedRanking = false;
         for (auto it = history.rbegin(); it != history.rend(); ++it) {
             if (it->role == MessageRole::USER) {
@@ -2467,8 +2489,18 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (!desktopLookup_ || turnToolCalls().empty() ||
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
-    if (!last.succeeded || last.name != "pc_app" || !last.args.is_object() ||
-        last.args.value("app", "") != "app:managedchrome") return {};
+    if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    if (!last.args.contains("app") && last.args.value("operation", "") == "controls" &&
+        turnToolCalls().size() == 1 && existingGridPrices(turnRequest())) {
+        // pendingGridAnswer checks the actual worker-reported window as well.
+        auto read = last.args;
+        read["app"] = "app:managedchrome";
+        return pendingGridAnswer(read, json::parse(last.output, nullptr, false), false);
+    }
+    if (last.args.value("app", "") != "app:managedchrome") return {};
+    if (last.args.value("operation", "") == "click" &&
+        last.args.value("control", "").rfind("Departure ", 0) == 0)
+        return comparedListingAnswer(turnRequest(), json::parse(last.output, nullptr, false));
     if (last.args.value("operation", "") == "controls") {
         if (turnToolCalls().size() != 1 || !existingGridPrices(turnRequest())) return {};
     } else if (!gridViewOnly(turnRequest())) return {};

@@ -4102,6 +4102,26 @@ def _skipped(event: dict) -> bool:
     return event.get("status", data.get("status")) == "skipped"
 
 
+def _desktop_observation(event: dict) -> Optional[str]:
+    """Persist the same progress label as toolResultUpdates, without page data."""
+    data = event.get("data")
+    if (
+        event.get("tool") != "pc_app"
+        or event.get("success") is False
+        or not isinstance(data, dict)
+    ):
+        return None
+    if data.get("calendar"):
+        return "prices"
+    if data.get("calendar_status") == "loading" or (
+        data.get("status") == "loading" and data.get("app") == "app:managedchrome"
+    ):
+        return "pending"
+    if data.get("flight_search"):
+        return "search"
+    return None
+
+
 def _needed_model(event: dict) -> Optional[str]:
     """The model a ``tool_result`` says its call lacked; a relayed one nests it in ``data``."""
     data = event.get("data") if isinstance(event.get("data"), dict) else {}
@@ -6578,6 +6598,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)
+                        if observation := _desktop_observation(event):
+                            tool_step["desktopObservation"] = observation
                         # Persist the call's time, measured by the handler
                         # when it sent one, else from the step's own stamps so
                         # a reopened chat shows it instead of nothing.

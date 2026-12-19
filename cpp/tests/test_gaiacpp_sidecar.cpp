@@ -6875,6 +6875,27 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         ASSERT_EQ(cancel.status(), 200);
         EXPECT_EQ(modelRequests().back().dump().find("Use the app: address") == std::string::npos, managed)
             << cancel.describe();
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "Scroll"}}));
+        mock().pushResponse(answerReply("Checked."));
+        Turn scroll(port_, queryBody(managed ? "scroll-managed" : "scroll-other",
+            "What is the cheapest trip on the open date grid? Don't change anything.", prior));
+        ASSERT_TRUE(scroll.waitDone()) << scroll.describe();
+        ASSERT_EQ(scroll.status(), 200);
+        EXPECT_EQ(modelRequests().back().dump().find("Use the app: address") == std::string::npos, managed)
+            << scroll.describe();
+        auto resolved = prior;
+        resolved["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
+            R"({"operation":"controls","query":"Scroll"})";
+        resolved["turns"][0][2]["content"] =
+            json{{"app", managed ? "app:managedchrome" : "app:calculator"}, {"status", "loading"}}.dump();
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "Date"}}));
+        mock().pushResponse(answerReply("Checked."));
+        Turn follow(port_, queryBody(managed ? "resolved-managed" : "resolved-other",
+            "If the grid is stuck, change the departure date and compare the actual flight listings.", resolved));
+        ASSERT_TRUE(follow.waitDone()) << follow.describe();
+        ASSERT_EQ(follow.status(), 200);
+        EXPECT_EQ(modelRequests().back().dump().find("Use the app: address") == std::string::npos, managed)
+            << follow.describe();
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "calendar"}}));
         mock().pushResponse(answerReply("Checked."));
         Turn calendar(port_, queryBody(managed ? "calendar-managed" : "calendar-other",

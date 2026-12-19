@@ -837,6 +837,7 @@ class AgentStepResponse(BaseModel):
     kept: Optional[bool] = None
     # A model the call needed and didn't find; a reopened chat still offers it.
     needsModel: Optional[str] = None
+    desktopObservation: Optional[Literal["prices", "pending", "search"]] = None
 
 
 class TurnRouteResponse(BaseModel):

@@ -1003,6 +1003,7 @@ const messages: Messages = {
     'activity.flightPreview': 'Datumsvorschau angezeigt',
     'activity.flightApply': 'Reisedaten übernommen',
     'activity.flightCheck': 'Flüge geprüft',
+    'activity.flightCompared': 'Zwei Hin- und Rückflugpreise verglichen',
     'activity.desktopPrices': 'Vergleiche Kalenderpreise',
     'activity.desktopPermission': 'Warte auf deine Zustimmung',
     'activity.desktopFind': 'Prüfe installierte Apps',
