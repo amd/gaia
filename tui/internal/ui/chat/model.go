@@ -337,6 +337,8 @@ type ChatModel struct {
 	readAloudSeq int
 	// readAloudAuto mirrors read_aloud_auto: read each finished reply.
 	readAloudAuto bool
+	dictation     *dictationRun
+	listening     bool
 
 	// warming is the warm-up stage before the first chat turn — see warmup.go.
 	// warmHidden is Esc on the stage: the chat shows while the warm-up turn
@@ -863,6 +865,9 @@ func queuedSendWatchdogAfter(turnSeq int, d time.Duration) tea.Cmd {
 }
 
 func (m ChatModel) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if event, ok := msg.(dictationEvent); ok {
+		return m.handleDictation(event)
+	}
 	if next, cmd, handled := m.handleReadAloudMsg(msg); handled {
 		return next, cmd
 	}
@@ -1422,6 +1427,19 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.dictation != nil {
+		switch msg.Type {
+		case tea.KeyCtrlC, tea.KeyEsc:
+			m.cancelDictation()
+		case tea.KeyEnter:
+			if m.listening {
+				m.listening = false
+				close(m.dictation.stop)
+				m.input.Placeholder = "Transcribing locally… Esc cancels"
+			}
+		}
+		return m, nil
+	}
 	// Leave starter focus on text, paste, and other shortcuts, without eating
 	// the key. In particular Shift+Tab still belongs to permission mode.
 	if m.starterFocus != 0 && (!starterNavigationKey(msg) || !m.canFocusStarter()) {
@@ -1603,7 +1621,7 @@ func (m ChatModel) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 		// Copying and reading aloud are local: there is no reason to make
 		// them wait for the turn to end.
-		if isCopyCommand(query) || isReadAloudCommand(query) || isVoiceCommand(query) {
+		if isCopyCommand(query) || isReadAloudCommand(query) || isVoiceCommand(query) || commandWithArg(normalizeCommand(query), dictateCommand) {
 			return m.submit(query)
 		}
 
@@ -1902,6 +1920,9 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		return m.runImageCommand(query)
 	}
 	// Free-form arguments too (a voice id, a speed), so also before the switch.
+	if commandWithArg(query, dictateCommand) {
+		return m.startDictation(strings.TrimSpace(strings.TrimPrefix(query, dictateCommand)))
+	}
 	if isReadAloudCommand(query) {
 		return m.runReadAloudCommand(commandArg(query, readAloudCommand))
 	}
@@ -2341,6 +2362,7 @@ func (m *ChatModel) dropCancellingNotice() {
 // Retire stops everything this chat started before it is dropped: the turn
 // and any reading aloud, which would otherwise play on with no way to stop it.
 func (m *ChatModel) Retire() {
+	m.cancelDictation()
 	m.CancelActiveTurn()
 	m.StopReadAloud()
 	if m.stopSignIns != nil {
@@ -2565,10 +2587,13 @@ const composerMaxRows = 6
 // mid-turn Enter hint; below it the hint is dropped rather than the text.
 const composerMinWidth = 16
 
-// composerRows is the height the composer wants right now — one row per line
-// the user has actually written.
+// A dictated or pasted paragraph is one logical line. Show its soft wraps
+// too, so the user can review the draft before sending.
 func (m ChatModel) composerRows() int {
 	rows := m.input.LineCount()
+	if rows == 1 && m.input.Width() > 0 {
+		rows = m.input.LineInfo().Height
+	}
 	if rows < 1 {
 		rows = 1
 	}
@@ -2618,6 +2643,7 @@ func (m *ChatModel) resize() {
 	}
 	m.viewport.Width = vpWidth
 	m.input.SetWidth(vpWidth - 2)
+	m.input.SetHeight(m.composerRows())
 	// Width first: the modal's height depends on how its summary wraps, and one
 	// measured at the wrong width reserves the wrong number of rows.
 	if m.confirmation != nil {

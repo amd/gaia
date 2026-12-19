@@ -5287,6 +5287,10 @@ def main(argv=None):
         from gaia.computer.app_worker import serve
 
         return serve()
+    if argv is None and sys.argv[1:] == ["--dictation-worker"]:
+        from gaia.audio.dictation_worker import serve as dictate
+
+        return dictate()
     from gaia.logger import configure
 
     log_manager = configure()
