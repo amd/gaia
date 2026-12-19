@@ -2991,14 +2991,22 @@ These positions indicate where to split the text."""
             if not rows:
                 raise ValueError(f"{fmt} file is empty")
 
+            # Some exporters leave blank lines before the header; skip them so
+            # the first non-empty row is used as the column header.
+            start = 0
+            while start < len(rows) and not any(c.strip() for c in rows[start]):
+                start += 1
+            if start == len(rows):
+                raise ValueError(f"{fmt} file is empty")
+
             # Include header as context
-            header = rows[0]
+            header = rows[start]
             text_parts.append(
                 _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
             )
 
             # Convert rows to readable text
-            for row in rows[1:]:
+            for row in rows[start + 1 :]:
                 # Create a readable row format
                 row_text = []
                 for i, cell in enumerate(row):
