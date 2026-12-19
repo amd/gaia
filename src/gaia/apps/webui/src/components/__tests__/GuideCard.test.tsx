@@ -140,44 +140,19 @@ describe('GuideCard', () => {
         expect(within(dialog).getByRole('button', { name: 'Pause 45 seconds timer' })).toBeInTheDocument();
     });
 
-    it('shows a one-time tip that dismissing hides on every card', () => {
-        render(
-            <>
-                <RenderCard render="guide" data={recipe} />
-                <RenderCard render="guide" data={workout} />
-            </>,
-        );
-        expect(screen.getAllByRole('note')).toHaveLength(2);
-
-        fireEvent.click(screen.getAllByLabelText('Dismiss tip')[0]);
-
-        expect(screen.queryAllByRole('note')).toHaveLength(0);
-        expect(localStorage.getItem('gaia:guide-tip-dismissed')).toBe('1');
-    });
-
-    it('drops the tip once a control it points at is used', () => {
+    it('shows no tip banner over its controls', () => {
         render(<RenderCard render="guide" data={recipe} />);
-        expect(screen.getByRole('note')).toHaveTextContent('Change the servings');
-
-        fireEvent.click(screen.getByLabelText('More servings'));
 
         expect(screen.queryByRole('note')).toBeNull();
     });
 
-    it('shows no tip on a card with nothing hidden', () => {
-        render(<RenderCard render="guide" data={itinerary} />);
-
-        expect(screen.queryByRole('note')).toBeNull();
-    });
-
-    it('reads its headings, servings, start button and tip in Arabic', () => {
+    it('reads its headings, servings and start button in Arabic', () => {
         useChatStore.setState({ locale: 'ar' });
         const { container } = render(<RenderCard render="guide" data={recipe} />);
         expect(screen.getByText(/المكونات/)).toBeInTheDocument();
         expect(screen.getByText(/الخطوات/)).toBeInTheDocument();
         expect(container.querySelector('.render-guide__servings-count')).toHaveTextContent(/الحصص: 2/);
         expect(screen.getByRole('button', { name: /بدء الطهي/ })).toBeInTheDocument();
-        expect(screen.getByRole('note')).toHaveTextContent('غيّر عدد الحصص');
         expect(screen.queryByText(/^Ingredients$/)).toBeNull();
     });
 

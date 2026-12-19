@@ -1830,7 +1830,9 @@ async def update_settings(
         from gaia.llm import local_only
 
         try:
-            result = local_only.apply_policy(request.network_policy)
+            result = await run_in_threadpool(
+                local_only.apply_policy, request.network_policy
+            )
         except (ValueError, OSError) as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         policy_warnings = result["warnings"]

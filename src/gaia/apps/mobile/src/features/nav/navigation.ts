@@ -1,8 +1,9 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { ChatPhases } from '@webui/utils/chatAlerts.core';
+
 import type { LiveRuns } from '@/features/chats/chatList';
-import type { ChatTurn } from '@/state/chatStreams';
 
 /** From this width the chat list stays on screen beside the page, as the web sidebar does. */
 export const PERMANENT_DRAWER_MIN_WIDTH = 768;
@@ -28,14 +29,8 @@ export function activeChatId(pathname: string): string | null {
     return match ? decodeURIComponent(match[1]) : null;
 }
 
-/** A chat with a turn that isn't idle is running; one blocked on a prompt is also awaiting. */
-export function liveRunsFromTurns(turns: Readonly<Record<string, ChatTurn>>): LiveRuns {
-    const running: string[] = [];
-    const awaiting: Record<string, true> = {};
-    for (const [id, turn] of Object.entries(turns)) {
-        if (turn.status === 'idle') continue;
-        running.push(id);
-        if (turn.pendingPermission || turn.pendingQuestion) awaiting[id] = true;
-    }
-    return { running, queued: [], awaiting, prompting: [] };
+/** The running chats as the drawer's dots read them; one blocked on a prompt is also awaiting. */
+export function liveRunsOf(phases: ChatPhases, queued: readonly string[]): LiveRuns {
+    const awaiting = Object.fromEntries(Object.entries(phases).filter(([, phase]) => phase !== 'running'));
+    return { running: Object.keys(phases), queued: queued.filter((id) => id in phases), awaiting, prompting: [] };
 }

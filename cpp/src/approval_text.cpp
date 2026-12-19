@@ -45,6 +45,9 @@ std::string outcomeOf(const std::string& tool, const json& r) {
     if (tool == "file_edit" && number("replacements")) {
         return "Changed " + counted(r["replacements"].get<long long>(), "place", "places") + " in " + name;
     }
+    if (tool == "file_write" && number("bytes_written") && number("file_bytes")) {
+        return "Added " + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + " to " + name;
+    }
     if (tool == "file_write" && number("bytes_written")) {
         return "Saved " + name + " (" + counted(r["bytes_written"].get<long long>(), "byte", "bytes") + ")";
     }
@@ -150,7 +153,18 @@ std::string promptSummary(const std::string& tool, const json& args) {
     }
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
-        return one("path") + "\n\nWhat will be saved:\n" + shownBlock(argOf(args, "content"));
+        const auto append = args.is_object() ? args.find("append") : args.end();
+        const bool adds = append != args.end() && append->is_boolean() && append->get<bool>();
+        const std::string content = argOf(args, "content");
+        if (!adds) return one("path") + "\n\nWhat will be saved:\n" + shownBlock(content);
+        const auto newLine = args.find("new_line");
+        const bool breaks = newLine != args.end() && newLine->is_boolean() && newLine->get<bool>();
+        const FileIOTools::AppendLanding landing = FileIOTools::appendLanding(argOf(args, "path"), content, breaks);
+        if (!landing.fileHasText) return one("path") + "\n\nWhat will be added to the end:\n" + shownBlock(content);
+        return one("path") + "\n\nThe file ends with:\n" + shownBlock(landing.lastLine) +
+               (landing.newLine ? "\n\nWhat will be added on a new line:\n"
+                                : "\n\nWhat will be added to the end of that line:\n") +
+               shownBlock(content);
     }
     if (tool == "file_edit") {
         return one("path") + "\n\nBefore:\n" + shownBlock(argOf(args, "old_string")) + "\n\nAfter:\n" +

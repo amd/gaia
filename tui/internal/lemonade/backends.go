@@ -33,8 +33,23 @@ func RecipeUntested(m Model) bool {
 // UntestedBackendTag is the Agent UI's tag for such a model (setup.label.untestedBackend).
 const UntestedBackendTag = "Untested backend"
 
-// BackendUntested reports a row whose model runs on an engine GAIA hasn't tested.
-func (e Entry) BackendUntested() bool { return RecipeUntested(e.Model) }
+// ExperimentalTag and ExperimentalWarning are the Agent UI's setup.label.experimental
+// and setup.label.experimentalWarning: a model offered that may crash.
+const (
+	ExperimentalTag     = "Experimental"
+	ExperimentalWarning = "Experimental: may crash. If chat stops, switch to Qwen4 35B A3B."
+)
+
+// BackendUntested reports a row whose model runs on an engine GAIA hasn't
+// tested, or a recommendation marked Untested (an NPU build GAIA's evals
+// haven't covered). Any other recommendation is a model GAIA's evals cover,
+// such as Qwen4's Loom build, so it is tested on its own engine.
+func (e Entry) BackendUntested() bool {
+	if e.Recommended != nil {
+		return e.Recommended.Untested
+	}
+	return RecipeUntested(e.Model)
+}
 
 // ExperimentalBackends reads experimental_backends from config.json under the
 // shared lock. Absent, unreadable or not a boolean all mean off.
@@ -68,9 +83,9 @@ func stripUserPrefix(id string) string {
 	return id
 }
 
-// OnlyTestedEngines drops models on an engine GAIA hasn't tested unless
-// experimental is on. A model in keep, one the user already chose, stays, so
-// an earlier choice still loads.
+// OnlyTestedEngines drops models on an engine GAIA hasn't tested, and untested
+// NPU builds, unless experimental is on. A model in keep, one the user already
+// chose, stays, so an earlier choice still loads.
 func OnlyTestedEngines(entries []Entry, keep []string, experimental bool) []Entry {
 	if experimental {
 		return entries

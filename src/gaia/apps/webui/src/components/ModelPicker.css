@@ -22,11 +22,12 @@
     min-width: 0;
 }
 
-/* Name and size on one line; the size never pushes the name out. */
+/* Name, tags and size on one line; when they don't fit, the tags wrap under the name rather than cut it. */
 .popover-item-body.is-inline {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
 }
 
 .popover-item-body.is-inline .mc-chip {

@@ -545,3 +545,29 @@ def test_the_users_own_server_gets_no_vulkan0_placement(client, monkeypatch):
 def test_gaias_own_server_with_one_gpu_keeps_the_placement(client):
     with patch.object(client, "get_system_info", return_value=_system("vulkan")):
         assert client._token_tables_go_on_gpu("vulkan") is True
+
+
+@pytest.mark.parametrize("saved_backend", ["cpu", "rocm", "metal"])
+def test_a_saved_non_vulkan_backend_gets_no_vulkan0_placement(client, saved_backend):
+    """A model with a non-Vulkan backend saved in Lemonade must not get Vulkan0."""
+    catalog = [
+        {
+            "id": "Qwen3-30B-A3B-Instruct-2507-GGUF",
+            "recipe": "llamacpp",
+            "recipe_options": {"llamacpp_backend": saved_backend},
+        }
+    ]
+    with responses.RequestsMock(assert_all_requests_are_fired=False) as rsps:
+        rsps.add(responses.GET, f"{BASE}/models", json={"data": catalog})
+        with (
+            patch.object(client, "get_system_info", return_value=_system("vulkan")),
+            patch.object(
+                client, "_post_load_with_transient_retry", return_value={}
+            ) as post,
+        ):
+            client.load_model(
+                "Qwen3-30B-A3B-Instruct-2507-GGUF", ctx_size=65536, prompt=False
+            )
+    sent = post.call_args.args[1]
+    assert sent["llamacpp_args"] == CHAT_LLAMACPP_ARGS
+    assert "--override-tensor" not in sent["llamacpp_args"]

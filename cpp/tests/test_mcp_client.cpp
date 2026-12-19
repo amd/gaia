@@ -9,7 +9,9 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -203,6 +205,117 @@ TEST(MCPClientTest, StdioTransportSkipsMessagesThatAreNotTheReply) {
     EXPECT_EQ(reply["result"]["which"], "mine");
     transport.disconnect();
 }
+
+#ifdef MCP_ROUNDTRIP_SERVER_BIN
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr bool kWindows = 
+#ifdef _WIN32
+    true;
+#else
+    false;
+#endif
+
+// The repo's own MCP stdio server as a program, plus a log of every line it read.
+std::string roundtripCommand() {
+    return StdioTransport::quoteArgument(MCP_ROUNDTRIP_SERVER_BIN, kWindows);
+}
+
+void setRoundtripLog(const std::string& path) {
+#ifdef _WIN32
+    _putenv_s("MCP_ROUNDTRIP_LOG", path.c_str());
+#else
+    setenv("MCP_ROUNDTRIP_LOG", path.c_str(), 1);
+#endif
+}
+
+void clearRoundtripLog() {
+#ifdef _WIN32
+    _putenv_s("MCP_ROUNDTRIP_LOG", "");
+#else
+    unsetenv("MCP_ROUNDTRIP_LOG");
+#endif
+}
+
+std::vector<json> readLog(const fs::path& path) {
+    std::ifstream in(path);
+    std::vector<json> lines;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty()) lines.push_back(json::parse(line));
+    }
+    return lines;
+}
+
+/// The server's log for this test, removed with it.
+class RoundtripLog {
+public:
+    RoundtripLog()
+        : path_(fs::temp_directory_path() /
+                (testsupport::perProcess("gaia-mcp-roundtrip") + ".jsonl")) {
+        fs::remove(path_);
+        setRoundtripLog(path_.string());
+    }
+    ~RoundtripLog() {
+        clearRoundtripLog();
+        std::error_code ec;
+        fs::remove(path_, ec);
+    }
+    std::vector<json> lines() const { return readLog(path_); }
+
+private:
+    fs::path path_;
+};
+
+}  // namespace
+
+// The client sends the handshake in the order a strict server expects, and
+// takes whatever spec version the server answers (the repo's server says
+// 2024-11-05 while the client asks for its own version).
+TEST(MCPClientTest, HandshakeSendsInitializedAndAcceptsTheServersVersion) {
+    RoundtripLog log;
+    MCPClient client("roundtrip", std::make_unique<StdioTransport>(roundtripCommand(), 10, false));
+    // The repo's server answers 2024-11-05 while the client asks for its own
+    // version: a true connect means the answer was accepted as sent.
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    // A request round trip after connecting: the server logs a line before it
+    // answers it, so once tools/list has answered, initialize and
+    // notifications/initialized are in the log too, not still in the pipe
+    // when disconnect closes it.
+    client.listTools();
+    client.disconnect();
+
+    const std::vector<json> sent = log.lines();
+    ASSERT_GE(sent.size(), 2u);
+    EXPECT_EQ(sent[0]["method"], "initialize");
+    EXPECT_EQ(sent[0]["params"]["protocolVersion"], "2025-11-25") << "the client's own spec version";
+    EXPECT_EQ(sent[1]["method"], "notifications/initialized");
+    EXPECT_TRUE(sent[1].count("id") == 0) << "it is a notification, not a request";
+}
+
+// The C++ client and the repo's own C++ MCP server agree end to end: a tool
+// listed by the server can be called, and its answer comes back as text.
+TEST(MCPClientTest, TheClientAndTheReposOwnServerRoundTrip) {
+    RoundtripLog log;
+    MCPClient client("roundtrip", std::make_unique<StdioTransport>(roundtripCommand(), 10, false));
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto tools = client.listTools();
+    const auto echo = std::find_if(tools.begin(), tools.end(), [](const MCPToolSchema& t) { return t.name == "echo"; });
+    ASSERT_NE(echo, tools.end()) << "the server did not list its echo tool";
+    const json result = client.callTool("echo", {{"text", "hello from the round trip"}});
+    EXPECT_FALSE(result.value("isError", false)) << result.dump();
+    EXPECT_NE(result.dump().find("hello from the round trip"), std::string::npos) << result.dump();
+    client.disconnect();
+
+    const std::vector<json> sent = log.lines();
+    ASSERT_GE(sent.size(), 2u);
+    EXPECT_EQ(sent[0]["method"], "initialize");
+    EXPECT_EQ(sent[1]["method"], "notifications/initialized");
+}
+
+#endif  // MCP_ROUNDTRIP_SERVER_BIN
 
 TEST(MCPClientTest, StdioTransportIsUnusableAfterATimeout) {
 #ifdef _WIN32
@@ -830,12 +943,19 @@ namespace {
 class ScriptedTransport : public MCPTransport {
 public:
     std::vector<std::pair<std::string, json>> calls;
+    json lastCursor;  // sent as "nextCursor" on the last page when set
     bool connect() override { return true; }
     void disconnect() override {}
     bool isConnected() const override { return true; }
     void sendNotification(const std::string&, const json& = json::object()) override {}
     json sendRequest(const std::string& method, const json& params = json::object()) override {
         calls.emplace_back(method, params);
+        if (!lastCursor.is_null() && (method == "resources/list" || method == "prompts/list")) {
+            const bool resources = method == "resources/list";
+            return json{{"jsonrpc", "2.0"}, {"id", 1},
+                        {"result", {{resources ? "resources" : "prompts", json::array({{{"name", "only"}}})},
+                                    {"nextCursor", lastCursor[0]}}}};
+        }
         auto ok = [](json r) { return json{{"jsonrpc", "2.0"}, {"id", 1}, {"result", r}}; };
         if (method == "initialize") {
             return ok({{"protocolVersion", "2025-06-18"},
@@ -879,6 +999,18 @@ TEST(MCPResourcesTest, ListFollowsPaginationAndReadReturnsContents) {
     EXPECT_EQ(contents[0]["text"], "hello");
 }
 
+// Some servers send "nextCursor": null on the last page instead of leaving it out.
+TEST(MCPResourcesTest, ACursorThatIsNotTextEndsTheList) {
+    for (const json& cursor : {json(nullptr), json(7), json::object(), json("")}) {
+        auto t = std::make_unique<ScriptedTransport>();
+        t->lastCursor = json::array({cursor});
+        MCPClient client("s", std::move(t));
+        ASSERT_TRUE(client.connect());
+        EXPECT_EQ(client.listResources().size(), 1u) << cursor.dump();
+        EXPECT_EQ(client.listPrompts().size(), 1u) << cursor.dump();
+    }
+}
+
 TEST(MCPResourcesTest, PromptsFillArguments) {
     MCPClient client("s", std::make_unique<ScriptedTransport>());
     ASSERT_TRUE(client.connect());
@@ -915,7 +1047,7 @@ TEST(MCPClientTest, ASchemaWithATypeListOrABooleanSchemaStillLoads) {
             EXPECT_EQ(p.description, "how many");
             EXPECT_FALSE(p.required);
         } else {
-            EXPECT_EQ(p.type, ToolParamType::STRING);
+            EXPECT_EQ(p.type, ToolParamType::UNKNOWN) << "`true` accepts anything";
         }
     }
     schema.inputSchema = json::parse(R"({"properties": ["not", "an", "object"]})");
@@ -1021,3 +1153,206 @@ TEST(MCPToolResultTest, StructuredContentIsKept) {
     EXPECT_EQ(r.value("content", ""), "22 C");
     EXPECT_EQ(r["structuredContent"]["celsius"], 22);
 }
+
+// ---- parameter schemas ----
+
+namespace {
+
+ToolInfo toolWithSchema(const std::string& inputSchema) {
+    MCPToolSchema schema;
+    schema.name = "search";
+    schema.inputSchema = json::parse(inputSchema);
+    ToolInfo info = schema.toToolInfo("srv");
+    info.policy = ToolPolicy::ALLOW;
+    info.callback = [](const json& args) { return json{{"status", "success"}, {"got", args}}; };
+    return info;
+}
+
+/// The `properties` the model is sent for the tool.
+json sentProperties(const ToolInfo& info) {
+    ToolRegistry registry;
+    registry.registerTool(info);
+    return registry.buildOpenAiToolSchemas()[0]["function"]["parameters"]["properties"];
+}
+
+ToolParamType typeOf(const ToolInfo& info, const std::string& name) {
+    for (const auto& p : info.parameters) {
+        if (p.name == name) return p.type;
+    }
+    ADD_FAILURE() << "no parameter " << name;
+    return ToolParamType::UNKNOWN;
+}
+
+}  // namespace
+
+TEST(MCPParameterSchemaTest, ChoicesItemsAndFieldsReachTheModel) {
+    const json sent = sentProperties(toolWithSchema(R"({"type": "object", "properties": {
+        "sort": {"type": "string", "enum": ["asc", "desc"], "description": "Order"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "range": {"type": "object", "properties": {"from": {"type": "integer"}}, "required": ["from"]},
+        "q": {"type": "string", "title": "Q", "description": "What to find"}}})"));
+    EXPECT_EQ(sent["sort"]["enum"], json::array({"asc", "desc"}));
+    EXPECT_EQ(sent["sort"]["description"], "Order");
+    EXPECT_EQ(sent["tags"]["items"]["type"], "string");
+    EXPECT_EQ(sent["range"]["properties"]["from"]["type"], "integer");
+    EXPECT_EQ(sent["range"]["required"], json::array({"from"}));
+    EXPECT_EQ(sent["q"], (json{{"type", "string"}, {"description", "What to find"}}));
+}
+
+TEST(MCPParameterSchemaTest, AParameterWithBranchesOrAReferenceTakesTheValueItDescribes) {
+    const ToolInfo info = toolWithSchema(R"({"type": "object",
+        "$defs": {"Filter": {"type": "object", "properties": {"field": {"$ref": "#/$defs/Field"}}},
+                  "Field": {"type": "string", "enum": ["name", "size"]}},
+        "properties": {
+            "limit": {"anyOf": [{"type": "integer"}, {"type": "null"}], "default": null},
+            "filter": {"$ref": "#/$defs/Filter", "description": "What to keep"},
+            "wrapped": {"allOf": [{"$ref": "#/$defs/Filter"}]},
+            "id": {"oneOf": [{"type": "string"}, {"type": "integer"}]},
+            "level": {"enum": [1, 2, 3]},
+            "elsewhere": {"$ref": "https://example.com/schema.json"}}})");
+    EXPECT_EQ(typeOf(info, "limit"), ToolParamType::INTEGER);
+    EXPECT_EQ(typeOf(info, "filter"), ToolParamType::OBJECT);
+    EXPECT_EQ(typeOf(info, "wrapped"), ToolParamType::OBJECT);
+    EXPECT_EQ(typeOf(info, "id"), ToolParamType::UNKNOWN);
+    EXPECT_EQ(typeOf(info, "elsewhere"), ToolParamType::UNKNOWN);
+    EXPECT_EQ(typeOf(info, "level"), ToolParamType::INTEGER);
+
+    const json sent = sentProperties(info);
+    EXPECT_EQ(sent.dump().find("$ref"), std::string::npos) << "the model is not sent $defs: " << sent.dump();
+    EXPECT_EQ(sent["filter"]["properties"]["field"]["enum"], json::array({"name", "size"}));
+    EXPECT_EQ(sent["filter"]["description"], "What to keep");
+    EXPECT_EQ(sent["elsewhere"]["type"], "string");
+
+    ToolRegistry registry;
+    registry.registerTool(info);
+    for (const json& args : {json{{"limit", 5}}, json{{"limit", nullptr}}, json{{"filter", {{"field", "name"}}}},
+                             json{{"id", 7}}, json{{"id", "x"}}, json{{"elsewhere", json::array({1})}}}) {
+        const json r = registry.executeTool("mcp_srv_search", args);
+        EXPECT_EQ(r.value("status", ""), "success") << args.dump() << ": " << r.dump();
+        EXPECT_EQ(r["got"], args);
+    }
+    EXPECT_EQ(registry.executeTool("mcp_srv_search", {{"limit", json::array()}}).value("status", ""), "error");
+}
+
+TEST(MCPParameterSchemaTest, ASchemaThatRefersToItselfEnds) {
+    const ToolInfo info = toolWithSchema(R"({"type": "object",
+        "$defs": {"Node": {"type": "object", "properties": {"name": {"type": "string"},
+                                                              "child": {"$ref": "#/$defs/Node"}}},
+                  "A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}},
+        "properties": {"tree": {"$ref": "#/$defs/Node"}, "loop": {"$ref": "#/$defs/A"}}})");
+    EXPECT_EQ(typeOf(info, "tree"), ToolParamType::OBJECT);
+    EXPECT_EQ(typeOf(info, "loop"), ToolParamType::UNKNOWN);
+    const json sent = sentProperties(info);
+    EXPECT_EQ(sent["tree"]["properties"]["name"]["type"], "string");
+    EXPECT_EQ(sent["tree"]["properties"]["child"], (json{{"type", "object"}}));
+}
+
+TEST(MCPParameterSchemaTest, ASchemaThatDoublesAtEachReferenceIsSentAsItsTypeAlone) {
+    json defs;
+    for (int i = 0; i < 40; ++i) {
+        const json next = {{"$ref", "#/$defs/D" + std::to_string(i + 1)}};
+        defs["D" + std::to_string(i)] = {{"type", "object"}, {"properties", {{"a", next}, {"b", next}}}};
+    }
+    defs["D40"] = {{"type", "string"}};
+    const json schema = {{"type", "object"}, {"$defs", defs}, {"properties", {{"big", {{"$ref", "#/$defs/D0"}}}}}};
+    const ToolInfo info = toolWithSchema(schema.dump());
+    EXPECT_EQ(typeOf(info, "big"), ToolParamType::OBJECT);
+    EXPECT_EQ(sentProperties(info)["big"], (json{{"type", "object"}}));
+}
+
+TEST(MCPParameterSchemaTest, AnOpenPartInsideAParameterIsSentWithTypes) {
+    const json sent = sentProperties(toolWithSchema(R"({"type": "object", "properties": {
+        "values": {"type": "array", "items": {"description": "Any value"}},
+        "row": {"type": "object", "properties": {"cell": true}}}})"));
+    EXPECT_TRUE(sent["values"]["items"]["type"].is_array()) << sent.dump();
+    EXPECT_TRUE(sent["row"]["properties"]["cell"]["type"].is_array()) << sent.dump();
+}
+
+// `false` accepts nothing: it is never sent as "anything", nor as a bare `false`, which some model servers refuse.
+TEST(MCPParameterSchemaTest, APartThatAcceptsNothingIsNotOffered) {
+    const ToolInfo info = toolWithSchema(R"({"type": "object", "properties": {
+        "retired": false,
+        "row": {"type": "object", "properties": {"name": {"type": "string"}, "legacy": false},
+                "additionalProperties": false},
+        "limit": {"anyOf": [false, {"type": "integer"}]},
+        "pair": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": false},
+        "none": {"type": "array", "items": false}}})");
+    const json sent = sentProperties(info);
+    EXPECT_FALSE(sent.contains("retired")) << sent.dump();
+    EXPECT_EQ(sent["row"]["properties"], (json{{"name", {{"type", "string"}}}}));
+    EXPECT_EQ(sent["row"]["additionalProperties"], false);
+    EXPECT_EQ(sent["limit"]["anyOf"], json::parse(R"([{"type": "integer"}])"));
+    EXPECT_EQ(typeOf(info, "limit"), ToolParamType::INTEGER);
+    EXPECT_EQ(sent["pair"]["prefixItems"].size(), 2u);
+    EXPECT_EQ(sent["pair"]["maxItems"], 2);
+    EXPECT_EQ(sent["none"]["maxItems"], 0);
+    EXPECT_FALSE(sent["pair"].contains("items") || sent["none"].contains("items")) << sent.dump();
+}
+
+namespace {
+
+/// Answers tools/list a page at a time, two tools a page, for `pages` pages; 0 = it never ends.
+class PagedToolsTransport : public MCPTransport {
+public:
+    PagedToolsTransport(int pages, bool sameCursor, int* asked) : pages_(pages), sameCursor_(sameCursor), asked_(asked) {}
+    bool connect() override { return true; }
+    void disconnect() override {}
+    bool isConnected() const override { return true; }
+    json sendRequest(const std::string&, const json& params = json::object()) override {
+        const int page = (*asked_)++;
+        EXPECT_EQ(params.contains("cursor"), page > 0);
+        json tools = json::array();
+        for (int i = 0; i < 2; ++i) tools.push_back({{"name", "t" + std::to_string(page * 2 + i)}});
+        json result = {{"tools", tools}, {"nextCursor", nullptr}};
+        if (pages_ == 0 || page + 1 < pages_) result["nextCursor"] = sameCursor_ ? "p" : "p" + std::to_string(page + 1);
+        return {{"jsonrpc", "2.0"}, {"id", 1}, {"result", result}};
+    }
+
+private:
+    int pages_;
+    bool sameCursor_;
+    int* asked_;
+};
+
+}  // namespace
+
+TEST(MCPResourcesTest, ToolsOnLaterPagesAreListed) {
+    int asked = 0;
+    MCPClient client("s", std::make_unique<PagedToolsTransport>(3, false, &asked));
+    const auto tools = client.listTools();
+    ASSERT_EQ(tools.size(), 6u);
+    EXPECT_EQ(tools.back().name, "t5");
+    EXPECT_EQ(asked, 3);
+}
+
+TEST(MCPResourcesTest, AToolListThatNeverEndsIsCutOff) {
+    int asked = 0;
+    MCPClient endless("s", std::make_unique<PagedToolsTransport>(0, false, &asked));
+    EXPECT_EQ(endless.listTools().size(), 200u);
+    EXPECT_EQ(asked, 100);
+
+    asked = 0;
+    MCPClient stuck("s", std::make_unique<PagedToolsTransport>(0, true, &asked));
+    stuck.listTools();
+    EXPECT_EQ(asked, 2) << "the same cursor again leads nowhere new";
+}
+
+#ifndef _WIN32
+TEST(MCPClientTest, AServerProgramInAFolderWithASpaceStarts) {
+    namespace tfs = std::filesystem;
+    const tfs::path dir = tfs::temp_directory_path() / testsupport::perProcess("gaia mcp 'spaced' folder");
+    tfs::create_directories(dir);
+    const tfs::path server = dir / "server";
+    { std::ofstream(server) << "#!/bin/sh\nwhile read line; do echo '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"arg\":\"'\"$1\"'\"}}'; done\n"; }
+    tfs::permissions(server, tfs::perms::owner_all);
+    for (const bool withArgument : {false, true}) {
+        StdioTransport transport(server.string(), withArgument ? std::vector<std::string>{"a b"} : std::vector<std::string>{},
+                                 10, false);
+        ASSERT_TRUE(transport.connect());
+        const json r = transport.sendRequest("ping", json::object());
+        EXPECT_EQ(r["result"]["arg"], withArgument ? "a b" : "") << r.dump();
+    }
+    std::error_code ec;
+    tfs::remove_all(dir, ec);
+}
+#endif

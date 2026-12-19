@@ -1,15 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { isServerDown } from '../../utils/serverDown';
 import { useCallback, useEffect, useState } from 'react';
-import { Cloud, Cpu, Loader2, RotateCcw } from 'lucide-react';
+import { Loader2, RotateCcw } from 'lucide-react';
 import * as api from '../../services/api';
 import { requestErrorText } from '../../utils/requestErrors';
 import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
-import { sameListedModel } from '../modelMeta';
+import { MODE_ICONS, sameListedModel } from '../modelMeta';
 import { useT } from '../../i18n/useT';
+import { GATEWAY_PROVIDER, runModeOfProvider, shownInModelMenus } from '../../utils/providerText';
 import type { ProviderInfo, ProviderModel, RunMode, RunModeId, RunModesView } from '../../types';
 import './RunModeSettings.css';
 
@@ -29,7 +31,10 @@ function usable(m: ProviderModel, remote: boolean): boolean {
     return m.available !== false && (remote || m.downloaded);
 }
 
-/** Where GAIA runs: both modes side by side, what serves each capability, and Reset to defaults. */
+/**
+ * Where GAIA runs: Local, AMD LLM Gateway and Cloud side by side, what serves each
+ * capability, and Reset to defaults: the top of Settings › Model provider.
+ */
 export function RunModeSettings() {
     const t = useT();
     const isFastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
@@ -49,8 +54,7 @@ export function RunModeSettings() {
         try {
             const [modes, { providers }] = await Promise.all([api.getRunModes(), api.listProviders()]);
             const lists = await Promise.all(providers
-                // A cloud provider is listed once connected; Fireworks always, so its key can be asked for.
-                .filter((p) => !p.remote || p.models_discovered || p.id === 'fireworks')
+                .filter(shownInModelMenus)
                 .map(async (provider): Promise<Listed> => {
                     if (provider.blocked || (provider.remote && !provider.models_discovered)) return { provider, models: [] };
                     try {
@@ -67,7 +71,7 @@ export function RunModeSettings() {
         }
     }, []);
 
-    // A pick made anywhere else (the composer, Agent & model) moves the mode with it.
+    // A pick made anywhere else (the composer, a provider tab) moves the mode with it.
     useEffect(() => { void load(); }, [load, activeModel]);
 
     const change = async (mode: RunModeId, send: () => Promise<RunModesView>) => {
@@ -83,14 +87,12 @@ export function RunModeSettings() {
         }
     };
 
-    const title = <h2 className="settings-pane-title">{t('settings.section.mode')}</h2>;
     if (loadError) {
         return (
-            <div className="settings-pane">
-                {title}
+            <section className="run-mode-settings" aria-label={t('runMode.settings.title')}>
                 <p className="settings-error" role="alert">{t('runMode.settings.loadFailed', { reason: loadError })}</p>
                 <button type="button" className="btn-secondary" onClick={() => void load()}>{t('runMode.settings.retry')}</button>
-            </div>
+            </section>
         );
     }
     if (!view) {
@@ -98,8 +100,11 @@ export function RunModeSettings() {
     }
 
     const card = (mode: RunMode) => {
-        const cloud = mode.id === 'cloud';
-        const lists = listed.filter((l) => l.provider.remote === cloud);
+        const cloud = mode.id !== 'local';
+        const gateway = mode.id === 'gateway';
+        const lists = listed.filter((l) => runModeOfProvider(l.provider) === mode.id);
+        // The gateway shows only where this network reaches it, or while it is in use.
+        if (gateway && lists.length === 0 && !mode.active) return null;
         const blocked = cloud && lists.some((l) => l.provider.blocked);
         const connected = lists.filter((l) => !l.provider.remote || l.provider.models_discovered);
         const needsKey = cloud && !blocked && connected.length === 0;
@@ -111,11 +116,14 @@ export function RunModeSettings() {
         const notDownloaded = !cloud && listsLoaded && !current;
         const canUse = !blocked && !needsKey && !notDownloaded;
         const modeName = t(`runMode.${mode.id}`);
-        const provider = mode.chat.provider_name ?? cloudProviderName('fireworks');
-        const Icon = cloud ? Cloud : Cpu;
+        const provider = mode.chat.provider_name ?? cloudProviderName(gateway ? GATEWAY_PROVIDER : 'fireworks');
+        const keyProvider = gateway ? GATEWAY_PROVIDER : 'fireworks';
+        const moreModelsProvider = cloud ? (connected[0]?.provider.id ?? keyProvider) : 'local';
+        const Icon = MODE_ICONS[mode.id];
         const optionLabel = (m: ProviderModel) => {
             const base = m.display_name ?? displayModelName(m.id);
-            const name = m.backend_untested ? `${base} · ${t.bare('setup.label.untestedBackend')}` : base;
+            const tags = [m.backend_untested && t.bare('setup.label.untestedBackend'), m.experimental && t.bare('setup.label.experimental')].filter(Boolean);
+            const name = tags.length ? `${base} · ${tags.join(' · ')}` : base;
             if (m.rank) return t.bare('runMode.settings.recommended', { name });
             return m.tight ? t.bare('runMode.settings.tight', { name }) : name;
         };
@@ -158,7 +166,7 @@ export function RunModeSettings() {
                     </div>
                 </div>
                 <p className="settings-hint">
-                    {cloud ? t('runMode.settings.cloudLede', { provider }) : t('runMode.localNote')}
+                    {t(`runMode.${mode.id}Note`)}
                 </p>
 
                 {blocked && (
@@ -171,13 +179,13 @@ export function RunModeSettings() {
                 )}
                 {needsKey && (
                     <div className="settings-notice" role="status">
-                        <p>{t(keyNotWorking ? 'runMode.settings.keyNotWorking' : 'runMode.settings.needsKey')}</p>
+                        <p>{t(gateway ? 'runMode.settings.gatewayNotConnected' : keyNotWorking ? 'runMode.settings.keyNotWorking' : 'runMode.settings.needsKey')}</p>
                         <button
                             type="button"
                             className="btn-secondary"
-                            onClick={() => jumpToSetting({ section: 'model', target: CLOUD_KEY_TARGET }, 'fireworks')}
+                            onClick={() => jumpToSetting({ section: 'model', target: CLOUD_KEY_TARGET }, keyProvider)}
                         >
-                            {t(keyNotWorking ? 'runMode.settings.checkKey' : 'runMode.settings.addKey')}
+                            {t(gateway ? 'runMode.settings.connect' : keyNotWorking ? 'runMode.settings.checkKey' : 'runMode.settings.addKey')}
                         </button>
                     </div>
                 )}
@@ -189,12 +197,13 @@ export function RunModeSettings() {
                         </button>
                     </div>
                 )}
-                {lists.filter((l) => l.error || l.provider.error).map((l) => (
+                {/* A stopped model server is the page's one notice below; no raw copy here. */}
+                {lists.filter((l) => { const e = l.error ?? l.provider.error; return !!e && !isServerDown(e); }).map((l) => (
                     <p key={l.provider.id} className="settings-error" role="alert">{l.error ?? l.provider.error}</p>
                 ))}
                 {error?.mode === mode.id && <p className="settings-error" role="alert">{error.text}</p>}
 
-                <dl className="run-mode-rows">
+                {!needsKey && (<dl className="run-mode-rows">
                     <div className="run-mode-row">
                         <dt><label htmlFor={selectId}>{t('runMode.settings.chat')}</label></dt>
                         <dd>
@@ -223,7 +232,7 @@ export function RunModeSettings() {
                             <button
                                 type="button"
                                 className="link-btn run-mode-more"
-                                onClick={() => openSettings('model', cloud ? 'fireworks' : 'local')}
+                                onClick={() => openSettings('model', moreModelsProvider)}
                             >
                                 {t('runMode.settings.moreModels')}
                             </button>
@@ -259,17 +268,16 @@ export function RunModeSettings() {
                             </div>
                         );
                     })}
-                </dl>
+                </dl>)}
             </section>
         );
     };
 
     return (
-        <div className="settings-pane">
-            {title}
+        <section className="run-mode-settings" aria-label={t('runMode.settings.title')}>
             <p className="settings-pane-lede">{t('runMode.settings.lede')}</p>
             {turnRunning && <p className="settings-hint" role="status">{t('runMode.settings.turnRunning')}</p>}
             {view.modes.map(card)}
-        </div>
+        </section>
     );
 }

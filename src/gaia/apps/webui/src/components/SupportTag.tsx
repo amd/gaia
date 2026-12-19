@@ -3,12 +3,23 @@
 
 import { useT } from '../i18n/useT';
 import type { ProviderModel } from '../types';
+import { ExperimentalTag } from './ExperimentalTag';
+import { UntestedBackendTag } from './UntestedBackendTag';
 import './setup/setup.css';
 
-/** Setup's Verified / Untested tag. */
-export function SupportTag({ support }: { support: ProviderModel['support'] }) {
+/**
+ * Setup's Verified / Untested tag; Experimental in place of Verified for a model that may crash.
+ * On an untested backend, Untested backend replaces a plain Untested, which would say the same thing.
+ */
+export function SupportTag({ support, experimental = false, backendUntested = false }: {
+    support: ProviderModel['support'];
+    experimental?: boolean;
+    backendUntested?: boolean;
+}) {
     const t = useT();
-    if (support === 'verified') return <span className="mc-chip is-verified">{t('setup.label.verified')}</span>;
-    if (support === 'untested') return <span className="mc-chip is-untested">{t('setup.label.untested')}</span>;
-    return null;
+    const backend = <UntestedBackendTag show={backendUntested} />;
+    if (experimental) return <><ExperimentalTag />{backend}</>;
+    if (support === 'verified') return <><span className="mc-chip is-verified">{t('setup.label.verified')}</span>{backend}</>;
+    if (support === 'untested' && !backendUntested) return <span className="mc-chip is-untested">{t('setup.label.untested')}</span>;
+    return backend;
 }

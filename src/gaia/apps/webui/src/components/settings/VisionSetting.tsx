@@ -8,8 +8,10 @@ import type { SetupCatalogEntry, SetupPlan } from '../../types';
 
 /** A model GAIA has tested for reading images. */
 const isTestedReader = (e: SetupCatalogEntry) => e.reads_images || e.roles.includes('vision');
-/** A downloaded model the user can pick to read images (tested, or labeled vision by Lemonade). */
-const canReadImages = (e: SetupCatalogEntry) => e.downloaded && (isTestedReader(e) || !!e.vision_label);
+/** A downloaded model the user can pick to read images: tested, or labeled vision by
+ *  Lemonade when untested backends are on. */
+const canReadImages = (e: SetupCatalogEntry, experimental: boolean) =>
+    e.downloaded && (isTestedReader(e) || (experimental && !!e.vision_label));
 
 /** Which model reads images: GAIA's choice (the chat model when it can), or one the user picks. */
 export function VisionSetting() {
@@ -43,7 +45,7 @@ export function VisionSetting() {
     const chatReads = !!chat?.reads_images;
     // No second model loads beside an NPU chat model, so only offer the NPU chat model itself.
     const onNpu = chat?.recipe === 'flm';
-    const others = catalog.filter((e) => canReadImages(e) && (!chatReads || e.id !== chatId) && (!onNpu || e.id === chatId));
+    const others = catalog.filter((e) => canReadImages(e, !!plan.experimental_backends) && (!chatReads || e.id !== chatId) && (!onNpu || e.id === chatId));
     const saved = plan.vision_model ?? null;
     // GAIA's choice is saved as nothing; picking the chat model is the same choice only when GAIA trusts it.
     const value = saved && (!chatReads || saved !== chatId) ? saved : '';

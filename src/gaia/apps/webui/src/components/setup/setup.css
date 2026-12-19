@@ -431,6 +431,23 @@
     overflow-wrap: anywhere;
 }
 
+.dl-pre {
+    position: relative;
+}
+
+.dl-pre pre {
+    padding-inline-end: 34px;
+}
+
+.dl-pre-copy {
+    position: absolute;
+    inset-block-start: 10px;
+    inset-inline-end: 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
 .dl-controls { justify-content: space-between; }
 .is-stale .dl { opacity: 0.55; }
 
@@ -655,6 +672,7 @@
 .mc-chip.is-verified { background: var(--accent-green-dim); color: var(--accent-green); }
 .mc-chip.is-untested { background: var(--accent-yellow-dim); color: var(--accent-yellow); }
 .mc-chip.is-untested-backend { background: var(--accent-orange-dim); color: var(--accent-orange); }
+.mc-chip.is-experimental { background: var(--accent-orange-dim); color: var(--accent-orange); }
 .mc-job { display: flex; flex-direction: column; gap: 8px; }
 .mc-job-title { color: var(--text-primary); font-size: 14px; font-weight: 500; }
 .mc-job-line { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; color: var(--text-primary); font-size: 14px; }
@@ -737,3 +755,15 @@
 .agent-choice .agent-choice-row.is-pending:hover { background: none; }
 /* Centred by margins, not a transform: the shared button styles reset transform when pressed or disabled. */
 .agent-choice-download { position: absolute; inset-inline-end: 8px; inset-block: 0; margin-block: auto; block-size: max-content; display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12.5px; }
+/* A log's toggle with its copy button beside it. */
+.setup-log-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+/* The connected provider's model choice. */
+.setup-model-pick {
+    max-inline-size: 360px;
+    margin-block-end: 12px;
+}

@@ -677,3 +677,105 @@ def test_check_rejects_mismatched_harness_meta(ctx, tmp_path):
     bad_doc["harness_baselines"]["gaiacpp"][QWEN] = str(bad_dir)
     with pytest.raises(tiers.TierError, match="another harness"):
         tiers.check(bad_doc, lanes_doc, index, SCENARIOS)
+
+
+# --- the memory benchmark -----------------------------------------------------
+
+
+def test_the_memory_block_passes_its_check(ctx):
+    doc, lanes_doc, index = ctx
+    runnable, _ = tiers.suite(lanes_doc, index)
+    assert tiers.memory_problems(doc, index, runnable, REPO_ROOT) == []
+
+
+@pytest.mark.parametrize(
+    "edit, message",
+    [
+        (lambda m: m.update(nightly=[]), "lists no scenarios"),
+        (lambda m: m["nightly"].append({"id": "nope", "why": "x"}), "not a scenario"),
+        (lambda m: m["nightly"].append(dict(m["nightly"][0])), "listed twice"),
+        (lambda m: m["nightly"][0].pop("why"), "has no `why`"),
+        (lambda m: m.update(max_pass_rate_drop=1.5), "max_pass_rate_drop"),
+        (lambda m: m.update(nightly_cron="1 2 * * *"), "not a schedule"),
+        (lambda m: m.update(full_categories=["gaia_honesty"]), "full_categories"),
+    ],
+)
+def test_check_refuses_a_broken_memory_block(ctx, edit, message):
+    doc, lanes_doc, index = ctx
+    doc = copy.deepcopy(doc)
+    edit(doc["memory"])
+    with pytest.raises(tiers.TierError, match=message):
+        _check(doc, lanes_doc, index)
+
+
+def test_the_nightly_memory_tier_runs_its_scenarios_on_one_machine(ctx):
+    doc, lanes_doc, index = ctx
+    out = tiers.build(
+        {"EVAL_TIER": "memory", "EVAL_HARNESS": "gaiacpp"},
+        doc,
+        lanes_doc,
+        index,
+        SCENARIOS,
+    )
+    assert len(out["include"]) == 1 and out["targeted"] and not out["outcomes"]
+    lane = out["include"][0]
+    assert lane["categories"].split() == ["gaia_memory"]
+    picked = lane["scenarios"]
+    for entry in doc["memory"]["nightly"]:
+        assert entry["id"] in picked
+    assert out["harness"] == "gaiacpp" and out["agent_model"] == QWEN
+
+
+def test_the_full_memory_tier_runs_every_memory_category(ctx):
+    doc, lanes_doc, index = ctx
+    out = tiers.build(
+        {"EVAL_TIER": "memory-full", "EVAL_HARNESS": "gaiacpp"},
+        doc,
+        lanes_doc,
+        index,
+        SCENARIOS,
+    )
+    ran = {c for lane in out["include"] for c in lane["categories"].split()}
+    assert ran == set(doc["memory"]["full_categories"])
+    assert all(not lane.get("scenarios") for lane in out["include"])
+
+
+def test_each_memory_cron_picks_its_tier(ctx):
+    doc, _, _ = ctx
+    block = doc["memory"]
+    assert tiers.scheduled_tier(doc, block["nightly_cron"]) == "memory"
+    assert tiers.scheduled_tier(doc, block["full_cron"]) == "memory-full"
+    assert tiers.scheduled_tier(doc, "17 6 * * 0") == "backlog"
+    with pytest.raises(tiers.TierError, match="no cron"):
+        tiers.scheduled_tier(doc, "")
+    for cron, tier in ((block["nightly_cron"], "memory"), ("17 6 * * 0", "backlog")):
+        got = tiers.decide(
+            "schedule",
+            "branch",
+            "main",
+            busy=[],
+            schedule_tier=tiers.scheduled_tier(doc, cron),
+        )
+        assert got.tier == tier
+    skipped = tiers.decide(
+        "schedule",
+        "branch",
+        "main",
+        busy=["run 7 (push, v1-rc1)"],
+        schedule_tier="memory",
+    )
+    assert skipped.tier == "none" and "Nightly memory" in skipped.notice
+
+
+def test_the_memory_crons_are_in_the_workflow_schedule(ctx, workflow):
+    doc, _, _ = ctx
+    crons = [entry["cron"] for entry in workflow["on"]["schedule"]]
+    assert doc["memory"]["nightly_cron"] in crons
+    assert doc["memory"]["full_cron"] in crons
+
+
+def test_the_memory_tiers_run_the_threshold_step(workflow):
+    steps = workflow["jobs"]["agent-eval"]["steps"]
+    gate = [s for s in steps if s.get("name") == "Memory threshold"]
+    assert gate and "util/memory_eval_gate.py" in gate[0]["run"]
+    assert "memory-full" in gate[0]["if"]

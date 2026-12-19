@@ -5,6 +5,7 @@
 #include "gaia/json_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <filesystem>
@@ -164,6 +165,17 @@ bool isCpuTokenEmbdModel(const std::string& modelName) {
     return normalizeModelId(modelName) == "qwen4-35b-a3b-gguf";
 }
 
+// Mirrors saved_llamacpp_backend() in src/gaia/llm/lemonade_client.py:
+// returns the backend saved for a model in Lemonade's recipe_options, or "".
+std::string savedLlamacppBackend(const json* catalogEntry) {
+    if (!catalogEntry || !catalogEntry->is_object()) return {};
+    const auto opts = catalogEntry->find("recipe_options");
+    if (opts == catalogEntry->end() || !opts->is_object()) return {};
+    const auto raw = opts->find("llamacpp_backend");
+    if (raw == opts->end() || !raw->is_string()) return {};
+    return detail::lowerAscii(detail::trim(raw->get<std::string>()));
+}
+
 // Mirrors _GAIA_SAVED_CHAT_ARGS + users_llamacpp_args() in src/gaia/llm/lemonade_client.py:
 // returns the user's saved custom args, or "" when none are saved or they are GAIA's own flags.
 std::string usersLlamacppArgs(const json* catalogEntry) {
@@ -229,14 +241,19 @@ std::string preferredLlamacppBackend(const json& cfg) {
     return word;
 }
 
+std::atomic<bool> g_fullModelServerOff{false};
+
+// harness_modes.json: only the full mode runs the full model server.
 bool fullModelServerOn(const json& cfg) {
+    if (g_fullModelServerOff) return false;
     if (const auto parts = cfg.find("harness_parts"); parts != cfg.end() && parts->is_object()) {
         if (const auto fms = parts->find("full_model_server"); fms != parts->end() && fms->is_boolean()) {
             return fms->get<bool>();
         }
     }
     if (const auto mode = cfg.find("harness_mode"); mode != cfg.end() && mode->is_string()) {
-        if (detail::lowerAscii(detail::trim(mode->get<std::string>())) == "compact") return false;
+        const std::string word = detail::lowerAscii(detail::trim(mode->get<std::string>()));
+        if (word == "light" || word == "balanced") return false;
     }
     return true;
 }
@@ -353,6 +370,8 @@ const json* findCatalogEntry(const json& catalog, const std::string& modelName) 
 }
 
 } // namespace
+
+void setFullModelServerOff(bool off) { g_fullModelServerOff = off; }
 
 // ---------------------------------------------------------------------------
 // URL normalization
@@ -994,6 +1013,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
 
     std::string recipe;
     std::string savedUserArgs;
+    std::string savedBackend;
     std::string llamacppArgs;
     bool gaiaChatArgs = false;
 
@@ -1036,6 +1056,7 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
                 recipe = entry->value("recipe", "");
                 if (recipe == "llamacpp") {
                     savedUserArgs = usersLlamacppArgs(entry);
+                    savedBackend = savedLlamacppBackend(entry);
                     if (savedUserArgs.empty() && ctxSize > 0) {
                         llamacppArgs = fullModelServerOn(gaiaCfg)
                                            ? LEMONADE_CHAT_LLAMACPP_ARGS
@@ -1053,12 +1074,13 @@ json LemonadeClient::loadModel(const std::string& modelName, int ctxSize, int ti
     // Place token-embedding tables on Vulkan GPU only when Vulkan + GPU are active
     // and the model is not in CPU_TOKEN_EMBD_MODELS (matches Python _token_tables_go_on_gpu).
     // Vulkan0 must name the one GPU there is, on a server GAIA runs here, or llama-server won't start.
+    const std::string configuredBackend = !chosenBackend.empty() ? chosenBackend : savedBackend;
     if (gaiaChatArgs && savedUserArgs.empty() &&
-        (chosenBackend.empty() || chosenBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
+        (configuredBackend.empty() || configuredBackend == "vulkan") && !isCpuTokenEmbdModel(modelName) &&
         !usersServer_ && !isUsersServerUrl(baseUrl_, gaiaCfg) && isLocalServerUrl(baseUrl_)) {
         try {
             const json info = getSystemInfo();
-            std::string effectiveBackend = chosenBackend;
+            std::string effectiveBackend = configuredBackend;
             if (effectiveBackend.empty()) {
                 if (const json* recipes = findObject(info, "recipes")) {
                     if (const json* lc = findObject(*recipes, "llamacpp")) {
@@ -1269,6 +1291,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     size_t outputSeen = 0;
     bool stalled = false;
     bool tooLarge = false;
+    bool flooded = false;
 
     httpPostStreaming(
         "/chat/completions",
@@ -1281,6 +1304,10 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             rawBytes.append(data, len);
             const bool more = parser.feed(data, len);
+            if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
+                flooded = true;
+                return false;
+            }
             const auto now = std::chrono::steady_clock::now();
             if (parser.progressCount() != outputSeen) {
                 outputSeen = parser.progressCount();
@@ -1305,6 +1332,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                             "on. Check that the model server is still running and not stuck, then "
                             "send the message again.",
                         url);
+    }
+    if (flooded) {
+        throw ToolCallFlood("POST " + url + " streaming stopped: the reply began more than " +
+                                std::to_string(maxToolCalls_) +
+                                " tool calls, so the rest was not read and none of them ran. The model "
+                                "is repeating itself; the same request is sent again with that said.",
+                            maxToolCalls_);
     }
     if (tooLarge) {
         throw HttpError("POST " + url + " streaming stopped: the reply is larger than the " +
