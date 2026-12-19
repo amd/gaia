@@ -47,3 +47,17 @@ it('uses the chat cancellation handler for Stop and Escape', async () => {
     fireEvent(screen.getByRole('dialog'), new Event('cancel', { cancelable: true }));
     expect(stop).toHaveBeenCalledTimes(2);
 });
+
+it('keeps the verified flight window visible after the stream clears its steps', async () => {
+    const { rerender } = render(<DesktopDock {...props} />);
+    await screen.findByRole('dialog');
+    rerender(<DesktopDock {...props} steps={[{ ...step, active: false, success: true, desktopObservation: 'pending' }]} />);
+    rerender(<DesktopDock {...props} running={false} steps={[]} />);
+    expect(dock).toHaveBeenLastCalledWith(false, true);
+});
+
+it('keeps the original position on a manual return to chat after a grid read', async () => {
+    render(<DesktopDock {...props} steps={[{ ...step, active: false, success: true, desktopObservation: 'prices' }]} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
+    expect(dock).toHaveBeenLastCalledWith(false);
+});

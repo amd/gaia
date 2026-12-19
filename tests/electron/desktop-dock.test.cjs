@@ -43,3 +43,30 @@ test.each(["isFullScreen", "isMinimized"])("respects %s", (method) => {
   expect(dock(true)).toBe(false);
   expect(win.setBounds).not.toHaveBeenCalled();
 });
+
+test("keeps a completed search visible beside the default chat on a wide monitor", () => {
+  const { win, normal } = fixture();
+  const area = { x: -3440, y: 0, width: 3440, height: 1392 };
+  Object.assign(normal, { x: -2420, y: 246, width: 1400, height: 900 });
+  win.isMaximized = () => false;
+  const dock = desktopDock(win, { getDisplayMatching: () => ({ workArea: area }) });
+  dock(true);
+  dock(false, true);
+  expect(win.setBounds).toHaveBeenLastCalledWith({ ...normal, x: -1416 });
+  dock(true);
+  dock(false);
+  expect(win.setBounds).toHaveBeenLastCalledWith(normal);
+  normal.x += 40;
+  dock(true);
+  dock(false, true);
+  expect(win.setBounds).toHaveBeenLastCalledWith(normal);
+});
+
+test("restores the original size and position when the chat cannot fit alongside", () => {
+  const { win, normal, dock } = fixture();
+  win.isMaximized = () => false;
+  Object.assign(normal, { x: -1180, y: 160 });
+  dock(true);
+  dock(false, true);
+  expect(win.setBounds).toHaveBeenLastCalledWith(normal);
+});

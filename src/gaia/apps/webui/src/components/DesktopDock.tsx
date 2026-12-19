@@ -1,6 +1,6 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Maximize2, Square } from 'lucide-react';
 import { useT } from '../i18n/useT';
@@ -26,6 +26,13 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     const active = !!step && !expanded && !waiting && !stopping &&
         desktopOperation(step.detail) !== '_find' && (step.active || step.success === true);
 
+    // The final stream update can clear steps before the dock effect cleans
+    // up. Remember the last confirmed flight observation across that update.
+    const beside = useRef(false);
+    useLayoutEffect(() => {
+        if (waiting || stopping || expanded) beside.current = false;
+        else if (running && latest) beside.current = !!step?.desktopObservation && step.success === true;
+    }, [running, latest, step, waiting, stopping, expanded]);
     useEffect(() => { if (!running) setExpanded(false); }, [running]);
     useEffect(() => {
         if (!active || !dock) return;
@@ -39,7 +46,9 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
             disposed = true;
             window.clearTimeout(timer);
             setVisible(false);
-            void dock(false).catch(err => log.stream.error('Unable to restore the desktop window', err));
+            const restore = beside.current ? dock(false, true) : dock(false);
+            beside.current = false;
+            void restore.catch(err => log.stream.error('Unable to restore the desktop window', err));
         };
     }, [active, dock]);
     useEffect(() => {

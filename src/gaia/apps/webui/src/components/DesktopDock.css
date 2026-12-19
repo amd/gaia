@@ -5,8 +5,10 @@
     inset: 0;
     width: 100%;
     height: 100%;
-    max-width: none;
-    max-height: none;
+    /* The renderer can still report the previous chat viewport after the
+       native dock has shrunk. Keep Stop inside the new window immediately. */
+    max-width: 360px;
+    max-height: 128px;
     padding: 0;
     margin: 0;
     border: none;

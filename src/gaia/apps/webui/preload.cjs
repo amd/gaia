@@ -65,7 +65,7 @@ contextBridge.exposeInMainWorld("gaiaAPI", {
 
   // ── Turning computer use on: asked in a native dialog, saved by the app ──
   computerUse: {
-    dock: (active) => ipcRenderer.invoke("computer-use:dock", active),
+    dock: (active, beside = false) => ipcRenderer.invoke("computer-use:dock", active, beside),
     raise: (level) => ipcRenderer.invoke("computer-use:raise", level),
   },
 
