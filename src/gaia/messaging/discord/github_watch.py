@@ -105,13 +105,46 @@ def _locked():
     return file_lock(path())
 
 
+def _refuse_error(response: Any) -> None:
+    """Raise a plain ``RuntimeError`` when GitHub answered with an error."""
+    code = response.status_code
+    if code < 400:
+        return
+    if code == 401:
+        why = (
+            "GitHub did not accept this PC's GitHub login (HTTP 401). Sign in to "
+            "the GitHub CLI on the PC again."
+        )
+    elif code == 429 or (
+        code == 403 and response.headers.get("x-ratelimit-remaining") == "0"
+    ):
+        why = (
+            f"GitHub is limiting requests from this PC (HTTP {code}). Try again later."
+        )
+    elif code == 403:
+        why = (
+            "GitHub refused access (HTTP 403). The account signed in on this PC may "
+            "not be allowed to see this repository, or GitHub is limiting requests."
+        )
+    elif code == 404:
+        why = (
+            "GitHub no longer shows this repository (HTTP 404). It may have been "
+            "renamed, deleted or made private."
+        )
+    elif code >= 500:
+        why = f"GitHub is having trouble right now (HTTP {code}). Try again later."
+    else:
+        why = f"GitHub answered with an unexpected error (HTTP {code})."
+    raise RuntimeError(why)
+
+
 def check_repo(repo: str, token: Optional[str]) -> None:
     """Refuse a repository GitHub will not show, so a typo is not a silent watch.
 
     Raises:
         WatchError: GitHub has no such repository, or it is private and this
             PC's GitHub login cannot see it.
-        RuntimeError: GitHub could not be reached.
+        RuntimeError: GitHub could not be reached, or answered with an error.
     """
     import httpx
 
@@ -134,7 +167,7 @@ def check_repo(repo: str, token: Optional[str]) -> None:
             else ", or sign in to the GitHub CLI on this PC if it is private"
         )
         raise WatchError(f"GitHub shows no repository {repo}. Check the name{hint}.")
-    response.raise_for_status()
+    _refuse_error(response)
 
 
 def add(repo: str, own_accounts: List[str]) -> Watch:
@@ -388,12 +421,7 @@ def _fetch(url: str, params: Dict[str, str], token: Optional[str]) -> List[Any]:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     response = httpx.get(url, params=params, headers=headers, timeout=30)
-    if response.status_code in (403, 429):
-        raise RuntimeError(
-            f"GitHub rate-limited the check (HTTP {response.status_code}); it "
-            "retries on the next interval."
-        )
-    response.raise_for_status()
+    _refuse_error(response)
     data = response.json()
     if not isinstance(data, list):
         raise RuntimeError(f"GitHub answered {url} with something other than a list")
