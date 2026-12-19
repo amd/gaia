@@ -73,6 +73,10 @@ PACKAGE_DATA = [
     (SRC / "gaia" / "mcp" / "mcp.json", "gaia/mcp"),
     (SRC / "gaia" / "mcp" / "n8n.json", "gaia/mcp"),
     (WEBUI_DIST, "gaia/apps/webui/dist"),
+    (
+        WEBUI_DIST.parent / "src" / "assets" / "gaia-eyes.png",
+        "gaia/apps/webui/src/assets",
+    ),
 ]
 
 #: Never in the frozen core: the hub agents, which run as their own binaries

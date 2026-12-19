@@ -170,6 +170,7 @@ struct Run {
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
+    std::optional<ToolConfirmResult> desktopDecision;  // one decision per interactive request
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
@@ -981,6 +982,7 @@ private:
         o.vision = !opts_.noVision;
         o.visionOff = opts_.noVision;
         o.computerUse = opts_.computerUse;
+        o.interactiveApps = true;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
@@ -1199,6 +1201,7 @@ private:
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
         }
+        if (tool == "pc_app" && run->desktopDecision) return *run->desktopDecision;
         const std::string confirmId = randomHex(16);
         {
             std::lock_guard<std::mutex> lock(run->mu);
@@ -1219,7 +1222,7 @@ private:
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
         const bool question = tool == kMcpQuestionPrompt;
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || question ? approvalSummary(tool, args)
+                                    : pathAccess || question || tool == "pc_app" ? approvalSummary(tool, args)
                                     : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
@@ -1234,6 +1237,7 @@ private:
             ev["risk"] = toolRisk(tool);
             // The desktop app words its heading from this: "Allow answering ...?".
             ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
+            if (tool == "pc_app") ev["tool_label"] = "desktop app access";
         }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
@@ -1287,6 +1291,11 @@ private:
             // Another chat may have moved the process; the shell keeps its own folder.
             std::error_code ec;
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+        }
+        if (tool == "pc_app" && d != "always") {
+            run->desktopDecision = d == "allow" ? ToolConfirmResult::ALLOW_ONCE
+                                 : d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+            return *run->desktopDecision;
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
         if (d == "always") {

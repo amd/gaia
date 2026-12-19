@@ -109,7 +109,7 @@ func TestTheStepTurnsItOnOnlyAfterTheTypedConfirmation(t *testing.T) {
 	if h.m.Screen() != "computer-use" {
 		t.Fatalf("screen = %s, want computer-use", h.m.Screen())
 	}
-	h.expect("● Off: GAIA can't change anything on this PC.")
+	h.expect("● Off: No saved access. Chats ask for app access unless you use All access.")
 	h.expect("○ System settings: Settings, windows, devices and media, and opening or closing apps.")
 	h.expect("Only you can turn it on.")
 

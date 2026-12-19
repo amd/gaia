@@ -77,3 +77,13 @@ export async function speak(
     return audio;
 }
 
+
+/** Short, local dictation. Only the reviewed text enters a chat. */
+export async function dictate(samples: Int16Array<ArrayBuffer>, signal: AbortSignal): Promise<string> {
+    const res = await fetch(`${getApiBase()}/speech/dictate`, {
+        method: 'POST', headers: { ...UI_HEADER, 'Content-Type': 'audio/pcm' },
+        body: samples, signal,
+    });
+    if (!res.ok) throw new Error(parseErrorDetail(await res.text()) || res.statusText);
+    return (await res.json()).text;
+}

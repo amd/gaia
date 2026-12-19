@@ -37,7 +37,7 @@ type LevelText struct{ Name, What, Lets string }
 
 // Text describes each level.
 var Text = map[Level]LevelText{
-	Off: {Name: "Off", What: "GAIA can't change anything on this PC."},
+	Off: {Name: "Off", What: "No saved access. Chats ask for app access unless you use All access."},
 	System: {Name: "System settings", What: "Settings, windows, devices and media, and opening or closing apps.",
 		Lets: "settings, windows, devices and media, and opening or closing apps."},
 	Apps: {Name: "Apps too", What: "Also the buttons and fields inside apps you allow, one app at a time.",
@@ -48,7 +48,7 @@ var Text = map[Level]LevelText{
 var HowLines = []string{
 	"Only you can turn this on. GAIA can't turn it on or raise it for itself.",
 	"GAIA still asks before anything that can't be undone, such as sending, paying, deleting or installing.",
-	"With Apps too, GAIA asks for each app by name, and the permission ends with the chat. " +
+	"In chat, Always allow covers one app until the chat ends. All access skips app prompts. " +
 		"It never controls password managers, banking apps or sign-in prompts.",
 	"GAIA logs changes. Undo is available for reversible changes in this session.",
 }

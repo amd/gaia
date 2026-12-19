@@ -68,6 +68,7 @@ from gaia.computer.model import (
     split_address,
 )
 from gaia.computer.providers.windows._com import COM
+from gaia.computer.providers.windows.pointer import TargetPointer
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -1290,6 +1291,8 @@ class ControlProvider(Provider):
         self._win: Optional[_Win32] = None
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
+        self.input_guard = None
+        self._pointer = TargetPointer()
         self._self_elevated: Optional[bool] = None
 
     # -- plumbing ------------------------------------------------------------
@@ -1348,6 +1351,7 @@ class ControlProvider(Provider):
         return True
 
     def close(self) -> None:
+        self._pointer.close()
         if self._uia is not None:
             COM.call(lambda: self._uia.live.clear() if self._uia else None, 5.0)
 
@@ -1659,14 +1663,20 @@ class ControlProvider(Provider):
         expected = action_risk(ident, action)
         self._require_visible(hwnd)
         self._check_window(hwnd)
+        guard = self.input_guard.checkpoint() if self.input_guard else None
         if action == "click":
-            return self._click(hwnd, gen, n, ident, expected)
+            return self._click(hwnd, gen, n, ident, expected, guard)
         before = self._baseline(hwnd, gen, n, ident, action)
         detail = self._com(
-            lambda ui: self._perform(ui, hwnd, gen, n, ident, action, text, expected),
+            lambda ui: self._perform(
+                ui, hwnd, gen, n, ident, action, text, expected, guard
+            ),
             _ACT_TIMEOUT,
         )
-        return self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        if guard:
+            guard[1]()
+        return result
 
     def _baseline(
         self, hwnd: int, gen: int, n: int, ident: Identity, action: str
@@ -1720,8 +1730,17 @@ class ControlProvider(Provider):
         action: str,
         text: str,
         expected: Risk,
+        guard=None,
     ) -> str:
-        el = self._fresh_or_refuse(ui, hwnd, gen, n, ident, action, expected)[0]
+        el, found, state = self._fresh_or_refuse(
+            ui, hwnd, gen, n, ident, action, expected
+        )
+        if guard:
+            marker, check = guard
+            check()
+            if not state.get("offscreen") and found.rect[2] > found.rect[0]:
+                self._pointer.show(*found.centre(), marker)
+            check()
         ui.cancel.check()
         try:
             if action == "press":
@@ -1798,7 +1817,7 @@ class ControlProvider(Provider):
         }
 
     def _click(
-        self, hwnd: int, gen: int, n: int, ident: Identity, expected: Risk
+        self, hwnd: int, gen: int, n: int, ident: Identity, expected: Risk, guard=None
     ) -> Dict[str, Any]:
         win = self.win
         if not win.ensure_dpi_aware():
@@ -1843,5 +1862,11 @@ class ControlProvider(Provider):
             "windows": self._pid_windows(hwnd),
             "baseline": (fp1, fp2),
         }
+        if guard:
+            marker, check = guard
+            check()
+            x, y, _ = self._com(aim)
+            self._pointer.show(x, y, marker)
+            check()
         win.click(x, y, hwnd)
         return self._confirm(hwnd, gen, n, ident, "click", "", before, "")

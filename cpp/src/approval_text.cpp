@@ -170,6 +170,10 @@ std::string numberedItems(const json& list) {
 // mark in a name can't make it read as another.
 std::string promptSummary(const std::string& tool, const json& args) {
     const auto one = [&args](const char* key) { return visible(argOf(args, key), Shown::Name); };
+    if (tool == "pc_app") {
+        return "Allow GAIA to find, open and control desktop apps for this request? "
+               "This includes making changes.";
+    }
     if (tool == kPathAccessPrompt) {
         const std::string kind = argOf(args, "kind");
         if (kind == "folder") return "Allow GAIA to use the folder " + one("path") + " and everything in it for this session?";
@@ -288,6 +292,7 @@ std::string toolRisk(const std::string& tool) {
 }
 
 std::string grantLabel(const std::string& key) {
+    if (key == "pc_app:desktop") return "desktop app control in this chat";
     for (const char* tool : {"bash_execute:", "wait_for_condition:"}) {
         const std::string shell = tool;
         if (key.rfind(shell, 0) != 0) continue;

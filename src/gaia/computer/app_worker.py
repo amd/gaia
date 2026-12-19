@@ -1,0 +1,190 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Private local app worker for gaiacpp. Each request is one approved tool call."""
+
+import json
+import os
+import re
+import secrets
+import sys
+
+from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.gate import Gate, PersonApproval
+from gaia.computer.model import Level
+from gaia.computer.providers import simulated
+
+_ACTIONS = {"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"}
+
+
+class AppSession:
+    """Preserve provider caches, confine authorization to the current dispatch."""
+
+    def __init__(self, computer):
+        self.pc = computer
+        self.apps = set()
+        self.listed = {}
+
+    def dispatch(self, request, approval):
+        op = request.get("operation")
+        query = request.get("query", "")
+        offset = request.get("offset", 0)
+        if not isinstance(query, str) or type(offset) is not int or offset < 0:
+            raise Refused("Expected a search string and a nonnegative offset.")
+        address = request.get("app", "")
+        if op == "open" or (
+            op == "controls"
+            and isinstance(address, str)
+            and not address.startswith("app:")
+        ):
+            name = query if op == "open" else address
+            if not name.strip() or (offset and op == "open") or len(name) > 100:
+                raise Refused("Use a single, exact application name.")
+            page = self.pc.find("app", name)
+            matches = [
+                row
+                for row in page["results"]
+                if row.get("name", "").casefold() == name.strip().casefold()
+            ]
+            if len(matches) != 1 or "more" in page or "note" in page:
+                raise Refused(
+                    "No unique exact app match. Use find and ask which app to open."
+                )
+            address = matches[0]["address"]
+            if op == "open":
+                result = self.pc.act(address, "launch")
+                self.apps.add(address)
+                return result
+            self.apps.add(address)
+        if op == "find":
+            page = self.pc.find("app", query, offset=offset)
+            for row in page["results"]:
+                self.apps.add(row["address"])
+                row["actions"] = [a for a in row.get("actions", []) if a == "launch"]
+            return page
+        if not isinstance(address, str) or not re.fullmatch(r"app:[\w.+-]+", address):
+            raise Refused("Use an exact app address from find.")
+        if address not in self.apps:
+            raise Refused("Search for this app first with find.")
+        owner = self.pc.app_for(address)
+        if not owner:
+            raise Refused("The selected app is unavailable. Find it again.")
+        if op == "launch":
+            return self.pc.act(address, "launch")
+        gate = self.pc.gate
+        gate.grant_app(owner, approval)
+        try:
+            if op == "controls":
+                term = query if simulated() else f"{owner} {query}"
+                page = self.pc.find("control", term, offset=offset)
+                page["app"] = address
+                if "not_granted" in page:
+                    raise Refused(
+                        "The requested window could not be isolated. Check the app."
+                    )
+                for row in page["results"]:
+                    raw = row["address"]
+                    label = " ".join(row.get("name", "").split())[:64]
+                    ref = f"{label} [{secrets.token_hex(6)}]"
+                    actions = row.get("actions", [])
+                    state = (
+                        row.get("properties", {}).get("value")
+                        if "toggle" in actions
+                        else None
+                    )
+                    self.listed[ref] = (address, owner, actions, raw, state)
+                    row["address"] = ref
+                if len(self.listed) > 1024:
+                    self.listed = dict(list(self.listed.items())[-512:])
+                return page
+            control = request.get("control", "")
+            previous = self.listed.get(control)
+            if (
+                op not in _ACTIONS
+                or not previous
+                or previous[:2] != (address, owner)
+                or op not in previous[2]
+            ):
+                raise Refused(
+                    "Find the app's controls again and choose an available action."
+                )
+            raw = previous[3]
+            if self.pc.app_for(raw) != owner:
+                raise Refused("The control belongs to a different app. Find it again.")
+            args = {}
+            if op == "type":
+                value = request.get("value")
+                if not isinstance(value, str) or not value or len(value) > 4096:
+                    raise Refused("Type needs 1 to 4096 characters.")
+                args["value"] = value
+            if self.pc.needs_person("act", {"address": raw, "action": op, **args}):
+                raise Refused(
+                    "This control requires separate confirmation. The direct app tool cannot perform this action yet."
+                )
+            if op in {"toggle", "type"}:
+                # A second press could invert a successful change. Expire every
+                # alias for this control even when confirmation times out.
+                self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
+            result = self.pc.act(
+                raw, op, args, expected_toggle=previous[4] if op == "toggle" else None
+            )
+            result["address"] = control
+            return result
+        finally:
+            gate.deny_app(owner)
+            self.pc.clear_approvals()
+
+
+def _from_harness():
+    import psutil
+
+    if os.getenv("GAIA_AGENT_SHELL") or sys.stdin.isatty():
+        return False
+    parent = psutil.Process().parent()
+    # A venv may insert its Python redirector between the launcher and CPython.
+    if (
+        parent
+        and parent.name().lower() == "python.exe"
+        and os.path.samefile(parent.exe(), sys.executable)
+    ):
+        parent = parent.parent()
+    # pip's Windows console launcher starts the Python interpreter.
+    if parent and parent.name().lower() == "gaia.exe":
+        parent = parent.parent()
+    return bool(parent and parent.name().lower() in {"gaiacpp.exe", "gaiacpp"})
+
+
+def serve():
+    from gaia.computer.factory import build
+    from gaia.computer.store import saved_store
+
+    if not _from_harness() or Gate.locked_off():
+        raise Refused("The private app worker requires an authorized gaiacpp session.")
+    store = saved_store()
+    original = store.read_saved()
+    gate = Gate()
+    approval = PersonApproval("gaiacpp interactive app approval or All access")
+    gate.set_level(Level.APPS, approval, keep=False)
+
+    # The parent terminates the pipe worker on cancellation. A change to
+    # saved permissions must also invalidate work waiting on user input.
+    def revoked():
+        return Gate.locked_off() or store.read_saved() != original
+
+    session = AppSession(build(gate, cancelled=revoked, apps_only=True))
+    try:
+        for line in sys.stdin.buffer:
+            if revoked():
+                raise Refused("Computer-use permissions changed. Start a new chat.")
+            message = json.loads(line)
+            result = {"status": "error", "error": "Unknown app request."}
+            if message.get("method") == "app.dispatch":
+                try:
+                    result = session.dispatch(message["params"], approval)
+                except (ComputerError, TypeError, ValueError) as exc:
+                    result = {"status": "error", "error": str(exc)}
+            print(
+                json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                flush=True,
+            )
+    finally:
+        session.pc.close()

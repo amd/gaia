@@ -129,6 +129,7 @@ class Computer:
         cancelled: Callable[[], bool] = lambda: False,
         look_fn: Optional[Callable[[bytes, str], str]] = None,
         verify_seconds: float = VERIFY_SECONDS,
+        before_change: Optional[Callable[[], Callable[[], None]]] = None,
     ) -> None:
         """Build the engine.
 
@@ -144,6 +145,7 @@ class Computer:
         self.gate = gate or Gate()
         self.journal = journal or Journal()
         self._cancelled = cancelled
+        self._before_change = before_change or (lambda: self._check_cancelled)
         self._look_fn = look_fn
         self._verify_seconds = verify_seconds
         self._by_kind: Dict[str, List[Provider]] = {}
@@ -665,6 +667,7 @@ class Computer:
         self, address: str, name: str, value: Any, *, _undo_of: Optional[Entry] = None
     ) -> Dict[str, Any]:
         """Change a property, confirm it by reading back, and record the old value."""
+        check_input = self._before_change()
         provider, resource = self._resolve(address)
         spec = provider.property_spec(address, name)
         if spec is None or not spec.settable:
@@ -713,7 +716,7 @@ class Computer:
                 )
             # The read or another operation holding the lock may have blocked.
             self._authorize(provider, address, acting=True, typing=spec.typing)
-            self._check_cancelled()
+            check_input()
             entry = Entry(
                 "undo" if _undo_of is not None else "set",
                 address,
@@ -749,9 +752,15 @@ class Computer:
         return out
 
     def act(
-        self, address: str, action: str, args: Optional[Dict[str, Any]] = None
+        self,
+        address: str,
+        action: str,
+        args: Optional[Dict[str, Any]] = None,
+        *,
+        expected_toggle: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Perform an action and report whether its effect was confirmed."""
+        check_input = self._before_change()
         args = dict(args) if isinstance(args, dict) else {}
         provider, resource = self._resolve(address)
         spec = provider.action_spec(address, action)
@@ -781,8 +790,12 @@ class Computer:
             f"{action} on {address}",
         )
         with self._change_lock:
+            if expected_toggle is not None and not same_value(
+                provider.get(address, "value"), expected_toggle
+            ):
+                raise Refused("The switch changed since it was found. Read it again.")
             self._authorize(provider, address, acting=True, typing=typing)
-            self._check_cancelled()
+            check_input()
             entry = Entry("act", address, action, None, None, False, restorable=False)
             try:
                 result = dict(provider.act(address, action, args) or {})
@@ -1117,8 +1130,10 @@ class Computer:
         restored, failed = self._undo(entries)
         focus = ""
         for index, state in states.items():
+            check_input = self._before_change()
             provider = self._providers[index]
             self.gate.require(provider.level)
+            check_input()
             result = dict(
                 provider.restore(
                     "layout", state, skip=lambda a, p=provider: self._hands_off(p, a)

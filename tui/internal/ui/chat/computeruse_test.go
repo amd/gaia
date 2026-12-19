@@ -87,7 +87,7 @@ func TestComputerUseListsTheStateAndOneLinePerLevel(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Computer use: Off\n",
-		"● off: GAIA can't change anything on this PC.",
+		"● off: No saved access. Chats ask for app access unless you use All access.",
 		"○ system: Settings, windows, devices and media, and opening or closing apps.",
 		"○ apps: Also the buttons and fields inside apps you allow, one app at a time.",
 		"Turn it on with /computer-use system or /computer-use apps.",

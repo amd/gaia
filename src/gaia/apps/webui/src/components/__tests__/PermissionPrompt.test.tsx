@@ -748,3 +748,19 @@ describe('PermissionPrompt heading and question in the UI language', () => {
         expect(screen.getByRole('alertdialog')).toHaveTextContent('Create reminder "Call Sam" (at 5pm): Call Sam');
     });
 });
+
+it('keeps app access in this chat even when other grants are saved everywhere', () => {
+    localStorage.setItem('gaia:always-allow-everywhere', 'true');
+    try {
+        useNotificationStore.getState().addNotification(request({
+            tool: 'pc_app', alwaysScope: 'pc_app:desktop', alwaysLabel: 'desktop app control in this chat',
+            toolArgs: { operation: 'launch', app: 'app:calculatorapp' },
+        }));
+        render(<PermissionPrompt sessionId="chat-1" />);
+        expect(screen.queryByTestId('perm-everywhere')).not.toBeInTheDocument();
+        expect(screen.getByText(/including making changes/)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: /Always allow desktop app control in this chat/ })).toBeInTheDocument();
+    } finally {
+        localStorage.removeItem('gaia:always-allow-everywhere');
+    }
+});

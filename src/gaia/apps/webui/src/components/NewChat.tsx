@@ -7,6 +7,7 @@ import { AgentChip } from './AgentChip';
 import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
+import { DictationButton } from './DictationButton';
 import { FolderChip } from './FolderChip';
 import { InternetChip } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
@@ -419,7 +420,16 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         autoFocus
                         inputRef={inputRef}
                         placeholder={researchMode ? t('composer.researchPlaceholder') : undefined}
-                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><InternetChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
+                        leftControls={<>
+                            {!sending && !starting && <DictationButton onText={(transcript) => {
+                                setText((current) => current.trim() ? `${current} ${transcript}` : transcript);
+                                inputRef.current?.focus();
+                            }} />}
+                            <PermissionModeChip sessionId={null} />
+                            <PrivateChip disabled={sending} />
+                            <InternetChip disabled={sending} />
+                            <ResearchChip sessionId={null} disabled={sending} compact />
+                        </>}
                         rightControls={<RunModeChip />}
                     />
                 </div>

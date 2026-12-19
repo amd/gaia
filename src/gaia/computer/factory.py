@@ -10,13 +10,14 @@ everything else, including the action log and the providers, is decided here.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Callable, Optional
 
 from gaia.computer.engine import Computer
 from gaia.computer.gate import Gate
 from gaia.computer.journal import Journal
-from gaia.computer.providers import platform_providers
+from gaia.computer.providers import platform_providers, simulated
 from gaia.home import gaia_home
 
 
@@ -31,6 +32,7 @@ def build(
     hint_fn: Optional[Callable[[str], Optional[str]]] = None,
     look_fn: Optional[Callable[[bytes, str], str]] = None,
     cancelled: Callable[[], bool] = lambda: False,
+    apps_only: bool = False,
 ) -> Computer:
     """The engine for this machine.
 
@@ -40,11 +42,26 @@ def build(
             a connector for it and should use it first.
         look_fn: ``(jpeg_bytes, question) -> answer`` from a vision model.
         cancelled: Returns True once the user has stopped the task.
+        apps_only: Skip unrelated probes for the interactive app worker.
     """
+    providers = platform_providers(hint_fn)
+    if apps_only:
+        providers = [p for p in providers if {"app", "control"}.intersection(p.kinds)]
+    before_change = None
+    if sys.platform == "win32" and not simulated():
+        from gaia.computer.providers.windows.controls import ControlProvider
+        from gaia.computer.providers.windows.input_guard import InputGuard
+
+        guard = InputGuard(cancelled)
+        before_change = guard.begin
+        for provider in providers:
+            if isinstance(provider, ControlProvider):
+                provider.input_guard = guard
     return Computer(
-        platform_providers(hint_fn),
+        providers,
         gate=gate,
         journal=Journal(action_log_path()),
         cancelled=cancelled,
+        before_change=before_change,
         look_fn=look_fn,
     )

@@ -14,7 +14,7 @@ import io
 import logging
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -207,3 +207,48 @@ async def speak(body: SpeakRequest) -> Response:
         logger.error("Read aloud failed: %s", e)
         raise HTTPException(status_code=502, detail=str(e)) from e
     return Response(content=audio, media_type="audio/wav")
+
+
+def _dictate(pcm: bytes) -> str:
+    """Short local dictation only. Never trigger a model download for a recording."""
+    import tempfile
+    import wave
+    from pathlib import Path
+    from urllib.parse import urlsplit
+
+    from gaia.audio.lemonade_asr import LemonadeASRClient, LemonadeASRError
+
+    try:
+        client = LemonadeASRClient(timeout=30)
+        if urlsplit(client.base_url).hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise HTTPException(403, "Dictation requires a local speech server.")
+        if client.model not in client.available_models():
+            raise HTTPException(409, f"Download {client.model} to use local dictation.")
+        with tempfile.TemporaryDirectory(prefix="gaia-speech-") as folder:
+            path = Path(folder) / "command.wav"
+            with wave.open(str(path), "wb") as writer:
+                writer.setparams((1, 2, 16000, 0, "NONE", ""))
+                writer.writeframes(pcm)
+            return client.transcribe(path, language="en", require_timestamps=False).text
+    except (LemonadeASRError, ConnectionError, OSError, ValueError) as exc:
+        raise HTTPException(
+            503, "Local speech recognition failed. Check Lemonade."
+        ) from exc
+
+
+@router.post("/api/speech/dictate")
+async def dictate(request: Request) -> Dict[str, str]:
+    """Accept up to 20 seconds of 16 kHz mono signed little-endian PCM."""
+    if request.headers.get("content-type") != "audio/pcm":
+        raise HTTPException(415, "Expected raw PCM audio.")
+    pcm = bytearray()
+    async for chunk in request.stream():
+        if len(pcm) + len(chunk) > 640000:
+            raise HTTPException(413, "Dictation is limited to 20 seconds.")
+        pcm.extend(chunk)
+    if len(pcm) < 6400 or len(pcm) % 2:
+        raise HTTPException(400, "Incomplete voice command.")
+    text = await asyncio.to_thread(_dictate, bytes(pcm))
+    if not text:
+        raise HTTPException(422, "No speech detected.")
+    return {"text": text}

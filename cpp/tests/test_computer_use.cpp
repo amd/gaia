@@ -489,3 +489,43 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     const json nested = json::array({{{"a", {{"b", 1}}}}});
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
+
+TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
+    Rig rig;
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    const ToolInfo* tool = agent.toolRegistry().findTool("pc_app");
+    ASSERT_NE(tool, nullptr);
+    const json open = {{"operation", "open"}, {"query", "Notepad"}};
+    for (const auto& op : {"find", "open", "controls", "launch", "press", "type"}) {
+        EXPECT_EQ(grantKeyOf(*tool, {{"operation", op}, {"app", "app:calculator"}}), "pc_app:desktop");
+    }
+    EXPECT_EQ(grantLabel("pc_app:desktop"), "desktop app control in this chat");
+    EXPECT_TRUE(contains(approvalSummary("pc_app", open), "making changes"));
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string& name, const json&) {
+        EXPECT_EQ(name, "pc_app");
+        ++asks;
+        return ToolConfirmResult::DENY;
+    });
+    agent.toolRegistry().executeTool("pc_app", open);
+    agent.toolRegistry().executeTool("pc_app", {{"operation", "launch"}});
+    agent.toolRegistry().executeTool("pc_app", {{"operation", "toggle"}, {"app", "app:settings"}});
+    agent.toolRegistry().executeTool("pc_app", {{"operation", "open"}, {"query", " "}});
+    EXPECT_EQ(asks, 1);
+    EXPECT_EQ(rig.starts(), "");
+}
+
+TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
+    Rig rig;
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    options.unattended = true;
+    GaiaAgent agent(rig.config(), options);
+    EXPECT_FALSE(agent.toolRegistry().hasTool("pc_app"));
+}

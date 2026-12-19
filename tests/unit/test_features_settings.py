@@ -213,10 +213,12 @@ def test_gaiacpp_gets_computer_use_only_when_the_switch_is_on(
     # With nothing on there is no flag to check, so --help is not run.
     assert asked == []
     GaiaConfig.save_keys({"harness_switches": {"computer_use": False}})
-    assert "--computer-use" not in m.build_spawn_command(port=45123)[0]
-    GaiaConfig.save_keys({"harness_switches": {"computer_use": True}})
     monkeypatch.setattr(mgr, "_own_gaia_cli", lambda: "/opt/gaia/bin/gaia")
     monkeypatch.delenv(mgr.COMPUTER_USE_CLI_ENV, raising=False)
+    argv, extra = m.build_spawn_command(port=45123)
+    assert "--computer-use" not in argv
+    assert extra["env"][mgr.COMPUTER_USE_CLI_ENV] == "/opt/gaia/bin/gaia"
+    GaiaConfig.save_keys({"harness_switches": {"computer_use": True}})
     argv, extra = m.build_spawn_command(port=45123)
     assert argv[5:] == ["--computer-use"]
     assert asked == [fake_gaiacpp]

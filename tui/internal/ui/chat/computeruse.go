@@ -213,7 +213,7 @@ func (m ChatModel) lowerComputerUse(store computeruse.Store, level, wanted compu
 			return m, nil
 		}
 	}
-	said := "[✓] Computer use is off. GAIA can't change anything on this PC."
+	said := "[✓] Computer use is off. No saved access. Chats ask for app access unless you use All access."
 	if wantChat {
 		said = "[✓] Computer use: " + computerUseLevels[wanted].Name + "."
 	}

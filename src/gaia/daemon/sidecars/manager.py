@@ -461,11 +461,11 @@ class AgentSidecarManager:
                 ", ".join(left_on),
             )
         env = self._external_lemonade_key_env()
-        if "--computer-use" in switch_flags:
-            # gaiacpp starts the computer-use server with this install's own gaia.
-            own = _own_gaia_cli()
-            if own and not os.environ.get(COMPUTER_USE_CLI_ENV):
-                env[COMPUTER_USE_CLI_ENV] = own
+        # Interactive app access starts on demand, even without a saved switch.
+        # Give gaiacpp the launcher from this install, independent of PATH.
+        own = _own_gaia_cli()
+        if own and not os.environ.get(COMPUTER_USE_CLI_ENV):
+            env[COMPUTER_USE_CLI_ENV] = own
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:

@@ -5283,6 +5283,10 @@ def main(argv=None):
 
     # Before anything asks `platform`: a timed-out WMI query crashes the process.
     avoid_wmi()
+    if argv is None and sys.argv[1:] == ["--desktop-app-worker"]:
+        from gaia.computer.app_worker import serve
+
+        return serve()
     from gaia.logger import configure
 
     log_manager = configure()

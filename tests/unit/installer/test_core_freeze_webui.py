@@ -46,6 +46,9 @@ def test_freeze_bundles_the_webui_build_where_the_server_looks():
     expected = server_rel.parent.parent / "apps" / "webui" / "dist"
     assert _bundled_path(entries[freeze.WEBUI_DIST]) == expected
     assert freeze.WEBUI_DIST == REPO / "src" / expected
+    sprite = freeze.WEBUI_DIST.parent / "src" / "assets" / "gaia-eyes.png"
+    assert sprite.is_file()
+    assert _bundled_path(entries[sprite]) == sprite.parent.relative_to(REPO / "src")
     assert (
         'Path(__file__).resolve().parent.parent / "apps" / "webui" / "dist"'
         in SERVER.read_text(encoding="utf-8")

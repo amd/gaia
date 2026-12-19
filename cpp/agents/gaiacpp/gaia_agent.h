@@ -82,6 +82,7 @@ public:
         // --computer-use: start GAIA's computer-use server and offer its tools. The server
         // itself refuses while the user has computer use switched off.
         bool computerUse = false;
+        bool interactiveApps = false;  // desktop or TUI with a human approval channel
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.

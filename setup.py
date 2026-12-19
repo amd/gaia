@@ -127,6 +127,7 @@ setup(
         # CI verifier (util/verify_wheel_dist.py) enforces that the wheel
         # actually contains these entries before publish.
         "gaia.apps.webui": [
+            "src/assets/gaia-eyes.png",
             "dist/index.html",
             "dist/*.svg",
             "dist/*.png",
