@@ -51,11 +51,12 @@ def tool_surfaces():
 
     Both are pinned open in GAIA desktop's browser pane, where the browser
     tools register Playwright or not, so the count doesn't depend on the machine.
+    Both are built as the apps build the agent, with the step list on.
     """
     with isolated_registry(), pytest.MonkeyPatch.context() as mp:
         mp.setenv("GAIA_MEMORY_DISABLED", "1")
         mp.setattr(BrowserUseToolsMixin, "_pane_at_startup", lambda self: (True, True))
-        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, step_list=True))
         agent._register_tools()
         core = sorted(agent._tools_registry.keys())
 

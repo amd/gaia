@@ -14,7 +14,7 @@ export const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 // Silent memory reads stay in the background unless they fail; memory writes always show.
 const BACKGROUND_TOOLS = new Set(['recall']);
 
-function isBackgroundStep(step: AgentStep): boolean {
+export function isBackgroundStep(step: AgentStep): boolean {
     return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
 }
 
@@ -416,7 +416,7 @@ export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
 }
 
 /** The skill a skill pickup's narration names. */
-function skillName(row: ActivityRow): string | undefined {
+export function skillName(row: ActivityRow): string | undefined {
     if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return undefined;
     return /:\s*(.+)$/.exec(row.narration ?? '')?.[1]?.trim() || undefined;
 }

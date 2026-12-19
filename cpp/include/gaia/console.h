@@ -110,6 +110,10 @@ public:
         printInfo(message);
     }
 
+    /// The last few lines the running tool's command has printed, masked as its result is,
+    /// at most four times a second while it runs. Default: nothing.
+    virtual void printToolOutput(const std::vector<std::string>& /*lines*/) {}
+
     /// The oldest `turns` turns, about `tokens` tokens, left the model's view: folded into a
     /// summary, or `lost`. A UI keeps the line in the chat. Default: a warning when lost, else info.
     virtual void printHistoryCut(const std::string& message, int /*turns*/, long /*tokens*/, bool lost) {

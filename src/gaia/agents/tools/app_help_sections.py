@@ -313,7 +313,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Ask and get answers › Watch it work",
-        "Every step shows as it happens: what GAIA is reading, which tool it's running, what it's thinking. Its eyes show what it's doing and react when the answer is in. You can stop it at any point.\n\n**Good for:** trusting an answer, and catching a wrong turn early. · While GAIA works",
+        "One line with GAIA's eyes says what it's doing now and for how long; click it for every step so far. On a longer job GAIA lists its stages above that line and ticks each one off. You can stop it at any point.\n\n**Good for:** trusting an answer, and catching a wrong turn early. · While GAIA works",
     ),
     (
         "agent_ui",
@@ -493,22 +493,27 @@ SECTIONS = (
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works",
-        "The reply builds up as a timeline: short notes, one line per step with its own timer, and live reasoning under **Thinking**. GAIA's eyes, two small pixel eyes, sit in the icon spot of whatever is running. When the answer is in, the steps fold into one line you can open.",
+        "One quiet line with GAIA's eyes says what it is doing now, opens to a card of its steps, and folds to a summary once the answer is in. On a longer job, GAIA lists its stages above the line and ticks each one off as it finishes.",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › The timeline, step by step",
-        '- **While GAIA works** the reply builds up as a timeline. Short notes GAIA\n  writes before a tool call ("I\'ll check the forecast first") appear in full,\n  each step shows as one line with its own timer, and live reasoning scrolls\n  by under **Thinking**. A line at the end says what the model is doing between\n  steps. Picking up a skill gets its own highlighted line. If a local model\n  spends a whole reply thinking without answering, the line reads "Trying\n  again without extended reasoning" while GAIA asks it once more with\n  thinking off.\n- **Once the answer is in**, the steps between two notes fold into one line\n  ("Read web page, read file") you can open for the detail, and reasoning\n  folds to "Thought for 8s".',
+        '- **While GAIA works** one quiet line says what it is doing now and for how\n  long ("Running tests · 12s"). Short notes GAIA writes before a\n  tool call ("I\'ll check the forecast first") appear in full above it. Click\n  the line for a card of the steps so far, one row each, with the running one\n  last and thinking shown as "Thought for 3s". An error, a warning or an offer\n  to download a model never hides behind the line. If a local model spends a\n  whole reply thinking without answering, the line reads "Trying again without\n  extended reasoning" while GAIA asks it once more with thinking off.\n- **On a longer job** GAIA first lists the stages it will go through, two to\n  five short lines in its own words ("Get the price", "Check market signals",\n  "Weigh the evidence"), and ticks each one off as it finishes. The list stays\n  put, and under it one line with GAIA\'s eyes says what it is doing now and how\n  long the turn has run; click it for the steps of the stage under way. Click a\n  finished stage to see the steps it took. A quick question gets no stages,\n  only its steps.\n- **Open a step** for what went in and what came out: the command or the file\n  name in one block and its output in another, with a note when GAIA ran it\n  without asking because Full access was on. A step that failed says\n  "failed" at the end of its row and why when you open it. **Details** under\n  the output shows the tool\'s name, its raw arguments and, for a command, the\n  folder it ran in and its exit code.\n- **Once the answer is in**, the whole turn folds into one muted line above it',
+    ),
+    (
+        "agent_ui",
+        "Chatting with GAIA › While GAIA works › The timeline, step by step",
+        '  ("Ran 30 commands, read 8 files, 1 failed · 2m 10s") that opens to the same\n  card, with the notes and steps. A turn with stages opens to its stages, all\n  ticked off. Reopened chats show it folded too. A turn that failed, was\n  stopped or was cut off stays open, so you can see what happened, and a\n  stopped turn marks the stage it reached and shows its steps.\n  Reasoning folds to "Thought for 8s".',
     ),
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
-        "- **GAIA's eyes** sit in the icon spot of whatever is running: two small pixel\n  eyes that look around while GAIA thinks, scan while it reads, strain while a\n  tool runs, and look up at you when it needs an answer. When a step finishes,\n  its icon takes their place, all in the same blue, and a finished thought's\n  eyes turn into a small pixel brain. The spot never changes size, so the text\n  beside it never moves. They first react for a couple of\n  seconds to your message, as GAIA would: a small bow at a thank-you, sadness\n  when you share bad news, a glare if you insult her, a determined look when\n  you say you are confused, a wave at hello and goodbye. That first reaction\n  comes from matching words in your message on this PC, in English only;\n  nothing is sent anywhere. Once the reply is finished, the eyes react to it\n  the same way, from its words on this PC: concerned at an apology or an\n  error, happy at a greeting or thanks, curious when GAIA asks you something\n  back. They play it in the last step's icon spot before\n  it settles, or on a line of their own when the reply has no steps. Code in\n  the reply is ignored, and the model is never asked for a mood.\n- **The icon GAIA's eyes settle on** stays with the answer, even after you\n  reopen the chat. It is the brain unless something stands out: a tear after\n  an apology, a cloud after an error, a sun after a greeting or thanks, and a\n  question mark when GAIA ends by asking you something, so you know it is\n  your turn. Hover it, or listen with a\n  screen reader, for what it means (\"GAIA is sad\"). It sits on the",
+        "- **GAIA's eyes** lead the turn's one live line, and stay there until the turn\n  ends: two small pixel eyes that look around while GAIA thinks, scan while it\n  reads, strain while a tool runs, and look up at you when it needs an answer.\n  In the card of steps each step shows its own icon, all in the same blue, and\n  a thought shows a small pixel brain. The spot never changes size, so the text\n  beside it never moves. They first react for a couple of\n  seconds to your message, as GAIA would: a small bow at a thank-you, sadness\n  when you share bad news, a glare if you insult her, a determined look when\n  you say you are confused, a wave at hello and goodbye. That first reaction\n  comes from matching words in your message on this PC, in English only;\n  nothing is sent anywhere. Once the reply is finished, the eyes react to it\n  the same way, from its words on this PC: concerned at an apology or an\n  error, happy at a greeting or thanks, curious when GAIA asks you something\n  back. They play it in the last step's icon spot before\n  it settles, or on a line of their own when the reply has no steps. Code in\n  the reply is ignored, and the model is never asked for a mood.\n- **The icon GAIA's eyes settle on** stays with the answer, even after you\n  reopen the chat. It is the brain unless something stands out: a tear after\n  an apology, a cloud after an error, a sun after a greeting or thanks, and a\n  question mark when GAIA ends by asking you something, so you know it is\n  your turn. Hover it, or listen with a\n  screen reader, for what it means (\"GAIA is sad\"). It sits on the",
     ),
     (
         "agent_ui",
         "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
-        "  thought that led to the answer, or on the folded line of steps; a reply\n  with no steps gets it on a short line of its own, and only when it is not\n  the brain. Each state plays a\n  little differently every time. In Arabic the eyes are mirrored, so they read\n  and glance from right to left. With reduced motion turned on in your system\n  settings the eyes hold still.",
+        "  thought that led to the answer, or on the folded line of the turn; a reply\n  with no steps gets it on a short line of its own, and only when it is not\n  the brain. Each state plays a\n  little differently every time. In Arabic the eyes are mirrored, so they read\n  and glance from right to left. With reduced motion turned on in your system\n  settings the eyes hold still.",
     ),
     (
         "agent_ui",
@@ -828,7 +833,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Documents, files and history › Undo a turn › Steps that never ran",
-        'A step that never ran says why. "You declined" means you said no at a prompt,\n"Timed out" means nobody answered it, "Not run, not needed for this request"\nmeans GAIA judged the step unnecessary, and "Blocked by GAIA" means one of\nGAIA\'s own rules stopped it without asking. A folded run of steps says how many\nfailed, for example "Ran command ×3 (1 failed)".',
+        'A step that never ran says why. "You declined" means you said no at a prompt,\n"Timed out" means nobody answered it, "Not run, not needed for this request"\nmeans GAIA judged the step unnecessary, and "Blocked by GAIA" means one of\nGAIA\'s own rules stopped it without asking. A finished turn\'s line says how many\nsteps failed, for example "Ran 3 commands, 1 failed".',
     ),
     (
         "agent_ui",
@@ -1063,7 +1068,7 @@ SECTIONS = (
     (
         "agent_ui",
         "Models, control and privacy › Permissions › Ask before acting, Full access and Settings → Permissions",
-        "Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, the default, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask.",
+        'Pick **Full access** from the shield to stop these questions in a chat\n(you confirm once). It opens the shell too: `run_shell_command` runs any\ncommand, a delete or `git add` included, without asking, and Python code runs\nas written. With **Ask before acting**, the default, a delete is not asked about but refused (the\nagent tells you the command to run yourself), so to have GAIA delete something,\nswitch the chat to Full access first. A calendar change and an outgoing email\nstill ask. Opening a step that ran without asking shows a small shield note\ninside it ("Full access: ran without asking"), instead of adding a separate\nline under each step. Older chats that listed a "didn\'t ask first" line under\neach step show that note inside the step instead.',
     ),
     (
         "agent_ui",
