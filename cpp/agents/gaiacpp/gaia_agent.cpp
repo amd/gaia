@@ -2285,7 +2285,7 @@ namespace {
 
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
 bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history) {
-    if (request.empty() || request.size() > 180) return false;
+    if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
@@ -2298,6 +2298,12 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
     static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|click)\b)");
+    // Spoken itineraries can include dates, a second search and constraints.
+    // Only expand the length allowance for an explicit Chrome flight task.
+    if (std::regex_search(text, flights) && std::regex_search(text, chrome) &&
+        std::regex_search(text, flightAction) && !std::regex_search(std::regex_replace(text, compare, ""), mixed))
+        return true;
+    if (request.size() > 180) return false;
     // A short continuation can refer to the grid without naming Chrome again.
     // Scope it to the immediately preceding exchange, never the whole session.
     static const std::regex fareContext(R"(\b(date grid|departure|return flight|fare|those dates|these dates)\b)");
@@ -2316,9 +2322,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
             }
         }
     }
-    if (((std::regex_search(text, managed) && std::regex_search(text, starts)) ||
-         (std::regex_search(text, flights) && std::regex_search(text, chrome) &&
-          std::regex_search(text, flightAction))) &&
+    if (std::regex_search(text, managed) && std::regex_search(text, starts) &&
         !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return true;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");

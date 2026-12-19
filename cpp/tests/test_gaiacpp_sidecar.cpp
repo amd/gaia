@@ -6720,6 +6720,24 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsManagedCalendarComparisonsInTheDesktop)
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::string itinerary =
+        "Open Google Flights in Chrome from Seattle to Las Vegas with flexible dates. Click Date grid first. "
+        "Then open a fresh search for January 22 to January 28, 2027. Compare the cheapest listed trip "
+        "for those exact dates with the date grid. Don't book.";
+    for (const bool mixed : {false, true}) {
+        mock().pushResponse(answerReply("Checked."));
+        const std::string id = mixed ? "flight-mixed" : "flight-long";
+        Turn t(port_, queryBody(id, itinerary + (mixed ? " Save it to a file." : ""),
+                                {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto requests = modelRequests();
+        ASSERT_FALSE(requests.empty());
+        EXPECT_EQ(requests.back().dump().find("==== SKILL: computer-use ====") != std::string::npos, !mixed);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     mock().pushResponse(answerReply("Found."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
