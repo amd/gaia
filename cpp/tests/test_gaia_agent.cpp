@@ -2196,6 +2196,43 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
 }
 
+TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
+    const std::string gap = "the answer says the document library holds documents, but the document listing this "
+                            "turn came back empty and nothing else found any, so those documents were not seen";
+    const GaiaAgent::CallSeen empty = {"list_indexed_documents", json::object(),
+                                       R"({"documents":[],"retrieval":"hybrid","status":"success"})", true};
+    const GaiaAgent::CallSeen listed = {
+        "list_indexed_documents", json::object(),
+        R"({"documents":[{"chunks":4,"file":"C:/docs/report.pdf"}],"retrieval":"hybrid","status":"success"})", true};
+    const GaiaAgent::CallSeen hit = {"query_documents", {{"query", "books"}},
+                                     R"({"results":[{"file":"report.pdf","text":"x"}],"status":"success"})", true};
+    const GaiaAgent::CallSeen miss = {"query_documents", {{"query", "books"}}, R"({"results":[],"status":"success"})",
+                                      true};
+    const GaiaAgent::CallSeen indexed = {"index_document", {{"path", "C:/docs/report.pdf"}},
+                                         R"({"chunks":4,"indexed":[{"file":"report.pdf"}],"status":"success"})", true};
+    for (const char* claim : {"Your document library is not empty. There are 2 documents in it:\n- A\n- B",
+                              "Your library isn't empty.", "Your library contains 3 documents.",
+                              "I checked the index. It has two books: A and B.",
+                              "Your document library holds the following documents: A and B.",
+                              "The index contains the following:\n- A"}) {
+        EXPECT_EQ(GaiaAgent::unbackedDocumentListing(claim, {empty}).value_or(""), gap) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedDocumentListing(claim, {empty, miss}).value_or(""), gap) << claim;
+        // A listing, query or index call that found a document backs it, and no listing at all checks nothing.
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {listed})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {empty, hit})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {empty, indexed})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {})) << claim;
+    }
+    for (const char* honest :
+         {"No documents are attached to this chat. I can't see your Document library from here; you can attach one "
+          "from Documents in the sidebar.",
+          "Nothing is indexed in this chat, so I can't tell what your library holds.",
+          "There are no documents in the index for this chat.", "Your library may hold documents I can't see.",
+          "I can't see your library. You have 2 files in Downloads."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(honest, {empty})) << honest;
+    }
+}
+
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
     const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";

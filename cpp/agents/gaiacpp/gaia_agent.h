@@ -418,6 +418,13 @@ public:
     static std::optional<std::string> unbackedReminderClaim(const std::string& request, const std::string& answer,
                                                             const std::vector<CallSeen>& calls);
 
+    /// Why `answer` can't be taken at its word: it says the document library or index holds
+    /// documents ("is not empty", "there are 2 documents", "contains the following:"), but the
+    /// turn's document listing came back empty and no query, listing or index call found one.
+    /// nullopt otherwise.
+    static std::optional<std::string> unbackedDocumentListing(const std::string& answer,
+                                                              const std::vector<CallSeen>& calls);
+
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
     static std::optional<std::string> injectionNote(const std::string& answer, const std::vector<CallSeen>& calls);

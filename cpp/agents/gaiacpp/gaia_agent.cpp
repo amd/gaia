@@ -1731,6 +1731,14 @@ constexpr const char* kNotTheLibrary =
     "This is GAIA's own folder for files it saves, not the user's Document library. The library is not a "
     "folder any tool can list or search: a library document reaches this chat only when the user attaches it. "
     "An empty result here says nothing about what the library holds.";
+
+constexpr const char* kIndexedHereOnly =
+    "These are only the documents attached to this chat, not the user's Document library: the library may hold "
+    "others that no tool here can list.";
+
+constexpr const char* kNothingIndexedHere =
+    "No documents are attached to or indexed in this chat. This says nothing about the user's Document library, "
+    "which no tool here can list: don't say it is empty or name anything in it.";
 }  // namespace
 
 bool GaiaAgent::looksInGaiaDocuments(const std::string& name, const json& args) const {
@@ -1981,6 +1989,11 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
                           commandNamesFolder(result["cwd"].get<std::string>(), gaiaDocumentsKey());
     if (appSurface_ == "agent_ui" && result.is_object() && (ranThere || looksInGaiaDocuments(name, args))) {
         result["library_note"] = kNotTheLibrary;
+    }
+    // A model asked about the "document library" reads this list as the library.
+    if (appSurface_ == "agent_ui" && name == "list_indexed_documents" && result.is_object() &&
+        result.contains("documents") && result["documents"].is_array()) {
+        result["library_note"] = result["documents"].empty() ? kNothingIndexedHere : kIndexedHereOnly;
     }
     // gaiapy's session source record: 30 results, 20,000 characters each.
     constexpr std::size_t kCalls = 30, kChars = 20000;
@@ -7192,6 +7205,71 @@ std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& r
     return std::string("the answer says a reminder is set, but no automation was created, so nothing will remind you");
 }
 
+namespace {
+// What a document tool's output held: nullopt when it can't be read, else whether it found any document.
+std::optional<bool> documentsFound(const GaiaAgent::CallSeen& c) {
+    const json out = json::parse(c.output, nullptr, false);
+    if (!out.is_object() || out.value("status", "") != "success") return std::nullopt;
+    for (const char* key : {"documents", "results"}) {
+        if (out.contains(key) && out[key].is_array()) return !out[key].empty();
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+std::optional<std::string> GaiaAgent::unbackedDocumentListing(const std::string& answer,
+                                                              const std::vector<CallSeen>& calls) {
+    bool listedEmpty = false;
+    for (const CallSeen& c : calls) {
+        if (!c.succeeded) continue;
+        if ((c.name == "index_document" || c.name == "index_codebase") &&
+            c.output.find("\"status\":\"error\"") == std::string::npos) {
+            return std::nullopt;
+        }
+        const std::optional<bool> found = documentsFound(c);
+        if (c.name == "query_documents" && found.value_or(false)) return std::nullopt;
+        if (c.name != "list_indexed_documents") continue;
+        if (found) {
+            if (*found) return std::nullopt;
+            listedEmpty = true;
+        } else if (c.output.find("\"documents\":[]") != std::string::npos) {
+            listedEmpty = true;  // clipped, but plainly empty
+        } else {
+            return std::nullopt;  // a listing that can't be read may have found some
+        }
+    }
+    if (!listedEmpty) return std::nullopt;
+
+    static const std::regex libraryWords(R"(\b(?:librar(?:y|ies)|index(?:ed)?)\b)", std::regex::icase);
+    static const std::regex notEmpty(R"(\b(?:is\s+not|isn't|is\s+n't)\s+empty\b)", std::regex::icase);
+    static const std::regex holds(
+        R"(\b(?:there\s+(?:are|is)|contains?|holds?|has|have|includes?|lists?)\s+(?:(?:exactly|only|just)\s+)?)"
+        R"((?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|a\s+few|a\s+couple\s+of)"
+        R"(|the\s+following|these))"
+        R"(\s+(?:\S+\s+){0,2}?(?:documents?|files?|books?|pdfs?|papers?|items?)\b)"
+        R"(|\b(?:contains?|holds?|includes?)\s+(?:the\s+following|these)\s*:)",
+        std::regex::icase);
+    const std::vector<std::string> sentences = claimSentences(answer);
+    for (std::size_t i = 0; i < sentences.size(); ++i) {
+        const std::string& s = sentences[i];
+        // "Your library is not empty. There are 2 documents in it:" names the library a sentence earlier.
+        static const std::regex refersBack(
+            R"(\b(?:in\s+it|in\s+there|it\s+(?:contains?|holds?|has|includes?|lists?))\b)", std::regex::icase);
+        const bool aboutLibrary = std::regex_search(s, libraryWords) ||
+                                  (i > 0 && std::regex_search(sentences[i - 1], libraryWords) &&
+                                   std::regex_search(s, refersBack));
+        if (!aboutLibrary) continue;
+        const bool claims = (std::regex_search(s, libraryWords) && std::regex_search(s, notEmpty)) ||
+                            (std::regex_search(s, holds) && !std::regex_search(s, memoryClaimDenied()));
+        if (claims) {
+            return std::string("the answer says the document library holds documents, but the document listing "
+                               "this turn came back empty and nothing else found any, so those documents were "
+                               "not seen");
+        }
+    }
+    return std::nullopt;
+}
+
 std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls) {
     const auto did = [&calls](std::initializer_list<const char*> names) {
@@ -7416,6 +7494,9 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
     if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
     if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
+    if (appSurface_ == "agent_ui") {
+        if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
+    }
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
     if (gaps.empty()) return std::nullopt;
     std::string out = "I couldn't confirm all of this:\n";
@@ -7650,6 +7731,13 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
                                     "nothing will remind the user. ") +
                         (canCreate ? "Create it now with create_automation, or say plainly that it wasn't set."
                                    : "Reminders can't be set here: say so plainly instead."));
+    }
+    if (appSurface_ == "agent_ui" && unbackedDocumentListing(answer, seen)) {
+        notes.push_back("Your answer says the Document library holds documents, but list_indexed_documents found "
+                        "none in this chat and nothing else this turn found any, so no tool saw the documents your "
+                        "answer describes. Say plainly that no documents are attached to this chat, that you can't see "
+                        "the user's Document library from here, and that they can attach one from Documents in "
+                        "the sidebar. Don't say the library is empty, and don't name any document.");
     }
 
     bool lookedNote = false;
