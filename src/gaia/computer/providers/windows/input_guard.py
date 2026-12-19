@@ -58,6 +58,10 @@ class InputGuard:
 
         return self._check(marker)
 
+    def watch(self):
+        """Watch for new input immediately after GAIA's own click."""
+        return self._check(self.sample()[0])
+
     def checkpoint(self):
         marker, idle = self.sample()
         if idle < 1.5:

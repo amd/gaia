@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from gaia.computer.errors import Refused
+from gaia.computer.errors import ComputerError, Refused
 
 
 @dataclass(frozen=True)
@@ -83,6 +83,45 @@ class ManagedSite:
             and self.process.poll() is None
             and self.hwnd == hwnd
         )
+
+    def retire_failed(self, controls, failed, check):
+        """Dismiss only the unchanged error page replaced by a verified search."""
+        from gaia.computer.providers.windows.windows import WM_CLOSE, _api
+
+        win = controls.win
+        replacement = controls.managed_site
+        hwnd = self.hwnd
+        if not check or not hwnd or not replacement or replacement.hwnd == hwnd:
+            return False
+
+        def still_owned():
+            return (
+                self.owns(hwnd, win.pid(hwnd))
+                and replacement.owns(replacement.hwnd, win.pid(replacement.hwnd))
+                and win.foreground() == replacement.hwnd
+            )
+
+        check()
+        if not still_owned():
+            return False
+
+        def read(ui):
+            return flight_search(
+                (item, props)
+                for item, props, _ in ui.walk(hwnd, listing=True, document=True)
+                if item.name and not props.get("offscreen")
+            )
+
+        current = controls._com(read, timeout=1.0)
+        if not current or current.get("results_status") != "error" or current != failed:
+            return False
+        api = _api()
+        if not still_owned():
+            return False
+        check()
+        if not api.PostMessageW(hwnd, WM_CLOSE, 0, 0):
+            raise ComputerError("Windows could not dismiss the previous flight search.")
+        return True
 
     def open(self, win):
         if self.process and self.process.poll() is None:

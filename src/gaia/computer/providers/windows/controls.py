@@ -1556,6 +1556,7 @@ class ControlProvider(Provider):
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
         self.input_guard = None
+        self.step_check = None
         self.managed_site = None
         self.calendar = None
         self.calendar_pending = False
@@ -2453,8 +2454,11 @@ class ControlProvider(Provider):
                 and self.managed_site.owns(hwnd, win.pid(hwnd)),
             )
             check()
+        self.step_check = None
         win.click(x, y, hwnd)
         if guard:
+            if ident.date_step:
+                self.step_check = self.input_guard.watch()
             # SendInput itself advances the Windows input timestamp.
             from gaia.computer.providers.windows.input_guard import last_input
 

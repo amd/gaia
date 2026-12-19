@@ -461,3 +461,55 @@ def test_picker_uses_only_visible_day_buttons_and_no_background_fares():
     assert date_picker(rows)["day_prices"] == ["$1,250, " + jan22]
     rows.append(item("button", jan22 + ", $80"))
     assert date_picker(rows)["day_prices"] == []
+
+
+def test_retire_only_unchanged_failed_window(monkeypatch):
+    from unittest.mock import Mock, call
+
+    from gaia.computer.errors import ComputerError, Refused
+    from gaia.computer.providers.windows import windows
+    from gaia.computer.providers.windows.input_guard import InputGuard
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    old = ManagedSite("https://www.google.com/travel/flights")
+    fresh = ManagedSite(old.url)
+    for site, hwnd in ((old, 11), (fresh, 22)):
+        site.hwnd = hwnd
+        site.process = Mock(pid=hwnd + 100)
+        site.process.poll.return_value = None
+    controls = Mock(managed_site=fresh)
+    controls.win.pid.side_effect = lambda h: h + 100
+    controls.win.foreground.return_value = fresh.hwnd
+    failed = {"results_status": "error", "departure": "Sat, Jan 23"}
+    controls._com.return_value = failed
+    api = Mock()
+    monkeypatch.setattr(windows, "_api", lambda: api)
+    sample = Mock(return_value=(1, 0.1))
+    guard = InputGuard(lambda: False, sample=sample)
+    check = guard.watch()
+    assert not old.retire_failed(controls, failed, None)
+    controls.win.foreground.return_value = old.hwnd
+    assert not old.retire_failed(controls, failed, check)
+    controls.win.foreground.return_value = fresh.hwnd
+    for site in (old, fresh):
+        site.process.poll.return_value = 0
+        assert not old.retire_failed(controls, failed, check)
+        site.process.poll.return_value = None
+    for changed in (
+        None,
+        dict(failed, results_status="loaded"),
+        dict(failed, departure="Mon, Jan 25"),
+    ):
+        controls._com.return_value = changed
+        assert not old.retire_failed(controls, failed, check)
+    controls._com.return_value = failed
+    sample.side_effect = [(1, 2), (2, 0)]
+    with pytest.raises(Refused, match="User input"):
+        old.retire_failed(controls, failed, check)
+    sample.side_effect = None
+    api.PostMessageW.assert_not_called()
+    assert old.retire_failed(controls, failed, check)
+    assert api.PostMessageW.call_args_list == [call(old.hwnd, windows.WM_CLOSE, 0, 0)]
+    api.PostMessageW.return_value = False
+    with pytest.raises(ComputerError, match="could not dismiss"):
+        old.retire_failed(controls, failed, check)

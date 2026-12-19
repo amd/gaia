@@ -105,6 +105,9 @@ class AppSession:
             and not os.getenv("GAIA_MANAGED_SITE_URL")
         ):
             return
+        previous = self.site
+        check = self.controls.step_check
+        self.controls.step_check = None
         value = " ".join((" to ".join(self.flight.codes), *dates))
         result["flight_search"] = {k: v for k, v in search.items() if k != "note"}
         result["note"] = (
@@ -113,6 +116,8 @@ class AppSession:
         try:
             if self.controls.input_guard:
                 self.controls.input_guard.begin()()
+            if check:
+                check()
             if not self.site.owns(
                 self.site.hwnd, self.controls.win.pid(self.site.hwnd)
             ):
@@ -148,6 +153,14 @@ class AppSession:
             result["note"] = (
                 "The original listings failed. One fresh search verified the new dates and fares. Report now."
             )
+
+            try:
+                previous.retire_failed(self.controls, search, check)
+            except Cancelled:
+                raise
+            except ComputerError as exc:
+                # Cleanup must never turn a verified click into a retry.
+                result["window_cleanup_error"] = str(exc)
 
     def dispatch(self, request, approval, *, settle_grid=False, fresh_window=False):
         if "_turn" in request and self.turn != request["_turn"]:
