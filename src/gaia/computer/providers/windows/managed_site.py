@@ -842,6 +842,32 @@ def picker_done_effect(label, rows):
     return result
 
 
+def _applied_grid_dates(before, current):
+    """Recover the year only for nearby grid cells anchored by the prior listing."""
+    if current.get("trip") != "Round trip":
+        return None
+    if current.get("dates_iso"):
+        return current["dates_iso"]
+    if current.get("results_status") != "error" or not before.get("dates_iso"):
+        return None
+    # A failed Google Flights search drops the year-bearing tracking control.
+    # Require the full weekday and date on each side of the change. Never
+    # assign a year to an arbitrary month/day from a distant scrolled grid.
+    dates = []
+    for field, iso in zip(("departure", "return"), before["dates_iso"]):
+        anchor = date.fromisoformat(iso)
+        if before.get(field) != f"{_WEEKDAYS[anchor.weekday()]}, {_short_date(anchor)}":
+            return None
+        for offset in range(-7, 8):
+            day = anchor + timedelta(days=offset)
+            if current.get(field) == f"{_WEEKDAYS[day.weekday()]}, {_short_date(day)}":
+                dates.append(day.isoformat())
+                break
+    if len(dates) == 2 and dates[0] <= dates[1]:
+        return dates
+    return None
+
+
 def flight_dialog_effect(action, before, current, selected, labels):
     """An applied search can have the right dates and still fail to return fares."""
     if not current or not before or "Dates" in labels:
@@ -854,6 +880,13 @@ def flight_dialog_effect(action, before, current, selected, labels):
         )
         if not selected or dates != selected:
             return None
+        applied = _applied_grid_dates(before, current)
+        if applied and applied != before.get("dates_iso"):
+            return {
+                "confirmed": True,
+                "flight_search": current,
+                "stepped_dates": applied,
+            }
     else:
         if any(before.get(k) != current.get(k) for k in ("departure", "return")):
             return None

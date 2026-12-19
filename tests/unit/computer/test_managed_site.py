@@ -615,6 +615,38 @@ def test_applying_dates_does_not_imply_the_results_loaded():
     assert flight_dialog_effect("Cancel", before, before, None, [])
 
 
+def test_applied_grid_can_recover_a_failed_search_but_never_invent_a_fare():
+    from gaia.computer.providers.windows.managed_site import flight_dialog_effect
+
+    before = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "departure": "Sat, Jan 23",
+        "return": "Thu, Jan 28",
+        "dates_iso": ["2027-01-23", "2027-01-28"],
+    }
+    error = dict(before, departure="Fri, Jan 22", results_status="error")
+    error.pop("dates_iso")
+
+    def applied(after, selection="Jan 22 to Jan 28", start=before):
+        return flight_dialog_effect("OK", start, after, selection, [])
+
+    result = applied(error)
+    assert result["stepped_dates"] == ["2027-01-22", "2027-01-28"]
+    assert result["flight_search"] == error and "dates_iso" not in error
+    assert "stepped_dates" not in applied(dict(error, departure="Thu, Jan 22"))
+    assert "stepped_dates" not in applied(error, start=dict(before, dates_iso=None))
+    assert "stepped_dates" not in applied(
+        dict(error, departure="Fri, Jan 15"), "Jan 15 to Jan 28"
+    )
+    assert "stepped_dates" not in applied(dict(error, results_status="loaded"))
+    assert not applied(dict(error, to="Portland PDX"))
+    assert not applied(error, "Jan 24 to Jan 28")
+    loaded = dict(error, results_status="loaded", dates_iso=result["stepped_dates"])
+    assert applied(loaded)["stepped_dates"] == loaded["dates_iso"]
+
+
 def test_chrome_hit_check_can_settle_but_never_follows_a_focus_change(monkeypatch):
     from gaia.computer.providers.windows import controls
 

@@ -529,6 +529,37 @@ TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
     EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
 }
 
+TEST(ComputerUseAgentTest, FareClickRequiresTheSameUniqueLivePriceAndPair) {
+    const std::string label = "$58, Jan 22 to Jan 28";
+    const std::string ref = "$58, cheapest price, Jan 22 to Jan 28 [1cc32e2acdc8]";
+    const json button = {{"address", ref}, {"actions", json::array({"click"})}};
+    const json grid = {{"selected", "Jan 23 to Jan 28"}, {"lowest_first", json::array({label})}};
+    const json page = {{"app", "app:managedchrome"}, {"calendar", grid}, {"results", json::array({button})}};
+    EXPECT_EQ(gridFareQuery(page, label), "Jan 22 to Jan 28");
+    EXPECT_EQ(gridFareReference(page, label), ref);
+    EXPECT_TRUE(gridFareQuery(page, "$57, Jan 22 to Jan 28").empty());
+    EXPECT_TRUE(gridFareQuery(page, ref).empty());
+    for (const auto& patch : std::vector<json>{
+             {{"app", "app:chrome"}}, {{"more", true}}, {{"lookup_only", true}},
+             {{"status", "loading"}}, {{"calendar", {{"partial", true}}}},
+             {{"calendar", {{"selected", "Jan 22 to Jan 28"}}}},
+             {{"calendar", {{"lowest_first", json::array({label, label})}}}},
+             {{"results", json::array({button, button})}}}) {
+        auto changed = page;
+        changed.merge_patch(patch);
+        EXPECT_TRUE(gridFareReference(changed, label).empty()) << patch.dump();
+    }
+    auto changed = page;
+    for (const auto* bad : {"$59, Jan 22 to Jan 28 [1cc32e2acdc8]", "$58, Jan 22 to Jan 29 [1cc32e2acdc8]",
+                            "$58, Jan 22 to Jan 28, selected [1cc32e2acdc8]", "$58, Jan 22 to Jan 28"}) {
+        changed["results"][0]["address"] = bad;
+        EXPECT_TRUE(gridFareReference(changed, label).empty());
+    }
+    changed = page;
+    changed["results"][0]["actions"] = json::array({"press"});
+    EXPECT_TRUE(gridFareReference(changed, label).empty());
+}
+
 TEST(ComputerUseAgentTest, CompareVisibleCellsWithoutClicking) {
     const std::string ask = "Is Friday January 22nd or Saturday January 23rd cheaper returning January 28th?";
     json result = {{"app","app:managedchrome"}, {"calendar", {
@@ -567,6 +598,29 @@ TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
     EXPECT_EQ(answer, "Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. "
                       "Both round-trip listings return Jan 28.");
     auto& rows = result["compared_listings"];
+    const std::string keep = "I'm flying Seattle to Vegas, returning January 28. Can you check whether leaving January 22 or 23 is cheaper? "
+                             "If the calendar is stuck, check both dates in the flight listings. Leave the cheaper trip open. Don't book anything.";
+    EXPECT_TRUE(comparedListingAnswer(keep, result).empty());
+    result["flight_search"] = rows[1];
+    auto& active = result["flight_search"];
+    active["results_status"] = "loaded";
+    EXPECT_EQ(comparedListingAnswer(keep, result), answer + " I left the cheaper trip open.");
+    EXPECT_EQ(comparedListingAnswer(ask + " Keep the cheaper option open.", result), answer + " I left the cheaper trip open.");
+    EXPECT_TRUE(comparedListingAnswer(keep + " Also show me nonstop options.", result).empty());
+    EXPECT_TRUE(comparedListingAnswer(ask + " Don't leave the cheaper trip open.", result).empty());
+    active["results_status"] = "error";
+    EXPECT_TRUE(comparedListingAnswer(keep, result).empty());
+    active["results_status"] = "loaded";
+    active["lowest_listed_round_trip_usd"] = 63;
+    EXPECT_TRUE(comparedListingAnswer(keep, result).empty());
+    active["lowest_listed_round_trip_usd"] = 58;
+    active["dates_iso"] = rows[0]["dates_iso"];
+    EXPECT_TRUE(comparedListingAnswer(keep, result).empty());
+    std::swap(rows[0], rows[1]);
+    active["lowest_listed_round_trip_usd"] = 111;
+    EXPECT_TRUE(comparedListingAnswer(keep, result).empty());
+    std::swap(rows[0], rows[1]);
+    result.erase("flight_search");
     rows[0]["cheapest_tab_from_usd"] = 52;
     const auto scoped = comparedListingAnswer(ask, result);
     EXPECT_EQ(scoped, "Among the visible listings, " + answer +
@@ -597,12 +651,27 @@ TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
 TEST(ComputerUseAgentTest, PendingGridExplainsHowToReachRequestedListings) {
     const json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
     json page = {{"app", "app:managedchrome"}, {"status", "loading"},
-                 {"results", json::array({{{"address", "Cancel [0123456789ab]"}}})}};
+                 {"results", json::array({{{"address", "Scroll right [9876543210ab]"}},
+                                          {{"address", "Cancel [0123456789ab]"}, {"actions", json::array({"click"})}}})}};
+    const auto original = page;
     filterDesktopObservation(read, page, false, false, "Scroll the grid to compare listings.");
     EXPECT_FALSE(page.contains("note"));
     filterDesktopObservation(read, page, false, false, "If the grid stalls, compare flight listings.");
     EXPECT_NE(page.at("note").get<std::string>().find("Cancel"), std::string::npos);
     EXPECT_EQ(page.at("results")[0]["address"], "Cancel [0123456789ab]");
+    EXPECT_EQ(page.at("results").size(), 1);
+    const std::string ask = "Which is cheaper? If the calendar is stuck, check both dates in the flight listings.";
+    page = original;
+    filterDesktopObservation(read, page, false, false, ask);
+    EXPECT_EQ(page.at("total"), 1);
+    EXPECT_EQ(page.at("results")[0], original.at("results")[1]);
+    page = original;
+    page["results"].push_back(original.at("results")[1]);
+    filterDesktopObservation(read, page, false, false, ask);
+    EXPECT_FALSE(page.contains("note"));
+    page = original;
+    filterDesktopObservation(read, page, false, false, ask + " Leave the grid open.");
+    EXPECT_EQ(page, original);
 }
 
 TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {

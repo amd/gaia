@@ -1220,6 +1220,45 @@ def _msaa_button_matches(target, role, name, location, root, hwnd):
     )
 
 
+def _fare_grid_hit(ui, hit, element, target):
+    """Chrome's DataGrid can be a sibling of the layer holding fare buttons."""
+    if not hit or target.control_type != BUTTON or not target.runtime_id:
+        return False
+    from gaia.computer.providers.windows.managed_site import calendar_prices
+
+    if (
+        not calendar_prices([target.name])
+        or hit.CurrentControlType != ui.U.UIA_DataGridControlTypeId
+    ):
+        return False
+    bounds = hit.CurrentBoundingRectangle
+    l, t, r, b = target.rect
+    if not (
+        bounds.left <= l < r <= bounds.right and bounds.top <= t < b <= bounds.bottom
+    ):
+        return False
+    walker = ui.auto.RawViewWalker
+    container = walker.GetParentElement(hit)
+    if not container:
+        return False
+    # Require the exact enclosing layer, not just the same document or pane.
+    rect = container.CurrentBoundingRectangle
+    if (rect.left, rect.top, rect.right, rect.bottom) != (
+        bounds.left,
+        bounds.top,
+        bounds.right,
+        bounds.bottom,
+    ):
+        return False
+    for _ in range(4):
+        element = walker.GetParentElement(element)
+        if not element:
+            break
+        if ui.auto.CompareElements(element, container):
+            return True
+    return False
+
+
 def _grid_hit(target, bounds, buttons):
     """Chrome may expose the containing table instead of its cell to MSAA."""
     left, top, width, height = bounds
@@ -2460,6 +2499,13 @@ class ControlProvider(Provider):
                 raise ComputerError(
                     "Could not verify the control under the pointer. Did not click."
                 )
+            if (
+                self.managed_site
+                and self.managed_site.owns(hwnd, win.pid(hwnd))
+                and _fare_grid_hit(ui, hit, el, found)
+                and _verified_button_hit(found, hwnd, ui, win.foreground)
+            ):
+                return x, y, state
             walker = ui.auto.ControlViewWalker
             for _ in range(8):
                 if not hit:  # a NULL element pointer past the root
@@ -2581,7 +2627,7 @@ class ControlProvider(Provider):
         self.step_check = None
         win.click(x, y, hwnd)
         if guard:
-            if ident.date_step:
+            if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
             # SendInput itself advances the Windows input timestamp.
             from gaia.computer.providers.windows.input_guard import last_input

@@ -990,7 +990,22 @@ void GaiaAgent::registerTools() {
                 if (args.at("operation") == "click" && args.value("app", "") == "app:managedchrome" &&
                     !options_.scheduledDesktop && !lookupOnly && !gridOnly) {
                     const auto label = args.value("control", "");
-                    if (label == "Scroll left" || label == "Scroll right" || label == "Scroll up" || label == "Scroll down") {
+                    if (!label.empty() && label.front() == '$' && label.find('[') == std::string::npos) {
+                        std::string query;
+                        if (!turnToolCalls().empty()) {
+                            const auto& last = turnToolCalls().back();
+                            if (last.succeeded && last.name == "pc_app" && last.args.value("operation", "") == "controls")
+                                query = gridFareQuery(json::parse(last.output, nullptr, false), label);
+                        }
+                        if (query.empty())
+                            return {{"status", "error"}, {"error", "No click sent. Read the grid again and check the current selection."}};
+                        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                           {"query", query}, {"_turn", params.at("_turn")}};
+                        const auto ref = gridFareReference(pipe->sendRequest("app.dispatch", read).at("result"), label);
+                        if (ref.empty() || isCancelled())
+                            return {{"status", "error"}, {"error", "No click sent. The live fare could not be verified."}};
+                        params["control"] = ref;
+                    } else if (label == "Scroll left" || label == "Scroll right" || label == "Scroll up" || label == "Scroll down") {
                         const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
                                            {"query", "Scroll"}, {"_turn", params.at("_turn")}};
                         const auto page = pipe->sendRequest("app.dispatch", read).at("result");
@@ -1002,6 +1017,15 @@ void GaiaAgent::registerTools() {
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
                 const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
+                if (!filtered && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
+                    args.at("operation") == "controls" && args.value("query", "") == "Scroll" &&
+                    result.value("app", "") == "app:managedchrome" && result.contains("calendar") &&
+                    !result.contains("status") && !result.at("calendar").contains("partial") &&
+                    result.at("calendar").contains("lowest_first")) {
+                    result["dialog"] = "Prices loaded. Compare lowest_first directly. If asked to leave a different trip open, "
+                        "click its exact lowest_first string as control now, including $price and dates. No ID needed. "
+                        "Then use the returned OK to apply. Do not cancel or scroll for visible fares.";
+                }
                 if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
                            result.contains("app") && result.at("app") == "app:managedchrome" &&
                            result.contains("flight_search") && result.contains("results") &&

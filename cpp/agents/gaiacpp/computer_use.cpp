@@ -138,6 +138,40 @@ std::string gridArrowReference(const json& page, const std::string& direction) {
     return found;
 }
 
+std::string gridFareQuery(const json& page, const std::string& label) {
+    if (label.size() > 48 || !page.contains("app") || page.at("app") != "app:managedchrome" ||
+        page.contains("error") || page.contains("not_granted") || page.contains("observation_error") ||
+        page.contains("status") || page.contains("lookup_only") || !page.contains("calendar")) return {};
+    const auto& grid = page.at("calendar");
+    if (grid.contains("partial") || !grid.contains("lowest_first") || !grid.at("lowest_first").is_array()) return {};
+    static const std::regex fare(R"(\$[1-9]\d{0,5}, ([A-Z][a-z]{2} [1-9]\d? to [A-Z][a-z]{2} [1-9]\d?))");
+    std::smatch match;
+    if (!std::regex_match(label, match, fare)) return {};
+    const auto pair = match.str(1);
+    if (grid.contains("selected") && grid.at("selected") == pair) return {};
+    const auto& cells = grid.at("lowest_first");
+    return std::count(cells.begin(), cells.end(), label) == 1 ? pair : std::string{};
+}
+
+std::string gridFareReference(const json& page, const std::string& label) {
+    const auto pair = gridFareQuery(page, label);
+    if (pair.empty() || page.contains("more") || !page.contains("results") ||
+        !page.at("results").is_array() || page.at("results").size() != 1) return {};
+    const auto& row = page.at("results").front();
+    if (!row.contains("address") || !row.at("address").is_string() ||
+        !row.contains("actions") || !row.at("actions").is_array() ||
+        (row.contains("selected") && row.at("selected") != false)) return {};
+    const auto& actions = row.at("actions");
+    if (std::find(actions.begin(), actions.end(), "click") == actions.end()) return {};
+    const auto& ref = row.at("address").get_ref<const std::string&>();
+    static const std::regex button(R"(\$([1-9]\d{0,5}|[1-9]\d{0,2},\d{3}), (?:(?:cheapest|low|high) price, )?([A-Z][a-z]{2} [1-9]\d? to [A-Z][a-z]{2} [1-9]\d?) \[[0-9a-f]{12}\])");
+    std::smatch match;
+    if (!std::regex_match(ref, match, button) || match.str(2) != pair) return {};
+    auto price = match.str(1);
+    price.erase(std::remove(price.begin(), price.end(), ','), price.end());
+    return "$" + price + ", " + pair == label ? ref : std::string{};
+}
+
 std::string comparedListingAnswer(const std::string& request, const json& result) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
         request.size() > 512) return {};
@@ -150,11 +184,30 @@ std::string comparedListingAnswer(const std::string& request, const json& result
     const auto text = detail::lowerAscii(request);
     static const std::regex question(R"(\b(cheaper|less expensive|costs? less)\b)");
     static const std::regex more(R"(\b(then|also|after|nonstop|direct|bags?|baggage|airlines?|times?|hours?|nights?|save|write|send|schedule|restore|reset|reopen|switch back|change back|leave|select|choose|book(?! anything))\b)");
-    if (!std::regex_search(text, question) || std::regex_search(text, more)) return {};
+    static const std::regex keepCheaper(R"(\b(?:leave|keep) (?:the )?(?:cheaper|less expensive) (?:trip|option|flight|one) open\b)");
+    static const std::regex negate(R"(\b(?:don't|do not|never|without|dont|not) (?:leave|keep)\b)");
+    const bool keep = !grid && std::regex_search(text, keepCheaper) && !std::regex_search(text, negate);
+    const auto task = keep ? std::regex_replace(text, keepCheaper, "") : text;
+    if (!std::regex_search(text, question) || std::regex_search(task, more)) return {};
     static const std::regex date(R"(\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) +([0-3]?\d)(?:st|nd|rd|th)?\b)");
     std::vector<std::string> named;
-    for (std::sregex_iterator it(text.begin(), text.end(), date), end; it != end; ++it)
+    for (std::sregex_iterator it(text.begin(), text.end(), date), end; it != end; ++it) {
         named.push_back(it->str(1).substr(0, 3) + " " + std::to_string(std::stoi(it->str(2))));
+        // Spoken alternatives often omit the second month ("June 8 or 9").
+        if (keep) {
+            static const std::regex alternative(R"(^,? +(?:or|versus|vs\.?) +([0-3]?\d)(?:st|nd|rd|th)?\b)");
+            const auto rest = it->suffix().str();
+            std::smatch day;
+            if (std::regex_search(rest, day, alternative))
+                named.push_back(it->str(1).substr(0, 3) + " " + std::to_string(std::stoi(day.str(1))));
+        }
+    }
+    if (keep && named.size() == 3) {
+        static const std::regex returningFirst(R"(\b(?:returning|coming back|return(?: date)?) (?:on )?$)");
+        std::smatch first;
+        if (std::regex_search(text, first, date) && std::regex_search(first.prefix().str(), returningFirst))
+            std::rotate(named.begin(), named.begin() + 1, named.end());
+    }
     if (named.size() != 3 || named[0] == named[1]) return {};
     static const std::regex year(R"(\b20\d\d\b)");
     static const char* months[] = {"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
@@ -248,6 +301,17 @@ std::string comparedListingAnswer(const std::string& request, const json& result
             if (actual.substr(actual.find(", ") + 2) == label && actual != it->str(1) + ", " + label) return {};
         }
     }
+    if (keep) {
+        // Stop on the verified listing itself. A second navigation could
+        // undo the requested end state even after a correct comparison.
+        if (!result.contains("flight_search") || fares[1].price >= fares[0].price) return {};
+        const auto& active = result.at("flight_search");
+        const auto& last = result.at("compared_listings")[1];
+        if (!active.contains("results_status") || active.at("results_status") != "loaded" ||
+            !active.contains("dates_iso") || active.at("dates_iso") != last.at("dates_iso") ||
+            !active.contains("lowest_listed_round_trip_usd") ||
+            active.at("lowest_listed_round_trip_usd") != fares[1].price) return {};
+    }
     if (fares[1].price < fares[0].price) std::swap(fares[0], fares[1]);
     const auto& low = fares[0];
     const auto& high = fares[1];
@@ -260,7 +324,7 @@ std::string comparedListingAnswer(const std::string& request, const json& result
     const auto caveat = advertised ? " The Cheapest tab advertised a lower fare I couldn't verify."
                       : pending ? " The Cheapest tab was still loading." : "";
     return scope + answer + (grid ? ". Both grid fares return " : ". Both round-trip listings return ") +
-           returning + "." + caveat;
+           returning + "." + caveat + (keep ? " I left the cheaper trip open." : "");
 }
 
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
@@ -426,14 +490,24 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         result.value("app", "") == "app:managedchrome" && result.value("status", "") == "loading" &&
         !result.contains("calendar") && result.contains("results") && result.at("results").is_array()) {
         const auto text = detail::lowerAscii(request);
-        if (text.find("compare") != std::string::npos && text.find("listing") != std::string::npos &&
-            text.find("grid") != std::string::npos && text.find("scroll") == std::string::npos) {
+        const bool comparison = text.find("compare") != std::string::npos ||
+            (text.find("check") != std::string::npos && text.find("cheaper") != std::string::npos);
+        if (comparison && text.find("listing") != std::string::npos &&
+            (text.find("grid") != std::string::npos || text.find("calendar") != std::string::npos) &&
+            text.find("scroll") == std::string::npos && text.find("leave the grid open") == std::string::npos) {
+            json cancel;
             for (const auto& row : result.at("results")) {
                 if (!row.contains("address") || !row.at("address").is_string() ||
                     row.at("address").get_ref<const std::string&>().rfind("Cancel [", 0) != 0) continue;
-                result["note"] = "No grid fares. To compare listings, click the returned Cancel reference now. "
-                                 "Date arrows and individual listings are hidden until the grid closes.";
-                break;
+                if (!cancel.is_null()) return false;
+                cancel = row;
+            }
+            if (!cancel.is_null() && !result.contains("more") && !result.contains("not_granted") &&
+                cancel.contains("actions") && cancel.at("actions") == json::array({"click"})) {
+                result["results"] = json::array({cancel});
+                result["total"] = 1;
+                result["note"] = "No grid fares. To compare the requested listings, click this Cancel reference once. "
+                                 "Do not repeat controls. If asked to keep the grid open, stop instead.";
             }
         }
     }

@@ -763,6 +763,45 @@ def test_provider_is_unavailable_off_windows(monkeypatch):
     assert ControlProvider().available() is False
 
 
+def test_chrome_fare_layer_requires_same_grid_ancestor_and_bounds():
+    from types import SimpleNamespace
+
+    bounds = SimpleNamespace(left=0, top=0, right=100, bottom=50)
+    container = SimpleNamespace(CurrentBoundingRectangle=bounds, parent=None)
+    hit = SimpleNamespace(
+        CurrentControlType=50028, CurrentBoundingRectangle=bounds, parent=container
+    )
+    layer = SimpleNamespace(parent=container)
+    cell = SimpleNamespace(parent=layer)
+    ui = SimpleNamespace(
+        U=SimpleNamespace(UIA_DataGridControlTypeId=50028),
+        auto=SimpleNamespace(
+            RawViewWalker=SimpleNamespace(GetParentElement=lambda el: el.parent),
+            CompareElements=lambda a, b: a is b,
+        ),
+    )
+    target = ident(
+        "$58, cheapest price, Jan 22 to Jan 28", runtime_id=(1,), rect=(20, 10, 80, 40)
+    )
+    assert c._fare_grid_hit(ui, hit, cell, target)
+    assert not c._fare_grid_hit(
+        ui, hit, cell, ident("Cancel", runtime_id=(1,), rect=target.rect)
+    )
+    hit.CurrentControlType = 50000
+    assert not c._fare_grid_hit(ui, hit, cell, target)
+    hit.CurrentControlType = 50028
+    layer.parent = SimpleNamespace(CurrentBoundingRectangle=bounds, parent=None)
+    assert not c._fare_grid_hit(ui, hit, cell, target)
+    layer.parent = container
+    container.CurrentBoundingRectangle = SimpleNamespace(
+        left=0, top=0, right=120, bottom=50
+    )
+    assert not c._fare_grid_hit(ui, hit, cell, target)
+    container.CurrentBoundingRectangle = bounds
+    bounds.right = 79
+    assert not c._fare_grid_hit(ui, hit, cell, target)
+
+
 def test_managed_grid_hit_requires_one_fully_contained_matching_button():
     target = ident("Next", runtime_id=(1,), rect=(20, 10, 80, 40))
     other = ident("Next", runtime_id=(2,), rect=target.rect)

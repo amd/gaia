@@ -61,6 +61,10 @@ bool gridButton(const std::string& ref);
 /// Resolve a bare grid direction from one fresh managed-window read only.
 std::string gridArrowReference(const json& page, const std::string& direction);
 
+/// Match one displayed fare on the previous grid and again on a fresh button lookup.
+std::string gridFareQuery(const json& page, const std::string& label);
+std::string gridFareReference(const json& page, const std::string& label);
+
 /// A view-only click has already waited for the grid in the desktop worker.
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
 
