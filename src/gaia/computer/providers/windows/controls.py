@@ -1831,10 +1831,9 @@ class ControlProvider(Provider):
             self.calendar_pending = pending_calendar(
                 [ident.name for _, ident, _ in rows]
             )
-            if self.calendar_pending:
-                self.calendar_ranges = calendar_ranges(
-                    [item.name for _, item, state in rows if not state.get("offscreen")]
-                )
+            self.calendar_ranges = calendar_ranges(
+                [item.name for _, item, state in rows if not state.get("offscreen")]
+            )
 
             self.calendar = calendar_prices(
                 (
@@ -1847,6 +1846,7 @@ class ControlProvider(Provider):
                     for _, ident, state in rows
                     if ident.name and not state.get("offscreen")
                 ),
+                pending=self.calendar_pending,
             )
         out = []
         for n, ident, state in rows:
@@ -2561,11 +2561,9 @@ class ControlProvider(Provider):
                     and effect
                     and not effect["flight_search"].get("results_status")
                 )
-                if (
-                    effect
-                    and not waiting
-                    and effect.get("calendar_status") != "loading"
-                ):
+                # Once the dialog or axis change is verified, the worker
+                # watches prices and live arrows together in one settle loop.
+                if effect and not waiting:
                     return effect
                 if time.monotonic() >= deadline:
                     break

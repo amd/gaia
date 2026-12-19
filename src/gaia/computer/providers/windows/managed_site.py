@@ -326,7 +326,7 @@ def _short_date(day):
     return f"{_MONTHS[day.month - 1]} {day.day}"
 
 
-def calendar_prices(labels, *, headings=None):
+def calendar_prices(labels, *, headings=None, pending=False):
     """Compact date-pair buttons from one UIA snapshot, without mixing currencies."""
     if headings is None:
         labels = list(labels)
@@ -378,10 +378,22 @@ def calendar_prices(labels, *, headings=None):
     scope = {}
     # Chrome sometimes omits the loading groups from the visible UIA walk.
     # A recycled header can be on screen before any fare for it is priced.
+    if pending:
+        if len(headers) != 14:
+            return None
+        scope["partial"] = True
+        scope["note"] = (
+            "Partial grid. Some prices are still loading. Compare only visible "
+            "priced pairs and mention that coverage is incomplete."
+        )
     if len(headers) == 14:
         for i, key in enumerate(("departures", "returns")):
             week = _ordered_week(headers[i * 7 : (i + 1) * 7])
             priced = {pair[i] for pair in pairs}
+            # During a slide Chrome can expose the previous edge column
+            # alongside the new headings. Never mix two date ranges.
+            if pending and not priced.issubset(week):
+                return None
             missing = [day for day in week if day not in priced]
             if missing:
                 scope["unpriced_" + key] = missing

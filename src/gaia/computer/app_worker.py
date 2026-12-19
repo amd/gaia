@@ -45,32 +45,32 @@ class AppSession:
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
 
     def _pending_note(self, rows):
-        if (
-            self.flight
-            and self.flight.dates
-            and any(
-                row["address"].startswith("Cancel [") and "click" in row["actions"]
-                for row in rows
-            )
-        ):
-            return (
-                "Grid prices unavailable. Only for flexible dates where the user permits changing dates, "
-                "click Cancel once to compare individual listings. Otherwise report the grid is unavailable."
-            )
-        if self.grid_retry:
+        available = {
+            row["address"].split(" [", 1)[0]
+            for row in rows
+            if "click" in row["actions"]
+        }
+        can_compare = self.flight and self.flight.dates and "Cancel" in available
+        if self.grid_retry and not can_compare:
             return "The fresh calendar is still loading. Stop. No calendar comparison verified."
         if self.flight:
+            # Browsing nearby headings leaves the selected trip intact.
             for arrow in ("Scroll right", "Scroll down"):
                 if arrow in self.pending_shifts:
                     continue
-                if any(
-                    row["address"].startswith(arrow + " [")
-                    and "click" in row["actions"]
-                    for row in rows
-                ):
-                    return f"Prices pending. For flexible dates only, click {arrow} once using its returned address."
+                if arrow in available:
+                    return (
+                        f"Prices pending. If asked to explore nearby grid dates, click {arrow} "
+                        "once before leaving the grid. This keeps the selected trip unchanged. "
+                        "For a view-only request, stop and report pending prices."
+                    )
                 break
-            else:
+            if can_compare:
+                return (
+                    "Grid prices unavailable. Only for flexible dates where the user permits changing dates, "
+                    "click Cancel once to compare individual listings. Otherwise report the grid is unavailable."
+                )
+            if {"Scroll right", "Scroll down"} <= self.pending_shifts:
                 if self.flight.dates:
                     return (
                         "Both shifts stalled. This dated search is already open. "
@@ -237,9 +237,9 @@ class AppSession:
                 # Cleanup must never turn a verified click into a retry.
                 result["window_cleanup_error"] = str(exc)
 
-    def dispatch(self, request, approval, *, settle_grid=False, fresh_window=False):
+    def dispatch(self, request, approval, *, grid_click=None, fresh_window=False):
         result = self._dispatch(
-            request, approval, settle_grid=settle_grid, fresh_window=fresh_window
+            request, approval, grid_click=grid_click, fresh_window=fresh_window
         )
         if (
             request.get("_grid_view")
@@ -259,7 +259,7 @@ class AppSession:
             result["calendar"] = fixed_stay_grid(result["calendar"], nights)
         return result
 
-    def _dispatch(self, request, approval, *, settle_grid, fresh_window):
+    def _dispatch(self, request, approval, *, grid_click, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
@@ -463,7 +463,8 @@ class AppSession:
                 budget = 7.0 if fresh_window else 2.5
                 deadline = time.monotonic() + (budget if managed and not offset else 0)
                 pending_listing = None
-                grid_delays = iter((0.4, 0.65) if settle_grid else ())
+                pending_grid = None
+                grid_delays = iter((0.45, 0.85) if grid_click else ())
                 while True:
                     try:
                         page = self.pc.find(
@@ -586,11 +587,30 @@ class AppSession:
                                 page["note"] = (
                                     "Fresh results loaded. Click Date grid once to finish the pending comparison."
                                 )
+                        if (
+                            managed
+                            and grid_click
+                            and grid_click.get("visible_dates")
+                            and "not_granted" not in page
+                        ):
+                            dates = grid_click["visible_dates"]
+                            ranges = self.controls.calendar_ranges or {}
+                            if (
+                                ranges.get(grid_click["axis"] + "s")
+                                != f"{dates[0]} to {dates[-1]}"
+                            ):
+                                if time.monotonic() < deadline:
+                                    time.sleep(0.15)
+                                    continue
+                                raise Refused(
+                                    "The visible dates changed after scrolling. Check the grid again."
+                                )
                         if managed and self.controls.calendar_pending:
                             # Keep the requested dates in view while the last
                             # prices paint. Never repeat the physical click.
                             delay = next(grid_delays, None)
                             if delay and time.monotonic() + delay < deadline:
+                                pending_grid = self.controls.calendar
                                 time.sleep(delay)
                                 continue
                             navigation = {
@@ -603,6 +623,15 @@ class AppSession:
                             # Keep the dialog navigable even if the fare service stalls.
                             self.grid_pending = True
                             page["status"] = "loading"
+                            # Keep only fares stable across consecutive reads
+                            # of the visible matrix. Never merge snapshots.
+                            if (
+                                pending_grid
+                                and pending_grid.get("partial")
+                                and pending_grid == self.controls.calendar
+                                and self.controls.calendar_ranges
+                            ):
+                                page["calendar"] = pending_grid
                             if isinstance(self.controls.calendar_ranges, dict):
                                 page["visible_date_ranges"] = (
                                     self.controls.calendar_ranges
@@ -807,7 +836,7 @@ class AppSession:
                         "query": "OK" if selecting else "Scroll",
                     },
                     approval,
-                    settle_grid=not selecting,
+                    grid_click=None if selecting else result,
                 )
             except ComputerError as exc:
                 result["observation_error"] = str(exc)
@@ -822,6 +851,10 @@ class AppSession:
                 elif page.get("calendar"):
                     result.pop("calendar_status")
                     result["calendar"] = page["calendar"]
+                    if page["calendar"].get("partial"):
+                        result["visible_date_ranges"] = page["visible_date_ranges"]
+                        result["app"] = address
+                        result["results"] = page["results"]
                 elif page.get("status") == "loading":
                     result["app"] = address
                     if "visible_date_ranges" in page:

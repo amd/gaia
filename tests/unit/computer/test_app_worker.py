@@ -358,7 +358,18 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "state", ["loading", "ready", "delayed", "unconfirmed", "error", "preview"]
+    "state",
+    [
+        "loading",
+        "ready",
+        "delayed",
+        "unconfirmed",
+        "error",
+        "preview",
+        "partial",
+        "changing",
+        "stale",
+    ],
 )
 def test_grid_click_observes_without_replaying(monkeypatch, state):
     from unittest.mock import Mock
@@ -391,6 +402,26 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
     }
     sleep = Mock()
     monkeypatch.setattr(app_worker.time, "sleep", sleep)
+    if state in {"partial", "changing", "stale"}:
+        session.controls.calendar_pending = True
+        session.controls.calendar = {"partial": True, "visible_pairs": 41}
+        pc.act.return_value.update(
+            axis="departure", visible_dates=[f"Mar {day}" for day in range(6, 13)]
+        )
+        if state == "changing":
+
+            def repaint(delay):
+                session.controls.calendar = {
+                    "partial": True,
+                    "visible_pairs": 41 + sleep.call_count,
+                }
+
+            sleep.side_effect = repaint
+        if state == "stale":
+            session.controls.calendar_ranges["departures"] = "Mar 5 to Mar 11"
+            monkeypatch.setattr(
+                app_worker.time, "monotonic", Mock(side_effect=range(100))
+            )
     if state == "delayed":
         session.controls.calendar_pending = True
 
@@ -433,6 +464,15 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         assert "flight_search" not in pc.find.return_value
     elif state == "error":
         assert "Window closed" in result["observation_error"]
+    elif state == "stale":
+        assert "dates changed" in result["observation_error"]
+        assert "calendar" not in result
+    elif state == "partial":
+        assert pc.find.call_count == 3
+        assert result["calendar"] == {"partial": True, "visible_pairs": 41}
+        assert result["visible_date_ranges"] == session.controls.calendar_ranges
+        assert result["results"][0]["address"] in session.listed
+        assert "calendar_status" not in result
     elif state == "ready":
         sleep.assert_not_called()
         assert result["calendar"]["visible_pairs"] == 49
@@ -558,6 +598,10 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     arrows = dispatch("click", control=grid)
     assert "Already rechecked" in arrows["note"]
     assert "click Scroll right" in arrows["note"]
+    cancel = {"address": "Cancel [live]", "actions": ["click"]}
+    with_cancel = [*arrows["results"], cancel]
+    assert "click Scroll right" in session._pending_note(with_cancel)
+    assert "click Cancel" not in session._pending_note(with_cancel)
     right = arrows["results"][1]["address"]
     pc.act.return_value = {
         "confirmed": False,
@@ -573,6 +617,7 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     }
     shifted = dispatch("click", control=right)
     assert "click Scroll down" in shifted["note"]
+    assert "click Scroll down" in session._pending_note(with_cancel)
     with pytest.raises(app_worker.Refused, match="Already moved"):
         dispatch("click", control=right)
     pc.act.return_value = {
@@ -582,6 +627,7 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     }
     stalled = dispatch("click", control=shifted["results"][0]["address"])
     assert "Both shifts stalled" in stalled["note"]
+    assert ("click Cancel once" in session._pending_note(with_cancel)) == dated
     assert ("Stop and report" in stalled["note"]) == dated
     assert ("open the same route" in stalled["note"]) != dated
     assert pc.act.call_count == 4
