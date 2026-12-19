@@ -757,7 +757,11 @@ void GaiaAgent::registerTools() {
                        visible(s, Shown::Name) == s;
             };
             if (op == "open" || (op == "launch" && target.empty())) {
-                if (!query.empty() && !target.empty() && target != query)
+                // In a dated follow-up the model may repeat the managed window
+                // alongside its site. Keep the route and web checks below.
+                const bool flightWindow = detail::lowerAscii(query) == "google flights" &&
+                    (target == "Managed Chrome" || target == "app:managedchrome");
+                if (!query.empty() && !target.empty() && target != query && !flightWindow)
                     throw std::invalid_argument("Specify one app name in query for open.");
                 const auto& name = query.empty() ? target : query;
                 if (!validName(name) || name.rfind("app:", 0) == 0 || name.find_first_of("*?") != std::string::npos)
@@ -2279,7 +2283,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 namespace {
 
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
-bool desktopLookupRequest(const std::string& request) {
+bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history) {
     if (request.empty() || request.size() > 180) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -2293,6 +2297,24 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
     static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|click)\b)");
+    // A short continuation can refer to the grid without naming Chrome again.
+    // Scope it to the immediately preceding exchange, never the whole session.
+    static const std::regex fareContext(R"(\b(date grid|departure|return flight|fare|those dates|these dates)\b)");
+    if (std::regex_search(text, flightAction) && std::regex_search(text, fareContext) &&
+        !std::regex_search(std::regex_replace(text, compare, ""), mixed)) {
+        for (auto it = history.rbegin(); it != history.rend(); ++it) {
+            if (it->role == MessageRole::USER) {
+                const auto prior = detail::lowerAscii(it->content);
+                if (prior.find("google flights") != std::string::npos && prior.find("chrome") != std::string::npos) return true;
+                break;
+            }
+            for (const auto& call : it->toolCalls) {
+                if (call.name != "pc_app") continue;
+                const auto args = json::parse(call.arguments, nullptr, false);
+                if (args.contains("app") && args.at("app") == "app:managedchrome") return true;
+            }
+        }
+    }
     if (((std::regex_search(text, managed) && std::regex_search(text, starts)) ||
          (std::regex_search(text, flights) && std::regex_search(text, chrome) &&
           std::regex_search(text, flightAction))) &&
@@ -2397,11 +2419,12 @@ void GaiaAgent::onTurnStart() {
     }
     // Re-select after tier and privacy switches. Search can expand this set until the next turn.
     // A user skill with the same name must never be implicitly executed as the built-in guide.
+    const auto priorMessages = history();
     desktopLookup_ = nativeToolSelection() && turnUsesNativeTools() && tools().isEnabled("pc_app") &&
                      options_.skills && skills_ && tools().isEnabled("load_skill") &&
                      skills_->skills().count("computer-use") &&
                      skills_->skills().at("computer-use").root == "agent-bundled" &&
-                     turnResearchBrief_.empty() && desktopLookupRequest(turnRequest()) &&
+                     turnResearchBrief_.empty() && desktopLookupRequest(turnRequest(), priorMessages) &&
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {
@@ -2418,7 +2441,7 @@ void GaiaAgent::onTurnStart() {
                            ? textSizeOf(here)
                            : std::string();
     std::vector<std::string> hostile = hostileNames(foldersInUse());
-    const std::string stated = lastFolderNote(history());
+    const std::string stated = lastFolderNote(priorMessages);
     // A folder with nothing to list still has to take back the listing the chat last stated.
     if (listing.empty() && stated.find(kFolderHolds) != std::string::npos) listing = kNothingListed;
     std::string note;

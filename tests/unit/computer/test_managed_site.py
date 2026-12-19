@@ -185,7 +185,9 @@ def test_flight_search_reads_visible_fields_without_guessing():
         SimpleNamespace(role="button", name="Reload", is_password=False),
         {},
     )
-    assert "Reload" in flight_search(fields + [error, reload_button])["note"]
+    note = flight_search(fields + [error, reload_button])["note"]
+    assert "Reload" in note and "one fresh dated search" in note
+    assert "dates_iso" in note and "If already tried, stop" in note
     assert "note" not in flight_search(fields + [error])
     assert "lowest_listed_round_trip_usd" not in flight_search(fields + [card, error])
     assert flight_search(fields[1:]) is None

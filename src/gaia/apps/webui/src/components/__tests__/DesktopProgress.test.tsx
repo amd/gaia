@@ -35,6 +35,12 @@ it('uses the latest flight observation for a successful group and preserves fail
         lowest_first: ['$58, Jan 24 to Jan 28'] } }) };
     expect(stepsSummary([open, inspect])).toBe('Checked flights');
     expect(stepsSummary([open, inspect, click])).toBe('Checked the date grid');
+    const openedGrid = { ...click, result: 'Done', detail: 'operation: click, app: Managed Chrome, control: Date grid' };
+    const loading = { ...inspect, detail: 'operation: controls, app: Managed Chrome, query: calendar' };
+    const recovered = [open, inspect, openedGrid, loading, inspect, click]
+        .map((row, id) => ({ ...row, id }));
+    expect(stepsSummary(consolidateSteps(recovered, false))).toBe('Checked the date grid');
+    expect(stepsSummary(consolidateSteps([loading], false))).toBe('Inspected controls');
     const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', summary: 'Done',
         success: true, data: { calendar: { lowest_first: ['private'] } } } as StreamEvent);
     expect(JSON.stringify(updates)).not.toContain('private');

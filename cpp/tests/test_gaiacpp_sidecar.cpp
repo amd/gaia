@@ -6680,6 +6680,26 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     ASSERT_EQ(requests.size(), 1u);
     EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
+
+    // Agent UI supplies the history on each request, even in the same session.
+    json chat = {{"session_id", "desktop-grid"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true}};
+    chat["turns"] = json::array({json::array({
+        {{"role", "user"}, {"content", "Open Google Flights in Chrome and compare flexible round trips from Boston to Miami."}},
+        {{"role", "assistant"}, {"content", "Found."}}})});
+    mock().pushResponse(answerReply("Checked."));
+    Turn dates(port_, queryBody("desktop-dates", "Apply those dates and check whether the $58 fare is still available.", chat));
+    ASSERT_TRUE(dates.waitDone()) << dates.describe();
+    EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    mock().pushResponse(answerReply("Done."));
+    Turn mixed(port_, queryBody("desktop-export", "Check the fare and save it to a file.", chat));
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    chat["turns"].push_back(json::array({{{"role", "user"}, {"content", "Check the fare and save it to a file."}},
+                                         {{"role", "assistant"}, {"content", "Done."}}}));
+    mock().pushResponse(answerReply("Which dates?"));
+    Turn unrelated(port_, queryBody("desktop-other", "Apply those dates and check the fare.", chat));
+    ASSERT_TRUE(unrelated.waitDone()) << unrelated.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupUsesServerAdvertisedToolsForCustomModels) {

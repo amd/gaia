@@ -63,6 +63,10 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result);
     if (args.operation === 'controls') {
+        // A pending grid returns navigation controls while prices populate.
+        // Keep those reads with the grid, including in restored chats.
+        if (!search && previous === 'activity.flightGrid' && typeof args.query === 'string'
+            && /^(?:calendar|date grid|scroll(?: right| left| up| down)?)$/i.test(args.query)) return previous;
         if (grid || /"calendar"\s*:/.test(result) || (typeof args.query === 'string'
             && /^[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(args.query))) return 'activity.flightGrid';
         if (args.query === 'Date grid' || search) return 'activity.flightCheck';

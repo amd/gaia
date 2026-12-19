@@ -371,7 +371,9 @@ def flight_search(rows):
         route["results_status"] = "error"
         if reload_visible:
             route["note"] = (
-                "Search failed. Reload button visible. Try it at most once. If already tried, stop. No verified fare."
+                "Search failed. No verified fare. Reload is visible but may repeat the error. "
+                "After applying grid dates, use one fresh dated search with the verified "
+                "route and dates_iso instead. If already tried, stop."
             )
     elif cards:
         route["results_status"] = "loaded"

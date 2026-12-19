@@ -539,9 +539,17 @@ TEST(ComputerUseAgentTest, DatedFlightRequestsRequireWebAndOrderedDates) {
         };
         EXPECT_THROW(validate("JFK to LAX 2027-01-28 2027-01-24"), std::invalid_argument);
         EXPECT_THROW(validate("JFK to LAX 2027-01-24&x"), std::invalid_argument);
+        const auto withWindow = [&](const std::string& app) {
+            return tool->validateArgs.value()("pc_app", {{"operation", "open"}, {"query", "Google Flights"},
+                {"app", app}, {"value", "JFK to LAX 2027-01-24 2027-01-28"}});
+        };
+        EXPECT_THROW(withWindow("Notepad"), std::invalid_argument);
         if (web) {
+            EXPECT_EQ(withWindow("Managed Chrome"), validate("JFK to LAX 2027-01-24 2027-01-28"));
+            EXPECT_EQ(withWindow("app:managedchrome"), withWindow("Managed Chrome"));
             EXPECT_NO_THROW(validate("JFK to LAX 2027-01-24 2027-01-28"));
         } else {
+            EXPECT_THROW(withWindow("Managed Chrome"), std::invalid_argument);
             EXPECT_THROW(validate("JFK to LAX 2027-01-24 2027-01-28"), std::invalid_argument);
         }
     }
