@@ -26,8 +26,8 @@ import sys
 from dataclasses import dataclass
 from typing import Callable, List, Optional, Sequence
 
-#: Set to "1" on everything GAIA's agent starts, and in the desktop app's agent terminal.
-AGENT_SHELL_ENV = "GAIA_AGENT_SHELL"
+# Set to "1" on everything GAIA's agent starts, and in the desktop app's agent terminal.
+from gaia.computer.store import AGENT_SHELL_ENV
 
 #: Programs that are GAIA, by file name without ``.exe``, lower case.
 AGENT_PROCESS_NAMES = (
