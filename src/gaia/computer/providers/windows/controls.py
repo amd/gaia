@@ -1204,7 +1204,17 @@ def _button_child_hit(target, role, name, bounds):
     return (
         target.control_type == BUTTON
         and bool(target.name.strip())
-        and ((role == 0x29 and name == target.name) or (role == 0x28 and not name))
+        # Chrome may expose just the caption ("Done") over a button whose
+        # accessible name also describes the effect. The parent must still
+        # match the complete name, window and rectangle.
+        and (
+            (
+                role == 0x29
+                and bool(name and name.strip())
+                and name in (target.name, target.name.partition(". ")[0])
+            )
+            or (role == 0x28 and not name)
+        )
         and l <= left <= x < left + width <= r
         and t <= top <= y < top + height <= b
     )
@@ -2237,6 +2247,7 @@ class ControlProvider(Provider):
             calendar_prices,
             date_picker,
             flight_dialog_effect,
+            picker_done_effect,
             flight_search,
         )
 
@@ -2246,11 +2257,20 @@ class ControlProvider(Provider):
                 for item, props, _ in ui.walk(hwnd, listing=True, document=True)
                 if not props.get("offscreen") and item.name
             ]
+            if closing_picker:
+                return [], picker_done_effect(ident.name, rows)
             return [item.name for item, _ in rows], (
                 date_picker(rows) if opening_picker else flight_search(rows)
             )
 
         managed = self.managed_site and self.managed_site.owns(hwnd, win.pid(hwnd))
+        closing_picker = (
+            managed
+            and ident.control_type == BUTTON
+            and ident.name.startswith(
+                "Done. Search for round trip flights, departing on "
+            )
+        )
         opening_picker = (
             managed
             and ident.control_type == EDIT
@@ -2275,6 +2295,7 @@ class ControlProvider(Provider):
                 prior_search = prior
         calendar_action = managed and (
             opening_picker
+            or closing_picker
             or previous_axis
             or prior_search
             or ident.name == "Date grid"
@@ -2326,6 +2347,12 @@ class ControlProvider(Provider):
                 except NotFound:
                     # Chrome replaced the document while we were observing it.
                     # Refresh only the read, never send the click twice.
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if closing_picker:
+                    if search:
+                        return search
                     if time.monotonic() >= deadline:
                         break
                     continue

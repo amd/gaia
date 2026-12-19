@@ -125,6 +125,23 @@ def test_managed_button_text_must_match_and_cover_the_hotspot():
     assert not _button_child_hit(button, 0x29, "Date grid", (1077, 781, 110, 18))
 
 
+def test_button_caption_can_precede_a_description():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows.controls import BUTTON, _button_child_hit
+
+    button = SimpleNamespace(
+        control_type=BUTTON,
+        name="Done. Search for round trip flights, departing on January 22, 2027 and returning on January 28, 2027",
+        rect=(1284, 688, 1368, 720),
+        centre=lambda: (1326, 704),
+    )
+    bounds = (1308, 695, 36, 18)
+    assert _button_child_hit(button, 0x29, "Done", bounds)
+    for text in ("", "Do", "Done. Search", "Search", "Cancel"):
+        assert not _button_child_hit(button, 0x29, text, bounds)
+    assert not _button_child_hit(button, 0x29, "Done", (1308, 695, 12, 18))
+
+
 def test_calendar_click_checks_the_actual_result():
     from gaia.computer.providers.windows.managed_site import calendar_effect
 
@@ -176,6 +193,24 @@ def test_flight_search_reads_visible_fields_without_guessing():
         "departure": "Fri, Jan 22",
         "return": "Thu, Jan 28",
     }
+    from gaia.computer.providers.windows.managed_site import picker_done_effect
+
+    done = "Done. Search for round trip flights, departing on January 22, 2027 and returning on January 28, 2027"
+    tracked = fields + [
+        row(
+            "Track prices from Seattle to Las Vegas departing 2027-01-22 and returning 2027-01-28"
+        )
+    ]
+    assert picker_done_effect(done, fields) is None
+    assert picker_done_effect(done, tracked + [row(done)]) is None
+    assert picker_done_effect(done.replace("28", "29"), tracked) is None
+    assert picker_done_effect(done.replace("2027", "2038"), tracked) is None
+    closed = picker_done_effect(done, tracked)
+    assert closed["confirmed"] and closed["picker_closed"] and "Icons" in closed["note"]
+    assert closed["flight_search"]["dates_iso"] == ["2027-01-22", "2027-01-28"]
+    arrow = SimpleNamespace(role="button", name="Next day", is_password=False)
+    assert "note" not in picker_done_effect(done, tracked + [(arrow, {})])
+
     error = row("Oops, something went wrong.")
     card = row("From 58 US dollars round trip total. Nonstop flight")
     card[0].role = "link"

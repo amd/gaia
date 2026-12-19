@@ -450,7 +450,8 @@ class AppSession:
                     )
                 for row in page["results"]:
                     raw = row["address"]
-                    label = " ".join(row.get("name", "").split())[:64]
+                    full_label = " ".join(row.get("name", "").split())
+                    label = full_label[:64]
                     ref = f"{label} [{secrets.token_hex(6)}]"
                     actions = row.get("actions", [])
                     if owner == "managedchrome":
@@ -480,6 +481,8 @@ class AppSession:
                         props = row.get("properties", {})
                         row.clear()
                         row.update(address=ref, actions=actions)
+                        if full_label != label:
+                            row["name"] = full_label[:256]
                         for key in ("value", "selected", "checked", "expanded"):
                             if key in props:
                                 row[key] = props[key]

@@ -580,3 +580,16 @@ def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
     )
     assert result["date_picker"] == picker and "flight_search" not in result
     assert pc.find.call_count == 1
+
+    full = "Done. Search for round trip flights, departing on January 22, 2027 and returning on January 28, 2027"
+    pc.find.return_value = {
+        "results": [{"name": full, "address": "ctl", "actions": ["press", "click"]}]
+    }
+    page = session.dispatch(
+        dict(operation="controls", app="app:managedchrome", query="Done"),
+        PersonApproval("test"),
+    )
+    (button,) = page["results"]
+    assert button["address"].startswith(full[:64] + " [")
+    assert button["name"] == full
+    assert button["actions"] == ["click"]

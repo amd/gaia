@@ -502,6 +502,40 @@ def flight_search(rows):
     return route
 
 
+def picker_done_effect(label, rows):
+    """Verify the picker closed and both dates match its full confirmation label."""
+    if date_picker(rows) or any(item.name == label for item, _ in rows):
+        return None
+    search = flight_search(rows)
+    if not search or search.get("trip") != "Round trip" or not search.get("dates_iso"):
+        return None
+    months = "January February March April May June July August September October November December".split()
+    start, end = [
+        f"{months[day.month - 1]} {day.day}, {day.year}"
+        for day in map(date.fromisoformat, search["dates_iso"])
+    ]
+    if (
+        label
+        != f"Done. Search for round trip flights, departing on {start} and returning on {end}"
+    ):
+        return None
+    result = {"confirmed": True, "picker_closed": True, "flight_search": search}
+    if not any(
+        item.role == "button"
+        and re.search(
+            r"\b(previous|next|earlier|later|arrow|back|forward|increment|decrement)\b",
+            item.name,
+            re.I,
+        )
+        for item, _ in rows
+    ):
+        result["note"] = (
+            "No named date arrows found among the visible buttons. Icons may still be on screen. "
+            "Do not repeat text searches for arrows or infer that icons are absent."
+        )
+    return result
+
+
 def flight_dialog_effect(action, before, current, selected, labels):
     """An applied search can have the right dates and still fail to return fares."""
     if not current or not before or "Dates" in labels:
