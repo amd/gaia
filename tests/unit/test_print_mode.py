@@ -18,6 +18,7 @@ import pytest
 from gaia import print_mode
 from gaia.cli import build_parser
 from gaia.cli import initialize_lemonade_for_agent as _real_initialize
+from gaia.daemon.agent_query import ConsoleRenderer
 
 # ---------------------------------------------------------------------------
 # Argparse wiring
@@ -51,7 +52,7 @@ def test_no_p_leaves_print_prompt_unset(parser):
     assert parser.parse_args([]).print_prompt is None
 
 
-@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("fmt", ["text", "json", "stream-json"])
 def test_output_format_choices(parser, fmt):
     args = parser.parse_args(["-p", "x", "--output-format", fmt])
     assert args.print_output_format == fmt
@@ -190,6 +191,7 @@ def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
         no_web=False,
         no_skills=False,
         yes=False,
+        quiet=False,
     )
 
 
@@ -2850,3 +2852,111 @@ def test_streamed_text_never_reaches_stdout(capsys):
     captured = capsys.readouterr()
     assert captured.out == ""
     assert captured.err == ""
+
+
+def test_quiet_flag_parses_and_defaults_off(parser):
+    assert parser.parse_args(["-p", "x"]).print_quiet is False
+    assert parser.parse_args(["-p", "x", "--quiet"]).print_quiet is True
+
+
+def test_stream_json_step_line_carries_the_step_shape(capsys):
+    """The wrapped execution emits one step line, shaped like gaiacpp's."""
+
+    class Agent:
+        def _execute_tool(self, name, args):
+            return {"status": "success", "echoed": args.get("text", "")}
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    result = agent._execute_tool("echo", {"text": "hello"})
+    assert result == {"status": "success", "echoed": "hello"}
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["schema"] == "gaiacpp.step/1"
+    assert step["kind"] == "tool"
+    assert step["name"] == "echo"
+    assert step["ok"] is True
+    assert step["result_chars"] > 0
+
+
+def test_stream_json_step_line_reports_a_raising_call(capsys):
+    class Agent:
+        def _execute_tool(self, name, args):
+            raise RuntimeError("disk on fire")
+
+    agent = Agent()
+    print_mode._install_step_stream(agent)
+    with pytest.raises(RuntimeError):
+        agent._execute_tool("file_read", {"path": "x"})
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["ok"] is False
+    assert "disk on fire" in step["error"]
+
+
+class _RelayStepRenderer(print_mode._StepLines, ConsoleRenderer):
+    """The mixin over the daemon's real renderer, as the relayed path builds it."""
+
+
+def _relay_renderer():
+    return _RelayStepRenderer(out=io.StringIO(), err=io.StringIO())
+
+
+def test_relay_tool_events_stream_as_step_lines(capsys):
+    """The daemon-relayed path emits one line per tool call, gaiacpp-shaped."""
+    renderer = _relay_renderer()
+    renderer._on_tool_call(
+        {"type": "tool_call", "tool": "bash_execute", "args": {"command": "ls"}}
+    )
+    renderer._on_tool_result(
+        {
+            "type": "tool_result",
+            "tool": "bash_execute",
+            "data": {"status": "success", "files": 3},
+        }
+    )
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["schema"] == "gaiacpp.step/1"
+    assert step["kind"] == "tool"
+    assert step["step"] == 1
+    assert step["name"] == "bash_execute"
+    assert json.loads(step["args"]) == {"command": "ls"}
+    assert step["ok"] is True
+    assert step["result_chars"] > 0
+    assert step["wall_s"] >= 0
+
+
+def test_relay_error_result_carries_the_error(capsys):
+    renderer = _relay_renderer()
+    renderer._on_tool_call({"tool": "file_read", "args": {"path": "missing.txt"}})
+    renderer._on_tool_result(
+        {"tool": "file_read", "data": {"status": "error", "error": "no such file"}}
+    )
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["ok"] is False
+    assert "no such file" in step["error"]
+
+
+def test_relay_result_without_a_call_still_streams(capsys):
+    renderer = _relay_renderer()
+    renderer._on_tool_result({"tool": "orphan", "data": "done"})
+    [line] = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]
+    step = json.loads(line)
+    assert step["name"] == "orphan"
+    assert step["args"] == "{}"
+    assert step["wall_s"] == 0.0
+
+
+def test_quiet_keeps_the_failure_line_on_stderr(stub_env, capsys):
+    _StubAgent.result = {"status": "failed", "result": "partial", "error": "ran out"}
+    assert print_mode.run("q", model="m", quiet=True) == 1
+    captured = capsys.readouterr()
+    assert "❌ gaia -p:" in captured.err
+    assert "ran out" in captured.err
+
+
+def test_quiet_failure_before_the_turn_still_prints_its_reason(capsys):
+    assert print_mode.run("q", time_limit=5, attempts=2, quiet=True) == 2
+    assert "time-limit" in capsys.readouterr().err
