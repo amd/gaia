@@ -545,6 +545,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
             ? args["command"].get<std::string>()
             : "";
     const std::string unchecked = shell ? agent_.shellApprovalNote(command) : "";
+    // After a no to a server's question, no switch answers for the person.
+    const bool personOnly = agent_.toolRegistry().askingPersonOnly();
     auto note = [this](const std::string& line) {
         std::lock_guard<std::mutex> logLock(logMutex_);
         log() << "[gaiacpp] " << line << std::endl;
@@ -553,10 +555,10 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty() && !personOnly) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
-        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if (acceptEdits_ && acceptable && !personOnly) return ToolConfirmResult::ALLOW_ONCE;
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;

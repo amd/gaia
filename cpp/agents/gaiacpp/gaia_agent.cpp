@@ -52,6 +52,9 @@ namespace gaia {
 
 namespace fs = std::filesystem;
 
+// On the card, and in the refusal when nobody can answer one.
+const char kAfterDeclineNote[] = "You declined a change a moment ago, so GAIA is asking before it does this.";
+
 GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {}
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
@@ -59,10 +62,23 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     // An MCP server's question goes to the approval card, and only where a person reads cards.
-    setMcpQuestionPrompt([this](const std::string& prompt, const json& args) {
+    const auto askThePerson = [this](const std::string& prompt, const json& args) {
         if (options_.unattended || (unattendedCheck_ && unattendedCheck_())) return ToolConfirmResult::UNATTENDED;
         return toolRegistry().askPerson(prompt, args);
-    });
+    };
+    setMcpQuestionPrompt(askThePerson);
+    // A no to a server's question is not worked around: until the turn ends, what a switch or a
+    // saved grant would have answered goes back to the person.
+    toolRegistry().setPersonOnlyWindow(
+        [this](const ToolInfo& tool) -> std::string {
+            if (!mcpQuestionDeclinedThisTurn()) return "";
+            if (computerUseOwn_ && tool.mcpServer && *tool.mcpServer == kComputerUseServer &&
+                isComputerUseReadTool(tool.name)) {
+                return "";
+            }
+            return kAfterDeclineNote;
+        },
+        askThePerson);
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
@@ -137,6 +153,26 @@ void GaiaAgent::applyComputerUseTier() {
     }
     computerUseTierNotice_ = !fits && (options_.computerUse || !names.empty()) ? computerUseNeedsLargerModel() : "";
     if (changed) rebuildSystemPrompt();
+}
+
+// Asked for and not there: one tool that only answers stands where the missing ones would be, so
+// a request to change the PC meets "computer use is off" and not a guess at another tool.
+void GaiaAgent::syncComputerUseStatusTool() {
+    const bool wanted = options_.computerUse && !computerUseOffered() && !computerUseNotice().empty();
+    if (wanted == toolRegistry().hasTool(kComputerUseStatusTool)) return;
+    if (!wanted) {
+        toolRegistry().removeTool(kComputerUseStatusTool);
+    } else {
+        ToolInfo info;
+        info.name = kComputerUseStatusTool;
+        info.description = computerUseStatusDescription();
+        info.policy = ToolPolicy::ALLOW;
+        info.callback = [this](const json&) {
+            return json{{"status", "unavailable"}, {"changed", false}, {"message", computerUseNotice()}};
+        };
+        toolRegistry().registerTool(std::move(info));
+    }
+    rebuildSystemPrompt();
 }
 
 bool GaiaAgent::computerUseOffered() const {
@@ -2112,6 +2148,7 @@ void GaiaAgent::onTurnStart() {
         mcpNoticeShown_ = mcpNotice_;
     }
     applyComputerUseTier();
+    syncComputerUseStatusTool();
     // Said once, and again only when it changes (a model switch).
     if (const std::string& notice = computerUseNotice(); notice != computerUseNoticeShown_) {
         if (!notice.empty()) console().printWarning(notice);

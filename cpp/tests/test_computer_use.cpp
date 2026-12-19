@@ -476,6 +476,90 @@ TEST(ComputerUseAgentShellTest, AnMcpServerSeesTheMarkAndGaiasOwnServerDoesNot) 
     EXPECT_TRUE(contains(rig.starts(), "GAIA_COMPUTER_MCP= | GAIA_AGENT_SHELL=1\n")) << rig.starts();
 }
 
+TEST(ComputerUseAgentShellTest, TheSecondShellToolIsGuardedAndMarkedLikeTheFirst) {
+    Rig rig;
+    GaiaAgent::Options o = rig.options(/*computerUse=*/false);
+    o.fullAccess = true;
+    GaiaAgent agent(rig.config(), o);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    // Its command runs until it exits 0: one that looks for the mark succeeds only where the mark is.
+    // The second half is for a PC whose shell is cmd.exe.
+    const char* sees = "env | grep -q \"GAIA_AGENT_.*=1\" || set | findstr GAIA_AGENT_ | findstr \"=1\"";
+    const json r = agent.toolRegistry().executeTool("wait_for_condition", {{"command", sees}, {"timeout", 20}});
+    EXPECT_TRUE(r.value("condition_met", false)) << r.dump().substr(0, 600);
+    for (const char* line : {"gaia computer-use enable --level apps", "gaia \"computer-use\" en^able",
+                             "echo /computer-use | gaia-tui"}) {
+        const json refused = agent.toolRegistry().executeTool("wait_for_condition", {{"command", line}});
+        EXPECT_EQ(refused.value("executed", true), false) << line;
+        EXPECT_TRUE(contains(refused.dump(), "only the user decides")) << line;
+    }
+}
+
+// ---- Asked for and off: one tool that says so ---------------------------------------------------
+
+TEST(ComputerUseStatusToolTest, StandsInWhileComputerUseIsOffAndSaysHowToTurnItOn) {
+    Rig rig("off");
+    rig.mock.pushResponse(answer("Computer use is off."));
+    GaiaAgent agent(rig.config(), rig.options());
+    agent.processQuery("turn on dark mode");
+    ASSERT_TRUE(agent.toolRegistry().hasTool(kComputerUseStatusTool));
+    EXPECT_FALSE(agent.toolRegistry().hasTool(kFind));
+    EXPECT_TRUE(contains(rig.wholeRequest(), kComputerUseStatusTool)) << "the model is offered it";
+    const ToolInfo* tool = agent.toolRegistry().findTool(kComputerUseStatusTool);
+    ASSERT_NE(tool, nullptr);
+    EXPECT_EQ(tool->policy, ToolPolicy::ALLOW) << "it only answers";
+    for (const char* word : {"dark mode", "wallpaper", "volume", "display", "window", "app", "changes nothing"}) {
+        EXPECT_TRUE(contains(tool->description, word)) << word;
+    }
+    const std::string said = agent.toolRegistry().executeTool(kComputerUseStatusTool, json::object()).dump();
+    EXPECT_TRUE(contains(said, "Computer use is off on this PC"));
+    EXPECT_TRUE(contains(said, "Settings under Computer use"));
+}
+
+TEST(ComputerUseStatusToolTest, IsNotThereWithoutTheFlagOrOnceTheToolsAre) {
+    {
+        Rig rig("off");
+        rig.mock.pushResponse(answer("ok"));
+        GaiaAgent agent(rig.config(), rig.options(/*computerUse=*/false));
+        agent.processQuery("turn on dark mode");
+        EXPECT_FALSE(agent.toolRegistry().hasTool(kComputerUseStatusTool));
+        EXPECT_FALSE(contains(rig.wholeRequest(), kComputerUseStatusTool));
+    }
+    Rig rig;
+    rig.mock.pushResponse(answer("ok"));
+    GaiaAgent agent(rig.config(), rig.options());
+    agent.processQuery("turn on dark mode");
+    ASSERT_TRUE(agent.toolRegistry().hasTool(kFind));
+    EXPECT_FALSE(agent.toolRegistry().hasTool(kComputerUseStatusTool));
+}
+
+TEST(ComputerUseStatusToolTest, FollowsTheModelAcrossASwitch) {
+    Rig rig;
+    rig.mock.pushResponse(answer("ok"));
+    rig.mock.pushResponse(answer("ok"));
+    AgentConfig config = rig.config();
+    config.modelId = kCompactModel;
+    GaiaAgent agent(config, rig.options());
+    agent.processQuery("turn on dark mode");
+    ASSERT_TRUE(agent.toolRegistry().hasTool(kComputerUseStatusTool));
+    EXPECT_TRUE(contains(agent.toolRegistry().executeTool(kComputerUseStatusTool, json::object()).dump(),
+                         "needs a larger model"));
+    agent.setModel(kFullModel);
+    agent.processQuery("again");
+    EXPECT_FALSE(agent.toolRegistry().hasTool(kComputerUseStatusTool));
+    EXPECT_TRUE(agent.toolRegistry().hasTool(kFind));
+}
+
+TEST(ComputerUseReadToolTest, OnlyTheLookingVerbsAreReadOnly) {
+    for (const char* tool : {"pc_find", "pc_get", "pc_wait", "pc_look", "pc_save"}) {
+        EXPECT_TRUE(isComputerUseReadTool(std::string("mcp_gaia-computer_") + tool)) << tool;
+    }
+    for (const char* tool : {"pc_set", "pc_act", "pc_batch", "pc_restore", "request_app_access"}) {
+        EXPECT_FALSE(isComputerUseReadTool(std::string("mcp_gaia-computer_") + tool)) << tool;
+    }
+    EXPECT_FALSE(isComputerUseReadTool("mcp_other_pc_find"));
+}
+
 // ---- A tool list may name a tool that is not here yet ------------------------------------------
 
 TEST(ComputerUseLaunchListTest, NamingAComputerUseToolOnACompactModelIsNotATypo) {

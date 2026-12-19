@@ -146,6 +146,14 @@ MIRRORS = [
         lambda: computer_names.TOOL_NAMES + ("request_app_access",),
     ),
     Mirror(
+        "computer use: the built-in server's tools that only look",
+        "cpp/agents/gaiacpp/computer_use.cpp",
+        r"kReadTools\[\] = \{(.*?)\};",
+        string_set,
+        "gaia.computer.names.READ_ONLY_TOOLS",
+        lambda: computer_names.READ_ONLY_TOOLS,
+    ),
+    Mirror(
         "computer use: what the shell guard says",
         "cpp/src/security.cpp",
         r"touchesSavedLevel\(command\) \?(" + _C_LITERALS + r")",
