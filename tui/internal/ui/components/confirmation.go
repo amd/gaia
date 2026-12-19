@@ -194,6 +194,7 @@ var actionTitles = map[string]string{
 	"read_clipboard":       "Read your clipboard?",
 	"write_clipboard":      "Replace your clipboard?",
 	"list_windows":         "List your open windows?",
+	"pc_app":               "Allow desktop control?",
 	"open_url":             "Open this page in your browser?",
 	"search_documentation": "Search documentation online?",
 	"allow_path_access":    "Allow access to this location?",

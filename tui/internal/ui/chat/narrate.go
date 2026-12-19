@@ -306,6 +306,23 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 		if data["calendar_status"] == "loading" || data["status"] == "loading" {
 			return "Waiting for calendar prices"
 		}
+		if calendar, ok := data["calendar"].(map[string]interface{}); ok {
+			prices, _ := calendar["lowest_first"].([]interface{})
+			if len(prices) == 1 {
+				return "Read one date pair"
+			}
+			if len(prices) > 1 {
+				return fmt.Sprintf("Read %d date pairs", len(prices))
+			}
+		}
+		if search, ok := data["flight_search"].(map[string]interface{}); ok {
+			switch search["results_status"] {
+			case "error":
+				return "Flight results didn't load"
+			case "loaded":
+				return "Flight results loaded"
+			}
+		}
 		return ""
 	}
 	return shortenPaths(resultDetail(e))

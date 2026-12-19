@@ -100,7 +100,9 @@ type fileChange struct {
 	Shared int
 }
 
-// Desktop labels come from the operation and known app IDs only. Control
+var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
+
+// Desktop labels come from known app IDs and a fixed vocabulary. Control
 // references, window titles, text being entered and raw tool payloads stay out.
 func desktopCall(args json.RawMessage) callInfo {
 	target := strings.TrimPrefix(strings.ToLower(argValue(args, "app")), "app:")
@@ -125,14 +127,31 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Category = "desktop"
 		}
 		info.Derived = "Read " + app
+		if (target == "managedchrome" || target == "managed chrome") && argValue(args, "query") == "Date grid" {
+			info.Derived = "Check the date grid"
+		}
 	case "open", "launch":
 		info.Derived = "Open desktop app"
+		if argValue(args, "query") == "Google Flights" {
+			info.Derived = "Open Google Flights"
+		}
 	case "type":
 		info.Derived = "Enter text"
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
 		info.Derived = strings.ToUpper(op[:1]) + op[1:] + " control"
 		if app != "" {
 			info.Derived += " in " + app
+		}
+		if op == "click" && (target == "managedchrome" || target == "managed chrome") {
+			label := desktopRef.ReplaceAllString(argValue(args, "control"), "")
+			switch label {
+			case "Date grid":
+				info.Derived = "Open the date grid"
+			case "Scroll right", "Scroll left", "Scroll down", "Scroll up":
+				info.Derived = label + " in Chrome"
+			case "OK", "Cancel", "Reload":
+				info.Derived = "Click " + label + " in Chrome"
+			}
 		}
 	default:
 		info.Derived = "Use desktop apps"
