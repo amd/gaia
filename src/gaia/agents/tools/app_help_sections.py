@@ -1278,7 +1278,7 @@ SECTIONS = (
     (
         "agent_ui",
         "The desktop app › The tray icon › Linux desktops with no tray icons (stock GNOME)",
-        "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\nwindow minimizes GAIA instead. Click GAIA in the\ndock to bring it back, or in the Activities overview where no dock is on screen\n(Fedora). To quit, right-click it there and choose Quit. **Start in\nthe tray** stays off there, because there's no tray to open the window from.\nNo extension is needed. GAIA doesn't appear under GNOME's **Background Apps**:\nthat list shows Flatpak apps only.",
+        "On a Linux desktop that shows no tray icons, such as stock GNOME, closing the\nwindow minimizes GAIA instead. Click GAIA in the\ndock to bring it back, or in the Activities overview where no dock is on screen\n(Fedora). To quit, right-click it there and choose Quit. **Start in\nthe tray** stays off there, because there's no tray to open the window from.\nNo extension is needed. The AppImage and `.deb` don't appear under GNOME's\n**Background Apps**: that list shows Flatpak apps only.\n\nThe Flatpak does. On GNOME 44 or newer, closing its window hides\nGAIA and leaves it under **Background Apps** in the system menu, where you can\nquit it. Open GAIA again from your apps to bring the window back, and **Start in\nthe background** opens it that way at every launch.",
     ),
     (
         "agent_ui",
