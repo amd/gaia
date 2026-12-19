@@ -219,8 +219,11 @@ std::optional<SummaryParts> readSummary(const std::string& content) {
 
 std::string userWords(const std::string& content) {
     std::string text = withoutSummary(content);
+    // frameTurnContext puts the note last; chats saved before it led with the note instead.
+    const size_t trailing = text.rfind("\n\n[GAIA Memory Context");
+    if (trailing != std::string::npos && detail::endsWith(text, "\n[End GAIA Memory Context]")) text.erase(trailing);
     if (detail::startsWith(text, kMemoryHeader)) {
-        // The footer ends in "]\n\n" whichever form frameTurnContext wrote.
+        // The footer ends in "]\n\n" in both of the older forms.
         const size_t end = text.find("]\n\n", text.find("\n[End GAIA Memory Context"));
         if (text.find("\n[End GAIA Memory Context") != std::string::npos && end != std::string::npos) {
             text.erase(0, end + 3);

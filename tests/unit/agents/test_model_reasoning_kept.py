@@ -324,6 +324,48 @@ def test_only_the_first_close_tag_can_be_lone():
     assert split_reasoning(reply) == ("Close it with </think> when done.", "Plan.")
 
 
+@pytest.mark.parametrize(
+    "reply, answer, reasoning",
+    [
+        pytest.param(
+            "Wrap it like this: <think>example reasoning</think> and the client "
+            "hides it.",
+            "Wrap it like this: <think>example reasoning</think> and the client "
+            "hides it.",
+            None,
+            id="quoted-block",
+        ),
+        pytest.param(
+            "<think>Plan.</think>Done. <think>Second thought.</think> Bye.",
+            "Done. <think>Second thought.</think> Bye.",
+            "Plan.",
+            id="block-after-answer-text",
+        ),
+        pytest.param(
+            "\n<think>A.</think>\n<think>B.</think>\nHello.",
+            "Hello.",
+            "A.\n\nB.",
+            id="consecutive-leading-blocks",
+        ),
+        pytest.param(
+            "<think>A.</think><think>B, then",
+            "",
+            "A.\n\nB, then",
+            id="leading-block-then-cut-off",
+        ),
+    ],
+)
+def test_split_reasoning_agrees_with_the_stream_filter(reply, answer, reasoning):
+    # Only blocks the reply opens with are reasoning; later tags are prose.
+    from gaia.llm.reasoning import ReasoningStreamFilter
+
+    streamed = ReasoningStreamFilter()
+    shown = "".join(streamed.feed(c) for c in reply) + streamed.flush()
+
+    assert split_reasoning(reply) == (answer, reasoning)
+    assert shown.strip() == answer
+
+
 def _stub_stream(agent, *replies):
     """Same contract as ``_stub_chat``, but over the streaming branch.
 

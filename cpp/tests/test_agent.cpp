@@ -519,6 +519,29 @@ TEST(AgentTest, RequestCancelClearsPendingFollowups) {
     EXPECT_EQ(agent.pendingFollowupCount(), 0u);
 }
 
+TEST(AgentTest, AStoppedTurnDoesNotCancelRequestsMadeAfterIt) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true}]})");
+    mock.setModelsDelayMs(500);  // longer than the client's 100 ms cancel poll
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+
+    MockAgent agent(mockLoopConfig(mock, 5));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("work"); });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    agent.requestCancel();
+    EXPECT_TRUE(agent.isCancelled());
+    release.set_value();
+    ASSERT_EQ(fut.get()["status"], "cancelled");
+
+    EXPECT_FALSE(agent.isCancelled()) << "the stop was the turn's";
+    const json models = agent.lemonade().listModels(true);
+    EXPECT_EQ(models["data"][0]["id"], "mock-model");
+
+    agent.requestCancel();  // with no turn running there is nothing to stop
+    EXPECT_NO_THROW(agent.lemonade().listModels(true));
+}
+
 TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     bench::MockLlmServer mock;
     std::promise<void> release;

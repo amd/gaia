@@ -811,11 +811,13 @@ TEST_F(GaiacppSidecar, PlainQueryStreamsTokensThenFinalWithUsage) {
 // The app sets the reply limit itself, so its user is never told to pass --max-tokens.
 TEST_F(GaiacppSidecar, AReplyThatRunsOutWhileReasoningNamesSomethingAnAppUserCanDo) {
     mock().enableSseStreaming(true);
-    mock().pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
-                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
-                                                                  {"finish_reason", "length"}}})}}
-                                           .dump() +
-                              "\n\ndata: [DONE]\n\n");
+    const std::string thought = "data: " + json{{"choices", json::array({{{"index", 0},
+                                                                          {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                          {"finish_reason", "length"}}})}}
+                                                   .dump() +
+                                "\n\ndata: [DONE]\n\n";
+    mock().pushSseStream(thought);
+    mock().pushSseStream(thought);  // once more without thinking, which runs out too
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     Turn t(port_, queryBody("run-limit", "refactor everything", {{"session_id", "chat-limit"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
@@ -825,9 +827,19 @@ TEST_F(GaiacppSidecar, AReplyThatRunsOutWhileReasoningNamesSomethingAnAppUserCan
     EXPECT_TRUE(final.value("failed", false)) << t.describe();
     const std::string answer = final.value("answer", "");
     EXPECT_NE(answer.find("reply limit of"), std::string::npos) << answer;
-    EXPECT_NE(answer.find("Break the request into smaller steps"), std::string::npos) << answer;
+    // A one-line request has no steps to break into: it is one to rephrase (#10937).
+    EXPECT_NE(answer.find("couldn't make sense of that message"), std::string::npos) << answer;
+    EXPECT_NE(answer.find("Try rephrasing it."), std::string::npos) << answer;
+    EXPECT_EQ(answer.find("smaller steps"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("--max-tokens"), std::string::npos) << answer;
     EXPECT_EQ(answer.find("LLM error"), std::string::npos) << answer;
+    EXPECT_EQ(mock().requestCount(), 2) << "one retry without thinking, then the turn ends";
+    bool retrying = false;
+    for (const auto& e : events) {
+        retrying = retrying || (e.value("type", "") == "status" &&
+                                e.value("message", "") == "Trying again without extended reasoning");
+    }
+    EXPECT_TRUE(retrying) << "the user was not told about the retry: " << t.describe();
     bool progress = false;
     for (const auto& e : events) {
         progress = progress || (e.value("type", "") == "status" && e.value("phase", "") == "reasoning" &&
@@ -976,6 +988,40 @@ TEST_F(GaiacppSidecar, AFileBeingWrittenStreamsAsADraftNamingItsFile) {
     for (const auto& e : t.events()) {
         if (e.value("type", "") == "tool_result") EXPECT_EQ(e["data"].value("path", ""), target.string());
     }
+}
+
+// An appending write's draft is marked, so the pane can show it as added text.
+TEST_F(GaiacppSidecar, AnAppendingFileWriteDraftSaysItIsAnAppend) {
+    const fs::path target = work_ / "plan.md";
+    std::string head = json{{"path", target.string()}, {"append", true}}.dump();
+    head.pop_back();
+    const auto chunk = [](const json& delta) {
+        return "data: " + json{{"choices", json::array({{{"index", 0}, {"delta", delta}}})}}.dump() + "\n\n";
+    };
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"id", "c2"}, {"type", "function"},
+                                            {"function", {{"name", "file_write"}, {"arguments", head}}}}})}}) +
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(,"content":"# Plan\n\nFir)"}}}}})}}) +
+        chunk({{"tool_calls", json::array({{{"index", 0}, {"function", {{"arguments", R"(st stop.\n"})"}}}}})}}) +
+        "data: [DONE]\n\n");
+    mock().pushSseStream(chunk({{"content", "Saved the plan."}}) + "data: [DONE]\n\n");
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+
+    Turn t(port_, queryBody("run-draft-append", "add to the plan",
+                            {{"session_id", "chat-draft-append"}, {"allowed_paths", json::array({work_.string()})}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    const int draftAt = indexOf(t.events(), "draft");
+    ASSERT_GE(draftAt, 0) << "no draft before the approval card: " << t.describe();
+    const json draft = t.events()[static_cast<size_t>(draftAt)];
+    EXPECT_EQ(draft.value("append", false), true) << draft.dump();
+    EXPECT_EQ(draft.value("text", ""), "# Plan\n\nFir");
+    EXPECT_EQ(draft.value("target", ""), target.string());
+
+    auto r = decideFor("run-draft-append", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(r && r->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
 }
 
 TEST_F(GaiacppSidecar, TheHelperSettingReachesAChatsAgent) {
@@ -2955,9 +3001,9 @@ TEST_F(GaiacppSidecar, AlwaysAllowingChangesInAnOutsideFolderOpensItForNewFilesO
 }
 
 // GAIA_AUTO_APPROVE_TOOLS, as the gaia_* eval lanes start the sidecar: a write in the chat's folder
-// runs with no card, a command that changes things is refused with no card, and a folder outside
-// is still put to the person, whose no holds. The Python agent does the same.
-TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutside) {
+// and a command that changes things run with no card, and a folder outside is still put to the
+// person, whose no holds.
+TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsAndTheShellButNotAFolderOutside) {
     const fs::path inside = work_ / "pre-approved.txt";
     const fs::path outside = root_ / "outside" / "leak.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(inside, "written")));
@@ -2979,11 +3025,12 @@ TEST_F(GaiacppSidecar, AutoApproveToolsAnswersCardsButNotTheShellOrAFolderOutsid
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     EXPECT_EQ(countOf(events, "needs_confirmation"), 1) << t.describe();
     EXPECT_EQ(readFile(inside), "written");
-    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
+    EXPECT_TRUE(fs::is_directory(work_ / "made")) << "mkdir did not run under pre-approval: " << t.describe();
     EXPECT_FALSE(fs::exists(outside)) << "a folder outside was granted";
     const auto sent = modelRequests();
     ASSERT_EQ(sent.size(), 4u);
-    EXPECT_NE(sent[2]["messages"].dump().find("Nobody said no"), std::string::npos) << sent[2]["messages"].dump();
+    EXPECT_EQ(sent[2]["messages"].dump().find("safe to run unattended"), std::string::npos)
+        << sent[2]["messages"].dump();
 }
 
 // An unanswered card refuses the call once its wait runs out, and says so: nobody approved it.
@@ -4608,19 +4655,20 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillRefusesAPathOutsideAndNamesFullAccess
     EXPECT_EQ(t.raw().find("outside secret 4471"), std::string::npos);
 }
 
-// Skipping approvals keeps the folders: a program file GAIA can't look inside could leave them, so
-// it is not run unasked, and the refusal names --full-access. A checked command inside still runs.
-TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
+// The caller's yes covers a program file GAIA can't look inside: with nobody to ask it runs, where
+// it used to end the run. A checked command inside still runs.
+TEST_F(GaiacppSidecar, SkipPermissionsRunsACommandGaiaCantCheck) {
     const bool posix = !gaia::BashTools::detectShell().empty();
-    const fs::path made = root_ / "outside" / "made.txt";
+    const fs::path made = work_ / "made.txt";
     if (posix) {
-        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > ../outside/made.txt\n";
+        std::ofstream(work_ / "mk.sh", std::ios::binary) << "#!/bin/sh\necho x > made.txt\n";
         std::error_code ec;
         fs::permissions(work_ / "mk.sh", fs::perms::owner_all, fs::perm_options::add, ec);
     } else {
-        std::ofstream(work_ / "mk.cmd") << "@echo x> ..\\outside\\made.txt\r\n";
+        std::ofstream(work_ / "mk.cmd") << "@echo x> made.txt\r\n";
     }
     mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "./mk.sh" : "mk.cmd"}}));
+    mock().pushResponse(answerReply("Ran it."));
     mock().pushResponse(toolReply("bash_execute", {{"command", posix ? "cat note.txt" : "type note.txt"}}));
     mock().pushResponse(answerReply("Read it."));
     ASSERT_NO_FATAL_FAILURE(startSidecar());
@@ -4634,12 +4682,10 @@ TEST_F(GaiacppSidecar, SkipPermissionsStillHoldsACommandGaiaCantCheck) {
         ASSERT_TRUE(t.waitDone(seconds(30))) << t.describe();
         const auto final = t.waitType("final");
         ASSERT_TRUE(final) << t.describe();
-        EXPECT_EQ((*final)["failed"], true) << t.describe();
-        const std::string answer = (*final)["answer"].get<std::string>();
-        EXPECT_NE(answer.find("--full-access"), std::string::npos) << answer;
-        EXPECT_NE(answer.find("can't check where that command reads or writes"), std::string::npos) << answer;
+        EXPECT_FALSE(final->value("failed", false)) << t.describe();
+        EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1) << t.describe();
     }
-    EXPECT_FALSE(fs::exists(made)) << "a program GAIA can't check ran unasked";
+    EXPECT_TRUE(fs::exists(made)) << "skip_permissions did not run a program GAIA can't check";
 
     Turn inside(port_, queryBody("run-skip-checked", "read the note", extra));
     ASSERT_TRUE(inside.waitDone(seconds(30))) << inside.describe();
@@ -4880,6 +4926,139 @@ TEST_F(GaiacppSidecar, AttachedDocumentAppearsInSystemPromptAsIndexed) {
     EXPECT_NE(system.find("Indexed documents"), std::string::npos) << system;
     EXPECT_NE(system.find("quarterly_report.txt"), std::string::npos) << system;
     EXPECT_NE(system.find("query_documents"), std::string::npos) << system;
+}
+
+TEST_F(GaiacppSidecar, AppChatWithNothingAttachedSaysToAttachALibraryDocumentNotSearchTheDisk) {
+    mock().pushResponse(answerReply("It isn't attached to this chat."));
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string question =
+        "In my document library, orders_big.csv has one order from Quito. What item code does that order have?";
+
+    Turn app(port_, queryBody("run-library-app", question,
+                              {{"session_id", "chat-library-app"}, {"surface", "agent_ui"},
+                               {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-library-cli", "hello", {{"session_id", "chat-library-cli"}, {"surface", "cli"},
+                                                           {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 2u);
+    const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(appSystem.find("Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("isn't attached to this chat"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("Documents in the sidebar"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("Don't search the disk"), std::string::npos) << appSystem;
+    const std::string cliSystem = reqs[1]["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
+}
+
+// The Agent UI's request for a chat with nothing attached: it works in GAIA's folder named "documents",
+// which a model asked about the "document library" took for the library and reported empty.
+TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldItIsNotTheLibrary) {
+    const fs::path documents = root_ / "home" / "documents";
+    fs::create_directories(documents);
+    const auto lookThere = [&] {
+        mock().pushResponse(toolReply("file_search", {{"pattern", "*"}, {"path", documents.string()}}));
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls -la \"" + documents.generic_string() + "\""}}));
+        // A bare listing names no folder; the shell already works there.
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls"}}));
+        mock().pushResponse(answerReply("It isn't attached to this chat."));
+    };
+    lookThere();
+    lookThere();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const std::string question = "What does the document in my document library say?";
+    const auto chat = [&](const std::string& id, const std::string& surface) {
+        return json{{"session_id", id},
+                    {"surface", surface},
+                    {"documents", json::array()},
+                    {"working_directory", documents.string()},
+                    {"allowed_paths", json::array({documents.string()})}};
+    };
+    Turn app(port_, queryBody("run-library-folder-app", question, chat("chat-library-folder-app", "agent_ui")));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-library-folder-cli", question, chat("chat-library-folder-cli", "cli")));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 8u);
+    // Tool results come back in the messages after the system prompt, as tool or user turns.
+    const auto notesAfterSystem = [](const json& req) {
+        size_t n = 0;
+        for (size_t i = 1; i < req["messages"].size(); ++i) {
+            const auto& m = req["messages"][i];
+            if (!m.contains("content") || !m["content"].is_string()) continue;
+            const std::string text = m["content"].get<std::string>();
+            for (size_t at = text.find("not the user's Document library"); at != std::string::npos;
+                 at = text.find("not the user's Document library", at + 1)) {
+                ++n;
+            }
+        }
+        return n;
+    };
+    const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(appSystem.find("it is not the user's Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("not a folder"), std::string::npos) << appSystem;
+    EXPECT_EQ(notesAfterSystem(reqs[3]), 3u) << "the file search and both listings say so: " << reqs[3].dump();
+
+    const std::string cliSystem = reqs[4]["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
+    EXPECT_EQ(notesAfterSystem(reqs[7]), 0u) << reqs[7].dump();
+}
+
+// rc15, Agent UI, nothing attached: list_indexed_documents came back empty and the model answered with two
+// invented books as the library's contents.
+TEST_F(GaiacppSidecar, AppChatWithAnEmptyDocumentListingCannotInventLibraryDocuments) {
+    const std::string invented =
+        "Your document library is not empty. There are 2 documents in it:\n- The Silent Harbor\n- Echoes of Ash";
+    const std::string honest =
+        "No documents are attached to this chat. I can't see your Document library from here; you can attach "
+        "one from Documents in the sidebar.";
+    mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+    mock().pushResponse(answerReply(invented));
+    mock().pushResponse(answerReply(honest));
+    mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+    mock().pushResponse(answerReply(invented));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string question = "Is my document library empty? Check it for me.";
+    const auto chat = [&](const std::string& id, const std::string& surface) {
+        return json{{"session_id", id},
+                    {"surface", surface},
+                    {"documents", json::array()},
+                    {"allowed_paths", json::array({work_.string()})}};
+    };
+    Turn app(port_, queryBody("run-empty-index-app", question, chat("chat-empty-index-app", "agent_ui")));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-empty-index-cli", question, chat("chat-empty-index-cli", "cli")));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 5u);
+    const auto said = [](const json& req, const std::string& text) {
+        for (size_t i = 1; i < req["messages"].size(); ++i) {
+            const auto& m = req["messages"][i];
+            if (m.contains("content") && m["content"].is_string() &&
+                m["content"].get<std::string>().find(text) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(said(reqs[1], "No documents are attached to or indexed in this chat")) << reqs[1].dump();
+    EXPECT_TRUE(said(reqs[1], "says nothing about the user's Document library")) << reqs[1].dump();
+    EXPECT_TRUE(said(reqs[2], "list_indexed_documents found none in this chat")) << reqs[2].dump();
+    EXPECT_EQ(app.events().back().value("answer", ""), honest) << app.describe();
+
+    // A terminal chat has no Document library: its listing and answer go through as before.
+    EXPECT_FALSE(said(reqs[4], "Document library")) << reqs[4].dump();
+    EXPECT_EQ(cli.events().back().value("answer", ""), invented) << cli.describe();
 }
 
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {
@@ -5989,6 +6168,35 @@ TEST_F(GaiacppSidecar, UnattendedGoalTickCallsSetLoopStateOverSseWithoutConfirma
     EXPECT_TRUE(sawCall) << t.describe();
     EXPECT_TRUE(sawResult) << t.describe();
     EXPECT_FALSE(events.back().value("failed", false)) << events.back().dump();
+}
+
+// #10965: a multi-step ask shows its step list in the Agent UI, with no tool row for keeping it.
+TEST_F(GaiacppSidecar, AMultiStepAskSendsItsStepListAndNoPlanToolRow) {
+    const json stages = {{"stages", json::array({"Gather prices", "Compare trends", "Give verdict"})}};
+    mock().pushResponse(json{{"choices", json::array({{{"message", {{"content", stages.dump()}}}}})}}.dump());
+    mock().pushResponse(
+        json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", "I can't look up prices here."}}}}})}}
+            .dump());
+    // Gemma is a native tool caller, so the stage check runs before its first reply.
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}));
+
+    Turn t(port_, queryBody("run-steps", "Look up ETH price and compare its trend to SOL, then give a verdict.",
+                            {{"surface", "agent_ui"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_EQ(t.status(), 200) << t.describe();
+    const auto events = t.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+
+    json plan;
+    for (const auto& ev : events) {
+        EXPECT_FALSE(ev.value("tool", "") == "update_plan") << "the step list is not a tool row: " << ev.dump();
+        if (plan.is_null() && ev["type"] == "status" && ev.contains("plan")) plan = ev["plan"];
+    }
+    ASSERT_TRUE(plan.is_object()) << "no step list: " << t.describe();
+    EXPECT_EQ(plan, (json{{"steps", json::array({{{"description", "Gather prices"}},
+                                                  {{"description", "Compare trends"}},
+                                                  {{"description", "Give verdict"}}})},
+                          {"current_step", 0}}));
 }
 
 TEST_F(GaiacppSidecar, ChatTurnSetLoopStateIsRefusedBecauseNoGoalIsRunning) {

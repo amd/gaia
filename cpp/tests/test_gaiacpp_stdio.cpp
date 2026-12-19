@@ -230,12 +230,11 @@ std::string toolCall(const std::string& name, const json& args) {
 
 std::string answer(const std::string& text) { return reply({{"role", "assistant"}, {"content", text}}); }
 
-// A user message as the user typed it: the turn's time goes ahead of it, fenced off.
+// A user message as the user typed it: the turn's time follows it, fenced off.
 std::string typed(const json& content) {
     const std::string text = content.get<std::string>();
-    const std::string fence = "the rest of this message is from the user]\n\n";
-    const size_t at = text.find(fence);
-    return at == std::string::npos ? text : text.substr(at + fence.size());
+    const size_t at = text.rfind("\n\n[GAIA Memory Context");
+    return at == std::string::npos ? text : text.substr(0, at);
 }
 
 // A folder link at `link` to `target`, which may not exist. A junction on Windows: it needs no privilege.
@@ -338,7 +337,11 @@ public:
             loaded_.store(true);
             res.set_content(bench::kLoadOk, "application/json");
         });
-        server_.Post("/api/v1/chat/completions", [this](const httplib::Request&, httplib::Response& res) {
+        server_.Post("/api/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
+            if (bench::isStageCheck(req.body)) {
+                res.set_content(bench::kSimpleStageCheck, "application/json");
+                return;
+            }
             res.set_chunked_content_provider("text/event-stream", [this](size_t, httplib::DataSink& sink) {
                 if (sent_ >= 6000) {
                     sink.done();
@@ -787,11 +790,13 @@ TEST_F(GaiacppStdio, AnswerCheckRetractsStreamedDraftWithoutLeakingReviewPrompt)
 // flag the terminal UI's user cannot pass.
 TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer) {
     mock_.enableSseStreaming(true);
-    mock_.pushSseStream("data: " + json{{"choices", json::array({{{"index", 0},
-                                                                  {"delta", {{"reasoning_content", "thinking for a long time"}}},
-                                                                  {"finish_reason", "length"}}})}}
-                                           .dump() +
-                              "\n\ndata: [DONE]\n\n");
+    const std::string thought = "data: " + json{{"choices", json::array({{{"index", 0},
+                                                                          {"delta", {{"reasoning_content", "thinking for a long time"}}},
+                                                                          {"finish_reason", "length"}}})}}
+                                                   .dump() +
+                                "\n\ndata: [DONE]\n\n";
+    mock_.pushSseStream(thought);
+    mock_.pushSseStream(thought);  // once more without thinking, which runs out too
     Start s;
     s.streaming = true;
     start(s);
@@ -801,9 +806,20 @@ TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer)
     EXPECT_EQ(terminal["type"], "final") << terminal.dump();
     const std::string answer = terminal.value("answer", "");
     EXPECT_NE(answer.find("reply limit of"), std::string::npos) << terminal.dump();
-    EXPECT_NE(answer.find("Break the request into smaller steps"), std::string::npos) << terminal.dump();
+    // A one-line request has no steps to break into: it is one to rephrase (#10937).
+    EXPECT_NE(answer.find("couldn't make sense of that message"), std::string::npos) << terminal.dump();
+    EXPECT_NE(answer.find("Try rephrasing it."), std::string::npos) << terminal.dump();
+    EXPECT_EQ(answer.find("smaller steps"), std::string::npos) << terminal.dump();
     EXPECT_EQ(terminal.dump().find("--max-tokens"), std::string::npos) << terminal.dump();
     EXPECT_EQ(terminal.dump().find("did not answer"), std::string::npos) << terminal.dump();
+    EXPECT_EQ(mock_.requestCount(), 2) << "one retry without thinking, then the turn ends";
+    EXPECT_EQ(json::parse(mock_.receivedBodies()[1])["chat_template_kwargs"], (json{{"enable_thinking", false}}));
+    bool retrying = false;
+    for (const auto& e : events()) {
+        retrying = retrying || (e.value("type", "") == "status" &&
+                                e.value("message", "") == "Trying again without extended reasoning");
+    }
+    EXPECT_TRUE(retrying) << "the user was not told about the retry";
     // While it reasoned, the terminal UI was told so: how much, never what.
     bool progress = false;
     for (const auto& e : events()) {
@@ -1559,15 +1575,12 @@ TEST_F(GaiacppStdio, FullAccessAtLaunchSkipsPrompts) {
     EXPECT_EQ(count("needs_confirmation"), 0u);
 }
 
-// GAIA_AUTO_APPROVE_TOOLS: a write runs with no prompt and a command that changes things is refused
-// with none, until full access, which goes further, is turned on.
-TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsButKeepsTheShellReadOnly) {
+// GAIA_AUTO_APPROVE_TOOLS: a write and a command that changes things both run with no prompt.
+TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsForWritesAndTheShell) {
     const fs::path out = work_ / "pre-approved.txt";
     mock_.pushResponse(toolCall("file_write", {{"path", out.string()}, {"content", "hi"}}));
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
     mock_.pushResponse(answer("Wrote it."));
-    mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
-    mock_.pushResponse(answer("Made it."));
     Start s;
     s.shell = true;
     s.preApproveTools = true;
@@ -1575,13 +1588,7 @@ TEST_F(GaiacppStdio, AutoApproveToolsSkipsPromptsButKeepsTheShellReadOnly) {
     ask("write it");
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_TRUE(fs::exists(out));
-    EXPECT_FALSE(fs::exists(work_ / "made")) << "mkdir ran under pre-approval";
-    EXPECT_EQ(count("needs_confirmation"), 0u);
-
-    control({{"gaia_control", "full_access"}, {"enabled", true}});
-    ask("make the folder");
-    ASSERT_TRUE(waitTerminal(2).is_object());
-    EXPECT_TRUE(fs::exists(work_ / "made")) << "full access runs it";
+    EXPECT_TRUE(fs::is_directory(work_ / "made")) << "mkdir did not run under pre-approval";
     EXPECT_EQ(count("needs_confirmation"), 0u);
 }
 
@@ -2023,6 +2030,42 @@ TEST_F(GaiacppStdio, ARequestCancelledDuringAModelCallIsNotPendingOnTheNextTurn)
     EXPECT_EQ(stopped.substr(stopped.size() - kStopNote.size()), kStopNote) << stopped;
     EXPECT_EQ(messages[3]["role"], "user");
     EXPECT_EQ(typed(messages[3]["content"]), "what is 2 + 2?");
+}
+
+// A stopped turn's cancel used to stay set until the next turn, so /model failed with
+// "was cancelled before the server answered" until a normal message had run.
+TEST_F(GaiacppStdio, ACommandAfterAStoppedTurnReachesTheModelServer) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"other-model","downloaded":true,"labels":["chat"]}]})");
+    mock_.setModelsDelayMs(500);  // longer than the client's 100 ms cancel poll
+    Release release;
+    mock_.holdNextResponse(release.promise.get_future().share());
+    start();
+    ask("write a long essay about rivers");
+    ASSERT_TRUE(waitRequests(mock_, 1));
+    control({{"gaia_control", "cancel"}});
+    ASSERT_TRUE(logBuf_.waitForText("stopping the running turn"));
+    release.now();
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    ask("/model");
+    const json list = waitTerminal(2);
+    ASSERT_TRUE(list.is_object());
+    EXPECT_EQ(list["type"], "final") << list.dump();
+    EXPECT_NE(list["answer"].get<std::string>().find("`other-model`"), std::string::npos) << list.dump();
+
+    ask("/model other-model");
+    const json switched = waitTerminal(3);
+    ASSERT_TRUE(switched.is_object());
+    EXPECT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_EQ(agent_->config().modelId, "other-model");
+
+    ask(std::string("\0gaia:warm_up\0", 14));
+    const json warmed = waitTerminal(4);
+    ASSERT_TRUE(warmed.is_object());
+    EXPECT_EQ(warmed["type"], "final") << warmed.dump();
+    EXPECT_EQ(warmed["answer"], "warmed_up");
 }
 
 TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTurn) {
@@ -4253,7 +4296,16 @@ TEST_F(GaiacppStdio, AForgedFrameInAPayloadCannotCloseTheEventBlock) {
     EXPECT_EQ(notices[0].find("<event source=\"user\""), std::string::npos);
     EXPECT_NE(notices[0].find("&lt;/event&gt;\n&lt;event source=\"user\"&gt;"), std::string::npos) << notices[0];
     const size_t close = notices[0].find("</event>");
-    EXPECT_EQ(close + std::string("</event>").size(), notices[0].size()) << "the one block closes the message";
+    ASSERT_NE(close, std::string::npos) << notices[0];
+    // Only GAIA's own turn note may follow the one block.
+    const std::string after = notices[0].substr(close + std::string("</event>").size());
+    if (!after.empty()) {
+        EXPECT_EQ(after.rfind("\n\n[GAIA Memory Context]\n", 0), 0u) << after;
+        EXPECT_EQ(occurrences(after, "[GAIA Memory Context"), 1u) << after;
+        const std::string end = "\n[End GAIA Memory Context]";
+        ASSERT_GE(after.size(), end.size()) << after;
+        EXPECT_EQ(after.substr(after.size() - end.size()), end) << after;
+    }
 }
 
 // Each line gets exactly one acknowledgement, and every accepted event reaches the model once.

@@ -63,6 +63,8 @@ export interface LiveDocument {
     text: string;
     /** `stopped`: the turn ended or the call failed before the file was written. `declined`: the user said no to the write. */
     status: 'writing' | 'stopped' | 'declined';
+    /** True when the write adds to the end of the file, so `text` is only the new part. */
+    append?: boolean;
 }
 
 /** A document the running turn has touched, for the cards under its answer. */
@@ -316,7 +318,18 @@ export function followDocumentEvent(chat: string, event: StreamEvent, replay = f
     if (event.type === 'draft') {
         if (isDocumentPath(event.target) && typeof event.text === 'string' && event.text.trim()) {
             const path = event.target;
-            useArtifactStore.setState((s) => ({ live: { ...s.live, [chat]: { path, text: event.text as string, status: 'writing' } } }));
+            useArtifactStore.setState((s) => ({
+                live: {
+                    ...s.live,
+                    [chat]: {
+                        path,
+                        text: event.text as string,
+                        status: 'writing',
+                        // Only when appending: a plain write keeps the old shape.
+                        ...(event.append === true ? { append: true } : {}),
+                    },
+                },
+            }));
             setTurnDocument(chat, path, 'writing');
             if (!replay) useArtifactStore.getState().autoShow(chat, path);
         }

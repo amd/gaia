@@ -16,6 +16,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import requests
@@ -607,6 +608,53 @@ def test_read_back_parses_last_run_status_from_the_session_endpoint(monkeypatch)
     assert _read_session_run_status("http://x/", "sess-1") == "failed"
     assert calls["url"] == "http://x/api/sessions/sess-1"
     assert calls["headers"]["Authorization"] == "Bearer test-agent-ui-token"
+
+
+@pytest.mark.parametrize("observed, status", [("done", "FAIL"), ("failed", "PASS")])
+def test_a_well_scored_reply_cannot_undo_the_recorded_outcome(
+    tmp_path, monkeypatch, observed, status
+):
+    """The runner's FAIL->PASS correction must not see this check's FAIL."""
+    scores = dict.fromkeys(runner_mod._SCORE_WEIGHTS, 9)
+    verdict = {
+        "scenario_id": "s1",
+        "status": "PASS",
+        "overall_score": 9.0,
+        "session_id": "sess-1",
+        "turns": [{"turn": 1, "scores": scores, "overall_score": 9.0, "pass": True}],
+    }
+    monkeypatch.setattr(runner_mod, "_driver_auth", lambda: ([], {}))
+    monkeypatch.setattr(runner_mod, "_stamp_agent_provenance", lambda *a, **k: None)
+    monkeypatch.setattr(runner_mod, "_stamp_agent_model", lambda *a, **k: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "_run_driver",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout=json.dumps(verdict), stderr=""
+        ),
+    )
+    stamp = runner_mod._stamp_last_run_status
+    monkeypatch.setattr(
+        runner_mod,
+        "_stamp_last_run_status",
+        lambda *a: stamp(*a, read_session_run_status=lambda *_: observed),
+    )
+    result = runner_mod.run_scenario_subprocess(
+        tmp_path / "s1.yaml",
+        {
+            "id": "s1",
+            "category": "rag_quality",
+            "setup": {"index_documents": [], "expect_last_run_status": "failed"},
+            "turns": [{"turn": 1, "objective": "x", "success_criteria": "ok"}],
+        },
+        tmp_path,
+        "http://127.0.0.1:9",
+        "m",
+        "1.00",
+        30,
+    )
+    assert result["overall_score"] == 9.0
+    assert result["status"] == status, result.get("error")
 
 
 def test_runner_module_has_no_stale_import_damage():

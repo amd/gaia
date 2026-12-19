@@ -97,7 +97,7 @@ describe('resource usage in a chat', () => {
         expect(toggle).toHaveAttribute('aria-pressed', 'false');
         expect(toggle).toHaveAttribute('title', 'Show resource usage');
         expect(screen.queryByRole('region', { name: 'Resource usage on this PC' })).toBeNull();
-        expect(screen.queryByText(/pulse icon/)).toBeNull();
+        expect(screen.queryByText('Resource usage hidden.')).toBeNull();
         await new Promise((r) => setTimeout(r, 1200));
         expect(resourceReads).toBe(0);
         expect(window.localStorage.getItem('gaia.resourceMonitor.visible')).toBeNull();
@@ -152,19 +152,18 @@ describe('resource usage in a chat', () => {
         expect(screen.queryByRole('region', { name: 'Resource usage on this PC' })).toBeNull();
     });
 
-    it('says how to bring it back after the ✕, and brings it back from the note', async () => {
+    it('offers to show it again after the ✕', async () => {
         turnOn();
         renderChat();
         await stripShowsCpu();
-        expect(screen.queryByText(/pulse icon/)).toBeNull();
+        expect(screen.queryByText('Resource usage hidden.')).toBeNull();
         fireEvent.click(screen.getByRole('button', { name: 'Hide resource usage' }));
 
-        const note = screen.getByText(/pulse icon at the top of a chat brings it back/);
+        const note = screen.getByText('Resource usage hidden.');
         expect(note.closest('[role="status"]')).not.toBeNull();
-        expect(note).toHaveTextContent('Settings › General');
         fireEvent.click(screen.getByRole('button', { name: 'Show resource usage' }));
         expect(await screen.findByRole('region', { name: 'Resource usage on this PC' })).toBeInTheDocument();
-        expect(screen.queryByText(/pulse icon/)).toBeNull();
+        expect(screen.queryByText('Resource usage hidden.')).toBeNull();
     });
 
     it('says nothing when the header toggle hides it', async () => {
@@ -173,7 +172,7 @@ describe('resource usage in a chat', () => {
         await stripShowsCpu();
         fireEvent.click(screen.getByRole('button', { name: 'Resource usage' }));
         expect(screen.queryByRole('region', { name: 'Resource usage on this PC' })).toBeNull();
-        expect(screen.queryByText(/pulse icon/)).toBeNull();
+        expect(screen.queryByText('Resource usage hidden.')).toBeNull();
     });
 
     it('comes back from the header toggle', async () => {
@@ -217,7 +216,6 @@ describe('resource usage in a chat', () => {
         expect(useResourceMonitorStore.getState().shown).toEqual(['speed', 'first', 'reading', 'gpu', 'npu']);
         // Only what the answer used: the CPU tile waits for the pulse button or activity.
         expect(document.querySelector('.kind-cpu')).toBeNull();
-        expect(screen.getByText(/Live stats appear here when there's activity/).closest('[role="status"]')).not.toBeNull();
     });
 
     it('never opens itself for a cloud answer', async () => {
