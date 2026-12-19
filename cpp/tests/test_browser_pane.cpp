@@ -1286,6 +1286,56 @@ TEST(BrowserPaneCommandTest, PrepareTurnMessagesPreservesSystemPromptAndUsesTurn
     EXPECT_EQ(agent.turnContext().find("browser_open"), std::string::npos);
 }
 
+TEST(BrowserPaneCommandTest, PaneToolsAreSentOnlyWhereADesktopPaneCanAnswer) {
+    struct TestAgent : gaia::GaiaAgent {
+        using gaia::GaiaAgent::GaiaAgent;
+        using gaia::GaiaAgent::turnContext;
+        using gaia::GaiaAgent::prepareTurnMessages;
+    };
+    gaia::AgentConfig cfg;
+    cfg.silentMode = true;
+    gaia::GaiaAgent::Options opts;
+    opts.memory = false;
+    opts.automations = false;
+    opts.documents = false;
+    opts.skills = false;
+
+    const fs::path discFile = fs::temp_directory_path() / ("gaia-bp-gate-" + std::to_string(gaia_getpid()) + ".json");
+    std::error_code ec;
+    fs::remove(discFile, ec);
+    EnvGuard guard("GAIA_BROWSER_PANE_DISCOVERY", discFile.u8string());
+
+    {
+        opts.sessionId = "chat-gate";
+        TestAgent noPane(cfg, opts);
+        EXPECT_FALSE(noPane.tools().hasTool("browser_open")) << "no desktop app announced a pane";
+        EXPECT_FALSE(noPane.tools().hasTool("browser_browse"));
+        EXPECT_EQ(noPane.browserPane(), nullptr);
+        std::vector<gaia::Message> msgs = {gaia::Message::fromUser("/gaia-browser open example.com")};
+        noPane.prepareTurnMessages(msgs);
+        EXPECT_NE(noPane.turnContext().find("no GAIA Browser pane"), std::string::npos) << noPane.turnContext();
+        EXPECT_EQ(noPane.turnContext().find("call browser_browse"), std::string::npos);
+    }
+
+    {
+        std::ofstream out(discFile);
+        out << gaia::json({{"port", 1}, {"token", "t"}, {"pid", static_cast<int64_t>(gaia_getpid())}, {"protocol", 1}}).dump();
+    }
+    {
+        opts.sessionId = "";
+        TestAgent noSession(cfg, opts);
+        EXPECT_FALSE(noSession.tools().hasTool("browser_open")) << "a chat with no session id can't reach a pane";
+    }
+    {
+        opts.sessionId = "chat-gate";
+        TestAgent withPane(cfg, opts);
+        EXPECT_TRUE(withPane.tools().hasTool("browser_open"));
+        EXPECT_TRUE(withPane.tools().hasTool("browser_browse"));
+        EXPECT_NE(withPane.browserPane(), nullptr);
+    }
+    fs::remove(discFile, ec);
+}
+
 TEST(BrowserPaneCommandTest, AnnouncedStepNoteNudgesWebAndBrowserSteps) {
     std::vector<gaia::GaiaAgent::CallSeen> calls = {
         {"web_search", {{"query", "ryzen ai"}}, "1. Example result", true},

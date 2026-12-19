@@ -207,6 +207,13 @@ const std::vector<std::string>& GaiaAgent::learnedSkillScopes() {
     return scopes;
 }
 
+bool GaiaAgent::browserPaneReachable() const {
+    if (options_.sessionId.empty()) return false;
+    const std::string path = browserPaneDiscoveryPath();
+    std::error_code ec;
+    return !path.empty() && std::filesystem::exists(std::filesystem::u8path(path), ec);
+}
+
 bool GaiaAgent::learnedSkillsApply() const {
     if (!options_.learnedSkills || !memory_ || memoryOff() || memoryPrivate()) return false;
     std::string off = gaia::setting(gaia::Setting::NoLearnedSkills);
@@ -711,19 +718,22 @@ void GaiaAgent::registerTools() {
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
-    browserPane_ = std::make_shared<BrowserPaneSession>(
-        options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
-    BrowserPaneSession::registerTools(
-        toolRegistry(), browserPane_, [this](const std::string& origin) -> bool {
-            if (origin.empty()) return false;
-            auto store = allowedToolsStore();
-            return store && store->isAlwaysAllowed(
-                std::string(BrowserPaneSession::kBrowserSiteGrantFamily) + ":site:" + origin);
-        },
-        ws ? std::function<std::string(const std::string&)>(
-                 [ws](const std::string& p) { return ws->checkPath(p); })
-           : std::function<std::string(const std::string&)>());
-    toolRegistry().registerTool(browserBrowseTool());
+    // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
+    if (browserPaneReachable()) {
+        browserPane_ = std::make_shared<BrowserPaneSession>(
+            options_.sessionId, options_.internetOff, [this] { return isCancelled(); });
+        BrowserPaneSession::registerTools(
+            toolRegistry(), browserPane_, [this](const std::string& origin) -> bool {
+                if (origin.empty()) return false;
+                auto store = allowedToolsStore();
+                return store && store->isAlwaysAllowed(
+                    std::string(BrowserPaneSession::kBrowserSiteGrantFamily) + ":site:" + origin);
+            },
+            ws ? std::function<std::string(const std::string&)>(
+                     [ws](const std::string& p) { return ws->checkPath(p); })
+               : std::function<std::string(const std::string&)>());
+        toolRegistry().registerTool(browserBrowseTool());
+    }
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
@@ -1991,6 +2001,15 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
     if (!split) {
         if (auto browserSplit = splitBrowserCommand(*textField)) {
             const auto& [notes, rest] = *browserSplit;
+            if (!browserPane_) {
+                turnBrowserBrief_ =
+                    "GAIA Browser command: The user invoked /gaia-browser, but this chat has no GAIA Browser pane "
+                    "(it runs only in a chat in the GAIA desktop app). Tell the user that, and that they can open "
+                    "this chat in the GAIA desktop app to use it. Never use bash_execute to launch an external browser.";
+                const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
+                *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
+                return;
+            }
             turnBrowserBrief_ =
                 "GAIA Browser command: The user explicitly invoked /gaia-browser to use GAIA's built-in side browser pane. "
                 "When the user asks to research, investigate, check sentiment, search, compare, or read multiple "

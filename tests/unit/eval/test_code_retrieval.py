@@ -257,6 +257,18 @@ def test_compare_flags_robustness_and_incremental_regressions():
     assert any("faiss-empty: no longer passed" in r for r in regs)
 
 
+@pytest.mark.parametrize(
+    "group, label, name",
+    [("scenarios", "robustness", "faiss-empty"), ("tree", "hostile tree", "huge")],
+)
+def test_gate_flags_a_missing_robustness_check(group, label, name):
+    current = _result()
+    cases = current["robustness"][group]
+    cases[0]["name"] = "different-case"
+    regressions = report.compare(_result(), current, 0.05)["regressions"]
+    assert regressions == [f"{label} {name} did not run"]
+
+
 def test_compare_refuses_runs_that_are_not_comparable():
     with pytest.raises(ValueError, match="same suite"):
         report.compare(_result(suite="pr"), _result(suite="nightly"), 0.05)

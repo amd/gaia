@@ -259,6 +259,11 @@ def compare(
         regressions.append("incremental re-index drifted from a fresh index")
     br, cr = baseline.get("robustness"), current.get("robustness")
     if br and cr:
+        for group, label in (("scenarios", "robustness"), ("tree", "hostile tree")):
+            names = {row["name"] for row in cr[group]}
+            for row in br[group]:
+                if row["name"] not in names:
+                    regressions.append(f"{label} {row['name']} did not run")
         before = {s["name"]: s for s in br["scenarios"]}
         for s in cr["scenarios"]:
             b = before.get(s["name"])

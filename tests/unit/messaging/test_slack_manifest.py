@@ -6,6 +6,8 @@ thing GAIA can do in their workspace.
 """
 
 import json
+import re
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -40,9 +42,29 @@ def test_only_direct_messages_are_subscribed():
     ]
 
 
-def test_scopes_are_exactly_the_documented_set():
+def test_the_user_can_message_the_bot():
+    """DMs are the only way to reach the bridge."""
+    assert m.build_manifest()["features"]["app_home"] == {
+        "messages_tab_enabled": True,
+        "messages_tab_read_only_enabled": False,
+    }
+
+
+def test_scopes_are_exactly_what_the_bridge_uses():
     """A scope added without a reason is a scope the user cannot evaluate."""
-    assert set(m.build_manifest()["oauth_config"]["scopes"]["bot"]) == set(m.BOT_SCOPES)
+    assert sorted(m.build_manifest()["oauth_config"]["scopes"]["bot"]) == [
+        "chat:write",
+        "files:read",
+        "files:write",
+        "im:history",
+    ]
+
+
+def test_every_scope_is_explained_in_the_guide():
+    guide = Path(__file__).parents[3] / "docs" / "guides" / "slack.mdx"
+    section = guide.read_text(encoding="utf-8").split("## What the scopes are for")[1]
+    listed = re.findall(r"^\| `([a-z.:]+)` \|", section.split("\n## ")[0], re.M)
+    assert sorted(listed) == sorted(m.BOT_SCOPES)
 
 
 @pytest.mark.parametrize(

@@ -7842,6 +7842,8 @@ async def _index_document(
                     raise ModelServerIndexError(message, "model_server_down")
                 if result.get("embedder_busy"):
                     raise ModelServerIndexError(message, "model_server_busy")
+                # The server answered with an error (e.g. a 500 after a GPU reset).
+                raise ModelServerIndexError(message, "model_server_failed")
             raise RuntimeError(message)
 
         if not result.get("success"):
