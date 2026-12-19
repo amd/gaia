@@ -13,6 +13,7 @@ from gaiapy.agent import GaiaAgent, GaiaAgentConfig
 from gaia.agents.base import model_switch  # noqa: E402
 from gaia.agents.base.model_features import COMPACT, FULL, TIER_ENV, withheld_tools
 from gaia.agents.base.tools import _TOOL_REGISTRY
+from gaia.computer.names import ALL_TOOLS as COMPUTER_TOOLS
 from gaia.llm.lemonade_client import (
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
@@ -33,7 +34,12 @@ SKILLS_ON_WITHHELD_TOOLS = (
 def _core_withheld():
     """Withheld tools the agent registers itself; a skill's own (``x/y``) join
     only when it loads, and a compact model can't load that skill."""
-    return {name for name in withheld_tools(COMPACT) if "/" not in name}
+    # Only gaiacpp registers desktop tools. They still belong to the shared
+    # compact exclusion list, even though this Python agent never loads them.
+    assert set(COMPUTER_TOOLS) <= withheld_tools(COMPACT)
+    return {name for name in withheld_tools(COMPACT) if "/" not in name} - set(
+        COMPUTER_TOOLS
+    )
 
 
 @contextlib.contextmanager
@@ -71,7 +77,8 @@ def test_gemma_loses_exactly_the_compact_features_tools(gemma, full_tools):
     # Every name in the table is a real tool, or the table is guarding nothing.
     assert withheld <= full_tools, sorted(withheld - full_tools)
     assert full_tools - set(gemma._tools_registry) == withheld
-    skill_tools = withheld_tools(COMPACT) - withheld
+    assert not set(COMPUTER_TOOLS) & full_tools
+    skill_tools = withheld_tools(COMPACT) - withheld - set(COMPUTER_TOOLS)
     assert skill_tools and all(
         t.split("/")[0] in {"calendar", "send-email"} for t in skill_tools
     )

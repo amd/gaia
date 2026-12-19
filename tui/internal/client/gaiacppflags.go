@@ -76,6 +76,11 @@ func StubGaiacppFlagsForTest() func() {
 				known[f] = true
 			}
 		}
+		for _, sw := range catalog.HarnessSwitches() {
+			for _, f := range sw.GaiacppFlagsWhenOn {
+				known[f] = true
+			}
+		}
 		return known, nil
 	}
 	return func() { gaiacppKnownFlags = old }

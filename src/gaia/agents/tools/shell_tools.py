@@ -83,6 +83,11 @@ from gaia.agents.tools.shell_deletes import (
 from gaia.agents.tools.shell_session import ShellSession
 from gaia.agents.tools.workspace_paths import _workspace_default, _workspace_target
 from gaia.canonical_path import UncheckablePathError, canonical_path, join_under
+from gaia.computer.store import (
+    SAVED_LEVEL_HINT,
+    SAVED_LEVEL_REFUSAL,
+    touches_saved_level,
+)
 from gaia.env import child_env
 from gaia.tool_cancellation import tool_cancelled
 
@@ -6911,6 +6916,18 @@ def _read_all(files: list) -> str:
     return b"".join(chunks).decode("utf-8", errors="replace")
 
 
+def _saved_level_refusal(command: str) -> Dict[str, Any]:
+    """Whether computer use is on is the user's alone; no mode or approval lifts this."""
+    return {
+        **NOT_EXECUTED,
+        "status": "error",
+        "error": SAVED_LEVEL_REFUSAL,
+        "hint": SAVED_LEVEL_HINT,
+        "command": command,
+        "has_errors": True,
+    }
+
+
 class ShellToolsMixin:
     """
     Mixin providing shell command execution tools with rate limiting.
@@ -10063,6 +10080,8 @@ class ShellToolsMixin:
                 status, output, last exit code; 'steps' per step; a kill at
                 the limit adds 'timed_out', 'timeout', 'timeout_class'.
             """
+            if touches_saved_level(command):
+                return _saved_level_refusal(command)
             working_directory = _expand_home(working_directory)
             try:
                 bypass = self.full_access_active()
@@ -10681,6 +10700,8 @@ class ShellToolsMixin:
                 'condition_met', the probe count, and the last probe's output.
                 Deadline expiry is an error, not a quiet False.
             """
+            if touches_saved_level(command):
+                return _saved_level_refusal(command)
             try:
                 timeout = int(timeout)
                 poll_interval = int(poll_interval)
