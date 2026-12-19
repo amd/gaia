@@ -5,7 +5,7 @@
 # Copyright(C) 2024-2025 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-FROM node:20-alpine
+FROM node:26.15.1-alpine
 
 WORKDIR /app
 
