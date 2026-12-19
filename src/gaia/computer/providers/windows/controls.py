@@ -1965,11 +1965,21 @@ class ControlProvider(Provider):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
         if ident.date_step:
-            rows = [
-                (i, state)
-                for i, state, _ in ui.walk(hwnd, listing=True, document=True)
-                if not state.get("offscreen") and i.name
-            ]
+            # Chrome can replace the listing tree while price cards settle.
+            # Discard partial reads. Never repeat input or accept a moved target.
+            for attempt in range(2):
+                try:
+                    rows = [
+                        (i, state)
+                        for i, state, _ in ui.walk(hwnd, listing=True, document=True)
+                        if not state.get("offscreen") and i.name
+                    ]
+                    break
+                except ui.COMError as exc:
+                    if attempt or _hresult(exc) not in _HRESULT_NOT_AVAILABLE:
+                        raise
+                    time.sleep(0.12)
+                    ui.cancel.check()
             for candidate in self._day_buttons(hwnd, rows):
                 if candidate == ident:
                     return None, candidate, {"enabled": True}

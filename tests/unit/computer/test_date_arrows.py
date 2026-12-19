@@ -129,6 +129,21 @@ def test_visual_click_rechecks_window_pixels_and_dates(monkeypatch):
     ui = Mock()
     ui.walk.return_value = [(i, s, None) for i, s in rows]
     assert provider._locate(ui, 10, 1, 1, target)[1] == target
+
+    class Gone(Exception):
+        hresult = 0x80040201
+
+    def stale():
+        yield ui.walk.return_value[0]
+        raise Gone()
+
+    ui.COMError = Gone
+    ui.walk.side_effect = [stale(), ui.walk.return_value]
+    assert provider._locate(ui, 10, 1, 1, target)[1] == target
+    ui.walk.side_effect = [Gone(), Gone()]
+    with pytest.raises(Gone):
+        provider._locate(ui, 10, 1, 1, target)
+    ui.walk.side_effect = None
     rows[-1][1]["value"] = "Fri, Jan 29"
     with pytest.raises(NotFound):
         provider._locate(ui, 10, 1, 1, target)

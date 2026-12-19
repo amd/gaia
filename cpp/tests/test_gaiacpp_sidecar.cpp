@@ -6720,6 +6720,21 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsManagedCalendarComparisonsInTheDesktop)
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpokenDateChangeLoadsDayArrows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    mock().pushResponse(answerReply("Checked."));
+    Turn t(port_, queryBody("flight-arrow",
+        "Open Google Flights in Chrome for Seattle to Las Vegas, January 22 to January 28, 2027. "
+        "Use the arrow to move departure one day later. What's the lowest listed round-trip price? Don't book anything.",
+        {{"session_id", "flight-arrow"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto requests = modelRequests();
+    ASSERT_FALSE(requests.empty());
+    const auto prompt = requests.front().dump();
+    EXPECT_NE(prompt.find("Departure next day arrow"), std::string::npos);
+    EXPECT_NE(prompt.find("Return previous day arrow"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const std::string itinerary =
