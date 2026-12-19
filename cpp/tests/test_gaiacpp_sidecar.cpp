@@ -6919,6 +6919,7 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsManagedCalendarComparisonsInTheDesktop)
     ASSERT_EQ(requests.size(), 1u);
     EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
+    EXPECT_EQ(requests.front().dump().find("STAGES (required)"), std::string::npos);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupSpokenDateChangeLoadsDayArrows) {
@@ -7051,6 +7052,8 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             "Both are five nights. Which is cheaper? If the Cheapest tab shows a lower price, tell me what it says.",
             prior));
         ASSERT_TRUE(follow.waitDone()) << follow.describe();
+        EXPECT_EQ(modelRequests().back().dump().find("STAGES (required)") != std::string::npos,
+                  exportFile);
         EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ====") != std::string::npos,
                   !exportFile);
     }
