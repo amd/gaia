@@ -78,10 +78,8 @@ read — along with every "Always allow" they granted.
 |---|---|
 | `chat:write` | Post the reply and edit it as tokens stream in |
 | `im:history` | Read the DMs addressed to the bot |
-| `im:write` | Open a DM to reach you |
 | `files:read` | Download a document or image you share, so the agent can open it |
 | `files:write` | Send back a file the agent produced |
-| `users:read` | Show the allowlist in names rather than raw IDs |
 
 No channel scopes are requested. The app subscribes to `message.im` and nothing else.
 
@@ -103,8 +101,9 @@ that ran.
   it left off. `GAIA_STREAM_TIMEOUT` (seconds) changes the window, as it does for the
   Agent UI. If the agent does not stop when asked, it is restarted: you are told the
   conversation was reset, and anyone else it was talking to is told on their next answer.
-  After three restarts in a day the bridge stops answering, and each message says how to
-  restart it.
+  If the agent crashes, you are told, and your next message starts it again with a new
+  conversation. After three restarts in a day the bridge stops answering, and each message
+  says to stop the bridge on the PC and start it again.
 - **If the agent asks you a question mid-answer**, the question is posted and that answer
   ends there — the bridge cannot pause for a reply. Answer with a normal message and the
   agent picks up from the same conversation.
@@ -164,6 +163,11 @@ in the bot field, the `xapp-` one in the app-level field.
 
 **Nothing happens when I DM the bot** — the bridge answers direct messages only. In a
 channel it stays silent by design.
+
+**"Sending messages to this app has been turned off"** — open your app on api.slack.com →
+**App Home**, turn on the **Messages Tab**, and tick the box under it that lets people
+send messages from that tab. Then restart Slack. Apps created by an older version of
+GAIA, or by hand, may need this.
 
 **The buttons do nothing** — interactivity must be enabled on the app. The generated
 manifest turns it on; an app created by hand may not have it.

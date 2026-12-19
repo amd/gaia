@@ -22,10 +22,10 @@ Before using Agent Memory, make sure you have the following in place:
   cd gaia
   uv venv .venv --python 3.12
   source .venv/bin/activate        # Windows: .venv\Scripts\activate
-  uv pip install -e ".[dev,rag]"
+  uv pip install -e ".[dev,rag,ui]"
   ```
 
-- **Extras required:** `[dev,rag]` — `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
+- **Extras required:** `[dev,rag,ui]` — `[ui]` adds the Agent UI and the GAIA daemon that `gaia chat` starts; `[rag]` adds document indexing (memory recall needs only the core install); `[dev]` adds the developer toolchain
 
 - **Model server:** nothing to start — `gaia daemon` resolves and supervises it. If Lemonade isn't installed yet, run `gaia init`
 
@@ -360,7 +360,7 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | `recall` and past-conversation search | Returned | Returned only when your own message asks for them (for example "my private notes", or to forget one) |
 | Tool history args | Full args logged | Args redacted to keys only |
 | Memory page | Normal display | Hidden until clicked |
-| Chat titles in the sidebar | May name it | Never name it; a chat GAIA named after it goes back to "New Chat" when it is marked or forgotten (a title you typed is kept) |
+| Chat titles in the sidebar | May name it | Never name it; a chat GAIA named after it goes back to "New Chat" when it is marked or forgotten (a title you typed is kept). A message that asks to keep something private ("Remember privately: ...") never names its chat, not even while GAIA answers it |
 | Terminal `/memory` view | Normal display | Shown in full, tagged `sensitive` -- not blurred |
 
 The agent can still reach sensitive data when you ask for it in your own words: mention sensitive, private, secret, password or PIN, ask it to forget something, or ask directly for your own fact in a search ("what's my ...", "when's my ...", "do you remember my ..."), which returns the private rows that search matches while listings still leave private rows out and say how many. Text the agent reads from a file or web page can't unlock them, and they are never put in the session context at the start of the first user message. Allergies and dietary restrictions are saved as ordinary facts unless you ask to keep them private, so later chats can apply them to food suggestions.

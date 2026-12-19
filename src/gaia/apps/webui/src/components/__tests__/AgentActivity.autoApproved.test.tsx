@@ -48,7 +48,7 @@ it('keeps the chip when the group is opened, without restoring the per-call line
         { id: 50, type: 'tool', label: 'Using tool', tool: 'write_file', active: false, success: true, timestamp: 50 },
     ];
     render(<AgentActivity steps={steps} isActive={false} />);
-    const summary = screen.getByRole('button', { name: /wrote file/ });
+    const summary = screen.getByRole('button', { name: /wrote 1 file/ });
     expect(summary).toHaveAttribute('aria-expanded', 'false');
     fireEvent.click(summary);
     expect(summary).toHaveAttribute('aria-expanded', 'true');

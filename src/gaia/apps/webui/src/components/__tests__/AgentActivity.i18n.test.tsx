@@ -36,11 +36,11 @@ describe('folded-run summary', () => {
     const rows = [tool(1, 'index_documents'), tool(2, 'query_specific_file'), tool(3, 'query_specific_file')];
 
     it('stays byte-identical in English', () => {
-        expect(stepsSummary(rows)).toBe('Added documents, queried file ×2');
+        expect(stepsSummary(rows)).toBe('Added documents, searched 2 documents');
     });
 
     it('reads in Arabic with the whole English line in brackets once', () => {
-        expect(plain(stepsSummary(rows, ar))).toBe('أضاف المستندات، استعلم في ملف ×2 (Added documents, queried file ×2)');
+        expect(plain(stepsSummary(rows, ar))).toBe('أضاف المستندات، بحث في مستندات (2) (Added documents, searched 2 documents)');
     });
 
     it('says how many more kinds there were', () => {
@@ -48,9 +48,9 @@ describe('folded-run summary', () => {
             tool(1, 'index_documents'), tool(2, 'query_documents'), tool(3, 'read_file'),
             tool(4, 'web_search'), { id: 5, type: 'error', label: 'x', timestamp: 5 } as ActivityRow,
         ];
-        expect(stepsSummary(many)).toBe('Added documents, queried documents, read file and 2 more');
+        expect(stepsSummary(many)).toBe('Added documents, searched your documents, read 1 file and 2 more');
         expect(plain(stepsSummary(many, ar)))
-            .toBe('أضاف المستندات، استعلم في المستندات، قرأ ملفًا و2 أخرى (Added documents, queried documents, read file and 2 more)');
+            .toBe('أضاف المستندات، بحث في مستنداتك، قرأ ملفًا و2 أخرى (Added documents, searched your documents, read 1 file and 2 more)');
     });
 
     it('names plans, errors, policy blocks and pure reasoning', () => {
@@ -126,6 +126,6 @@ describe('tool rows', () => {
     it('renders the folded summary in Arabic in the timeline', () => {
         act(() => useChatStore.getState().setLocale('ar'));
         render(<AgentActivity steps={[tool(1, 'index_documents'), tool(2, 'query_specific_file')]} isActive={false} />);
-        expect(screen.getByText(readsAs('أضاف المستندات، استعلم في ملف (Added documents, queried file)'))).toBeInTheDocument();
+        expect(screen.getByText(readsAs('أضاف المستندات، بحث في مستند (Added documents, searched 1 document)'))).toBeInTheDocument();
     });
 });

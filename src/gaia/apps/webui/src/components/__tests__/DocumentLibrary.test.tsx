@@ -727,6 +727,7 @@ describe('DocumentLibrary notices follow the interface language', () => {
         ['corrupted', 'يبدو أن «broken.pdf» تالف.'],
         ['empty_file', 'الملف «broken.pdf» فارغ.'],
         ['model_server_down', 'ينتظر «broken.pdf» خادم النماذج في GAIA لأنه لا يستجيب.'],
+        ['model_server_failed', 'توقّف خادم النماذج في GAIA أثناء قراءة «broken.pdf». حاول إضافته مرة أخرى.'],
     ])("reads a folder's %s file in Arabic, not the indexer's English", async (kind, reason) => {
         setUiLocale('ar');
         mockedApi.listDocuments.mockResolvedValue(emptyList);

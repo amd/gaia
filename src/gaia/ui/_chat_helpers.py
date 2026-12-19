@@ -63,7 +63,7 @@ from gaia.stream_timeout import (
     STREAM_TIMEOUT_ENV,
     stream_timeout_from_env,
 )
-from gaia.ui.error_wording import plain_error
+from gaia.ui.error_wording import connection_dropped, plain_error
 from gaia.ui.memory_settings import memory_enabled
 from gaia.ui.security import FLAGSHIP_AGENT_ID
 from gaia.ui.sidecar.profiles import (
@@ -108,6 +108,7 @@ from .utils import (
     UPLOAD_LINK_RE,
     attached_upload_paths,
     managed_documents_dir,
+    mark_running_call_auto_approved,
     resolve_upload_links,
 )
 from .warmup import turn_ended, wait_for_warm_up
@@ -503,6 +504,12 @@ def _auto_load_windows() -> set:
 
 class ModelInUseError(RuntimeError):
     """The model is loaded by another app in a way this turn can't use."""
+
+
+class ModelServerStoppedError(RuntimeError):
+    """The model server dropped the connection while it loaded a model."""
+
+    failure = MODEL_SERVER_DOWN
 
 
 # Guards the record: the pre-flight and Settings loads run on different threads.
@@ -1405,6 +1412,9 @@ async def _maybe_update_session_title(
     # chat, so a trivial follow-up cannot rename it.
     if session_id not in _AUTO_TITLE_NO_TOPIC or not _is_short_opener(user_msg):
         latest_msg = ""
+    # The model may not save or flag the fact, so a private request never names the chat.
+    if says_sensitive(user_msg) or says_sensitive(latest_msg):
+        return
     if not _should_retitle(
         current_title, title_is_custom, _title_from_question(user_msg)
     ):
@@ -2684,6 +2694,7 @@ def _session_agent_kwargs(
         "ui_session_id": session_id,
         "memory_incognito": memory_incognito,
         "surface": "agent_ui",
+        "step_list": True,
     }
 
 
@@ -4918,6 +4929,45 @@ def _restart_stopped_gaia_lemonade(model_id: str, sse_handler) -> bool:
     return True
 
 
+def _preflight_health(model_id: str, sse_handler):
+    """GET the model server's ``/health`` with the key it is recorded with now.
+
+    A refused connection to GAIA's own stopped server has the daemon start it
+    first, then asks the restarted one.
+
+    Returns:
+        ``(base_url, api_key, response)``: where it asked, and with which key.
+
+    Raises:
+        httpx.ConnectError: nothing answered, and it is not GAIA's stopped server.
+    """
+    import httpx
+
+    from gaia.llm.lemonade_client import (
+        lemonade_auth_headers,
+        resolve_lemonade_api_key,
+        resolve_lemonade_base_url,
+    )
+    from gaia.llm.lemonade_manager import LemonadeManager
+
+    def ask():
+        base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
+        api_key = resolve_lemonade_api_key(base_url=base_url)
+        resp = httpx.get(
+            f"{base_url}/health",
+            timeout=5.0,
+            headers=lemonade_auth_headers(api_key),
+        )
+        return base_url, api_key, resp
+
+    try:
+        return ask()
+    except httpx.ConnectError:
+        if not _restart_stopped_gaia_lemonade(model_id, sse_handler):
+            raise
+        return ask()
+
+
 def _refuse_turn_on_stopped_users_server() -> None:
     """Fail a turn at once when the model server the user chose refuses connections.
 
@@ -5025,25 +5075,39 @@ def _preflight_load(
 
         from gaia.llm.lemonade_choice import is_users_server
         from gaia.llm.lemonade_client import (
+            _endpoint_label,
             _model_ids_match,
             lemonade_auth_headers,
             resolve_ctx_size,
             resolve_lemonade_api_key,
-            resolve_lemonade_base_url,
             runs_on_npu,
         )
-        from gaia.llm.lemonade_manager import LemonadeManager
+        from gaia.llm.lemonade_launcher import gaia_runs_lemonade
+        from gaia.llm.surface_hints import APP_SERVER_DOWN_HINT
+        from gaia.ui.sidecar.relay import SERVER_DOWN_MESSAGE
 
-        base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-        _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-        try:
-            resp = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
-        except httpx.ConnectError:
-            if not _restart_stopped_gaia_lemonade(model_id, sse_handler):
-                raise
-            base_url = LemonadeManager.get_base_url() or resolve_lemonade_base_url()
-            _auth = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base_url))
-            resp = httpx.get(f"{base_url}/health", timeout=5.0, headers=_auth)
+        base_url, api_key, resp = _preflight_health(model_id, sse_handler)
+        if resp.status_code == 401 and gaia_runs_lemonade(base_url):
+            # The key was read while GAIA's server was restarting; its record has it now.
+            if resolve_lemonade_api_key(base_url=base_url) not in (None, api_key):
+                logger.info(
+                    "Pre-flight for %s: GAIA's Lemonade Server was restarted "
+                    "under this check; checking again with its current key",
+                    model_id,
+                )
+                base_url, api_key, resp = _preflight_health(model_id, sse_handler)
+            if resp.status_code == 401:
+                logger.error(
+                    "Pre-flight for %s: GAIA's Lemonade Server at %s refused "
+                    "GAIA's recorded key (HTTP 401)",
+                    model_id,
+                    redact_url_userinfo(base_url),
+                )
+                raise LemonadeServerDownError(
+                    _endpoint_label(base_url),
+                    message=f"{SERVER_DOWN_MESSAGE} {APP_SERVER_DOWN_HINT}",
+                )
+        _auth = lemonade_auth_headers(api_key)
         if resp.status_code != 200:
             raise RuntimeError(f"its /health check returned HTTP {resp.status_code}")
         data = resp.json()
@@ -5226,9 +5290,14 @@ def _preflight_load(
         if stopped():
             raise  # The caller reads it as the stop, not as a failure.
         logger.error("Pre-flight model load failed for %s: %s", model_id, exc)
+        if connection_dropped(exc):
+            raise ModelServerStoppedError(
+                f"The model server stopped while loading {model_id}. Try again. "
+                f"{APP_RESTART_HINT}"
+            ) from exc
         raise RuntimeError(
-            f"Could not load {model_id} before answering: {exc}. Send the "
-            f"message again. {APP_RESTART_HINT}"
+            f"Could not load {model_id} before answering: {plain_error(exc)}. "
+            f"Send the message again. {APP_RESTART_HINT}"
         ) from exc
 
 
@@ -6455,6 +6524,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "mcpTool": event.get("mcp_tool"),
                         }
                     )
+                    if event.get("model_title"):
+                        captured_steps[-1]["modelTitle"] = True
                 elif event_type == "skill_use" and event.get("how") != "model":
                     # A load_skill call is already its own step.
                     step_id += 1
@@ -6480,6 +6551,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["detail"] = event.get("detail", "")
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        if event.get("model_title"):
+                            tool_step["modelTitle"] = True
                         # Whole, unlike the detail: a cut-off turn names what it ran.
                         args = event.get("args")
                         command = (
@@ -6554,9 +6627,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         ),
                         None,
                     )
+                    # A stage list keeps every update in place: the steps after
+                    # one belong to the stage it marks in progress.
                     same_plan = (
                         last_plan
                         if last_plan is not None
+                        and "stage_statuses" not in event
                         and last_plan.get("planSteps") == event.get("steps")
                         else None
                     )
@@ -6576,6 +6652,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                                 "planSteps": event.get("steps"),
                                 "planNarrations": event.get("step_narrations"),
                                 "currentStep": event.get("current_step"),
+                                "stageStatuses": event.get("stage_statuses"),
                                 "active": False,
                                 "success": True,
                                 "timestamp": int(
@@ -6583,6 +6660,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                                 ),
                             }
                         )
+                elif (
+                    event_type == "status"
+                    and isinstance(event.get("auto_approved"), dict)
+                    and mark_running_call_auto_approved(
+                        captured_steps, event["auto_approved"]
+                    )
+                ):
+                    pass  # The call's own step carries it.
                 elif (
                     event_type == "status"
                     and event.get("status") == "warning"
@@ -7775,6 +7860,8 @@ async def _index_document(
                     raise ModelServerIndexError(message, "model_server_down")
                 if result.get("embedder_busy"):
                     raise ModelServerIndexError(message, "model_server_busy")
+                # The server answered with an error (e.g. a 500 after a GPU reset).
+                raise ModelServerIndexError(message, "model_server_failed")
             raise RuntimeError(message)
 
         if not result.get("success"):

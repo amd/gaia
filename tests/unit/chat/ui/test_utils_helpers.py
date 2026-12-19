@@ -80,6 +80,16 @@ class TestFormatSize:
         """Exactly 1024 bytes should round to 1.0 KB."""
         assert format_size(1024) == "1.0 KB"
 
+    def test_just_under_one_mb_reads_mb(self):
+        assert format_size(1024 * 1024 - 1) == "1.0 MB"
+        assert format_size(1048524) == "1023.9 KB"
+
+    def test_just_under_one_gb_reads_gb(self):
+        assert format_size(1024**3 - 1) == "1.0 GB"
+
+    def test_just_under_one_tb_reads_tb(self):
+        assert format_size(1024**4 - 1) == "1.0 TB"
+
     def test_just_under_1024(self):
         result = format_size(1023)
         assert "B" in result

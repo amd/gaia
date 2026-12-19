@@ -49,6 +49,7 @@ const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
     workbook_too_large: 'docs.folder.reason.workbookTooLarge',
     model_server_down: 'docs.folder.reason.serverDown',
     model_server_busy: 'docs.folder.reason.serverBusy',
+    model_server_failed: 'docs.folder.reason.serverFailed',
 };
 
 /** One sentence on what folder indexing added, skipped and couldn't read. */

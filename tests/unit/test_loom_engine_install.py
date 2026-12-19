@@ -141,12 +141,15 @@ def test_the_ladder_passes_over_a_model_ruled_out_now(monkeypatch):
         def get_system_info(self, timeout=None):
             return {}
 
+    ruled_out = lc.LARGE_DEFAULT_MODEL_NAME
     model_id, skipped, _ = lc.recommend_default_chat_model(
-        _Client(), ruled_out={LOOM_DEFAULT_MODEL_NAME: "its engine would not install"}
+        _Client(), ruled_out={ruled_out: "its engine would not install"}
     )
-    assert model_id != LOOM_DEFAULT_MODEL_NAME
+    assert model_id != ruled_out
+    assert ruled_out not in seen
+    assert (ruled_out, "its engine would not install") in skipped
+    # Qwen4 on Loom is experimental: passed over before any verdict.
     assert LOOM_DEFAULT_MODEL_NAME not in seen
-    assert (LOOM_DEFAULT_MODEL_NAME, "its engine would not install") in skipped
 
 
 def _capacity():

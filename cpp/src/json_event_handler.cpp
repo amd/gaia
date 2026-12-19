@@ -645,6 +645,11 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
 }
 
+void JsonEventOutputHandler::printToolOutput(const std::vector<std::string>& lines) {
+    if (!stdio() || lines.empty()) return;
+    emit({{"type", "status"}, {"phase", "command_output"}, {"message", lines.back()}, {"lines", lines}});
+}
+
 void JsonEventOutputHandler::printHistoryCut(const std::string& message, int turns, long tokens, bool lost) {
     if (!stdio()) {
         OutputHandler::printHistoryCut(message, turns, tokens, lost);

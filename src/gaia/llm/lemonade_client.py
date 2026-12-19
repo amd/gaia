@@ -483,9 +483,10 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
-# The same Qwen4 compiled for Loom, AMD's HRX runtime: the pick above the GGUF
-# build where Lemonade runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB
-# it holds fits beside other apps, which takes a 128 GB Strix Halo. Lemonade
+# The same Qwen4 compiled for Loom, AMD's HRX runtime, offered where Lemonade
+# runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB it holds fits beside
+# other apps, which takes a 128 GB Strix Halo. Experimental: offered with a
+# warning, never picked for the user (EXPERIMENTAL_CHAT_MODELS). Lemonade
 # 2026.50.10 is the first to serve it.
 LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
 
@@ -652,10 +653,12 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     active cloud chat model when Lemonade's cached catalog marks it with the
-    ``vision`` label; else the model chat reopens on, then the default chat
-    model, whichever reads images first, because those are already downloaded;
-    else :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
-    reads with :func:`downloaded_vision_model` instead.
+    ``vision`` label (or, for a user-added provider whose catalog entry omits
+    ``vision``, the provider's upstream ``/models`` capability metadata says
+    so); else the model chat reopens on, then the default chat model, whichever
+    reads images first, because those are already downloaded; else
+    :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client reads
+    with :func:`downloaded_vision_model` instead.
     """
     from gaia.config import GaiaConfig
 
@@ -665,21 +668,43 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     cloud = current.startswith("claude-") or bool(
         cloud_model_provider(current) or is_cloud_model(current)
     )
+    chosen = config.vision_model
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return current if current in VISION_CHAT_MODELS else None
+            if current in VISION_CHAT_MODELS or (
+                chosen and _model_ids_match(chosen, current)
+            ):
+                return current
+            return None
         cloud = True
-    chosen = config.vision_model
     if chosen:
         return chosen
     if cloud:
         info = cloud_model_info(current)
-        if info and "vision" in (info.get("labels") or []):
+        if (info and _entry_has_vision_label(info)) or _added_provider_has_vision(
+            current
+        ):
             return current
     if not cloud and current in VISION_CHAT_MODELS:
         return current
     return model if model in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
+
+
+def _added_provider_has_vision(
+    model_id: str, entry: Optional[Dict[str, Any]] = None
+) -> bool:
+    """True when an added provider's upstream ``/models`` says *model_id* has vision."""
+    if not cloud_model_provider(model_id, entry):
+        return False
+    from gaia.config import GaiaConfigError
+    from gaia.llm import cloud_providers
+
+    try:
+        return bool(cloud_providers.model_supports_vision(model_id))
+    except GaiaConfigError as e:
+        log.warning("Checking added-provider vision for %s: %s", model_id, e)
+        return False
 
 
 def _entry_has_vision_label(entry: Optional[Dict[str, Any]]) -> bool:
@@ -826,9 +851,11 @@ def vision_reader(
 
     Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
     When no separate ``vision_model`` is pinned and *chat_model*'s Lemonade
-    catalog entry carries the ``vision`` label (cloud, or downloaded local),
-    the active chat model reads images directly so it isn't evicted. Otherwise
-    falls back to :func:`resolve_default_vision_model`, a loaded vision model
+    catalog entry carries the ``vision`` label (cloud, or downloaded local) —
+    or, for a user-added cloud provider whose catalog entry omits ``vision``,
+    the provider's upstream ``/models`` metadata reports vision — the active
+    chat model reads images directly so it isn't evicted. Otherwise falls back to
+    :func:`resolve_default_vision_model`, a loaded vision model
     first (:func:`resident_vision_model`), and a downloaded tested model when
     the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry that
     says ``downloaded: false`` refuses, as in the VLM client; a catalog that
@@ -866,8 +893,11 @@ def vision_reader(
             if (
                 entry is not None
                 and not untested_npu
-                and _entry_has_vision_label(entry)
                 and (is_cloud or entry.get("downloaded") is not False)
+                and (
+                    _entry_has_vision_label(entry)
+                    or (is_cloud and _added_provider_has_vision(effective_chat, entry))
+                )
             ):
                 return effective_chat, None
 
@@ -1654,7 +1684,7 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
     holds, which Lemonade unloads first. Without the second, switching between
     a model's NPU and GPU builds is sized against the build being left.
     """
-    from gaia.llm.model_fit import FreeMemory
+    import dataclasses
 
     back = 0.0
     for name, ctx in resident.items():
@@ -1677,7 +1707,12 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
             back += _footprint_gb(leaving, resident[name] or leaving.min_ctx_size)
     if not back:
         return free
-    return FreeMemory(free.free_gb + back, free.limit_gb + back)
+    return dataclasses.replace(
+        free,
+        free_gb=free.free_gb + back,
+        limit_gb=free.limit_gb + back,
+        gpu_in_use_gb=max(0.0, free.gpu_in_use_gb - back),
+    )
 
 
 def free_memory_verdict(url: str, requirement: "ModelRequirement", window: int):
@@ -1705,6 +1740,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         kv_cache_gb(requirement.kv_bytes_per_token, window)
         + requirement.engine_extra_gb,
         free.limit_gb,
+        free.gpu_in_use_gb,
     )
 
 
@@ -2675,7 +2711,7 @@ MODELS = {
         # 1.7 GB at 64K, 6.7 GB at 256K.
         kv_bytes_per_token=25600,
     ),
-    # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
+    # --- Qwen4 35B A3B on Loom: experimental, offered where Loom runs and it fits ---
     # The same model as above, compiled for Loom and pulled by name. Its bundle
     # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
     # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
@@ -3509,6 +3545,7 @@ def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
 
 
 #: Largest-first default chat models; the last is the floor every machine gets.
+#: An experimental one is judged like the rest but never picked for the user.
 DEFAULT_MODEL_LADDER = (
     LOOM_DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
@@ -3517,12 +3554,24 @@ DEFAULT_MODEL_LADDER = (
     TINY_DEFAULT_MODEL_NAME,
 )
 
+#: Models every picker tags Experimental with a crash warning, and setup never
+#: picks on its own: Qwen4 on Loom can crash mid-chat. One the user chose stays.
+EXPERIMENTAL_CHAT_MODELS = frozenset({LOOM_DEFAULT_MODEL_NAME})
+
+#: Why the pick passed over an experimental model. Shown in the Agent UI too,
+#: so it names no command.
+EXPERIMENTAL_PASSED_OVER = (
+    "experimental: it may crash mid-chat, so GAIA never picks it for you, "
+    "but you can still choose it as your chat model"
+)
+
 #: NPU chat models the pickers offer. Only models whose agent evals ran on the
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
-#: NPU chat models offered beside the ladder, labelled Untested until their
-#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+#: NPU chat models GAIA hasn't run its evals on. Offered only with Experimental
+#: backends on (or once chosen), tagged Untested backend, and only once
+#: Lemonade lists them; never picked for the user.
 NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
 
 #: Every NPU chat model the pickers may offer, the pick first.
@@ -3610,11 +3659,15 @@ def engine_download_hint(recipe: str) -> str:
 
 
 def optional_chat_models_that_fit(
-    capacity: Any, listed: Optional[Iterable[str]] = None
+    capacity: Any,
+    listed: Optional[Iterable[str]] = None,
+    *,
+    experimental: bool,
+    keep: Iterable[str] = (),
 ) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory. *listed* is the ids
-    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
+    included, then the NPU models that fit its NPU memory. *listed*,
+    *experimental* and *keep* are :func:`npu_chat_models_that_fit`'s."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3623,18 +3676,26 @@ def optional_chat_models_that_fit(
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity, listed)
+    return out + npu_chat_models_that_fit(
+        capacity, listed, experimental=experimental, keep=keep
+    )
 
 
 def npu_chat_models_that_fit(
-    capacity: Any, listed: Optional[Iterable[str]] = None
+    capacity: Any,
+    listed: Optional[Iterable[str]] = None,
+    *,
+    experimental: bool,
+    keep: Iterable[str] = (),
 ) -> List[str]:
     """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
     floor included; none without an NPU, or one not set up to run them yet.
 
     An optional one needs its id in *listed*, the ids Lemonade lists: an older
-    Lemonade cannot pull it. A ladder model is offered unlisted, since its
-    download installs the NPU backend that lists it."""
+    Lemonade cannot pull it. It is also untested, so it needs *experimental*
+    (the Experimental backends switch) or its id in *keep*, the models the user
+    already chose. A ladder model is offered unlisted, since its download
+    installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3646,10 +3707,12 @@ def npu_chat_models_that_fit(
     if npu is None or npu_not_ready_reason(npu):
         return []
     listed = list(listed or ())
+    keep = list(keep)
     out = []
     for model_id in NPU_OFFERED_MODELS:
-        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
-            _model_ids_match(model_id, m) for m in listed
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not (
+            any(_model_ids_match(model_id, m) for m in listed)
+            and (experimental or any(_model_ids_match(model_id, k) for k in keep))
         ):
             continue
         mr = find_model_requirement(model_id)
@@ -3849,7 +3912,8 @@ def recommend_default_chat_model(
     reason, and ``capacity`` is None. ``judge_free_memory=False`` judges
     capacity alone, a pick that does not move as apps open and close.
     ``ruled_out`` maps a model to why it can't be picked now, such as an
-    engine Lemonade couldn't install.
+    engine Lemonade couldn't install. An ``EXPERIMENTAL_CHAT_MODELS`` model is
+    always passed over: only the user picks it.
     """
     from gaia.llm.model_fit import (
         ModelFitError,
@@ -3868,6 +3932,9 @@ def recommend_default_chat_model(
     candidates, unsupported = [], []
     for model_id in DEFAULT_MODEL_LADDER:
         mr = find_model_requirement(model_id)
+        if model_id in EXPERIMENTAL_CHAT_MODELS:
+            unsupported.append((model_id, EXPERIMENTAL_PASSED_OVER))
+            continue
         if model_id != floor and model_id in (ruled_out or {}):
             unsupported.append((model_id, ruled_out[model_id]))
             continue
