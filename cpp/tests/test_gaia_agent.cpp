@@ -3496,6 +3496,21 @@ TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
         "image generation models (SD.cpp or TheNoise) are currently on this machine, so I couldn't generate images "
         "until one is downloaded. Want me to look into getting SDXL-Turbo set up?",
         listedModels));
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "No image models are on this machine, so I couldn't make one. Should I check and download SDXL-Turbo?",
+        listedModels));
+}
+
+TEST(GaiaAgentTest, AReadThatOnlyNamesAChangeIsStillSentBack) {
+    const std::vector<GaiaAgent::CallSeen> searched = {{"file_search", {{"pattern", "report"}}}};
+    EXPECT_TRUE(GaiaAgent::handBackNote(
+        "I couldn't find the report in Documents. Want me to search your Downloads folder?", searched));
+    EXPECT_TRUE(GaiaAgent::handBackNote(
+        "I haven't looked at the apps yet. Shall I list the installed apps?", searched));
+    EXPECT_TRUE(GaiaAgent::handBackNote(
+        "I couldn't tell from the logs. Want me to check whether the printer is set up?", searched));
+    EXPECT_TRUE(GaiaAgent::handBackNote(
+        "I didn't open them yet. Should I read the files you created today?", searched));
 }
 
 TEST(GaiaAgentTest, ConversationWithNoToolsIsNotSentBack) {

@@ -3806,16 +3806,25 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
         std::regex::icase);
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
     // "look into getting SDXL-Turbo set up": the step is a change the user must agree to first.
-    static const std::regex offersAChange(
-        R"(\b(?:set(?:ting)?\s+(?:it\s+|them\s+|\S+\s+)?up|install\w*|download\w*|creat\w*|send\w*)"
-        R"(|delet\w*|remov\w*|uninstall\w*|configur\w*|enabl\w*|disabl\w*|purchas\w*|buy\w*)\b)",
+    // Verbs only: "your Downloads folder", "the installed apps" and "is set up" are things to read.
+    static const std::regex changeVerb(
+        R"(\b(?:is|are|was|were|be|been|it's|that's|already)\s+set\s+up\b)"
+        R"(|\b(set(?:ting)?\s+(?:it\s+|them\s+|\S+\s+)?up|(?:un)?install(?:ing)?|download(?:ing)?)"
+        R"(|creat(?:e|ing)|send(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|configur(?:e|ing)|enabl(?:e|ing))"
+        R"(|disabl(?:e|ing)|purchas(?:e|ing)|buy(?:ing)?)\b)",
         std::regex::icase);
+    const auto offersAChange = [](const std::string& step) {
+        for (std::sregex_iterator it(step.begin(), step.end(), changeVerb), end; it != end; ++it) {
+            if ((*it)[1].matched) return true;
+        }
+        return false;
+    };
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     if (auto note = announcedStepNote(answer, calls)) return note;
     std::smatch m;
     if (!std::regex_search(tail, m, offer)) return std::nullopt;
-    if (std::regex_search(m[2].str(), offersAChange)) return std::nullopt;
+    if (offersAChange(m[2].str())) return std::nullopt;
     // With no tool call the turn was conversation: only an offer to open a named file is a hand-back.
     const bool offersAFile = std::regex_search(m[2].str(), namesFile);
     if (calls.empty() ? !offersAFile : !(offersAFile || std::regex_search(plain, undone))) {
