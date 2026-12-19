@@ -2120,20 +2120,6 @@ TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
         EXPECT_EQ(r["tool_calls"], 0);
         EXPECT_EQ(mock.receivedBodies().size(), 1u);
     }
-    for (const bool off : {true, false}) {
-        // Memory off, or private: nothing is saved, and the false claim is corrected in the answer.
-        Workdir w;
-        bench::MockLlmServer mock;
-        mock.pushResponse(answer(saveClaim));
-        GaiaAgent::Options o = optionsFor(w);
-        if (off) o.memoryOff = std::make_shared<std::atomic<bool>>(true);
-        else o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
-        GaiaAgent agent(cfgFor(mock), o);
-        json r = agent.processQuery("Remember that my dog is called Pixel.");
-        EXPECT_EQ(r["tool_calls"], 0) << (off ? "memory off" : "memory private");
-        EXPECT_EQ(mock.receivedBodies().size(), 1u) << (off ? "memory off" : "memory private");
-        EXPECT_NE(r["result"].get<std::string>().find("nothing was saved"), std::string::npos) << r["result"];
-    }
 }
 
 TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
@@ -5077,6 +5063,44 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
         EXPECT_EQ(onTools.count(name), 1u) << name << " should re-enable once memory turns back on";
     }
     EXPECT_EQ(systemMessageText(bodies[1]).find("Memory is off for this chat"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ASaveClaimedWhileMemoryIsOffIsCorrectedNotContradicted) {
+    const std::string claim =
+        "Noted - Dr. Lee is your dentist. GAIA's memory is on by default, so it should carry across chats "
+        "automatically; you can view or edit anything it keeps under **Memory** in the sidebar.";
+    struct Case {
+        const char* why;
+        bool noMemory, off, priv;
+    };
+    for (const Case& c : {Case{"memory is off for this run", true, false, false},
+                          Case{"memory is off for this chat", false, true, false},
+                          Case{"this chat is private", false, false, true}}) {
+        SCOPED_TRACE(c.why);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        const std::string honest = std::string("I didn't save that: ") + c.why + ".";
+        mock.pushResponse(answer(honest));
+
+        GaiaAgent::Options o = optionsFor(w);
+        o.memory = !c.noMemory;
+        if (c.off) o.memoryOff = std::make_shared<std::atomic<bool>>(true);
+        if (c.priv) o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+        GaiaAgent agent(cfgFor(mock), o);
+        json r = agent.processQuery("Remember that my dentist is Dr. Lee.");
+
+        EXPECT_EQ(r["result"], honest) << "the reply should say nothing was saved, with no contradicting note";
+        EXPECT_EQ(r["tool_calls"], 0);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_NE(bodies[1].find(c.why), std::string::npos) << "the correction should name why nothing was saved";
+        EXPECT_EQ(bodies[1].find("statement to keep"), std::string::npos) << "nothing should be saved";
+        if (c.noMemory) {
+            EXPECT_NE(systemMessageText(bodies[0]).find("Memory is off for this run"), std::string::npos)
+                << "--no-memory should tell the model memory is off";
+        }
+    }
 }
 
 TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
