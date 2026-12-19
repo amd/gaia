@@ -8,7 +8,16 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { PALETTES, contrast, deriveCustomTokens, type CustomColors } from '../../utils/palette';
+import {
+    PALETTES,
+    applyPalette,
+    contrast,
+    deriveCustomThemeTokens,
+    deriveCustomTokens,
+    resolveCustomThemeVariant,
+    type CustomColors,
+} from '../../utils/palette';
+import type { CustomTheme } from '../../types';
 
 const PALETTES_CSS = Object.values(
     import.meta.glob('/src/styles/palettes.css', { query: '?raw', import: 'default', eager: true }),
@@ -87,5 +96,89 @@ describe('custom colors', () => {
 
     it.each(PICKS.flatMap((c) => [[c, 'light'], [c, 'dark']] as const))('stays readable for %o in %s', (colors, theme) => {
         expect(readabilityProblems(deriveCustomTokens(colors, theme))).toEqual([]);
+    });
+});
+
+describe('custom theme bundles', () => {
+    const HOSTILE_THEMES: CustomTheme[] = [
+        {
+            id: 'low-contrast-dark',
+            label: 'Low Contrast Dark',
+            mode: 'dark',
+            seeds: { background: '#111111', foreground: '#222222', primary: '#181818', border: '#131313' },
+            swatch: ['#111111', '#181818', '#222222'],
+            wallpapers: {},
+            warnings: [],
+        },
+        {
+            id: 'bright-light',
+            label: 'Bright Light',
+            mode: 'light',
+            seeds: { background: '#FFFFFF', foreground: '#EEEEEE', primary: '#FFFF00', border: '#FEFEFE' },
+            swatch: ['#FFFFFF', '#FFFF00', '#EEEEEE'],
+            wallpapers: {},
+            warnings: [],
+        },
+        {
+            id: 'with-extras',
+            label: 'With Extras',
+            mode: 'dark',
+            seeds: {
+                background: '#0F172A',
+                foreground: '#E2E8F0',
+                primary: '#38BDF8',
+                codeBackground: '#020617',
+                codeForeground: '#F8FAFC',
+                success: '#4ADE80',
+                warning: '#FACC15',
+                error: '#F87171',
+            },
+            swatch: ['#0F172A', '#38BDF8', '#E2E8F0'],
+            wallpapers: {},
+            warnings: [],
+        },
+    ];
+
+    it.each(HOSTILE_THEMES.flatMap((t) => [[t, 'light'], [t, 'dark']] as const))(
+        'keeps $id readable in %s',
+        (themeDef, mode) => {
+            expect(readabilityProblems(deriveCustomThemeTokens(themeDef, mode))).toEqual([]);
+        },
+    );
+
+    it('resolves a paired light/dark sibling sharing the same label', () => {
+        const dark: CustomTheme = {
+            id: 'oregon-dark',
+            label: 'Oregon',
+            mode: 'dark',
+            seeds: { background: '#102018', primary: '#58B37C' },
+            swatch: ['#102018', '#58B37C', '#ECF3EE'],
+            wallpapers: {},
+            warnings: [],
+        };
+        const light: CustomTheme = {
+            id: 'oregon-light',
+            label: 'Oregon',
+            mode: 'light',
+            seeds: { background: '#F4F8F5', primary: '#2D6A4F' },
+            swatch: ['#F4F8F5', '#2D6A4F', '#14261C'],
+            wallpapers: {},
+            warnings: [],
+        };
+        expect(resolveCustomThemeVariant([dark, light], 'oregon-dark', 'light')?.id).toBe('oregon-light');
+        expect(resolveCustomThemeVariant([dark, light], 'oregon-light', 'dark')?.id).toBe('oregon-dark');
+        expect(resolveCustomThemeVariant([dark], 'oregon-dark', 'light')?.id).toBe('oregon-dark');
+    });
+
+    it('clears extra inline tokens when reverting to default', () => {
+        const withExtras = HOSTILE_THEMES[2];
+        applyPalette('theme:with-extras', { accent: '#1F5FA8', base: '#6B7A8C' }, 'dark', withExtras);
+        expect(document.documentElement.dataset.palette).toBe('theme:with-extras');
+        expect(document.documentElement.style.getPropertyValue('--bg-code')).toBe('#020617');
+
+        applyPalette('default', { accent: '#1F5FA8', base: '#6B7A8C' }, 'dark');
+        expect(document.documentElement.dataset.palette).toBeUndefined();
+        expect(document.documentElement.style.getPropertyValue('--bg-code')).toBe('');
+        expect(document.documentElement.style.getPropertyValue('--accent-solid')).toBe('');
     });
 });

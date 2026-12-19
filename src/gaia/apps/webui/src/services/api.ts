@@ -3,7 +3,7 @@
 
 /** API client for GAIA Agent UI backend. */
 
-import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
+import type { Session, Message, FeaturedLibrary, LinkAddResult, LinkPreview, CustomTheme, ThemesListResponse, ThemeLinkPreview, ThemeLinkAddResult, Document, SystemStatus, Settings, StreamEvent, TunnelStatus, BrowseResponse, IndexFolderResponse, MCPServerStatus, AgentInfo, CloudPriceList, SpendingReport, ChatSpending, SkillInfo, WarmUpStatus, LemonadeTarget, LemonadeFound, LemonadeTargetBody, ResourceUsage, AgentPrograms, AgentDownload, UsageReport } from '../types';
 import type { LogReadResponse, LogSourcesResponse, ModelServerInfo, SessionSearchResponse } from '../types/api.gen';
 import type { FileDiff, TurnChanges, UndoResult, UndoSettings } from '../types/changes';
 import type { PageElementWire } from '../../services/browser-pane/contract';
@@ -16,7 +16,7 @@ import { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './ap
 // -- Helpers -------------------------------------------------------------------
 
 export { parseErrorDetail, parseErrorStatus, parseErrorFields, ApiError, getFriendlyError, UI_HEADER, redactSecrets, apiFetch } from './apiFetch';
-import { parseErrorDetail, parseErrorStatus, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
+import { parseErrorDetail, parseErrorStatus, parseErrorFields, parseErrorBody, isBareInternalError, ApiError, getFriendlyError, UI_HEADER, apiFetch } from './apiFetch';
 
 export { StreamDroppedError, StreamStalledError, StreamTimeoutError } from './apiErrors';
 
@@ -262,6 +262,56 @@ export async function previewSkillLink(url: string): Promise<LinkPreview> {
 export async function addSkillsFromLink(url: string, names: string[], allowCode: boolean, pin: string): Promise<LinkAddResult> {
     return apiFetch('POST', '/skills/link/add', { url, names, allow_code: allowCode, pin });
 }
+
+// -- Custom Themes ---------------------------------------------------------------
+
+export async function listThemes(): Promise<ThemesListResponse> {
+    return apiFetch<ThemesListResponse>('GET', '/themes');
+}
+
+export async function removeTheme(id: string): Promise<{ removed: string }> {
+    return apiFetch<{ removed: string }>('DELETE', `/themes/${encodeURIComponent(id)}`);
+}
+
+export async function previewThemeLink(url: string): Promise<ThemeLinkPreview> {
+    return apiFetch<ThemeLinkPreview>('POST', '/themes/link/preview', { url });
+}
+
+export async function addThemesFromLink(url: string, ids: string[], pin: string, force = false): Promise<ThemeLinkAddResult> {
+    return apiFetch<ThemeLinkAddResult>('POST', '/themes/link/add', { url, ids, pin, force });
+}
+
+/** Fetch an authenticated wallpaper blob from an installed custom theme folder. */
+export async function fetchThemeAssetBlob(themeId: string, assetPath: string, signal?: AbortSignal): Promise<Blob> {
+    const encodedPath = assetPath.split('/').map(encodeURIComponent).join('/');
+    const url = `${getApiBase()}/themes/${encodeURIComponent(themeId)}/assets/${encodedPath}`;
+    const res = await fetch(url, { headers: UI_HEADER, signal });
+    if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        noteBackendAnswer(res.status, text);
+        const detail = parseErrorDetail(text);
+        throw new ApiError(getFriendlyError(res.status, detail), res.status, detail, parseErrorStatus(text), parseErrorFields(text), parseErrorBody(text));
+    }
+    noteBackendAnswer(res.status);
+    return res.blob();
+}
+
+/** Download a shareable zip bundle of an installed custom theme. */
+export async function exportThemeZip(themeId: string): Promise<Blob> {
+    const url = `${getApiBase()}/themes/${encodeURIComponent(themeId)}/export`;
+    const res = await fetch(url, { headers: UI_HEADER });
+    if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        noteBackendAnswer(res.status, text);
+        const detail = parseErrorDetail(text);
+        throw new ApiError(getFriendlyError(res.status, detail), res.status, detail, parseErrorStatus(text), parseErrorFields(text), parseErrorBody(text));
+    }
+    noteBackendAnswer(res.status);
+    return res.blob();
+}
+
+// Re-export CustomTheme type for convenience in mocked tests.
+export type { CustomTheme };
 
 // -- Connections (issue #915): see connectorsApi.ts ----------------------------
 

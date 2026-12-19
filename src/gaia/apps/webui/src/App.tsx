@@ -34,6 +34,8 @@ import { useNotificationStore } from './stores/notificationStore';
 import { handleDeviceEvent, useDeviceStore } from './stores/deviceStore';
 import { useScheduleStore } from './stores/scheduleStore';
 import { useGoalHealthStore } from './stores/goalHealthStore';
+import { useThemeStore } from './stores/themeStore';
+import { applyPalette, customThemeIdOf, resolveCustomThemeVariant } from './utils/palette';
 import { useTrayBridge } from './hooks/useTrayBridge';
 import { useChatAlerts } from './hooks/useChatAlerts';
 import { useRetryServerWaitingDocs } from './hooks/useRetryServerWaitingDocs';
@@ -342,7 +344,22 @@ function App() {
     }, [loadAgents]);
     // The agent may be installed from the CLI while the app is open; re-check before claiming it isn't.
     useEffect(() => {
+        const refreshThemes = () => {
+            useThemeStore.getState().loadThemes().then((themes) => {
+                const state = useChatStore.getState();
+                const activeId = customThemeIdOf(state.palette);
+                if (!activeId) return;
+                const resolved = resolveCustomThemeVariant(themes, activeId, state.theme);
+                if (!resolved) {
+                    state.setPalette('default');
+                } else {
+                    applyPalette(state.palette, state.customColors, state.theme, resolved);
+                }
+            }).catch((err) => log.system.warn('Custom themes unavailable', err));
+        };
+        refreshThemes();
         const onFocus = () => {
+            refreshThemes();
             if (!flagshipMissingRef.current) return;
             loadAgents().catch((err) => log.api.warn('Agent list unavailable', err));
         };
