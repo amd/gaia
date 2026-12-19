@@ -152,9 +152,13 @@ private:
     int nextRequest_ = 0;
 };
 
-/// The text of a `session/prompt` content array, as one query.
+/// The text of a `session/prompt` content array, as one query. Text marked for the
+/// assistant alone (an app's instructions) goes first, labelled as such.
 /// @throws std::invalid_argument naming the block gaiacpp can't read.
 std::string acpPromptText(const json& blocks);
+
+/// ACP's `usage` for a `--stdio` final's usage object.
+json acpUsage(const json& usage);
 
 /// `session/new`'s `mcpServers` as name -> `mcp.json` entry.
 /// @throws std::invalid_argument naming the entry that is wrong or unsupported.
