@@ -976,6 +976,21 @@ void GaiaAgent::registerTools() {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
                 }
+                // A model sometimes supplies just the visible direction. Do
+                // the missing read before any click, never retry a stale ID.
+                if (args.at("operation") == "click" && args.value("app", "") == "app:managedchrome" &&
+                    !options_.scheduledDesktop && !lookupOnly && !gridOnly) {
+                    const auto label = args.value("control", "");
+                    if (label == "Scroll left" || label == "Scroll right" || label == "Scroll up" || label == "Scroll down") {
+                        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                           {"query", "Scroll"}, {"_turn", params.at("_turn")}};
+                        const auto page = pipe->sendRequest("app.dispatch", read).at("result");
+                        const auto ref = gridArrowReference(page, label);
+                        if (ref.empty() || isCancelled())
+                            return {{"status", "error"}, {"error", "No click sent. The grid direction could not be verified."}};
+                        params["control"] = ref;
+                    }
+                }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
                 const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
                 if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
@@ -7498,9 +7513,13 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
             return "The earlier loading status may be stale. Read the open grid once with pc_app controls, "
                    "app:managedchrome, query Scroll. Do not click. Report what is visible now.";
         static const std::regex price(R"(\$\s*[0-9]|\b[0-9]+ (dollars|USD)\b)");
-        if (!comparedStayNights(turnRequest()).empty() && std::regex_search(answer, price))
+        if (std::regex_search(answer, price)) {
+            if (comparedStayNights(turnRequest()).empty())
+                return "Earlier fares may be stale. Read the open grid once with pc_app controls, app:managedchrome, "
+                       "query Scroll. Do not click. Report only newly observed prices.";
             return "Earlier results may omit one stay length. Read the open grid once with pc_app controls, "
                    "app:managedchrome, query Scroll. Do not click. Compare only the returned rows.";
+        }
     }
     if (options_.scheduledDesktop || gridViewOnly(turnRequest())) {
         const auto check = checkFareGrid();

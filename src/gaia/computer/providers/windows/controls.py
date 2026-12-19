@@ -1544,7 +1544,7 @@ class _Uia:
         )
 
     def walk(
-        self, hwnd: int, *, listing: bool, document=False
+        self, hwnd: int, *, listing: bool, document=False, include_groups=False
     ) -> List[Tuple[Identity, Dict, Any]]:
         self.cancel.check()
         root = (
@@ -1558,6 +1558,15 @@ class _Uia:
             condition = self.auto.CreateOrCondition(
                 condition, self.auto.CreatePropertyCondition(prop, TEXT)
             )
+            # Chrome exposes pending calendar selections as noninteractive groups.
+            # Keep them out of normal control discovery and action resolution.
+            if include_groups:
+                condition = self.auto.CreateOrCondition(
+                    condition,
+                    self.auto.CreatePropertyCondition(
+                        prop, self.U.UIA_GroupControlTypeId
+                    ),
+                )
         found = root.FindAllBuildCache(
             self.U.TreeScope_Descendants,
             condition,

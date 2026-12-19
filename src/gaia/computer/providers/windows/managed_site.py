@@ -131,36 +131,71 @@ class ManagedSite:
         def owned():
             return self.owns(hwnd, win.pid(hwnd)) and controls.managed_site is self
 
-        def snapshot(ui):
+        def snapshot(ui, *, before_reload=False):
             root = ui.document_root(hwnd)
             if not root:
                 return (), None
             identity = tuple(root.GetRuntimeId() or ())
             rows = [
                 (item, state)
-                for item, state, _ in ui.walk(hwnd, listing=True, document=True)
+                for item, state, _ in ui.walk(
+                    hwnd, listing=True, document=True, include_groups=before_reload
+                )
                 if item.name and not state.get("offscreen")
             ]
             search = flight_search(rows)
+            # Chrome can hide the entire listing tree behind a stalled grid.
+            # Only the exact dated URL we launched and one matching selected
+            # cell can stand in for those fields, and only BEFORE the reload.
+            # Never use this evidence for fares or the post-reload check.
+            masked = (
+                before_reload
+                and search is None
+                and flight.dates
+                and self.url == flight.url
+                and not any(
+                    item.name.startswith(
+                        (
+                            "Where from?",
+                            "Where to?",
+                            "Change ticket type.",
+                            "Track prices from ",
+                        )
+                    )
+                    or (item.role == "field" and item.name in ("Departure", "Return"))
+                    for item, _ in rows
+                )
+                and pending_calendar([item.name for item, _ in rows])
+                and root.GetCurrentPropertyValue(ui.U.UIA_ValueValuePropertyId)
+                == self.url
+            )
             dates = (search or {}).get("dates_iso") or ()
+            if masked:
+                dates = flight.dates
             applied = tuple(_short_date(date.fromisoformat(d)) for d in dates)
-            if date_picker(rows) or any(
-                item.name.endswith(", selected")
-                and (cell := _PRICE.fullmatch(item.name))
-                and cell.group("start", "end") != applied
+            selected = [
+                cell.group("start", "end")
                 for item, _ in rows
-            ):
+                if item.name.endswith(", selected")
+                and (
+                    cell := _PRICE.fullmatch(item.name)
+                    or _LOADING_CELL.fullmatch(item.name)
+                )
+            ]
+            if date_picker(rows) or any(pair != applied for pair in selected):
                 raise Refused("Close the date selection before refreshing.")
+            if before_reload:
+                if masked and selected == [applied]:
+                    return identity, list(flight.dates)
+                return identity, (
+                    search.get("dates_iso") if flight.matches_route(search) else None
+                )
             return identity, search
 
         if not hwnd or not owned() or win.elevated(win.pid(hwnd)):
             raise Refused("The managed Chrome window is unavailable.")
-        previous, before = controls._com(snapshot)
-        if (
-            not previous
-            or not flight.matches_route(before)
-            or not before.get("dates_iso")
-        ):
+        previous, expected = controls._com(lambda ui: snapshot(ui, before_reload=True))
+        if not previous or not expected:
             raise Refused(
                 "The current route and dates could not be verified. No refresh sent."
             )
@@ -198,10 +233,7 @@ class ManagedSite:
                 or not after.get("trip")
             ):
                 continue
-            if (
-                not flight.matches_route(after)
-                or after["dates_iso"] != before["dates_iso"]
-            ):
+            if not flight.matches_route(after) or after["dates_iso"] != expected:
                 break
             watch()
             if not owned() or win.foreground() != hwnd:
@@ -252,6 +284,9 @@ class ManagedSite:
 
 
 _DATE = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[12]\d|3[01]|[1-9])"
+_LOADING_CELL = re.compile(
+    rf"Loading prices, (?P<start>{_DATE}) to (?P<end>{_DATE})(?:, selected)?"
+)
 _PRICE = re.compile(
     rf"(?P<currency>[$£€])(?P<price>\d{{1,6}}|\d{{1,3}}(?:,\d{{3}})+), "
     rf"(?:(?:cheapest|low|high) price, )?(?P<start>{_DATE}) to (?P<end>{_DATE})(?:, selected)?"
@@ -538,9 +573,7 @@ def grid_control(label):
 def pending_calendar(labels):
     """A loading skeleton is not a set of zero-dollar fares."""
     # Chrome exposes these groups even when the dialog headers are absent.
-    if any(
-        re.fullmatch(rf"Loading prices, {_DATE} to {_DATE}", label) for label in labels
-    ):
+    if any(_LOADING_CELL.fullmatch(label) for label in labels):
         return True
     return labels.count("0000") >= 7 and {"Departure", "Return", "Dates"}.issubset(
         labels

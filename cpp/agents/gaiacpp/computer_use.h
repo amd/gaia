@@ -58,6 +58,9 @@ const char* computerUsePrompt();
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
 
+/// Resolve a bare grid direction from one fresh managed-window read only.
+std::string gridArrowReference(const json& page, const std::string& direction);
+
 /// A view-only click has already waited for the grid in the desktop worker.
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
 

@@ -111,7 +111,7 @@ def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
     if outcome == "changed":
         after["dates_iso"] = ["2027-01-24", "2027-01-28"]
     controls._com.side_effect = [
-        ((1,), before),
+        ((1,), before["dates_iso"]),
         ((1,), before),
         ((2,), dict(after, dates_iso=None)),
         ((2,), after),
@@ -165,6 +165,61 @@ def test_refresh_keeps_applied_grid_dates_and_refuses_preview(monkeypatch, start
         controls.win.reload_flights.assert_not_called()
     else:
         assert site.refresh(controls, Mock())["confirmed"]
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "foreign", "changed", "missing", "duplicate", "partial", "after"]
+)
+def test_refresh_stalled_grid_requires_exact_document_and_selection(monkeypatch, case):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows import managed_site
+
+    flight = managed_site.flight_request("SEA to LAS 2027-01-23 2027-01-28")
+    site = ManagedSite(flight.url)
+    site.hwnd = 23
+    site.process = Mock(pid=83)
+    site.process.poll.return_value = None
+    controls = Mock(managed_site=site)
+    controls.win.pid.return_value = 83
+    controls.win.elevated.return_value = False
+    controls.win.foreground.return_value = 23
+    ui = Mock()
+    root = ui.document_root.return_value
+    root.GetRuntimeId.side_effect = [(1,), (2,)]
+    root.GetCurrentPropertyValue.return_value = flight.url + (
+        "#other" if case == "foreign" else ""
+    )
+    start = "Jan 24" if case == "changed" else "Jan 23"
+    label = f"Loading prices, {start} to Jan 28"
+    labels = [label if case == "missing" else label + ", selected"]
+    if case == "duplicate":
+        labels *= 2
+    if case == "partial":
+        labels.append("Where to? Portland PDX")
+    ui.walk.return_value = [
+        (SimpleNamespace(name=name, role="group", is_password=False), {}, None)
+        for name in labels
+    ]
+    controls._com.side_effect = lambda fn, **kwargs: fn(ui)
+    after = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "dates_iso": list(flight.dates),
+        "results_status": "loaded",
+    }
+    if case == "after":
+        after["to"] = "Portland PDX"
+    monkeypatch.setattr(managed_site, "flight_search", Mock(side_effect=[None, after]))
+    if case == "ok":
+        assert site.refresh(controls, flight)["flight_search"] == after
+    else:
+        with pytest.raises(Refused):
+            site.refresh(controls, flight)
+    assert controls.win.reload_flights.call_count == int(case in ("ok", "after"))
+    assert ui.walk.call_args_list[0].kwargs["include_groups"] is True
+    if case in ("ok", "after"):
+        assert ui.walk.call_args_list[1].kwargs["include_groups"] is False
 
 
 def test_refresh_sends_only_f5_when_focused_without_modifiers():

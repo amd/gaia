@@ -6910,11 +6910,13 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         if (managed) EXPECT_EQ(response.at("tools").size(), 3u);
         EXPECT_EQ(response.dump().find("Use the app: address") == std::string::npos, managed) << calendar.describe();
         if (managed) {
+            mock().pushResponse(answerReply("January 22 costs $58."));
             mock().pushResponse(answerReply("No prices verified."));
             Turn direct(port_, queryBody("grid-named-dates",
                 "From the Google Flights date grid, is January 22 or January 23 cheaper returning January 28? Don't book anything.", prior));
             ASSERT_TRUE(direct.waitDone()) << direct.describe();
             EXPECT_NE(modelRequests().back().dump().find("First read the open grid"), std::string::npos);
+            EXPECT_NE(modelRequests().back().dump().find("Earlier fares may be stale"), std::string::npos);
             const auto before = modelRequests().size();
             mock().pushResponse(answerReply("Both trips are $112."));
             mock().pushResponse(answerReply("No prices verified."));

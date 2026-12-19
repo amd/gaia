@@ -115,6 +115,29 @@ bool gridButton(const std::string& ref) {
     return std::regex_match(ref, button);
 }
 
+std::string gridArrowReference(const json& page, const std::string& direction) {
+    if (direction != "Scroll left" && direction != "Scroll right" &&
+        direction != "Scroll up" && direction != "Scroll down") return {};
+    if (!page.contains("app") || page.at("app") != "app:managedchrome" ||
+        page.contains("error") || page.contains("not_granted") || page.contains("more") ||
+        !page.contains("results") || !page.at("results").is_array() ||
+        (!page.contains("calendar") && !(page.contains("status") && page.at("status") == "loading" &&
+                                         page.contains("visible_date_ranges")))) return {};
+    static const std::regex suffix(R"( \[[0-9a-f]{12}\])");
+    std::string found;
+    for (const auto& row : page.at("results")) {
+        if (!row.contains("address") || !row.at("address").is_string()) continue;
+        const auto& address = row.at("address").get_ref<const std::string&>();
+        if (address.rfind(direction + " ", 0) != 0) continue;
+        if (!found.empty() || !std::regex_match(address.substr(direction.size()), suffix) ||
+            !row.contains("actions") || !row.at("actions").is_array()) return {};
+        const auto& actions = row.at("actions");
+        if (std::find(actions.begin(), actions.end(), "click") == actions.end()) return {};
+        found = address;
+    }
+    return found;
+}
+
 std::string comparedListingAnswer(const std::string& request, const json& result) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
         request.size() > 512) return {};
@@ -150,7 +173,8 @@ std::string comparedListingAnswer(const std::string& request, const json& result
             result.contains("not_granted")) return {};
         static const std::regex action(R"(\b(click|apply|open|close|navigate|refresh|change|move|check|verify|confirm|select|purchase|reserve)\b)");
         static const std::regex fallback(R"(\bif (?:the )?(?:date )?(?:grid|calendar) (?:is stuck|stays blank|fails|does not load|won.t load)\b[^.!?]*)");
-        if (std::regex_search(std::regex_replace(text, fallback, ""), action)) return {};
+        static const std::regex readGrid(R"(\bcheck (?:the |this )?(?:current |open )?(?:google flights )?date grid\b)");
+        if (std::regex_search(std::regex_replace(std::regex_replace(text, fallback, ""), readGrid, ""), action)) return {};
         for (std::sregex_iterator it(text.begin(), text.end(), year), end; it != end; ++it)
             if (!calendar.contains("year") || calendar.at("year") != std::stoi(it->str())) return {};
         const auto& headers = calendar.at("weekday_headers");

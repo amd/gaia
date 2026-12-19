@@ -507,6 +507,28 @@ TEST(ComputerUseAgentTest, ResolveOnlyUniqueIssuedClickIdsOnTheSameApp) {
     EXPECT_TRUE(issuedClickReference(page, app, id).empty());
 }
 
+TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
+    const auto label = "Scroll left [1cc32e2acdc8]";
+    const json arrow = {{"address", label}, {"actions", json::array({"click"})}};
+    json page = {{"app", "app:managedchrome"}, {"status", "loading"},
+                 {"visible_date_ranges", {{"departures", "Jan 20 to Jan 26"}, {"returns", "Jan 25 to Jan 31"}}},
+                 {"results", json::array({arrow})}};
+    EXPECT_EQ(gridArrowReference(page, "Scroll left"), label);
+    EXPECT_TRUE(gridArrowReference(page, "Scroll right").empty());
+    EXPECT_TRUE(gridArrowReference(page, "Scroll left [abcdef012345]").empty());
+    page.erase("visible_date_ranges");
+    EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
+    page["calendar"] = {{"visible_pairs", 49}};
+    EXPECT_EQ(gridArrowReference(page, "Scroll left"), label);
+    page["app"] = "app:chrome";
+    EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
+    page["app"] = "app:managedchrome";
+    page["results"].push_back(arrow);
+    EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
+    page["results"][0]["actions"] = json::array({"press"});
+    EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
+}
+
 TEST(ComputerUseAgentTest, CompareVisibleCellsWithoutClicking) {
     const std::string ask = "Is Friday January 22nd or Saturday January 23rd cheaper returning January 28th?";
     json result = {{"app","app:managedchrome"}, {"calendar", {
@@ -516,6 +538,8 @@ TEST(ComputerUseAgentTest, CompareVisibleCellsWithoutClicking) {
     const auto answer = comparedListingAnswer(ask, result);
     EXPECT_EQ(answer, "Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. Both grid fares return Jan 28.");
     EXPECT_EQ(comparedListingAnswer(ask+" If the calendar fails, change the date.", result), answer);
+    EXPECT_EQ(comparedListingAnswer("Check the current date grid in Chrome again. " + ask, result), answer);
+    EXPECT_TRUE(comparedListingAnswer(ask + " Check the listings too.", result).empty());
     EXPECT_TRUE(comparedListingAnswer(ask+" Change the date.", result).empty());
     EXPECT_TRUE(comparedListingAnswer(ask+" In 2028.", result).empty());
     result["calendar"]["weekday_headers"]["Jan 22"] = "Sun";
