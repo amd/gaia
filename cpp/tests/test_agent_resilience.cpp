@@ -985,6 +985,27 @@ TEST(AgentResilience, MalformedArgumentsAreNotReplayed) {
     }
 }
 
+TEST(AgentResilience, EmptyArgumentsAreSentBackAsAnObject) {
+    // FastFlowLM 400s a request whose history holds a call with arguments "", even mid-turn.
+    for (const std::string raw : {"", "  \n"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", raw));
+        mock.pushResponse(answer("ok"));
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        agent.processQuery("go");
+        ASSERT_EQ(mock.requestCount(), 2) << json(raw);
+        const json second = json::parse(mock.receivedBodies()[1]);
+        int calls = 0;
+        for (const auto& m : second["messages"]) {
+            if (!m.contains("tool_calls")) continue;
+            ++calls;
+            EXPECT_EQ(m["tool_calls"][0]["function"]["arguments"], "{}") << json(raw);
+        }
+        EXPECT_EQ(calls, 1) << json(raw);
+    }
+}
+
 namespace {
 std::string withUsage(const std::string& body, int prompt, int cached, int completion) {
     json j = json::parse(body);
@@ -1028,6 +1049,66 @@ TEST(AgentStreaming, AStreamedAnswerReportsItsTokenUsage) {
     const json sent = json::parse(mock.receivedBodies().at(0));
     EXPECT_EQ(sent["stream"], true);
     EXPECT_EQ(sent["stream_options"]["include_usage"], true);
+}
+
+namespace {
+std::string lastUserText(const std::string& body);  // defined with the resilience tests below
+
+/// A streamed reply that begins `count` tool calls, each complete, then ends.
+std::string streamedCalls(int count) {
+    std::string out;
+    for (int i = 0; i < count; ++i) {
+        out += "data: " +
+               delta({{"tool_calls",
+                       json::array({{{"index", i},
+                                     {"id", "call_" + std::to_string(i)},
+                                     {"type", "function"},
+                                     {"function", {{"name", "add"}, {"arguments", "{\"a\":" + std::to_string(i) + "}"}}}}})}})
+                   .dump() +
+               "\n\n";
+    }
+    return out + "data: [DONE]\n\n";
+}
+}  // namespace
+
+TEST(AgentStreaming, AFloodOfStreamedToolCallsIsCutOffAndAskedAgain) {
+    // #10968: a looping reply streamed 898 tool calls for 43 minutes before the per-reply cap
+    // applied. Now the stream is cut off at the cap, nothing from it runs, and the model is asked
+    // again with the cap stated.
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    mock.pushSseStream(streamedCalls(400));
+    mock.pushSseStream(sse({delta({{"content", "done"}}, "stop")}));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["result"], "done") << r.dump();
+    EXPECT_EQ(r["status"], "success") << r.dump();
+    EXPECT_TRUE(agent.executed.empty()) << "no call from the cut-off reply ran";
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const std::string note = lastUserText(bodies[1]);
+    EXPECT_NE(note.find("began more than 48 tool calls"), std::string::npos) << note;
+    EXPECT_NE(note.find("Send at most 24 tool calls"), std::string::npos) << note;
+}
+
+TEST(AgentStreaming, ThreeFloodsInARowEndTheTurn) {
+    bench::MockLlmServer mock;
+    mock.enableSseStreaming(true);
+    for (int i = 0; i < 3; ++i) mock.pushSseStream(streamedCalls(100));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.streaming = true;
+    ResilienceAgent agent(cfg);
+    agent.initForTest();
+    json r = agent.processQuery("go");
+
+    EXPECT_EQ(r["status"], "error") << r.dump();
+    EXPECT_NE(r["result"].get<std::string>().find("repeating itself"), std::string::npos) << r.dump();
+    EXPECT_TRUE(agent.executed.empty());
+    EXPECT_EQ(mock.requestCount(), 3);
 }
 
 TEST(AgentStreaming, AStreamedCallTimesItsFirstWord) {
@@ -3424,6 +3505,65 @@ TEST(AgentHeadlessChecks, AChangeAfterReadingIsStillChecked) {
     EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
 }
 
+// An agent that writes notes and sets reminders, and can also run a program.
+class NotesAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        for (const char* name : {"file_write", "file_read", "create_automation", "bash_execute"}) {
+            toolRegistry().registerTool(
+                name, name, [](const json&) -> json { return json{{"status", "success"}}; },
+                {{"path", ToolParamType::STRING, false, "Path"}});
+        }
+    }
+};
+
+// Saving a note and reading it back, or setting a reminder, has nothing to check: no send-back,
+// so the answer is never a recital of the check.
+TEST(AgentHeadlessChecks, ANoteOrAReminderIsNotSentBack) {
+    for (const auto& [first, second] : std::vector<std::pair<std::string, std::string>>{
+             {R"({"path":"hello.txt"})", "file_read"}, {R"({"path":"list.md"})", "create_automation"}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "file_write", first));
+        mock.pushResponse(call("c2", second, R"({"path":"hello.txt"})"));
+        mock.pushResponse(answerReply("Saved."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        NotesAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("save it")["result"], "Saved.") << second;
+        EXPECT_EQ(mock.requestCount(), 3) << second;
+    }
+}
+
+// Code written, or a program run, is still checked, and the check says not to recite itself.
+TEST(AgentHeadlessChecks, CodeOrAProgramRunIsStillChecked) {
+    for (const auto& [tool, args] : std::vector<std::pair<std::string, std::string>>{
+             {"file_write", R"({"path":"app.py"})"},
+             {"file_write", R"({"path":"CMakeLists.txt"})"},
+             {"file_write", R"({"path":"requirements-dev.txt"})"},
+             {"file_write", R"({"path":null})"},
+             {"bash_execute", R"({"path":"x"})"}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "file_write", R"({"path":"notes.txt"})"));
+        mock.pushResponse(call("c2", tool, args));
+        mock.pushResponse(answerReply("Done."));
+        mock.pushResponse(answerReply("Done and checked."));
+        AgentConfig cfg = cfgFor(mock);
+        cfg.headless = true;
+        NotesAgent agent(cfg);
+        agent.initForTest();
+        EXPECT_EQ(agent.processQuery("build it")["result"], "Done and checked.") << args;
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 4u) << args;
+        EXPECT_NE(bodies[3].find("[Check before finishing]"), std::string::npos);
+        EXPECT_NE(bodies[3].find("never describe it"), std::string::npos);
+    }
+}
+
 // An agent whose tools it knows changed no file.
 class LookupAgent : public ResilienceAgent {
 public:
@@ -3460,6 +3600,39 @@ TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
     EXPECT_EQ(mock.requestCount(), 4);
+}
+
+// Reading and shell tools, in a turn known to have changed no file.
+class ShellLookupAgent : public LookupAgent {
+public:
+    using LookupAgent::LookupAgent;
+
+protected:
+    void registerTools() override {
+        LookupAgent::registerTools();
+        for (const char* name : {"file_read", "bash_execute"}) {
+            toolRegistry().registerTool(
+                name, name, [](const json&) -> json { return json{{"status", "success"}}; },
+                {{"command", ToolParamType::STRING, false, "Command"}, {"path", ToolParamType::STRING, false, "Path"}});
+        }
+    }
+};
+
+// A repository cloned to a scratch folder and read there is a lookup: the answer that names the
+// file is not sent back to search the clone again.
+TEST(AgentHeadlessChecks, AScratchCloneSearchedForAnAnswerIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "bash_execute", R"({"command":"gh repo clone amd/gaia \"$TEMP/gaia-src\" -- --depth 1"})"));
+    mock.pushResponse(call("c2", "file_read", R"({"path":"gaia-src/src/gaia/harness_cli.py"})"));
+    mock.pushResponse(answerReply("It is defined in src/gaia/harness_cli.py."));
+    mock.pushResponse(answerReply("Checked: src/gaia/harness_cli.py."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ShellLookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("which file defines resolve_gaiacpp?")["result"],
+              "It is defined in src/gaia/harness_cli.py.");
+    EXPECT_EQ(mock.requestCount(), 3);
 }
 
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {

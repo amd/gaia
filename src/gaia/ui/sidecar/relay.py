@@ -53,6 +53,7 @@ from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_ca
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
+from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
@@ -132,6 +133,38 @@ _MODEL_SERVER_RE = re.compile(
 #: What the chat says when the model server refused the connection; the
 #: address and socket error go to the log, and the app's banner offers Start.
 SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
+
+
+def _plan_event(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The sidecar's checklist (a status event's ``plan``) as the chat's ``plan`` event."""
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return None
+    labels: List[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        text = str(step.get("description") or "").strip()
+        if not text and step.get("tool"):
+            tool, args = as_flagship_call(str(step["tool"]), step.get("args") or {})
+            text = derive_narration(tool, args if isinstance(args, dict) else {})
+        if text:
+            labels.append(text)
+    if not labels:
+        return None
+    current = plan.get("current_step")
+    at = current if isinstance(current, int) else 0
+    return {
+        "type": "plan",
+        "steps": labels,
+        "step_narrations": labels,
+        "current_step": at,
+        # gaiacpp sends only the step under way; the ones before it are done.
+        "stage_statuses": [
+            "completed" if i < at else "in_progress" if i == at else "pending"
+            for i in range(len(labels))
+        ],
+    }
 
 
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -526,6 +559,14 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("plan"), dict):
+        plan_event = _plan_event(event["plan"])
+        if plan_event:
+            handler._emit(plan_event)
+        # A plan's status line is empty: the checklist is the whole update.
+        if not str(event.get("message") or "").strip():
+            return False
+
     if etype == "status":
         status: Dict[str, Any] = {
             "type": "status",
@@ -906,7 +947,7 @@ def _full_access_error(
         "type": "agent_error",
         "content": (
             f"Couldn't {action} Full access for the {profile.display_name} "
-            f"agent, so this turn was stopped: {exc}. Send the message again; "
+            f"agent, so this turn was stopped: {plain_error(exc)}. Send the message again; "
             "if it keeps failing, restart the agent from its card."
         ),
         "fatal": True,
@@ -943,7 +984,7 @@ def _send_internet_switch(
                     "content": (
                         f"Internet was turned off as this message started, but "
                         f"the {profile.display_name} agent couldn't be told "
-                        f"({exc}), so the Agent UI ended this turn. Send the "
+                        f"({plain_error(exc)}), so the Agent UI ended this turn. Send the "
                         "message again."
                     ),
                     "fatal": True,

@@ -122,6 +122,10 @@ On a larger model the default construction registers **107 tools** — the 71 of
 | Run control | `request_user_input`, `set_loop_state`, `sleep`, `read_tool_output` |
 | App help | `app_help`: answers questions about the GAIA app from its guides; in the desktop app it also shows the setting, or a button that opens it |
 
+For `search_documentation`, specify both the library and the question, for example
+“Look up how React documents the useState hook.” If Context7 cannot resolve the
+library, GAIA returns an error and stops the lookup.
+
 Recipe, workout, how-to, checklist, itinerary, tip and loan cards are not on this list: they ship as the bundled [`guides` and `calculators` skills](/guides/starter-skills#guides), and their tools join the list when the agent loads the skill for a matching request.
 
 Every one of them is available to the agent. A local model starts on the 21 it reaches for most, `app_help` among them, in short form (name, one sentence, parameters), and each turn adds only the tools that request needs: the best few matches, the ones its words call for (an image, a spreadsheet, a folder), and anything `search_tools` finds. That keeps the list short, the first reply fast and the choice easy for small models. See [Dynamic Tool Loading](/guides/chat#dynamic-tool-loading).

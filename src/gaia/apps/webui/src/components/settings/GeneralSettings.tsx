@@ -66,7 +66,6 @@ export function GeneralSettings() {
                         </option>
                     ))}
                 </select>
-                <span className="settings-hint">{t('settings.languageHint')}</span>
             </div>
             <div className="settings-field">
                 <span className="settings-label" id="appearance-label">{t('settings.appearance')}</span>
@@ -146,7 +145,6 @@ export function GeneralSettings() {
                             <span>{t('settings.colors.base')}<small>{t('settings.colors.baseHint')}</small></span>
                         </label>
                         <button type="button" className="btn-secondary" onClick={() => setCustom(DEFAULT_CUSTOM)}>{t('settings.colors.reset')}</button>
-                        <p className="settings-hint">{t('settings.colors.hint')}</p>
                     </div>
                 )}
             </SettingsDisclosure>

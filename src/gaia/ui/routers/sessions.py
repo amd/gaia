@@ -412,9 +412,11 @@ async def _note_device_grants(
 async def session_events(request: Request):
     """SSE stream for system-level session events (activation etc.).
 
-    Frontend subscribes on mount; events are emitted by activate_session().
-    Event shape: {"type": "set_active_session", "session_id": "<id>"}. The
-    PC also gets the events :func:`emit_pc_event` sends.
+    Frontend subscribes on mount. activate_session() emits
+    {"type": "set_active_session", "session_id": "<id>"}; remove_session()
+    emits {"type": "session_deleted", "session_id": "<id>"} so a window with
+    that chat open leaves it. The PC also gets the events :func:`emit_pc_event`
+    sends.
     """
     from fastapi.responses import StreamingResponse
 
@@ -650,6 +652,10 @@ async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
         uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
             return False
+        # Every window closes the chat if it has it open, instead of waiting on its list poll.
+        await _system_emitter.emit(
+            {"type": "session_deleted", "session_id": session_id}
+        )
         session_locks.pop(session_id, None)
         app.state.document_locks.pop(session_id, None)
         evict_session_agent(session_id)

@@ -338,10 +338,8 @@ public:
             res.set_content(bench::kLoadOk, "application/json");
         });
         server_.Post("/api/v1/chat/completions", [this](const httplib::Request& req, httplib::Response& res) {
-            if (bench::MockLlmServer::isStageGateRequest(req.body)) {
-                res.set_content(
-                    R"({"id":"mock-stage-gate","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"{\"stages\": null}"},"finish_reason":"stop"}]})",
-                    "application/json");
+            if (bench::isStageCheck(req.body)) {
+                res.set_content(bench::kSimpleStageCheck, "application/json");
                 return;
             }
             res.set_chunked_content_provider("text/event-stream", [this](size_t, httplib::DataSink& sink) {
@@ -2077,6 +2075,42 @@ TEST_F(GaiacppStdio, ARequestCancelledDuringAModelCallIsNotPendingOnTheNextTurn)
     EXPECT_EQ(stopped.substr(stopped.size() - kStopNote.size()), kStopNote) << stopped;
     EXPECT_EQ(messages[3]["role"], "user");
     EXPECT_EQ(typed(messages[3]["content"]), "what is 2 + 2?");
+}
+
+// A stopped turn's cancel used to stay set until the next turn, so /model failed with
+// "was cancelled before the server answered" until a normal message had run.
+TEST_F(GaiacppStdio, ACommandAfterAStoppedTurnReachesTheModelServer) {
+    mock_.setModelsList(R"({"data":[
+        {"id":"mock-model","downloaded":true,"labels":["chat"]},
+        {"id":"other-model","downloaded":true,"labels":["chat"]}]})");
+    mock_.setModelsDelayMs(500);  // longer than the client's 100 ms cancel poll
+    Release release;
+    mock_.holdNextResponse(release.promise.get_future().share());
+    start();
+    ask("write a long essay about rivers");
+    ASSERT_TRUE(waitRequests(mock_, 1));
+    control({{"gaia_control", "cancel"}});
+    ASSERT_TRUE(logBuf_.waitForText("stopping the running turn"));
+    release.now();
+    ASSERT_TRUE(waitTerminal(1).is_object());
+
+    ask("/model");
+    const json list = waitTerminal(2);
+    ASSERT_TRUE(list.is_object());
+    EXPECT_EQ(list["type"], "final") << list.dump();
+    EXPECT_NE(list["answer"].get<std::string>().find("`other-model`"), std::string::npos) << list.dump();
+
+    ask("/model other-model");
+    const json switched = waitTerminal(3);
+    ASSERT_TRUE(switched.is_object());
+    EXPECT_EQ(switched["type"], "final") << switched.dump();
+    EXPECT_EQ(agent_->config().modelId, "other-model");
+
+    ask(std::string("\0gaia:warm_up\0", 14));
+    const json warmed = waitTerminal(4);
+    ASSERT_TRUE(warmed.is_object());
+    EXPECT_EQ(warmed["type"], "final") << warmed.dump();
+    EXPECT_EQ(warmed["answer"], "warmed_up");
 }
 
 TEST_F(GaiacppStdio, ACancelDuringAToolStepLeavesAValidConversationForTheNextTurn) {

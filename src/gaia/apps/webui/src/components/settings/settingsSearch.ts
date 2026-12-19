@@ -57,7 +57,7 @@ const SECTION_EXTRA: Partial<Record<SettingsSection, Pick<SearchEntry, 'also' | 
 // A setting that only some installs show carries `shown`; one that depends on the
 // model in use still opens its section when the setting itself is absent.
 const SETTINGS: SearchEntry[] = [
-    { label: 'settings.language', section: 'general', target: '#ui-language', also: ['settings.languageHint'], words: 'settings.search.words.language' },
+    { label: 'settings.language', section: 'general', target: '#ui-language', words: 'settings.search.words.language' },
     { label: 'settings.appearance', section: 'general', target: '#appearance-label', also: ['settings.theme.light', 'settings.theme.dark', 'settings.theme.system'], words: 'settings.search.words.appearance' },
     { label: 'resources.settings', section: 'general', target: '#resources-hint', also: ['resources.settingsHint'], words: 'settings.search.words.resources' },
     { label: 'resources.choose', section: 'general', target: '#resource-choices-label', words: 'settings.search.words.stats' },

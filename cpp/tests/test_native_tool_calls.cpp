@@ -879,6 +879,7 @@ TEST(NativeToolCallsTest, NoStageCheckWhereThinkingCantBeTurnedOff) {
         agent.processQuery("open trading view and highlight Q4 in the last 4 years", 5);
 
         ASSERT_EQ(mock.receivedBodies().size(), 1u) << model;
+        EXPECT_EQ(mock.stageCheckCount(), 0) << model;
         EXPECT_FALSE(json::parse(mock.receivedBodies()[0]).contains("response_format")) << model;
         EXPECT_TRUE(plans.empty()) << model;
     }
@@ -1190,6 +1191,74 @@ TEST(NativeToolCallsTest, AssistantTextAlongsideToolCallsIsPreserved) {
             EXPECT_EQ(m["content"], "Let me check that.");
         }
     }
+}
+
+// The text Qwen4 on the NPU sent beside a real read_tool_output call (#10967).
+const std::string kLeftoverCallMarkup =
+    "<parameter name=\"offset\">9600\n</parameter>\n<parameter length>\n20000\n</parameter>\n"
+    "</function>\n</tool_call>\n";
+
+TEST(ToolCallMarkupTest, TextThatIsOnlyCallMarkupIsDropped) {
+    EXPECT_EQ(stripToolCallMarkup(kLeftoverCallMarkup), "");
+    EXPECT_EQ(stripToolCallMarkup("<tool_call>\n<function=read_file>\n<parameter=path>\na.txt\n</parameter>\n"
+                                  "</function>\n</tool_call>"),
+              "");
+    EXPECT_EQ(stripToolCallMarkup("<tool_call>{\"name\": \"echo\", \"arguments\": {}}</tool_call>"), "");
+    // Cut off inside a tag: the rest is still the call.
+    EXPECT_EQ(stripToolCallMarkup("<tool_call>\n<function=read_file>\n<parameter=pa"), "");
+}
+
+TEST(ToolCallMarkupTest, ProseBesideCallMarkupIsKept) {
+    EXPECT_EQ(stripToolCallMarkup("I'll read the next part of the file.\n" + kLeftoverCallMarkup),
+              "I'll read the next part of the file.");
+    EXPECT_EQ(stripToolCallMarkup("First part.\n<tool_call>\n<function=echo>\n<parameter=message>\nhi\n"
+                                  "</parameter>\n</function>\n</tool_call>\nThen the rest."),
+              "First part.\n\nThen the rest.");
+}
+
+TEST(ToolCallMarkupTest, TextWithoutCallMarkupPassesThroughUnchanged) {
+    const std::string prose = "  Let me check that.\nThe value is a < b, and <b>bold</b> stays.\n";
+    EXPECT_EQ(stripToolCallMarkup(prose), prose);
+    // Other names that share a prefix are not this markup.
+    EXPECT_EQ(stripToolCallMarkup("See <functions> and <parameters>."), "See <functions> and <parameters>.");
+    EXPECT_EQ(stripToolCallMarkup(""), "");
+}
+
+namespace {
+
+class ThoughtConsole : public SilentConsole {
+public:
+    explicit ThoughtConsole(std::vector<std::string>& thoughts) : thoughts_(thoughts) {}
+    void printThought(const std::string& thought) override { thoughts_.push_back(thought); }
+
+private:
+    std::vector<std::string>& thoughts_;
+};
+
+}  // namespace
+
+TEST(NativeToolCallsTest, CallMarkupBesideANativeCallIsNotShownAsANote) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"call_1","type":"function","function":{"name":"echo","arguments":"{\"message\":\"x\"}"}}])",
+        json("Reading on.\n" + kLeftoverCallMarkup).dump()));
+    mock.pushResponse(toolCallsResponse(
+        R"([{"id":"call_2","type":"function","function":{"name":"ping","arguments":"{}"}}])",
+        json(kLeftoverCallMarkup).dump()));
+    mock.pushResponse(kPlainAnswer);
+
+    ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+    agent.initForTest();
+    std::vector<std::string> thoughts;
+    agent.setOutputHandler(std::make_unique<ThoughtConsole>(thoughts));
+    agent.processQuery("check", 5);
+
+    EXPECT_EQ(agent.executed, (std::vector<std::string>{"echo", "ping"}));
+    for (const std::string& t : thoughts) {
+        EXPECT_EQ(t.find("<parameter"), std::string::npos) << t;
+        EXPECT_EQ(t.find("</tool_call>"), std::string::npos) << t;
+    }
+    EXPECT_NE(std::find(thoughts.begin(), thoughts.end(), "Reading on."), thoughts.end());
 }
 
 TEST(NativeToolCallsTest, ZeroArgumentToolCallDecodesToAnEmptyObject) {

@@ -7896,6 +7896,11 @@
         ],
         "title": "Device"
       },
+      "experimental": {
+        "default": false,
+        "title": "Experimental",
+        "type": "boolean"
+      },
       "model_type": {
         "anyOf": [
           {
@@ -20043,6 +20048,17 @@
           }
         ],
         "title": "Error"
+      },
+      "error_cause": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Cause"
       },
       "model": {
         "anyOf": [

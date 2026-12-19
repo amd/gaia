@@ -92,6 +92,16 @@ public:
     /// Produce the raw data URI string (same value as toContentPart().imageUrl).
     GAIA_API std::string toDataUri() const;
 
+    /// The most pixels a picture is sent to a model with. A 1400x900 screenshot
+    /// crashes Qwen4 on Loom, and past this size every model only gets slower.
+    static constexpr std::size_t kMaxModelPixels = 1000000;
+
+    /// This image with at most maxPixels pixels, proportions kept, re-encoded
+    /// as PNG (transparency flattened onto white). An image already within the
+    /// limit, or a WebP (not decodable here), comes back unchanged.
+    /// Throws std::invalid_argument when the bytes don't decode as an image.
+    GAIA_API Image fitWithin(std::size_t maxPixels = kMaxModelPixels) const;
+
 private:
     Image() = default;
     std::vector<std::uint8_t> bytes_;

@@ -252,6 +252,20 @@ target_compile_options(gaia_sqlite3 PRIVATE
     $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
 )
 
+# stb — vendored image decode/encode (third_party/stb), an OBJECT library for
+# the same reasons as SQLite. See cpp/third_party/stb/README.md.
+add_library(gaia_stb OBJECT third_party/stb/stb_impl.c)
+set(GAIA_STB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+target_include_directories(gaia_stb PRIVATE ${GAIA_STB_INCLUDE_DIR})
+set_target_properties(gaia_stb PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_STANDARD 99
+)
+target_compile_options(gaia_stb PRIVATE
+    $<$<C_COMPILER_ID:MSVC>:/W0>
+    $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
+)
+
 # Google Test (unit tests and/or integration tests)
 if(GAIA_BUILD_TESTS OR GAIA_BUILD_INTEGRATION_TESTS)
     find_package(GTest QUIET)
@@ -338,8 +352,8 @@ add_library(gaia_core
 # $<TARGET_OBJECTS:> rather than target_link_libraries keeps gaia_sqlite3 out of
 # gaia_core's link interface, so install(EXPORT) has nothing extra to resolve —
 # the same approach this file already takes for the fetched httplib/json.
-target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3>)
-target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR})
+target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3> $<TARGET_OBJECTS:gaia_stb>)
+target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR} ${GAIA_STB_INCLUDE_DIR})
 target_compile_definitions(gaia_core PRIVATE ${GAIA_SQLITE_DEFINITIONS})
 
 # TUI sources (conditional on FTXUI availability)
@@ -544,7 +558,6 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/tool_search.cpp
         agents/gaiacpp/app_help.cpp
         agents/gaiacpp/wait_condition.cpp
-        agents/gaiacpp/plan_tool.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/daemon_watch.cpp
         agents/gaiacpp/gaia_setup.cpp
@@ -730,8 +743,6 @@ if(GAIA_BUILD_TESTS)
         tests/test_app_help.cpp
         agents/gaiacpp/wait_condition.cpp
         tests/test_wait_condition.cpp
-        agents/gaiacpp/plan_tool.cpp
-        tests/test_plan_tool.cpp
         agents/gaiacpp/cli_setup.cpp
         tests/test_cli_setup.cpp
         agents/gaiacpp/result_schema.cpp

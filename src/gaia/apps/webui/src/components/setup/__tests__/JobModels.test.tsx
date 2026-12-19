@@ -64,14 +64,28 @@ describe('models by job: support labels', () => {
         expect(screen.getByRole('note')).toHaveTextContent("GAIA will use this model, but we haven't tested it.");
     });
 
-    it('tags a model on an untested backend apart from its own Untested tag', () => {
+    it('tags an untested model on an untested backend once, as Untested backend', () => {
         const loom = entry({ id: 'Qwen3-8B-Loom', name: 'Qwen3 8B Loom', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', backend_untested: true, recipe: 'loom' });
         render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
         fireEvent.click(screen.getByText('Show untested models (1)'));
         const row = chat(/Qwen3 8B Loom/).closest('li')!;
         expect(within(row).getByText('Untested backend')).toHaveClass('is-untested-backend');
-        expect(within(row).getByText('Untested')).toHaveClass('is-untested');
+        expect(within(row).queryByText('Untested')).not.toBeInTheDocument();
         expect(chat(/Qwen3\.6-35B-A3B/).closest('li')).not.toHaveTextContent('Untested backend');
+    });
+
+    it('tags Qwen4 on Loom Experimental in place of Verified, with a crash warning, and never recommends it', () => {
+        const loom = entry({ id: 'Qwen4-35B-A3B-Loom', name: 'Qwen4 35B A3B on Loom', recipe: 'loom', experimental: true });
+        render(<Harness plan={plan([QWEN_READS, GEMMA_CHAT, EMBED, loom])} />);
+        const row = chat(/Qwen4 35B A3B on Loom/).closest('li')!;
+        expect(within(row).getByText('Experimental')).toHaveClass('is-experimental');
+        expect(row).not.toHaveTextContent('Verified');
+        expect(row).not.toHaveTextContent('Recommended for this PC');
+        expect(within(row).getByRole('note')).toHaveTextContent('Experimental: may crash. If chat stops, switch to Qwen4 35B A3B.');
+        // The model setup picked keeps its own Verified tag and no warning.
+        const pick = chat(/Qwen3\.6-35B-A3B/).closest('li')!;
+        expect(pick).toHaveTextContent('Verified');
+        expect(pick).not.toHaveTextContent('Experimental');
     });
 
     it('opens the untested models when the chat model already is one', () => {

@@ -292,7 +292,7 @@ std::vector<std::string> ToolRegistry::enabledTools() const {
     return result;
 }
 
-std::string ToolRegistry::formatForPrompt() const {
+std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled) continue;
@@ -308,7 +308,9 @@ std::string ToolRegistry::formatForPrompt() const {
             oss << ": " << paramTypeToString(param.type);
         }
 
-        oss << "): " << tool.description << "\n";
+        oss << ")";
+        if (withDescriptions) oss << ": " << tool.description;
+        oss << "\n";
     }
     return oss.str();
 }

@@ -2350,6 +2350,7 @@ export interface LoadedModelInfo {
   backend_source?: string | null;
   ctx_size?: number | null;
   device?: string | null;
+  experimental?: boolean;
   model_type?: string | null;
   name?: string | null;
   recipe?: string | null;
@@ -4540,6 +4541,7 @@ export interface WarmUpStatus {
   device?: string | null;
   elapsed_seconds?: number | null;
   error?: string | null;
+  error_cause?: string | null;
   model?: string | null;
   prompt_tokens?: number | null;
   state: string;

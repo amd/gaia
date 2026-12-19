@@ -385,6 +385,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const { openingRef, openingShown, rows, isUnsent, openingKey } = useOpeningMessage({
         sessionId, pendingPrompt, messages, messageCount: session?.message_count ?? 0,
         isLoadingMessages, initializing, mountedRef, send: sendMessageRef,
+        keep: (text) => setInput((current) => (current.trim() ? `${text}\n\n${current}` : text)),
+        isPrivate: session?.private,
     });
     // Opening a long chat draws its end first, so the reply the user came for paints at once;
     // older turns follow in one render on the next task. Each commit costs in proportion
@@ -486,7 +488,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const showResources = useResourceMonitorStore((s) => s.visible);
     const setShowResources = useResourceMonitorStore((s) => s.setVisible);
     const resourcesToggleRef = useRef<HTMLButtonElement>(null);
-    // Closing with the ✕ hides the strip in every chat; say how it comes back.
+    // Closing with the ✕ hides the strip in every chat; offer it back for a moment.
     const [resourcesClosedNote, setResourcesClosedNote] = useState(false);
     const closeResources = useCallback(() => {
         setShowResources(false);

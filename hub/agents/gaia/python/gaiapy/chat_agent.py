@@ -729,6 +729,17 @@ _AGENT_UI_SCHEDULE_LINE = (
     "is unavailable."
 )
 
+#: Without it the model searched the disk for a library document not attached to the chat.
+_AGENT_UI_LIBRARY_LINE = (
+    "Document library: this chat reads only the documents attached to it; the "
+    "user's Document library in the app may hold others that you can't see. If "
+    "the user asks about a document in their library or one that isn't attached, "
+    "tell them it isn't attached to this chat and that they can attach it from "
+    "Documents in the sidebar, or with Ask about your documents in a new chat. "
+    "Don't search the disk or ask for another folder to find it, unless they "
+    "give its path."
+)
+
 #: Every other front end has no scheduler, unless the calendar skill is offered.
 _NO_SCHEDULE_LINE = (
     "Recurring tasks: scheduling is not available here. Say so and link "
@@ -1017,6 +1028,7 @@ class ChatAgent(
     VOLATILE_PROMPT_FRAGMENTS: ClassVar[frozenset] = Agent.VOLATILE_PROMPT_FRAGMENTS | {
         "get_scheduling_system_prompt",
         "get_session_folders_system_prompt",
+        "get_document_library_system_prompt",
     }
 
     # Tool-list bookkeeping for the session; reset by ``_on_task_start`` when the
@@ -2741,6 +2753,16 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if self._offers_scheduling():
             return _AGENT_UI_SCHEDULE_LINE
         return "" if self._offers_calendar() else _NO_SCHEDULE_LINE
+
+    def get_document_library_system_prompt(self) -> str:
+        """How to reach a library document that isn't attached, in ``session_context``."""
+        spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
+        if spec.early_return or "doc_rag" not in spec.tool_groups:
+            return ""
+        # The Agent UI never sends the library's names: a chat must not see another chat's files.
+        if getattr(self.config, "surface", None) != "agent_ui":
+            return ""
+        return _AGENT_UI_LIBRARY_LINE
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
@@ -4584,12 +4606,12 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             from gaia.mcp.external_services import get_context7_service
 
             @tool
-            def search_documentation(query: str, library: str = None) -> dict:
+            def search_documentation(query: str, library: str) -> dict:
                 """Search library documentation and code examples using Context7.
 
                 Args:
                     query: The search query (e.g., "useState hook", "async/await")
-                    library: Optional library name (e.g., "react", "fastapi")
+                    library: Library name or Context7 ID (e.g., "react", "/facebook/react")
 
                 Returns:
                     Dictionary with documentation text or error
