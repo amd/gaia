@@ -30,12 +30,36 @@ class AppSession:
         self.site = None
         self.flight = None
         self.verify_dates = False
+        self.pending_shifts = set()
+        self.grid_retry = False
+        self.initial_dates = ()
         if (
             sys.platform == "win32"
             and not simulated()
             and os.getenv("GAIA_MANAGED_SITE_URL")
         ):
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
+
+    def _pending_note(self, rows):
+        if self.grid_retry:
+            return "The fresh calendar is still loading. Stop. No calendar comparison verified."
+        if self.flight and not self.flight.dates:
+            for arrow in ("Scroll right", "Scroll down"):
+                if arrow in self.pending_shifts:
+                    continue
+                if any(
+                    row["address"].startswith(arrow + " [")
+                    and "click" in row["actions"]
+                    for row in rows
+                ):
+                    return f"Prices pending. For flexible dates only, click {arrow} once using its returned address."
+                break
+            else:
+                return (
+                    "Both shifts stalled. For flexible dates, open the same route once with "
+                    "the original verified dates_iso, then verify the route and click Date grid."
+                )
+        return f"Prices pending. {_GRID_DIRECTIONS} Do not infer prices from placeholders or flight cards."
 
     def _configure_site(self, url):
         from gaia.computer.providers.windows.managed_site import ManagedSite
@@ -94,6 +118,10 @@ class AppSession:
                     replacement = ManagedSite(url)
                     self._open_site(replacement)
                     self.site = self.controls.managed_site = replacement
+                    self.grid_retry = (
+                        bool(self.pending_shifts) and flight.dates == self.initial_dates
+                    )
+                    self.pending_shifts.clear()
                     self.flight = flight
                     self.verify_dates = True
                     self.listed.clear()
@@ -117,7 +145,10 @@ class AppSession:
             self.listed.clear()
             self.apps.discard("app:managedchrome")
             self._open_site(self.site)
-            self.verify_dates = bool(self.flight and self.flight.dates)
+            self.verify_dates = bool(self.flight)
+            self.pending_shifts.clear()
+            self.grid_retry = False
+            self.initial_dates = ()
             self.apps.add("app:managedchrome")
             return {"confirmed": True, "app": "app:managedchrome"}
         if (
@@ -246,6 +277,10 @@ class AppSession:
                                 if time.monotonic() < deadline:
                                     time.sleep(0.2)
                                     continue
+                                if not self.flight.dates:
+                                    raise Refused(
+                                        "Could not verify the round-trip route. No fare confirmed."
+                                    )
                                 raise Refused(
                                     "Could not verify the route and exact dates. No fare confirmed."
                                 )
@@ -257,6 +292,17 @@ class AppSession:
                                 continue
                             if search.get("results_status") == "loaded":
                                 self.verify_dates = False
+                                self.initial_dates = tuple(search.get("dates_iso", ()))
+                            elif (
+                                not search.get("results_status")
+                                and not self.flight.dates
+                            ):
+                                return {
+                                    "app": address,
+                                    "flight_search": search,
+                                    "results": [],
+                                    "note": "The route is verified but listings are loading. Check Date grid controls again before clicking.",
+                                }
                         if (
                             managed
                             and not self.controls.calendar_pending
@@ -265,6 +311,14 @@ class AppSession:
                             and "not_granted" not in page
                         ):
                             page["flight_search"] = self.controls.flight_search
+                            if (
+                                self.grid_retry
+                                and self.controls.flight_search.get("results_status")
+                                == "loaded"
+                            ):
+                                page["note"] = (
+                                    "Fresh results loaded. Click Date grid once to finish the pending comparison."
+                                )
                         if managed and self.controls.calendar_pending:
                             # Keep the requested dates in view while the last
                             # prices paint. Never repeat the physical click.
@@ -291,9 +345,6 @@ class AppSession:
                                 continue
                             # Keep the dialog navigable even if the fare service stalls.
                             page["status"] = "loading"
-                            page["note"] = (
-                                f"Prices pending. {_GRID_DIRECTIONS} Do not infer prices from placeholders or flight cards."
-                            )
                             page["results"] = [
                                 row
                                 for row in page["results"]
@@ -313,6 +364,8 @@ class AppSession:
                             )
 
                             page["calendar"] = self.controls.calendar
+                            self.pending_shifts.clear()
+                            self.grid_retry = False
                             page["dialog"] = (
                                 "Date grid open. OK applies selected dates. Results behind the grid are stale."
                             )
@@ -378,6 +431,8 @@ class AppSession:
                                 row[key] = props[key]
                 if len(self.listed) > 1024:
                     self.listed = dict(list(self.listed.items())[-512:])
+                if managed and page.get("status") == "loading":
+                    page["note"] = self._pending_note(page["results"])
                 return page
             control = request.get("control", "")
             previous = self.listed.get(control)
@@ -414,6 +469,13 @@ class AppSession:
         finally:
             gate.deny_app(owner)
             self.pc.clear_approvals()
+
+        if owner == "managedchrome" and op == "click" and result.get("confirmed"):
+            if result.get("calendar"):
+                self.pending_shifts.clear()
+                self.grid_retry = False
+            elif result.get("calendar_status") == "loading" and result.get("axis"):
+                self.pending_shifts.add(control.split(" [", 1)[0])
 
         if (
             owner == "managedchrome"
@@ -452,9 +514,11 @@ class AppSession:
                 elif page.get("status") == "loading":
                     result["app"] = address
                     result["results"] = page["results"]
-                    result["note"] = (
-                        f"Prices pending. {_GRID_DIRECTIONS} Do not re-read Date grid."
-                    )
+                    result["note"] = page["note"]
+                    if control.startswith("Date grid [") and not self.grid_retry:
+                        result["note"] = (
+                            'Prices pending. Recheck the same dates once with controls query "Scroll".'
+                        )
         return result
 
 

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import itertools
 import math
+import os
 import re
 import sys
 import threading
@@ -905,11 +906,21 @@ class _Win32:
         )
         return hr == 0 and value.value != 0
 
-    def top_windows(self) -> List[int]:
+    def top_windows(self, *, process_id: Optional[int] = None) -> List[int]:
         """Visible, titled, uncloaked, unminimised top-level windows, front to back."""
         out: List[int] = []
+        own_pid = os.getpid()
 
         def cb(h, _):
+            # GetWindowTextLengthW sends a synchronous message for same-process
+            # windows. Never wait on our pointer/overlay thread to enumerate apps.
+            pid = self.pid(h)
+            if (
+                not pid
+                or pid == own_pid
+                or (process_id is not None and pid != process_id)
+            ):
+                return True
             if (
                 self.user32.IsWindowVisible(h)
                 and not self.user32.IsIconic(h)

@@ -41,6 +41,28 @@ from gaia.computer.providers.windows.controls import (
 )
 
 
+def test_top_windows_filters_before_reading_titles():
+    from unittest.mock import Mock, call
+
+    win = object.__new__(c._Win32)
+    win.user32 = Mock()
+    win.enum_proc = lambda cb: cb
+    win.user32.EnumWindows.side_effect = lambda cb, arg: all(
+        cb(h, arg) for h in (10, 20, 30, 40)
+    )
+    own = c.os.getpid()
+    win.pid = {10: own, 20: 0, 30: own + 1, 40: own + 2}.__getitem__
+    win.user32.IsIconic.return_value = False
+    win.user32.GetWindowTextLengthW.return_value = 4
+    win.class_name = lambda h: "Chrome_WidgetWin_1"
+    win.cloaked = lambda h: False
+    assert win.top_windows(process_id=own + 2) == [40]
+    win.user32.GetWindowTextLengthW.assert_called_once_with(40)
+    win.user32.GetWindowTextLengthW.reset_mock()
+    assert win.top_windows() == [30, 40]
+    assert win.user32.GetWindowTextLengthW.call_args_list == [call(30), call(40)]
+
+
 def ident(name="OK", ctype=c.BUTTON, patterns=(c.INVOKE,), **kw):
     return Identity(name=name, control_type=ctype, patterns=frozenset(patterns), **kw)
 

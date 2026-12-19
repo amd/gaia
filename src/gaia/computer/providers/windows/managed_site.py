@@ -105,7 +105,7 @@ class ManagedSite:
         )
         self.hwnd = None
         for _ in range(100):
-            for h in win.top_windows():
+            for h in win.top_windows(process_id=self.process.pid):
                 if (
                     win.pid(h) == self.process.pid
                     and win.class_name(h) == "Chrome_WidgetWin_1"

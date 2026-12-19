@@ -380,6 +380,101 @@ def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
     win.bring_to_front.assert_not_called()
 
 
+def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkeypatch):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.time, "sleep", Mock())
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS")
+    session.verify_dates = True
+    address = "app:managedchrome"
+    session.apps.add(address)
+    search = {
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "trip": "Round trip",
+        "dates_iso": ["2027-01-22", "2027-01-28"],
+    }
+    controls = session.controls = Mock(
+        document_empty=False,
+        calendar_pending=False,
+        calendar=None,
+        flight_search=search,
+    )
+
+    def find(*args, **kwargs):
+        if pc.find.call_count == 3:
+            search["results_status"] = "loaded"
+        names = (
+            ["Scroll down", "Scroll right"]
+            if controls.calendar_pending
+            else ["Date grid"]
+        )
+        return {
+            "results": [
+                {"name": name, "address": name, "actions": ["click"]} for name in names
+            ]
+        }
+
+    pc.find.side_effect = find
+
+    def dispatch(operation, **kwargs):
+        return session.dispatch(
+            dict(operation=operation, app=address, **kwargs), PersonApproval("test")
+        )
+
+    first = dispatch("controls", query="Date grid", offset=1)
+    assert first["results"] == [] and session.verify_dates
+    grid = dispatch("controls", query="Date grid")["results"][0]["address"]
+    app_worker.time.sleep.assert_called_once_with(0.2)
+    assert not session.verify_dates and session.initial_dates == tuple(
+        search["dates_iso"]
+    )
+    controls.calendar_pending = True
+    pc.act.return_value = {"confirmed": True, "calendar_status": "loading"}
+    assert "Recheck" in dispatch("click", control=grid)["note"]
+    arrows = dispatch("controls", query="Scroll")
+    assert "click Scroll right" in arrows["note"]
+    right = arrows["results"][1]["address"]
+    pc.act.return_value = {
+        "confirmed": False,
+        "axis": "departure",
+        "calendar_status": "loading",
+    }
+    dispatch("click", control=right)
+    assert not session.pending_shifts
+    pc.act.return_value = {
+        "confirmed": True,
+        "axis": "departure",
+        "calendar_status": "loading",
+    }
+    shifted = dispatch("click", control=right)
+    assert "click Scroll down" in shifted["note"]
+    pc.act.return_value = {
+        "confirmed": True,
+        "axis": "return",
+        "calendar_status": "loading",
+    }
+    stalled = dispatch("click", control=shifted["results"][0]["address"])
+    assert "Both shifts stalled" in stalled["note"]
+    assert pc.act.call_count == 4
+    session.grid_retry = True
+    assert "Stop." in dispatch("controls", query="Scroll")["note"]
+    controls.calendar_pending = False
+    assert "Fresh results loaded" in dispatch("controls", query="Date grid")["note"]
+    controls.calendar = {"visible_pairs": 49}
+    dispatch("controls", query="Scroll")
+    assert not session.pending_shifts and not session.grid_retry
+
+
 def test_pending_date_lookup_returns_real_arrows_without_polling(monkeypatch):
     from unittest.mock import Mock
     from gaia.computer import app_worker
