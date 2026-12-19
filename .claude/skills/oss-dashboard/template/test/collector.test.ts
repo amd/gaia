@@ -186,7 +186,7 @@ describe("collectAll", () => {
     };
     await expect(collectAll(env(db), { runDays: 1, fetcher: f, now: new Date("2026-10-26T12:00:00Z") })).rejects.toThrow(/collector:releases/);
     const logs = stmts.filter((s) => s.sql.includes("collect_log")).map((s) => [s.args[1], s.args[2]]);
-    expect(logs).toEqual([["releases", 0], ["repo", 1], ["stars", 1], ["forks", 1], ["issues", 1], ["commits", 1], ["code-stats", 1], ["package-history", 1], ["traffic", 1], ["runs", 1], ["tests", 1]]);
+    expect(logs).toEqual([["releases", 0], ["repo", 1], ["stars", 1], ["forks", 1], ["issues", 1], ["commits", 1], ["code-stats", 1], ["package-history", 1], ["traffic", 1], ["runs", 1], ["tests", 1], ["alerts", 1]]);
     // SOURCES is what `only=` is validated against; it must name exactly the sources collected.
     expect(logs.map((l) => l[0])).toEqual([...SOURCES]);
   });
@@ -197,6 +197,19 @@ describe("collectAll", () => {
     expect(unknownSources(["tests", "Tests", "test", "code_stats", "Code-Stats", ""])).toEqual(["Tests", "test", "code_stats", "Code-Stats", ""]);
     // The example config lists no eval workflows, so that source does not exist rather than running empty.
     expect(unknownSources(["evals"])).toEqual(["evals"]);
+  });
+
+  it("re-checks the alerts after collecting a single source, since its numbers just changed", async () => {
+    const { db, stmts } = fakeDb();
+    await collectAll(env(db), { runDays: 1, only: ["repo"], fetcher: async () => ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 }) });
+    expect(stmts.filter((s) => s.sql.includes("INTO collect_log")).map((s) => s.args[1])).toEqual(["repo", "alerts"]);
+  });
+
+  it("fails the collection, and logs the alerts step as failed, when the alert check cannot finish", async () => {
+    const { db, stmts } = fakeDb();
+    const half = { ...env(db), ALERT_WEBHOOK_URL: "https://hooks.example/x" };
+    await expect(collectAll(half, { runDays: 1, only: ["repo"], fetcher: async () => ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 }) })).rejects.toThrow(/ALERT_WEBHOOK_FORMAT/);
+    expect(stmts.filter((s) => s.sql.includes("INTO collect_log")).map((s) => [s.args[1], s.args[2]])).toEqual([["repo", 1], ["alerts", 0]]);
   });
 
   it("refuses an unknown source before collecting anything", async () => {
@@ -213,6 +226,7 @@ describe("network retries", () => {
   const noPause = async () => {};
   const repo = () => ok({ stargazers_count: 1, forks_count: 2, open_issues_count: 3 });
   const logs = (stmts: Stmt[]) => stmts.filter((s) => s.sql.includes("collect_log")).map((s) => [s.args[1], s.args[2], s.args[3]]);
+  const ALERTS_OK = ["alerts", 1, expect.stringContaining("0 red and 0 amber open")];
 
   it("retries a dropped connection and a gateway error, so a busy night does not fail a source", async () => {
     for (const fail of [() => Promise.reject(new Error("Network connection lost.")), () => Promise.resolve(new Response("", { status: 503 }))]) {
@@ -221,7 +235,7 @@ describe("network retries", () => {
       const f = async () => (++calls === 1 ? fail() : repo());
       await collectAll(env(db), { runDays: 1, only: ["repo"], fetcher: f, pause: noPause });
       expect(calls).toBe(2);
-      expect(logs(stmts)).toEqual([["repo", 1, "1 stars, 2 forks"]]);
+      expect(logs(stmts)).toEqual([["repo", 1, "1 stars, 2 forks"], ALERTS_OK]);
     }
   });
 
@@ -264,7 +278,7 @@ describe("network retries", () => {
     const f = async () => (++calls === 1 ? cutOff('{"stargazers_count":') : repo());
     await collectAll(env(db), { runDays: 1, only: ["repo"], fetcher: f, pause: noPause });
     expect(calls).toBe(2);
-    expect(logs(stmts)).toEqual([["repo", 1, "1 stars, 2 forks"]]);
+    expect(logs(stmts)).toEqual([["repo", 1, "1 stars, 2 forks"], ALERTS_OK]);
   });
 
   it("names the request when the body keeps dropping", async () => {
@@ -323,7 +337,7 @@ describe("sources that depend on another", () => {
   it("reads tests normally when runs was not part of the collection", async () => {
     const { db, stmts } = fakeDb();
     await collectAll(env(db), { runDays: 1, only: ["tests"], fetcher: async () => ok({}), pause: async () => {} });
-    expect(stmts.filter((s) => s.sql.includes("collect_log")).map((s) => s.args[2])).toEqual([1]);
+    expect(stmts.filter((s) => s.sql.includes("collect_log")).map((s) => [s.args[1], s.args[2]])).toEqual([["tests", 1], ["alerts", 1]]);
   });
 });
 

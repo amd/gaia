@@ -1,6 +1,6 @@
 # gaia-admin (Cloudflare Worker)
 
-The GAIA admin dashboard at `amd-gaia.ai/admin`, in five pages:
+The GAIA admin dashboard at `amd-gaia.ai/admin`, in six pages:
 
 - **Users** (`/admin`): installs per release by OS and product, installs over time, PyPI and npm.
 - **Growth** (`/admin/growth`): how fast stars, forks, contributors and downloads grow,
@@ -17,13 +17,18 @@ The GAIA admin dashboard at `amd-gaia.ai/admin`, in five pages:
   hide chosen people or bots), stars and forks.
 - **CI** (`/admin/ci`): run outcomes, unit-test counts, where CI time goes, per-workflow health,
   and line coverage per area against the baseline CI holds it to.
-- **Evals** (`/admin/evals`): agent-eval pass rate per run and tier, tied to the commit, tag
-  or branch measured, kept apart per harness (gaiacpp or gaiapy) and agent model;
-  per-category and per-scenario results with regressions; SWE-bench; whether each harness
-  and model has a committed baseline; and the issues the evals found, with their fixes.
+- **Evals** (`/admin/evals`): pass rate per run and tier for the agent scenarios, SWE-bench
+  and AI PC evals, tied to the commit, tag or branch measured and kept apart per harness
+  (gaiacpp or gaiapy) and agent model; whether every run measured anything; per-category and
+  per-task results with regressions; a history grid per task; whether each harness and model
+  has a committed baseline; and the issues the evals found, with their fixes.
+- **Alerts** (`/admin/alerts`): everything that needs attention across the other pages, in
+  one list. See [Alerts](#alerts).
 
 Headline numbers are coloured green, amber or red against thresholds stated in each
-card's info text, and amber or red ones are listed at the top of the page.
+card's info text, and amber or red ones are listed at the top of the page. The cut-offs
+live in one table (`src/thresholds.ts`, and `TARGETS` in `src/growthpage.ts`) that the
+cards and the alert rules both read, so the two cannot disagree.
 
 Plan: [`docs/plans/admin-console.md`](../../docs/plans/admin-console.md); issue:
 [#1821](https://github.com/amd/gaia/issues/1821). No client telemetry: everything comes
@@ -200,7 +205,8 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
 ### Day to day
 
 - **Add or remove a person:** edit the `Admins` policy's email list. No deploy needed.
-- **A source failing:** the footer turns red and lists it; the error says what to fix.
+- **A source failing:** the footer turns red and lists it, and it opens a red alert; the
+  error says what to fix.
 - **Backups:** D1 Time Travel restores to any minute in the last 30 days
   (`npx wrangler d1 time-travel restore gaia-admin --timestamp=<ISO time>`). For a copy
   older than that, `npx wrangler d1 export gaia-admin --remote --output backup.sql`.
@@ -217,6 +223,8 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   After `0014_eval_harness.sql`, repeat `only=evals&full=1` until the footer no longer says
   runs are left, so stored runs whose artifacts GitHub still holds get their harness; older
   runs show no harness (—) and are kept apart from runs that record one. Then run `only=eval%20baselines,eval%20issues`.
+  After `0015_alerts_pc_evals.sql`, press **Check now** on the Alerts page (or wait for the
+  next nightly run) to get the first list.
 
 ### If something is wrong
 
@@ -228,6 +236,110 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
 | The page loads without asking to sign in | The Access application does not cover the path; check both `admin` and `admin/*` |
 | 403 "send the header 'x-admin-action: collect'" | The collect call is missing that header |
 | Collection fails with HTTP 403/429 from GitHub | `GITHUB_TOKEN` missing, expired, or lacking Actions read |
+| The Alerts tab shows a red `!` | The alert check is older than 36 hours or could not finish; the Alerts page says which |
+| Alerts page: Webhook "misconfigured" | `ALERT_WEBHOOK_URL` is set without `ALERT_WEBHOOK_FORMAT` or `ADMIN_URL`; the card names the one missing |
+
+## Alerts
+
+The rules are checked at the end of every collection, and on demand with **Check now**.
+Each one reads the same numbers as the page it belongs to, over the last 30 days, with the
+same cut-offs. An alert opens when a rule first finds something, stays open while it does,
+and closes at the first check that no longer finds it; the page keeps 180 days of history.
+
+| Page | What raises an alert |
+|---|---|
+| Data | A source failing; nothing collected for 36 hours; evals still catching up |
+| Users | No release for 35 days; many release candidates per release; package downloads falling; release files the classifier does not know |
+| Growth | Any scored Growth number below its target |
+| Developers | PRs or issues not keeping up, a growing backlog, old open PRs, slow merges, outside contributors left waiting |
+| CI | Pass rate on main, workflows below 90%, a workflow whose last 3 runs on main failed, flaky commits, failing tests, CI time, coverage under its floor |
+| Evals | A suite with no recent result; a run that measured nothing; 3 skipped runs in a row; a nightly or release eval below target; regressions; results lost to infrastructure; for AI PC evals also a failing release gate, contaminated or ungraded results, and a change of benchmark tasks. Each harness, agent model and machine is judged on its own, so one agent is never compared with another |
+
+The Alerts tab shows the open count on every page. Alerts that no headline card already
+shows (a failing source, a broken workflow, a night that measured nothing) are also listed
+at the top of their own page.
+
+Options, on the Alerts page: turn a rule off, keep it on the dashboard but out of the
+webhook, or mute one alert for 7 days. Changing an option needs a signed-in person, as the
+core team does.
+
+**A check that cannot read a page's data is an error, not "all clear".** That page's
+alerts stay as they were, the check is logged as failed, and the tab shows `!`. The same
+happens when no check has run for 36 hours, because a dashboard that has stopped checking
+looks exactly like one with nothing to report.
+
+### Send red alerts to chat (optional)
+
+Without a webhook, alerts show on the dashboard only. To send them:
+
+```bash
+npx wrangler secret put ALERT_WEBHOOK_URL    # a Slack or Discord incoming-webhook address
+```
+
+and in `wrangler.toml` set `ALERT_WEBHOOK_FORMAT` to `slack`, `discord` or `json`, and
+`ADMIN_URL` to the dashboard's address (used for the link in the message). All three are
+needed; with only some of them the check fails and says which is missing. Only red alerts
+are sent: once when they open (or turn from amber to red) and once when they resolve. An
+eval alert about one run (a regression, a release result, a blocked gate) is sent again when
+a newer run takes its place, and a mute of the older run ends then. Turning a rule off closes
+its alerts without a "resolved" message. A send that fails, of either kind, is retried by the
+next check. Muting an alert lasts until it resolves or the 7 days pass, whichever is first. The message carries the alert's title and
+numbers, so use a channel whose members may see the dashboard.
+
+## AI PC evals
+
+The Evals page has a third suite for [ai-pc-evals](https://github.com/amd/ai-pc-evals).
+Its answers are secret, so the collector does not read scorecards for it. It reads three
+small files the eval workflow writes for the dashboard, and nothing else:
+
+| File | One per | Holds |
+|---|---|---|
+| `pc-evals-summary.json` | machine | benchmark version and task fingerprint, harness, models, isolation, audit result, minutes, and per task: status, seconds, time cap, steps, tokens, attempt |
+| `pc-evals-verdict.json` | run | the release-gate verdict (`PASS`, `FAIL`, `WAIVED`), whether it is enforced, reason codes, who waived it |
+| `pc-evals-stability.json` | run | per task: graded runs so far, recent failures, whether it is stable, whether it is protected |
+
+The contract is strict on purpose (`src/pcevals.ts`):
+
+- Every string is a short identifier. There is no free-text field, so an expected answer
+  or a judge's explanation has nowhere to go. An unknown field refuses the file.
+- An artifact that holds one of these files and anything else is refused without reading
+  the rest, so a scorecard uploaded beside a summary by mistake never reaches the database.
+- A run that measured nothing must say why (`POOL_BUSY`, `MAIN_UNCHANGED`,
+  `NO_JUDGE_QUOTA`, `NO_RELEASE`, `SETUP_FAILED`). The page shows it as a skipped night with
+  that reason instead of dropping it.
+- Results are only compared with results from the same task fingerprint. When the
+  benchmark's tasks change, the trend says so and "passed before" starts again.
+- The dashboard shows the gate verdict the workflow computed; it never works one out.
+
+The files can ride in `eval_flagship.yml`'s artifacts or come from a workflow of their own.
+For the second, name the workflow file in `EXTRA_EVAL_WORKFLOWS` in `wrangler.toml`.
+
+[`util/pc_evals_summary.py`](../../util/pc_evals_summary.py) writes all three. An eval job
+gives it the scoreboard file ai-pc-evals records for each suite
+(`tools/results_tables.py --scoreboard-out`, the benchmark's answer-free format) and uploads
+only what it writes:
+
+```bash
+python util/pc_evals_summary.py summary --leg halo-1 --tier full --harness gaiacpp     --suite everyday=everyday.json --suite developer=developer.json --out out/pc-evals-summary.json
+python util/pc_evals_summary.py stability --history history/ --current out/ --out out/pc-evals-stability.json
+python util/pc_evals_summary.py verdict --history history/ --current out/ --enforce --out out/pc-evals-verdict.json
+```
+
+- `--history` holds one folder per earlier run, each with that run's summary files. Name
+  them so they sort oldest first at one length (a timestamp such as `20261216T0100Z`).
+  Only runs on the same task fingerprint count.
+- A task is stable after 8 graded runs with at most one failure in the last ten. The
+  verdict fails when a task reached for answers, when a stable or protected task failed in
+  this run and in its graded run before, or when a result is lost: a machine measured
+  nothing, the judge could not grade a task, or a task the last graded run measured is
+  missing. A single failure is not a verdict.
+- Only identifiers leave the machine. The summary gives the kind of isolation without the
+  account name, leaves out the warm-up tasks, and refuses a held-out task, whose id is not
+  public.
+- The tool and the collector are tested against the same files
+  (`test/fixtures/pc-evals/`), so a change to the contract on one side fails the other.
+- The workflow that runs the benchmark on the eval machines and calls this tool is not
+  written yet; until it is, the suite stays empty.
 
 ## Things to know
 
@@ -261,6 +373,12 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
   dozen statements. Tests run this SQL against real SQLite (`test/d1.ts`).
 - Workflow runs that took longer than 6 hours almost always sat waiting for approval or a
   runner. They are counted separately ("waiting") and left out of CI time and runtimes.
+- Eval runs that produced no results are stored too, so the Evals page can show a skipped
+  or broken night as a gap with its reason. They never count toward a pass rate. A run that
+  ended in success with no results chose not to measure (a final tag only verifies its
+  release candidate's sweep, a `[skip eval]` tag runs nothing) and shows as skipped; one
+  that failed with none shows as "measured nothing" and raises a red alert. A workflow that
+  wrongly succeeds without measuring is caught by the age of the last result instead.
 - Cancelled eval runs are stored but left out of pass rates: they only measured the lanes
   that finished. A re-run of failed lanes keeps the run id; the collector re-reads it when
   GitHub reports a newer attempt.
@@ -306,6 +424,6 @@ Source names with a space need `%20` in the URL, for example `only=code%20stats`
 ## Tests
 
 ```bash
-npm test          # classification, deltas, momentum, CI stats, pytest parsing, Access JWT, collector
+npm test          # classification, deltas, momentum, CI stats, pytest parsing, Access JWT, collector, evals, alerts
 npm run typecheck
 ```

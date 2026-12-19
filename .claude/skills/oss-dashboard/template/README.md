@@ -14,8 +14,10 @@ becomes the only long-term record of that data.
 | Developers | Issue and PR flow, time to merge and close (median and P90), backlog, commits, lines, contributors, core team vs outside |
 | CI | Pass rate on the default branch, per-workflow health and runtime, flaky commits, CI time, test counts |
 | Evals | Pass rate per run and suite, per category and per result, regressions (only when `EVAL_WORKFLOWS` is set) |
+| Alerts | One list of what needs attention on every page, with its history and per-rule options (see [Alerts](#alerts)) |
 
-Project settings are all in `src/config.ts`.
+Project settings are all in `src/config.ts`; the cut-offs that colour the cards and fire the alerts are in
+`src/thresholds.ts`, with the Growth targets taken from `TARGETS` in `src/config.ts`.
 
 ## Run it locally
 
@@ -45,7 +47,8 @@ GITHUB_TOKEN="$(gh auth token)" python scripts/audit_numbers.py http://127.0.0.1
 - `days=N` (1-95) is how many days of workflow runs and test counts to read; `skip=N` starts that many days back, so a
   long backfill can run in chunks. `only=a,b` re-reads just those sources; an unknown name is refused with HTTP 400.
   The sources are `releases`, `repo`, `stars`, `forks`, `issues`, `commits`, `code-stats`, `package-history`,
-  `traffic`, `channels`, `runs`, `tests` and `evals`, less the ones `src/config.ts` leaves off. Collections from
+  `traffic`, `channels`, `runs`, `tests` and `evals`, less the ones `src/config.ts` leaves off. Every collection,
+  even of one source, ends with an `alerts` step that re-checks the rules; it is logged like a source. Collections from
   before the rename logged `code stats` and `package history`; the footer reads those as the new names.
 - The collector answers only a POST carrying `x-admin-action: collect` from the same site, so a link or form on
   another site cannot trigger it.
@@ -81,6 +84,12 @@ npx wrangler d1 migrations apply DB --remote
 ```bash
 npx wrangler secret put GITHUB_TOKEN          # paste when asked; never put it in a file or a chat
 npx wrangler secret put MAINTAINER_LOGINS     # e.g. alice+alice-work,bob  (+ joins one person's accounts)
+```
+
+Optional, to send red alerts to a chat webhook (see [Alerts](#alerts)):
+
+```bash
+npx wrangler secret put ALERT_WEBHOOK_URL     # the webhook's https:// address; it is a credential, so a secret
 ```
 
 The core team decides who counts as an outside contributor and drives the "Hide maintainers" button. GitHub's
@@ -144,6 +153,8 @@ Eval artifacts expire (14 days by default) and each collection reads at most 40 
 - **Add or remove a person:** edit the Access policy. No deploy.
 - **A source failing:** the footer turns red and names it; the error says what to fix.
 - **Schema change:** add a numbered file under `migrations/`; `npm run deploy` applies it before deploying.
+  An existing deployment updated to the alerts needs `migrations/0004_alerts.sql`, which `npm run deploy` applies.
+- **Something needs attention:** the Alerts tab shows a count; the page lists what fired and links to the number.
 - **Backups:** D1 Time Travel restores any minute of the last 30 days. Much of this data exists nowhere else, so
   also export it regularly: `npx wrangler d1 export DB --remote --output backup-$(date +%F).sql`.
 - **Where this code lives:** a private repository is simplest. In the project's public repository, review
@@ -167,7 +178,33 @@ Eval artifacts expire (14 days by default) and each collection reads at most 40 
 | "GitHub lists at most 40,000 stargazers" | Set `STAR_HISTORY = false` in `src/config.ts` |
 | "Hit the N-page guard" | A very large history: raise the guard deliberately (`src/history.ts` for lists, `src/collector.ts` for releases) |
 | CI page cards empty | CI never runs on the default branch after merge (only on pull requests): the default-branch cards stay empty by design; "All branches and triggers" still shows every run. A merge queue is already counted |
+| alerts step fails: "ALERT_WEBHOOK_URL is set but …" | Set `ALERT_WEBHOOK_FORMAT` and `ADMIN_URL` in `wrangler.toml`, or delete the secret |
+| alerts step fails: "Could not check: growth: …" | That page's data could not be read; its open alerts are kept as they were. The message names the cause |
+| Alerts tab shows `!` | The last alert check is over 36 hours old (the cron has stopped) or could not finish |
 | Tests source fails: "no log … carries a summary" | `TESTS.framework` is wrong, or Go runs without `-v`/`-json`/gotestsum (plain `go test` lists only failures) |
+
+## Alerts
+
+The rules run at the end of every collection (and on **Check now**) over the last 30 days, on the same API
+payloads, cut-offs and minimum samples as the cards, so a card and its alert cannot disagree. A condition opens
+one alert, which stays open while it holds and closes at the first check that no longer finds it. A rule
+whose page's data cannot be read is reported as a failed check and leaves its open alerts alone.
+
+- **What is watched:** data sources failing or not collected for 36 hours; every scored headline card on Users,
+  Growth, Developers and CI (and Evals, when `EVAL_WORKFLOWS` is set); a workflow failing its last three build runs
+  on the default branch; release files no rule classifies; eval suites with no result for 8 days, and eval runs
+  that produced no results file. Pages and sources `src/config.ts` leaves off have no rules.
+- **On every page:** the Alerts tab counts open alerts (red if any is red, `!` if checks have stopped), and a
+  bar lists this page's alerts that no card already shows, plus failing data sources.
+- **Options** (Alerts page, signed-in people only, not service tokens): turn a rule off, keep it on but not
+  sent, or mute one alert for 7 days. A mute ends when the alert resolves.
+- **Webhook:** set the `ALERT_WEBHOOK_URL` secret, then in `wrangler.toml` `ALERT_WEBHOOK_FORMAT` (`slack`,
+  `discord` or `json`) and `ADMIN_URL` (the dashboard's https address including its path, for links). Only red
+  alerts are sent, once when they open and once when they resolve; a regression alert is sent again when a newer
+  run regresses, and turning a rule off sends no "resolved". A failed send is retried at the next check.
+  With the secret set and either variable empty, the alerts step fails rather than sending nothing.
+- **Tables:** `alerts` (open and resolved, kept 180 days), `alert_rules`, `alert_mutes`, `alert_checks`, from
+  `migrations/0004_alerts.sql`.
 
 ## Things to know
 

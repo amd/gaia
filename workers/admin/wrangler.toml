@@ -37,6 +37,15 @@ NPM_PACKAGE = "@amd-gaia/gaia"
 PYPI_PACKAGE = "amd-gaia"
 # Workflow whose pytest summary line gives the test count over time.
 TEST_WORKFLOW = "Unit Tests"
+# Extra workflow files whose artifacts hold eval results, comma-separated, on top
+# of the built-in ones. For an AI PC evals workflow of its own, e.g. "pc_evals.yml".
+EXTRA_EVAL_WORKFLOWS = ""
+# Optional: send red alerts to a chat webhook. Store the address with
+#   wrangler secret put ALERT_WEBHOOK_URL
+# then set the format (slack | discord | json) and the dashboard's address.
+# With the address set and either of these empty, the alert check fails.
+ALERT_WEBHOOK_FORMAT = ""
+ADMIN_URL = "https://amd-gaia.ai/admin"
 # Required in production: the Access team domain (<team>.cloudflareaccess.com)
 # and the application AUD tag. Left empty here so an unconfigured deploy fails
 # loudly instead of serving the dashboard unauthenticated.

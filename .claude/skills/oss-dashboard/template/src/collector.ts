@@ -4,6 +4,7 @@
  * the nightly run reports it; nothing is filled in with a guessed value.
  */
 
+import type { AlertEnv } from "./alerts";
 import { CHANNELS, CODE_STATS, EVAL_ARTIFACT_DAYS, EVAL_WORKFLOWS, NETWORK_RETRIES, PACKAGES, PROJECT, STAR_HISTORY, TESTS, TRAFFIC } from "./config";
 import { collectChannels } from "./channels";
 import { collectEvals } from "./evals";
@@ -11,7 +12,7 @@ import { collectTraffic } from "./traffic";
 import { collectTests } from "./tests";
 import { collectCodeStats, collectCommits, collectForks, collectItems, collectPackageHistory, collectStars } from "./history";
 
-export interface CollectEnv {
+export interface CollectEnv extends AlertEnv {
   DB: D1Database;
   GITHUB_TOKEN?: string;
 }
@@ -320,6 +321,7 @@ export const SOURCES: string[] = [
   "runs",
   ...(TESTS.workflow ? ["tests"] : []),
   ...(EVAL_WORKFLOWS.length ? ["evals"] : []),
+  "alerts",
 ];
 
 /** A source's name now, for collect_log rows written under an older name (which had spaces, so did not work in ?only=). */
@@ -362,12 +364,14 @@ export async function collectAll(
     }],
     // Eval artifacts expire after 14 days; reading the last 14 every night keeps a missed night recoverable.
     ["evals", () => collectEvals(env, f, EVAL_ARTIFACT_DAYS, now, opts.fullHistory ?? false)],
+    // Last, and after any collection, even of one source, so the rules read what was just stored; imported here because alerts reads collector.
+    ["alerts", async () => (await import("./alerts")).checkAlerts(env, raw, now.getTime())],
   ];
   // Independent sources: one failing must not stop the others from recording.
   const unknown = unknownSources(opts.only);
   if (unknown.length) throw new Error(`Unknown source(s): ${unknown.join(", ")}. Known: ${SOURCES.join(", ")}.`);
   for (const [name, fn] of steps) {
-    if (!SOURCES.includes(name) || (opts.only && !opts.only.includes(name))) continue;
+    if (!SOURCES.includes(name) || (opts.only && name !== "alerts" && !opts.only.includes(name))) continue;
     attempted.push(name);
     try {
       await step(env.DB, name, fn);
