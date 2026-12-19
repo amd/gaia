@@ -4,10 +4,13 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <fstream>
 #include <random>
 
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/tool_search.h"
+#include "settings.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -92,4 +95,83 @@ TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     bool found = false;
     for (const auto& n : out["tools"]) found = found || n == "file_read";
     EXPECT_TRUE(found) << out.dump();
+}
+
+TEST(SearchToolsTest, ProjectionRanksRelevantToolsAndRespectsDisabledTools) {
+    auto r = sampleRegistry();
+    r.registerTool(tool("pc_app", "Open Calculator"));
+    r.registerTool(tool("search_tools", "Discover tools"));
+    r.registerTool(tool("blocked_capture", "Capture the screen"));
+    r.setEnabled("blocked_capture", false);
+    for (int i = 0; i < 12; ++i) r.registerTool(tool("device_" + std::to_string(i), "Capture"));
+    auto selection = selectTurnTools(r, "Capture a screenshot");
+    selection.insert("blocked_capture");  // A stale selection cannot re-enable a tool.
+    const auto schemas = r.buildOpenAiToolSchemas(&selection);
+    EXPECT_EQ(schemas.size(), 9u);  // Four core tools and five ranked matches.
+    EXPECT_NE(schemas.dump().find("take_screenshot"), std::string::npos);
+    EXPECT_NE(schemas.dump().find("pc_app"), std::string::npos);
+    EXPECT_EQ(schemas.dump().find("blocked_capture"), std::string::npos);
+    EXPECT_EQ(r.buildOpenAiToolSchemas().size(), 17u);
+}
+
+TEST(SearchToolsTest, NativeSearchAddsSchemaOnNextStepAndResetsNextTurn) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set("yes");
+    bench::MockLlmServer mock;
+    AgentConfig c;
+    c.baseUrl = mock.baseUrl();
+    c.modelId = "mock-model";
+    c.nativeToolCalls = NativeToolCalls::Always;
+    c.streaming = false;
+    c.silentMode = true;
+    c.llmRetries = 0;
+    c.historyCompaction = true;
+    c.contextSize = 32768;
+    GaiaAgent::Options o;
+    o.skills = false;
+    o.webTools = false;
+    o.memoryPath = ":memory:";
+    GaiaAgent agent(c, o);
+    auto rare = tool("zebra_inventory", "Count zebras");
+    // Large schema, small search result. Older history fits only before discovery.
+    rare.parameters.front().schema = {{"type", "string"}, {"enum", json::array({std::string(140000, 'z')})}};
+    Message prior, reply;
+    prior.role = MessageRole::USER;
+    prior.content = "prior_history_marker" + std::string(8000, 'q');
+    reply.role = MessageRole::ASSISTANT;
+    reply.content = "Understood.";
+    agent.setHistory({prior, reply});
+    agent.toolRegistry().registerTool(rare);
+    mock.pushResponse(R"({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"s","type":"function","function":{"name":"search_tools","arguments":"{\"query\":\"zebra_inventory\"}"}}]}}]})");
+    const std::string done = R"({"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done."}}],"usage":{"prompt_tokens":6000,"completion_tokens":2}})";
+    mock.pushResponses(done, 2);
+    agent.processQuery("Hello");
+    agent.processQuery("Hello again");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 3u);
+    const auto schemas = [&](size_t i) { return json::parse(bodies[i]).at("tools").dump(); };
+    EXPECT_NE(schemas(0).find("search_tools"), std::string::npos);
+    EXPECT_EQ(bodies[0].find("zebra_inventory"), std::string::npos);
+    EXPECT_NE(schemas(1).find("zebra_inventory"), std::string::npos);
+    EXPECT_NE(bodies[0].find("prior_history_marker"), std::string::npos);
+    EXPECT_EQ(bodies[1].find("prior_history_marker"), std::string::npos);
+    EXPECT_EQ(schemas(2).find("zebra_inventory"), std::string::npos);
+
+    testsupport::ScopedHome home;
+    testsupport::EnvGuard file("GAIA_CONFIG_FILE");
+    const auto path = home.path() / "config.json";
+    file.set(path.u8string());
+    std::ofstream(path) << R"({"dynamic_tools":false})";
+    mode.clear();
+    GaiaAgent full(c, o);
+    full.toolRegistry().registerTool(rare);
+    mock.pushResponse(done);
+    full.processQuery("Hello");
+    const auto fullBody = json::parse(mock.receivedBodies().back());
+    EXPECT_NE(fullBody.at("tools").dump().find("zebra_inventory"), std::string::npos);
+
+    std::ofstream(path) << R"({"dynamic_tools":null})";
+    EXPECT_THROW(GaiaAgent(c, o), std::invalid_argument);
+    mode.set("off");
+    EXPECT_NO_THROW(GaiaAgent(c, o));  // Explicit override takes precedence over the saved setting.
 }
