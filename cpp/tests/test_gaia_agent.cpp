@@ -3495,7 +3495,9 @@ TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
         listedModels));
     for (const char* step : {"look into getting it installed", "check and pull SDXL-Turbo",
                              "look into turning on BitLocker", "look into adding it", "check and fetch the model",
-                             "look into having the driver updated and then set it up",
+                             "look into turning BitLocker on", "look into getting the driver updated",
+                             "check and update the driver", "look at getting it installed", "check on installing it",
+                             "look into restarting the service", "check and rename the files",
                              "check the image models folder on this machine, the one the settings point at, and "
                              "then download SDXL-Turbo into it"}) {
         EXPECT_FALSE(GaiaAgent::handBackNote(std::string("I couldn't make the image yet. Want me to ") + step + "?",
@@ -3515,6 +3517,10 @@ TEST(GaiaAgentTest, AReadThatOnlyNamesAChangeIsStillSentBack) {
             std::string("I couldn't find the answer in Documents. Want me to ") + step + "?", searched))
             << step;
     }
+    // A change in the next sentence is not part of the offered step.
+    EXPECT_TRUE(GaiaAgent::handBackNote("I couldn't find the error yet. Let me know if you want me to check the logs. "
+                                        "Then I can download and install the driver.",
+                                        searched));
 }
 
 TEST(GaiaAgentTest, ConversationWithNoToolsIsNotSentBack) {
