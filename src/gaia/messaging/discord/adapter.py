@@ -55,6 +55,7 @@ from gaia.messaging.bridge import (
     AgentChannel,
     Turn,
     resolve_agent_argv,
+    split_reply,
     stage_line,
     written_file_path,
 )
@@ -553,39 +554,8 @@ def untable(text: str) -> str:
 
 
 def split_message(text: str, limit: int = CHUNK_LIMIT) -> List[str]:
-    """Split *text* into Discord-sized chunks at line boundaries.
-
-    A chunk that ends inside a code fence closes it, and the next reopens it,
-    so the second half of a code block does not render as prose.
-    """
-    if len(text) <= limit:
-        return [text]
-    # Room for a reopened fence line and a closing one.
-    room = limit - 40
-    pieces: List[str] = []
-    for line in text.splitlines(keepends=True):
-        while len(line) > room:
-            # Cut at a space when there is one, so a link is not split in two.
-            cut = line.rfind(" ", room // 2, room) + 1 or room
-            pieces.append(line[:cut])
-            line = line[cut:]
-        pieces.append(line)
-    chunks: List[str] = []
-    current = ""
-    fence: Optional[str] = None
-    for piece in pieces:
-        if current and len(current) + len(piece) > room:
-            if fence is not None:
-                current += "```" if current.endswith("\n") else "\n```"
-            chunks.append(current)
-            current = f"{fence}\n" if fence is not None else ""
-        current += piece
-        stripped = piece.strip()
-        if stripped.startswith("```"):
-            fence = None if fence is not None else stripped[:20]
-    if current.strip():
-        chunks.append(current)
-    return chunks
+    """Split *text* into Discord-sized chunks, keeping code blocks whole."""
+    return split_reply(text, limit)
 
 
 def new_pairing_code() -> str:
