@@ -1950,6 +1950,15 @@ class ControlProvider(Provider):
                 ),
                 pending=self.calendar_pending,
             )
+        # A loaded grid has a Cancel button, not a Close button. Return the
+        # actual visible control and its original address, never an alias for
+        # OK (which commits the selection) or a button behind the dialog.
+        grid_lookup = (
+            info.app == "managedchrome"
+            and self.calendar
+            and " ".join(words).casefold()
+            in {"close", "close dialog", "close grid", "date grid"}
+        )
         out = []
         for n, ident, state in rows:
             if info.app == "managedchrome" and self.bags_dialog:
@@ -1973,6 +1982,13 @@ class ControlProvider(Provider):
                         "Scroll up",
                         "Scroll down",
                     }
+                ):
+                    continue
+            elif grid_lookup:
+                if (
+                    ident.name != "Cancel"
+                    or ident.control_type != BUTTON
+                    or state.get("offscreen")
                 ):
                     continue
             elif not matches_words(

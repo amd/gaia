@@ -2829,7 +2829,14 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
             if (it->role == MessageRole::USER) {
                 const auto prior = detail::lowerAscii(it->content);
                 if (prior.find("google flights") != std::string::npos && prior.find("chrome") != std::string::npos) return true;
-                if (!crossedRanking && existingGridPrices(prior) &&
+                // A conditional fallback to listings may never run when the
+                // open grid already has both fares. Keep that one tool-free
+                // comparison in context without crossing an unrelated turn.
+                static const std::regex conditionalGrid(R"(\bif (?:the |this |that )?(?:date )?grid\b)");
+                static const std::regex flightListings(R"(\b(?:flight|airfare) listings?\b)");
+                const bool conditionalComparison = std::regex_search(prior, conditionalGrid) &&
+                    std::regex_search(prior, flightListings) && std::regex_search(prior, compare);
+                if (!crossedRanking && (existingGridPrices(prior) || conditionalComparison) &&
                     !std::regex_search(std::regex_replace(prior, fareTerms, " "), mixed)) {
                     crossedRanking = true;
                     continue;

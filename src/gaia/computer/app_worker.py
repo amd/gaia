@@ -229,6 +229,12 @@ class AppSession:
             {key: listing[key] for key in fields if key in listing}
             for listing in (start, current)
         ]
+        if any(row.get("cheapest_tab_from_usd") for row in result["compared_listings"]):
+            result["fare_scope"] = (
+                "Compare visible listings only. Cheapest advertised a lower price "
+                "on the indicated dates. Its availability is unknown. Do not "
+                "claim it was unavailable or that the listed winner is cheapest overall."
+            )
         result["note"] = (
             "Two listings verified. The second trip is open. All previous arrows expired. "
             "If these are the two requested trips and no further action was requested, "
@@ -687,6 +693,7 @@ class AppSession:
                 settle = grid_click or (managed and request.get("_grid_view"))
                 grid_delays = iter((0.45, 0.85) if settle else ())
                 while True:
+                    previous_listing, pending_listing = pending_listing, None
                     try:
                         page = self.pc.find(
                             "control",
@@ -730,9 +737,8 @@ class AppSession:
                         ):
                             page["date_picker"] = self.controls.date_picker
                             break
-                        # The secondary Cheapest tab can spin indefinitely while
-                        # the Best list is usable. Check the listing twice, without
-                        # waiting for or quoting the secondary tab's placeholder.
+                        # The Cheapest tab repaints independently of the cards.
+                        # Recheck a pending or lower quote before reporting it.
                         if (
                             managed
                             and "not_granted" not in page
@@ -740,14 +746,17 @@ class AppSession:
                             and isinstance(self.controls.flight_search, dict)
                         ):
                             current = self.controls.flight_search
-                            secondary = current.get("cheapest_pending")
+                            secondary = current.get("cheapest_pending") or current.get(
+                                "cheapest_tab_from_usd"
+                            )
                             if current.get("fetching_results") or (
-                                secondary and current != pending_listing
+                                (secondary or previous_listing is not None)
+                                and current.get("results_status") == "loaded"
+                                and current != previous_listing
                             ):
                                 if time.monotonic() < deadline:
-                                    pending_listing = (
-                                        dict(current) if secondary else None
-                                    )
+                                    if not current.get("fetching_results"):
+                                        pending_listing = dict(current)
                                     time.sleep(0.3)
                                     continue
                                 return {
@@ -892,7 +901,8 @@ class AppSession:
                             self.pending_shifts.clear()
                             self.grid_retry = False
                             page["dialog"] = (
-                                "Date grid open. OK applies selected dates. Results behind the grid are stale."
+                                "Date grid open. Cancel closes without changing dates. "
+                                "OK applies selected dates. Results behind the grid are stale."
                             )
                             page["results"] = [
                                 row

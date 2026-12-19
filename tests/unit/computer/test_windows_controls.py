@@ -859,6 +859,28 @@ def test_baggage_popup_offers_only_visible_close_for_obscured_grid(monkeypatch):
     assert not provider._find_in(info, ["date", "grid"])
 
 
+def test_loaded_grid_close_lookup_returns_visible_cancel_only(monkeypatch):
+    provider, _ = _provider_with(ident("Cancel"))
+    rows = [
+        (1, ident("$58, Jan 22 to Jan 28"), {}),
+        (2, ident("Close dialog"), {}),
+        (3, ident("Cancel"), {}),
+        (4, ident("OK"), {}),
+        (5, ident("Cancel"), {"offscreen": True}),
+        (6, ident("Cancel", c.TEXT), {}),
+        (7, ident("Date grid"), {}),
+    ]
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    info = c.WindowInfo(10, app="managedchrome")
+    for words in (["date", "grid"], ["Close"], ["close", "dialog"], ["close", "grid"]):
+        assert [r.name for r in provider._find_in(info, words)] == ["Cancel"]
+    assert [r.name for r in provider._find_in(info, ["ok"])] == ["OK"]
+    rows.pop(2)
+    assert not provider._find_in(info, ["close"])
+    rows.pop(0)
+    assert [r.name for r in provider._find_in(info, ["date", "grid"])] == ["Date grid"]
+
+
 def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
     provider, _ = _provider_with(ident("Cancel"))
     rows = [

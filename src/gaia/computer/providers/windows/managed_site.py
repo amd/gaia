@@ -773,7 +773,8 @@ def flight_search(rows):
             route["cheapest_tab_from_usd"] = min(advertised)
             route["note"] = (
                 f"Visible round trips start at ${min(cards)}. Cheapest advertises "
-                f"from ${min(advertised)} (unverified). Check stay length before comparing."
+                f"from ${min(advertised)} for this search. Availability unverified. "
+                "Compare visible listings only. The overall minimum is unknown."
             )
     return route
 

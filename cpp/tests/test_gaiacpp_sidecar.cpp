@@ -7038,6 +7038,22 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ====") != std::string::npos,
                   !exportFile);
     }
+    for (const bool exportFile : {false, true}) {
+        auto prior = chat;
+        const std::string spoken = "Is Friday or Saturday cheaper? If the grid is stuck, "
+            "change the departure date and compare the actual flight listings. Don't book anything.";
+        prior["turns"].push_back(json::array({
+            {{"role", "user"}, {"content", spoken + (exportFile ? " Save it to a file." : "")}},
+            {{"role", "assistant"}, {"content", "Friday is cheaper by $53."}}}));
+        mock().pushResponse(answerReply("Checked."));
+        Turn follow(port_, queryBody(exportFile ? "after-export" : "after-spoken-comparison",
+            "Close the grid and compare the actual listings for January 22-27 and January 23-28. "
+            "Both are five nights. Which is cheaper? If the Cheapest tab shows a lower price, tell me what it says.",
+            prior));
+        ASSERT_TRUE(follow.waitDone()) << follow.describe();
+        EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ====") != std::string::npos,
+                  !exportFile);
+    }
     for (const bool ranking : {true, false}) {
         auto prior = chat;
         prior["turns"].push_back(json::array({

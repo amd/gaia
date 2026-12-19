@@ -625,6 +625,61 @@ def test_obscured_grid_returns_baggage_dialog_without_clicking(monkeypatch):
     pc.act.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "frames,expected",
+    [
+        ([(112, None)], 112),
+        ([(112, 57), (112, 57)], 112),
+        ([(112, 57), (112, None), (111, None), (111, None)], 111),
+        ([(112, 57), (57, None), (57, None)], 57),
+    ],
+)
+def test_cheapest_tab_repaint_uses_consistent_listing(monkeypatch, frames, expected):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.time, "sleep", Mock())
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-27")
+    session.apps.add("app:managedchrome")
+    session.controls = Mock(
+        calendar=None, calendar_pending=False, document_empty=False, date_picker=None
+    )
+
+    def find(*args, **kwargs):
+        card, tab = frames[pc.find.call_count - 1]
+        search = {
+            "trip": "Round trip",
+            "from": "Seattle SEA",
+            "to": "Las Vegas LAS",
+            "dates_iso": list(session.flight.dates),
+            "results_status": "loaded",
+            "lowest_listed_round_trip_usd": card,
+        }
+        if tab:
+            search["cheapest_tab_from_usd"] = tab
+        session.controls.flight_search = search
+        return {"results": []}
+
+    pc.find.side_effect = find
+    result = session.dispatch(
+        {"operation": "controls", "app": "app:managedchrome", "query": "flight_search"},
+        PersonApproval("test"),
+    )
+    assert pc.find.call_count == len(frames)
+    pc.act.assert_not_called()
+    search = result["flight_search"]
+    assert search["lowest_listed_round_trip_usd"] == expected
+    assert search.get("cheapest_tab_from_usd") == frames[-1][1]
+
+
 @pytest.mark.parametrize("dated", [False, True])
 def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     monkeypatch, dated
@@ -1431,6 +1486,7 @@ def test_compare_only_verified_listings_with_matching_stay_length():
     )
     session._compare_step(result, 5)
     first, second = result["compared_listings"]
+    assert "availability is unknown" in result["fare_scope"]
     assert first["cheapest_tab_from_usd"] == 103
     assert first["lowest_listed_round_trip_usd"] == 111
     assert second["cheapest_pending"] is True
