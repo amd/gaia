@@ -31,6 +31,7 @@ class AppSession:
         self.flight = None
         self.verify_dates = False
         self.pending_shifts = set()
+        self.turn = None
         self.grid_retry = False
         self.initial_dates = ()
         if (
@@ -85,6 +86,9 @@ class AppSession:
                 )
 
     def dispatch(self, request, approval, *, settle_grid=False):
+        if "_turn" in request and self.turn != request["_turn"]:
+            self.pending_shifts.clear()
+            self.turn = request["_turn"]
         op = request.get("operation")
         query = request.get("query", "")
         offset = request.get("offset", 0)

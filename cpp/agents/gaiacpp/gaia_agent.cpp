@@ -854,7 +854,14 @@ void GaiaAgent::registerTools() {
             }
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
-                auto result = pipe->sendRequest("app.dispatch", args).at("result");
+                // Per-request click suppression must expire on the next user turn.
+                // The model never supplies this private worker field.
+                auto params = args;
+                {
+                    std::lock_guard<std::mutex> turnLock(turnListingMu_);
+                    params["_turn"] = turnCount_;
+                }
+                auto result = pipe->sendRequest("app.dispatch", params).at("result");
                 if (args.at("operation") == "controls" && observeDesktopControls(turnRequest()) &&
                     result.contains("results") && result["results"].is_array()) {
                     // Retain visible names, but don't advertise actions or opaque handles.

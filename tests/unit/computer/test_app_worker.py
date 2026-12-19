@@ -508,6 +508,12 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     assert pc.act.call_count == 4
     session.grid_retry = True
     assert "Stop." in dispatch("controls", query="Scroll")["note"]
+    dispatch("controls", query="Scroll", _turn=2)
+    assert not session.pending_shifts
+    dispatch("click", control=right, _turn=2)
+    assert pc.act.call_count == 5
+    with pytest.raises(app_worker.Refused, match="Already moved"):
+        dispatch("click", control=right, _turn=2)
     controls.calendar_pending = False
     assert "Fresh results loaded" in dispatch("controls", query="Date grid")["note"]
     controls.calendar = {"visible_pairs": 49}
