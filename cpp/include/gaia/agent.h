@@ -734,7 +734,8 @@ private:
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
     /// history budget, down to half of it. `turnStart` (where this turn's own
     /// messages begin) moves with them; the count removed is added to `removed`.
-    /// A failed summary drops turns only when they no longer fit, and says so.
+    /// A failed summary drops turns only when they no longer fit, and says so; a chat resent
+    /// unchanged keeps them dropped until the turns after them outgrow the room.
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
