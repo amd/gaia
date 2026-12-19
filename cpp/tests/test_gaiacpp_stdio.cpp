@@ -3478,7 +3478,7 @@ TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     EXPECT_NE(headless.stderr_output.find("--dev goes with --stdio"), std::string::npos) << headless.stderr_output;
     const ProcessResult mcp = ProcessRunner::run(bin + " --mcp --accept-edits", 60000, (dir_ / "work").string());
     EXPECT_EQ(mcp.exitCode, 2);
-    EXPECT_NE(mcp.stderr_output.find("--accept-edits goes with --stdio or -p"), std::string::npos)
+    EXPECT_NE(mcp.stderr_output.find("--accept-edits goes with --stdio, acp or -p"), std::string::npos)
         << mcp.stderr_output;
     EXPECT_EQ(mock.requestCount(), 0);
 }
