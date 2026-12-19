@@ -140,9 +140,19 @@ def test_visual_click_rechecks_window_pixels_and_dates(monkeypatch):
     ui.COMError = Gone
     ui.walk.side_effect = [stale(), ui.walk.return_value]
     assert provider._locate(ui, 10, 1, 1, target)[1] == target
-    ui.walk.side_effect = [Gone(), Gone()]
+    waits = Mock()
+    monkeypatch.setattr(c.time, "sleep", waits)
+    ui.walk.side_effect = [stale(), Gone(), ui.walk.return_value]
+    assert provider._locate(ui, 10, 1, 1, target)[1] == target
+    assert [call.args for call in waits.call_args_list] == [(0.12,), (0.24,)]
+    ui.walk.side_effect = [Gone(), Gone(), Gone()]
     with pytest.raises(Gone):
         provider._locate(ui, 10, 1, 1, target)
+    ui.walk.side_effect = [Gone()]
+    ui.cancel.check.side_effect = [None, RuntimeError("interrupted")]
+    with pytest.raises(RuntimeError, match="interrupted"):
+        provider._locate(ui, 10, 1, 1, target)
+    ui.cancel.check.side_effect = None
     ui.walk.side_effect = None
     rows[-1][1]["value"] = "Fri, Jan 29"
     with pytest.raises(NotFound):

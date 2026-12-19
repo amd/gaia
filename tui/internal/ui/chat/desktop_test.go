@@ -10,23 +10,29 @@ import (
 
 func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
-		`{"operation":"open","query":"Google Flights","value":"private"}`:                                      "Open Google Flights",
-		`{"operation":"controls","app":"Managed Chrome","query":"Date grid"}`:                                  "Check the date grid",
-		`{"operation":"click","app":"app:managedchrome","control":"Scroll right [012345abcdef]"}`:              "Check later departures",
-		`{"operation":"click","app":"app:managedchrome","control":"Scroll up [012345abcdef]"}`:                 "Check earlier returns",
-		`{"operation":"click","app":"app:managedchrome","control":"Departure next day arrow [012345abcdef]"}`:  "Move departure one day later",
-		`{"operation":"click","app":"app:managedchrome","control":"Return previous day arrow [012345abcdef]"}`: "Move return one day earlier",
-		`{"operation":"click","app":"app:chrome","control":"Return previous day arrow [012345abcdef]"}`:        "Click control in Chrome",
-		`{"operation":"click","app":"app:managedchrome","control":"Scroll right private [012345abcdef]"}`:      "Click control in Chrome",
+		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                        "Check the date grid",
+		`{"operation":"click","app":"app:managedchrome","control":"$58, cheapest price, Jan 24 to Jan 28 [012345abcdef]"}`: "Preview dates",
+		`{"operation":"click","app":"app:managedchrome","control":"Cancel [012345abcdef]"}`:                                "Close the date grid",
+		`{"operation":"click","app":"app:chrome","control":"Cancel [012345abcdef]"}`:                                       "Click control in Chrome",
+		`{"operation":"open","query":"Google Flights","value":"private"}`:                                                  "Open Google Flights",
+		`{"operation":"controls","app":"Managed Chrome","query":"Date grid"}`:                                              "Check the date grid",
+		`{"operation":"click","app":"app:managedchrome","control":"Scroll right [012345abcdef]"}`:                          "Check later departures",
+		`{"operation":"click","app":"app:managedchrome","control":"Scroll up [012345abcdef]"}`:                             "Check earlier returns",
+		`{"operation":"click","app":"app:managedchrome","control":"Departure next day arrow [012345abcdef]"}`:              "Move departure one day later",
+		`{"operation":"click","app":"app:managedchrome","control":"Return previous day arrow [012345abcdef]"}`:             "Move return one day earlier",
+		`{"operation":"click","app":"app:chrome","control":"Return previous day arrow [012345abcdef]"}`:                    "Click control in Chrome",
+		`{"operation":"click","app":"app:managedchrome","control":"Scroll right private [012345abcdef]"}`:                  "Click control in Chrome",
 	} {
 		if got := toolNarration("pc_app", json.RawMessage(raw), "private"); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
 	}
 	for raw, want := range map[string]string{
-		`{"calendar":{"lowest_first":["private","private"]}}`: "Read 2 date pairs",
-		`{"flight_search":{"results_status":"error"}}`:        "Flight results didn't load",
-		`{"flight_search":{"results_status":"loaded"}}`:       "Flight results loaded",
+		`{"confirmed":true,"selected":"private","applied":false}`:                     "Previewed dates without applying them",
+		`{"calendar":{"partial":true,"lowest_first":["private"]},"status":"loading"}`: "Read available prices while others load",
+		`{"calendar":{"lowest_first":["private","private"]}}`:                         "Read 2 date pairs",
+		`{"flight_search":{"results_status":"error"}}`:                                "Flight results didn't load",
+		`{"flight_search":{"results_status":"loaded"}}`:                               "Flight results loaded",
 	} {
 		got := toolResultDetail(event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(raw)})
 		if got != want {

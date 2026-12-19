@@ -115,9 +115,13 @@ bool gridButton(const std::string& ref) {
 
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
-        result.contains("calendar") || !result.value("confirmed", false) ||
-        result.value("calendar_status", "") != "loading" || args.value("operation", "") != "click" ||
-        !gridButton(args.value("control", "")) || !result.contains("visible_date_ranges")) return {};
+        result.contains("calendar") || !result.contains("visible_date_ranges")) return {};
+    const auto operation = args.value("operation", "");
+    const bool read = operation == "controls" && !refreshed &&
+        args.value("app", "") == "app:managedchrome" && result.value("app", "") == "app:managedchrome" &&
+        result.value("status", "") == "loading";
+    if (!read && (operation != "click" || !result.value("confirmed", false) ||
+        result.value("calendar_status", "") != "loading" || !gridButton(args.value("control", "")))) return {};
     const auto& ranges = result.at("visible_date_ranges");
     if (!ranges.is_object()) return {};
     // The worker reads these labels from Chrome. Only speak validated dates.
@@ -127,6 +131,7 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
         if (!ranges.contains(key) || !ranges.at(key).is_string() ||
             !std::regex_match(ranges.at(key).get_ref<const std::string&>(), range)) return {};
     }
+    if (read) return "The calendar prices are still loading, so I can't compare fares yet. I left the grid open.";
     return std::string(refreshed ? "I refreshed the search and reopened the date grid. " : "The date grid is open. ") +
            "Departures run from " + ranges.at("departures").get<std::string>() + " and returns from " +
            ranges.at("returns").get<std::string>() + ". Prices are still loading.";
@@ -162,7 +167,7 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
     }
     // A pending grid already had its bounded wait in the worker. The
     // navigation controls are irrelevant when the view must stay put.
-    if (gridOnly && args.value("app", "") == "app:managedchrome" &&
+    if (gridOnly && !result.contains("calendar") && args.value("app", "") == "app:managedchrome" &&
         (result.value("calendar_status", "") == "loading" || result.value("status", "") == "loading")) {
         result.erase("results");
         result.erase("total");

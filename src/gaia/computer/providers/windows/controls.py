@@ -2012,7 +2012,9 @@ class ControlProvider(Provider):
         if ident.date_step:
             # Chrome can replace the listing tree while price cards settle.
             # Discard partial reads. Never repeat input or accept a moved target.
-            for attempt in range(2):
+            # The Best list and Cheapest tab can repaint independently.
+            # Bound retries to two extra reads, before any physical input.
+            for delay in (0.12, 0.24, None):
                 try:
                     rows = [
                         (i, state)
@@ -2021,9 +2023,9 @@ class ControlProvider(Provider):
                     ]
                     break
                 except ui.COMError as exc:
-                    if attempt or _hresult(exc) not in _HRESULT_NOT_AVAILABLE:
+                    if delay is None or _hresult(exc) not in _HRESULT_NOT_AVAILABLE:
                         raise
-                    time.sleep(0.12)
+                    time.sleep(delay)
                     ui.cancel.check()
             for candidate in self._day_buttons(hwnd, rows):
                 if candidate == ident:

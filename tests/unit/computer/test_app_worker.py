@@ -363,6 +363,8 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
         "loading",
         "ready",
         "delayed",
+        "read_late",
+        "read_loading",
         "unconfirmed",
         "error",
         "preview",
@@ -422,7 +424,7 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
             monkeypatch.setattr(
                 app_worker.time, "monotonic", Mock(side_effect=range(100))
             )
-    if state == "delayed":
+    if state in {"delayed", "read_late"}:
         session.controls.calendar_pending = True
 
         def paint_prices(delay):
@@ -451,6 +453,20 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         }
     session.apps.add(address)
     session.listed["grid"] = (address, "managedchrome", ["click"], "button", None)
+    if state in {"read_late", "read_loading"}:
+        session.controls.calendar_pending = True
+        result = session.dispatch(
+            dict(operation="controls", app=address, query="Scroll", _grid_view=True),
+            PersonApproval("test"),
+        )
+        pc.act.assert_not_called()
+        if state == "read_late":
+            assert pc.find.call_count == 2
+            assert result["calendar"]["visible_pairs"] == 48
+        else:
+            assert pc.find.call_count == 3
+            assert result["status"] == "loading" and "calendar" not in result
+        return
     result = session.dispatch(
         dict(operation="click", app=address, control="grid"), PersonApproval("test")
     )

@@ -464,7 +464,10 @@ class AppSession:
                 deadline = time.monotonic() + (budget if managed and not offset else 0)
                 pending_listing = None
                 pending_grid = None
-                grid_delays = iter((0.45, 0.85) if grid_click else ())
+                # Let a follow-up read observe late prices in one tool call.
+                # Navigation lookups still return their live arrows immediately.
+                settle = grid_click or (managed and request.get("_grid_view"))
+                grid_delays = iter((0.45, 0.85) if settle else ())
                 while True:
                     try:
                         page = self.pc.find(
@@ -735,7 +738,11 @@ class AppSession:
                                 row[key] = props[key]
                 if len(self.listed) > 1024:
                     self.listed = dict(list(self.listed.items())[-512:])
-                if managed and page.get("status") == "loading":
+                if (
+                    managed
+                    and page.get("status") == "loading"
+                    and not page.get("calendar")
+                ):
                     page["note"] = self._pending_note(page["results"])
                 return page
             control = request.get("control", "")

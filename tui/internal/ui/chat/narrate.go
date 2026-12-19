@@ -303,17 +303,23 @@ func derivePhrase(tool string) toolPhrase {
 func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
-		if data["calendar_status"] == "loading" || data["status"] == "loading" {
-			return "Waiting for calendar prices"
+		if data["confirmed"] == true && data["applied"] == false && data["selected"] != nil {
+			return "Previewed dates without applying them"
 		}
 		if calendar, ok := data["calendar"].(map[string]interface{}); ok {
 			prices, _ := calendar["lowest_first"].([]interface{})
+			if calendar["partial"] == true && len(prices) > 0 {
+				return "Read available prices while others load"
+			}
 			if len(prices) == 1 {
 				return "Read one date pair"
 			}
 			if len(prices) > 1 {
 				return fmt.Sprintf("Read %d date pairs", len(prices))
 			}
+		}
+		if data["calendar_status"] == "loading" || data["status"] == "loading" {
+			return "Waiting for calendar prices"
 		}
 		if search, ok := data["flight_search"].(map[string]interface{}); ok {
 			switch search["results_status"] {

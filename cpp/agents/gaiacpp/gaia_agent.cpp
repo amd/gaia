@@ -622,6 +622,18 @@ bool requestedFlightRefresh(const std::string& request) {
     return text.size() <= 1024 && std::regex_search(text, reload) && !std::regex_search(text, negative);
 }
 
+// A comparison in an already open grid needs a fresh observation, not
+// another navigation. Leave multi-action requests to the normal tool loop.
+bool existingGridPrices(const std::string& request) {
+    if (request.empty() || request.size() > 512) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex grid(R"(\b((already )?open (date )?grid|(date )?grid (that('s| is) |is )?(already )?open|current (date )?grid)\b)");
+    static const std::regex prices(R"(\b(prices?|fares?|cheapest|lowest|costs?)\b)");
+    static const std::regex action(R"(\b(refresh|reload|scroll|move|shift|later|earlier|next|previous|close|dismiss|cancel|click|select|preview|highlight|apply|instead|if (it|prices|the)|back to|results|listing|wait|retry)\b)");
+    return std::regex_search(text, grid) && std::regex_search(text, prices) &&
+           !std::regex_search(text, action);
+}
+
 // Treat explicit observation requests as a constraint on this turn, even if
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
@@ -911,7 +923,8 @@ void GaiaAgent::registerTools() {
                 auto params = args;
                 const bool gridOnly = gridViewOnly(turnRequest());
                 params.erase("_grid_view");
-                if (gridOnly && (args.at("operation") == "open" || args.at("operation") == "refresh"))
+                if ((gridOnly && (args.at("operation") == "open" || args.at("operation") == "refresh")) ||
+                    (desktopLookup_ && args.at("operation") == "controls" && existingGridPrices(turnRequest())))
                     params["_grid_view"] = true;
                 params.erase("_stay_nights");
                 if (args.value("app", "") == "app:managedchrome") {
@@ -2390,21 +2403,30 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
         std::regex_search(text, flightAction) && !mixedFlightTask())
         return true;
     // A continuation can refer to the grid without naming Chrome again.
-    // Scope it to the immediately preceding exchange, never the whole session.
+    // A ranking answered directly from the last grid can sit between its
+    // observation and a preview. Cross only one such tool-free exchange.
     static const std::regex fareContext(R"(\b((date|price|this|that|the) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
     if (std::regex_search(text, flightAction) &&
         std::regex_search(text, fareContext) &&
         !mixedFlightTask()) {
+        bool crossedRanking = false;
         for (auto it = history.rbegin(); it != history.rend(); ++it) {
             if (it->role == MessageRole::USER) {
                 const auto prior = detail::lowerAscii(it->content);
                 if (prior.find("google flights") != std::string::npos && prior.find("chrome") != std::string::npos) return true;
+                if (!crossedRanking && existingGridPrices(prior) &&
+                    !std::regex_search(std::regex_replace(prior, fareTerms, " "), mixed)) {
+                    crossedRanking = true;
+                    continue;
+                }
                 break;
             }
-            for (const auto& call : it->toolCalls) {
-                if (call.name != "pc_app") continue;
+            if (!it->toolCalls.empty()) {
+                const auto& call = it->toolCalls.back();
+                if (call.name != "pc_app") break;
                 const auto args = json::parse(call.arguments, nullptr, false);
                 if (args.contains("app") && args.at("app") == "app:managedchrome") return true;
+                if (args.contains("app")) break;
             }
         }
     }
@@ -2420,11 +2442,14 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 }  // namespace
 
 std::string GaiaAgent::completedToolAnswer() const {
-    if (!desktopLookup_ || turnToolCalls().empty() || !gridViewOnly(turnRequest()) ||
+    if (!desktopLookup_ || turnToolCalls().empty() ||
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object() ||
         last.args.value("app", "") != "app:managedchrome") return {};
+    if (last.args.value("operation", "") == "controls") {
+        if (turnToolCalls().size() != 1 || !existingGridPrices(turnRequest())) return {};
+    } else if (!gridViewOnly(turnRequest())) return {};
     bool refreshed = false;
     for (const auto& call : turnToolCalls()) {
         if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return {};

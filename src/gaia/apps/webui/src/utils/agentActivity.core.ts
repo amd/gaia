@@ -71,14 +71,14 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         // Saved calls often retain only "Found N result(s)". Recognize the
         // same managed-grid lookups in the dock and the restored transcript.
         if (!search && typeof args.query === 'string' && (
-            /^(?:Scroll|Cancel|Close)$/i.test(args.query)
+            /^(?:Scroll(?: right| left| up| down)?|Cancel|Close)$/i.test(args.query)
             || /^[$€£](?:\d{1,6}|\d{1,3},\d{3})$/.test(args.query)
             || /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[1-9]|[12]\d|3[01])$/i.test(args.query)
         )) return 'activity.flightGrid';
         // A pending grid returns navigation controls while prices populate.
         // Keep those reads with the grid, including in restored chats.
         if (!search && previous === 'activity.flightGrid' && typeof args.query === 'string'
-            && /^(?:calendar|date grid|scroll(?: right| left| up| down)?)$/i.test(args.query)) return previous;
+            && /^(?:calendar|date grid)$/i.test(args.query)) return previous;
         if (grid || /"calendar"\s*:/.test(result) || (typeof args.query === 'string'
             && /^[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(args.query))) return 'activity.flightGrid';
         if (typeof args.query === 'string'
@@ -107,7 +107,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     if (control === 'Cancel' && (search || previous === 'activity.flightGrid' || previous === 'activity.flightPending' || previous === 'activity.flightPreview'))
         return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
-        && (grid || previous === 'activity.flightGrid' || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
+        && (grid || previous === 'activity.flightGrid' || previous === 'activity.flightPending'
+            || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
     if (/^[$€£][\d,]+, (?:\w+ price, )?[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(control))
         return 'activity.flightPreview';
     if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';

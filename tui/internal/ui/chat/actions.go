@@ -101,6 +101,7 @@ type fileChange struct {
 }
 
 var desktopRef = regexp.MustCompile(` \[[0-9a-f]{12}\]$`)
+var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z][a-z]{2} [0-9]{1,2} to [A-Z][a-z]{2} [0-9]{1,2}$`)
 
 // Desktop labels come from known app IDs and a fixed vocabulary. Control
 // references, window titles, text being entered and raw tool payloads stay out.
@@ -129,8 +130,10 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Read " + app
 		if target == "managedchrome" || target == "managed chrome" {
 			switch argValue(args, "query") {
-			case "Date grid", "Scroll":
+			case "Date grid", "Scroll", "Scroll right", "Scroll left", "Scroll up", "Scroll down":
 				info.Derived = "Check the date grid"
+			case "Cancel", "Close":
+				info.Derived = "Find the grid exit"
 			case "arrow", "arrows":
 				info.Derived = "Find date arrows"
 			case "flight_search":
@@ -172,8 +175,14 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Move return one day later"
 			case "Return previous day arrow":
 				info.Derived = "Move return one day earlier"
-			case "OK", "Cancel", "Reload":
+			case "Cancel":
+				info.Derived = "Close the date grid"
+			case "OK", "Reload":
 				info.Derived = "Click " + label + " in Chrome"
+			default:
+				if desktopFare.MatchString(label) {
+					info.Derived = "Preview dates"
+				}
 			}
 		}
 	default:

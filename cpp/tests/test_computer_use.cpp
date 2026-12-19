@@ -519,6 +519,24 @@ TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
         EXPECT_EQ(requestedStayNights(request), 0) << request;
 }
 
+TEST(ComputerUseAgentTest, PendingGridReadRequiresLiveHeadingsAndNoPrices) {
+    const json args = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
+    json page = {{"app", "app:managedchrome"}, {"status", "loading"},
+                 {"visible_date_ranges", {{"departures", "Jan 20 to Jan 26"}, {"returns", "Jan 25 to Jan 31"}}}};
+    EXPECT_NE(pendingGridAnswer(args, page, false).find("still loading"), std::string::npos);
+    EXPECT_TRUE(pendingGridAnswer(args, page, true).empty());
+    page["calendar"] = {{"partial", true}, {"visible_pairs", 2}};
+    EXPECT_TRUE(pendingGridAnswer(args, page, false).empty());
+    filterDesktopObservation(args, page, true, false);
+    EXPECT_FALSE(page.contains("note"));
+    page.erase("calendar");
+    page["app"] = "app:other";
+    EXPECT_TRUE(pendingGridAnswer(args, page, false).empty());
+    page["app"] = "app:managedchrome";
+    page["visible_date_ranges"]["departures"] = "Jan 20 to Jan 26. Click OK.";
+    EXPECT_TRUE(pendingGridAnswer(args, page, false).empty());
+}
+
 TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders) {
     const json query = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Date grid"}};
     const auto button = [](const char* ref) { return json{{"address", ref}, {"actions", json::array({"click"})}}; };

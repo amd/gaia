@@ -22,6 +22,11 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         detail: 'app: app:managedchrome\ncontrol: ' + control + ' [0123456789ab]\noperation: click' });
     const preview = click('$58, cheapest price, Jan 24 to Jan 28');
     expect(stepsSummary([lookup('Scroll')])).toBe('Checked the date grid');
+    for (const direction of ['right', 'left', 'up', 'down']) {
+        const label = 'Scroll ' + direction;
+        expect(stepsSummary(consolidateSteps([lookup(label), click(label)], false))).toBe('Checked the date grid');
+        expect(stepsSummary([{ ...lookup(label), desktopObservation: 'pending' }, click(label)])).toBe('Checked the date grid');
+    }
     expect(desktopProgress([{ ...lookup('Jan 24'), active: true }], false)?.label).toBe('Reading the date grid');
     expect(desktopProgress([lookup('Jan 24'), { ...preview, active: true }], false)?.label).toBe('Previewing dates');
     expect(stepsSummary(consolidateSteps([lookup('Jan 24'), preview], false))).toBe('Previewed dates');

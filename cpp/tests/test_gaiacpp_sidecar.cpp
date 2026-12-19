@@ -6839,6 +6839,20 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Never use references from an earlier turn"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
+    for (const bool ranking : {true, false}) {
+        auto prior = chat;
+        prior["turns"].push_back(json::array({
+            {{"role", "user"}, {"content", ranking
+                ? "What if I only stay four nights? Check the grid that's open and show me the three cheapest options. Leave my dates alone."
+                : "Explain how a spreadsheet grid works."}},
+            {{"role", "assistant"}, {"content", "Done."}}}));
+        mock().pushResponse(answerReply("Previewed."));
+        Turn preview(port_, queryBody(ranking ? "after-ranking" : "after-unrelated",
+            "Please preview the four-night $58 fare for Jan 24 to 28 in the date grid.", prior));
+        ASSERT_TRUE(preview.waitDone()) << preview.describe();
+        ASSERT_EQ(preview.status(), 200);
+        EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ====") != std::string::npos, ranking);
+    }
     for (const bool managed : {true, false}) {
         auto prior = chat;
         prior.erase("session_id");
