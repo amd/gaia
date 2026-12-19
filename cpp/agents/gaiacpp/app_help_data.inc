@@ -1926,7 +1926,7 @@ constexpr SectionEntry kSections[] = {
          "| **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC (except images on a `vision` model) |\n"
          "| **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC (except images on a `vision` model) |\n"
          "\n"
-         "The gateway and Cloud move chat, and reading images when the selected hosted model carries the `vision` label in the model catalog (unless a local `vision_model` is pinned). Hosted models without that label still read images on this PC. Transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.",
+         "The gateway and Cloud move chat, and reading images when the selected hosted model can read them: it carries the `vision` label in the model catalog or, for a provider you added, the provider's own model list says it accepts images (unless a local `vision_model` is pinned). Other hosted models still read images on this PC. Transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.",
      "",
      ""},
     {"agent_ui",
@@ -4754,34 +4754,34 @@ constexpr SectionEntry kSections[] = {
          "| `/models` | The models on this PC: tick one to download it, untick to stop using it, `x` removes one (it asks first), `c` picks the chat model, `a` applies. Downloads keep going when you close it, and the status line shows `downloading 38%` |\n"
          "| `/gpu` | Give the GPU more memory so bigger models fit. Offered only on a PC with an integrated GPU |\n"
          "| `/memory` | See what the agent has stored about you \342\200\224 read-only, `Esc` to dismiss |\n"
-         "| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat\342\200\224and reading images when the selected cloud model carries the `vision` label (unless a local `vision_model` is pinned); non-vision cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See Choose where GAIA runs |\n"
-         "| `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; on Fast and light, and through the background service, it opens the provider picker, which shows only tested models |",
+         "| `/mode` | Switch where chat runs: `/mode local` or `/mode cloud`. Each mode remembers its own chat model, and switching runs that model through `/model`. Bare `/mode` lists both modes and the model each uses. Cloud moves chat\342\200\224and reading images when the selected cloud model can read them: it carries the `vision` label in the model catalog or, for a provider you added, the provider's own model list says it accepts images (unless a local `vision_model` is pinned); other cloud models still read images locally, and speech, image creation and documents stay on this PC. The Agent UI's Local/Cloud switch saves the same choice, so the two stay in step. See Choose where GAIA runs |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings \342\200\272 Skills, then type `/skills` again to see it |\n"
+     "| `/model` | Switch the flagship agent's live model with `/model <id>`. Bare `/model` lists what you can switch to; on Fast and light, and through the background service, it opens the provider picker, which shows only tested models |\n"
+         "| `/skills` | List installed skills. `/skills add <link>` shows what a GitHub repo, skills.sh page or `.zip` holds and what each skill may do, with a security warning; `/skills add <link> confirm` adds that version (a `confirm` with no preview previews first) (`--allow-code` to include skills that ship scripts). In the default session, where the agent runs behind GAIA's background service, `/skills` lists the skills the chat can run and cannot add one yet: add it in the Agent UI under Settings \342\200\272 Skills, then type `/skills` again to see it |\n"
          "| `/research <topic>` | Research a topic: GAIA searches the web, reads the sources and writes a report that cites each page it read. `/research-report <topic>` does the same. Bare `/research` switches research mode on, so every message is researched until you type `/research` again or `/clear` (a `/<skill>` command for an installed skill still runs that skill); the header shows `research` while it is on. A message you type while GAIA is still answering steers that answer and is not researched on its own. See Deep research |\n"
-         "| `/provider` | Choose where chat runs \342\200\224 Local, Fireworks AI, or the AMD LLM Gateway \342\200\224 and set its key. Under Local, **Ctrl+A** adds a model from a Hugging Face link. With Local only on, connecting a cloud provider is refused. See AI providers |\n"
-         "| `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See LLM gateway |\n"
-         "| `/slack` | Connect this agent to Slack, or show the connection's status. See Slack |",
+         "| `/provider` | Choose where chat runs \342\200\224 Local, Fireworks AI, or the AMD LLM Gateway \342\200\224 and set its key. Under Local, **Ctrl+A** adds a model from a Hugging Face link. With Local only on, connecting a cloud provider is refused. See AI providers |",
      "",
      "settings.skills"},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See Automations |\n"
+     "| `/gateway` | Connect the AMD LLM Gateway and pick which of its models GAIA uses. See LLM gateway |\n"
+         "| `/slack` | Connect this agent to Slack, or show the connection's status. See Slack |\n"
+         "| `/automations` | List the reminders, summaries, alerts and triggers GAIA runs on its own, numbered. `/automations pause 2`, `resume 2` or `remove 2` changes one; a name works too. See Automations |\n"
          "| `/connectors` | List your connected apps (Gmail, Slack, GitHub\342\200\246). A connector with several accounts lists each one, marking the default and any whose sign-in expired. Also a clickable entry in the status bar. See Connectors |\n"
          "| `/connectors personalize <id>` | Optional: let GAIA read a connected app's recent activity, save what it learns to memory, and suggest automations. Told only to read; creates no schedules. GAIA keeps access to the app afterwards |\n"
          "| `/connectors revoke <id>` | Turn off GAIA's access to a tool-server connector (Slack, Notion\342\200\246) or an MCP server you added yourself, such as the access Personalize leaves on. Google and Microsoft access comes with signing in, so use `/connectors remove` for those |\n"
          "| `/connectors allow <id>` | Let GAIA use a connected tool server that `/connectors` shows as off for GAIA. It takes effect with your next message |\n"
-         "| `/connectors remove <id> [address]` | Sign a Google or Microsoft account out of GAIA. With several accounts connected, name the one to remove, or GAIA lists them |\n"
-         "| `/connectors add <id>` | Sign another Google or Microsoft account in beside the ones already connected. Your browser opens the provider's account picker; GAIA waits up to 15 minutes |\n"
-         "| `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |",
+         "| `/connectors remove <id> [address]` | Sign a Google or Microsoft account out of GAIA. With several accounts connected, name the one to remove, or GAIA lists them |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/connectors default <id> <address>` | Choose the account GAIA uses when you don't name one |\n"
+     "| `/connectors add <id>` | Sign another Google or Microsoft account in beside the ones already connected. Your browser opens the provider's account picker; GAIA waits up to 15 minutes |\n"
+         "| `/connectors reconnect <id> <address>` | Sign an account in again after its sign-in expired. `/connectors` marks expired accounts |\n"
+         "| `/connectors default <id> <address>` | Choose the account GAIA uses when you don't name one |\n"
          "| `/full-access` | Explain full access; `/full-access confirm` then turns it on for this session (off by default) |\n"
          "| `/full-access off` | Turn full access off for this session |\n"
          "| `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |\n"
@@ -4789,37 +4789,41 @@ constexpr SectionEntry kSections[] = {
          "| `/workspace` | Turn workspace mode on for this session: edits and commands in the folder you started GAIA in run without asking, the commands in a sandbox |\n"
          "| `/workspace off` | Turn it off for this session |\n"
          "| `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |\n"
-         "| `/workspace never` | Stop trusting this folder. This session keeps the mode until `/workspace off` |\n"
-         "| `/image` | Show the model, size and steps GAIA creates images with, and the image models this Lemonade has, each with its sizes. `/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12` (or `auto`) change them; saved to `~/.gaia/config.json`, shared with the Agent UI. A created image prints as a link; `/image open` opens the latest in the PC's image viewer. Flagship only |",
+         "| `/workspace never` | Stop trusting this folder. This session keeps the mode until `/workspace off` |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/read-aloud` | Read the last reply aloud through Lemonade's voice model, played by the PC's own player. Run it again, or `/read-aloud stop`, to stop. Works while the agent is still answering. To turn a whole document into an MP3, type its path and ask (Dictate a Document); the audio card appears here and `Ctrl+F` plays it. Not offered on macOS yet: it says why instead of reading |\n"
+     "| `/image` | Show the model, size and steps GAIA creates images with, and the image models this Lemonade has, each with its sizes. `/image model Z-Image-Turbo`, `/image size 1280x720` (or `auto`) and `/image steps 12` (or `auto`) change them; saved to `~/.gaia/config.json`, shared with the Agent UI. A created image prints as a link; `/image open` opens the latest in the PC's image viewer. Flagship only |\n"
+         "| `/read-aloud` | Read the last reply aloud through Lemonade's voice model, played by the PC's own player. Run it again, or `/read-aloud stop`, to stop. Works while the agent is still answering. To turn a whole document into an MP3, type its path and ask (Dictate a Document); the audio card appears here and `Ctrl+F` plays it. Not offered on macOS yet: it says why instead of reading |\n"
          "| `/voice` | Show the read-aloud voice, speed and auto-read, and list the voices (American or British English, female or male). `/voice bm_george` picks one, `/voice speed 125` sets the speed in percent (50\342\200\223200), `/voice auto on` reads each finished reply (refused on macOS, where read aloud isn't offered yet). Saved to `~/.gaia/config.json`, shared with the Agent UI |\n"
          "| `/cost` | What this session has spent \342\200\224 time, steps, tool calls, tokens, dollars |\n"
          "| `/context` | How full the model's context is, split into instructions, tool definitions, conversation, files and pages, and other tool calls and results |\n"
          "| `/cost help` | Where the rates come from, and how to set your own |\n"
-         "| `/copy` | Pick any message with `\342\206\221` / `\342\206\223` and copy it with `Enter` (`Esc` cancels) |\n"
-         "| `/copy all` | Copy the whole conversation as markdown |\n"
-         "| `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` first when it isn't on this PC \342\200\224 see Which agent program answers |",
+         "| `/copy` | Pick any message with `\342\206\221` / `\342\206\223` and copy it with `Enter` (`Esc` cancels) |",
      "",
      ""},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings \342\200\272 Features \342\200\224 see Features |\n"
-         "| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1\342\200\2233650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings \342\200\272 Privacy and `gaia config set chat_retention_days` |",
+     "| `/copy all` | Copy the whole conversation as markdown |\n"
+         "| `/agent` | Show the two programs that can answer as GAIA and which one is running. `/agent gaiapy` or `/agent gaiacpp` saves that choice and switches to it, offering to download `gaiacpp` first when it isn't on this PC \342\200\224 see Which agent program answers |\n"
+         "| `/features` | Show how much of GAIA runs, with a line on each part and what turning it off saves. `/features light`, `balanced` or `full` picks a mode, `/features off web` (or `on`) switches one part, `/features reset` goes back to the mode as shipped, and `/features auto` lets GAIA choose for this PC: Light with 16 GB of memory or less, Balanced up to 32 GB and Full above that; Light up to 32 GB when the chat model is Qwen3.5 2B; and never below Balanced while chat runs on a cloud model. When an earlier launch ran Full and Automatic now picks Light or Balanced, the chat shows a one-time notice and names what is off. A first launch on Light or Balanced has no notice; `/features` shows which parts are off. Any `/features` change also counts as seen. With image reading off, a chat model that has a text-only build runs it (about 1 GB less memory), including one you pick with `/model`; any other model keeps its build and only stops reading images. A change restarts the agent, or, when the GAIA daemon runs it, takes effect after `gaia daemon restart`. `/features full` also repairs saved features that cannot be read. Shared with the Agent UI's Settings \342\200\272 Features \342\200\224 see Features |",
      "",
-     "settings.features|settings.privacy"},
+     "settings.features"},
     {"tui",
      "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
-     "| `/agents` | List agents installed on this machine and switch to one, without quitting |\n"
+     "| `/retention` | Show how long chats are kept. `/retention 30` deletes sessions with no activity in 30 days (1\342\200\2233650), now and at each start; `/retention off` keeps everything, the default. A session open in another window is kept, and files are overwritten before they are removed. Shared with the Agent UI's Settings \342\200\272 Privacy and `gaia config set chat_retention_days` |\n"
+         "| `/agents` | List agents installed on this machine and switch to one, without quitting |\n"
          "| `/developer` | Developer settings: turn developer mode on or off (space), read what it does, choose who does a fix (GAIA or Claude Code) and whether small models get every tool (\342\206\221\342\206\223 to move, space to change), and see whether this launch has diagnostics, a trace or the control API. Developer mode runs only on DeepSeek on Fireworks with `gaiapy`, and a change applies when GAIA is restarted \342\200\224 see Improve GAIA while using it |\n"
          "| `/update` | Check for a newer GAIA. `/update now` installs the newest, `/update v0.28.0` installs and pins that exact one, `/update back` returns to the version before the last update, `/update auto on` installs new releases when you quit (off by default), `/update rc on` offers release candidates too. See Updating GAIA |\n"
          "| `/sessions` | Reopen a past session \342\200\224 see Reopening a session |\n"
          "| `/sessions all` | The same list with eval and scheduled runs included |\n"
-         "| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |\n"
-         "| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See Skills |",
+         "| `/quit` | Quit, like `Ctrl+C`. `/exit` does the same |",
+     "",
+     "settings.privacy"},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 Saying something while the agent is still working",
+     "| `/<skill-name>` | Run an installed skill, as in Claude Code: at the start, on the rest of the line (`/pdf turn notes.md into a report`), or named later in it (`turn notes.md into a report with /pdf`). The palette lists your skills after the commands above. See Skills |",
      "",
      ""},
     {"tui",
