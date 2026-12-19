@@ -4963,6 +4963,8 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
     const auto lookThere = [&] {
         mock().pushResponse(toolReply("file_search", {{"pattern", "*"}, {"path", documents.string()}}));
         mock().pushResponse(toolReply("bash_execute", {{"command", "ls -la \"" + documents.generic_string() + "\""}}));
+        // A bare listing names no folder; the shell already works there.
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls"}}));
         mock().pushResponse(answerReply("It isn't attached to this chat."));
     };
     lookThere();
@@ -4984,7 +4986,7 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
 
     const auto reqs = modelRequests();
-    ASSERT_EQ(reqs.size(), 6u);
+    ASSERT_EQ(reqs.size(), 8u);
     // Tool results come back in the messages after the system prompt, as tool or user turns.
     const auto notesAfterSystem = [](const json& req) {
         size_t n = 0;
@@ -5002,11 +5004,11 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
     const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
     EXPECT_NE(appSystem.find("it is not the user's Document library"), std::string::npos) << appSystem;
     EXPECT_NE(appSystem.find("not a folder"), std::string::npos) << appSystem;
-    EXPECT_EQ(notesAfterSystem(reqs[2]), 2u) << "the file search and the listing both say so: " << reqs[2].dump();
+    EXPECT_EQ(notesAfterSystem(reqs[3]), 3u) << "the file search and both listings say so: " << reqs[3].dump();
 
-    const std::string cliSystem = reqs[3]["messages"][0]["content"].get<std::string>();
+    const std::string cliSystem = reqs[4]["messages"][0]["content"].get<std::string>();
     EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
-    EXPECT_EQ(notesAfterSystem(reqs[5]), 0u) << reqs[5].dump();
+    EXPECT_EQ(notesAfterSystem(reqs[7]), 0u) << reqs[7].dump();
 }
 
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {

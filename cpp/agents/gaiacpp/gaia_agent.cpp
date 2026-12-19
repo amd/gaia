@@ -1704,12 +1704,27 @@ bool commandNamesFolder(std::string command, const std::string& folderKey) {
 #ifdef _WIN32
     command = detail::lowerAscii(std::move(command));
 #endif
-    if (command.find(folderKey) != std::string::npos) return true;
-    if (folderKey.size() > 2 && folderKey[1] == ':') {
-        const std::string msys = "/" + folderKey.substr(0, 1) + folderKey.substr(2);
-        return command.find(msys) != std::string::npos;
-    }
-    return false;
+    // A match must end at a path boundary, so ".gaia/documents-old" is not this folder.
+    static const std::string kPathEnds = "/ \t\r\n\"';&|)";
+    const auto names = [&command](const std::string& path) {
+        for (size_t at = command.find(path); at != std::string::npos; at = command.find(path, at + 1)) {
+            const size_t end = at + path.size();
+            if (end == command.size() || kPathEnds.find(command[end]) != std::string::npos) return true;
+        }
+        return false;
+    };
+    if (names(folderKey)) return true;
+    if (folderKey.size() > 2 && folderKey[1] == ':' && names("/" + folderKey.substr(0, 1) + folderKey.substr(2)))
+        return true;
+    // "~/.gaia/documents" and "$HOME/.gaia/documents" name the default folder without spelling out home.
+    const std::string leaf = "/documents";
+    if (folderKey.size() <= leaf.size() || folderKey.compare(folderKey.size() - leaf.size(), leaf.size(), leaf) != 0)
+        return false;
+    const size_t slash = folderKey.rfind('/', folderKey.size() - leaf.size() - 1);
+    if (slash == std::string::npos) return false;
+    const std::string tail = folderKey.substr(slash);
+    return names("~" + tail) || names("$home" + tail) || names("${home}" + tail) || names("$HOME" + tail) ||
+           names("${HOME}" + tail);
 }
 
 constexpr const char* kNotTheLibrary =
@@ -1960,7 +1975,11 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         }
     }
     // The folder is named "documents", so a model looking for the library looks there and finds nothing.
-    if (appSurface_ == "agent_ui" && result.is_object() && looksInGaiaDocuments(name, args)) {
+    // A bare `ls` names no folder, but the shell reports where it ran (an MSYS path under Git Bash).
+    const bool ranThere = name == "bash_execute" && result.is_object() && result.contains("cwd") &&
+                          result["cwd"].is_string() &&
+                          commandNamesFolder(result["cwd"].get<std::string>(), gaiaDocumentsKey());
+    if (appSurface_ == "agent_ui" && result.is_object() && (ranThere || looksInGaiaDocuments(name, args))) {
         result["library_note"] = kNotTheLibrary;
     }
     // gaiapy's session source record: 30 results, 20,000 characters each.
