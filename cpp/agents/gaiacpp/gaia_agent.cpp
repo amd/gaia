@@ -7112,12 +7112,17 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 
-// Memory coming back on: "turn memory (back) on", "enable memory", "once memory is on".
+// Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
+// never saying it already is ("memory is on", "you turned memory on").
 const std::regex& memoryBackOn() {
     static const std::regex re(
-        R"(\b(?:turn|switch)\w*\s+(?:your\s+|the\s+)?memory(?:\s+\S+){0,2}?\s+(?:back\s+)?on\b)"
-        R"(|\b(?:turn|switch)\w*\s+(?:back\s+)?on\s+(?:your\s+|the\s+)?memory\b)"
-        R"(|\b(?:re-?)?enabl\w*\s+(?:your\s+|the\s+)?memory\b|\bmemory\s+(?:is|'s)\s+(?:back\s+)?(?:on|enabled)\b)",
+        R"(\b(?:turn|switch)\s+(?:your\s+|the\s+)?memory(?:\s+\S+){0,2}?\s+(?:back\s+)?on\b)"
+        R"(|\b(?:turn|switch)\s+(?:back\s+)?on\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:re-?)?enable\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:once|if|when|after|until)\s+(?:you\s+)?(?:turning|switching|(?:re-?)?enabling)\s+)"
+        R"((?:back\s+)?(?:on\s+)?(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:once|if|when|after|until)\s+(?:your\s+|the\s+)?memory\s+(?:is|'s)\s+(?:turned\s+|switched\s+)?)"
+        R"((?:back\s+)?(?:on|enabled)\b)",
         std::regex::icase);
     return re;
 }

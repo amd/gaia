@@ -2010,7 +2010,7 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
     for (const char* conditional :
          {"Turn memory on and I'll save it.", "Once you enable memory, I'll remember that.",
           "If you switch memory back on, I'll save it.", "Once you turn memory on, I'll save it.",
-          "Ask me again after enabling memory and I'll save it."}) {
+          "Ask me again after enabling memory and I'll save it.", "Once memory is turned back on, I'll save it."}) {
         EXPECT_FALSE(GaiaAgent::claimsMemorySave(conditional)) << conditional;
     }
     // Only a future save conditioned on memory coming back is exempt; a past-tense claim never is.
@@ -2019,7 +2019,10 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
           "Got it, I've saved that. If you ever want it changed, just tell me.",
           "I've saved that; if you want it changed, tell me.", "I've saved it and enabled reminders.",
           "I'll remember that when you come back.", "Noted, I'll remember that when you next book.",
-          "I've saved it, and once you turn memory on I'll remember more.", "Ask me again and I'll save it."}) {
+          "I've saved it, and once you turn memory on I'll remember more.", "Ask me again and I'll save it.",
+          // Saying memory is already on is not asking for it to come back.
+          "Memory is on, so I'll remember that.", "Memory's enabled, I'll save it.",
+          "Since you turned memory on, I'll save that.", "I've enabled memory and I'll note it."}) {
         EXPECT_TRUE(GaiaAgent::claimsMemorySave(claim)) << claim;
         EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(dentistAsk, claim, {}).value_or(""), unsaved) << claim;
     }
