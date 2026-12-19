@@ -21,7 +21,7 @@ See [How these were measured](/guides/embed#why-gaiacpp). The model is not in th
 
 It is one of the GAIA agent's [two harnesses](/reference/harnesses); the other, `gaiapy`, is the Python one. `gaiacpp` is the agent the apps start by default on Windows x64, Linux x64 and Apple-silicon macOS; `gaiapy` is the default elsewhere and one switch away everywhere.
 
-It runs six ways. The [reference](/cpp/gaiacpp-reference) lists every flag, setting and tool, the [wire protocol spec](/spec/gaiacpp-wire-protocol) gives each mode's exact contract, [How gaiacpp works](/cpp/gaiacpp-architecture) explains the loop, the prompt and the context, and [Common tasks](/cpp/gaiacpp-recipes) has examples to copy.
+It runs seven ways. The [reference](/cpp/gaiacpp-reference) lists every flag, setting and tool, the [wire protocol spec](/spec/gaiacpp-wire-protocol) gives each mode's exact contract, [How gaiacpp works](/cpp/gaiacpp-architecture) explains the loop, the prompt and the context, and [Common tasks](/cpp/gaiacpp-recipes) has examples to copy.
 
 | Mode | Command | For |
 |---|---|---|
@@ -30,6 +30,7 @@ It runs six ways. The [reference](/cpp/gaiacpp-reference) lists every flag, sett
 | Server | `gaiacpp serve` | Apps and [Lemonade](#lemonade-integration): OpenAI-compatible `/v1/chat/completions` |
 | MCP server | `gaiacpp --mcp` | Another program's agent: the tools over MCP, with no model of its own |
 | Stdio agent | `gaiacpp --stdio` | The [GAIA terminal UI](#running-as-the-agent-of-the-gaia-terminal-ui), or your own program: queries in, JSON Lines events out |
+| ACP agent | `gaiacpp acp` | An [Agent Client Protocol](/spec/gaiacpp-wire-protocol#agent-client-protocol-acp) client such as Zed or Open WebUI: JSON-RPC on stdin and stdout |
 | Daemon sidecar | Started by the GAIA daemon | The [Agent UI](#running-as-the-gaia-agent-in-the-agent-ui): HTTP with Server-Sent Events |
 
 ## Quick start

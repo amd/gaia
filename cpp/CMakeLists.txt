@@ -557,6 +557,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/learning.cpp
         agents/gaiacpp/sidecar.cpp
         agents/gaiacpp/stdio_server.cpp
+        agents/gaiacpp/acp_server.cpp
         agents/gaiacpp/bash_tools.cpp
         agents/gaiacpp/tool_search.cpp
         agents/gaiacpp/app_help.cpp
@@ -865,6 +866,7 @@ if(GAIA_BUILD_TESTS)
                        tests/test_shell_confinement_windows.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaia_setup.cpp agents/gaiacpp/gaia_setup.cpp)
         target_sources(tests_mock PRIVATE tests/test_gaiacpp_stdio.cpp agents/gaiacpp/stdio_server.cpp)
+        target_sources(tests_mock PRIVATE tests/test_gaiacpp_acp.cpp agents/gaiacpp/acp_server.cpp)
         target_compile_definitions(tests_mock PRIVATE
             GAIACPP_BIN="$<TARGET_FILE:gaiacpp>"
             GAIA_MIN_LEMONADE_VERSION="${GAIA_MIN_LEMONADE_VERSION}")
