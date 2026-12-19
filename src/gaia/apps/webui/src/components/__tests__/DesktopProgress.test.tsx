@@ -15,6 +15,18 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('names a single completed calendar read in the transcript', () => {
+    const read = { ...reads[0], detail: 'app: app:managedchrome\noperation: controls\nquery: Scroll',
+        result: 'Found 5 result(s)' };
+    const { rerender } = render(<AgentActivity isActive={false} steps={[read]} />);
+    expect(screen.getByText('Checked the date grid')).toBeTruthy();
+    expect(screen.queryByText('Inspected controls')).toBeNull();
+    rerender(<AgentActivity isActive={false} steps={[{ ...read, desktopObservation: 'pending' }]} />);
+    expect(screen.getByText('Calendar prices still loading')).toBeTruthy();
+    rerender(<AgentActivity isActive={false} steps={[{ ...read, success: false }]} />);
+    expect(screen.queryByText('Checked the date grid')).toBeNull();
+});
+
 it('keeps short fare lookups, previews and dismissal readable across separate turns', () => {
     const lookup = (query: string) => ({ ...reads[0], result: 'Found 4 result(s)',
         detail: 'app: app:managedchrome\noperation: controls\nquery: ' + query });

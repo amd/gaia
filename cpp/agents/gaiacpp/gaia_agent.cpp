@@ -7434,9 +7434,15 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
     if (desktopLookup_ && turnToolCalls().empty() && existingGridPrices(turnRequest()) &&
-        !comparedStayNights(turnRequest()).empty() && previousManagedWindow(history())) {
+        previousManagedWindow(history())) {
+        // A previous loading indicator can disappear between two questions.
+        // Require the same fresh observation for a pending claim as for a fare.
+        static const std::regex pending(R"(\b(still (loading|pending)|(?:prices?|fares?|grid|calendar) (?:are |is )?(?:loading|pending|unavailable))\b)");
+        if (std::regex_search(detail::lowerAscii(answer), pending))
+            return "The earlier loading status may be stale. Read the open grid once with pc_app controls, "
+                   "app:managedchrome, query Scroll. Do not click. Report what is visible now.";
         static const std::regex price(R"(\$\s*[0-9]|\b[0-9]+ (dollars|USD)\b)");
-        if (std::regex_search(answer, price))
+        if (!comparedStayNights(turnRequest()).empty() && std::regex_search(answer, price))
             return "Earlier results may omit one stay length. Read the open grid once with pc_app controls, "
                    "app:managedchrome, query Scroll. Do not click. Compare only the returned rows.";
     }

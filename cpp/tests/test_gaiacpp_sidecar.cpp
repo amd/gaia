@@ -6889,6 +6889,14 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             ASSERT_EQ(after.size(), before + 2);
             EXPECT_NE(after[before].dump().find("First read the open grid"), std::string::npos);
             EXPECT_NE(after.back().dump().find("Earlier results may omit"), std::string::npos);
+            mock().pushResponse(answerReply("The calendar prices are still pending, so I can't compare fares yet."));
+            mock().pushResponse(answerReply("No prices verified."));
+            Turn pending(port_, queryBody("stale-loading",
+                "Check the open date grid for the cheapest four-night trip. Don't change anything.", prior));
+            ASSERT_TRUE(pending.waitDone()) << pending.describe();
+            const auto checked = modelRequests();
+            ASSERT_EQ(checked.size(), after.size() + 2);
+            EXPECT_NE(checked.back().dump().find("earlier loading status may be stale"), std::string::npos);
         }
     }
     for (const auto* prompt : {"Can you highlight the $58 option in the date grid so I can see it? Leave the grid open and don't apply the dates or book anything.",

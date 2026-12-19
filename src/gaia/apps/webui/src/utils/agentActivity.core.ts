@@ -287,7 +287,15 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     if (desktopPaused(step)) return t('activity.desktopPaused');
-    if (step.tool === 'pc_app') return toolFallbackLabel(step, t);
+    if (step.tool === 'pc_app') {
+        // A single completed tool row bypasses the grouped summary.
+        if (step.success === true && !step.active && !step.skipped && !step.declined
+            && !step.refused && !step.timedOut && !step.autoDeclined) {
+            const context = flightSummary(step);
+            if (context) return t(context);
+        }
+        return toolFallbackLabel(step, t);
+    }
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
     if (guessed) {
