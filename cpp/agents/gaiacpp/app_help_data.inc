@@ -404,11 +404,14 @@ constexpr SectionEntry kSections[] = {
      "| Job | What you choose |\n"
          "|---|---|\n"
          "| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |\n"
-         "| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read |\n"
+         "| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |\n"
          "| Documents and memory | The embedding model |\n"
-         "| Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |\n"
-         "\n"
-         "**What you'll get** shows the result of those choices. A chat model you\n"
+         "| Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |",
+     "",
+     ""},
+    {"agent_ui",
+     "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
+     "**What you'll get** shows the result of those choices. A chat model you\n"
          "already chose that is too big for this PC's memory, or a selection too big for\n"
          "the disk, gets a warning with the numbers, and you can still go ahead.",
      "",
@@ -3615,7 +3618,7 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. Turning it off hides them again; a\n"
+         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
@@ -4372,10 +4375,10 @@ constexpr SectionEntry kSections[] = {
          "  > [!]   Language model      user.embeddinggemma-300m-GGUF will not load\n"
          "          It is downloaded, but the model server could not start it, so\n"
          "          document search and memory will not work. Chat still does.\n"
-         "          Stop GAIA's model server, then press r \342\200\224 it starts again with\n"
+         "          Restart GAIA's model server, then press r \342\200\224 it starts again with\n"
          "          current settings. If it still fails, attach the output of\n"
          "          `gaia diagnostics` to a bug report.\n"
-         "          run:    gaia lemonade embedded stop\n"
+         "          run:    gaia daemon restart\n"
          "          look:   https://github.com/amd/gaia/issues\n"
          "```\n"
          "\n"

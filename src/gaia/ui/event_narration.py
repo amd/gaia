@@ -236,6 +236,7 @@ _NARRATION_OVERRIDES = {
     "check_cli_setup": "Checking tool setup",
     "install_cli": "Installing tool",
     "search_tools": "Looking up tools",
+    "call_tool": "Running a found tool",
     "wait_for_condition": "Waiting for condition",
     "read_terminal": "Watching the terminal",
     "send_terminal_input": "Typing in the terminal",
