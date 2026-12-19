@@ -13,6 +13,9 @@ import (
 )
 
 func TestLoopbackChatModelRequiresExactModelAndLocalProvider(t *testing.T) {
+	if local, err := New("https://example.org/v1").LoopbackChatModel(context.Background(), "lab.Qwen4.gguf"); local || err != nil {
+		t.Fatalf("remote Lemonade endpoint should be classified without a catalog request: %v, %v", local, err)
+	}
 	for _, tc := range []struct {
 		model, provider, endpoint string
 		want                      bool

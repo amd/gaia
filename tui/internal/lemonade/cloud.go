@@ -370,7 +370,10 @@ func (c *Client) Models(ctx context.Context, provider string) ([]Model, error) {
 // local. A dotted model name alone says nothing about where it runs.
 func (c *Client) LoopbackChatModel(ctx context.Context, id string) (bool, error) {
 	provider, name, ok := strings.Cut(id, ".")
-	if !ok || name == "" || provider == "" || IsCloudID(id) || validateURL(c.BaseURL, true) != nil {
+	// A remote Lemonade endpoint cannot qualify as a local model. This is
+	// a classification result, independent of errors fetching the catalog.
+	localEndpoint := validateURL(c.BaseURL, true) == nil
+	if !ok || name == "" || provider == "" || IsCloudID(id) || !localEndpoint {
 		return false, nil
 	}
 	models, err := c.Models(ctx, provider)
