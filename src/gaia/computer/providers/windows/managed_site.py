@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from urllib.parse import quote, urlsplit
@@ -14,15 +15,48 @@ from urllib.parse import quote, urlsplit
 from gaia.computer.errors import Refused
 
 
-def flight_url(route):
+@dataclass(frozen=True)
+class FlightRequest:
+    codes: tuple
+    dates: tuple
+
+    @property
+    def url(self):
+        text = f"Flights from {self.codes[0]} to {self.codes[1]}"
+        if self.dates:
+            text += f" on {self.dates[0]} returning {self.dates[1]}"
+        query = quote(text + " round trip")
+        return f"https://www.google.com/travel/flights?q={query}&hl=en&curr=USD"
+
+    def matches(self, search):
+        return bool(
+            search
+            and search.get("trip") == "Round trip"
+            and search.get("from", "").endswith(" " + self.codes[0])
+            and search.get("to", "").endswith(" " + self.codes[1])
+            and (not self.dates or search.get("dates_iso") == list(self.dates))
+        )
+
+
+def flight_request(route):
     """Only allow a round-trip query on the fixed Google Flights origin."""
     match = isinstance(route, str) and re.fullmatch(
-        r"([a-z]{3}) to ([a-z]{3})", route, re.ASCII | re.IGNORECASE
+        r"([a-z]{3}) to ([a-z]{3})(?: (20\d\d-\d\d-\d\d) (20\d\d-\d\d-\d\d))?",
+        route,
+        re.ASCII | re.IGNORECASE,
     )
     if not match or match[1].upper() == match[2].upper():
         raise Refused("Expected two distinct airport codes, e.g. JFK to LAX.")
-    query = quote(f"Flights from {match[1].upper()} to {match[2].upper()} round trip")
-    return f"https://www.google.com/travel/flights?q={query}&hl=en&curr=USD"
+    dates = ()
+    if match[3]:
+        try:
+            start, end = date.fromisoformat(match[3]), date.fromisoformat(match[4])
+        except ValueError as exc:
+            raise Refused("Expected valid calendar dates.") from exc
+        if start > end:
+            raise Refused("Return cannot precede departure.")
+        dates = (match[3], match[4])
+    return FlightRequest((match[1].upper(), match[2].upper()), dates)
 
 
 class ManagedSite:

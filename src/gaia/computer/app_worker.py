@@ -25,6 +25,8 @@ class AppSession:
         self.apps = set()
         self.listed = {}
         self.site = None
+        self.flight = None
+        self.verify_dates = False
         if (
             sys.platform == "win32"
             and not simulated()
@@ -48,18 +50,40 @@ class AppSession:
         address = request.get("app", "")
         flights = op == "open" and query.casefold() == "google flights"
         if flights:
-            from gaia.computer.providers.windows.managed_site import flight_url
+            from gaia.computer.providers.windows.managed_site import (
+                ManagedSite,
+                flight_request,
+            )
 
-            url = flight_url(request.get("value"))
+            flight = flight_request(request.get("value"))
+            url = flight.url
             if sys.platform != "win32" or simulated():
                 raise Refused("Managed Chrome requires a live Windows desktop.")
             if self.site and self.site.url != url:
-                if os.getenv("GAIA_MANAGED_SITE_URL") or (
-                    self.site.process and self.site.process.poll() is None
-                ):
+                if os.getenv("GAIA_MANAGED_SITE_URL"):
                     raise Refused("A different managed site is in use.")
+                if self.site.process and self.site.process.poll() is None:
+                    if not (
+                        self.flight
+                        and not self.flight.dates
+                        and flight.dates
+                        and self.flight.codes == flight.codes
+                    ):
+                        raise Refused("A different managed site is in use.")
+                    # One dated follow-up for the same route. Only switch
+                    # ownership after Chrome has opened the new window.
+                    replacement = ManagedSite(url)
+                    replacement.open(self.controls.win)
+                    self.site = self.controls.managed_site = replacement
+                    self.flight = flight
+                    self.verify_dates = True
+                    self.listed.clear()
+                    self.apps.add("app:managedchrome")
+                    return {"confirmed": True, "app": "app:managedchrome"}
             if not self.site or self.site.url != url:
                 self._configure_site(url)
+                self.flight = flight
+                self.verify_dates = bool(flight.dates)
         if (
             self.site
             and op == "open"
@@ -68,10 +92,13 @@ class AppSession:
             if self.site.hwnd and self.site.owns(
                 self.site.hwnd, self.controls.win.pid(self.site.hwnd)
             ):
+                if flights and flight.dates:
+                    self.verify_dates = True
                 return {"confirmed": True, "app": "app:managedchrome", "reused": True}
             self.listed.clear()
             self.apps.discard("app:managedchrome")
             self.site.open(self.controls.win)
+            self.verify_dates = bool(self.flight and self.flight.dates)
             self.apps.add("app:managedchrome")
             return {"confirmed": True, "app": "app:managedchrome"}
         if (
@@ -193,6 +220,23 @@ class AppSession:
                                 "Chrome has not exposed the page to Windows. No page controls can be read. "
                                 "Stop here and tell the user. Changing the query will not help."
                             )
+                        if managed and self.verify_dates and "not_granted" not in page:
+                            search = self.controls.flight_search
+                            if not self.flight.matches(search):
+                                if time.monotonic() < deadline:
+                                    time.sleep(0.2)
+                                    continue
+                                raise Refused(
+                                    "Could not verify the route and exact dates. No fare confirmed."
+                                )
+                            if (
+                                not search.get("results_status")
+                                and time.monotonic() < deadline
+                            ):
+                                time.sleep(0.2)
+                                continue
+                            if search.get("results_status") == "loaded":
+                                self.verify_dates = False
                         if (
                             managed
                             and not self.controls.calendar_pending

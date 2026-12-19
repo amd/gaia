@@ -8,6 +8,36 @@ from gaia.computer.errors import Refused
 from gaia.computer.providers.windows.managed_site import ManagedSite, calendar_prices
 
 
+@pytest.mark.parametrize(
+    "dates",
+    [
+        "2027-02-29 2027-03-01",
+        "2027-03-31 2027-03-01",
+        "2027-01-01",
+        "2027-01-02 2027-02-02&extra",
+    ],
+)
+def test_dated_route_requires_two_ordered_calendar_dates(dates):
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    with pytest.raises(Refused):
+        flight_request("JFK to SFO " + dates)
+
+
+def test_dated_route_only_matches_exact_results():
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    flight = flight_request("JFK to SFO 2028-02-29 2028-03-01")
+    assert "on%202028-02-29%20returning%202028-03-01" in flight.url
+    search = {"from": "New York JFK", "to": "San Francisco SFO", "trip": "Round trip"}
+    assert not flight.matches(search)
+    search["dates_iso"] = ["2028-02-29", "2028-03-01"]
+    assert flight.matches(search)
+    assert not flight.matches(dict(search, to="Oakland OAK"))
+    assert not flight.matches(dict(search, dates_iso=["2028-02-28", "2028-03-01"]))
+    assert not flight.matches(dict(search, trip="One way"))
+
+
 def test_grid_preserves_ties_and_ignores_unrelated_flight_cards():
     data = calendar_prices(
         [
@@ -261,3 +291,39 @@ def test_grid_requires_matching_weekdays_and_month_for_year():
     assert data["returns"] == ["Jan 28"]
     assert "Omit" in calendar_prices(grid + [heading.replace("2027", "2026")])["year"]
     assert "Omit" in calendar_prices(grid + [heading, "$98, Jan 24 to Feb 1"])["year"]
+
+
+def test_pointer_reaims_only_before_click_and_requires_stability(monkeypatch):
+    from gaia.computer.providers.windows import controls
+
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    first, second, third = (10, 20), (10, 30), (10, 40)
+    previews = []
+
+    def run(points, allowed=True):
+        previews.clear()
+        return controls._preview_click(
+            iter(points).__next__,
+            lambda *p: previews.append(p),
+            lambda: None,
+            lambda: allowed,
+        )
+
+    assert run([first, first]) == first
+    assert previews == [first]
+    assert run([first, second, second]) == second
+    assert previews == [first, second]
+    with pytest.raises(controls.ComputerError, match="Did not click"):
+        run([first, second, third])
+    with pytest.raises(controls.ComputerError, match="Did not click"):
+        run([first, second], False)
+    assert previews == [first]
+
+    def interrupt():
+        if len(previews) == 2:
+            raise controls.ComputerError("User intervened")
+
+    with pytest.raises(controls.ComputerError, match="User intervened"):
+        controls._preview_click(
+            lambda: first, lambda *p: previews.append(p), interrupt, lambda: True
+        )

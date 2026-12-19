@@ -1182,6 +1182,24 @@ def _button_child_hit(target, role, name, bounds):
     )
 
 
+def _preview_click(aim, show, check, can_reaim):
+    """Follow one verified layout shift before sending any mouse input."""
+    check()
+    point = aim()
+    for attempt in range(2):
+        show(*point)
+        time.sleep(0.42)
+        check()
+        current = aim()
+        check()
+        if current == point:
+            return point
+        if attempt or not can_reaim():
+            break
+        point = current
+    raise ComputerError("The control moved during the preview. Did not click.")
+
+
 def _verified_button_hit(target, hwnd, managed_ui, foreground):
     """Give Chrome a moment to update accessibility after a focus change."""
     if _msaa_button_at(target, hwnd, managed_ui):
@@ -2206,16 +2224,17 @@ class ControlProvider(Provider):
             }
         if guard:
             marker, check = guard
-            check()
-            x, y, _ = self._com(aim)
-            self._pointer.show(x, y, marker, label=_pointer_intent("click", ident))
-            # Preview the target, then repeat the hit test before injecting input.
-            time.sleep(0.42)
-            check()
-            if self._com(aim)[:2] != (x, y):
-                raise ComputerError(
-                    "The control moved during the preview. Did not click."
-                )
+            x, y = _preview_click(
+                lambda: self._com(aim)[:2],
+                lambda px, py: self._pointer.show(
+                    px, py, marker, label=_pointer_intent("click", ident)
+                ),
+                check,
+                lambda: managed
+                and calendar_action
+                and win.foreground() == hwnd
+                and self.managed_site.owns(hwnd, win.pid(hwnd)),
+            )
             check()
         win.click(x, y, hwnd)
         if guard:

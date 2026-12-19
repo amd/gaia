@@ -765,12 +765,14 @@ void GaiaAgent::registerTools() {
                 if (detail::lowerAscii(name) == "google flights") {
                     if (!options_.webTools || !tools().hasTool("web_fetch") || !tools().isEnabled("web_fetch"))
                         throw std::invalid_argument("Opening Google Flights requires web access.");
-                    static const std::regex route(R"(([A-Za-z]{3}) [tT][oO] ([A-Za-z]{3}))");
+                    static const std::regex route(
+                        R"(([A-Za-z]{3}) [tT][oO] ([A-Za-z]{3})(?: (20\d\d-\d\d-\d\d) (20\d\d-\d\d-\d\d))?)");
                     const auto value = args.value("value", "");
                     std::smatch parts;
                     if (!std::regex_match(value, parts, route) ||
-                        detail::lowerAscii(parts[1].str()) == detail::lowerAscii(parts[2].str()))
-                        throw std::invalid_argument("Use two distinct airport codes in value, e.g. JFK to LAX.");
+                        detail::lowerAscii(parts[1].str()) == detail::lowerAscii(parts[2].str()) ||
+                        (parts[3].matched && parts[3].str() > parts[4].str()))
+                        throw std::invalid_argument("Use JFK to LAX format with optional departure and return YYYY-MM-DD dates.");
                 }
                 args["operation"] = "open";
                 args["query"] = name;

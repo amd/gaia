@@ -503,6 +503,30 @@ TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
     EXPECT_FALSE(listedDesktopControl(json::parse("bad", nullptr, false), "Timer [12]"));
 }
 
+TEST(ComputerUseAgentTest, DatedFlightRequestsRequireWebAndOrderedDates) {
+    Rig rig;
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (bool web : {false, true}) {
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        options.webTools = web;
+        GaiaAgent agent(rig.config(), options);
+        const auto* tool = agent.toolRegistry().findTool("pc_app");
+        ASSERT_NE(tool, nullptr);
+        const auto validate = [&](const std::string& route) {
+            return tool->validateArgs.value()("pc_app", {{"operation", "open"}, {"query", "Google Flights"}, {"value", route}});
+        };
+        EXPECT_THROW(validate("JFK to LAX 2027-01-28 2027-01-24"), std::invalid_argument);
+        EXPECT_THROW(validate("JFK to LAX 2027-01-24&x"), std::invalid_argument);
+        if (web) {
+            EXPECT_NO_THROW(validate("JFK to LAX 2027-01-24 2027-01-28"));
+        } else {
+            EXPECT_THROW(validate("JFK to LAX 2027-01-24 2027-01-28"), std::invalid_argument);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

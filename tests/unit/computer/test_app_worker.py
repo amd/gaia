@@ -230,6 +230,39 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     with pytest.raises(ComputerError, match="different managed site"):
         session.dispatch(dict(request, value="DEN to MIA"), None)
     launch.assert_called_once_with(controls.win)
+    original = session.site
+    session.listed["old"] = ("app:managedchrome",)
+    dated = dict(request, value="BOS to MIA 2027-01-22 2027-01-28")
+    launch.side_effect = app_worker.Refused("Window missing")
+    with pytest.raises(ComputerError, match="Window missing"):
+        session.dispatch(dated, None)
+    assert session.site is original and "old" in session.listed
+    launch.side_effect = None
+    session.dispatch(dated, None)
+    assert controls.managed_site is session.site and session.site is not original
+    assert not session.listed
+    controls.document_empty = controls.calendar_pending = False
+    controls.calendar = None
+    controls.flight_search = {
+        "from": "Boston BOS",
+        "to": "Miami MIA",
+        "trip": "Round trip",
+        "dates_iso": ["2027-01-21", "2027-01-28"],
+        "results_status": "loaded",
+    }
+    pc.find.return_value = {"results": [{"address": "button", "name": "Date grid"}]}
+    read = dict(
+        operation="controls", app="app:managedchrome", query="Date grid", offset=1
+    )
+    with pytest.raises(ComputerError, match="exact dates"):
+        session.dispatch(read, PersonApproval("test"))
+    assert session.verify_dates
+    controls.flight_search["dates_iso"][0] = "2027-01-22"
+    assert (
+        session.dispatch(read, PersonApproval("test"))["flight_search"]
+        == controls.flight_search
+    )
+    assert not session.verify_dates
 
 
 @pytest.mark.parametrize(
