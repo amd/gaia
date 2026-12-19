@@ -4,7 +4,7 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentActivity, type ActivityRow } from '../AgentActivity';
-import { desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
+import { consolidateSteps, desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import type { StreamEvent } from '../../types/stream';
 
@@ -14,6 +14,18 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 }));
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it('reconstructs a completed grid selection after reload without guessing across failures', () => {
+    const inspect = { ...reads[0], detail: 'app: Managed Chrome, operation: controls, query: Jan 24 to Jan 28' };
+    const preview = { ...reads[1], detail: 'app: Managed Chrome, control: $58, cheapest price, Jan 24 to Jan 28 [0123456789ab], operation: click' };
+    const confirm = { ...reads[2], detail: 'app: Managed Chrome, control: OK [0987654321ab], operation: click' };
+    const rows = consolidateSteps([inspect, preview, confirm], false);
+    expect(stepsSummary(rows.slice(0, 2))).toBe('Previewed dates');
+    expect(stepsSummary(rows.slice(-1))).toBe('Applied dates');
+    const failed = consolidateSteps([{ ...preview, success: false }, confirm], false);
+    expect(stepsSummary(failed.slice(-1))).toBe('Clicked control');
+    expect(confirm).not.toHaveProperty('desktopObservation');
+});
 
 it('uses the latest flight observation for a successful group and preserves failed rows', () => {
     const open = { ...reads[0], detail: 'operation: open, query: Google Flights' };

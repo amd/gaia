@@ -49,7 +49,7 @@ const desktopApps = new Map(Object.entries({
 }));
 
 // Keep page content, user text and the opaque control reference out of summaries.
-function flightSummary(step: AgentStep): MessageKey | undefined {
+function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | undefined {
     const detail = step.detail ?? '';
     let args: Record<string, unknown>;
     if (detail.trimStart().startsWith('{')) {
@@ -63,16 +63,17 @@ function flightSummary(step: AgentStep): MessageKey | undefined {
     const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result);
     if (args.operation === 'controls') {
-        if (grid || /"calendar"\s*:/.test(result)) return 'activity.flightGrid';
+        if (grid || /"calendar"\s*:/.test(result) || (typeof args.query === 'string'
+            && /^[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(args.query))) return 'activity.flightGrid';
         if (args.query === 'Date grid' || search) return 'activity.flightCheck';
     }
     if (args.operation !== 'click' || typeof args.control !== 'string') return;
     const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
-        && (grid || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
+        && (grid || previous === 'activity.flightGrid' || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
     if (/^[$€£][\d,]+, (?:\w+ price, )?[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(control))
         return 'activity.flightPreview';
-    if (control === 'OK' && search) return 'activity.flightApply';
+    if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';
 }
 
 export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
@@ -476,7 +477,16 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         result.push({ ...step });
     });
 
+    // Older saved steps have only the arguments and outcome. Carry a verified
+    // grid/preview across narration, but never past a failed or unrelated tool.
+    let previousFlight: MessageKey | undefined;
     for (const row of result) {
+        if (row.type === 'tool') {
+            previousFlight = row.tool === 'pc_app' && row.success === true && !row.active
+                ? flightSummary(row, previousFlight) : undefined;
+            if (!row.desktopObservation && previousFlight === 'activity.flightApply') row.desktopObservation = 'search';
+            if (!row.desktopObservation && previousFlight === 'activity.flightGrid') row.desktopObservation = 'grid';
+        } else if (row.type === 'error' || row.type === 'policy_alert') previousFlight = undefined;
         const span = planSpan.get(row.id);
         if (row.type !== 'plan' || !row.planSteps || !span) continue;
         const callsSince = steps.slice(span.anchor + 1, span.end).filter((s) => s.type === 'tool');
@@ -539,7 +549,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     // if anything failed, was interrupted or came from an unrelated operation.
     if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
         && !r.active && r.success === true && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined))) {
-        const labels = rows.filter(r => r.type === 'tool').map(flightSummary);
+        const labels = rows.filter(r => r.type === 'tool').map(row => flightSummary(row));
         const last = labels[labels.length - 1];
         if (last && labels.every(Boolean)) return t(last);
     }
