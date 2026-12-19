@@ -101,8 +101,9 @@ that ran.
   it left off. `GAIA_STREAM_TIMEOUT` (seconds) changes the window, as it does for the
   Agent UI. If the agent does not stop when asked, it is restarted: you are told the
   conversation was reset, and anyone else it was talking to is told on their next answer.
-  After three restarts in a day the bridge stops answering, and each message says how to
-  restart it.
+  If the agent crashes, you are told, and your next message starts it again with a new
+  conversation. After three restarts in a day the bridge stops answering, and each message
+  says to stop the bridge on the PC and start it again.
 - **If the agent asks you a question mid-answer**, the question is posted and that answer
   ends there — the bridge cannot pause for a reply. Answer with a normal message and the
   agent picks up from the same conversation.
