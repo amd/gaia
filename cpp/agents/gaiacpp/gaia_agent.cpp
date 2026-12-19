@@ -105,6 +105,11 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.computerUse && computerUseFitsModel()) startComputerUse();
 }
 
+// gaia.computer.store.SAVED_LEVEL_HINT, pinned by tests/unit/test_gaiacpp_python_parity.py.
+const char kSavedLevelHint[] =
+    "Tell the user that only they can turn computer use on: in GAIA's Settings under Computer use, or "
+    "`/computer-use` in the terminal app. Don't reach it another way.";
+
 // Mirrors COMPACT.computer_use in gaia/agents/base/model_features.py.
 bool GaiaAgent::computerUseFitsModel() const { return !config().compactFeatures(); }
 
@@ -240,6 +245,14 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         }
         rebuildSystemPrompt();
     };
+    // A computer-use tool is a known name even while a small model or a switched-off PC leaves it
+    // unregistered, so naming one is not a typo; the pattern still withholds it once it arrives.
+    const auto withholdNamed = [&](const std::vector<std::string>& patterns, const std::string& from) {
+        std::vector<std::string> known, rest;
+        for (const auto& pattern : patterns) (isComputerUseToolName(pattern) ? known : rest).push_back(pattern);
+        withhold(known, false, from);
+        withhold(rest, true, from);
+    };
     const std::string where = settingsFile.empty() ? std::string("the settings") : settingsFile;
     // The allow-lists first: each narrows what the next may name, and none is undone by a later one.
     // A config list may name nothing here when `unmatched` is set; a flag's must always match.
@@ -270,9 +283,9 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         }
         if (!cfg.disallowedTools.empty()) rebuildSystemPrompt();
     } else {
-        withhold(cfg.disallowedTools, true, fromConfig);
+        withholdNamed(cfg.disallowedTools, fromConfig);
     }
-    withhold(flagDisallowed, true, "--disallowed-tools");
+    withholdNamed(flagDisallowed, "--disallowed-tools");
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
@@ -928,8 +941,7 @@ void GaiaAgent::registerTools() {
                 return json{{"status", "error"},
                             {"error", level},
                             {"executed", false},
-                            {"hint", "Tell the user that only they can turn computer use on, by running `gaia "
-                                     "computer-use enable` in a terminal themselves. Don't reach it another way."}};
+                            {"hint", kSavedLevelHint}};
             }
             const GhVerdict gh = grantedGh(asRun);
             if (gh.access == GhAccess::Refused) {

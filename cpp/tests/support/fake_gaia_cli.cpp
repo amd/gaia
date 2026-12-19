@@ -5,7 +5,7 @@
 // `fake_gaia_cli mcp computer`, it is a small MCP stdio server with a few of the real
 // server's tools. FAKE_GAIA_COMPUTER=off answers the first request with the real server's
 // "computer use is off" error and exits, as `gaia mcp computer` does. FAKE_GAIA_LOG names a
-// file that gets each start's arguments and GAIA_COMPUTER_MCP value.
+// file that gets each start's arguments and GAIA_COMPUTER_MCP and GAIA_AGENT_SHELL values.
 
 #include <cstdlib>
 #include <fstream>
@@ -47,7 +47,8 @@ int main(int argc, char** argv) {
     std::string args;
     for (int i = 1; i < argc; ++i) args += (i > 1 ? " " : "") + std::string(argv[i]);
     if (const std::string log = env("FAKE_GAIA_LOG"); !log.empty()) {
-        std::ofstream(log, std::ios::app) << args << " | GAIA_COMPUTER_MCP=" << env("GAIA_COMPUTER_MCP") << "\n";
+        std::ofstream(log, std::ios::app) << args << " | GAIA_COMPUTER_MCP=" << env("GAIA_COMPUTER_MCP")
+                                           << " | GAIA_AGENT_SHELL=" << env("GAIA_AGENT_SHELL") << "\n";
     }
     if (args != "mcp computer") {
         std::cerr << "fake gaia: unexpected arguments: " << args << "\n";

@@ -3475,6 +3475,29 @@ TEST_F(GaiacppCli, ComputerUseOffersItsToolsOnlyWhenAskedForAndSwitchedOn) {
               std::string::npos);
 }
 
+TEST_F(GaiacppCli, WhatTheAgentRunsIsMarkedAsStartedByAnAgent) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"env || set"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check --yolo");
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("GAIA_AGENT_SHELL=1"), std::string::npos) << "the command's own environment has the mark";
+}
+
+TEST_F(GaiacppCli, ALineThatTurnsComputerUseOnIsRefusedHoweverItIsQuoted) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(
+        withUsage(toolCall("bash_execute", R"({"command":"gaia comp\"\"uter-use 'enable' --level apps"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const gaia::ProcessResult r = run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check --yolo");
+    EXPECT_EQ(r.exitCode, 0) << r.stderr_output;
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 2u);
+    EXPECT_NE(bodies[1].find("only the user decides"), std::string::npos);
+}
+
 TEST_F(GaiacppCli, HelpListsComputerUse) {
     std::string bin = GAIACPP_BIN;
     if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
