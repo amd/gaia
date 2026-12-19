@@ -603,6 +603,13 @@ bool gridViewOnly(const std::string& request) {
            !std::regex_search(text, forbid);
 }
 
+bool requestedFlightRefresh(const std::string& request) {
+    const auto text = detail::lowerAscii(request);
+    static const std::regex reload(R"(\b(refresh|reload)\b)");
+    static const std::regex negative(R"(\b(do not|don't|never|without|dont|no|not) +(refresh|reload)\w*\b|\bread[- ]only\b)");
+    return text.size() <= 1024 && std::regex_search(text, reload) && !std::regex_search(text, negative);
+}
+
 // Treat explicit observation requests as a constraint on this turn, even if
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
@@ -754,7 +761,7 @@ void GaiaAgent::registerTools() {
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
                           "listed for a returned control. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus or click"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus, click or refresh (Google Flights only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -771,6 +778,12 @@ void GaiaAgent::registerTools() {
             if (op == "find") return args;
             const std::string target = args.value("app", "");
             const std::string query = args.value("query", "");
+            if (op == "refresh") {
+                if (target != "app:managedchrome" || !requestedFlightRefresh(turnRequest()) ||
+                    !options_.webTools || !tools().isEnabled("web_fetch"))
+                    throw std::invalid_argument("Refresh only an explicitly requested Google Flights search in managed Chrome.");
+                return json{{"operation", "refresh"}, {"app", target}};
+            }
             const auto validName = [](const std::string& s) {
                 return !s.empty() && s.size() <= 100 && s.find_first_not_of(' ') != std::string::npos &&
                        visible(s, Shown::Name) == s;
@@ -1799,6 +1812,7 @@ std::string GaiaAgent::getSystemPrompt() const {
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
+               (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Use controls query Date grid in app:managedchrome. Click its returned Date grid button once if closed. Leave the dialog open. Only report calendar prices or loading observed this turn." :
                 observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
@@ -2331,7 +2345,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex flights(R"(\bgoogle flights\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll)\b)");
+    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload)\b)");
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
     static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more))\b)");

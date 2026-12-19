@@ -1005,6 +1005,8 @@ const messages: Messages = {
     'tool.pc_app.done': 'استخدم تطبيقات سطح المكتب',
     'activity.desktop_find.active': 'فحص التطبيقات',
     'activity.desktop_find.done': 'فحص التطبيقات',
+    'activity.desktop_refresh.active': 'جارٍ تحديث رحلات Google',
+    'activity.desktop_refresh.done': 'تم تحديث رحلات Google',
     'activity.desktop_open.active': 'فتح التطبيق',
     'activity.desktop_open.done': 'فتح التطبيق',
     'activity.desktop_controls.active': 'فحص عناصر التحكم',

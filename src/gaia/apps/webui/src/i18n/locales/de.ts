@@ -965,6 +965,8 @@ const messages: Messages = {
     'tool.pc_app.done': 'Desktop-Apps verwendet',
     'activity.desktop_find.active': 'Apps werden geprüft',
     'activity.desktop_find.done': 'Apps geprüft',
+    'activity.desktop_refresh.active': 'Google Flights wird aktualisiert',
+    'activity.desktop_refresh.done': 'Google Flights aktualisiert',
     'activity.desktop_open.active': 'App wird geöffnet',
     'activity.desktop_open.done': 'App geöffnet',
     'activity.desktop_controls.active': 'Steuerelemente werden geprüft',

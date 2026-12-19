@@ -859,6 +859,7 @@ class _Win32:
             (u, "GetCursorPos", B, [ctypes.POINTER(wintypes.POINT)]),
             (u, "SetCursorPos", B, [INT, INT]),
             (u, "GetSystemMetrics", INT, [INT]),
+            (u, "GetAsyncKeyState", ctypes.c_short, [INT]),
             (u, "SendInput", wintypes.UINT, [wintypes.UINT, VOIDP, INT]),
             (u, "SetProcessDpiAwarenessContext", B, [VOIDP]),
             (u, "GetThreadDpiAwarenessContext", VOIDP, []),
@@ -1050,13 +1051,8 @@ class _Win32:
             time.sleep(0.02)
         return False
 
-    def click(self, x: int, y: int, hwnd: int) -> None:
-        """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
-
-        Everything is prepared first; the check and the send are back to back,
-        so a popup that appears earlier is caught and nothing runs in between.
-        """
-        ctypes, wt, user32 = self.ctypes, self.wt, self.user32
+    def _input_type(self):
+        ctypes, wt = self.ctypes, self.wt
 
         class MOUSEINPUT(ctypes.Structure):
             _fields_ = [
@@ -1083,6 +1079,40 @@ class _Win32:
         class INPUT(ctypes.Structure):
             _fields_ = [("type", wt.DWORD), ("u", _U)]
 
+        return INPUT
+
+    def reload_flights(self, hwnd, check):
+        """One F5 down/up pair. Never accept model-supplied keys."""
+        Input = self._input_type()
+        events = (Input * 2)()
+        for i, flags in enumerate((0, 2)):
+            events[i].type = 1
+            events[i].u.ki.wVk = 0x74
+            events[i].u.ki.dwFlags = flags
+        check()
+        if any(
+            self.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, 91, 92, 0x74)
+        ):
+            raise Refused("A keyboard key is held. No refresh sent.")
+        if self.foreground() != hwnd:
+            raise Refused("Chrome lost focus. No refresh sent.")
+        if (
+            self.user32.SendInput(
+                2, self.ctypes.byref(events), self.ctypes.sizeof(Input)
+            )
+            != 2
+        ):
+            raise ComputerError("Refresh input was incomplete. Do not repeat it.")
+
+    def click(self, x: int, y: int, hwnd: int) -> None:
+        """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
+
+        Everything is prepared first; the check and the send are back to back,
+        so a popup that appears earlier is caught and nothing runs in between.
+        """
+        ctypes, wt, user32 = self.ctypes, self.wt, self.user32
+
+        INPUT = self._input_type()
         vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
         vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
         nx = round((x - vx) * 65535 / max(1, vw - 1))
@@ -1093,9 +1123,10 @@ class _Win32:
             events[i].type = 0
             # One move followed by a stationary press and release. Extra
             # MOVE flags during the press can turn a cell click into a drag.
-            events[i].u.mi = MOUSEINPUT(
-                nx if not i else 0, ny if not i else 0, 0, flags, 0, 0
-            )
+            mouse = events[i].u.mi
+            mouse.dwFlags = flags
+            if i == 0:
+                mouse.dx, mouse.dy = nx, ny
         point, size, old = wt.POINT(x, y), ctypes.sizeof(INPUT), wt.POINT()
         user32.GetCursorPos(ctypes.byref(old))
         under = user32.WindowFromPoint(point)
@@ -1469,18 +1500,24 @@ class _Uia:
             return None
         return str(chosen.GetElement(0).CurrentName or "")
 
+    def document_root(self, hwnd):
+        return self.auto.ElementFromHandle(hwnd).FindFirst(
+            self.U.TreeScope_Descendants,
+            self.auto.CreatePropertyCondition(
+                self.U.UIA_ControlTypePropertyId, DOCUMENT
+            ),
+        )
+
     def walk(
         self, hwnd: int, *, listing: bool, document=False
     ) -> List[Tuple[Identity, Dict, Any]]:
         self.cancel.check()
-        root = self.auto.ElementFromHandle(hwnd)
+        root = (
+            self.document_root(hwnd) if document else self.auto.ElementFromHandle(hwnd)
+        )
         condition = self.find_cond if listing else self.any_cond
         if document:
             prop = self.U.UIA_ControlTypePropertyId
-            root = root.FindFirst(
-                self.U.TreeScope_Descendants,
-                self.auto.CreatePropertyCondition(prop, DOCUMENT),
-            )
             if not root:
                 return []
             condition = self.auto.CreateOrCondition(

@@ -1006,6 +1006,8 @@ export const enMessages = {
     'tool.pc_app.done': 'Used desktop apps',
     'activity.desktop_find.active': 'Checking apps',
     'activity.desktop_find.done': 'Checked apps',
+    'activity.desktop_refresh.active': 'Refreshing Google Flights',
+    'activity.desktop_refresh.done': 'Refreshed Google Flights',
     'activity.desktop_open.active': 'Opening app',
     'activity.desktop_open.done': 'Opened app',
     'activity.desktop_controls.active': 'Inspecting controls',

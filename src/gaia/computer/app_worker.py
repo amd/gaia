@@ -34,6 +34,7 @@ class AppSession:
         self.turn = None
         self.grid_retry = False
         self.grid_pending = False
+        self.refresh_attempted = False
         self.initial_dates = ()
         self.retry_dates = ()
         if (
@@ -164,7 +165,8 @@ class AppSession:
         if self.flight.matches(fresh) and fresh.get("results_status") == "loaded":
             result["flight_search"] = fresh
             result["note"] = (
-                "The original listings failed. One fresh search verified the new dates and fares. Report now."
+                "Fresh search verified the new dates and fares. Old controls expired. "
+                "If another date must change, query arrow again first. Otherwise report now."
             )
 
             try:
@@ -180,6 +182,7 @@ class AppSession:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
             self.grid_pending = False
+            self.refresh_attempted = False
         op = request.get("operation")
         query = request.get("query", "")
         offset = request.get("offset", 0)
@@ -341,6 +344,34 @@ class AppSession:
         gate = self.pc.gate
         gate.grant_app(owner, approval)
         try:
+            if op == "refresh":
+                from gaia.computer.journal import Entry
+
+                if (
+                    owner != "managedchrome"
+                    or not self.site
+                    or not self.flight
+                    or not self.controls.input_guard
+                    or gate.tier(owner) == TIER_VIEW
+                    or os.getenv("GAIA_MANAGED_SITE_URL")
+                ):
+                    raise Refused(
+                        "Refresh requires an open Google Flights search in managed Chrome."
+                    )
+                if self.refresh_attempted:
+                    raise Refused("Already attempted a refresh. Do not repeat it.")
+                self.refresh_attempted = True
+                self.listed = {k: v for k, v in self.listed.items() if v[1] != owner}
+                entry = Entry("act", address, op, None, None, False, restorable=False)
+                try:
+                    result = self.site.refresh(self.controls, self.flight)
+                    entry.confirmed = True
+                    entry.new = result
+                    self.grid_pending = False
+                    self.pending_shifts.clear()
+                    return result
+                finally:
+                    self.pc.journal.record(entry)
             if op == "controls":
                 term = query if simulated() else f"{owner} {query}"
                 managed = owner == "managedchrome"
@@ -664,7 +695,8 @@ class AppSession:
                 ):
                     result["note"] = (
                         "Grid closed. Only for a requested flexible comparison, use controls query arrow, "
-                        "click Departure next day arrow once and compare its listing with this one. "
+                        "click Departure next day arrow once. For a fixed stay length, query arrow again "
+                        "and move Return one day later too before comparing. "
                         "Report both date pairs and prices. The full grid was unavailable."
                     )
             if result.get("calendar"):

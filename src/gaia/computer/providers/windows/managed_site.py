@@ -12,7 +12,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.errors import ComputerError, NotFound, Refused
 
 
 @dataclass(frozen=True)
@@ -122,6 +122,92 @@ class ManagedSite:
         if not api.PostMessageW(hwnd, WM_CLOSE, 0, 0):
             raise ComputerError("Windows could not dismiss the previous flight search.")
         return True
+
+    def refresh(self, controls, flight):
+        """Reload the current itinerary once and verify a new Chrome document."""
+        win, hwnd = controls.win, self.hwnd
+        check = controls.input_guard.begin()
+
+        def owned():
+            return self.owns(hwnd, win.pid(hwnd)) and controls.managed_site is self
+
+        def snapshot(ui):
+            root = ui.document_root(hwnd)
+            if not root:
+                return (), None
+            identity = tuple(root.GetRuntimeId() or ())
+            rows = [
+                (item, state)
+                for item, state, _ in ui.walk(hwnd, listing=True, document=True)
+                if item.name and not state.get("offscreen")
+            ]
+            search = flight_search(rows)
+            dates = (search or {}).get("dates_iso") or ()
+            applied = tuple(_short_date(date.fromisoformat(d)) for d in dates)
+            if date_picker(rows) or any(
+                item.name.endswith(", selected")
+                and (cell := _PRICE.fullmatch(item.name))
+                and cell.group("start", "end") != applied
+                for item, _ in rows
+            ):
+                raise Refused("Close the date selection before refreshing.")
+            return identity, search
+
+        if not hwnd or not owned() or win.elevated(win.pid(hwnd)):
+            raise Refused("The managed Chrome window is unavailable.")
+        previous, before = controls._com(snapshot)
+        if (
+            not previous
+            or not flight.matches_route(before)
+            or not before.get("dates_iso")
+        ):
+            raise Refused(
+                "The current route and dates could not be verified. No refresh sent."
+            )
+        check()
+        if not owned() or not win.bring_to_front(hwnd):
+            raise Refused("Cannot focus the managed Chrome window.")
+
+        def ready():
+            check()
+            if not owned():
+                raise Refused("The managed Chrome window changed.")
+
+        win.reload_flights(hwnd, ready)
+        watch = controls.input_guard.watch()
+        deadline = time.monotonic() + 7
+        while time.monotonic() < deadline:
+            time.sleep(0.25)
+            watch()
+            if not owned() or win.foreground() != hwnd:
+                break
+            try:
+                current, after = controls._com(
+                    snapshot, timeout=max(0.1, deadline - time.monotonic())
+                )
+            except NotFound:
+                continue
+            if (
+                not current
+                or current == previous
+                or not after
+                or not after.get("results_status")
+            ):
+                continue
+            if (
+                not flight.matches_route(after)
+                or after.get("dates_iso") != before["dates_iso"]
+            ):
+                break
+            watch()
+            return {
+                "confirmed": True,
+                "app": "app:managedchrome",
+                "flight_search": after,
+            }
+        raise Refused(
+            "Refresh sent but a new document with the same trip was not verified. Do not repeat."
+        )
 
     def open(self, win):
         if self.process and self.process.poll() is None:
@@ -527,6 +613,7 @@ def flight_search(rows):
             for key, day in zip(("departure", "return"), dates)
         ):
             route["dates_iso"] = [day.isoformat() for day in dates]
+            route["nights"] = (dates[1] - dates[0]).days
     if failed:
         route["results_status"] = "error"
         if reload_visible:
@@ -543,14 +630,14 @@ def flight_search(rows):
         if cheapest_pending:
             route["cheapest_pending"] = True
             route["note"] = (
-                "Report the lowest visible listing for these dates now. "
+                "Only compare stays matching the requested length. "
                 "Cheapest is still fetching so the overall minimum is unknown."
             )
         elif len(advertised) == 1 and min(advertised) < min(cards):
             route["cheapest_tab_from_usd"] = min(advertised)
             route["note"] = (
                 f"Visible round trips start at ${min(cards)}. Cheapest advertises "
-                f"from ${min(advertised)} (unverified). Report both for these dates."
+                f"from ${min(advertised)} (unverified). Check stay length before comparing."
             )
     return route
 

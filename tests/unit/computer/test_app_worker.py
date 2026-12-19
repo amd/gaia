@@ -202,6 +202,32 @@ def test_invalid_flight_routes_are_rejected(app, value):
         app("open", query="Google Flights", value=value)
 
 
+def test_refresh_uses_managed_window_once_per_turn_and_expires_handles(monkeypatch):
+    from unittest.mock import Mock
+    from gaia.computer.errors import Refused
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    session = AppSession(Mock())
+    session.site = Mock()
+    session.controls = Mock()
+    session.flight = Mock()
+    session.apps.add("app:managedchrome")
+    session.listed["stale"] = ("app:managedchrome", "managedchrome")
+    session.listed["other"] = ("app:time", "time")
+    req = dict(operation="refresh", app="app:managedchrome", _turn=1)
+    session.site.refresh.side_effect = [Refused("uncertain"), {"confirmed": True}]
+    with pytest.raises(Refused, match="uncertain"):
+        session.dispatch(req, None)
+    assert set(session.listed) == {"other"}
+    with pytest.raises(Refused, match="Already attempted"):
+        session.dispatch(req, None)
+    assert session.site.refresh.call_count == 1
+    assert session.dispatch(dict(req, _turn=2), None)["confirmed"]
+    assert [
+        call.args[0].confirmed for call in session.pc.journal.record.call_args_list
+    ] == [False, True]
+
+
 def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     from unittest.mock import Mock
 
@@ -687,6 +713,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
         assert pc.find.call_count == 2
         assert launch.call_args.args[0].url == flight_request(value).url
         assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
+        assert "query arrow again" in result["note"]
         assert not session.listed and not session.verify_dates
 
 

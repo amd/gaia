@@ -42,6 +42,9 @@ func TestDesktopWorkLog(t *testing.T) {
 		return ActivityItem{Kind: "tool", Tool: "pc_app", Content: content, Call: call, Done: true}
 	}
 	read := item("controls", "app:managedchrome")
+	if item("refresh", "app:managedchrome").Content != "Refresh Google Flights" {
+		t.Fatal("missing flight refresh narration")
+	}
 	if read.Content != "Read Chrome" || item("type", "app:unknown").Content != "Enter text" {
 		t.Fatal("desktop data leaked into the work log")
 	}

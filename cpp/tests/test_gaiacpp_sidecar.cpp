@@ -6683,6 +6683,23 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
 }
 
 #ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, DesktopLookupOffersRefreshOnlyForExplicitRequests) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    for (const bool denied : {false, true}) {
+        const std::string id = denied ? "no-refresh" : "refresh";
+        const std::string request = denied ? "Check Google Flights in Chrome. Don't refresh." :
+            "Please refresh the Seattle to Las Vegas search in Chrome once and show me the Google Flights date grid. Keep my dates unchanged.";
+        if (denied)
+            mock().pushResponse(nativeToolReply("pc_app", {{"operation", "refresh"}, {"app", "app:managedchrome"}}));
+        mock().pushResponse(answerReply("Checked."));
+        Turn t(port_, queryBody(id, request, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto body = modelRequests().back().dump();
+        EXPECT_EQ(body.find("first use pc_app operation refresh") != std::string::npos, !denied);
+        if (denied) EXPECT_NE(body.find("Refresh only an explicitly requested"), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, ViewingTheGridKeepsDatesFixedAndRespectsExplicitNoClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const std::string request = "Can you show me the date grid in Google Flights in Chrome and tell me which fares are visible? "

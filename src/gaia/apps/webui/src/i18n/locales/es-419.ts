@@ -970,6 +970,8 @@ const messages: Messages = {
     'tool.pc_app.done': 'Usó aplicaciones de escritorio',
     'activity.desktop_find.active': 'Revisando aplicaciones',
     'activity.desktop_find.done': 'Revisó aplicaciones',
+    'activity.desktop_refresh.active': 'Actualizando Google Flights',
+    'activity.desktop_refresh.done': 'Se actualizó Google Flights',
     'activity.desktop_open.active': 'Abriendo aplicación',
     'activity.desktop_open.done': 'Abrió la aplicación',
     'activity.desktop_controls.active': 'Revisando controles',

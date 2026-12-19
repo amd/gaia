@@ -32,7 +32,7 @@ export function desktopOperation(detail = ''): string {
         op = argRows(detail).find(row => row.key === 'operation')?.value;
     }
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'controls', 'press', 'select', 'click'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click'].includes(op)
         ? '_' + op : '';
 }
 
@@ -59,6 +59,7 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     }
     if (args.operation === 'open' && args.query === 'Google Flights') return 'activity.flightOpen';
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
+    if (args.operation === 'refresh') return step.active ? 'activity.desktop_refresh.active' : 'activity.desktop_refresh.done';
     if (step.desktopObservation === 'pending') return 'activity.flightPending';
     const result = step.result ?? '';
     const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices'

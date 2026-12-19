@@ -54,6 +54,13 @@ it('uses the latest flight observation for a successful group and preserves fail
         .toBe('Clicked control');
 });
 
+it('distinguishes a real flight refresh from opening or reading a window', () => {
+    const row = { ...reads[0], detail: 'operation: refresh\napp: app:managedchrome' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Refreshing Google Flights');
+    expect(stepsSummary([row])).toBe('Refreshed Google Flights');
+    expect(stepsSummary([{ ...row, success: false }])).toContain('failed');
+});
+
 it('folds a live batch into one readable status and keeps details on demand', () => {
     render(<AgentActivity isActive steps={reads} />);
     expect(screen.getByRole('status').textContent).toContain('Chrome');

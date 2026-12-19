@@ -130,6 +130,8 @@ func desktopCall(args json.RawMessage) callInfo {
 		if (target == "managedchrome" || target == "managed chrome") && argValue(args, "query") == "Date grid" {
 			info.Derived = "Check the date grid"
 		}
+	case "refresh":
+		info.Derived = "Refresh Google Flights"
 	case "open", "launch":
 		info.Derived = "Open desktop app"
 		if argValue(args, "query") == "Google Flights" {

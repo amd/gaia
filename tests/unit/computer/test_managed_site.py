@@ -84,6 +84,130 @@ def test_rejects_invalid_managed_site(bad):
         ManagedSite(bad)
 
 
+@pytest.mark.parametrize(
+    "outcome", ["loaded", "stale", "changed", "interrupt", "focus", "foreign"]
+)
+def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows import managed_site
+
+    site = ManagedSite("https://www.google.com/travel/flights")
+    site.hwnd = 23
+    site.process = Mock(pid=83)
+    site.process.poll.return_value = None
+    controls = Mock(managed_site=site)
+    controls.win.pid.return_value = 84 if outcome == "foreign" else 83
+    controls.win.elevated.return_value = False
+    controls.win.foreground.return_value = 24 if outcome == "focus" else 23
+    before = dict(
+        trip="Round trip",
+        to="Las Vegas LAS",
+        dates_iso=["2027-01-23", "2027-01-28"],
+        results_status="loaded",
+        lowest_listed_round_trip_usd=111,
+    )
+    before["from"] = "Seattle SEA"
+    after = dict(before, lowest_listed_round_trip_usd=109)
+    if outcome == "changed":
+        after["dates_iso"] = ["2027-01-24", "2027-01-28"]
+    controls._com.side_effect = [((1,), before), ((1,), before), ((2,), after)]
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 0, 8] if outcome == "stale" else [0] * 8
+    monkeypatch.setattr(managed_site, "time", clock)
+    if outcome == "interrupt":
+        controls.input_guard.begin.return_value.side_effect = Refused("interrupted")
+    flight = managed_site.flight_request("SEA to LAS")
+    if outcome == "loaded":
+        result = site.refresh(controls, flight)
+        assert result["flight_search"] == after and result["confirmed"]
+    else:
+        with pytest.raises(Refused):
+            site.refresh(controls, flight)
+    assert controls.win.reload_flights.call_count == (
+        0 if outcome in ("interrupt", "foreign") else 1
+    )
+
+
+@pytest.mark.parametrize("start", ["Jan 23", "Jan 24"])
+def test_refresh_keeps_applied_grid_dates_and_refuses_preview(monkeypatch, start):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows import managed_site
+
+    site = ManagedSite("https://www.google.com/travel/flights")
+    site.hwnd = 23
+    site.process = Mock(pid=83)
+    site.process.poll.return_value = None
+    controls = Mock(managed_site=site)
+    controls.win.pid.return_value = 83
+    controls.win.elevated.return_value = False
+    controls.win.foreground.return_value = 23
+    ui = Mock()
+    ui.document_root.return_value.GetRuntimeId.side_effect = [(1,), (2,)]
+    item = SimpleNamespace(
+        name=f"$111, {start} to Jan 28, selected", role="button", is_password=False
+    )
+    ui.walk.return_value = [(item, {}, None)]
+    controls._com.side_effect = lambda fn, **kwargs: fn(ui)
+    search = dict(dates_iso=["2027-01-23", "2027-01-28"], results_status="loaded")
+    monkeypatch.setattr(managed_site, "flight_search", lambda rows: search)
+    if start == "Jan 24":
+        with pytest.raises(Refused, match="selection"):
+            site.refresh(controls, Mock())
+        controls.win.reload_flights.assert_not_called()
+    else:
+        assert site.refresh(controls, Mock())["confirmed"]
+
+
+def test_refresh_sends_only_f5_when_focused_without_modifiers():
+    import ctypes
+    from ctypes import wintypes
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows.controls import _Win32
+
+    win = _Win32.__new__(_Win32)
+    win.ctypes, win.wt, win.user32 = ctypes, wintypes, Mock()
+    win.foreground = Mock(return_value=77)
+    win.user32.GetAsyncKeyState.return_value = 0
+    with pytest.raises(Refused, match="focus"):
+        win.reload_flights(12, Mock())
+    win.user32.GetAsyncKeyState.return_value = 0x8000
+    with pytest.raises(Refused, match="held"):
+        win.reload_flights(77, Mock())
+    win.user32.SendInput.assert_not_called()
+    win.user32.GetAsyncKeyState.return_value = 0
+    win.user32.SendInput.return_value = 2
+    win.reload_flights(77, Mock())
+    count, buffer, size = win.user32.SendInput.call_args.args
+    assert count == 2 and size == ctypes.sizeof(win._input_type())
+    assert [(e.type, e.u.ki.wVk, e.u.ki.dwFlags) for e in buffer._obj] == [
+        (1, 0x74, 0),
+        (1, 0x74, 2),
+    ]
+
+
+def test_click_builds_one_move_and_stationary_press_release(monkeypatch):
+    import ctypes
+    from ctypes import wintypes
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows import input_guard
+    from gaia.computer.providers.windows.controls import _Win32
+
+    monkeypatch.setattr(input_guard, "last_input", lambda: (1, 0))
+    win = _Win32.__new__(_Win32)
+    win.ctypes, win.wt, win.user32 = ctypes, wintypes, Mock()
+    win.user32.GetSystemMetrics.side_effect = [0, 0, 101, 101]
+    win.user32.GetAncestor.return_value = 77
+    win.user32.SendInput.return_value = 3
+    win.click(50, 100, 77)
+    count, buffer, size = win.user32.SendInput.call_args.args
+    assert count == 3 and size == ctypes.sizeof(win._input_type())
+    assert [(e.type, e.u.mi.dx, e.u.mi.dy, e.u.mi.dwFlags) for e in buffer._obj] == [
+        (0, 32768, 65535, 0xC001),
+        (0, 0, 0, 2),
+        (0, 0, 0, 4),
+    ]
+
+
 def test_loading_calendar_is_not_a_zero_fare():
     from gaia.computer.providers.windows.managed_site import pending_calendar
 
@@ -223,6 +347,7 @@ def test_flight_search_reads_visible_fields_without_guessing():
     closed = picker_done_effect(done, tracked)
     assert closed["confirmed"] and closed["picker_closed"] and "Icons" in closed["note"]
     assert closed["flight_search"]["dates_iso"] == ["2027-01-22", "2027-01-28"]
+    assert closed["flight_search"]["nights"] == 6
     arrow = SimpleNamespace(role="button", name="Next day", is_password=False)
     assert "note" not in picker_done_effect(done, tracked + [(arrow, {})])
 
