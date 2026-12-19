@@ -55,7 +55,7 @@ import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey } from '../i18n/registry';
 import {
     FILTER_MIN_TOOL_ROWS, matchesStepFilter, MCP_OUTPUT_PREVIEW_LINES, SKILL_USE_TOOLS, consolidateSteps, failureText, foldThoughts, thoughtLabel,
-    formatElapsed, formatToolLatency, desktopPaused, compactNarration, argRows, argsAreRows, getToolLabels, isKept, isTurnError, isWarning, shownWhenDone, stepsSummary, thoughtDurations,
+    formatElapsed, formatToolLatency, desktopProgress, desktopPaused, compactNarration, argRows, argsAreRows, getToolLabels, isKept, isTurnError, isWarning, shownWhenDone, stepsSummary, thoughtDurations,
     toTimeline, toolRowText, AUTO_APPROVAL, allCallsFailed, autoApprovalMode, bareToolName, finalGlyphSpot,
     type ActivityRow, type PlanItemStatus, type ToolLabels,
 } from '../utils/agentActivity.core';
@@ -269,6 +269,35 @@ function VisionOffer() {
 }
 
 /** The turn as a timeline: the agent's notes in full, the steps between them folded once done. */
+// Skip intermediate updates instead of queueing stale narrations. Interruptions
+// and prompts must replace the current message immediately.
+function DesktopProgress({ label, urgent, open, toggle }: {
+    label: string; urgent: boolean; open: boolean; toggle: () => void;
+}) {
+    const [shown, setShown] = useState(label);
+    const since = useRef(Date.now());
+    const pendingPrompt = useRef<string | null>(urgent ? label : null);
+    useEffect(() => {
+        if (label === shown) return;
+        const update = () => {
+            since.current = Date.now();
+            setShown(label);
+        };
+        if (urgent || shown === pendingPrompt.current) { pendingPrompt.current = urgent ? label : null; update(); return; }
+        const timer = window.setTimeout(update, Math.max(0, 2400 - (Date.now() - since.current)));
+        return () => window.clearTimeout(timer);
+    }, [label, urgent, shown]);
+    const Icon = urgent ? PauseCircle : MousePointer2;
+    return (
+        <button className={`flow-steps-summary desktop-progress${urgent ? ' attention' : ''}`}
+            aria-expanded={open} onClick={toggle}>
+            <Icon size={15} aria-hidden="true" />
+            <span role="status" aria-atomic="true"><span key={shown}>{shown}</span></span>
+            <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
+        </button>
+    );
+}
+
 export function AgentActivity({ steps, isActive, running = isActive, awaitingUser = false, liveLine, moodHost = false, finalGlyph = 'brain', toolStatus = null, answer }: AgentActivityProps) {
     const t = useT();
     const [openGroups, setOpenGroups] = useState<Map<number, boolean>>(new Map());
@@ -342,6 +371,9 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
     const lastIndex = timeline.length - 1;
     const visibleRows = (rows: ActivityRow[]) =>
         foldThoughts(rows.filter((r) => (shownWhenDone(r) || isWarning(r) || isKept(r)) && !isPlanShownLive(r, livePlan)));
+    const tail = timeline[lastIndex];
+    const progress = running && tail?.kind === 'steps'
+        ? desktopProgress(visibleRows(tail.rows), awaitingUser, t) : null;
     const spot = finalGlyphSpot(displaySteps, timeline, running);
     // Calls in the runs that are open; folded runs and lone rows have nothing to sift.
     const openCalls = timeline.reduce((n, item, i) => {
@@ -371,7 +403,8 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                             ? <div key={item.id} className="flow-steps single">{renderRow(visible[0])}<AutoApprovedNote rows={item.rows} /></div>
                             : null;
                     }
-                    const open = openGroups.get(item.id) ?? (live || failed);
+                    const compact = live && progress;
+                    const open = openGroups.get(item.id) ?? ((live && !compact) || failed);
                     const shown = visible.filter(keep);
                     // The step playing GAIA's mood is folded away: its group's icon plays it instead.
                     const hostsMood = !open && hostId !== undefined && visible.some((r) => r.id === hostId);
@@ -380,6 +413,8 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
                         : <CheckCircle2 size={13} className="flow-steps-done" />;
                     return (
                         <div key={item.id} className={`flow-steps ${open ? 'open' : 'folded'} ${live ? 'live' : ''}`}>
+                            {compact && <DesktopProgress {...compact} open={open}
+                                toggle={() => setOpenGroups(prev => new Map(prev).set(item.id, !open))} />}
                             {!live && (
                                 <button
                                     className="flow-steps-summary"
@@ -421,7 +456,7 @@ export function AgentActivity({ steps, isActive, running = isActive, awaitingUse
             </div>
 
             {livePlan && <PlanChecklist step={livePlan} />}
-            {running && !liveRow && liveLine && <div className="flow-live-line">{liveLine}</div>}
+            {running && !progress && !liveRow && liveLine && <div className="flow-live-line">{liveLine}</div>}
 
             {/* Filter: after the steps, and only once there are enough open calls to sift */}
             {!running && openCalls >= FILTER_MIN_TOOL_ROWS && (

@@ -41,6 +41,53 @@ export function desktopPaused(step: AgentStep): boolean {
         /^(?:error: )?(?:The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
 }
 
+// Use known app names only. Never echo typed values, window titles or control IDs.
+const desktopApps = new Map(Object.entries({
+    chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
+    time: 'Clock', clock: 'Clock', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
+}));
+
+export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
+    const calls = rows.filter(r => r.type === 'tool');
+    const last = calls[calls.length - 1];
+    if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app')) return null;
+    const paused = desktopPaused(last);
+    const urgent = waiting || paused || last.success === false;
+    if (waiting) return { label: t('activity.desktopPermission'), urgent };
+    if (urgent) return { label: toolRowText(last, t), urgent };
+    const op = desktopOperation(last.detail);
+    if (op === '_find') return { label: t('activity.desktopFind'), urgent };
+    if (op !== '_controls') {
+        const action = toolRowText(last, t);
+        const known = /(?:^|[" :])(Date grid|Departure|Return|Price graph) \[[0-9a-f]{12}\]/.exec(last.detail ?? '');
+        return { label: known ? action + ' · ' + known[1] : action, urgent };
+    }
+
+    const detail = last.detail ?? '';
+    let target: unknown;
+    if (detail.trimStart().startsWith('{')) {
+        try { target = JSON.parse(detail)?.app; } catch { target = undefined; }
+    } else {
+        target = argRows(detail).find(pair => pair.key === 'app')?.value;
+    }
+    const app = typeof target === 'string'
+        ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+    const reviewing = !last.active && last.success === true;
+    // Show only a strictly formatted date/amount from the latest observation.
+    const snapshot = last.result ?? '';
+    const firstPrice = /"lowest_first"\s*:\s*\[\s*"([$€£]\d{1,6}), ([A-Z][a-z]{2} \d{1,2}) to ([A-Z][a-z]{2} \d{1,2})"/.exec(snapshot);
+    const prices = app === 'Chrome' && /[$€£]\d+[^\n]{0,32}\b[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}\b/.test(snapshot);
+    if (prices && firstPrice) {
+        const [, amount, from, to] = firstPrice;
+        return { label: t('activity.desktopPrices') + ' · ' + from + ' – ' + to + ' · ' + amount, urgent };
+    }
+    const label = prices ? t('activity.desktopPrices')
+        : app ? t(reviewing ? 'activity.desktopReview' : 'activity.desktopRead', { app })
+        : t('activity.desktopScreen');
+    return { label, urgent };
+}
+
 export interface ToolLabels {
     /** "Read file"; a message, so each language says it its own way. */
     label: MessageRef;
