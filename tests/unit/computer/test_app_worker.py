@@ -1231,6 +1231,46 @@ def test_offer_only_verified_single_step_to_cheaper_trip(original, label, state)
         assert "results" not in result
 
 
+def test_five_night_grid_across_january_and_february():
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import calendar_prices
+
+    # Visible labels from a Seattle to Las Vegas grid, including shorter stays.
+    grid = calendar_prices(
+        [
+            "$157, Jan 26 to Jan 31",
+            "$116, Jan 27 to Feb 1",
+            "$157, Jan 28 to Feb 2",
+            "$157, Jan 29 to Feb 3, selected",
+            "$157, Jan 30 to Feb 4",
+            "$63, low price, Jan 31 to Feb 1",
+            "$62, cheapest price, Jan 31 to Feb 5",
+            "$92, Feb 1 to Feb 5",
+            "$141, Feb 1 to Feb 6",
+        ]
+    )
+    session = AppSession(Mock())
+    session._dispatch = Mock(return_value={"calendar": grid})
+    page = session.dispatch(
+        dict(
+            operation="controls",
+            app="app:managedchrome",
+            query="Scroll",
+            _stay_nights=5,
+        ),
+        None,
+    )
+    result = page["calendar"]
+    assert result["grid_priced_pairs"] == 9
+    assert result["visible_pairs"] == 7
+    assert result["lowest_first"][:2] == [
+        "$62, Jan 31 to Feb 5",
+        "$116, Jan 27 to Feb 1",
+    ]
+    assert result["selected"] == "Jan 29 to Feb 3"
+
+
 def test_compare_only_verified_listings_with_matching_stay_length():
     from unittest.mock import Mock
 

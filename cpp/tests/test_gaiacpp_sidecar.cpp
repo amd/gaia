@@ -6940,6 +6940,16 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             const auto checked = modelRequests();
             ASSERT_EQ(checked.size(), after.size() + 2);
             EXPECT_NE(checked.back().dump().find("earlier loading status may be stale"), std::string::npos);
+            mock().pushResponse(answerReply("The cheapest option is $58."));
+            mock().pushResponse(answerReply("No prices verified."));
+            Turn shortGrid(port_, queryBody("this-grid-prices",
+                "I'm flexible by a few days. What's the cheapest five-night trip on this grid? "
+                "Include any ties and tell me how many five-night options you checked. Don't change anything.", prior));
+            ASSERT_TRUE(shortGrid.waitDone()) << shortGrid.describe();
+            const auto recent = modelRequests();
+            ASSERT_EQ(recent.size(), checked.size() + 2);
+            EXPECT_NE(recent.back().dump().find("First read the open grid"), std::string::npos);
+            EXPECT_NE(recent.back().dump().find("Earlier fares may be stale"), std::string::npos);
         }
     }
     for (const auto* prompt : {"Can you highlight the $58 option in the date grid so I can see it? Leave the grid open and don't apply the dates or book anything.",

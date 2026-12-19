@@ -644,7 +644,7 @@ bool requestedFlightRefresh(const std::string& request) {
 bool existingGridPrices(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(request);
-    static const std::regex grid(R"(\b((already )?open (date )?grid|(date )?grid (that('s| is) |is )?(already )?open|current (date )?grid|(?:from|on|in) (?:the |this )?(?:google flights )?date grid)\b)");
+    static const std::regex grid(R"(\b((already )?open (date )?grid|(date )?grid (that('s| is) |is )?(already )?open|(current|this|that) (date )?grid|(?:from|on|in) (?:the |this )?(?:google flights )?date grid)\b)");
     static const std::regex prices(R"(\b(prices?|fares?|cheapest|cheaper|less expensive|lowest|costs? less|costs?)\b)");
     static const std::regex action(R"(\b(refresh|reload|scroll|move|shift|later|earlier|next|previous|close|dismiss|cancel|click|select|preview|highlight|apply|instead|if (it|prices|the)|back to|results|listing|wait|retry)\b)");
     return std::regex_search(text, grid) && std::regex_search(text, prices) &&

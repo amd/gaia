@@ -748,13 +748,32 @@ TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
     EXPECT_EQ(requestedStayNights("Compare two nearby five-night trips. Don't book."), 5);
     EXPECT_EQ(requestedStayNights("Which dates cost less for 7 nights?"), 7);
     EXPECT_EQ(requestedStayNights("Compare 5-night stays. Do not book."), 5);
+    EXPECT_EQ(requestedStayNights("Cheapest five-night stay on this grid? Do not change anything."), 5);
+    EXPECT_EQ(requestedStayNights("Not five nights. Do not change anything."), 0);
+    EXPECT_EQ(requestedStayNights("Cheapest five-night trip? How many 5-night options did you check?"), 5);
+    EXPECT_EQ(requestedStayNights("Compare 5 nights with four nights, then 5 nights again."), 0);
     EXPECT_EQ(requestedStayNights("Find a ONE NIGHT stay."), 1);
     for (auto request : {"four or five nights", "3-5 nights", "at least six nights", "compare 4 nights and 5 nights",
                          "compare five days", "two round trips", "up to ten nights", "3 to 5 nights"})
         EXPECT_EQ(requestedStayNights(request), 0) << request;
 }
 
+TEST(ComputerUseAgentTest, LiveStayCountUsesOnlyPricedMatches) {
+    const json args = {{"operation", "controls"}, {"query", "Scroll"}, {"app", "app:managedchrome"}};
+    json page = {{"app", "app:managedchrome"}, {"calendar", {
+        {"nights", 5}, {"grid_priced_pairs", 48}, {"visible_pairs", 2},
+        {"lowest_first", json::array({"$62, Jan 31 to Feb 5", "$62, Feb 1 to Feb 6"})}
+    }}};
+    filterDesktopObservation(args, page, false, true, "Cheapest five-night trip? Include ties and count.");
+    EXPECT_NE(page.at("reply").get<std::string>().find("visible_pairs"), std::string::npos);
+    page.erase("reply");
+    page["calendar"]["visible_pairs"] = 48;
+    filterDesktopObservation(args, page, false, true);
+    EXPECT_FALSE(page.contains("reply"));
+}
+
 TEST(ComputerUseAgentTest, CompareExplicitStayLengthsSeparately) {
+    EXPECT_EQ(comparedStayNights("Compare four or five nights. Do not click."), (std::vector<int>{4, 5}));
     for (const auto* text : {"four or five nights leaving Friday or Saturday. Give nights and price for each.",
                              "4 nights vs. 5 nights", "Compare four and five nights", "4-night versus 5-night"})
         EXPECT_EQ(comparedStayNights(text), (std::vector<int>{4, 5})) << text;
@@ -769,6 +788,7 @@ TEST(ComputerUseAgentTest, PendingGridReadRequiresLiveHeadingsAndNoPrices) {
     json page = {{"app", "app:managedchrome"}, {"status", "loading"},
                  {"visible_date_ranges", {{"departures", "Jan 20 to Jan 26"}, {"returns", "Jan 25 to Jan 31"}}}};
     EXPECT_NE(pendingGridAnswer(args, page, false).find("still loading"), std::string::npos);
+    EXPECT_NE(pendingGridAnswer(args, page, false).find("couldn't verify any priced trips"), std::string::npos);
     EXPECT_TRUE(pendingGridAnswer(args, page, true).empty());
     page["calendar"] = {{"partial", true}, {"visible_pairs", 2}};
     EXPECT_TRUE(pendingGridAnswer(args, page, false).empty());

@@ -379,7 +379,7 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
         if (!ranges.contains(key) || !ranges.at(key).is_string() ||
             !std::regex_match(ranges.at(key).get_ref<const std::string&>(), range)) return {};
     }
-    if (read) return "The calendar prices are still loading, so I can't compare fares yet. I left the grid open.";
+    if (read) return "Calendar prices are still loading. I couldn't verify any priced trips yet. I left the grid open.";
     return std::string(refreshed ? "I refreshed the search and reopened the date grid. " : "The date grid is open. ") +
            "Departures run from " + ranges.at("departures").get<std::string>() + " and returns from " +
            ranges.at("returns").get<std::string>() + ". Prices are still loading.";
@@ -387,6 +387,12 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
 
 namespace {
 const std::string stayNumber = R"(([1-9][0-9]?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen))";
+// A restriction on desktop actions does not negate a stay length. Keep
+// genuine duration exclusions such as "not five nights" intact.
+std::string stayText(const std::string& request) {
+    static const std::regex action(R"(\bdo not (?:change|click|scroll|move|select|book|refresh|close|apply)\b)");
+    return std::regex_replace(detail::lowerAscii(request), action, " ");
+}
 int stayNumberValue(const std::string& token) {
     static const char* words[] = {"one", "two", "three", "four", "five", "six", "seven",
                                   "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"};
@@ -401,7 +407,7 @@ int stayNumberValue(const std::string& token) {
 
 std::vector<int> comparedStayNights(const std::string& request) {
     if (request.size() > 1024) return {};
-    const auto text = detail::lowerAscii(request);
+    const auto text = stayText(request);
     static const std::regex pair("\\b" + stayNumber + R"((?:[ -]+nights?)? +(or|and|vs\.?|versus) +)" +
                                  stayNumber + R"([ -]+nights?\b)");
     static const std::regex ambiguous(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|between|longer|shorter)\b)");
@@ -416,13 +422,19 @@ std::vector<int> comparedStayNights(const std::string& request) {
 
 int requestedStayNights(const std::string& request) {
     if (request.size() > 1024) return 0;
-    const auto text = detail::lowerAscii(request);
+    const auto text = stayText(request);
     static const std::regex length("\\b" + stayNumber + R"([ -]+nights?\b)");
     static const std::regex flexible(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|or|between|longer|shorter)\b|\d\s*(-|/|to|and)\s*\d+[ -]+nights?)");
-    std::smatch match;
-    if (!std::regex_search(text, match, length) || std::regex_search(text, flexible) ||
-        std::regex_search(match.suffix().str(), length)) return 0;
-    return stayNumberValue(match[1]);
+    if (std::regex_search(text, flexible)) return 0;
+    // A request can repeat the same stay in a follow-up clause, e.g.
+    // "cheapest five-night trip, and how many 5-night options did you check?"
+    int nights = 0;
+    for (std::sregex_iterator it(text.begin(), text.end(), length), end; it != end; ++it) {
+        const int value = stayNumberValue(it->str(1));
+        if (nights && value != nights) return 0;
+        nights = value;
+    }
+    return nights;
 }
 
 bool offerDayArrows(const json& args, const std::string& request) {
@@ -563,6 +575,13 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
     if (lookupOnly && args.value("operation", "") == "controls" &&
         result.value("app", "") == "app:managedchrome" && result.contains("calendar")) {
         auto& grid = result.at("calendar");
+        if (grid.contains("nights") && grid.contains("visible_pairs") &&
+            grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
+            grid.at("visible_pairs") == grid.at("lowest_first").size()) {
+            result["reply"] = "Use only this live list. visible_pairs counts priced trips of the requested length. "
+                              "Apply any extra constraints. For a cheapest-trip request give the matching dates, all "
+                              "ties and the number checked. Mention incomplete coverage. Do not recap earlier observations.";
+        }
         if (grid.contains("matches_by_nights") && grid.contains("lowest_first") &&
             grid.at("lowest_first").is_array() && !grid.at("lowest_first").empty()) {
             filterDepartureDays(grid, request);
