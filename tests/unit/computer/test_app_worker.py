@@ -441,7 +441,11 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
             search["fetching_results"] = True
         if pc.find.call_count == 4:
             search.pop("fetching_results")
-            search["results_status"] = "loaded"
+            search.update(
+                results_status="loaded",
+                cheapest_pending=True,
+                lowest_listed_round_trip_usd=58,
+            )
         names = (
             ["Scroll down", "Scroll right"]
             if controls.calendar_pending
@@ -463,7 +467,11 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     first = dispatch("controls", query="Date grid", offset=1)
     assert first["results"] == [] and session.verify_dates
     grid = dispatch("controls", query="Date grid")["results"][0]["address"]
-    assert [c.args for c in app_worker.time.sleep.call_args_list] == [(0.2,), (0.3,)]
+    assert [c.args for c in app_worker.time.sleep.call_args_list] == [
+        (0.2,),
+        (0.3,),
+        (0.3,),
+    ]
     assert not pc.act.called
     assert not session.verify_dates and session.initial_dates == tuple(
         search["dates_iso"]

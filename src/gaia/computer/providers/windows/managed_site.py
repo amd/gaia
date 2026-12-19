@@ -349,7 +349,7 @@ def flight_search(rows):
     reload_visible = False
     cards = []
     advertised = set()
-    fetching = False
+    fetching = cheapest_pending = False
     for item, state in rows:
         if state.get("offscreen") or item.is_password:
             continue
@@ -362,9 +362,10 @@ def flight_search(rows):
             failed = True
             continue
         if item.role == "tab":
-            if name.startswith(
-                ("Cheapest from Fetching results", "Best from Fetching results")
-            ):
+            if name.startswith("Cheapest from Fetching results"):
+                cheapest_pending = True
+                continue
+            if name.startswith("Best from Fetching results"):
                 fetching = True
                 continue
             tab = re.fullmatch(
@@ -418,12 +419,18 @@ def flight_search(rows):
                 "After applying grid dates, use one fresh dated search with the verified "
                 "route and dates_iso instead. If already tried, stop."
             )
-    elif fetching:
+    elif fetching or (cheapest_pending and not cards):
         route["fetching_results"] = True
     elif cards:
         route["results_status"] = "loaded"
         route["lowest_listed_round_trip_usd"] = min(cards)
-        if len(advertised) == 1 and min(advertised) < min(cards):
+        if cheapest_pending:
+            route["cheapest_pending"] = True
+            route["note"] = (
+                "Report the lowest visible listing for these dates now. "
+                "Cheapest is still fetching so the overall minimum is unknown."
+            )
+        elif len(advertised) == 1 and min(advertised) < min(cards):
             route["cheapest_tab_from_usd"] = min(advertised)
             route["note"] = (
                 f"Visible round trips start at ${min(cards)}. Cheapest advertises "

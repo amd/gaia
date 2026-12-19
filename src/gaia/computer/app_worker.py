@@ -250,6 +250,7 @@ class AppSession:
                 managed = owner == "managedchrome"
                 # Retry only reads while a newly opened document is populating.
                 deadline = time.monotonic() + (2.5 if managed and not offset else 0)
+                pending_listing = None
                 grid_delays = iter((0.4, 0.65) if settle_grid else ())
                 while True:
                     try:
@@ -276,23 +277,31 @@ class AppSession:
                                 "Chrome has not exposed the page to Windows. No page controls can be read. "
                                 "Stop here and tell the user. Changing the query will not help."
                             )
-                        # A tab can still say Fetching results while old cards and
-                        # an enabled Date grid button are already visible.
+                        # The secondary Cheapest tab can spin indefinitely while
+                        # the Best list is usable. Check the listing twice, without
+                        # waiting for or quoting the secondary tab's placeholder.
                         if (
                             managed
                             and "not_granted" not in page
                             and not self.controls.calendar_pending
                             and isinstance(self.controls.flight_search, dict)
-                            and self.controls.flight_search.get("fetching_results")
                         ):
-                            if time.monotonic() < deadline:
-                                time.sleep(0.3)
-                                continue
-                            return {
-                                "app": address,
-                                "results": [],
-                                "note": "Flights still fetching results. Read once more. For exact dates, report the listing without opening the grid.",
-                            }
+                            current = self.controls.flight_search
+                            secondary = current.get("cheapest_pending")
+                            if current.get("fetching_results") or (
+                                secondary and current != pending_listing
+                            ):
+                                if time.monotonic() < deadline:
+                                    pending_listing = (
+                                        dict(current) if secondary else None
+                                    )
+                                    time.sleep(0.3)
+                                    continue
+                                return {
+                                    "app": address,
+                                    "results": [],
+                                    "note": "Results did not settle. Stop here. No fare verified.",
+                                }
                         if managed and self.verify_dates and "not_granted" not in page:
                             search = self.controls.flight_search
                             # A failed Google search can lose the year-bearing

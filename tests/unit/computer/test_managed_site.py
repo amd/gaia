@@ -190,8 +190,12 @@ def test_flight_search_reads_visible_fields_without_guessing():
         "Cheapest from Fetching results 57 US dollars Learn more about ranking"
     )
     pending = flight_search(fields + [card, tab])
-    assert pending["fetching_results"]
-    assert "lowest_listed_round_trip_usd" not in pending
+    assert pending["cheapest_pending"]
+    assert pending["lowest_listed_round_trip_usd"] == 58
+    assert flight_search(fields + [tab])["fetching_results"]
+    tab[0].name = "Best from Fetching results 57 US dollars"
+    assert flight_search(fields + [card, tab])["fetching_results"]
+    assert "lowest_listed_round_trip_usd" not in flight_search(fields + [card, tab])
     assert "cheapest_tab_from_usd" not in pending
     assert "cheapest_tab_from_usd" not in flight_search(fields + [tab])
     assert "cheapest_tab_from_usd" not in flight_search(fields + [card, tab, error])
