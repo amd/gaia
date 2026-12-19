@@ -401,12 +401,34 @@ def test_rc_tag_shas_peels_annotated_tags_and_keeps_only_this_release():
     }
 
 
-def _fake_api(runs_by_sha, markers):
+def _lane_job(lane, run_step):
+    return {
+        "name": f"{tiers.SCENARIO_LANE_JOB_PREFIX}{lane}",
+        "steps": [
+            {"name": "Pick the Claude account", "conclusion": "failure"},
+            {"name": tiers.SCENARIO_RUN_STEP, "conclusion": run_step},
+        ],
+    }
+
+
+def _fake_api(runs_by_sha, markers, empty=()):
+    """Runs in ``empty`` stopped every lane before its scenarios (no quota)."""
+
     def api(path):
         if "head_sha=" in path:
             sha = path.split("head_sha=")[1].split("&")[0]
             return {"workflow_runs": runs_by_sha.get(sha, [])}
         run = int(path.split("/runs/")[1].split("/")[0])
+        if "/jobs" in path:
+            step = "skipped" if run in empty else "success"
+            return {
+                "jobs": [
+                    # The outcomes lane has no scenario step and never counts.
+                    {"name": f"{tiers.SCENARIO_LANE_JOB_PREFIX}outcomes", "steps": []},
+                    _lane_job("tools", step),
+                    _lane_job("memory", step),
+                ]
+            }
         return {"artifacts": [{"name": tiers.FULL_MARKER}] if run in markers else []}
 
     return api
@@ -466,6 +488,69 @@ def test_verify_final_fails_loudly_without_a_full_sweep():
     assert not got.ok
     text = "\n".join(got.lines)
     assert "**No.**" in text and "-f tier=full" in text
+
+
+def test_verify_final_rejects_a_marked_sweep_whose_lanes_never_ran():
+    # Every lane stopped at "Pick the Claude account", yet the marker uploaded.
+    api = _fake_api({"bbb": [_run(7)]}, markers={7}, empty={7})
+    got = tiers.verify_final(
+        "amd/gaia", "v0.25.2", "fff", {"v0.25.2-rc2": "bbb"}, "99", api
+    )
+    assert not got.ok
+    text = "\n".join(got.lines)
+    assert "**No.**" in text and "-f tier=full" in text
+    assert "runs/7" in text and "none of its 2 scenario lanes ran" in text
+
+
+def test_verify_final_accepts_a_sweep_whose_lanes_ran_even_if_one_failed():
+    def api(path):
+        if "/jobs" in path:
+            return {
+                "jobs": [_lane_job("tools", "failure"), _lane_job("memory", "skipped")]
+            }
+        return _fake_api({"fff": [_run(8)]}, markers={8})(path)
+
+    got = tiers.verify_final("amd/gaia", "v0.25.2", "fff", {}, "99", api)
+    assert got.ok
+    assert "1 of 2 scenario lanes ran" in "\n".join(got.lines)
+
+
+def test_verify_final_picks_the_scored_sweep_and_lists_the_empty_one():
+    api = _fake_api(
+        {"aaa": [_run(10)], "bbb": [_run(11)]}, markers={10, 11}, empty={11}
+    )
+    got = tiers.verify_final(
+        "amd/gaia",
+        "v0.25.2",
+        "bbb",
+        {"v0.25.2-rc1": "aaa", "v0.25.2-rc2": "bbb"},
+        "99",
+        api,
+    )
+    assert got.ok
+    text = "\n".join(got.lines)
+    yes, _, not_counted = text.partition("Not counted, because they measured nothing:")
+    assert "runs/10" in yes and "runs/11" not in yes
+    assert "runs/11" in not_counted
+    # The scored sweep ran on an RC commit, not the final's.
+    assert "never evaluated" in text
+
+
+def test_verify_final_says_so_when_the_scenario_step_is_renamed():
+    def api(path):
+        if "/jobs" in path:
+            return {"jobs": [{"name": "Scenario eval - tools", "steps": []}]}
+        return _fake_api({"fff": [_run(12)]}, markers={12})(path)
+
+    got = tiers.verify_final("amd/gaia", "v0.25.2", "fff", {}, "99", api)
+    assert not got.ok
+    assert "SCENARIO_RUN_STEP" in "\n".join(got.lines)
+
+
+def test_the_workflow_still_has_the_step_verify_final_reads(workflow):
+    lane = workflow["jobs"]["agent-eval"]
+    assert lane["name"].startswith(tiers.SCENARIO_LANE_JOB_PREFIX)
+    assert tiers.SCENARIO_RUN_STEP in [s.get("name") for s in lane["steps"]]
 
 
 # --- the workflow wiring ------------------------------------------------------

@@ -752,6 +752,7 @@ _SHELL_BUILTINS = frozenset(
         "assoc",
         "break",
         "call",
+        "cd",
         "chcp",
         "chdir",
         "cls",
@@ -760,6 +761,8 @@ _SHELL_BUILTINS = frozenset(
         "date",
         "del",
         "dpath",
+        "dir",
+        "echo",
         "erase",
         "ftype",
         "keys",
@@ -824,6 +827,7 @@ def _is_missing_program(name: str, cwd: str) -> bool:
         or re.search(r"[\\/:]", name)
         or "-" in name
         or lowered in _SHELL_BUILTINS
+        or lowered in SHELL_KEYWORDS
         or lowered in _UNIX_TO_WIN
     ):
         return False
