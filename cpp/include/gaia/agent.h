@@ -23,6 +23,7 @@
 #include <mutex>
 #include <chrono>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -525,6 +526,9 @@ protected:
     /// Return agent-specific system prompt additions.
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
+
+    /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
+    virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
 
     /// What differs from one session to the next (the folder, the date). It goes
     /// after the tool list, so a model server can reuse everything before it.

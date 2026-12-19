@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "settings.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -2803,7 +2804,14 @@ bool has(const std::vector<std::string>& v, const std::string& x) {
 }
 }  // namespace
 
+// Inventory tests compare every enabled schema across switches, independent of request ranking.
+struct FullToolList {
+    testsupport::EnvGuard mode{settingName(Setting::DynamicTools)};
+    FullToolList() { mode.set("off"); }
+};
+
 TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponses(answer("Hi."), 2);
@@ -5118,6 +5126,7 @@ std::string systemMessageText(const std::string& requestBody) {
 }  // namespace
 
 TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Memory is off for this chat."));
@@ -5189,6 +5198,7 @@ TEST(GaiaAgentTest, ASaveClaimedWhileMemoryIsOffIsCorrectedNotContradicted) {
 }
 
 TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
+    FullToolList inventory;
     Workdir w;
     std::ofstream(w.path / "report.txt") << "Total Active Units: 1,480 robots.";
     bench::MockLlmServer mock;
@@ -5328,6 +5338,7 @@ TEST(GaiaAgentTest, PrivateChatTellsTheModelToSayNothingIsSavedInsteadOfHunting)
 }
 
 TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryToolsOff) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Off."));
@@ -5403,6 +5414,7 @@ TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
 }
 
 TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Private."));
