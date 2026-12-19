@@ -3468,6 +3468,34 @@ TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
                                             false));
 }
 
+TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
+    using Call = GaiaAgent::CallSeen;
+    const Call open{"pc_app", {{"operation", "open"}}, R"({"confirmed":true,"app":"app:managedchrome"})"};
+    const Call listing{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"dates_iso":["2027-01-22","2027-01-28"]}})"};
+    const Call right{"pc_app", {}, R"({"confirmed":true,"axis":"departure","calendar_status":"loading"})"};
+    const Call down{"pc_app", {}, R"({"confirmed":true,"axis":"return","calendar_status":"loading"})"};
+    const auto stalled = GaiaAgent::checkFareGrid({open, listing, right, down});
+    EXPECT_NE(stalled.summary.find("$58"), std::string::npos);
+    EXPECT_FALSE(stalled.review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right}).review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right, down, {"pc_app", {}, "", false}}).review.empty());
+    const auto fresh = GaiaAgent::checkFareGrid({open, listing, right, down, open});
+    EXPECT_TRUE(fresh.review.empty());
+    EXPECT_EQ(fresh.summary.find("$58"), std::string::npos);
+    EXPECT_NE(GaiaAgent::checkFareGrid({open, listing, right, down, open, listing}).summary.find("$58"),
+              std::string::npos);
+    const Call grid{"pc_app", {}, R"({"calendar":{"visible_pairs":1,"lowest_first":["$58"]}})"};
+    const std::string compare = "Compare against the new date grid.";
+    const std::vector<Call> stale{open, grid, open, listing};
+    EXPECT_TRUE(GaiaAgent::checkFareGrid(stale, "Compare with the original grid.").summary.empty());
+    const auto missed = GaiaAgent::checkFareGrid(stale, compare);
+    EXPECT_NE(missed.review.find("operation click"), std::string::npos);
+    EXPECT_NE(missed.summary.find("$58"), std::string::npos);
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, grid, open, listing, grid}, compare).summary.empty());
+    const Call uncertain{"pc_app", {{"operation", "click"}}, R"({"confirmed":false})"};
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, grid, open, listing, uncertain}, compare).review.empty());
+}
+
 TEST(GaiaAgentTest, LiveFiguresPendingGridNeedsActualPricesEvenAfterReopening) {
     const GaiaAgent::CallSeen pending{"pc_app", {}, R"({"calendar_status":"loading"})"};
     const GaiaAgent::CallSeen listing{"pc_app", {}, R"({"flight_search":{"results_status":"loaded"}})"};

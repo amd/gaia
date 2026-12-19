@@ -6735,7 +6735,16 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {
         const auto requests = modelRequests();
         ASSERT_FALSE(requests.empty());
         EXPECT_EQ(requests.back().dump().find("==== SKILL: computer-use ====") != std::string::npos, !mixed);
+        EXPECT_EQ(requests.back().at("chat_template_kwargs").at("enable_thinking"), mixed);
     }
+    mock().pushResponse(answerReply("Checked."));
+    Turn explicitLevel(port_, queryBody("flight-effort", itinerary,
+                                        {{"session_id", "flight-effort"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                                         {"reasoning_effort", "high"}}));
+    ASSERT_TRUE(explicitLevel.waitDone()) << explicitLevel.describe();
+    const auto last = modelRequests().back();
+    EXPECT_EQ(last.at("reasoning_effort"), "high");
+    EXPECT_EQ(last.at("chat_template_kwargs").at("enable_thinking"), true);
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {

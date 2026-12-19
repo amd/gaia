@@ -1101,6 +1101,8 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     requestBody["max_tokens"] = cfg.replyTokenLimit();
     requestBody["temperature"] = cfg.temperature;
     if (!cfg.reasoningEffort.empty()) requestBody["reasoning_effort"] = cfg.reasoningEffort;
+    if (!thinkingOverride && cfg.reasoningEffort.empty() && !sideCallTimeoutSec_)
+        thinkingOverride = turnThinking(cfg.modelId);
     const std::optional<bool> thinking =
         thinkingOverride.has_value() ? thinkingOverride : knownThinking(cfg.modelId, cfg.reasoningEffort);
     if (cfg.cardSampling) {

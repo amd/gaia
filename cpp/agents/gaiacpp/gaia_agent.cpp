@@ -861,6 +861,18 @@ void GaiaAgent::registerTools() {
                         row.erase("actions");
                     }
                     result["lookup_only"] = true;
+                } else if (options_.scheduledDesktop && args.at("operation") == "controls" &&
+                           result.contains("app") && result.at("app") == "app:managedchrome" &&
+                           result.contains("flight_search") && result.contains("results") &&
+                           result.at("results").is_array()) {
+                    // A list of buttons is not a price comparison. Give the model
+                    // the next action while the control reference is still fresh.
+                    std::vector<CallSeen> seen;
+                    for (const auto& c : turnToolCalls())
+                        if (c.name == "pc_app") seen.push_back({c.name, c.args, c.output, c.succeeded});
+                    seen.push_back({"pc_app", args, result.dump()});
+                    const auto check = checkFareGrid(seen, turnRequest());
+                    if (!check.review.empty()) result["note"] = check.review;
                 }
                 return result;
             } catch (const std::exception& e) {
@@ -1764,8 +1776,10 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Never say you saved, remembered or noted something unless remember succeeded in this reply: call it first, then say so, however short the reply.
 )";
     if (desktopLookup_) {
+        const bool flights = detail::lowerAscii(turnRequest()).find("google flights") != std::string::npos;
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
+               (flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
     }
@@ -2331,6 +2345,16 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 }
 
 }  // namespace
+
+std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
+    if (!desktopLookup_) return std::nullopt;
+    // The local GGUF may be named by Lemonade or by a full llama.cpp shard path.
+    const auto id = detail::lowerAscii(model);
+    if (id.find("qwen4-35b-a3b") != std::string::npos &&
+        (id.find("gguf") != std::string::npos || id == "qwen4-35b-a3b-loom" || id == "qwen4-35b-a3b-flm"))
+        return false;
+    return std::nullopt;
+}
 
 void GaiaAgent::onTurnStart() {
     {
@@ -4109,12 +4133,77 @@ bool GaiaAgent::pendingFareGrid(const std::vector<CallSeen>& calls) {
     return false;
 }
 
-bool GaiaAgent::pendingFareGrid() const {
+GaiaAgent::FareCheck GaiaAgent::checkFareGrid(const std::vector<CallSeen>& calls, const std::string& request) {
+    if (calls.empty()) return {};
+    const bool pending = pendingFareGrid(calls);
+    static const std::regex fresh(R"(\b(new|fresh|second|updated) (date grid|price calendar|fare grid)\b)",
+                                  std::regex::icase);
+    const bool needsFresh = request.size() <= 512 && std::regex_search(request, fresh);
+    if (!pending && !needsFresh) return {};
+    FareCheck check{pending ? "GAIA could not compare the date grid because prices were still loading." : "", ""};
+    bool opened = false, dated = false, shiftedDeparture = false, shiftedReturn = false;
+    bool attempted = false, observed = false, uncertain = false;
+    std::string listing;
+    for (const auto& c : calls) {
+        if (c.name != "pc_app") continue;
+        // Never encourage a replay after a failed or uncertain action.
+        const auto page = json::parse(c.output, nullptr, false);
+        if (!c.succeeded || !page.is_object()) {
+            uncertain = true;
+            continue;
+        }
+        if (c.args.contains("operation") && c.args.at("operation") == "open") {
+            if (!page.contains("app") || page.at("app") != "app:managedchrome" ||
+                !page.contains("confirmed") || page.at("confirmed") != true) continue;
+            if (page.contains("reused") && page.at("reused") == true) continue;
+            dated = opened;
+            opened = true;
+            attempted = observed = false;
+            listing.clear();
+        }
+        if (c.args.contains("operation") && c.args.at("operation") == "click") {
+            attempted = true;
+            if (!page.contains("confirmed") || page.at("confirmed") != true) uncertain = true;
+        }
+        if (observedFareGrid(page)) observed = true;
+        if (page.contains("axis") && page.contains("confirmed") && page.at("confirmed") == true) {
+            shiftedDeparture |= page.at("axis") == "departure";
+            shiftedReturn |= page.at("axis") == "return";
+        }
+        if (!page.contains("flight_search")) continue;
+        const auto& search = page.at("flight_search");
+        if (!search.contains("results_status") || search.at("results_status") != "loaded" ||
+            !search.contains("lowest_listed_round_trip_usd") || !search.at("lowest_listed_round_trip_usd").is_number_unsigned() ||
+            !search.contains("dates_iso")) continue;
+        const auto& dates = search.at("dates_iso");
+        if (!dates.is_array() || dates.size() != 2 || !dates[0].is_string() || !dates[1].is_string()) continue;
+        listing = " The lowest listed round trip for " + dates[0].get<std::string>() + " to " +
+                  dates[1].get<std::string>() + " was $" + search.at("lowest_listed_round_trip_usd").dump() +
+                  ". Other dates remain unverified.";
+    }
+    if (needsFresh && dated && !observed) {
+        if (!attempted && !uncertain && !listing.empty() && !observeDesktopControls(request))
+            check.review = "Only the listing is verified. The previous grid belongs to another window. "
+                           "For the requested new grid, use pc_app operation click on the returned Date grid "
+                           "address once. If missing, first use controls query Date grid. Compare only prices "
+                           "returned from this window.";
+        if (!attempted || !pending) check.summary = "GAIA could not verify the new window's date grid.";
+    }
+    if (check.summary.empty()) return {};
+    check.summary += listing;
+    if (!uncertain && opened && !dated && shiftedDeparture && shiftedReturn && !listing.empty())
+        check.review = "Both calendar shifts stalled. No fresh search ran. If the request permits a fresh search, "
+                       "use pc_app open Google Flights once with the same airport codes and original dates_iso, "
+                       "verify the listing and click Date grid in that new window. Otherwise report the limits.";
+    return check;
+}
+
+GaiaAgent::FareCheck GaiaAgent::checkFareGrid() const {
     std::vector<CallSeen> calls;
     for (const auto& c : turnToolCalls()) {
-        if (c.name == "pc_app") calls.push_back({c.name, {}, c.output, c.succeeded});
+        if (c.name == "pc_app") calls.push_back({c.name, c.args, c.output, c.succeeded});
     }
-    return pendingFareGrid(calls);
+    return checkFareGrid(calls, turnRequest());
 }
 
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
@@ -7199,6 +7288,10 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    if (options_.scheduledDesktop) {
+        const auto check = checkFareGrid();
+        if (!check.review.empty()) return check.review;
+    }
     return reviewAnswer(reviewedPart(answer), false);
 }
 

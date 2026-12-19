@@ -535,6 +535,10 @@ protected:
     /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
     virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
 
+    /// Override the model's default thinking mode for a tool turn. An explicit
+    /// reasoning effort and per-call overrides (e.g. a retry) take precedence.
+    virtual std::optional<bool> turnThinking(const std::string&) const { return std::nullopt; }
+
     /// What differs from one session to the next (the folder, the date). It goes
     /// after the tool list, so a model server can reuse everything before it.
     virtual std::string getSystemPromptTail() const { return ""; }
