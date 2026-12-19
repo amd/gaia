@@ -6888,10 +6888,11 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             R"({"operation":"controls","query":"Scroll"})";
         resolved["turns"][0][2]["content"] =
             json{{"app", managed ? "app:managedchrome" : "app:calculator"}, {"status", "loading"}}.dump();
-        for (const std::string label : {"Date", "Scroll", "Cancel"}) {
+        for (const std::string label : {"Date", "Scroll", "Cancel", "Departure"}) {
             mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", label}}));
             mock().pushResponse(answerReply("Checked."));
             Turn follow(port_, queryBody((managed ? "resolved-managed-" : "resolved-other-") + label,
+                label == "Departure" ? "Would I save money by leaving on the 22nd instead? Keep the return on the 28th and leave the cheaper option open. Don't book anything." :
                 label == "Cancel" ?
                     "I'm flying Seattle to Vegas, returning January 28. Can you check whether leaving January 22 or 23 is cheaper? "
                     "If the calendar is stuck, check both dates in the flight listings. Leave the cheaper trip open. Don't book anything." :

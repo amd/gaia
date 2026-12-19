@@ -204,6 +204,7 @@ def test_invalid_flight_routes_are_rejected(app, value):
 
 def test_refresh_uses_managed_window_once_per_turn_and_expires_handles(monkeypatch):
     from unittest.mock import Mock
+
     from gaia.computer.errors import Refused
 
     monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
@@ -232,6 +233,7 @@ def test_refresh_uses_managed_window_once_per_turn_and_expires_handles(monkeypat
 @pytest.mark.parametrize("state", ["matching", "changed", "reused", "error"])
 def test_grid_view_offers_one_verified_button_without_clicking(op, state):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows.managed_site import flight_request
 
     session = AppSession(Mock())
@@ -272,6 +274,7 @@ def test_grid_view_offers_one_verified_button_without_clicking(op, state):
 )
 def test_new_dated_search_offers_live_arrows_without_operating_them(case):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows.managed_site import flight_request
 
     session = AppSession(Mock())
@@ -597,6 +600,7 @@ def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
 
 def test_obscured_grid_returns_baggage_dialog_without_clicking(monkeypatch):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.managed_site import flight_request
 
@@ -626,6 +630,7 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     monkeypatch, dated
 ):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.managed_site import flight_request
 
@@ -761,6 +766,7 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
 
 def test_pending_date_lookup_returns_real_arrows_without_polling(monkeypatch):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
 
     monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
@@ -790,6 +796,7 @@ def test_pending_date_lookup_returns_real_arrows_without_polling(monkeypatch):
 
 def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
 
     monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
@@ -832,6 +839,7 @@ def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
 @pytest.mark.parametrize("direction", ["previous", "next"])
 def test_loaded_departure_step_only_offers_verified_return_arrow(scenario, direction):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows.managed_site import flight_request
 
     session = AppSession(Mock())
@@ -881,6 +889,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
     monkeypatch, interrupted, fixed, back_to_start
 ):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.managed_site import ManagedSite, flight_request
 
@@ -1023,6 +1032,7 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     monkeypatch, same_turn, loaded, popup
 ):
     from unittest.mock import Mock
+
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.managed_site import flight_request
 
@@ -1121,6 +1131,40 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     else:
         assert "results" not in result
     assert pc.act.call_count == (2 if popup else 1)
+
+
+@pytest.mark.parametrize(
+    "new_price,expected", [(111, "previous day"), (55, "Leave it open")]
+)
+def test_relative_departure_starts_at_live_listing(new_price, expected):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-01-23 2027-01-28")
+    start = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "dates_iso": ["2027-01-22", "2027-01-28"],
+        "results_status": "loaded",
+        "lowest_listed_round_trip_usd": 58,
+    }
+    request = dict(
+        _turn=2, _keep_cheaper=True, operation="controls", app="app:managedchrome"
+    )
+    session._dispatch = Mock(return_value=dict(flight_search=start))
+    assert "starting trip" in session.dispatch(request, None)["note"]
+    session.turn = 2
+    dates = list(session.flight.dates)
+    current = dict(start, dates_iso=dates, lowest_listed_round_trip_usd=new_price)
+    result = dict(stepped_dates=dates, flight_search=current)
+    session._compare_step(result, None, True)
+    assert result["compared_listings"][0]["dates_iso"] == start["dates_iso"]
+    assert expected in result["note"]
+    session.dispatch(request, None)
+    assert session.grid_baseline is None
 
 
 def test_compare_only_verified_listings_with_matching_stay_length():

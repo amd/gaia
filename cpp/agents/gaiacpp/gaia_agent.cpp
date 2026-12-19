@@ -628,7 +628,8 @@ bool gridViewOnly(const std::string& request) {
 bool flightListingFollowup(const std::string& text) {
     static const std::regex calendar(R"(\bcalendar\b)");
     static const std::regex listings(R"(\b(flight|airfare) listings?\b)");
-    return std::regex_search(text, calendar) && std::regex_search(text, listings);
+    return (std::regex_search(text, calendar) && std::regex_search(text, listings)) ||
+           keepCheaperTripOpen(text);
 }
 
 bool requestedFlightRefresh(const std::string& request) {
@@ -974,7 +975,10 @@ void GaiaAgent::registerTools() {
                     params["_grid_view"] = true;
                 params.erase("_stay_nights");
                 params.erase("_compare_nights");
+                params.erase("_keep_cheaper");
                 if (args.value("app", "") == "app:managedchrome") {
+                    if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
+                        params["_keep_cheaper"] = true;
                     const auto lengths = comparedStayNights(turnRequest());
                     if (!lengths.empty())
                         params["_compare_nights"] = lengths;
@@ -1952,7 +1956,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
                 "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
-                followGrid ? "\nContinue in app:managedchrome. First read the current grid with pc_app controls, query Scroll. While the grid is loading, other queries repeat the same navigation buttons. If prices are pending and the user wants individual listings, click the returned Cancel reference once. Verify the route and dates before comparing listings. Do not launch Chrome again." :
+                followGrid ? "\nContinue in app:managedchrome. Include app in every pc_app call. Read controls with query Scroll once. For a requested comparison, use suggested_click as pc_app arguments to close a loading grid. Compare the live starting trip with the alternative using date arrows. Count relative days from this turn's first listing. Verify the route and dates. Do not launch Chrome again." :
                 flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :

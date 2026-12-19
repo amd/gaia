@@ -442,6 +442,16 @@ static void filterDepartureDays(json& grid, const std::string& request) {
     grid["lowest_by_length"] = std::move(lowest);
 }
 
+bool keepCheaperTripOpen(const std::string& request) {
+    if (request.empty() || request.size() > 512) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex travel(R"(\b(leaving|departing|departures?|flying|fly|returning|fares?|flights?|round trip)\b)");
+    static const std::regex display(R"(\b((leave|keep) (the |whichever (is )?)?(cheaper|less expensive)( (one|option|trip|flight|itinerary|dates?))? open|open the (cheaper|less expensive) (one|option|trip|flight|itinerary))\b)");
+    static const std::regex conflict(R"(\b((don't|dont|do not|never|without|not) +(leave|keep|open|close|dismiss|click|change|select|touch)\w*|read[- ]only|grid only|calendar only|(grid|calendar) open|scroll)\b)");
+    return std::regex_search(text, travel) && std::regex_search(text, display) &&
+           !std::regex_search(text, conflict);
+}
+
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;
@@ -492,9 +502,9 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         const auto text = detail::lowerAscii(request);
         const bool comparison = text.find("compare") != std::string::npos ||
             (text.find("check") != std::string::npos && text.find("cheaper") != std::string::npos);
-        if (comparison && text.find("listing") != std::string::npos &&
+        if (keepCheaperTripOpen(request) || (comparison && text.find("listing") != std::string::npos &&
             (text.find("grid") != std::string::npos || text.find("calendar") != std::string::npos) &&
-            text.find("scroll") == std::string::npos && text.find("leave the grid open") == std::string::npos) {
+            text.find("scroll") == std::string::npos && text.find("leave the grid open") == std::string::npos)) {
             json cancel;
             for (const auto& row : result.at("results")) {
                 if (!row.contains("address") || !row.at("address").is_string() ||
@@ -506,8 +516,11 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
                 cancel.contains("actions") && cancel.at("actions") == json::array({"click"})) {
                 result["results"] = json::array({cancel});
                 result["total"] = 1;
-                result["note"] = "No grid fares. To compare the requested listings, click this Cancel reference once. "
-                                 "Do not repeat controls. If asked to keep the grid open, stop instead.";
+                result["note"] = "No grid fares. Cancel closes the grid without changing dates. "
+                                 "To compare listings use the suggested click once. Do not repeat controls. "
+                                 "If asked to keep the grid open, stop instead.";
+                result["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"},
+                                             {"control", cancel.at("address")}};
             }
         }
     }

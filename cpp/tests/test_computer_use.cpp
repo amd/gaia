@@ -659,6 +659,9 @@ TEST(ComputerUseAgentTest, PendingGridExplainsHowToReachRequestedListings) {
     filterDesktopObservation(read, page, false, false, "If the grid stalls, compare flight listings.");
     EXPECT_NE(page.at("note").get<std::string>().find("Cancel"), std::string::npos);
     EXPECT_EQ(page.at("results")[0]["address"], "Cancel [0123456789ab]");
+    const json expected = {{"operation", "click"}, {"app", "app:managedchrome"},
+                           {"control", "Cancel [0123456789ab]"}};
+    EXPECT_EQ(page.at("suggested_click"), expected);
     EXPECT_EQ(page.at("results").size(), 1);
     const std::string ask = "Which is cheaper? If the calendar is stuck, check both dates in the flight listings.";
     page = original;
@@ -669,9 +672,22 @@ TEST(ComputerUseAgentTest, PendingGridExplainsHowToReachRequestedListings) {
     page["results"].push_back(original.at("results")[1]);
     filterDesktopObservation(read, page, false, false, ask);
     EXPECT_FALSE(page.contains("note"));
+    EXPECT_FALSE(page.contains("suggested_click"));
     page = original;
     filterDesktopObservation(read, page, false, false, ask + " Leave the grid open.");
     EXPECT_EQ(page, original);
+    const std::string natural = "Would I save money by leaving on the 22nd instead? Keep the return on the 28th and leave the cheaper option open. Don't book anything.";
+    filterDesktopObservation(read, page, false, false, natural);
+    EXPECT_EQ(page.at("total"), 1);
+    EXPECT_EQ(page.at("results")[0], original.at("results")[1]);
+    EXPECT_TRUE(keepCheaperTripOpen("Compare departures and keep the cheaper one open."));
+    EXPECT_FALSE(keepCheaperTripOpen("Compare hotels and leave the cheaper option open."));
+    EXPECT_FALSE(keepCheaperTripOpen("Compare fares but do not open the cheaper flight."));
+    for (const auto* limit : {" Leave the calendar open.", " Don't change dates.", " Read-only."}) {
+        page = original;
+        filterDesktopObservation(read, page, false, false, natural + limit);
+        EXPECT_EQ(page, original);
+    }
 }
 
 TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {

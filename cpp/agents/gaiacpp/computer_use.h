@@ -80,6 +80,9 @@ std::vector<int> comparedStayNights(const std::string& request);
 /// Read date controls with the initial listing. Does not choose or click one.
 bool offerDayArrows(const json& args, const std::string& request);
 
+/// The user wants the cheaper itinerary displayed, even if the grid stalls.
+bool keepCheaperTripOpen(const std::string& request);
+
 /// Limit the model's observations to requested actions. Returns true for a restricted result.
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request = {});

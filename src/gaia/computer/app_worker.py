@@ -172,8 +172,8 @@ class AppSession:
                 f"Use the returned {label} directly to restore the requested stay length."
             )
 
-    def _compare_step(self, result, nights):
-        """Pair the dismissed grid's listing with a verified alternative this turn."""
+    def _compare_step(self, result, nights, keep_cheaper=False):
+        """Pair this turn's starting listing with a verified alternative."""
         start = self.grid_baseline
         current = result.get("flight_search") or {}
         if not (
@@ -206,6 +206,25 @@ class AppSession:
             "first use controls query arrow and verify the dates after changing. "
             "Report both listed prices and distinguish any lower advertised price."
         )
+        if keep_cheaper and start["dates_iso"][1] == current["dates_iso"][1]:
+            first = start["lowest_listed_round_trip_usd"]
+            second = current["lowest_listed_round_trip_usd"]
+            if first < second:
+                direction = (
+                    "previous"
+                    if start["dates_iso"][0] < current["dates_iso"][0]
+                    else "next"
+                )
+                result["note"] = (
+                    f"The first listing was cheaper. Restore {start['dates_iso'][0]} "
+                    f"using controls query arrow then Departure {direction} day arrow. "
+                    "Verify the restored dates and fare. Do not explore more dates."
+                )
+            else:
+                result["note"] = (
+                    "The current listing costs no more than the first. Leave it open. "
+                    "Report both listed prices now and distinguish any lower advertised price."
+                )
         self.grid_baseline = None
 
     def _refresh_step(self, result, approval, nights=None):
@@ -310,9 +329,32 @@ class AppSession:
                 result["window_cleanup_error"] = str(exc)
 
     def dispatch(self, request, approval, *, grid_click=None, fresh_window=False):
+        first_read = (
+            request.get("_keep_cheaper")
+            and request.get("_turn") is not None
+            and request["_turn"] != self.turn
+            and request.get("operation") == "controls"
+            and request.get("app") == "app:managedchrome"
+        )
         result = self._dispatch(
             request, approval, grid_click=grid_click, fresh_window=fresh_window
         )
+        # Relative dates refer to the visible trip now, even when an older
+        # search in the conversation used a different departure.
+        if first_read and self.flight and not result.get("calendar"):
+            search = result.get("flight_search")
+            if (
+                self.flight.matches_route(search)
+                and search.get("results_status") == "loaded"
+                and search.get("lowest_listed_round_trip_usd")
+                and len(search.get("dates_iso") or ()) == 2
+                and not result.get("status")
+            ):
+                self.grid_baseline = search
+                result["note"] = (
+                    "Use these live dates as the starting trip for this request. "
+                    "Apply any relative change once from these dates, not earlier chat dates."
+                )
         grid = request.get("_grid_view")
         arrows = request.get("_day_arrows") and request.get("operation") == "open"
         if (
@@ -898,7 +940,9 @@ class AppSession:
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
             if result.get("stepped_dates"):
                 self._refresh_step(result, approval, request.get("_stay_nights"))
-                self._compare_step(result, request.get("_stay_nights"))
+                self._compare_step(
+                    result, request.get("_stay_nights"), request.get("_keep_cheaper")
+                )
             closing = control.startswith("Cancel [")
             if closing and self.flight and result.get("bags_dialog"):
                 try:
