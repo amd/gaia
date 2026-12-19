@@ -1208,10 +1208,28 @@ class WindowProvider(Provider):
         """A JPEG of one window, at most 1280 px wide, even when it is covered."""
         from PIL import Image
 
+        image, _ = self.capture_frame(address)
+        if image.width > CAPTURE_MAX_WIDTH:
+            image = image.resize(
+                (
+                    CAPTURE_MAX_WIDTH,
+                    round(image.height * CAPTURE_MAX_WIDTH / image.width),
+                ),
+                Image.Resampling.BILINEAR,
+                reducing_gap=2.0,
+            )
+        out = io.BytesIO()
+        image.save(out, "JPEG", quality=80)
+        return out.getvalue()
+
+    def capture_frame(self, address: str):
+        """Return native pixels and their screen origin for local visual matching."""
+        from PIL import Image
+
         hwnd = _hwnd_of(address)
         api = _api()
 
-        def grab() -> Tuple[int, int, bytes]:
+        def grab():
             if not api.IsWindow(hwnd):
                 raise NotFound(address, "The window may have closed.")
             if api.IsIconic(hwnd):
@@ -1244,23 +1262,16 @@ class WindowProvider(Provider):
                 buf = ctypes.create_string_buffer(width * height * 4)
                 if not api.GetDIBits(mem, bmp, 0, height, buf, ctypes.byref(bi), 0):
                     raise ComputerError(f"Reading the capture of {address} failed.")
-                return width, height, buf.raw
+                return width, height, buf.raw, (left, top)
             finally:
                 api.DeleteObject(bmp)
                 api.DeleteDC(mem)
                 api.ReleaseDC(hwnd, hdc)
 
-        width, height, raw = _bounded(grab, RESTORE_PASS_TIMEOUT, "Capturing a window")
+        width, height, raw, origin = _bounded(
+            grab, RESTORE_PASS_TIMEOUT, "Capturing a window"
+        )
         image = Image.frombuffer("RGB", (width, height), raw, "raw", "BGRX", 0, 1)
-        if image.width > CAPTURE_MAX_WIDTH:
-            image = image.resize(
-                (
-                    CAPTURE_MAX_WIDTH,
-                    round(image.height * CAPTURE_MAX_WIDTH / image.width),
-                ),
-                Image.Resampling.BILINEAR,
-                reducing_gap=2.0,
-            )
         extrema = image.getextrema()
         if all(lo == hi for lo, hi in extrema) or all(hi < 8 for _, hi in extrema):
             controllable = self._read(
@@ -1275,9 +1286,7 @@ class WindowProvider(Provider):
                 f"The capture of {address} came back blank: {reason}. Use pc_find with "
                 "kind 'control' to read its controls as text instead."
             )
-        out = io.BytesIO()
-        image.save(out, "JPEG", quality=80)
-        return out.getvalue()
+        return image, origin
 
     # -- layout --------------------------------------------------------------
 

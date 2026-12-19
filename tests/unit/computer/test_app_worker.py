@@ -593,3 +593,91 @@ def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
     assert button["address"].startswith(full[:64] + " [")
     assert button["name"] == full
     assert button["actions"] == ["click"]
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, interrupted):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import ManagedSite, flight_request
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.controls = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-28")
+    session.site = ManagedSite(session.flight.url)
+    session.site.process = Mock()
+    session.site.process.poll.return_value = None
+    session.apps.add("app:managedchrome")
+    session.listed["arrow"] = (
+        "app:managedchrome",
+        "managedchrome",
+        ["click"],
+        "raw",
+        None,
+    )
+    pc.act.return_value = {
+        "confirmed": True,
+        "stepped_dates": ["2027-01-23", "2027-01-28"],
+        "flight_search": {
+            "from": "Seattle SEA",
+            "to": "Las Vegas LAS",
+            "trip": "Round trip",
+            "results_status": "error",
+        },
+    }
+
+    session.site.hwnd = 71
+    session.site.process.pid = 12
+    session.controls.win.pid.return_value = 12
+    session.controls.document_empty = session.controls.calendar_pending = False
+    session.controls.calendar = session.controls.date_picker = None
+    session.controls.flight_search = dict(
+        pc.act.return_value["flight_search"],
+        results_status="loaded",
+        dates_iso=["2027-01-23", "2027-01-28"],
+        lowest_listed_round_trip_usd=111,
+    )
+    # A cold Chrome document appears after the ordinary read deadline.
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 3.1, 3.2]
+    monkeypatch.setattr(app_worker, "time", clock)
+
+    def find(*args, **kwargs):
+        session.controls.document_empty = pc.find.call_count == 1
+        return {"results": []}
+
+    pc.find.side_effect = find
+    launch = Mock()
+    monkeypatch.setattr(session, "_open_site", launch)
+    value = "SEA to LAS 2027-01-23 2027-01-28"
+    for wrong in (value, value.replace("23", "24"), value.replace("LAS", "LAX")):
+        with pytest.raises(ComputerError, match="different managed site"):
+            session.dispatch(
+                dict(operation="open", query="Google Flights", value=wrong), None
+            )
+    if interrupted:
+        session.controls.input_guard.begin.side_effect = app_worker.Refused(
+            "User resumed"
+        )
+    result = session.dispatch(
+        dict(operation="click", app="app:managedchrome", control="arrow"),
+        PersonApproval("test"),
+    )
+    pc.act.assert_called_once()
+    assert not session.retry_dates
+    if interrupted:
+        launch.assert_not_called()
+        assert result["observation_error"] == "User resumed"
+        assert "lowest_listed_round_trip_usd" not in result["flight_search"]
+    else:
+        launch.assert_called_once()
+        assert pc.find.call_count == 2
+        assert launch.call_args.args[0].url == flight_request(value).url
+        assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
+        assert not session.listed and not session.verify_dates

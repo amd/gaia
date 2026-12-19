@@ -502,6 +502,34 @@ def flight_search(rows):
     return route
 
 
+def day_step_effect(step, search):
+    """A failed refresh may remove the year-bearing tracking control."""
+    if step.matches(search):
+        return {
+            "confirmed": True,
+            "flight_search": search,
+            "stepped_dates": list(step.after),
+        }
+    if (
+        not search
+        or search.get("dates_iso")
+        or search.get("results_status") != "error"
+        or search.get("trip") != "Round trip"
+        or (search.get("from"), search.get("to")) != step.route
+    ):
+        return None
+    for key, day in zip(("departure", "return"), map(date.fromisoformat, step.after)):
+        if search.get(key) != f"{_WEEKDAYS[day.weekday()]}, {_short_date(day)}":
+            return None
+    # These dates come from the verified starting pair and one day step.
+    # Keep them separate from dates independently read from the results.
+    return {
+        "confirmed": True,
+        "flight_search": search,
+        "stepped_dates": list(step.after),
+    }
+
+
 def picker_done_effect(label, rows):
     """Verify the picker closed and both dates match its full confirmation label."""
     if date_picker(rows) or any(item.name == label for item, _ in rows):

@@ -50,6 +50,7 @@ from typing import (
     Tuple,
 )
 
+from gaia.computer.providers.windows.date_arrows import DayStep
 from gaia.computer.errors import (
     AppNotGranted,
     ComputerError,
@@ -254,6 +255,8 @@ class Identity:
     class_name: str = ""
     #: The field holds text that typing would replace.
     has_text: bool = False
+    # Verified route, original dates and expected dates for a visual day step.
+    date_step: Optional[DayStep] = None
 
     @property
     def role(self) -> str:
@@ -261,6 +264,8 @@ class Identity:
 
     @property
     def actions(self) -> List[str]:
+        if self.date_step:
+            return ["click"]
         actions = actions_for(
             self.patterns, read_only=self.read_only, focusable=self.focusable
         )
@@ -1130,6 +1135,7 @@ def _pointer_intent(action, target):
     if action in {"click", "press", "select"}:
         known = {
             "date grid": "Open date grid",
+            "done": "Confirm dates",
             "price graph": "View prices",
             "departure": "Departure",
             "return": "Return",
@@ -1139,6 +1145,10 @@ def _pointer_intent(action, target):
             "next": "Next",
             "back": "Back",
         }
+        if target.name.startswith("Done. Search for round trip flights"):
+            return "Confirm dates"
+        if getattr(target, "date_step", ()):
+            return target.name.removesuffix(" arrow")
         label = known.get(target.name.casefold())
         if label:
             return label
@@ -1756,12 +1766,12 @@ class ControlProvider(Provider):
 
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
         chromium = info.class_name.startswith("Chrome_WidgetWin")
-        gen, rows = self._com(lambda ui: self._list(ui, info))
+        gen, rows = self._com(lambda ui: self._list(ui, info, words))
         for delay in REREAD_DELAYS:
             if len(rows) >= 5 or not (chromium or not rows):
                 break
             time.sleep(delay)
-            gen, rows = self._com(lambda ui: self._list(ui, info))
+            gen, rows = self._com(lambda ui: self._list(ui, info, words))
         if info.app == "managedchrome":
             from gaia.computer.providers.windows.managed_site import (
                 calendar_prices,
@@ -1811,7 +1821,12 @@ class ControlProvider(Provider):
                     }
                 ):
                     continue
-            elif not matches_words(words, ident.name, ident.role, ident.automation_id):
+            elif not matches_words(
+                words,
+                ident.name,
+                ident.role,
+                "date arrows" if ident.date_step else ident.automation_id,
+            ):
                 continue
             out.append(
                 Resource(
@@ -1827,7 +1842,72 @@ class ControlProvider(Provider):
             )
         return out
 
-    def _list(self, ui: _Uia, info: WindowInfo):
+    def _day_buttons(self, hwnd, rows):
+        """Locate unlabeled day controls only in an owned, dated search."""
+        from gaia.computer.providers.windows.date_arrows import (
+            day_arrows,
+            shifted_dates,
+        )
+        from gaia.computer.providers.windows.managed_site import (
+            date_picker,
+            flight_search,
+        )
+        from gaia.computer.providers.windows.windows import WindowProvider
+
+        if not self.managed_site or not self.managed_site.owns(
+            hwnd, self.win.pid(hwnd)
+        ):
+            return []
+        if date_picker(rows) or any(i.name in {"Dates", "Cancel"} for i, _ in rows):
+            return []
+        search = flight_search(rows)
+        if (
+            not search
+            or not search.get("dates_iso")
+            or search.get("trip") != "Round trip"
+        ):
+            return []
+        fields = ("Departure", "Return")
+        edits = [
+            [
+                i
+                for i, state in rows
+                if i.control_type == EDIT
+                and i.name == name
+                and not state.get("offscreen")
+                and state.get("enabled", True)
+            ]
+            for name in fields
+        ]
+        if any(len(matches) != 1 for matches in edits):
+            return []
+        image, origin = WindowProvider().capture_frame(f"window:{hwnd}")
+        buttons = []
+        for field, (edit,) in enumerate(edits):
+            pair = day_arrows(image, origin, edit.rect)
+            if not pair:
+                continue
+            for step, rect in zip((-1, 1), pair):
+                dates = search["dates_iso"]
+                target = shifted_dates(dates, field, step)
+                if not target:
+                    continue
+                direction = "previous" if step < 0 else "next"
+                key = (search["from"], search["to"], *dates, *target)
+                buttons.append(
+                    Identity(
+                        control_type=BUTTON,
+                        rect=rect,
+                        name=f"{fields[field]} {direction} day arrow",
+                        automation_id="visual-day:" + "|".join(key),
+                        date_step=DayStep(
+                            (search["from"], search["to"]), tuple(dates), target
+                        ),
+                    )
+                )
+        return buttons
+
+    def _list(self, ui: _Uia, info: WindowInfo, words=()):
         rows = []
         for ident, state, el in ui.walk(
             info.hwnd,
@@ -1839,6 +1919,15 @@ class ControlProvider(Provider):
             rows.append((ident, state, el))
             if len(rows) >= MAX_CONTROLS_PER_WINDOW:
                 break
+        if info.app == "managedchrome" and any(
+            word.lower() in {"arrow", "arrows", "next", "previous", "earlier", "later"}
+            for word in words
+        ):
+            visible = [(i, state) for i, state, _ in rows if not state.get("offscreen")]
+            rows.extend(
+                (button, {"enabled": True}, None)
+                for button in self._day_buttons(info.hwnd, visible)
+            )
         gen, numbers = self._table.register(
             info.hwnd, info.pid, info.class_name, [r[0] for r in rows]
         )
@@ -1875,6 +1964,18 @@ class ControlProvider(Provider):
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.date_step:
+            rows = [
+                (i, state)
+                for i, state, _ in ui.walk(hwnd, listing=True, document=True)
+                if not state.get("offscreen") and i.name
+            ]
+            for candidate in self._day_buttons(hwnd, rows):
+                if candidate == ident:
+                    return None, candidate, {"enabled": True}
+            raise NotFound(
+                ident.name, "The date arrow or search changed. Read the controls again."
+            )
         live_gen, elements = ui.live.get(hwnd, (0, {}))
         el = elements.get(n) if live_gen == gen else None
         if el is not None:
@@ -2210,6 +2311,10 @@ class ControlProvider(Provider):
                     "The control is scrolled out of view; scroll it into view first."
                 )
             x, y = found.centre()
+            if found.date_step:
+                # _locate re-matched the visible pixels, field and exact dates.
+                # The final window and foreground checks still run in win.click.
+                return x, y, state
             hit = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
             # Some Windows hosts return the desktop for every point. Never
             # override a different control or a real obstruction reported by UIA.
@@ -2246,6 +2351,7 @@ class ControlProvider(Provider):
             calendar_effect,
             calendar_prices,
             date_picker,
+            day_step_effect,
             flight_dialog_effect,
             picker_done_effect,
             flight_search,
@@ -2258,7 +2364,19 @@ class ControlProvider(Provider):
                 if not props.get("offscreen") and item.name
             ]
             if closing_picker:
-                return [], picker_done_effect(ident.name, rows)
+                result = picker_done_effect(ident.name, rows)
+                if result:
+                    try:
+                        arrows = self._day_buttons(hwnd, rows)
+                    except ComputerError as exc:
+                        result["observation_error"] = str(exc)
+                    else:
+                        if arrows:
+                            result["visual_arrows"] = [a.name for a in arrows]
+                            result["note"] = (
+                                "Verified these arrows visually. Report them now. To change a date, find controls with query arrow."
+                            )
+                return [], result
             return [item.name for item, _ in rows], (
                 date_picker(rows) if opening_picker else flight_search(rows)
             )
@@ -2296,6 +2414,7 @@ class ControlProvider(Provider):
         calendar_action = managed and (
             opening_picker
             or closing_picker
+            or ident.date_step
             or previous_axis
             or prior_search
             or ident.name == "Date grid"
@@ -2347,6 +2466,13 @@ class ControlProvider(Provider):
                 except NotFound:
                     # Chrome replaced the document while we were observing it.
                     # Refresh only the read, never send the click twice.
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if ident.date_step:
+                    effect = day_step_effect(ident.date_step, search)
+                    if effect and search.get("results_status"):
+                        return effect
                     if time.monotonic() >= deadline:
                         break
                     continue

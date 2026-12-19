@@ -9,7 +9,7 @@ import secrets
 import sys
 import time
 
-from gaia.computer.errors import ComputerError, NotFound, Refused
+from gaia.computer.errors import Cancelled, ComputerError, NotFound, Refused
 from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
@@ -34,6 +34,7 @@ class AppSession:
         self.turn = None
         self.grid_retry = False
         self.initial_dates = ()
+        self.retry_dates = ()
         if (
             sys.platform == "win32"
             and not simulated()
@@ -90,7 +91,65 @@ class AppSession:
                     "Chrome opened but Windows could not bring it to the front."
                 )
 
-    def dispatch(self, request, approval, *, settle_grid=False):
+    def _refresh_step(self, result, approval):
+        """Read one fresh listing for a verified day step, without replaying input."""
+        dates = tuple(result.get("stepped_dates") or ())
+        search = result.get("flight_search") or {}
+        if not (
+            dates
+            and self.flight
+            and self.flight.matches_route(search)
+            and search.get("results_status") == "error"
+            and not self.verify_dates
+            and dates != self.flight.dates
+            and not os.getenv("GAIA_MANAGED_SITE_URL")
+        ):
+            return
+        value = " ".join((" to ".join(self.flight.codes), *dates))
+        result["flight_search"] = {k: v for k, v in search.items() if k != "note"}
+        result["note"] = (
+            "Dates changed. No verified fare after refresh. Stop without another click or search."
+        )
+        try:
+            if self.controls.input_guard:
+                self.controls.input_guard.begin()()
+            if not self.site.owns(
+                self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+            ):
+                raise Refused("The managed window changed before the refresh.")
+            self.retry_dates = dates
+            self.dispatch(
+                {"operation": "open", "query": "Google Flights", "value": value},
+                approval,
+            )
+            page = self.dispatch(
+                {
+                    "operation": "controls",
+                    "app": "app:managedchrome",
+                    "query": "flight_search",
+                },
+                approval,
+                fresh_window=True,
+            )
+        except Cancelled:
+            raise
+        except ComputerError as exc:
+            result["observation_error"] = str(exc)
+            if self.verify_dates and self.flight.dates == dates and self.site.hwnd:
+                result["note"] = (
+                    "The new page could not be verified. Read flight_search once without another click or search. Do not use the previous price."
+                )
+            return
+        finally:
+            self.retry_dates = ()
+        fresh = page.get("flight_search")
+        if self.flight.matches(fresh) and fresh.get("results_status") == "loaded":
+            result["flight_search"] = fresh
+            result["note"] = (
+                "The original listings failed. One fresh search verified the new dates and fares. Report now."
+            )
+
+    def dispatch(self, request, approval, *, settle_grid=False, fresh_window=False):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
@@ -117,7 +176,7 @@ class AppSession:
                 if self.site.process and self.site.process.poll() is None:
                     if not (
                         self.flight
-                        and not self.flight.dates
+                        and (not self.flight.dates or flight.dates == self.retry_dates)
                         and flight.dates
                         and self.flight.codes == flight.codes
                     ):
@@ -127,6 +186,7 @@ class AppSession:
                     replacement = ManagedSite(url)
                     self._open_site(replacement)
                     self.site = self.controls.managed_site = replacement
+                    self.retry_dates = ()
                     self.grid_retry = (
                         bool(self.pending_shifts) and flight.dates == self.initial_dates
                     )
@@ -258,7 +318,10 @@ class AppSession:
                 term = query if simulated() else f"{owner} {query}"
                 managed = owner == "managedchrome"
                 # Retry only reads while a newly opened document is populating.
-                deadline = time.monotonic() + (2.5 if managed and not offset else 0)
+                # An immediate read after launching Chrome has no intervening
+                # model turn for the new accessibility tree to populate.
+                budget = 7.0 if fresh_window else 2.5
+                deadline = time.monotonic() + (budget if managed and not offset else 0)
                 pending_listing = None
                 grid_delays = iter((0.4, 0.65) if settle_grid else ())
                 while True:
@@ -435,6 +498,15 @@ class AppSession:
                                     "Showing the visible calendar instead of a long control list. Narrow the query for a specific control."
                                 )
                             break
+                        # flight_search is a structured summary, never a literal
+                        # control name. A populated summary completes the read.
+                        if (
+                            managed
+                            and query == "flight_search"
+                            and page.get("flight_search", {}).get("results_status")
+                            in ("loaded", "error")
+                        ):
+                            break
                         if page["results"] or time.monotonic() >= deadline:
                             break
                     time.sleep(0.15)
@@ -546,6 +618,8 @@ class AppSession:
             self.pc.clear_approvals()
 
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
+            if result.get("stepped_dates"):
+                self._refresh_step(result, approval)
             if result.get("calendar"):
                 self.pending_shifts.clear()
                 self.grid_retry = False
