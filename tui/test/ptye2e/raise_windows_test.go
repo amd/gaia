@@ -560,7 +560,7 @@ func TestTheTerminalAppUnderGAIARefusesByWhoStartedIt(t *testing.T) {
 	}
 	for name, parent := range map[string]string{
 		"the native agent":            "gaiacpp.exe",
-		"the desktop app":             "GAIA Agent UI.exe",
+		"the desktop app":             "gaia-ui.exe",
 		"the desktop app's dev build": filepath.Join("gaia", "apps", "webui", "node_modules", "electron", "dist", "electron.exe"),
 		// The chain is cut above the app; Git Bash's own list and the job still lead to the agent.
 		"the native agent, through Git Bash": "gaiacpp.exe|bash",

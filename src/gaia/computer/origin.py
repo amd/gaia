@@ -36,6 +36,7 @@ AGENT_PROCESS_NAMES = (
     "gaia",
     "gaia-cli",
     "gaia-mcp",
+    "gaia-ui",
     "gaia agent ui",
 )
 

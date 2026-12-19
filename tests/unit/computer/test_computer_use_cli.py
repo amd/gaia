@@ -167,6 +167,7 @@ def test_enable_refuses_with_the_agent_shell_marker(monkeypatch, capsys):
         Process("gaiacpp.exe", None),
         Process("gaia-agent.exe", ["gaia-agent.exe"]),
         Process("GAIA Agent UI.exe", None),
+        Process("gaia-ui.exe", None),
         Process("gaia-cli.exe", ["gaia-cli.exe"]),
         Process("gaia.exe", ["gaia.exe", "chat", "--ui"]),
         Process("python.exe", ["python.exe", "-m", "gaia.ui.server"]),
@@ -299,7 +300,7 @@ GAIA_STARTS = {
     "the desktop app's terminal panel": [
         Process("gaia.exe", ["gaia"] + ENABLE),
         PWSH,
-        Process("GAIA Agent UI.exe", None),
+        Process("gaia-ui.exe", None),
         EXPLORER,
     ],
     "the desktop app's dev build": [

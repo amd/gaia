@@ -32,6 +32,7 @@ var agentProcessNames = []string{
 	"gaia",
 	"gaia-cli",
 	"gaia-mcp",
+	"gaia-ui",
 	"gaia agent ui",
 }
 

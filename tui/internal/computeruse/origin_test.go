@@ -51,6 +51,7 @@ func TestGAIAAmongTheProcessesThatStartedItRefusesAtAnyDepth(t *testing.T) {
 		{Name: "gaiacpp.exe"},
 		{Name: "gaia-agent.exe"},
 		{Name: "GAIA Agent UI.exe"},
+		{Name: "gaia-ui.exe"},
 		{Name: "gaia-cli.exe"},
 		{Name: "gaia.exe"},
 		{Name: "electron.exe", Command: `"C:\src\gaia\apps\webui\node_modules\electron\dist\electron.exe" .`},
@@ -100,7 +101,8 @@ func TestEveryWayAPersonStartsTheTerminalAppMayRaise(t *testing.T) {
 func TestTheSameShellsUnderGAIAAreRefused(t *testing.T) {
 	explorer := Process{Name: "explorer.exe"}
 	for name, chain := range map[string][]Process{
-		"the desktop app's terminal panel": {{Name: "pwsh.exe"}, {Name: "GAIA Agent UI.exe"}, explorer},
+		"the desktop app's terminal panel": {{Name: "pwsh.exe"}, {Name: "gaia-ui.exe"}, explorer},
+		"an older desktop app's panel":     {{Name: "pwsh.exe"}, {Name: "GAIA Agent UI.exe"}, explorer},
 		"the desktop app's dev build": {{Name: "pwsh.exe"},
 			{Name: "electron.exe", Command: `"C:\src\gaia\src\gaia\apps\webui\node_modules\electron\dist\electron.exe" .`}, explorer},
 		"the native agent's shell":        {{Name: "bash.exe"}, {Name: "gaiacpp.exe"}, {Name: "gaia-cli.exe"}, {Name: "pwsh.exe"}, explorer},
