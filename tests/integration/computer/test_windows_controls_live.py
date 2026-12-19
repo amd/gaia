@@ -6,7 +6,8 @@
 Skipped unless on Windows with ``GAIA_COMPUTER_LIVE=1``. Each app is tested
 only when it is not already running, so the user's own windows are never
 touched: the tests launch their own Calculator, Notepad (on a temporary file)
-and Settings, act only on those, and close them afterwards. Settings is only
+and Settings, act only on those, and close them afterwards. The calendar test
+uses a dedicated Chrome profile with a local HTML fixture. Settings is only
 navigated; no setting is changed. Output names apps and timings, never window
 titles or document text.
 """
@@ -123,6 +124,133 @@ def _close(provider, hwnd):
     while time.monotonic() < deadline and win.is_window(hwnd):
         time.sleep(0.1)
     assert not win.is_window(hwnd), "a window this test opened did not close"
+
+
+@pytest.mark.parametrize(
+    "dismiss,dates",
+    [
+        ("Close", "Jan 23 to Jan 28"),
+        ("Date grid", "Jan 18 to Jan 25"),
+        ("Close dialog", "Jan 24 to Jan 31"),
+        ("Cancel", "Jan 21 to Jan 29"),
+    ],
+)
+def test_chrome_loaded_grid_preview_and_cancel(tmp_path, monkeypatch, dismiss, dates):
+    """Exercise real Windows UIA and pointer input without depending on fare service uptime."""
+    from gaia.computer.app_worker import AppSession
+    from gaia.computer.factory import build
+    from gaia.computer.providers.windows import managed_site
+
+    fixture = tmp_path / "grid.html"
+    fixture.write_text(
+        """<!doctype html><title>GAIA test calendar</title>
+        <style>body{font:18px system-ui}button{padding:10px}
+        #cells{display:grid;grid-template-columns:repeat(7,64px)}</style>
+        <main><h1>GAIA test calendar · sample prices</h1>
+          <select aria-label="Change ticket type. Round trip"><option>Round trip</option></select>
+          <select aria-label="Where from? Seattle SEA"><option>Seattle</option></select>
+          <select aria-label="Where to? Las Vegas LAS"><option>Las Vegas</option></select>
+          <p><input aria-label="Departure" value="Fri, Jan 22">
+          <input aria-label="Return" value="Thu, Jan 28"></p>
+          <p>Track prices from Seattle to Las Vegas departing 2027-01-22 and returning 2027-01-28</p>
+          <a href="#fare" aria-label="From 58 US dollars round trip total.">Round trip $58</a>
+          <button onclick="grid.showModal()">Date grid</button>
+        </main>
+        <dialog id="grid"><h2>Dates</h2><p>GAIA test calendar</p><div id="cells"></div>
+          <button onclick="grid.close()">Cancel</button>
+          <button onclick="document.body.textContent='Unexpected apply'">OK</button>
+        </dialog>
+        <script>
+        // A keyboard action or UIA Invoke alone must not pass a pointer test.
+        let down, selected;
+        document.addEventListener('pointerdown', e => {
+          down = e.isTrusted && e.pointerType === 'mouse' && e.button === 0 && e.target;
+        }, true);
+        document.addEventListener('click', e => {
+          if (!e.isTrusted || down !== e.target) e.stopImmediatePropagation();
+          down = null;
+        }, true);
+        for (let end=25;end<=31;end++) for(let start=18;start<=24;start++){
+          const cell=document.createElement('button');
+          const original=start===22 && end===28;
+          cell.textContent=original?'$58':'$111';
+          cell.ariaLabel=cell.textContent+', Jan '+start+' to Jan '+end;
+          cell.onclick=()=>{
+            if(selected) selected.ariaLabel=selected.ariaLabel.replace(', selected','');
+            selected=cell;
+            cell.ariaLabel+=', selected';
+          };
+          cells.append(cell);
+          if(original) {
+            selected=cell;
+            cell.ariaLabel+=', selected';
+          }
+        }
+        </script>""",
+        encoding="utf-8",
+    )
+    launch = managed_site.launch_chrome
+
+    def open_fixture(args, **kwargs):
+        assert args[-1].startswith("--app=https://www.google.com/travel/flights?")
+        return launch([*args[:-1], "--app=" + fixture.as_uri()], **kwargs)
+
+    monkeypatch.setattr(managed_site, "launch_chrome", open_fixture)
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    session = AppSession(build(_gate(), apps_only=True))
+    approval = PersonApproval("test")
+
+    def click(query, label, turn):
+        params = {"app": "app:managedchrome", "_turn": turn}
+        page = session.dispatch(
+            {**params, "operation": "controls", "query": query}, approval
+        )
+        (row,) = page["results"]
+        assert row["address"].startswith(label + " [") and "click" in row["actions"]
+        return session.dispatch(
+            {**params, "operation": "click", "control": row["address"]}, approval
+        )
+
+    try:
+        session.dispatch(
+            {
+                "operation": "open",
+                "query": "Google Flights",
+                "value": "SEA to LAS 2027-01-22 2027-01-28",
+                "_turn": 1,
+            },
+            approval,
+        )
+        opened = click("Date grid", "Date grid", 1)
+        assert opened["calendar"]["visible_pairs"] == 49
+        assert opened["calendar"]["selected"] == "Jan 22 to Jan 28"
+        preview = click(dates, "$111, " + dates, 2)
+        assert preview["confirmed"] and not preview["applied"]
+        assert preview["selected"] == "$111, " + dates
+        closed = click(dismiss, "Cancel", 3)
+        assert closed["confirmed"]
+        listing = session.dispatch(
+            {
+                "operation": "controls",
+                "query": "flight_search",
+                "app": "app:managedchrome",
+            },
+            approval,
+        )["flight_search"]
+        assert listing["dates_iso"] == ["2027-01-22", "2027-01-28"]
+        assert listing["lowest_listed_round_trip_usd"] == 58
+    finally:
+        try:
+            site = session.site
+            if (
+                site
+                and site.hwnd
+                and site.owns(site.hwnd, session.controls.win.pid(site.hwnd))
+            ):
+                _close(session.controls, site.hwnd)
+        finally:
+            session.pc.close()
 
 
 @pytest.fixture(scope="module")
