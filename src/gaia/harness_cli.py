@@ -74,6 +74,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--use-claude": "gaiacpp names it only to refuse it",
     "--claude-model": "gaiacpp names it only to refuse it",
     "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
+    "--computer-use": "its changes need a person to approve them; the apps set it",
 }
 
 
