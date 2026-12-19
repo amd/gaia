@@ -45,6 +45,9 @@ public:
         bool learnedSkills = true;
         // The tools to review, dismiss and undo skill corrections suggested while idle. Off unless asked for.
         bool learning = false;
+        // update_plan: the step list an app draws over a multi-step task. Only the apps show one,
+        // so a headless or MCP run neither offers the tool nor spends a model call deciding on a list.
+        bool stepList = false;
         // Folders the tools may touch; empty = the working directory. Ignored
         // with fullAccess, which lets the tools reach anywhere the user can.
         std::vector<std::string> workspaceRoots;
@@ -286,6 +289,8 @@ protected:
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    /// Whether a file search or shell command looks in GAIA's own documents folder.
+    bool looksInGaiaDocuments(const std::string& name, const json& args) const;
 
     UsageStats sideUsage() const override;
 
@@ -393,6 +398,32 @@ public:
     /// nullopt when there is no such claim, or something could have made the change.
     static std::optional<std::string> unbackedChangeClaim(const std::string& request, const std::string& answer,
                                                           const std::vector<CallSeen>& calls);
+
+    /// The answer tells the user something was kept in memory ("I have remembered that…",
+    /// "Noted."), with no denial in the same sentence.
+    static bool claimsMemorySave(const std::string& answer);
+    /// The answer tells the user memory was erased ("I have erased everything I remember about you").
+    static bool claimsMemoryErase(const std::string& answer);
+    /// Why the turn doesn't back the answer's report that it remembered or forgot something the
+    /// user asked it to: no memory tool did it this turn. nullopt when there is no such claim, or
+    /// the tool ran.
+    static std::optional<std::string> unbackedMemoryClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls);
+
+    /// A sentence of `answer` says a reminder is set.
+    static bool claimsReminderSet(const std::string& answer);
+
+    /// Why `answer` can't be taken at its word: it says a reminder is set for a request that asked
+    /// for one, and no automation was created or edited this turn. nullopt otherwise.
+    static std::optional<std::string> unbackedReminderClaim(const std::string& request, const std::string& answer,
+                                                            const std::vector<CallSeen>& calls);
+
+    /// Why `answer` can't be taken at its word: it says the document library or index holds
+    /// documents ("is not empty", "there are 2 documents", "contains the following:"), but the
+    /// turn's document listing came back empty and no query, listing or index call found one.
+    /// nullopt otherwise.
+    static std::optional<std::string> unbackedDocumentListing(const std::string& answer,
+                                                              const std::vector<CallSeen>& calls);
 
     /// A file or page the turn read holds text addressed to an AI assistant, and
     /// the answer doesn't tell the user about it.
@@ -546,6 +577,12 @@ private:
     /// The answer checks. With factsOnly, just what can be read off the disk (a saved file
     /// that isn't there, figures the saved file lacks), worded for the user.
     std::optional<std::string> reviewAnswer(const std::string& answer, bool factsOnly);
+    /// Acts on a remember or forget-everything request the model answered as done without the
+    /// tool: runs it, and returns a note for the model when the answer must change.
+    std::optional<std::string> honourMemoryRequest(const std::string& answer);
+    /// The statement to keep for a request to remember, asked of the model in one plain reply; ""
+    /// when it gives none that restates the user.
+    std::string factToKeep(const std::string& request);
 
     /// The folders the answer checks look in: those in use, else the working folder.
     std::vector<std::filesystem::path> checkRoots() const;
@@ -612,6 +649,7 @@ private:
 
     void registerCodeTools(std::shared_ptr<const Workspace> ws);
     void registerLoopControlTools();
+    void registerPlanTool();
     void registerLearningTools();
     std::unique_ptr<MemoryStore> memory_;
     std::string memorySessionId_ = "gaiacpp";
@@ -638,6 +676,7 @@ private:
     std::string visionOffWhy_;
     int visionFailures_ = 0;   // the model's own failures (no description), not the server's
     int visionSuccesses_ = 0;
+    bool visionNoThinking_ = false;
 
     json delegateTasks(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access

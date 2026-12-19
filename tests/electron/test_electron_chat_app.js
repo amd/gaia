@@ -1453,8 +1453,9 @@ describe('Chat App Integration', () => {
       expect(docContent).toContain('aria-modal="true"');
     });
 
-    it('should have aria-label on file path input', () => {
-      expectTranslated(docContent, "aria-label={t('docs.pathAria')}", 'docs.pathAria', 'File path to add');
+    it('should label the file path input with a visible label', () => {
+      expectTranslated(docContent, "htmlFor={pathInputId}>{t('docs.pathLabel')}</label>", 'docs.pathLabel', 'Add a file or folder by path');
+      expect(docContent).toContain('id={pathInputId}');
     });
 
     it('should have aria-label on close button', () => {

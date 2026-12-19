@@ -10,6 +10,7 @@ import { deviceText, facts, installed, JOB_KEYS, specText } from './detected';
 import { formatMemorySize, formatSize } from './format';
 import { onDiskKey } from './ModelChecklist';
 import { CopyButton } from './CopyButton';
+import { SupportTag } from '../SupportTag';
 
 export { specText };
 
@@ -176,8 +177,7 @@ export function DetectedSummary({ plan, hardware, onChangeMemory }: { plan: Setu
                                         <td>{e.roles.map((r) => t(JOB_KEYS[r])).join(' · ')}</td>
                                         {/* The same label Customize gives it; an optional extra has none. */}
                                         <td>
-                                            {e.support === 'verified' && <span className="mc-chip is-verified">{t('setup.label.verified')}</span>}
-                                            {e.support === 'untested' && <span className="mc-chip is-untested">{t('setup.label.untested')}</span>}
+                                            <SupportTag support={e.support} experimental={!!e.experimental} />
                                         </td>
                                         <td><Tech>{e.full_size_gb ?? e.size_gb ? formatSize((e.full_size_gb ?? e.size_gb) as number) : ''}</Tech></td>
                                         <td className={e.downloaded ? 'is-installed' : undefined}>

@@ -107,6 +107,17 @@ def test_untested_engine_models_are_chat_models_only_with_experimental_backends(
     assert mc.is_chat_catalog_entry(entry, experimental=True) is True
 
 
+def test_only_proven_npu_builds_or_the_users_own_are_offered():
+    from gaia.llm.lemonade_client import NPU_OFFERED_MODELS
+
+    assert mc.withheld_npu_build(FLM, ()) is True
+    assert mc.withheld_npu_build(FLM, [FLM.lower()]) is False
+    for model_id in NPU_OFFERED_MODELS:
+        assert mc.withheld_npu_build(model_id, ()) is False
+    # Only NPU builds: any other model passes through to the other checks.
+    assert mc.withheld_npu_build(QWEN, ()) is False
+
+
 # ── the skip list ──────────────────────────────────────────────────────────
 
 

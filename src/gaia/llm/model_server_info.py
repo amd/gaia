@@ -185,7 +185,9 @@ def describe_loaded_model(
     llama.cpp backend name, or None when Lemonade did not say.
     ``backend_source`` records how it was learned: ``requested`` (the load
     named it), ``launch`` (the llama-server path), or ``lemonade_default``.
+    ``experimental`` marks a model the panel tags Experimental.
     """
+    from gaia.llm.backend_support import model_experimental
     from gaia.llm.lemonade_client import resolve_effective_ctx_size
 
     name = entry.get("model_name") or entry.get("id") or None
@@ -201,6 +203,7 @@ def describe_loaded_model(
         "backend": None,
         "backend_source": None,
         "ctx_size": None,
+        "experimental": model_experimental(name),
     }
     if is_cloud or recipe == "cloud":
         info["backend"] = "remote"

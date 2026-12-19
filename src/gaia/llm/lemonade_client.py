@@ -483,9 +483,10 @@ DEFAULT_MODEL_NAME = "Gemma-4-E4B-it-GGUF"
 # gaia.llm.model_fit says it fits, and records the pick as ``default_model``.
 LARGE_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-GGUF"
 
-# The same Qwen4 compiled for Loom, AMD's HRX runtime: the pick above the GGUF
-# build where Lemonade runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB
-# it holds fits beside other apps, which takes a 128 GB Strix Halo. Lemonade
+# The same Qwen4 compiled for Loom, AMD's HRX runtime, offered where Lemonade
+# runs Loom (Strix Halo and Radeon gfx120X) and the ~49 GB it holds fits beside
+# other apps, which takes a 128 GB Strix Halo. Experimental: offered with a
+# warning, never picked for the user (EXPERIMENTAL_CHAT_MODELS). Lemonade
 # 2026.50.10 is the first to serve it.
 LOOM_DEFAULT_MODEL_NAME = "Qwen4-35B-A3B-Loom"
 
@@ -652,10 +653,12 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     images are read there.
     Otherwise ``vision_model`` from setup when the user chose one; else the
     active cloud chat model when Lemonade's cached catalog marks it with the
-    ``vision`` label; else the model chat reopens on, then the default chat
-    model, whichever reads images first, because those are already downloaded;
-    else :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client
-    reads with :func:`downloaded_vision_model` instead.
+    ``vision`` label (or, for a user-added provider whose catalog entry omits
+    ``vision``, the provider's upstream ``/models`` capability metadata says
+    so); else the model chat reopens on, then the default chat model, whichever
+    reads images first, because those are already downloaded; else
+    :data:`DEFAULT_MODEL_NAME`. When that isn't downloaded, the VLM client reads
+    with :func:`downloaded_vision_model` instead.
     """
     from gaia.config import GaiaConfig
 
@@ -675,36 +678,115 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
         return chosen
     if cloud:
         info = cloud_model_info(current)
-        if info and "vision" in (info.get("labels") or []):
+        if (info and _entry_has_vision_label(info)) or _added_provider_has_vision(
+            current
+        ):
             return current
     if not cloud and current in VISION_CHAT_MODELS:
         return current
     return model if model in VISION_CHAT_MODELS else DEFAULT_MODEL_NAME
 
 
+def _added_provider_has_vision(
+    model_id: str, entry: Optional[Dict[str, Any]] = None
+) -> bool:
+    """True when an added provider's upstream ``/models`` says *model_id* has vision."""
+    if not cloud_model_provider(model_id, entry):
+        return False
+    from gaia.config import GaiaConfigError
+    from gaia.llm import cloud_providers
+
+    try:
+        return bool(cloud_providers.model_supports_vision(model_id))
+    except GaiaConfigError as e:
+        log.warning("Checking added-provider vision for %s: %s", model_id, e)
+        return False
+
+
+def _entry_has_vision_label(entry: Optional[Dict[str, Any]]) -> bool:
+    return isinstance(entry, dict) and any(
+        str(label).lower() == "vision" for label in (entry.get("labels") or ())
+    )
+
+
+def _find_catalog_entry(entries: list, model_id: str) -> Optional[Dict[str, Any]]:
+    return next(
+        (
+            m
+            for m in entries
+            if isinstance(m, dict) and _model_ids_match(m.get("id"), model_id)
+        ),
+        None,
+    )
+
+
 def resident_vision_model(
     configured: str,
     base_url: Optional[str] = None,
     client: Optional["LemonadeClient"] = None,
+    catalog_entries: Optional[list] = None,
 ) -> str:
-    """The already-loaded vision model to read images with, else ``configured``.
+    """The already-loaded local vision model to read images with, else ``configured``.
 
-    Reading a scan with a model that is already resident spares a reload and
-    evicting chat. Only :data:`VISION_CHAT_MODELS` count, because those have
-    been tested; a model named outside that set was chosen on purpose and stays.
-    The server asked is *client*'s when given, else the one at *base_url*.
+    Reading an image with a model that is already loaded spares a reload and
+    evicting chat. Checks GAIA's tested ``VISION_CHAT_MODELS`` first, then any
+    loaded local LLM whose Lemonade catalog entry carries the ``vision`` label.
+    Cloud models and an explicitly pinned ``vision_model`` are never replaced,
+    and a ``configured`` model outside ``VISION_CHAT_MODELS`` stays. The server
+    asked is *client*'s when given, else the one at *base_url*.
     """
+    from gaia.config import GaiaConfig
+
     if configured not in VISION_CHAT_MODELS:
         return configured
+    if _model_ids_match(GaiaConfig.load().vision_model, configured):
+        return configured
+    srv = client or LemonadeClient(base_url=base_url)
     try:
-        loaded = (client or LemonadeClient(base_url=base_url)).health_check()
+        loaded = srv.health_check()
     except LemonadeClientError as e:
         # VLMClient.check_availability reports the unreachable server next.
         log.warning("Could not read the loaded models from Lemonade: %s", e)
         return configured
-    for entry in loaded.get("all_models_loaded") or []:
-        if entry.get("model_name") in VISION_CHAT_MODELS:
-            return entry["model_name"]
+    loaded_entries = loaded.get("all_models_loaded") or []
+    candidate_names: List[str] = []
+    for entry in loaded_entries:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("model_name")
+        if (
+            not isinstance(name, str)
+            or not name
+            or is_cloud_model_entry(entry)
+            or is_cloud_model(name)
+            or cloud_model_provider(name)
+        ):
+            continue
+        if name in VISION_CHAT_MODELS:
+            return name
+        if entry.get("type") in (None, "llm") and not runs_on_npu(name):
+            candidate_names.append(name)
+    if candidate_names:
+        if catalog_entries is not None:
+            entries = catalog_entries
+        else:
+            try:
+                catalog = srv.list_models(show_all=True)
+            except LemonadeClientError as e:
+                log.warning(
+                    "Could not read Lemonade model labels for loaded models: %s", e
+                )
+                return configured
+            entries = (catalog.get("data") or []) if isinstance(catalog, dict) else []
+        for name in candidate_names:
+            cat = _find_catalog_entry(entries, name)
+            if (
+                cat is not None
+                and _entry_has_vision_label(cat)
+                and not is_cloud_model_entry(cat)
+                and not cloud_model_provider(name, cat)
+            ):
+                return name
     return configured
 
 
@@ -764,63 +846,77 @@ def vision_reader(
     that can't pick one itself (gaiacpp, in every app).
 
     Returns ``(model, None)``, or ``(None, why)`` when no model can read them.
-    Same rule as the image tools: :func:`resolve_default_vision_model`, a loaded
-    tested model first (:func:`resident_vision_model`), and a downloaded one
-    when the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry
-    that says ``downloaded: false`` refuses, as in the VLM client; a catalog
-    that can't be read leaves the request to report what fails.
+    When no separate ``vision_model`` is pinned and *chat_model*'s Lemonade
+    catalog entry carries the ``vision`` label (cloud, or downloaded local) —
+    or, for a user-added cloud provider whose catalog entry omits ``vision``,
+    the provider's upstream ``/models`` metadata reports vision — the active
+    chat model reads images directly so it isn't evicted. Otherwise falls back to
+    :func:`resolve_default_vision_model`, a loaded vision model
+    first (:func:`resident_vision_model`), and a downloaded tested model when
+    the pick isn't (:func:`downloaded_vision_model`). Only a catalog entry that
+    says ``downloaded: false`` refuses, as in the VLM client; a catalog that
+    can't be read leaves the request to report what fails.
     """
     from gaia.config import GaiaConfig
     from gaia.llm.surface_hints import VISION_DOWNLOAD_HINT
 
-    # If the user is chatting on a cloud model whose Lemonade catalog entry
-    # carries the "vision" label and didn't pin a separate vision_model in
-    # config, let the cloud model read images directly instead of cold-loading
-    # a local VLM.
+    # Keep any active vision-labeled model (cloud or downloaded local) when no
+    # separate vision_model is pinned so image reading never evicts chat.
     config = GaiaConfig.load()
-    effective_chat = chat_model or config.last_model
+    effective_chat = chat_model or config.last_model or resolve_default_chat_model()
+    entries: Optional[list] = None
+    catalog_failed = False
+
     if effective_chat and not config.vision_model:
-        is_cloud = bool(
-            cloud_model_provider(effective_chat) or is_cloud_model(effective_chat)
-        )
-        if is_cloud:
-            try:
-                catalog = client.list_models(show_all=True)
-                entries = catalog.get("data", []) if isinstance(catalog, dict) else []
-                entry = next(
-                    (
-                        m
-                        for m in entries
-                        if isinstance(m, dict)
-                        and _model_ids_match(m.get("id"), effective_chat)
-                    ),
-                    None,
+        try:
+            catalog = client.list_models(show_all=True)
+            entries = (catalog.get("data") or []) if isinstance(catalog, dict) else []
+        except LemonadeClientError as e:
+            catalog_failed = True
+            log.warning("Could not check vision labels for %s: %s", effective_chat, e)
+        if entries is not None:
+            entry = _find_catalog_entry(entries, effective_chat)
+            is_cloud = bool(
+                cloud_model_provider(effective_chat, entry)
+                or is_cloud_model(effective_chat)
+            )
+            # On the NPU only tested models read images (else VISION_OFF_ON_NPU).
+            untested_npu = (
+                not is_cloud
+                and runs_on_npu(effective_chat)
+                and effective_chat not in VISION_CHAT_MODELS
+            )
+            if (
+                entry is not None
+                and not untested_npu
+                and (is_cloud or entry.get("downloaded") is not False)
+                and (
+                    _entry_has_vision_label(entry)
+                    or (is_cloud and _added_provider_has_vision(effective_chat, entry))
                 )
-                if entry and "vision" in (entry.get("labels") or []):
-                    return effective_chat, None
-            except LemonadeClientError as e:
-                log.warning(
-                    "Could not check vision labels for %s: %s", effective_chat, e
-                )
+            ):
+                return effective_chat, None
 
     picked = resolve_default_vision_model(chat_model)
     if picked is None:
         return None, vision_off_reason(client.base_url)
-    picked = resident_vision_model(picked, client=client)
-    try:
-        catalog = client.list_models(show_all=True)
-    except LemonadeClientError as e:
-        log.warning("Could not check that %s is downloaded: %s", picked, e)
-        return picked, None
-    entries = catalog.get("data", []) if isinstance(catalog, dict) else []
-    entry = next(
-        (
-            m
-            for m in entries
-            if isinstance(m, dict) and _model_ids_match(m.get("id"), picked)
+    picked = resident_vision_model(
+        picked,
+        client=client,
+        catalog_entries=(
+            entries if entries is not None else ([] if catalog_failed else None)
         ),
-        None,
     )
+    if entries is None:
+        if catalog_failed:
+            return picked, None
+        try:
+            catalog = client.list_models(show_all=True)
+        except LemonadeClientError as e:
+            log.warning("Could not check that %s is downloaded: %s", picked, e)
+            return picked, None
+        entries = (catalog.get("data") or []) if isinstance(catalog, dict) else []
+    entry = _find_catalog_entry(entries, picked)
     if (
         entry is None
         or entry.get("downloaded") is not False
@@ -2605,7 +2701,7 @@ MODELS = {
         # 1.7 GB at 64K, 6.7 GB at 256K.
         kv_bytes_per_token=25600,
     ),
-    # --- Qwen4 35B A3B on Loom: the default where Loom runs and it fits ---
+    # --- Qwen4 35B A3B on Loom: experimental, offered where Loom runs and it fits ---
     # The same model as above, compiled for Loom and pulled by name. Its bundle
     # fixes the window (1M) and Loom sizes its own cache: Lemonade ignores the
     # ctx_size GAIA sends, and the fit check charges Loom's runtime instead
@@ -2852,6 +2948,19 @@ def find_model_requirement(model_id: Optional[str]) -> Optional[ModelRequirement
 
     entry = find_custom_model(model_id)
     return requirement_for(entry) if entry is not None else None
+
+
+def listed_download_gb(model_id: Optional[str], listed_size: Any) -> Any:
+    """*listed_size* (Lemonade's catalog ``size``), or GAIA's own figure for a model
+    whose download is larger than what it loads, since Lemonade lists the smaller.
+
+    For the bytes a pull fetches. The pickers show ``model_choice.download_size_gb``,
+    GAIA's figure for every model it lists, which agrees with this for such a model.
+    """
+    mr = find_model_requirement(model_id)
+    if mr is not None and mr.ram_gb and mr.size_gb:
+        return mr.size_gb
+    return listed_size
 
 
 def _pull_registration(
@@ -3426,6 +3535,7 @@ def lemonade_too_old_for(client, model_id: str) -> Optional[str]:
 
 
 #: Largest-first default chat models; the last is the floor every machine gets.
+#: An experimental one is judged like the rest but never picked for the user.
 DEFAULT_MODEL_LADDER = (
     LOOM_DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
@@ -3434,12 +3544,24 @@ DEFAULT_MODEL_LADDER = (
     TINY_DEFAULT_MODEL_NAME,
 )
 
+#: Models every picker tags Experimental with a crash warning, and setup never
+#: picks on its own: Qwen4 on Loom can crash mid-chat. One the user chose stays.
+EXPERIMENTAL_CHAT_MODELS = frozenset({LOOM_DEFAULT_MODEL_NAME})
+
+#: Why the pick passed over an experimental model. Shown in the Agent UI too,
+#: so it names no command.
+EXPERIMENTAL_PASSED_OVER = (
+    "experimental: it may crash mid-chat, so GAIA never picks it for you, "
+    "but you can still choose it as your chat model"
+)
+
 #: NPU chat models the pickers offer. Only models whose agent evals ran on the
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
-#: NPU chat models offered beside the ladder, labelled Untested until their
-#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+#: NPU chat models GAIA hasn't run its evals on. Offered only with Experimental
+#: backends on (or once chosen), tagged Untested backend, and only once
+#: Lemonade lists them; never picked for the user.
 NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
 
 #: Every NPU chat model the pickers may offer, the pick first.
@@ -3508,12 +3630,34 @@ def npu_runtime_not_ready(backend: Dict[str, Any]) -> str:
     )
 
 
+#: Engines Lemonade installs on a model's first load unless GAIA installs them
+#: first. Installing before the pull means a refused install costs no download.
+PREINSTALLED_ENGINE_RECIPES = frozenset({"loom"})
+
+#: How long one engine install may take; it downloads a release from GitHub.
+ENGINE_BACKEND_INSTALL_TIMEOUT = 900  # seconds
+
+
+def engine_download_hint(recipe: str) -> str:
+    """What to do when Lemonade couldn't download its *recipe* engine."""
+    return (
+        f"Lemonade downloads its {recipe} engine from GitHub. Check that this PC "
+        "can reach github.com and try again later: GitHub limits how often one "
+        "network may ask, so a shared office, campus or CI network can be refused "
+        "for up to an hour."
+    )
+
+
 def optional_chat_models_that_fit(
-    capacity: Any, listed: Optional[Iterable[str]] = None
+    capacity: Any,
+    listed: Optional[Iterable[str]] = None,
+    *,
+    experimental: bool,
+    keep: Iterable[str] = (),
 ) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory. *listed* is the ids
-    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
+    included, then the NPU models that fit its NPU memory. *listed*,
+    *experimental* and *keep* are :func:`npu_chat_models_that_fit`'s."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3522,18 +3666,26 @@ def optional_chat_models_that_fit(
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity, listed)
+    return out + npu_chat_models_that_fit(
+        capacity, listed, experimental=experimental, keep=keep
+    )
 
 
 def npu_chat_models_that_fit(
-    capacity: Any, listed: Optional[Iterable[str]] = None
+    capacity: Any,
+    listed: Optional[Iterable[str]] = None,
+    *,
+    experimental: bool,
+    keep: Iterable[str] = (),
 ) -> List[str]:
     """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
     floor included; none without an NPU, or one not set up to run them yet.
 
     An optional one needs its id in *listed*, the ids Lemonade lists: an older
-    Lemonade cannot pull it. A ladder model is offered unlisted, since its
-    download installs the NPU backend that lists it."""
+    Lemonade cannot pull it. It is also untested, so it needs *experimental*
+    (the Experimental backends switch) or its id in *keep*, the models the user
+    already chose. A ladder model is offered unlisted, since its download
+    installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3545,10 +3697,12 @@ def npu_chat_models_that_fit(
     if npu is None or npu_not_ready_reason(npu):
         return []
     listed = list(listed or ())
+    keep = list(keep)
     out = []
     for model_id in NPU_OFFERED_MODELS:
-        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
-            _model_ids_match(model_id, m) for m in listed
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not (
+            any(_model_ids_match(model_id, m) for m in listed)
+            and (experimental or any(_model_ids_match(model_id, k) for k in keep))
         ):
             continue
         mr = find_model_requirement(model_id)
@@ -3734,7 +3888,9 @@ def ladder_verdict(
 
 
 def recommend_default_chat_model(
-    client: "LemonadeClient", judge_free_memory: bool = True
+    client: "LemonadeClient",
+    judge_free_memory: bool = True,
+    ruled_out: Optional[Dict[str, str]] = None,
 ) -> Tuple[str, list, Any]:
     """Pick the default chat model this machine can run, from Lemonade's view of it.
 
@@ -3745,6 +3901,9 @@ def recommend_default_chat_model(
     the model every PC ran before this choice existed — with that as the
     reason, and ``capacity`` is None. ``judge_free_memory=False`` judges
     capacity alone, a pick that does not move as apps open and close.
+    ``ruled_out`` maps a model to why it can't be picked now, such as an
+    engine Lemonade couldn't install. An ``EXPERIMENTAL_CHAT_MODELS`` model is
+    always passed over: only the user picks it.
     """
     from gaia.llm.model_fit import (
         ModelFitError,
@@ -3763,6 +3922,12 @@ def recommend_default_chat_model(
     candidates, unsupported = [], []
     for model_id in DEFAULT_MODEL_LADDER:
         mr = find_model_requirement(model_id)
+        if model_id in EXPERIMENTAL_CHAT_MODELS:
+            unsupported.append((model_id, EXPERIMENTAL_PASSED_OVER))
+            continue
+        if model_id != floor and model_id in (ruled_out or {}):
+            unsupported.append((model_id, ruled_out[model_id]))
+            continue
         if model_id != floor:
             fits, reason = ladder_verdict(client, model_id, capacity, judge_free_memory)
             if not fits:
@@ -4726,11 +4891,19 @@ def _chosen_backend_hint(backend: Optional[str]) -> str:
     )
 
 
-def _untested_engine_hint(recipe: Optional[str]) -> str:
-    """Names an engine GAIA hasn't tested, appended to a failed load on it."""
+def _untested_engine_hint(
+    recipe: Optional[str], model_name: Optional[str] = None
+) -> str:
+    """Names an engine GAIA hasn't tested, appended to a failed load on it.
+
+    A model GAIA's evals cover is tested on its own engine (Qwen4 on Loom),
+    so its failure names no engine.
+    """
     from gaia.llm.backend_support import TESTED_CHAT_RECIPES
 
     if not recipe or recipe.lower() in TESTED_CHAT_RECIPES or recipe == CLOUD_RECIPE:
+        return ""
+    if any(_model_ids_match(m, model_name) for m in VERIFIED_MODELS):
         return ""
     return (
         f" This model runs on Lemonade's {recipe} backend, which GAIA hasn't "
@@ -5024,6 +5197,10 @@ class ModelDownloadCancelledError(LemonadeClientError):
 
 class InsufficientDiskSpaceError(LemonadeClientError):
     """Raised when there's not enough disk space for model download."""
+
+
+class EngineBackendError(LemonadeClientError):
+    """Lemonade could not install the engine a model runs on, before its download."""
 
 
 class InsufficientMemoryError(LemonadeClientError):
@@ -6841,7 +7018,7 @@ class LemonadeClient:
         # Without show_all, /models omits every model that isn't downloaded yet.
         for model in self.list_models(show_all=True).get("data", []):
             if _model_ids_match(model.get("id"), model_name):
-                size = model.get("size")
+                size = listed_download_gb(model_name, model.get("size"))
                 return {
                     "id": model.get("id"),
                     "size_gb": (
@@ -9770,6 +9947,7 @@ class LemonadeClient:
             )
         self.log.info(f"Installing {model_name}")
         self.ensure_npu_backend(model_name)
+        self.ensure_engine_backend(model_name)
 
         model_name, registration = _pull_registration(
             model_name,
@@ -9899,6 +10077,69 @@ class LemonadeClient:
                 f"{model_name} can't download: {npu_runtime_not_ready(backend)}"
             )
 
+    def ensure_engine_backend(self, model_name: str) -> None:
+        """Install the engine *model_name* runs on, before its download.
+
+        Lemonade installs Loom only on a model's first load, after the download;
+        when GitHub refuses that install, the download was wasted. Installing it
+        first fails in seconds instead. Raises :class:`EngineBackendError` when
+        no backend for the engine ends up installed.
+        """
+        from gaia.llm.model_device import recipe_unavailable_reason
+
+        mr = find_model_requirement(model_name)
+        recipe = (mr.recipe or "").lower() if mr else ""
+        if recipe not in PREINSTALLED_ENGINE_RECIPES:
+            return
+        info = self.get_system_info()
+        reason = recipe_unavailable_reason(recipe, info)
+        if reason:
+            raise EngineBackendError(f"{model_name} can't download: {reason}.")
+        recipes = info.get("recipes") if isinstance(info, dict) else None
+        entry = recipes.get(recipe) if isinstance(recipes, dict) else None
+        backends = entry.get("backends") if isinstance(entry, dict) else None
+        backends = backends if isinstance(backends, dict) else {}
+        if any(
+            isinstance(b, dict) and b.get("state") == "installed"
+            for b in backends.values()
+        ):
+            return
+        name = next(
+            (
+                n
+                for n, b in sorted(backends.items())
+                if isinstance(b, dict) and b.get("state") in _BACKEND_FIXABLE_STATES
+            ),
+            None,
+        )
+        if name is None:
+            raise EngineBackendError(
+                f"{model_name} can't download: this Lemonade reports no {recipe} "
+                "backend it can install on this PC. Update Lemonade, or choose "
+                "another model."
+            )
+        spec = f"{recipe}:{name}"
+        try:
+            status = self.install_backend_current(
+                spec, timeout=ENGINE_BACKEND_INSTALL_TIMEOUT
+            )
+        except LemonadeClientError as e:
+            raise EngineBackendError(
+                f"Lemonade couldn't install its {recipe} engine ({spec}), which "
+                f"{model_name} runs on, so nothing was downloaded: {e}. "
+                f"{engine_download_hint(recipe)}"
+            ) from e
+        if status.get("state") != "installed":
+            detail = str(status.get("message") or "").strip().rstrip(".")
+            said = str(status.get("state") or "not reported") + (
+                f": {detail}" if detail else ""
+            )
+            raise EngineBackendError(
+                f"Lemonade's {recipe} engine ({spec}), which {model_name} runs on, "
+                f"isn't ready after installing it ({said}), so nothing was "
+                f"downloaded. {engine_download_hint(recipe)}"
+            )
+
     def get_recipe_status(self, recipe: str) -> Optional[Dict[str, Any]]:
         """Get the status of a specific recipe from system-info.
 
@@ -9978,6 +10219,7 @@ class LemonadeClient:
             )
         self.log.info(f"Installing {model_name} with streaming progress")
         self.ensure_npu_backend(model_name)
+        self.ensure_engine_backend(model_name)
 
         model_name, registration = _pull_registration(
             model_name,
@@ -11555,7 +11797,7 @@ class LemonadeClient:
                 ):
                     # Deterministic CLI arg rejection: lead with the flag hint, not GPU-crash advice.
                     engine_hint = _untested_engine_hint(
-                        recipe or self._known_recipe(model_name)
+                        recipe or self._known_recipe(model_name), model_name
                     )
                     message = (
                         f"Failed to load {model_name}: {original_error}."
@@ -11571,7 +11813,7 @@ class LemonadeClient:
                 if self._is_transient_load_error(e):
                     # Outlived any retries, so name the likely cause.
                     engine_hint = _untested_engine_hint(
-                        recipe or self._known_recipe(model_name)
+                        recipe or self._known_recipe(model_name), model_name
                     )
                     message = (
                         f"Failed to load {model_name}: {original_error}. "
@@ -11594,7 +11836,9 @@ class LemonadeClient:
                 engine_hint = (
                     ""
                     if isinstance(e, LemonadeAuthError)
-                    else _untested_engine_hint(recipe or self._known_recipe(model_name))
+                    else _untested_engine_hint(
+                        recipe or self._known_recipe(model_name), model_name
+                    )
                 )
                 if engine_hint and (
                     e.__class__ is LemonadeClientError

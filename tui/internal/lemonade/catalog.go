@@ -86,9 +86,23 @@ func (e Entry) SizeGB() float64 {
 }
 
 // Featured reports a row shown under "Recommended": a recommendation that is
-// not just an option.
+// neither just an option nor experimental.
 func (e Entry) Featured() bool {
-	return e.Recommended != nil && !e.Recommended.Option
+	return e.Recommended != nil && !e.Recommended.Option && !e.Recommended.Experimental
+}
+
+// Experimental reports a row the picker tags Experimental, with ExperimentalWarning.
+func (e Entry) Experimental() bool {
+	return e.Recommended != nil && e.Recommended.Experimental
+}
+
+// engine is the Lemonade recipe the row's model runs on, lower-cased.
+func (e Entry) engine() string {
+	engine := e.Model.Recipe
+	if engine == "" && e.Recommended != nil {
+		engine = e.Recommended.Engine
+	}
+	return strings.ToLower(engine)
 }
 
 // OnNPU reports a FastFlowLM model, which the NPU runs from system RAM.
@@ -216,11 +230,7 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		if e.Recommended != nil {
 			kv = e.Recommended.KVCacheGB()
 		}
-		engine := e.Model.Recipe
-		if engine == "" && e.Recommended != nil {
-			engine = e.Recommended.Engine
-		}
-		kv += RuntimeExtraGB(engine, size)
+		kv += RuntimeExtraGB(e.engine(), size)
 		pool := capacity
 		if e.OnNPU() {
 			npuMem, ok := capacity.NPU()
@@ -375,6 +385,12 @@ func (c *Client) Pull(ctx context.Context, e Entry, progress func(PullProgress))
 		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
 		if err := installer.installNPUBackend(ctx); err != nil {
 			return fmt.Errorf("could not install Lemonade's NPU backend for %s: %w", e.Model.ID, err)
+		}
+	}
+	if engine := e.engine(); preinstalledEngines[engine] {
+		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
+		if err := installer.installEngineBackend(ctx, engine); err != nil {
+			return fmt.Errorf("%s runs on Lemonade's %s engine, and nothing was downloaded: %w", e.Model.ID, engine, err)
 		}
 	}
 	b, err := json.Marshal(PullRequest(e))

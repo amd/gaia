@@ -63,6 +63,7 @@ from gaia.llm.providers.lemonade import (
 )
 from gaia.llm.reasoning import THINK_CLOSE, THINK_OPEN, has_lone_close
 from gaia.ui import scripted_user
+from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     DEBUG_CHANNEL,
     derive_narration,
@@ -444,6 +445,36 @@ _MARKUP_FAMILIES: tuple = (
 _MARKUP_OPEN_RE = re.compile("|".join(f"(?:{o.pattern})" for o, _ in _MARKUP_FAMILIES))
 _LINE_START_OPENERS = frozenset(o.pattern for o, _ in _MARKUP_FAMILIES[4:7])
 _FENCE_MARK_RE = re.compile(r" {0,3}(`{3,}|~{3,})")
+# One tag of a call written as Qwen-style XML. An opener cut off before its ">"
+# runs to the end; <function_calls> and <parameters> are other words.
+_CALL_TAG_RE = re.compile(
+    r"(</(?:tool_call|function|parameter)>)"
+    r"|<tool_call>|<(?:function|parameter)(?=[\s=>]|\Z)[^>]*(?:>|\Z)"
+)
+
+
+def strip_tool_call_markup(text: str) -> str:
+    """*text* without tool-call markup (``<tool_call>``, ``<function…>``,
+    ``<parameter…>``, their closing tags and what they hold), prose kept.
+
+    Text without such markup comes back unchanged. Mirrors gaiacpp's
+    ``stripToolCallMarkup``.
+    """
+    kept: List[str] = []
+    depth = 0
+    start = 0
+    found = False
+    for tag in _CALL_TAG_RE.finditer(text):
+        found = True
+        if depth == 0:
+            kept.append(text[start : tag.start()])
+        depth = max(0, depth - 1) if tag.group(1) else depth + 1
+        start = tag.end()
+    if not found:
+        return text
+    if depth == 0:
+        kept.append(text[start:])
+    return "".join(kept).strip(" \t\r\n")
 
 
 def _fence_after(
@@ -893,8 +924,16 @@ class SSEOutputHandler(OutputHandler):
             self._text_since_tool += event.get("content") or ""
         elif etype == "tool_start":
             # Text written just before a call narrates the work; it is not the answer.
-            note = self._text_since_tool.strip()
-            if note:
+            raw = self._text_since_tool.strip()
+            # A hand-written copy of the call is no note; an empty one still
+            # takes the streamed text back off the answer.
+            note = strip_tool_call_markup(raw)
+            if note != raw:
+                logger.debug(
+                    "Dropped %d chars of tool-call markup beside a call",
+                    len(raw) - len(note),
+                )
+            if raw:
                 self.event_queue.put({"type": "commentary", "content": note})
             self._text_since_tool = ""
         elif etype == "answer":
@@ -2770,7 +2809,9 @@ class SSEOutputHandler(OutputHandler):
                 # The model the turn needs is gone and can't be loaded:
                 # end the turn before the approved tool runs, and say why.
                 logger.error("Model check after the user answered failed: %s", exc)
-                self._emit({"type": "agent_error", "content": str(exc), "fatal": True})
+                self._emit(
+                    {"type": "agent_error", "content": plain_error(exc), "fatal": True}
+                )
                 self.cancelled.set()
                 return False
         return None if self.cancelled.is_set() else True
