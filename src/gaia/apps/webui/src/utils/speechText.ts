@@ -98,7 +98,8 @@ function cutLong(sentence: string, max: number): string[] {
  * longer than that is cut at a comma or space.
  */
 export function speechPieces(markdown: string, max = 1000): string[] {
-    const text = speakableText(markdown);
+    // A space alone can make a voice merge a date and the next line's count.
+    const text = speakableText(markdown).replace(/(\d)\n(?=\d)/g, '$1.\n');
     if (!text) return [];
     const sentences = text
         .split(/(?<=[.!?…؟])\s+|\n+/)

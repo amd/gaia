@@ -231,6 +231,25 @@ static void filterDepartureDays(json& grid, const std::string& request) {
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;
+    // A single requested pan is complete even if the price service stalls.
+    // Do not offer the next axis as a way to fill an empty grid.
+    if (args.value("operation", "") == "click" && args.value("app", "") == "app:managedchrome" &&
+        args.value("control", "").rfind("Scroll ", 0) == 0 && result.value("confirmed", false) &&
+        result.value("calendar_status", "") == "loading" && request.size() <= 512) {
+        static const std::regex single(R"(\b(once|(one|1|a) (step|row|column|day))\b)");
+        static const std::regex more(R"(\b(then|both|again|repeat|keep going|until|if|another|also)\b)");
+        const auto text = detail::lowerAscii(request);
+        std::smatch match;
+        if (std::regex_search(text, match, single) && !std::regex_search(match.suffix().str(), single) &&
+            !std::regex_search(text, more)) {
+            result.erase("results");
+            result.erase("more");
+            result.erase("total");
+            result["note"] = "The requested single scroll is complete. Prices are pending. "
+                             "Report the visible dates and stop. Do not move either axis again.";
+            return true;
+        }
+    }
     // Dismissing the dialog needs a fresh Cancel reference. Repeating up to
     // 49 fares here can distract the model from the original trip behind it.
     if (args.value("operation", "") == "controls" && args.value("query", "") == "Cancel" &&

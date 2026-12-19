@@ -600,6 +600,26 @@ TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders
     EXPECT_EQ(pending.at("visible_date_ranges").at("returns"), "Mar 12 to Mar 18");
 }
 
+TEST(ComputerUseAgentTest, OneGridStepDoesNotPromptAnotherAxisWhileLoading) {
+    const json args = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", "Scroll right [abcdef123456]"}};
+    const json page = {{"confirmed", true}, {"calendar_status", "loading"}, {"axis", "departure"},
+                       {"visible_dates", {"Jan 21", "Jan 27"}}, {"note", "click Scroll down"},
+                       {"results", json::array({{{"address", "Scroll down [123456abcdef]"}}})}};
+    for (auto request : {"Move the departure dates one step to the right in the open date grid and check for prices.",
+                         "Scroll right once", "Shift the grid a column to the right"}) {
+        auto result = page;
+        EXPECT_TRUE(filterDesktopObservation(args, result, false, false, request));
+        EXPECT_FALSE(result.contains("results"));
+        EXPECT_EQ(result.at("visible_dates"), page.at("visible_dates"));
+        EXPECT_EQ(result.at("note").get<std::string>().find("Scroll down"), std::string::npos);
+    }
+    for (auto request : {"Explore nearby dates", "Scroll right once then down", "One row up and one step left"}) {
+        auto result = page;
+        EXPECT_FALSE(filterDesktopObservation(args, result, false, false, request));
+        EXPECT_EQ(result, page);
+    }
+}
+
 TEST(ComputerUseAgentTest, ShortComparisonKeepsAllEvidenceAndPartialCoverage) {
     const json args = {{"operation", "controls"}, {"query", "Scroll"}};
     const json grid = {{"matches_by_nights", {{"4", 1}, {"5", 0}}},

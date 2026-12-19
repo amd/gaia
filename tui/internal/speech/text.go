@@ -284,7 +284,12 @@ func splitSentences(text string) []string {
 			continue
 		}
 		if r == '\n' {
-			out = append(out, string(rs[from:i]))
+			line := string(rs[from:i])
+			// Preserve the pause between a date and the next line's count.
+			if i > from && i+1 < len(rs) && rs[i-1] >= '0' && rs[i-1] <= '9' && rs[i+1] >= '0' && rs[i+1] <= '9' {
+				line += "."
+			}
+			out = append(out, line)
 			for i < len(rs) && rs[i] == '\n' {
 				i++
 			}

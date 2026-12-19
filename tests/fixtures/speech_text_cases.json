@@ -317,6 +317,18 @@
    ]
   },
   {
+   "id": "separate date and following count",
+   "markdown": "4 nights, $112, Fri Jan 22 to Tue Jan 26\n5 nights, $111, Sat Jan 23 to Thu Jan 28",
+   "max": 1000,
+   "pieces": ["4 nights, 112 dollars, Friday January 22 to Tuesday January 26. 5 nights, 111 dollars, Saturday January 23 to Thursday January 28"]
+  },
+  {
+   "id": "adjacent numeric lines",
+   "markdown": "1\n2\n3",
+   "max": 1000,
+   "pieces": ["1. 2. 3"]
+  },
+  {
    "id": "line breaks end a sentence",
    "markdown": "First line\nSecond line. Third",
    "max": 1000,
