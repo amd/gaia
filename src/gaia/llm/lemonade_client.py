@@ -1655,7 +1655,7 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
     holds, which Lemonade unloads first. Without the second, switching between
     a model's NPU and GPU builds is sized against the build being left.
     """
-    from gaia.llm.model_fit import FreeMemory
+    import dataclasses
 
     back = 0.0
     for name, ctx in resident.items():
@@ -1678,7 +1678,12 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
             back += _footprint_gb(leaving, resident[name] or leaving.min_ctx_size)
     if not back:
         return free
-    return FreeMemory(free.free_gb + back, free.limit_gb + back)
+    return dataclasses.replace(
+        free,
+        free_gb=free.free_gb + back,
+        limit_gb=free.limit_gb + back,
+        gpu_in_use_gb=max(0.0, free.gpu_in_use_gb - back),
+    )
 
 
 def free_memory_verdict(url: str, requirement: "ModelRequirement", window: int):
@@ -1706,6 +1711,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         kv_cache_gb(requirement.kv_bytes_per_token, window)
         + requirement.engine_extra_gb,
         free.limit_gb,
+        free.gpu_in_use_gb,
     )
 
 
