@@ -37,6 +37,7 @@ import { ConnectorRetryBanner } from './ConnectorRetryBanner';
 import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
+import { DesktopDock } from './DesktopDock';
 import './ChatView.css';
 import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
@@ -1801,6 +1802,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
+            <DesktopDock running={isStreaming} steps={agentSteps} stopping={stopping}
+                waiting={awaitingUser || hasLiveQuestion || hasOpenPrompt} stop={handleStop} />
             <header className="task-header">
                 <div className="task-header-left">
                     {editingTitle ? (

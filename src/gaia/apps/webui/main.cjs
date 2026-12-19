@@ -878,6 +878,15 @@ function saveFolderFor(filename) {
   }
 }
 
+let setDesktopDock;
+ipcMain.handle("computer-use:dock", (event, active) => {
+  if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== mainWindow.webContents.mainFrame || typeof active !== "boolean") {
+    throw new Error("Invalid desktop window request");
+  }
+  return setDesktopDock(active);
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     ...titleBarOptions(process.platform),
@@ -894,6 +903,8 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"), // C2 fix: expose IPC via contextBridge
     },
   });
+
+  setDesktopDock = require("./services/desktop-dock.cjs").desktopDock(mainWindow, require("electron").screen);
 
   // No File/Edit/View menu: hiding the bar alone still lets Alt bring it back.
   // macOS keeps its menu, which carries copy, paste and quit.

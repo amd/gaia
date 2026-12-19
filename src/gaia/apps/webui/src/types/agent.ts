@@ -161,6 +161,7 @@ export interface GaiaElectronAPI {
   };
   /** Turning computer use on (services/computer-use.cjs). Lowering it goes through the backend. */
   computerUse?: {
+    dock?: (active: boolean) => Promise<boolean>;
     /** Asks in a native dialog, then saves the level. Rejects when the app could not ask. */
     raise: (level: 'system' | 'apps') => Promise<ComputerUseRaiseResult>;
   };

@@ -24,7 +24,7 @@ export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>;
 
 /** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
-function desktopOperation(detail = ''): string {
+export function desktopOperation(detail = ''): string {
     let op: unknown;
     if (detail.trimStart().startsWith('{')) {
         try { op = JSON.parse(detail)?.operation; } catch { return ''; }

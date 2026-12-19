@@ -271,7 +271,7 @@ function VisionOffer() {
 /** The turn as a timeline: the agent's notes in full, the steps between them folded once done. */
 // Skip intermediate updates instead of queueing stale narrations. Interruptions
 // and prompts must replace the current message immediately.
-function DesktopProgress({ label, urgent, open, toggle }: {
+export function DesktopProgress({ label, urgent, open, toggle }: {
     label: string; urgent: boolean; open: boolean; toggle: () => void;
 }) {
     const [shown, setShown] = useState(label);
