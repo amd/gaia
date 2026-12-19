@@ -63,6 +63,9 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 int requestedStayNights(const std::string& request);
 
+/// Read date controls with the initial listing. Does not choose or click one.
+bool offerDayArrows(const json& args, const std::string& request);
+
 /// Limit the model's observations to requested actions. Returns true for a restricted result.
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly);
 

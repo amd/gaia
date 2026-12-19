@@ -509,6 +509,18 @@ TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {
     EXPECT_TRUE(pendingGridAnswer(click, result, false).empty());
 }
 
+TEST(ComputerUseAgentTest, NewFlightSearchOffersDateControlsForDayChangesOnly) {
+    json open = {{"operation", "open"}, {"query", "Google Flights"}};
+    EXPECT_TRUE(offerDayArrows(open, "Use the arrow to move departure one day later."));
+    EXPECT_TRUE(offerDayArrows(open, "What if I return a day earlier?"));
+    EXPECT_FALSE(offerDayArrows(open, "Show the date grid and scroll one day later."));
+    EXPECT_FALSE(offerDayArrows(open, "What's the cheapest fare?"));
+    open["operation"] = "controls";
+    EXPECT_FALSE(offerDayArrows(open, "Find the arrows."));
+    open = {{"operation", "open"}, {"query", "Clock"}};
+    EXPECT_FALSE(offerDayArrows(open, "Use the arrow."));
+}
+
 TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
     EXPECT_EQ(requestedStayNights("Compare two nearby five-night trips. Don't book."), 5);
     EXPECT_EQ(requestedStayNights("Which dates cost less for 7 nights?"), 7);

@@ -267,6 +267,67 @@ def test_grid_view_offers_one_verified_button_without_clicking(op, state):
     session.pc.act.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    "case", ["ready", "changed", "wrong_route", "failed", "reused", "undated", "grid"]
+)
+def test_new_dated_search_offers_live_arrows_without_operating_them(case):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    route = "SEA to LAS"
+    if case != "undated":
+        route += " 2027-01-22 2027-01-28"
+    session.flight = flight_request(route)
+    search = {
+        "from": "Seattle SEA",
+        "to": "Miami MIA" if case == "wrong_route" else "Las Vegas LAS",
+        "trip": "Round trip",
+        "dates_iso": (
+            ["2027-01-23", "2027-01-28"]
+            if case == "changed"
+            else list(session.flight.dates)
+        ),
+        "results_status": "error" if case == "failed" else "loaded",
+    }
+    original = dict(confirmed=True, app="app:managedchrome", reused=case == "reused")
+    names = [
+        "Departure next day arrow",
+        "Return previous day arrow",
+        "Return next day arrow",
+        "Return next day arrow",
+        "Scroll right",
+        "Date grid",
+        "Departure previous day arrow",
+    ]
+    rows = [
+        dict(address=f"{name} [{i:012x}]", actions=["click"])
+        for i, name in enumerate(names)
+    ]
+    rows[-1]["actions"] = []
+    session._dispatch = Mock(
+        side_effect=[original, dict(flight_search=search, results=rows)]
+    )
+    result = session.dispatch(
+        dict(operation="open", _day_arrows=True, _grid_view=case == "grid"), None
+    )
+    assert "results" not in original
+    if case in {"undated", "reused"}:
+        assert session._dispatch.call_count == 1
+    else:
+        read = session._dispatch.call_args
+        assert read.args[0]["query"] == ("Date grid" if case == "grid" else "arrow")
+        assert read.kwargs["fresh_window"]
+    if case == "ready":
+        assert result["results"] == rows[:2]
+        assert result["flight_search"] == search
+    elif case == "grid":
+        assert result["results"] == rows[5:6]
+    else:
+        assert "results" not in result and "flight_search" not in result
+    session.pc.act.assert_not_called()
+
+
 def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     from unittest.mock import Mock
 
@@ -957,6 +1018,7 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     assert ("Departure next day arrow" in result.get("note", "")) == (
         same_turn and loaded
     )
+    assert bool(session.grid_baseline) == (same_turn and loaded)
     if same_turn and loaded:
         ref = result["results"][0]["address"]
         assert session.listed[ref][3] == "new"
@@ -964,3 +1026,39 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     else:
         assert "results" not in result
     pc.act.assert_called_once()
+
+
+def test_compare_only_verified_listings_with_matching_stay_length():
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-01-23 2027-01-28")
+    session.grid_baseline = start = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "dates_iso": list(session.flight.dates),
+        "results_status": "loaded",
+        "lowest_listed_round_trip_usd": 111,
+        "nights": 5,
+    }
+    dates = ["2027-01-24", "2027-01-29"]
+    current = dict(start, dates_iso=dates, lowest_listed_round_trip_usd=88)
+    for invalid in (
+        dict(current, nights=4),
+        dict(current, to="Portland PDX"),
+        dict(current, results_status="error"),
+        start,
+    ):
+        result = dict(stepped_dates=dates, flight_search=invalid)
+        session._compare_step(result, 5)
+        assert "compared_listings" not in result
+    result = dict(stepped_dates=dates, flight_search=current)
+    session._compare_step(result, 5)
+    assert result["compared_listings"] == [
+        dict(dates_iso=list(session.flight.dates), lowest_listed_round_trip_usd=111),
+        dict(dates_iso=dates, lowest_listed_round_trip_usd=88),
+    ]
+    assert session.grid_baseline is None

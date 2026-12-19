@@ -1261,6 +1261,41 @@ def _button_child_hit(target, role, name, bounds):
     )
 
 
+def _observe_day_step(step, read, owns):
+    """Dates can repaint ahead of prices. Read again before acting on either
+    a fare or a search error. Never replay the click during a redraw.
+    """
+    from gaia.computer.providers.windows.managed_site import day_step_effect
+
+    deadline = time.monotonic() + 3
+    previous = None
+    for delay in (0.35, 0.24, 0.39, 0.55, 0.65):
+        if time.monotonic() + delay >= deadline:
+            break
+        time.sleep(delay)
+        if not owns():
+            break
+        remaining = deadline - time.monotonic()
+        if remaining < 0.1:
+            break
+        try:
+            search = read(remaining)
+        except NotFound:
+            previous = None
+            continue
+        effect = day_step_effect(step, search)
+        if effect and search.get("results_status") in {"loaded", "error"}:
+            if previous == effect and owns():
+                return effect
+            previous = effect
+        else:
+            previous = None
+    return {
+        "confirmed": False,
+        "detail": "Click sent. Dates or fares did not settle. Read flight_search without clicking again.",
+    }
+
+
 def _preview_click(aim, show, check, can_reaim):
     """Follow one verified layout shift before sending any mouse input."""
     check()
@@ -2408,7 +2443,6 @@ class ControlProvider(Provider):
             calendar_effect,
             calendar_prices,
             date_picker,
-            day_step_effect,
             flight_dialog_effect,
             picker_done_effect,
             flight_search,
@@ -2510,6 +2544,12 @@ class ControlProvider(Provider):
 
             self._pointer.pulse(last_input()[0])
         if calendar_action:
+            if ident.date_step:
+                return _observe_day_step(
+                    ident.date_step,
+                    lambda timeout: self._com(snapshot, timeout=timeout)[1],
+                    lambda: self.managed_site.owns(hwnd, win.pid(hwnd)),
+                )
             # Let Chrome paint before reading the new document. A full-window
             # fingerprint during a dialog transition can stall Windows UIA.
             deadline = time.monotonic() + 3
@@ -2526,13 +2566,6 @@ class ControlProvider(Provider):
                 except NotFound:
                     # Chrome replaced the document while we were observing it.
                     # Refresh only the read, never send the click twice.
-                    if time.monotonic() >= deadline:
-                        break
-                    continue
-                if ident.date_step:
-                    effect = day_step_effect(ident.date_step, search)
-                    if effect and search.get("results_status"):
-                        return effect
                     if time.monotonic() >= deadline:
                         break
                     continue

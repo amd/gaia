@@ -189,3 +189,54 @@ def test_day_step_error_requires_matching_fields_without_conflicting_years():
     assert day_step_effect(
         step, dict(search, dates_iso=list(step.after), results_status="loaded")
     )["confirmed"]
+
+
+@pytest.mark.parametrize(
+    "frames,expected",
+    [
+        ([58, 111, 111], 111),
+        (["error", 111, 111], 111),
+        (["error", "error"], "error"),
+        ([58, "redraw", 58, 111, 111], 111),
+        ([58, None, 58, 111, 58], None),
+        ([58, "lost"], None),
+    ],
+)
+def test_wait_for_stable_day_results(monkeypatch, frames, expected):
+    from gaia.computer.providers.windows import controls as c
+
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    step = DayStep(
+        ("Seattle SEA", "Las Vegas LAS"),
+        ("2027-01-22", "2027-01-28"),
+        ("2027-01-23", "2027-01-28"),
+    )
+
+    def read(timeout):
+        assert 0 < timeout <= 3
+        value = frames.pop(0)
+        if value == "redraw":
+            raise c.NotFound("Document replaced")
+        if value is None:
+            return None
+        search = {
+            "trip": "Round trip",
+            "from": step.route[0],
+            "to": step.route[1],
+            "dates_iso": list(step.after),
+            "results_status": "error" if value == "error" else "loaded",
+        }
+        if isinstance(value, int):
+            search["lowest_listed_round_trip_usd"] = value
+        return search
+
+    result = c._observe_day_step(step, read, lambda: frames != ["lost"])
+    if expected is None:
+        assert not result["confirmed"] and "flight_search" not in result
+    else:
+        assert result["confirmed"] and not frames
+        search = result["flight_search"]
+        assert (
+            search.get("lowest_listed_round_trip_usd", search["results_status"])
+            == expected
+        )

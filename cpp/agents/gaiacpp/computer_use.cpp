@@ -155,6 +155,16 @@ int requestedStayNights(const std::string& request) {
     return std::stoi(match[1]);
 }
 
+bool offerDayArrows(const json& args, const std::string& request) {
+    if (args.value("operation", "") != "open" ||
+        detail::lowerAscii(args.value("query", "")) != "google flights" ||
+        request.empty() || request.size() > 1024) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex shift(R"(\b(arrows?|(?:one|a|1) day (?:earlier|later)|(?:previous|next) day)\b)");
+    static const std::regex grid(R"(\b(grid|calendar|scroll)\b)");
+    return std::regex_search(text, shift) && !std::regex_search(text, grid);
+}
+
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly) {
     if (!result.is_object()) return false;
     // Dismissing the dialog needs a fresh Cancel reference. Repeating up to

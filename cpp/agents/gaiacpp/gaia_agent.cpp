@@ -922,6 +922,10 @@ void GaiaAgent::registerTools() {
                 // The model never supplies this private worker field.
                 auto params = args;
                 const bool gridOnly = gridViewOnly(turnRequest());
+                const bool lookupOnly = observeDesktopControls(turnRequest());
+                params.erase("_day_arrows");
+                if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && offerDayArrows(args, turnRequest()))
+                    params["_day_arrows"] = true;
                 params.erase("_grid_view");
                 if ((gridOnly && (args.at("operation") == "open" || args.at("operation") == "refresh")) ||
                     (desktopLookup_ && args.at("operation") == "controls" && existingGridPrices(turnRequest())))
@@ -936,7 +940,7 @@ void GaiaAgent::registerTools() {
                     params["_turn"] = turnCount_;
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
-                const bool filtered = filterDesktopObservation(args, result, gridOnly, observeDesktopControls(turnRequest()));
+                const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly);
                 if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
                            result.contains("app") && result.at("app") == "app:managedchrome" &&
                            result.contains("flight_search") && result.contains("results") &&
