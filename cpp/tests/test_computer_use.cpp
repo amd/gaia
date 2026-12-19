@@ -681,6 +681,8 @@ TEST(ComputerUseAgentTest, PendingGridExplainsHowToReachRequestedListings) {
     EXPECT_EQ(page.at("total"), 1);
     EXPECT_EQ(page.at("results")[0], original.at("results")[1]);
     EXPECT_TRUE(keepCheaperTripOpen("Compare departures and keep the cheaper one open."));
+    EXPECT_TRUE(keepCheaperTripOpen("Could I save money coming home a day later? Leave the cheaper one open."));
+    EXPECT_TRUE(keepCheaperTripOpen("Compare return dates and keep the cheaper one open."));
     EXPECT_FALSE(keepCheaperTripOpen("Compare hotels and leave the cheaper option open."));
     EXPECT_FALSE(keepCheaperTripOpen("Compare fares but do not open the cheaper flight."));
     for (const auto* limit : {" Leave the calendar open.", " Don't change dates.", " Read-only."}) {
@@ -688,6 +690,27 @@ TEST(ComputerUseAgentTest, PendingGridExplainsHowToReachRequestedListings) {
         filterDesktopObservation(read, page, false, false, natural + limit);
         EXPECT_EQ(page, original);
     }
+}
+
+TEST(ComputerUseAgentTest, PlainGridViewReportsOnlyTheSelectedTrip) {
+    const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", "Date grid [abcdef123456]"}};
+    const std::string show = "Show me the date grid and leave it open.";
+    json grid = {{"selected", "Jan 23 to Jan 28"}, {"lowest_first", json::array({
+        "$58, Jan 22 to Jan 28", "$58, Jan 24 to Jan 28", "$111, Jan 23 to Jan 28"})}};
+    json result = {{"confirmed", true}, {"calendar", grid}};
+    EXPECT_EQ(openedGridAnswer(show, click, result),
+              "The date grid is open. The selected round trip, Jan 23 to Jan 28, is listed at $111.");
+    EXPECT_TRUE(openedGridAnswer(show + " Compare five-night stays.", click, result).empty());
+    EXPECT_TRUE(openedGridAnswer(show + " Which is cheapest?", click, result).empty());
+    result["calendar"]["partial"] = true;
+    EXPECT_NE(openedGridAnswer(show, click, result).find("loading"), std::string::npos);
+    result["calendar"]["lowest_first"].push_back("$99, Jan 23 to Jan 28");
+    EXPECT_TRUE(openedGridAnswer(show, click, result).empty());
+    result["calendar"]["selected"] = "Jan 23 to Jan 27";
+    EXPECT_TRUE(openedGridAnswer(show, click, result).empty());
+    result["confirmed"] = false;
+    result["calendar"] = grid;
+    EXPECT_TRUE(openedGridAnswer(show, click, result).empty());
 }
 
 TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {

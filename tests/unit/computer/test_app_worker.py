@@ -1019,6 +1019,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
             assert not session.listed
 
 
+@pytest.mark.parametrize("priced_grid", [False, True])
 @pytest.mark.parametrize(
     "same_turn,loaded,popup",
     [
@@ -1028,8 +1029,8 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
         (True, True, True),
     ],
 )
-def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
-    monkeypatch, same_turn, loaded, popup
+def test_grid_offers_listing_comparison_only_for_current_verified_trip(
+    monkeypatch, same_turn, loaded, popup, priced_grid
 ):
     from unittest.mock import Mock
 
@@ -1061,6 +1062,8 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     pc.act.assert_not_called()
     session.controls.calendar_pending = False
     session.controls.calendar = session.controls.date_picker = None
+    if priced_grid:
+        session.grid_pending = False
     if popup:
         session.controls.bags_dialog = True
         pc.act.return_value = {"confirmed": True, "bags_dialog": True}
@@ -1079,7 +1082,7 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
             PersonApproval("test"),
         )
         assert page["results"][0]["address"].startswith("Close dialog [")
-        assert session.grid_pending and not session.grid_baseline
+        assert session.grid_pending == (not priced_grid) and not session.grid_baseline
         pc.act.assert_called_once()
         session.controls.bags_dialog = False
     pc.find.return_value = {
@@ -1116,6 +1119,7 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
             app=address,
             control=page["results"][0]["address"],
             _turn=1 if same_turn else 2,
+            _keep_cheaper=priced_grid and same_turn,
         ),
         PersonApproval("test"),
     )
@@ -1165,6 +1169,66 @@ def test_relative_departure_starts_at_live_listing(new_price, expected):
     assert expected in result["note"]
     session.dispatch(request, None)
     assert session.grid_baseline is None
+
+
+@pytest.mark.parametrize(
+    "original,label",
+    [
+        (["2027-01-22", "2027-01-31"], "Departure previous day arrow"),
+        (["2027-01-24", "2027-01-31"], "Departure next day arrow"),
+        (["2027-01-23", "2027-01-30"], "Return previous day arrow"),
+        (["2027-01-23", "2027-02-01"], "Return next day arrow"),
+        (["2027-01-23", "2027-02-02"], None),
+        (["2027-01-24", "2027-02-01"], None),
+    ],
+)
+@pytest.mark.parametrize("state", ["live", "stale", "repriced", "missing"])
+def test_offer_only_verified_single_step_to_cheaper_trip(original, label, state):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-01-23 2027-01-31")
+    current = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "dates_iso": list(session.flight.dates),
+        "results_status": "loaded",
+        "lowest_listed_round_trip_usd": 115,
+    }
+    session.grid_baseline = dict(
+        current, dates_iso=original, lowest_listed_round_trip_usd=111
+    )
+    result = dict(stepped_dates=current["dates_iso"], flight_search=current)
+    live = dict(current)
+    if state == "stale":
+        live["dates_iso"] = original
+    if state == "repriced":
+        live["lowest_listed_round_trip_usd"] = 89
+    button = dict(address=f"{label} [0123456789ab]", actions=["click"])
+    session.dispatch = Mock(
+        return_value=dict(
+            flight_search=live, results=[] if state == "missing" else [button]
+        )
+    )
+    session._compare_step(result, None, True, PersonApproval("test"))
+    session.pc.act.assert_not_called()
+    assert session.grid_baseline is None
+    if label is None:
+        session.dispatch.assert_not_called()
+        return
+    assert session.dispatch.call_args.args[0]["query"] == label
+    if state == "live":
+        assert result["results"] == [button]
+        assert "returned " + label in result["note"]
+    elif state == "missing":
+        assert "controls query arrow" in result["note"]
+    else:
+        assert "observation_error" in result
+        assert "compared_listings" not in result
+        assert "results" not in result
 
 
 def test_compare_only_verified_listings_with_matching_stay_length():

@@ -327,6 +327,40 @@ std::string comparedListingAnswer(const std::string& request, const json& result
            returning + "." + caveat + (keep ? " I left the cheaper trip open." : "");
 }
 
+std::string openedGridAnswer(const std::string& request, const json& args, const json& result) {
+    if (request.size() > 512 || args.value("operation", "") != "click" ||
+        args.value("app", "") != "app:managedchrome" || !gridButton(args.value("control", "")) ||
+        !result.contains("confirmed") || result.at("confirmed") != true ||
+        result.contains("error") || result.contains("observation_error") ||
+        result.contains("not_granted") || !result.contains("calendar")) return {};
+    // A comparison or a second task needs the normal model turn. A simple
+    // view request doesn't need the model to infer stays from dozens of fares.
+    const auto text = detail::lowerAscii(request);
+    static const std::regex extra(R"([?]|\b(what|when|which|how|why|tell|list|report|read|find|look|compare|check|costs?|save|fares?|prices?|cheap\w*|lowest|best|nights?|stays?|nearby|alternatives?|also|refresh|reload|scroll|summarize)\b)");
+    if (text.find("date grid") == std::string::npos || std::regex_search(text, extra)) return {};
+    const auto& grid = result.at("calendar");
+    if (!grid.contains("selected") || !grid.at("selected").is_string() ||
+        !grid.contains("lowest_first") || !grid.at("lowest_first").is_array()) return {};
+    const auto pair = grid.at("selected").get<std::string>();
+    static const std::string day = R"((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[1-9]|[12]\d|3[01]))";
+    static const std::regex dates(day + " to " + day);
+    if (pair.size() > 20 || !std::regex_match(pair, dates)) return {};
+    std::string price;
+    static const std::regex usd(R"(\$[1-9]\d{0,5})");
+    for (const auto& row : grid.at("lowest_first")) {
+        if (!row.is_string()) continue;
+        const auto& label = row.get_ref<const std::string&>();
+        const auto split = label.find(", ");
+        if (split == std::string::npos || label.substr(split + 2) != pair) continue;
+        if (!price.empty() || split > 7) return {};
+        price = label.substr(0, split);
+        if (!std::regex_match(price, usd)) return {};
+    }
+    if (price.empty()) return {};
+    return "The date grid is open. The selected round trip, " + pair + ", is listed at " + price + "." +
+           (grid.contains("partial") ? " Some prices are still loading." : "");
+}
+
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
         result.contains("calendar") || !result.contains("visible_date_ranges")) return {};
@@ -445,7 +479,7 @@ static void filterDepartureDays(json& grid, const std::string& request) {
 bool keepCheaperTripOpen(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(request);
-    static const std::regex travel(R"(\b(leaving|departing|departures?|flying|fly|returning|fares?|flights?|round trip)\b)");
+    static const std::regex travel(R"(\b(leaving|departing|departures?|flying|fly|returning|return (dates?|trip|flight)|com(e|ing) (back|home)|fares?|flights?|round trip)\b)");
     static const std::regex display(R"(\b((leave|keep) (the |whichever (is )?)?(cheaper|less expensive)( (one|option|trip|flight|itinerary|dates?))? open|open the (cheaper|less expensive) (one|option|trip|flight|itinerary))\b)");
     static const std::regex conflict(R"(\b((don't|dont|do not|never|without|not) +(leave|keep|open|close|dismiss|click|change|select|touch)\w*|read[- ]only|grid only|calendar only|(grid|calendar) open|scroll)\b)");
     return std::regex_search(text, travel) && std::regex_search(text, display) &&

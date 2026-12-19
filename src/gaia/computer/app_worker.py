@@ -8,6 +8,7 @@ import re
 import secrets
 import sys
 import time
+from datetime import date
 
 from gaia.computer.errors import Cancelled, ComputerError, NotFound, Refused
 from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
@@ -114,7 +115,7 @@ class AppSession:
                     "Chrome opened but Windows could not bring it to the front."
                 )
 
-    def _offer_button(self, result, approval, label, page=None):
+    def _offer_button(self, result, approval, label, page=None, *, expected_price=None):
         """Attach fresh controls. Only the model can request a click."""
         search = result.get("flight_search")
         if page is None:
@@ -137,6 +138,18 @@ class AppSession:
             or (not search and not self.flight.matches(current))
             or current.get("results_status") != "loaded"
         ):
+            if expected_price is not None:
+                result["observation_error"] = (
+                    "Could not verify the same trip while checking the date arrow."
+                )
+            return
+        if (
+            expected_price is not None
+            and current.get("lowest_listed_round_trip_usd") != expected_price
+        ):
+            result["observation_error"] = (
+                "The fare changed. Recheck both listings before choosing."
+            )
             return
         if label == "arrow":
             # A new search exposes all available directions together. Keep
@@ -172,7 +185,7 @@ class AppSession:
                 f"Use the returned {label} directly to restore the requested stay length."
             )
 
-    def _compare_step(self, result, nights, keep_cheaper=False):
+    def _compare_step(self, result, nights, keep_cheaper=False, approval=None):
         """Pair this turn's starting listing with a verified alternative."""
         start = self.grid_baseline
         current = result.get("flight_search") or {}
@@ -206,18 +219,40 @@ class AppSession:
             "first use controls query arrow and verify the dates after changing. "
             "Report both listed prices and distinguish any lower advertised price."
         )
-        if keep_cheaper and start["dates_iso"][1] == current["dates_iso"][1]:
+        self.grid_baseline = None
+        if keep_cheaper:
+            # A single inverse arrow can only restore an adjacent trip on one axis.
+            if any(len(row["dates_iso"]) != 2 for row in (start, current)):
+                return
+            changes = [
+                (date.fromisoformat(a) - date.fromisoformat(b)).days
+                for a, b in zip(start["dates_iso"], current["dates_iso"])
+            ]
+            if sum(map(abs, changes)) != 1:
+                return
             first = start["lowest_listed_round_trip_usd"]
             second = current["lowest_listed_round_trip_usd"]
             if first < second:
-                direction = (
-                    "previous"
-                    if start["dates_iso"][0] < current["dates_iso"][0]
-                    else "next"
+                index = 0 if changes[0] else 1
+                axis = ("Departure", "Return")[index]
+                direction = "previous" if changes[index] < 0 else "next"
+                label = f"{axis} {direction} day arrow"
+                if approval is not None:
+                    self._offer_button(result, approval, label, expected_price=second)
+                if result.get("observation_error"):
+                    result.pop("compared_listings", None)
+                    result["note"] = (
+                        "The live listing could not be verified. Recheck before changing dates."
+                    )
+                    return
+                offered = any(
+                    row["address"].startswith(label + " [")
+                    for row in result.get("results", ())
                 )
+                instruction = "the returned" if offered else "controls query arrow then"
                 result["note"] = (
-                    f"The first listing was cheaper. Restore {start['dates_iso'][0]} "
-                    f"using controls query arrow then Departure {direction} day arrow. "
+                    f"The first listing was cheaper. Restore {start['dates_iso'][index]} "
+                    f"using {instruction} {label}. "
                     "Verify the restored dates and fare. Do not explore more dates."
                 )
             else:
@@ -225,7 +260,6 @@ class AppSession:
                     "The current listing costs no more than the first. Leave it open. "
                     "Report both listed prices now and distinguish any lower advertised price."
                 )
-        self.grid_baseline = None
 
     def _refresh_step(self, result, approval, nights=None):
         """Read one fresh listing for a verified day step, without replaying input."""
@@ -941,7 +975,10 @@ class AppSession:
             if result.get("stepped_dates"):
                 self._refresh_step(result, approval, request.get("_stay_nights"))
                 self._compare_step(
-                    result, request.get("_stay_nights"), request.get("_keep_cheaper")
+                    result,
+                    request.get("_stay_nights"),
+                    request.get("_keep_cheaper"),
+                    approval,
                 )
             closing = control.startswith("Cancel [")
             if closing and self.flight and result.get("bags_dialog"):
@@ -963,7 +1000,7 @@ class AppSession:
             if (
                 (closing or control.startswith("Close dialog ["))
                 and self.flight
-                and self.grid_pending
+                and (self.grid_pending or request.get("_keep_cheaper"))
             ):
                 self.grid_pending = False
                 observed = bool(result.get("flight_search"))

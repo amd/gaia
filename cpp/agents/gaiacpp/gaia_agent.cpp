@@ -2579,7 +2579,12 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (call.args.value("operation", "") == "refresh") refreshed = true;
     }
     if (requestedFlightRefresh(turnRequest()) && !refreshed) return {};
-    return pendingGridAnswer(last.args, json::parse(last.output, nullptr, false), refreshed);
+    const auto result = json::parse(last.output, nullptr, false);
+    if (!refreshed && gridViewOnly(turnRequest())) {
+        const auto answer = openedGridAnswer(turnRequest(), last.args, result);
+        if (!answer.empty()) return answer;
+    }
+    return pendingGridAnswer(last.args, result, refreshed);
 }
 
 std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {

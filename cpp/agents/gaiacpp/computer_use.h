@@ -68,6 +68,9 @@ std::string gridFareReference(const json& page, const std::string& label);
 /// A view-only click has already waited for the grid in the desktop worker.
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
 
+/// For a simple grid-opening request, report only the uniquely selected fare.
+std::string openedGridAnswer(const std::string& request, const json& args, const json& result);
+
 /// Resolve a two-departure fare question from the worker's verified listing pair.
 std::string comparedListingAnswer(const std::string& request, const json& result);
 
