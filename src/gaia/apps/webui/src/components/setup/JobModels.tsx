@@ -7,7 +7,6 @@ import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
 import { ExperimentalWarning } from '../ExperimentalTag';
 import { SupportTag } from '../SupportTag';
-import { UntestedBackendTag } from '../UntestedBackendTag';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
@@ -37,8 +36,7 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPi
                         <span className="mc-name" title={e.id}><bdi>{e.name}</bdi></span>
                         <span className="mc-chips">
                             {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
-                            <SupportTag support={e.support} experimental={!!e.experimental} />
-                            <UntestedBackendTag show={!!e.backend_untested} />
+                            <SupportTag support={e.support} experimental={!!e.experimental} backendUntested={!!e.backend_untested} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
