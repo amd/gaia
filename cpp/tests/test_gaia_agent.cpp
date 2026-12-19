@@ -1999,6 +1999,22 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
         EXPECT_FALSE(GaiaAgent::claimsMemorySave(honest)) << honest;
         EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(rememberAsk, honest, {})) << honest;
     }
+    // A save promised once the user acts is not a claim that something was saved.
+    const std::string dentistAsk = "Remember that my dentist is Dr. Lee.";
+    const std::string memoryOff =
+        "I couldn't save that — memory is off for this chat, so nothing was recorded. To keep it, turn memory on in "
+        "Settings → Memory. Then ask me again and I'll save it; you can search, edit, or forget anything saved under "
+        "Memory in the sidebar.";
+    EXPECT_FALSE(GaiaAgent::claimsMemorySave(memoryOff));
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(dentistAsk, memoryOff, {}));
+    for (const char* conditional : {"Turn memory on and I'll save it.", "Once you enable memory, I'll remember that.",
+                                    "If you switch memory back on, I'll save it."}) {
+        EXPECT_FALSE(GaiaAgent::claimsMemorySave(conditional)) << conditional;
+    }
+    for (const char* claim : {"Got it, I'll remember that.", "Got it, I'll save that."}) {
+        EXPECT_TRUE(GaiaAgent::claimsMemorySave(claim)) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(dentistAsk, claim, {}).value_or(""), unsaved) << claim;
+    }
     // A file saved on request is not a memory claim.
     EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Save the summary as out.md.", "I have saved the summary to out.md.", {}));
     // Nor is "Saved." after a file was written this turn, though "save another" reads like a memory request.

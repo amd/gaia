@@ -7024,9 +7024,25 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     // A clipped output can't be parsed; a refusal or failure still names itself.
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
+
+// A save promised once the user acts ("ask me again", "turn memory on", "once you ...") saved nothing yet.
+const std::regex& memorySaveOnceUserActs() {
+    static const std::regex re(
+        R"(\bask\s+me\s+again\b|\b(?:turn|switch)\s+(?:\S+\s+){0,3}?on\b)"
+        R"(|\benabl(?:e|es|ing)\b|\b(?:if|once|when|after)\s+you\b)",
+        std::regex::icase);
+    return re;
+}
 }  // namespace
 
-bool GaiaAgent::claimsMemorySave(const std::string& answer) { return claimsInSentence(answer, memorySaveClaim()); }
+bool GaiaAgent::claimsMemorySave(const std::string& answer) {
+    for (const std::string& sentence : claimSentences(answer)) {
+        if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
+            !std::regex_search(sentence, memorySaveOnceUserActs()))
+            return true;
+    }
+    return false;
+}
 
 bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
 
