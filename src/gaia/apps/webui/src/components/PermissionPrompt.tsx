@@ -403,8 +403,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     // It names a file or skill the model chose, so its hidden characters show as codes.
     const markedScope = notification.alwaysScope && visibleStrict(notification.alwaysScope);
     const markedNotice = { ...notification, alwaysScope: markedScope };
+    const scopeLabel = notification.alwaysLabel ?? scope ?? '';
     const scopeText = alwaysScopeText(markedNotice, t)
-        ?? visibleStrict(notification.alwaysLabel ?? scope ?? '');
+        ?? visibleStrict(notification.tool === 'pc_app' ? scopeLabel.replace(/ in this chat$/, '') : scopeLabel);
     // The button is one line, so a shell command's line breaks read as "↵" there; the card above shows them whole.
     const buttonScope = notification.alwaysScope && /^bash_execute:(?:exact|cmd):/.test(notification.alwaysScope)
         ? visibleStrict(notification.alwaysScope.replace(/\r?\n/g, ' ↵ '))
@@ -418,7 +419,9 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
         ?? scopeText;
     const repeats = useNotificationStore((s) => repeatedAllowCount(s.notifications, notification));
     const suggestAlways = !!scope && repeats > 0;
-    const [everywhere, setEverywhere] = useState(readEverywhere);
+    const [savedEverywhere, setEverywhere] = useState(readEverywhere);
+    const chatOnly = notification.tool === 'pc_app' || scope?.startsWith('pc_app:');
+    const everywhere = !chatOnly && savedEverywhere;
     const onEverywhere = (on: boolean) => {
         setEverywhere(on);
         saveEverywhere(on);
@@ -428,7 +431,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
     const field = automation ? { key: '', text: '' } : summarize(notification);
-    const detail = field.text;
+    const detail = chatOnly ? '' : field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
     // Hidden characters are marked before translation adds its own bidi isolates; a forwarding note's two addresses stay LTR.
@@ -588,7 +591,8 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {calendar && hasArgs && <CalendarApproval tool={notification.tool!} args={args} />}
                     {calendar && !hasArgs && notification.summary && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-summary">{notification.summary}</pre>}
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
-                    {!detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
+                    {chatOnly && <p className="perm-card-detail">{t('prompt.desktopAccess')}</p>}
+                    {!chatOnly && !detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
                     {freshConsent && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
                     <ChangePreview args={args} />
                 </div>
@@ -617,7 +621,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     />
                 </p>
             )}
-            {scope && !expired && (
+            {scope && !expired && !chatOnly && (
                 <label className="perm-card-everywhere">
                     <input
                         type="checkbox"

@@ -1,0 +1,515 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+from types import SimpleNamespace
+
+import pytest
+
+from gaia.computer.errors import Refused
+from gaia.computer.providers.windows.managed_site import ManagedSite, calendar_prices
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        "2027-02-29 2027-03-01",
+        "2027-03-31 2027-03-01",
+        "2027-01-01",
+        "2027-01-02 2027-02-02&extra",
+    ],
+)
+def test_dated_route_requires_two_ordered_calendar_dates(dates):
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    with pytest.raises(Refused):
+        flight_request("JFK to SFO " + dates)
+
+
+def test_dated_route_only_matches_exact_results():
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    flight = flight_request("JFK to SFO 2028-02-29 2028-03-01")
+    assert "on%202028-02-29%20returning%202028-03-01" in flight.url
+    search = {"from": "New York JFK", "to": "San Francisco SFO", "trip": "Round trip"}
+    assert not flight.matches(search)
+    search["dates_iso"] = ["2028-02-29", "2028-03-01"]
+    assert flight.matches(search)
+    assert not flight.matches(dict(search, to="Oakland OAK"))
+    assert not flight.matches(dict(search, dates_iso=["2028-02-28", "2028-03-01"]))
+    assert not flight.matches(dict(search, trip="One way"))
+
+
+def test_grid_preserves_ties_and_ignores_unrelated_flight_cards():
+    data = calendar_prices(
+        [
+            "$1,200, Jan 20 to Feb 1",
+            "$58, cheapest price, Jan 22 to Jan 28, selected",
+            "Flight from $10 on Jan 20 to Jan 25",
+            "$58, Jan 24 to Jan 28",
+            "$58, Jan 24 to Jan 28",
+        ]
+    )
+    assert data == {
+        "visible_pairs": 3,
+        "selected": "Jan 22 to Jan 28",
+        "lowest_first": [
+            "$58, Jan 22 to Jan 28",
+            "$58, Jan 24 to Jan 28",
+            "$1200, Jan 20 to Feb 1",
+        ],
+    }
+
+
+def test_inconsistent_grids_are_not_summarized():
+    assert calendar_prices(["$58, Jan 22 to Jan 28", "$57, Jan 22 to Jan 28"]) is None
+    assert calendar_prices(["$58, Jan 22 to Jan 28", "£60, Jan 21 to Jan 28"]) is None
+    assert calendar_prices(["$58", "Jan 22 to Jan 28"]) is None
+
+
+def test_managed_window_requires_same_live_process_and_handle():
+    site = ManagedSite("https://example.org")
+    site.process = SimpleNamespace(pid=55, poll=lambda: None)
+    site.hwnd = 42
+    assert site.owns(42, 55)
+    assert not site.owns(42, 9)
+    assert not site.owns(5, 55)
+    site.process.poll = lambda: 0
+    assert not site.owns(42, 55)
+
+
+@pytest.mark.parametrize(
+    "bad", ["file:///local", "http://example.org", "https://user@example.org/"]
+)
+def test_rejects_invalid_managed_site(bad):
+    with pytest.raises(Refused):
+        ManagedSite(bad)
+
+
+def test_loading_calendar_is_not_a_zero_fare():
+    from gaia.computer.providers.windows.managed_site import pending_calendar
+
+    labels = ["Dates", "Departure", "Return", "0000", "0000"]
+    assert pending_calendar(["Loading prices, Jan 20 to Jan 28"])
+    assert not pending_calendar(["Loading prices", "Jan 20 to Jan 28"])
+    assert not pending_calendar(labels)
+    assert pending_calendar(labels + ["0000"] * 49)
+    assert not pending_calendar(["0000"] * 49)
+    assert calendar_prices(labels + ["0000"] * 49) is None
+
+
+def test_overlay_allocates_only_edge_pixels():
+    from gaia.computer.providers.windows.pointer import _edge_boxes
+
+    for width, height, dpi in ((1691, 1365, 96), (3840, 2160, 144)):
+        edges = _edge_boxes((width, height), dpi)
+        assert sum((r - l) * (b - t) for l, t, r, b in edges) < width * height * 0.05
+
+
+def test_managed_button_text_must_match_and_cover_the_hotspot():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows.controls import BUTTON, _button_child_hit
+
+    button = SimpleNamespace(
+        control_type=BUTTON,
+        name="Date grid",
+        rect=(1078, 772, 1209, 808),
+        centre=lambda: (1143, 790),
+    )
+    bounds = (1130, 781, 63, 18)
+    assert _button_child_hit(button, 0x29, "Date grid", bounds)
+    assert _button_child_hit(button, 0x28, None, bounds)
+    assert not _button_child_hit(button, 0x28, "Unrelated", bounds)
+    assert not _button_child_hit(button, 0x29, None, bounds)
+    assert not _button_child_hit(button, 0x2B, None, bounds)
+    assert not _button_child_hit(button, 0x29, "Other", bounds)
+    assert not _button_child_hit(button, 0x29, "Date grid", (1130, 781, 10, 18))
+    assert not _button_child_hit(button, 0x29, "Date grid", (1077, 781, 110, 18))
+
+
+def test_button_caption_can_precede_a_description():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows.controls import BUTTON, _button_child_hit
+
+    button = SimpleNamespace(
+        control_type=BUTTON,
+        name="Done. Search for round trip flights, departing on January 22, 2027 and returning on January 28, 2027",
+        rect=(1284, 688, 1368, 720),
+        centre=lambda: (1326, 704),
+    )
+    bounds = (1308, 695, 36, 18)
+    assert _button_child_hit(button, 0x29, "Done", bounds)
+    for text in ("", "Do", "Done. Search", "Search", "Cancel"):
+        assert not _button_child_hit(button, 0x29, text, bounds)
+    assert not _button_child_hit(button, 0x29, "Done", (1308, 695, 12, 18))
+
+
+def test_calendar_click_checks_the_actual_result():
+    from gaia.computer.providers.windows.managed_site import calendar_effect
+
+    price = "$58, cheapest price, Jan 24 to Jan 28"
+    pending = "Loading prices, Jan 20 to Jan 28"
+    assert calendar_effect("Date grid", [pending, price]) == {
+        "confirmed": True,
+        "calendar_status": "loading",
+    }
+    assert calendar_effect("Date grid", [price])["calendar"]["visible_pairs"] == 1
+    assert calendar_effect("Date grid", ["Departure", "$58"]) is None
+    assert calendar_effect(price, [price]) is None
+    selected = "$58, Jan 24 to Jan 28"
+    assert calendar_effect(price, [price + ", selected"])["selected"] == selected
+    preview = calendar_effect(price, [selected + ", selected"])
+    assert preview["selected"] == selected
+    assert preview["applied"] is False
+    assert calendar_effect(price, ["$59, Jan 24 to Jan 28, selected"]) is None
+    assert calendar_effect(price, ["$58, Jan 22 to Jan 28, selected", selected]) is None
+    assert (
+        calendar_effect(
+            price, ["$58, Jan 22 to Jan 28, selected", selected + ", selected"]
+        )
+        is None
+    )
+
+
+def test_flight_search_reads_visible_fields_without_guessing():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows.managed_site import flight_search
+
+    def row(name, value=None, hidden=False):
+        return SimpleNamespace(
+            role="field" if value else "combo box", name=name, is_password=False
+        ), {"value": value, "offscreen": hidden}
+
+    fields = [
+        row("Where from? Seattle SEA"),
+        row("Where to? Las Vegas LAS"),
+        row("Change ticket type. Round trip"),
+        row("Departure", "Fri, Jan 22"),
+        row("Return", "Thu, Jan 28"),
+        row("Return", "Mon, Jan 25", hidden=True),
+    ]
+    assert flight_search(fields) == {
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "trip": "Round trip",
+        "departure": "Fri, Jan 22",
+        "return": "Thu, Jan 28",
+    }
+    from gaia.computer.providers.windows.managed_site import picker_done_effect
+
+    done = "Done. Search for round trip flights, departing on January 22, 2027 and returning on January 28, 2027"
+    tracked = fields + [
+        row(
+            "Track prices from Seattle to Las Vegas departing 2027-01-22 and returning 2027-01-28"
+        )
+    ]
+    assert picker_done_effect(done, fields) is None
+    assert picker_done_effect(done, tracked + [row(done)]) is None
+    assert picker_done_effect(done.replace("28", "29"), tracked) is None
+    assert picker_done_effect(done.replace("2027", "2038"), tracked) is None
+    closed = picker_done_effect(done, tracked)
+    assert closed["confirmed"] and closed["picker_closed"] and "Icons" in closed["note"]
+    assert closed["flight_search"]["dates_iso"] == ["2027-01-22", "2027-01-28"]
+    arrow = SimpleNamespace(role="button", name="Next day", is_password=False)
+    assert "note" not in picker_done_effect(done, tracked + [(arrow, {})])
+
+    error = row("Oops, something went wrong.")
+    card = row("From 58 US dollars round trip total. Nonstop flight")
+    card[0].role = "link"
+    assert flight_search(fields + [card])["lowest_listed_round_trip_usd"] == 58
+    tab = row("Cheapest from 57 US dollars Learn more about ranking")
+    tab[0].role = "tab"
+    result = flight_search(fields + [card, tab])
+    assert result["lowest_listed_round_trip_usd"] == 58
+    assert result["cheapest_tab_from_usd"] == 57
+    assert "advertises" in result["note"]
+    tab[0].name = (
+        "Cheapest from Fetching results 57 US dollars Learn more about ranking"
+    )
+    pending = flight_search(fields + [card, tab])
+    assert pending["cheapest_pending"]
+    assert pending["lowest_listed_round_trip_usd"] == 58
+    assert flight_search(fields + [tab])["fetching_results"]
+    tab[0].name = "Best from Fetching results 57 US dollars"
+    assert flight_search(fields + [card, tab])["fetching_results"]
+    assert "lowest_listed_round_trip_usd" not in flight_search(fields + [card, tab])
+    assert "cheapest_tab_from_usd" not in pending
+    assert "cheapest_tab_from_usd" not in flight_search(fields + [tab])
+    assert "cheapest_tab_from_usd" not in flight_search(fields + [card, tab, error])
+    tab[1]["offscreen"] = True
+    assert "cheapest_tab_from_usd" not in flight_search(fields + [card, tab])
+    assert flight_search(fields + [card, error])["results_status"] == "error"
+    reload_button = (
+        SimpleNamespace(role="button", name="Reload", is_password=False),
+        {},
+    )
+    note = flight_search(fields + [error, reload_button])["note"]
+    assert "Reload" in note and "one fresh dated search" in note
+    assert "dates_iso" in note and "If already tried, stop" in note
+    assert "note" not in flight_search(fields + [error])
+    assert "lowest_listed_round_trip_usd" not in flight_search(fields + [card, error])
+    assert flight_search(fields[1:]) is None
+    assert flight_search(fields + [row("Where to? Portland PDX")]) is None
+    assert flight_search(fields[:3] + [row("Departure", "Loading")]) is None
+
+
+def test_grid_navigation_confirms_only_the_requested_axis_and_direction():
+    from gaia.computer.providers.windows.managed_site import (
+        calendar_axis,
+        calendar_effect,
+    )
+
+    def grid(start):
+        return [
+            "Dates",
+            *(f"Jan {n}" for n in range(start, start + 7)),
+            *(f"Jan {n}" for n in range(25, 32)),
+        ]
+
+    before = calendar_axis("Scroll right", grid(19))
+    after = grid(20) + ["$58, Jan 24 to Jan 28"]
+    assert calendar_effect("Scroll right", grid(19), before) is None
+    assert calendar_effect("Scroll left", after, before) is None
+    assert calendar_effect("Scroll right", grid(22), before) is None
+    result = calendar_effect("Scroll right", after, before)
+    assert result["visible_dates"] == [f"Jan {n}" for n in range(20, 27)]
+    assert result["axis"] == "departure"
+    assert result["calendar"]["visible_pairs"] == 1
+    assert calendar_axis("Scroll down", after) == calendar_axis("Scroll down", grid(19))
+    assert not calendar_axis("Scroll right", ["Dates", "Jan 20"])
+    recycled = grid(21)
+    recycled.insert(1, recycled.pop(7))
+    move = calendar_effect("Scroll right", recycled, tuple(result["visible_dates"]))
+    assert move["visible_dates"] == [f"Jan {n}" for n in range(21, 28)]
+    assert (
+        calendar_effect("Scroll right", grid(21), tuple(move["visible_dates"])) is None
+    )
+    recycled[1] = "Jan 28"
+    assert not calendar_axis("Scroll right", recycled)
+    recycled[1] = "Jan 21"
+    assert not calendar_axis("Scroll right", recycled)
+
+
+@pytest.mark.parametrize(
+    "days",
+    [
+        "Dec 29,Dec 30,Dec 31,Jan 1,Jan 2,Jan 3,Jan 4",
+        "Feb 26,Feb 27,Feb 28,Feb 29,Mar 1,Mar 2,Mar 3",
+        "Feb 26,Feb 27,Feb 28,Mar 1,Mar 2,Mar 3,Mar 4",
+    ],
+)
+def test_recycled_return_headers_preserve_calendar_order(days):
+    from gaia.computer.providers.windows.managed_site import calendar_axis
+
+    week = days.split(",")
+    labels = ["Dates", *(f"Feb {n}" for n in range(1, 8)), *week[-2:], *week[:-2]]
+    assert calendar_axis("Scroll down", labels) == tuple(week)
+
+
+def test_applying_dates_does_not_imply_the_results_loaded():
+    from gaia.computer.providers.windows.managed_site import flight_dialog_effect
+
+    before = {
+        "from": "SEA",
+        "to": "LAS",
+        "departure": "Fri, Jan 22",
+        "return": "Thu, Jan 28",
+    }
+    selected = "Jan 24 to Jan 28"
+    error = dict(before, departure="Sun, Jan 24", results_status="error")
+    assert not flight_dialog_effect("OK", before, before, selected, [])
+    assert not flight_dialog_effect("OK", before, error, selected, ["Dates"])
+    assert not flight_dialog_effect("OK", before, dict(error, to="SFO"), selected, [])
+    assert flight_dialog_effect("OK", before, error, selected, []) == {
+        "confirmed": True,
+        "flight_search": error,
+    }
+    assert not flight_dialog_effect("Reload", error, error, None, [])
+    assert flight_dialog_effect(
+        "Reload", error, dict(error, results_status="loaded"), None, []
+    )
+    assert flight_dialog_effect("Cancel", before, before, None, [])
+
+
+def test_chrome_hit_check_can_settle_but_never_follows_a_focus_change(monkeypatch):
+    from gaia.computer.providers.windows import controls
+
+    attempts = []
+
+    def hit(*args):
+        attempts.append(args)
+        return len(attempts) == 2
+
+    monkeypatch.setattr(controls, "_msaa_button_at", hit)
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    ui = object()
+    assert controls._verified_button_hit("button", 10, ui, lambda: 10)
+    assert attempts == [("button", 10, ui)] * 2
+    attempts.clear()
+    windows = iter([10, 11])
+    assert not controls._verified_button_hit("button", 10, ui, lambda: next(windows))
+    assert len(attempts) == 1
+    attempts.clear()
+    assert not controls._verified_button_hit("button", 10, None, lambda: 10)
+    assert len(attempts) == 1
+
+
+def test_calendar_uses_visible_weekdays_and_omits_conflicts():
+    from gaia.computer.providers.windows.managed_site import calendar_prices
+
+    fare = "$58, Jan 24 to Jan 28"
+    headings = ["Sun", "Jan 24", "Thu", "Jan 28"]
+    assert calendar_prices([*headings, fare])["weekday_headers"] == {
+        "Jan 24": "Sun",
+        "Jan 28": "Thu",
+    }
+    assert calendar_prices([fare], headings=headings + ["Sat", "Jan 24"])[
+        "weekday_headers"
+    ] == {"Jan 28": "Thu"}
+
+
+def test_grid_requires_matching_weekdays_and_month_for_year():
+    fare = "$58, Jan 24 to Jan 28"
+    heading = "Track prices from Seattle to Las Vegas departing 2027-01-24 and returning 2027-01-28"
+    grid = [fare, "Sun", "Jan 24", "Thu", "Jan 28"]
+    data = calendar_prices(grid + [heading])
+    assert data["year"] == 2027
+    assert data["departures"] == ["Jan 24"]
+    assert data["returns"] == ["Jan 28"]
+    assert "Omit" in calendar_prices(grid + [heading.replace("2027", "2026")])["year"]
+    assert "Omit" in calendar_prices(grid + [heading, "$98, Jan 24 to Feb 1"])["year"]
+
+
+def test_pointer_reaims_only_before_click_and_requires_stability(monkeypatch):
+    from gaia.computer.providers.windows import controls
+
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    first, second, third = (10, 20), (10, 30), (10, 40)
+    previews = []
+
+    def run(points, allowed=True):
+        previews.clear()
+        return controls._preview_click(
+            iter(points).__next__,
+            lambda *p: previews.append(p),
+            lambda: None,
+            lambda: allowed,
+        )
+
+    assert run([first, first]) == first
+    assert previews == [first]
+    assert run([first, second, second]) == second
+    assert previews == [first, second]
+    with pytest.raises(controls.ComputerError, match="Did not click"):
+        run([first, second, third])
+    with pytest.raises(controls.ComputerError, match="Did not click"):
+        run([first, second], False)
+    assert previews == [first]
+
+    def interrupt():
+        if len(previews) == 2:
+            raise controls.ComputerError("User intervened")
+
+    with pytest.raises(controls.ComputerError, match="User intervened"):
+        controls._preview_click(
+            lambda: first, lambda *p: previews.append(p), interrupt, lambda: True
+        )
+
+
+def test_shifted_grid_reports_missing_column_without_loading_groups():
+    departures = ["Jan 27", *(f"Jan {i}" for i in range(21, 27))]
+    returns = [f"Jan {i}" for i in range(25, 32)]
+    headings = [*departures, *returns]
+    fares = [
+        f"$58, {day} to {end}"
+        for day in departures[1:]
+        for end in returns
+        if day <= end
+    ]
+    partial = calendar_prices(fares, headings=headings)
+    assert partial["visible_pairs"] == 41
+    assert partial["unpriced_departures"] == ["Jan 27"]
+    assert "unpriced_returns" not in partial
+    assert "Partial grid" in partial["note"]
+    fares.extend(f"$111, Jan 27 to {end}" for end in returns[2:])
+    full = calendar_prices(fares, headings=headings)
+    assert full["visible_pairs"] == 46
+    assert "unpriced_departures" not in full and "note" not in full
+
+
+def test_picker_uses_only_visible_day_buttons_and_no_background_fares():
+    from gaia.computer.providers.windows.managed_site import date_picker
+
+    def item(role, name, **props):
+        return SimpleNamespace(role=role, name=name, is_password=False), props
+
+    jan22 = "Friday, January 22, 2027"
+    jan23 = "Saturday, January 23, 2027"
+    rows = [
+        item("field", "Departure"),
+        item("field", "Return"),
+        item("button", jan22 + ", departure date."),
+        item("button", jan23),
+        item("button", "Sunday, January 24, 2027, $14", offscreen=True),
+        item("link", "From 58 US dollars round trip total. Nonstop flight"),
+        item("text", "$57"),
+    ]
+    assert date_picker(rows[1:]) is None
+    blank = date_picker(rows)
+    assert blank["visible_days"] == 2 and blank["day_prices"] == []
+    assert "No prices" in blank["note"]
+    rows.append(item("button", jan22 + ", $1,250"))
+    rows.append(item("button", jan23 + ", $10.95"))
+    assert date_picker(rows)["day_prices"] == ["$1,250, " + jan22]
+    rows.append(item("button", jan22 + ", $80"))
+    assert date_picker(rows)["day_prices"] == []
+
+
+def test_retire_only_unchanged_failed_window(monkeypatch):
+    from unittest.mock import Mock, call
+
+    from gaia.computer.errors import ComputerError, Refused
+    from gaia.computer.providers.windows import windows
+    from gaia.computer.providers.windows.input_guard import InputGuard
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    old = ManagedSite("https://www.google.com/travel/flights")
+    fresh = ManagedSite(old.url)
+    for site, hwnd in ((old, 11), (fresh, 22)):
+        site.hwnd = hwnd
+        site.process = Mock(pid=hwnd + 100)
+        site.process.poll.return_value = None
+    controls = Mock(managed_site=fresh)
+    controls.win.pid.side_effect = lambda h: h + 100
+    controls.win.foreground.return_value = fresh.hwnd
+    failed = {"results_status": "error", "departure": "Sat, Jan 23"}
+    controls._com.return_value = failed
+    api = Mock()
+    monkeypatch.setattr(windows, "_api", lambda: api)
+    sample = Mock(return_value=(1, 0.1))
+    guard = InputGuard(lambda: False, sample=sample)
+    check = guard.watch()
+    assert not old.retire_failed(controls, failed, None)
+    controls.win.foreground.return_value = old.hwnd
+    assert not old.retire_failed(controls, failed, check)
+    controls.win.foreground.return_value = fresh.hwnd
+    for site in (old, fresh):
+        site.process.poll.return_value = 0
+        assert not old.retire_failed(controls, failed, check)
+        site.process.poll.return_value = None
+    for changed in (
+        None,
+        dict(failed, results_status="loaded"),
+        dict(failed, departure="Mon, Jan 25"),
+    ):
+        controls._com.return_value = changed
+        assert not old.retire_failed(controls, failed, check)
+    controls._com.return_value = failed
+    sample.side_effect = [(1, 2), (2, 0)]
+    with pytest.raises(Refused, match="User input"):
+        old.retire_failed(controls, failed, check)
+    sample.side_effect = None
+    api.PostMessageW.assert_not_called()
+    assert old.retire_failed(controls, failed, check)
+    assert api.PostMessageW.call_args_list == [call(old.hwnd, windows.WM_CLOSE, 0, 0)]
+    api.PostMessageW.return_value = False
+    with pytest.raises(ComputerError, match="could not dismiss"):
+        old.retire_failed(controls, failed, check)

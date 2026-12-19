@@ -37,9 +37,11 @@ import { ConnectorRetryBanner } from './ConnectorRetryBanner';
 import { answerQuestion, QuestionGoneError, resolveTypedAnswer, waitingQuestionId } from './render/NeedsInputCard';
 import type { Message, StreamEvent, AgentStep, RenderCardData, ContextUsage, SystemStatus } from '../types';
 
+import { DesktopDock } from './DesktopDock';
 import './ChatView.css';
 import { AgentChip } from './AgentChip';
 import { Composer } from './Composer';
+import { DictationButton } from './DictationButton';
 import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
@@ -1800,6 +1802,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
             <TurnAnnouncer busy={busy} />
+            <DesktopDock running={isStreaming} steps={agentSteps} stopping={stopping}
+                waiting={awaitingUser || hasLiveQuestion || hasOpenPrompt} stop={handleStop} />
             <header className="task-header">
                 <div className="task-header-left">
                     {editingTitle ? (
@@ -2046,7 +2050,15 @@ export function ChatView({ sessionId }: ChatViewProps) {
                             : researchMode
                             ? t('composer.researchPlaceholder')
                             : messages.length === 0 ? t('composer.placeholder') : t('composer.reply')}
-                        leftControls={<><PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} /><ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact /></>}
+                        leftControls={<>
+                            {!busy && !composerBlocked && !answeringId && !retiredAgent &&
+                                <DictationButton key={sessionId} onText={(text) => {
+                                    setInput((current) => current.trim() ? `${current} ${text}` : text);
+                                    inputRef.current?.focus();
+                                }} />}
+                            <PermissionModeChip sessionId={sessionId} disabled={!!retiredAgent} />
+                            <ResearchChip sessionId={sessionId} disabled={!!retiredAgent} compact />
+                        </>}
                         rightControls={(
                             <>
                                 <ContextMeter

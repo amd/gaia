@@ -37,6 +37,7 @@ import { GoBackOffer } from './setup/GoBackOffer';
 import { SetupChecks } from './setup/SetupChecks';
 import { SetupRail, type RailStep } from './setup/SetupRail';
 import { TestStep } from './setup/TestStep';
+import { ComputerUseStep } from './setup/ComputerUseStep';
 import { CheckRow } from './setup/JobModels';
 import {
     canCreateImages, cantRunHere, catalogOf, extraModels, initialSelection, isEmbedding, isNpu, isOptional, overallFromPlan,
@@ -1746,6 +1747,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                 )}
                                 {readyTasks.length > 0 && <StartCards cards={readyTasks} onPick={(card) => void finish(card)} />}
                             </div>
+                            <ComputerUseStep />
                         </>
                     )}
 

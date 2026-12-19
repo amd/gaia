@@ -862,6 +862,7 @@ export interface ScheduleDescription {
 
 /** A recurring scheduled task. */
 export interface Schedule {
+    allow_desktop?: boolean;
     id: string;
     name: string;
     interval_seconds: number;
@@ -1030,6 +1031,8 @@ export interface AgentStep {
     data?: unknown;
     /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
     needsModel?: 'vision';
+    /** Live desktop context without page text, prices or control references. */
+    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending';
 }
 
 /** The text an MCP tool returned, capped by the server. */
@@ -1157,6 +1160,7 @@ export interface RunModesView {
 }
 
 export type { HarnessModeId, HarnessPartId, HarnessParts, HarnessAutoReason, HarnessView, HarnessUpdate } from './harness';
+export type { ComputerUseLevel, ComputerUseUnavailable, ComputerUseView, ComputerUseRaiseResult } from './computerUse';
 
 export interface ProvidersResponse {
     providers: ProviderInfo[];

@@ -1,0 +1,2532 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""An app's own controls on Windows, through UI Automation.
+
+The backup path: when the operating system has no API for something, GAIA
+presses the app's buttons, flips its switches and fills its fields the way a
+screen reader would, through each control's own pattern (Invoke, Toggle,
+Select, Value), so the pointer never has to move. Clicking at a control's
+centre is the last resort, offered only when a control has no pattern.
+
+Addresses are ``control:<hwnd>/<gen>.<n>``. ``gen`` names one numbering of a
+window's controls and is never reused; ``n`` indexes what each control looked
+like when :meth:`ControlProvider.find` listed it. The element is found again
+from that identity on every use, so an address stays valid while the control
+exists and fails loudly once it does not.
+
+Nothing is read out of a window until the engine says its app is granted
+(:attr:`Provider.visible_to`). All UI Automation work runs on the shared COM
+thread (:data:`COM`), because UI Automation elements belong to the thread that
+created them. Every call is bounded: UI Automation's own connection and
+transaction timeouts stop a busy app from holding the thread, the caller stops
+waiting at its deadline, and a call that outlives its deadline stops at its
+next step instead of acting late.
+
+The first half of this module is plain logic with no Windows imports, so it is
+unit-tested on any operating system.
+"""
+
+from __future__ import annotations
+
+import itertools
+import math
+import os
+import re
+import sys
+import threading
+import time
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+)
+
+from gaia.computer.providers.windows.date_arrows import DayStep
+from gaia.computer.errors import (
+    AppNotGranted,
+    ComputerError,
+    NotFound,
+    NotSupported,
+    Refused,
+)
+from gaia.computer.gate import app_key
+from gaia.computer.labels import looks_irreversible
+from gaia.computer.model import (
+    ActionSpec,
+    Level,
+    PropertySpec,
+    Provider,
+    Resource,
+    Risk,
+    split_address,
+)
+from gaia.computer.providers.windows._com import COM
+from gaia.computer.providers.windows.pointer import TargetPointer, WindowOutline
+from gaia.logger import get_logger
+
+logger = get_logger(__name__)
+
+KIND = "control"
+
+# -- UI Automation constants (stable values from UIAutomationClient.h) -------
+
+BUTTON, CHECKBOX, COMBOBOX, EDIT, HYPERLINK = 50000, 50002, 50003, 50004, 50005
+LISTITEM, MENUITEM, RADIOBUTTON, SLIDER = 50007, 50011, 50013, 50015
+SPINNER, TABITEM, TEXT, TREEITEM, DOCUMENT = 50016, 50019, 50020, 50024, 50030
+SPLITBUTTON, DATAITEM = 50031, 50029
+
+#: Control types worth listing: the ones a person can operate.
+INTERACTIVE_TYPES: FrozenSet[int] = frozenset(
+    {
+        BUTTON,
+        CHECKBOX,
+        COMBOBOX,
+        EDIT,
+        HYPERLINK,
+        LISTITEM,
+        MENUITEM,
+        RADIOBUTTON,
+        SLIDER,
+        SPINNER,
+        TABITEM,
+        TREEITEM,
+        DOCUMENT,
+        SPLITBUTTON,
+        DATAITEM,
+    }
+)
+
+_ROLES: Dict[int, str] = {
+    BUTTON: "button",
+    SPLITBUTTON: "button",
+    CHECKBOX: "checkbox",
+    COMBOBOX: "combo box",
+    EDIT: "field",
+    DOCUMENT: "field",
+    HYPERLINK: "link",
+    LISTITEM: "list item",
+    DATAITEM: "list item",
+    MENUITEM: "menu item",
+    RADIOBUTTON: "radio button",
+    SLIDER: "slider",
+    SPINNER: "spinner",
+    TABITEM: "tab",
+    TREEITEM: "tree item",
+}
+
+#: Pattern names used throughout: the control's own ways of being operated.
+INVOKE, TOGGLE, EXPAND, SELECT, VALUE, RANGE = (
+    "invoke",
+    "toggle",
+    "expand",
+    "select",
+    "value",
+    "range",
+)
+
+#: Actions whose effect follows the control's label (a "Delete" button deletes).
+_LABELLED_ACTIONS = frozenset({"press", "toggle", "select", "click", "type"})
+
+TOGGLE_STATES = {0: "off", 1: "on", 2: "mixed"}
+EXPANDED = {0: False, 1: True, 2: True}
+
+#: Properties that are the app's own content, shown only for granted apps.
+CONTENT_PROPERTIES = ["value", "window"]
+
+#: Words that mark a field as holding a secret, matched as whole words in its
+#: name or automation id ("txtPassword" reads as "txt password").
+SECRET_WORDS: Tuple[str, ...] = (
+    "password",
+    "passcode",
+    "passphrase",
+    "pin",
+    "secret",
+    "token",
+    "api key",
+    "apikey",
+    "otp",
+    "cvv",
+    "cvc",
+    "security code",
+    "passwort",
+    "mot de passe",
+    "contraseña",
+    "senha",
+    "wachtwoord",
+    "كلمة المرور",
+    "密码",
+    "パスワード",
+)
+
+#: Shown in find results; ``get`` returns the whole text.
+SHORT_TEXT = 80
+TITLE_CHARS = 60
+MAX_WINDOWS = 4
+MAX_CONTROLS_PER_WINDOW = 400
+#: Entries kept per window before its numbering starts a new generation.
+MAX_TABLE_ENTRIES = 4000
+#: How long an action gets to show its effect.
+CONFIRM_SECONDS = 2.0
+#: Gap between the two reads that find what changes on its own (clocks, feeds).
+BASELINE_GAP = 0.06
+#: Chromium and Electron windows build their tree only once it is first asked for.
+REREAD_DELAYS = (0.25, 0.5)
+
+#: Everyday names for apps whose process name says little.
+APP_ALIASES: Dict[str, Tuple[str, ...]] = {
+    "settings": ("systemsettings",),
+    "windows settings": ("systemsettings",),
+    "calculator": ("calculatorapp", "calc"),
+    "calc": ("calculatorapp", "calc"),
+    "notepad": ("notepad",),
+    "paint": ("mspaint",),
+    "file explorer": ("explorer",),
+    "explorer": ("explorer",),
+    "files": ("explorer",),
+    "word": ("winword",),
+    "excel": ("excel",),
+    "powerpoint": ("powerpnt",),
+    "outlook": ("olk", "outlook"),
+    "teams": ("ms-teams", "teams"),
+    "edge": ("msedge",),
+    "chrome": ("chrome",),
+    "firefox": ("firefox",),
+    "terminal": ("windowsterminal",),
+    "task manager": ("taskmgr",),
+    "photos": ("photos", "microsoft.photos"),
+    "clock": ("time",),
+    "snipping tool": ("snippingtool",),
+    "media player": ("microsoft.media.player",),
+    "spotify": ("spotify",),
+    "discord": ("discord",),
+    "slack": ("slack",),
+    "vs code": ("code",),
+    "visual studio code": ("code",),
+}
+
+_TITLE_SPLIT = re.compile(r"\s+[-–—|]\s+")
+_WORD = re.compile(r"[^\w]+")
+_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_NON_WORD = re.compile(r"[\W_]+")
+
+
+# -- plain logic --------------------------------------------------------------
+
+
+def _words_of(text: str) -> str:
+    """``"txtApiKey_2"`` -> ``" txt api key 2 "``, for whole-word matching."""
+    spaced = _CAMEL.sub(" ", str(text or ""))
+    return " " + _NON_WORD.sub(" ", spaced.casefold()).strip() + " "
+
+
+_SECRET_PHRASES = tuple(_words_of(w) for w in SECRET_WORDS)
+
+
+def looks_secret(name: str, automation_id: str = "") -> bool:
+    """Whether a field's own name or automation id says it holds a secret."""
+    hay = _words_of(name) + _words_of(automation_id)
+    return any(p in hay for p in _SECRET_PHRASES)
+
+
+@dataclass(frozen=True)
+class Identity:
+    """What a control looked like when it was listed; used to find it again."""
+
+    runtime_id: Tuple[int, ...] = ()
+    automation_id: str = ""
+    name: str = ""
+    control_type: int = 0
+    #: ``(left, top, right, bottom)`` in physical pixels.
+    rect: Tuple[int, int, int, int] = (0, 0, 0, 0)
+    patterns: FrozenSet[str] = frozenset()
+    #: A password field, or a field whose name says it holds a secret.
+    is_password: bool = False
+    read_only: bool = False
+    focusable: bool = False
+    class_name: str = ""
+    #: The field holds text that typing would replace.
+    has_text: bool = False
+    # Verified route, original dates and expected dates for a visual day step.
+    date_step: Optional[DayStep] = None
+
+    @property
+    def role(self) -> str:
+        return role_of(self.control_type, self.patterns, self.class_name)
+
+    @property
+    def actions(self) -> List[str]:
+        if self.date_step:
+            return ["click"]
+        actions = actions_for(
+            self.patterns, read_only=self.read_only, focusable=self.focusable
+        )
+        # Keep Invoke preferred, but let users explicitly request a mouse click.
+        if (
+            self.control_type == BUTTON
+            and self.patterns == {INVOKE}
+            and self.name.strip()
+            and not self.is_password
+            and action_risk(self, "click") is Risk.REVERSIBLE
+        ):
+            actions.insert(1, "click")
+        # Date pickers and similar edit controls open on a real mouse click.
+        # Preserve the normal type/focus actions and their existing risk checks.
+        if (
+            self.control_type == EDIT
+            and self.patterns == {VALUE}
+            and self.focusable
+            and self.name.strip()
+            and not self.is_password
+            and action_risk(self, "click") is Risk.REVERSIBLE
+            and "click" not in actions
+        ):
+            actions.append("click")
+        return actions
+
+    def centre(self) -> Tuple[int, int]:
+        left, top, right, bottom = self.rect
+        return (left + right) // 2, (top + bottom) // 2
+
+
+def identity_key(ident: Identity) -> str:
+    """What the control is, for approvals: its role, ids and current label."""
+    rid = ".".join(str(v) for v in ident.runtime_id)
+    return f"{ident.role}|{ident.automation_id}|{ident.name}|{rid}"
+
+
+@dataclass(frozen=True)
+class WindowInfo:
+    """A top-level window that might hold controls."""
+
+    hwnd: int
+    pid: int = 0
+    app: Optional[str] = None
+    title: str = ""
+    class_name: str = ""
+
+
+@dataclass
+class QueryPlan:
+    """A find query split into the app it names and the words for the control."""
+
+    #: Windows to read; ``None`` means the foreground window.
+    windows: Optional[List[WindowInfo]]
+    words: List[str] = field(default_factory=list)
+    #: The app the query named, when it named one.
+    app: Optional[str] = None
+
+
+def role_of(control_type: int, patterns: Iterable[str], class_name: str = "") -> str:
+    """A plain role name: "switch", "button", "field", "list item"..."""
+    patterns = frozenset(patterns)
+    if control_type in (BUTTON, SPLITBUTTON) and TOGGLE in patterns:
+        return "switch" if "toggleswitch" in class_name.lower() else "toggle button"
+    return _ROLES.get(control_type, "control")
+
+
+def actions_for(
+    patterns: Iterable[str], *, read_only: bool = False, focusable: bool = False
+) -> List[str]:
+    """The actions a control supports, from the patterns it implements."""
+    patterns = frozenset(patterns)
+    out: List[str] = []
+    if INVOKE in patterns:
+        out.append("press")
+    if TOGGLE in patterns:
+        out.append("toggle")
+    if SELECT in patterns:
+        out.append("select")
+    if EXPAND in patterns:
+        out += ["expand", "collapse"]
+    if VALUE in patterns and not read_only:
+        out.append("type")
+    if not out:
+        out.append("click")
+    if focusable:
+        out.append("focus")
+    return out
+
+
+def closes_window(ident: Identity) -> bool:
+    """A window's or tab's own Close button: it can throw away unsaved work."""
+    if ident.control_type != BUTTON:
+        return False
+    aid = ident.automation_id.casefold()
+    name = ident.name.casefold()
+    return aid in ("close", "closebutton") or name in (
+        "close",
+        "close window",
+        "close tab",
+    )
+
+
+def action_risk(ident: Identity, action: str) -> Risk:
+    """How risky *action* on the control *ident* is, judged from its current state."""
+    if action == "type" and ident.is_password:
+        return Risk.REFUSED
+    if action in _LABELLED_ACTIONS and looks_irreversible(ident.name):
+        return Risk.CONSEQUENTIAL
+    if action in ("press", "click") and closes_window(ident):
+        return Risk.CONSEQUENTIAL
+    if action == "type" and ident.has_text:
+        return Risk.UNRESTORABLE
+    return Risk.REVERSIBLE
+
+
+def risk_description(ident: Identity, risk: Risk, action: str) -> str:
+    if risk is Risk.REFUSED:
+        return "This holds a password or secret; the user must type it themselves."
+    if risk is Risk.CONSEQUENTIAL and closes_window(ident):
+        return "Closing can throw away unsaved work."
+    if risk is Risk.CONSEQUENTIAL:
+        return "The control's label names an action that cannot be undone."
+    if risk is Risk.UNRESTORABLE and action == "type":
+        return (
+            "Typing replaces all the text already in this field, and the old "
+            "text cannot be put back."
+        )
+    return ""
+
+
+def changed_since_approval(expected: Risk, fresh: Identity, action: str) -> str:
+    """Why acting now would exceed what was approved, or "" when it would not."""
+    now = action_risk(fresh, action)
+    if now.rank <= expected.rank:
+        return ""
+    if fresh.is_password:
+        return "it is now a password field"
+    return f"it now reads {_shorten(fresh.name)!r}"
+
+
+def control_properties(
+    ident: Identity,
+    state: Dict[str, Any],
+    *,
+    window: str = "",
+    app: Optional[str] = None,
+    short: bool = True,
+) -> Dict[str, Any]:
+    """What the model sees about a control. Never includes a secret's value."""
+    role = ident.role
+    props: Dict[str, Any] = {"role": role}
+    toggle = state.get("toggle")
+    if TOGGLE in ident.patterns and toggle is not None:
+        props["value"] = TOGGLE_STATES.get(int(toggle), str(toggle))
+    elif ident.is_password:
+        props["password"] = True
+    elif state.get("value") is not None and (
+        VALUE in ident.patterns or role == "combo box"
+    ):
+        props["value"] = _shorten(str(state["value"])) if short else state["value"]
+    elif RANGE in ident.patterns and state.get("range") is not None:
+        props["value"] = state["range"]
+    if SELECT in ident.patterns and state.get("selected") is not None:
+        props["selected"] = bool(state["selected"])
+    expanded = state.get("expanded")
+    if EXPAND in ident.patterns and expanded in EXPANDED:
+        props["expanded"] = EXPANDED[expanded]
+    props["enabled"] = bool(state.get("enabled", True))
+    if state.get("offscreen"):
+        props["offscreen"] = True
+    if window:
+        props["window"] = window[:TITLE_CHARS]
+    if app:
+        props["app"] = app
+    return props
+
+
+def _shorten(text: str) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= SHORT_TEXT else text[: SHORT_TEXT - 1] + "…"
+
+
+def same_text(a: Any, b: Any) -> bool:
+    """Whether two field values read the same, whatever the line endings."""
+
+    def norm(v: Any) -> str:
+        return str(v or "").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+
+    return norm(a) == norm(b)
+
+
+def _words(text: str) -> List[str]:
+    return [w for w in _WORD.split(str(text).lower()) if w]
+
+
+def matches_words(words: Sequence[str], *texts: Any) -> bool:
+    """Whether every query word appears in the texts (case-insensitive)."""
+    if not words:
+        return True
+    hay = " ".join(str(t) for t in texts if t).lower()
+    return all(w in hay for w in words)
+
+
+def window_aliases(info: WindowInfo, *, titles: bool) -> FrozenSet[str]:
+    """Names a query can use for a window's app."""
+    out = set()
+    if info.app:
+        out.add(info.app)
+        out.update(n for n, keys in APP_ALIASES.items() if info.app in keys)
+    if titles and info.title:
+        title = " ".join(_words(info.title))
+        if title:
+            out.add(title)
+        for part in _TITLE_SPLIT.split(info.title):
+            part = " ".join(_words(part))
+            if part:
+                out.add(part)
+    return frozenset(out)
+
+
+def parse_query(query: str, windows: Sequence[WindowInfo]) -> QueryPlan:
+    """Split "settings night light" into the app's windows and ``["night", "light"]``.
+
+    The first one to three words name an app when they match an open window's
+    app (its process or everyday name), else its title. A known app with no
+    open window yields an empty window list, so the caller can say so.
+    """
+    tokens = _words(query)
+    for titles in (False, True):
+        for k in (3, 2, 1):
+            if len(tokens) < k:
+                continue
+            phrase = " ".join(tokens[:k])
+            hits = [w for w in windows if phrase in window_aliases(w, titles=titles)]
+            if hits:
+                return QueryPlan(hits, tokens[k:], hits[0].app or phrase)
+    for k in (3, 2, 1):
+        phrase = " ".join(tokens[:k])
+        if len(tokens) >= k and phrase in APP_ALIASES:
+            return QueryPlan([], tokens[k:], phrase)
+    return QueryPlan(None, tokens)
+
+
+def control_address(hwnd: int, gen: int, n: int) -> str:
+    return f"{KIND}:{hwnd}/{gen}.{n}"
+
+
+def parse_control_address(address: str) -> Tuple[int, int, int]:
+    """``"control:1234/3.7"`` -> ``(1234, 3, 7)``. Raises :class:`NotFound` when malformed."""
+    try:
+        kind, key = split_address(address)
+        hwnd_s, sep, rest = key.partition("/")
+        gen_s, dot, n_s = rest.partition(".")
+        if kind != KIND or not sep or not dot:
+            raise ValueError(address)
+        return int(hwnd_s), int(gen_s), int(n_s)
+    except ValueError as e:
+        raise NotFound(
+            str(address),
+            "Control addresses look like 'control:<window>/<gen>.<n>'.",
+        ) from e
+
+
+def _distance(a: Identity, b: Identity) -> float:
+    (ax, ay), (bx, by) = a.centre(), b.centre()
+    return math.hypot(ax - bx, ay - by)
+
+
+def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]:
+    """The index of the candidate that is the same control as *ident*, or ``None``.
+
+    Same runtime id first; then the same role with the same automation id and
+    name; then the same name; then a unique automation id whose name changed.
+    Ties go to the one nearest where the control was.
+    """
+    if ident.runtime_id:
+        for i, c in enumerate(candidates):
+            if c.runtime_id == ident.runtime_id:
+                return i
+    same_type = [
+        (i, c) for i, c in enumerate(candidates) if c.control_type == ident.control_type
+    ]
+
+    def nearest(pairs: List[Tuple[int, Identity]]) -> Optional[int]:
+        if not pairs:
+            return None
+        return min(pairs, key=lambda p: _distance(ident, p[1]))[0]
+
+    if ident.automation_id:
+        exact = [
+            p
+            for p in same_type
+            if p[1].automation_id == ident.automation_id and p[1].name == ident.name
+        ]
+        if exact:
+            return nearest(exact)
+    if ident.name:
+        named = [
+            p
+            for p in same_type
+            if p[1].name == ident.name
+            and (not ident.automation_id or p[1].automation_id == ident.automation_id)
+        ]
+        if named:
+            return nearest(named)
+    if ident.automation_id:
+        by_id = [p for p in same_type if p[1].automation_id == ident.automation_id]
+        if len(by_id) == 1:
+            return by_id[0][0]
+    return None
+
+
+def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
+    return ("sem", ident.control_type, ident.automation_id, ident.name)
+
+
+#: Generations are unique across every window and table, for the process.
+_GENERATIONS = itertools.count(1)
+
+
+@dataclass
+class _WindowTable:
+    pid: int
+    class_name: str
+    gen: int
+    entries: Dict[int, Identity] = field(default_factory=dict)
+    keys: Dict[Any, int] = field(default_factory=dict)
+    next: int = 1
+
+
+class SnapshotTable:
+    """Per-window numbering of listed controls, stable across repeated finds.
+
+    A number is never handed to a different control: once a window's table is
+    full, or its handle now belongs to another process or class, numbering
+    starts a new generation, and addresses from the old one are not found.
+    """
+
+    def __init__(self, max_entries: int = MAX_TABLE_ENTRIES) -> None:
+        self._max = max_entries
+        self._lock = threading.Lock()
+        self._windows: Dict[int, _WindowTable] = {}
+
+    def register(
+        self, hwnd: int, pid: int, class_name: str, idents: Sequence[Identity]
+    ) -> Tuple[int, List[int]]:
+        """Number *idents*, reusing the number a control had before. Returns (gen, ns)."""
+        sem_counts = Counter(_semantic_key(i) for i in idents)
+        with self._lock:
+            table = self._windows.get(hwnd)
+            if (
+                table is None
+                or table.pid != pid
+                or table.class_name != class_name
+                or table.next - 1 + len(idents) > self._max
+            ):
+                table = _WindowTable(pid, class_name, next(_GENERATIONS))
+                self._windows[hwnd] = table
+            out: List[int] = []
+            for ident in idents:
+                own = []
+                if ident.runtime_id:
+                    own.append(("rid", ident.runtime_id))
+                if sem_counts[_semantic_key(ident)] == 1:
+                    own.append(_semantic_key(ident))
+                n = next((table.keys[k] for k in own if k in table.keys), None)
+                if n is None or n in out:
+                    n = table.next
+                    table.next += 1
+                table.entries[n] = ident
+                for k in own:
+                    table.keys[k] = n
+                out.append(n)
+            return table.gen, out
+
+    def get(self, hwnd: int, gen: int, n: int) -> Optional[Identity]:
+        with self._lock:
+            table = self._windows.get(hwnd)
+            if table is None or table.gen != gen:
+                return None
+            return table.entries.get(n)
+
+    def owner(self, hwnd: int) -> Optional[Tuple[int, str]]:
+        """``(pid, class name)`` the window had when its controls were numbered."""
+        with self._lock:
+            table = self._windows.get(hwnd)
+            return (table.pid, table.class_name) if table else None
+
+    def update(self, hwnd: int, gen: int, n: int, ident: Identity) -> None:
+        with self._lock:
+            table = self._windows.get(hwnd)
+            if table is None or table.gen != gen or n not in table.entries:
+                return
+            table.entries[n] = ident
+            if ident.runtime_id:
+                table.keys[("rid", ident.runtime_id)] = n
+
+    def drop(self, hwnd: int) -> None:
+        with self._lock:
+            self._windows.pop(hwnd, None)
+
+    def prune(self, alive: Callable[[int], bool]) -> None:
+        with self._lock:
+            dead = [h for h in self._windows if not alive(h)]
+        for h in dead:
+            self.drop(h)
+
+    def windows(self) -> List[int]:
+        with self._lock:
+            return list(self._windows)
+
+
+# -- confirming a press -------------------------------------------------------
+
+#: One row of a window read: (type, automation id, name, toggle, selected,
+#: expanded, has focus).
+FpRow = Tuple[Any, ...]
+
+
+def _keyed(rows: Sequence[FpRow]) -> Dict[Tuple[Any, Any, int], FpRow]:
+    """Rows keyed by (type, automation id, occurrence), so text changes line up."""
+    seen: Counter = Counter()
+    out = {}
+    for row in rows:
+        base = (row[0], row[1])
+        out[base + (seen[base],)] = row
+        seen[base] += 1
+    return out
+
+
+def _structure(rows: Sequence[FpRow]) -> Counter:
+    """The window's operable controls, by type, id and label."""
+    return Counter((r[0], r[1], r[2]) for r in rows if r[0] in INTERACTIVE_TYPES)
+
+
+def press_effect(
+    first: Sequence[FpRow], second: Sequence[FpRow], after: Sequence[FpRow]
+) -> Optional[List[str]]:
+    """What a press changed, or ``None`` when nothing it could have caused did.
+
+    *first* and *second* are two reads taken just before the press; whatever
+    differs between them changes on its own (a clock, a live feed) and is not
+    counted. Counts: the window's operable controls changing (a new page, a
+    dialog), any steady control's state or focus changing, and steady text
+    changing (a calculator's display). Returns the new labels, possibly empty.
+    """
+    k1, k2, k3 = _keyed(first), _keyed(second), _keyed(after)
+    volatile = {k for k in set(k1) | set(k2) if k1.get(k) != k2.get(k)}
+    structural = _structure(first) == _structure(second) and _structure(
+        second
+    ) != _structure(after)
+    changed = [
+        k for k in set(k2) | set(k3) if k not in volatile and k2.get(k) != k3.get(k)
+    ]
+    if not structural and not changed:
+        return None
+    changed_keys = set(changed)
+    names: List[str] = []
+    # Text first (a display, a status line), in window order.
+    for k, row in sorted(k3.items(), key=lambda kv: kv[1][0] != TEXT):
+        if k in changed_keys and row[2] and row[2] not in names:
+            names.append(row[2])
+    return [_shorten(n) for n in names[:3]]
+
+
+def _judge(
+    action: str, text: str, before: Dict[str, Any], now: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    """The confirmed result once *now* shows *action* took effect, else ``None``."""
+    if now.get("closed"):
+        return {"confirmed": True, "window_closed": True}
+    state = now.get("state") or {}
+    old = before.get("state") or {}
+    if (
+        action == "toggle"
+        and "toggle" in state
+        and state["toggle"] != old.get("toggle")
+    ):
+        return {"confirmed": True, "now": TOGGLE_STATES.get(state["toggle"])}
+    if action == "expand" and EXPANDED.get(state.get("expanded")) is True:
+        return {"confirmed": True, "now": "expanded"}
+    if action == "collapse" and state.get("expanded") == 0:
+        return {"confirmed": True, "now": "collapsed"}
+    if action == "focus" and state.get("focused"):
+        return {"confirmed": True}
+    if action == "type" and "value" in state and same_text(state["value"], text):
+        return {"confirmed": True, "now": _shorten(state["value"])}
+    if action == "select" and state.get("selected"):
+        return {"confirmed": True, "now": "selected"}
+    if action not in ("press", "click", "select"):
+        return None
+    if now.get("gone"):
+        return {"confirmed": True, "control_gone": True}
+    own = {k: v for k, v in state.items() if k in ("toggle", "selected", "expanded")}
+    if own and own != {k: old.get(k) for k in own}:
+        return {"confirmed": True, "control_changed": True}
+    if set(now.get("windows", ())) - set(before.get("windows", ())):
+        return {"confirmed": True, "window_opened": True}
+    first, second = before.get("baseline") or ([], [])
+    effect = (
+        press_effect(first, second, now["fingerprint"])
+        if now.get("fingerprint") is not None
+        else None
+    )
+    if effect is None:
+        return None
+    out: Dict[str, Any] = {"confirmed": True}
+    if effect:
+        out["changed"] = effect
+    return out
+
+
+def click_target_ok(hwnd: int, under_point_root: int, foreground_root: int) -> bool:
+    """Whether a click at the point would land in *hwnd*, which is in front."""
+    return bool(hwnd) and under_point_root == hwnd and foreground_root == hwnd
+
+
+class CancelToken:
+    """Set when a caller stopped waiting; the COM-thread work stops at its next step."""
+
+    def __init__(self) -> None:
+        self._event = threading.Event()
+
+    def cancel(self) -> None:
+        self._event.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._event.is_set()
+
+    def check(self) -> None:
+        if self._event.is_set():
+            raise ComputerError(
+                "Stopped: the app took too long and the result was already "
+                "reported, so nothing more was done."
+            )
+
+
+# -- Windows ------------------------------------------------------------------
+
+_SHELL_CLASSES = frozenset(
+    {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
+)
+_FRAME_HOST = "applicationframehost"
+_HRESULT_NOT_AVAILABLE = (0x80040201, 0x80040202)
+_HRESULT_TIMEOUT = 0x80131505
+_HRESULT_NOT_SUPPORTED = 0x80040204
+_HRESULT_INVALID_ARGUMENT = 0x80070057
+_READ_TIMEOUT = 10.0
+_ACT_TIMEOUT = 12.0
+
+
+def _hresult(e: BaseException) -> int:
+    return (getattr(e, "hresult", 0) or 0) & 0xFFFFFFFF
+
+
+class _Win32:
+    """The handful of Win32 calls this provider needs, with argument types set."""
+
+    def __init__(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        self.ctypes, self.wt = ctypes, wintypes
+        u = self.user32 = ctypes.WinDLL("user32", use_last_error=True)
+        k = self.kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        a = self.advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        d = self.dwmapi = ctypes.WinDLL("dwmapi")
+        H, B, D, INT = wintypes.HWND, wintypes.BOOL, wintypes.DWORD, ctypes.c_int
+        HANDLE, VOIDP = wintypes.HANDLE, ctypes.c_void_p
+        self.enum_proc = ctypes.WINFUNCTYPE(B, H, wintypes.LPARAM)
+        signatures = (
+            (u, "EnumWindows", B, [self.enum_proc, wintypes.LPARAM]),
+            (u, "EnumChildWindows", B, [H, self.enum_proc, wintypes.LPARAM]),
+            (u, "IsWindow", B, [H]),
+            (u, "IsWindowVisible", B, [H]),
+            (u, "IsIconic", B, [H]),
+            (u, "IsHungAppWindow", B, [H]),
+            (u, "GetWindowTextLengthW", INT, [H]),
+            (u, "GetWindowTextW", INT, [H, wintypes.LPWSTR, INT]),
+            (u, "GetClassNameW", INT, [H, wintypes.LPWSTR, INT]),
+            (u, "GetWindowThreadProcessId", D, [H, ctypes.POINTER(D)]),
+            (u, "GetForegroundWindow", H, []),
+            (u, "GetAncestor", H, [H, wintypes.UINT]),
+            (u, "GetWindow", H, [H, wintypes.UINT]),
+            (u, "WindowFromPoint", H, [wintypes.POINT]),
+            (u, "SetForegroundWindow", B, [H]),
+            (u, "BringWindowToTop", B, [H]),
+            (u, "AttachThreadInput", B, [D, D, B]),
+            (u, "GetCursorPos", B, [ctypes.POINTER(wintypes.POINT)]),
+            (u, "SetCursorPos", B, [INT, INT]),
+            (u, "GetSystemMetrics", INT, [INT]),
+            (u, "SendInput", wintypes.UINT, [wintypes.UINT, VOIDP, INT]),
+            (u, "SetProcessDpiAwarenessContext", B, [VOIDP]),
+            (u, "GetThreadDpiAwarenessContext", VOIDP, []),
+            (u, "GetAwarenessFromDpiAwarenessContext", INT, [VOIDP]),
+            (k, "OpenProcess", HANDLE, [D, B, D]),
+            (k, "CloseHandle", B, [HANDLE]),
+            (k, "GetCurrentProcess", HANDLE, []),
+            (k, "GetCurrentThreadId", D, []),
+            (
+                k,
+                "QueryFullProcessImageNameW",
+                B,
+                [HANDLE, D, wintypes.LPWSTR, ctypes.POINTER(D)],
+            ),
+            (a, "OpenProcessToken", B, [HANDLE, D, ctypes.POINTER(HANDLE)]),
+            (a, "GetTokenInformation", B, [HANDLE, INT, VOIDP, D, ctypes.POINTER(D)]),
+            (d, "DwmGetWindowAttribute", ctypes.c_long, [H, D, VOIDP, D]),
+        )
+        for dll, name, res, args in signatures:
+            fn = getattr(dll, name)
+            fn.restype, fn.argtypes = res, args
+
+    # -- windows -------------------------------------------------------------
+
+    def is_window(self, hwnd: int) -> bool:
+        return bool(self.user32.IsWindow(hwnd))
+
+    def is_visible(self, hwnd: int) -> bool:
+        return bool(self.user32.IsWindowVisible(hwnd))
+
+    def is_hung(self, hwnd: int) -> bool:
+        return bool(self.user32.IsHungAppWindow(hwnd))
+
+    def owner(self, hwnd: int) -> int:
+        return int(self.user32.GetWindow(hwnd, 4) or 0)  # GW_OWNER
+
+    def text(self, hwnd: int) -> str:
+        n = self.user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return ""
+        buf = self.ctypes.create_unicode_buffer(n + 1)
+        self.user32.GetWindowTextW(hwnd, buf, n + 1)
+        return buf.value
+
+    def class_name(self, hwnd: int) -> str:
+        buf = self.ctypes.create_unicode_buffer(256)
+        self.user32.GetClassNameW(hwnd, buf, 256)
+        return buf.value
+
+    def pid(self, hwnd: int) -> int:
+        pid = self.wt.DWORD()
+        self.user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
+        return int(pid.value)
+
+    def thread(self, hwnd: int) -> int:
+        return int(self.user32.GetWindowThreadProcessId(hwnd, None))
+
+    def cloaked(self, hwnd: int) -> bool:
+        value = self.ctypes.c_int(0)
+        hr = self.dwmapi.DwmGetWindowAttribute(
+            hwnd, 14, self.ctypes.byref(value), self.ctypes.sizeof(value)
+        )
+        return hr == 0 and value.value != 0
+
+    def top_windows(self, *, process_id: Optional[int] = None) -> List[int]:
+        """Visible, titled, uncloaked, unminimised top-level windows, front to back."""
+        out: List[int] = []
+        own_pid = os.getpid()
+
+        def cb(h, _):
+            # GetWindowTextLengthW sends a synchronous message for same-process
+            # windows. Never wait on our pointer/overlay thread to enumerate apps.
+            pid = self.pid(h)
+            if (
+                not pid
+                or pid == own_pid
+                or (process_id is not None and pid != process_id)
+            ):
+                return True
+            if (
+                self.user32.IsWindowVisible(h)
+                and not self.user32.IsIconic(h)
+                and self.user32.GetWindowTextLengthW(h) > 0
+                and self.class_name(h) not in _SHELL_CLASSES
+                and not self.cloaked(h)
+            ):
+                out.append(int(h))
+            return True
+
+        self.user32.EnumWindows(self.enum_proc(cb), 0)
+        return out
+
+    def children(self, hwnd: int) -> List[int]:
+        out: List[int] = []
+
+        def cb(h, _):
+            out.append(int(h))
+            return True
+
+        self.user32.EnumChildWindows(hwnd, self.enum_proc(cb), 0)
+        return out
+
+    def root(self, hwnd: int) -> int:
+        return int(self.user32.GetAncestor(hwnd, 2) or hwnd or 0)  # GA_ROOT
+
+    def foreground(self) -> int:
+        h = self.user32.GetForegroundWindow()
+        return self.root(h) if h else 0
+
+    # -- processes -----------------------------------------------------------
+
+    def image(self, pid: int) -> Optional[str]:
+        # PROCESS_QUERY_LIMITED_INFORMATION
+        h = self.kernel32.OpenProcess(0x1000, False, pid)
+        if not h:
+            return None
+        try:
+            size = self.wt.DWORD(1024)
+            buf = self.ctypes.create_unicode_buffer(1024)
+            if not self.kernel32.QueryFullProcessImageNameW(
+                h, 0, buf, self.ctypes.byref(size)
+            ):
+                return None
+            return buf.value
+        finally:
+            self.kernel32.CloseHandle(h)
+
+    def _token_elevated(self, process) -> Optional[bool]:
+        token = self.wt.HANDLE()
+        if not self.advapi32.OpenProcessToken(
+            process, 0x0008, self.ctypes.byref(token)
+        ):
+            return None
+        try:
+            value, size = self.wt.DWORD(), self.wt.DWORD()
+            if not self.advapi32.GetTokenInformation(
+                token, 20, self.ctypes.byref(value), 4, self.ctypes.byref(size)
+            ):
+                return None
+            return bool(value.value)
+        finally:
+            self.kernel32.CloseHandle(token)
+
+    def self_elevated(self) -> bool:
+        return bool(self._token_elevated(self.kernel32.GetCurrentProcess()))
+
+    def elevated(self, pid: int) -> bool:
+        """Whether *pid* runs with rights this process does not have."""
+        h = self.kernel32.OpenProcess(0x1000, False, pid)
+        if not h:
+            return True
+        try:
+            result = self._token_elevated(h)
+        finally:
+            self.kernel32.CloseHandle(h)
+        return result is None or result
+
+    # -- pointer -------------------------------------------------------------
+
+    def ensure_dpi_aware(self) -> bool:
+        """Make the process per-monitor DPI aware; True when it is."""
+        self.user32.SetProcessDpiAwarenessContext(-4)  # PER_MONITOR_AWARE_V2
+        return (
+            self.user32.GetAwarenessFromDpiAwarenessContext(
+                self.user32.GetThreadDpiAwarenessContext()
+            )
+            == 2
+        )
+
+    def bring_to_front(self, hwnd: int) -> bool:
+        if self.foreground() == hwnd:
+            return True
+        fg = self.user32.GetForegroundWindow()
+        me = self.kernel32.GetCurrentThreadId()
+        other = self.thread(fg) if fg else 0
+        attached = bool(
+            other and other != me and self.user32.AttachThreadInput(me, other, True)
+        )
+        try:
+            self.user32.BringWindowToTop(hwnd)
+            self.user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                self.user32.AttachThreadInput(me, other, False)
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline:
+            if self.foreground() == hwnd:
+                return True
+            time.sleep(0.02)
+        return False
+
+    def click(self, x: int, y: int, hwnd: int) -> None:
+        """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
+
+        Everything is prepared first; the check and the send are back to back,
+        so a popup that appears earlier is caught and nothing runs in between.
+        """
+        ctypes, wt, user32 = self.ctypes, self.wt, self.user32
+
+        class MOUSEINPUT(ctypes.Structure):
+            _fields_ = [
+                ("dx", wt.LONG),
+                ("dy", wt.LONG),
+                ("mouseData", wt.DWORD),
+                ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class KEYBDINPUT(ctypes.Structure):
+            _fields_ = [
+                ("wVk", wt.WORD),
+                ("wScan", wt.WORD),
+                ("dwFlags", wt.DWORD),
+                ("time", wt.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t),
+            ]
+
+        class _U(ctypes.Union):
+            _fields_ = [("mi", MOUSEINPUT), ("ki", KEYBDINPUT)]
+
+        class INPUT(ctypes.Structure):
+            _fields_ = [("type", wt.DWORD), ("u", _U)]
+
+        vx, vy = user32.GetSystemMetrics(76), user32.GetSystemMetrics(77)
+        vw, vh = user32.GetSystemMetrics(78), user32.GetSystemMetrics(79)
+        nx = round((x - vx) * 65535 / max(1, vw - 1))
+        ny = round((y - vy) * 65535 / max(1, vh - 1))
+        move = 0x0001 | 0x8000 | 0x4000  # MOVE | ABSOLUTE | VIRTUALDESK
+        events = (INPUT * 3)()
+        for i, flags in enumerate((move, 0x0002, 0x0004)):  # LEFTDOWN, LEFTUP
+            events[i].type = 0
+            # One move followed by a stationary press and release. Extra
+            # MOVE flags during the press can turn a cell click into a drag.
+            events[i].u.mi = MOUSEINPUT(
+                nx if not i else 0, ny if not i else 0, 0, flags, 0, 0
+            )
+        point, size, old = wt.POINT(x, y), ctypes.sizeof(INPUT), wt.POINT()
+        user32.GetCursorPos(ctypes.byref(old))
+        under = user32.WindowFromPoint(point)
+        under_root = int(user32.GetAncestor(under, 2) or under or 0)
+        front = user32.GetForegroundWindow()
+        front_root = int(user32.GetAncestor(front, 2) or front or 0)
+        if not click_target_ok(hwnd, under_root, front_root):
+            raise ComputerError(
+                "Did not click: another window is in front of the control or has "
+                "taken the focus. Call pc_find again once it is gone."
+            )
+        sent = user32.SendInput(3, ctypes.byref(events), size)
+        # Give the target a few frames to process the release at the actual
+        # hit point. Do not pull the pointer back if the person has taken over.
+        if sent == 3:
+            from gaia.computer.providers.windows.input_guard import last_input
+
+            marker = last_input()[0]
+            time.sleep(0.09)
+            current = wt.POINT()
+            if (
+                user32.GetCursorPos(ctypes.byref(current))
+                and abs(current.x - x) <= 1
+                and abs(current.y - y) <= 1
+                and last_input()[0] == marker
+            ):
+                user32.SetCursorPos(old.x, old.y)
+        if sent != 3:
+            raise ComputerError(
+                f"Windows accepted {sent} of 3 pointer events (error "
+                f"{ctypes.get_last_error()}); another program may be blocking input."
+            )
+
+
+def _pointer_intent(action, target):
+    """Only fixed verbs and validated calendar details belong on the overlay."""
+    if action in {"click", "press", "select"}:
+        known = {
+            "date grid": "Open date grid",
+            "done": "Confirm dates",
+            "price graph": "View prices",
+            "departure": "Departure",
+            "return": "Return",
+            "search": "Search",
+            "ok": "Confirm",
+            "cancel": "Cancel",
+            "next": "Next",
+            "back": "Back",
+        }
+        if target.name.startswith("Done. Search for round trip flights"):
+            return "Confirm dates"
+        if getattr(target, "date_step", ()):
+            return target.name.removesuffix(" arrow")
+        label = known.get(target.name.casefold())
+        if label:
+            return label
+        from gaia.computer.providers.windows.managed_site import calendar_prices
+
+        prices = calendar_prices([target.name])
+        if prices:
+            return prices["lowest_first"][0].split(", ", 1)[1].replace(" to ", " – ")
+    return {
+        "click": "Click",
+        "press": "Press",
+        "select": "Select",
+        "type": "Fill field",
+        "expand": "Expand",
+        "collapse": "Collapse",
+        "toggle": "Toggle",
+        "focus": "Focus",
+    }.get(action, "GAIA")
+
+
+def _msaa_button_matches(target, role, name, location, root, hwnd):
+    """Require agreement between UIA and the independent MSAA hit test."""
+    left, top, width, height = location
+    return (
+        (
+            (target.control_type == BUTTON and role == 0x2B)  # PUSHBUTTON
+            or (
+                target.control_type == EDIT and role == 0x2A and not target.is_password
+            )  # TEXT
+        )
+        and bool(target.name.strip())
+        and name == target.name
+        and width > 0
+        and height > 0
+        and (left, top, left + width, top + height) == target.rect
+        and bool(hwnd)
+        and root == hwnd
+    )
+
+
+def _grid_hit(target, bounds, buttons):
+    """Chrome may expose the containing table instead of its cell to MSAA."""
+    left, top, width, height = bounds
+    x, y = target.centre()
+    l, t, r, b = target.rect
+    if not target.runtime_id or not (
+        left <= l < r <= left + width and top <= t < b <= top + height
+    ):
+        return False
+    matches = []
+    for item in buttons:
+        l, t, r, b = item.rect
+        if item.control_type == BUTTON and l <= x < r and t <= y < b:
+            matches.append(item)
+    return len(matches) == 1 and matches[0] == target
+
+
+def _button_child_hit(target, role, name, bounds):
+    """Accept matching text or a decorative icon only within the intended button."""
+    left, top, width, height = bounds
+    x, y = target.centre()
+    l, t, r, b = target.rect
+    return (
+        target.control_type == BUTTON
+        and bool(target.name.strip())
+        # Chrome may expose just the caption ("Done") over a button whose
+        # accessible name also describes the effect. The parent must still
+        # match the complete name, window and rectangle.
+        and (
+            (
+                role == 0x29
+                and bool(name and name.strip())
+                and name in (target.name, target.name.partition(". ")[0])
+            )
+            or (role == 0x28 and not name)
+        )
+        and l <= left <= x < left + width <= r
+        and t <= top <= y < top + height <= b
+    )
+
+
+def _preview_click(aim, show, check, can_reaim):
+    """Follow one verified layout shift before sending any mouse input."""
+    check()
+    point = aim()
+    for attempt in range(2):
+        show(*point)
+        time.sleep(0.42)
+        check()
+        current = aim()
+        check()
+        if current == point:
+            return point
+        if attempt or not can_reaim():
+            break
+        point = current
+    raise ComputerError("The control moved during the preview. Did not click.")
+
+
+def _verified_button_hit(target, hwnd, managed_ui, foreground):
+    """Give Chrome a moment to update accessibility after a focus change."""
+    if _msaa_button_at(target, hwnd, managed_ui):
+        return True
+    if managed_ui is None or foreground() != hwnd:
+        return False
+    # A second observation only. The later live-target and user-input
+    # checks still run before the single SendInput batch.
+    time.sleep(0.12)
+    return foreground() == hwnd and _msaa_button_at(target, hwnd, managed_ui)
+
+
+def _msaa_button_at(target, hwnd, managed_ui=None):
+    import ctypes
+    from ctypes import wintypes
+
+    import comtypes.client
+    from comtypes.automation import VARIANT
+
+    accessibility = comtypes.client.GetModule("oleacc.dll")
+    oleacc = ctypes.windll.oleacc
+    point = wintypes.POINT(*target.centre())
+    obj = ctypes.POINTER(accessibility.IAccessible)()
+    child = VARIANT()
+    if (
+        oleacc.AccessibleObjectFromPoint(point, ctypes.byref(obj), ctypes.byref(child))
+        or not obj
+    ):
+        return False
+    window = wintypes.HWND()
+    if oleacc.WindowFromAccessibleObject(obj, ctypes.byref(window)) or not window.value:
+        return False
+    root = ctypes.windll.user32.GetAncestor(window, 2)
+    index = child.value
+    if managed_ui is not None and root == hwnd and obj.accRole[index] in (0x28, 0x29):
+        # Chrome may hit a button's child GRAPHIC or STATICTEXT.
+        # Check the immediate parent as strictly as a direct button hit.
+        if not _button_child_hit(
+            target, obj.accRole[index], obj.accName[index], obj.accLocation(index)
+        ):
+            return False
+        if not index:
+            parent = obj.accParent
+            if not parent:
+                return False
+            obj = parent.QueryInterface(accessibility.IAccessible)
+            if (
+                oleacc.WindowFromAccessibleObject(obj, ctypes.byref(window))
+                or not window.value
+            ):
+                return False
+            root = ctypes.windll.user32.GetAncestor(window, 2)
+        index = 0
+    if managed_ui is not None and root == hwnd and obj.accRole[index] == 0x18:
+        # ROLE_SYSTEM_TABLE. Verify the unique frontmost button in the owned
+        # document twice, also checking its UIA identity and full bounds.
+        return _grid_hit(
+            target,
+            obj.accLocation(index),
+            (
+                item
+                for item, state, _ in managed_ui.walk(hwnd, listing=True, document=True)
+                if not state.get("offscreen")
+            ),
+        )
+    return _msaa_button_matches(
+        target,
+        obj.accRole[index],
+        obj.accName[index],
+        obj.accLocation(index),
+        root,
+        hwnd,
+    )
+
+
+class _Uia:
+    """UI Automation objects, created on and used only from the COM thread."""
+
+    def __init__(self) -> None:
+        import comtypes
+        import comtypes.client
+
+        comtypes.client.GetModule("UIAutomationCore.dll")
+        from comtypes.gen import UIAutomationClient as U  # noqa: E402
+
+        self.U = U
+        self.COMError = comtypes.COMError
+        #: The current call's token; replaced at the start of every call.
+        self.cancel = CancelToken()
+        self.auto = comtypes.CoCreateInstance(
+            U.CUIAutomation8._reg_clsid_,
+            interface=U.IUIAutomation,
+            clsctx=comtypes.CLSCTX_INPROC_SERVER,
+        )
+        auto2 = self.auto.QueryInterface(U.IUIAutomation2)
+        auto2.ConnectionTimeout = 2000
+        auto2.TransactionTimeout = 4000
+        self.flags = {
+            INVOKE: U.UIA_IsInvokePatternAvailablePropertyId,
+            TOGGLE: U.UIA_IsTogglePatternAvailablePropertyId,
+            EXPAND: U.UIA_IsExpandCollapsePatternAvailablePropertyId,
+            SELECT: U.UIA_IsSelectionItemPatternAvailablePropertyId,
+            VALUE: U.UIA_IsValuePatternAvailablePropertyId,
+            RANGE: U.UIA_IsRangeValuePatternAvailablePropertyId,
+        }
+        self.req = self._request(
+            U.UIA_NamePropertyId,
+            U.UIA_ControlTypePropertyId,
+            U.UIA_AutomationIdPropertyId,
+            U.UIA_ClassNamePropertyId,
+            U.UIA_RuntimeIdPropertyId,
+            U.UIA_BoundingRectanglePropertyId,
+            U.UIA_IsEnabledPropertyId,
+            U.UIA_IsOffscreenPropertyId,
+            U.UIA_IsPasswordPropertyId,
+            U.UIA_IsKeyboardFocusablePropertyId,
+            U.UIA_HasKeyboardFocusPropertyId,
+            U.UIA_ToggleToggleStatePropertyId,
+            U.UIA_ValueValuePropertyId,
+            U.UIA_ValueIsReadOnlyPropertyId,
+            U.UIA_SelectionItemIsSelectedPropertyId,
+            U.UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            U.UIA_RangeValueValuePropertyId,
+            *self.flags.values(),
+        )
+        self.fp_req = self._request(
+            U.UIA_ControlTypePropertyId,
+            U.UIA_AutomationIdPropertyId,
+            U.UIA_NamePropertyId,
+            U.UIA_ToggleToggleStatePropertyId,
+            U.UIA_SelectionItemIsSelectedPropertyId,
+            U.UIA_ExpandCollapseExpandCollapseStatePropertyId,
+            U.UIA_HasKeyboardFocusPropertyId,
+        )
+        types = None
+        for t in sorted(INTERACTIVE_TYPES):
+            c = self.auto.CreatePropertyCondition(U.UIA_ControlTypePropertyId, t)
+            types = c if types is None else self.auto.CreateOrCondition(types, c)
+        view = self.auto.ControlViewCondition
+        #: Every operable control, on screen or not, for finding one again.
+        self.any_cond = self.auto.CreateAndCondition(view, types)
+        #: What find lists: on screen and enabled.
+        self.find_cond = self.auto.CreateAndCondition(
+            self.any_cond,
+            self.auto.CreateAndCondition(
+                self.auto.CreatePropertyCondition(U.UIA_IsOffscreenPropertyId, False),
+                self.auto.CreatePropertyCondition(U.UIA_IsEnabledPropertyId, True),
+            ),
+        )
+        #: hwnd -> (gen, {n: element}); only touched on the COM thread.
+        self.live: Dict[int, Tuple[int, Dict[int, Any]]] = {}
+
+    def _request(self, *props: int):
+        req = self.auto.CreateCacheRequest()
+        for p in props:
+            req.AddProperty(p)
+        return req
+
+    # -- reading -------------------------------------------------------------
+
+    def read(self, el) -> Tuple[Identity, Dict[str, Any]]:
+        """Identity and state of an element read with :attr:`req`."""
+        U = self.U
+        cached = el.GetCachedPropertyValue
+        patterns = frozenset(p for p, pid in self.flags.items() if cached(pid))
+        name = str(cached(U.UIA_NamePropertyId) or "").strip()
+        automation_id = str(cached(U.UIA_AutomationIdPropertyId) or "")
+        is_password = bool(cached(U.UIA_IsPasswordPropertyId)) or (
+            VALUE in patterns and looks_secret(name, automation_id)
+        )
+        value = ""
+        if VALUE in patterns and not is_password:
+            value = str(cached(U.UIA_ValueValuePropertyId) or "")
+        rect = cached(U.UIA_BoundingRectanglePropertyId) or (0, 0, 0, 0)
+        left, top, width, height = (int(round(v)) for v in tuple(rect)[:4])
+        ident = Identity(
+            runtime_id=tuple(int(v) for v in (cached(U.UIA_RuntimeIdPropertyId) or ())),
+            automation_id=automation_id,
+            name=name,
+            control_type=int(cached(U.UIA_ControlTypePropertyId) or 0),
+            rect=(left, top, left + width, top + height),
+            patterns=patterns,
+            is_password=is_password,
+            read_only=bool(cached(U.UIA_ValueIsReadOnlyPropertyId)),
+            focusable=bool(cached(U.UIA_IsKeyboardFocusablePropertyId)),
+            class_name=str(cached(U.UIA_ClassNamePropertyId) or ""),
+            has_text=bool(value),
+        )
+        state: Dict[str, Any] = {
+            "enabled": bool(cached(U.UIA_IsEnabledPropertyId)),
+            "offscreen": bool(cached(U.UIA_IsOffscreenPropertyId)),
+            "focused": bool(cached(U.UIA_HasKeyboardFocusPropertyId)),
+        }
+        if TOGGLE in patterns:
+            state["toggle"] = cached(U.UIA_ToggleToggleStatePropertyId)
+        if VALUE in patterns and not is_password:
+            state["value"] = value
+        if SELECT in patterns:
+            state["selected"] = bool(cached(U.UIA_SelectionItemIsSelectedPropertyId))
+        if EXPAND in patterns:
+            state["expanded"] = cached(
+                U.UIA_ExpandCollapseExpandCollapseStatePropertyId
+            )
+        if RANGE in patterns:
+            state["range"] = cached(U.UIA_RangeValueValuePropertyId)
+        if ident.control_type == COMBOBOX and not state.get("value"):
+            state["value"] = self._selected_name(el)
+        return ident, state
+
+    def _selected_name(self, el) -> Optional[str]:
+        U = self.U
+        pattern = el.GetCurrentPattern(U.UIA_SelectionPatternId)
+        if not pattern:
+            return None
+        chosen = pattern.QueryInterface(
+            U.IUIAutomationSelectionPattern
+        ).GetCurrentSelection()
+        if chosen is None or chosen.Length == 0:
+            return None
+        return str(chosen.GetElement(0).CurrentName or "")
+
+    def walk(
+        self, hwnd: int, *, listing: bool, document=False
+    ) -> List[Tuple[Identity, Dict, Any]]:
+        self.cancel.check()
+        root = self.auto.ElementFromHandle(hwnd)
+        condition = self.find_cond if listing else self.any_cond
+        if document:
+            prop = self.U.UIA_ControlTypePropertyId
+            root = root.FindFirst(
+                self.U.TreeScope_Descendants,
+                self.auto.CreatePropertyCondition(prop, DOCUMENT),
+            )
+            if not root:
+                return []
+            condition = self.auto.CreateOrCondition(
+                condition, self.auto.CreatePropertyCondition(prop, TEXT)
+            )
+        found = root.FindAllBuildCache(
+            self.U.TreeScope_Descendants,
+            condition,
+            self.req,
+        )
+        out = []
+        for i in range(min(found.Length, MAX_CONTROLS_PER_WINDOW * 3)):
+            if i % 50 == 0:
+                self.cancel.check()
+            el = found.GetElement(i)
+            ident, state = self.read(el)
+            out.append((ident, state, el))
+        return out
+
+    def fingerprint(self, hwnd: int) -> List[FpRow]:
+        U = self.U
+        self.cancel.check()
+        root = self.auto.ElementFromHandle(hwnd)
+        found = root.FindAllBuildCache(
+            U.TreeScope_Descendants, self.auto.ControlViewCondition, self.fp_req
+        )
+        out = []
+        for i in range(found.Length):
+            c = found.GetElement(i).GetCachedPropertyValue
+            out.append(
+                (
+                    c(U.UIA_ControlTypePropertyId),
+                    str(c(U.UIA_AutomationIdPropertyId) or ""),
+                    str(c(U.UIA_NamePropertyId) or "").strip(),
+                    c(U.UIA_ToggleToggleStatePropertyId),
+                    c(U.UIA_SelectionItemIsSelectedPropertyId),
+                    c(U.UIA_ExpandCollapseExpandCollapseStatePropertyId),
+                    bool(c(U.UIA_HasKeyboardFocusPropertyId)),
+                )
+            )
+        return out
+
+    def pattern(self, el, name: str):
+        U = self.U
+        pid, iface = {
+            INVOKE: (U.UIA_InvokePatternId, U.IUIAutomationInvokePattern),
+            TOGGLE: (U.UIA_TogglePatternId, U.IUIAutomationTogglePattern),
+            EXPAND: (
+                U.UIA_ExpandCollapsePatternId,
+                U.IUIAutomationExpandCollapsePattern,
+            ),
+            SELECT: (U.UIA_SelectionItemPatternId, U.IUIAutomationSelectionItemPattern),
+            VALUE: (U.UIA_ValuePatternId, U.IUIAutomationValuePattern),
+        }[name]
+        p = el.GetCurrentPattern(pid)
+        if not p:
+            raise NotSupported(
+                f"The control no longer supports {name}; call pc_find again to "
+                "see its actions."
+            )
+        return p.QueryInterface(iface)
+
+
+class ControlProvider(Provider):
+    """Buttons, switches, fields and list items inside open app windows."""
+
+    kinds = (KIND,)
+    level = Level.APPS
+    app_bound = True
+
+    def __init__(self) -> None:
+        self._win: Optional[_Win32] = None
+        self._uia: Optional[_Uia] = None
+        self._table = SnapshotTable()
+        self.input_guard = None
+        self.step_check = None
+        self.managed_site = None
+        self.calendar = None
+        self.calendar_pending = False
+        self.date_picker = None
+        self.document_empty = False
+        self.flight_search = None
+        self._pointer = TargetPointer()
+        self._outline = WindowOutline()
+        self._self_elevated: Optional[bool] = None
+
+    # -- plumbing ------------------------------------------------------------
+
+    @property
+    def win(self) -> _Win32:
+        if self._win is None:
+            self._win = _Win32()
+        return self._win
+
+    def _ui(self) -> _Uia:
+        """The UI Automation objects. Call only on the COM thread."""
+        if self._uia is None:
+            self._uia = _Uia()
+        return self._uia
+
+    def _com(self, fn: Callable[[_Uia], Any], timeout: float = _READ_TIMEOUT) -> Any:
+        token = CancelToken()
+
+        def run():
+            ui = self._ui()
+            ui.cancel = token
+            try:
+                return fn(ui)
+            except ui.COMError as e:
+                raise self._translate(e) from e
+
+        try:
+            return COM.call(run, timeout)
+        except ComputerError:
+            # A timed-out call may still be running: make it stop at its next step.
+            token.cancel()
+            raise
+
+    @staticmethod
+    def _translate(e: BaseException) -> ComputerError:
+        code = _hresult(e)
+        if code in _HRESULT_NOT_AVAILABLE:
+            return NotFound(
+                "control", "The control is gone from its window; call pc_find again."
+            )
+        if code == _HRESULT_TIMEOUT:
+            return ComputerError(
+                "The app did not answer UI Automation in time; it may be busy. Try "
+                "again in a moment, or ask the user whether it is responding."
+            )
+        if code == _HRESULT_NOT_SUPPORTED:
+            return NotSupported("The control does not support that operation.")
+        return ComputerError(f"UI Automation failed (0x{code:08X}): {e}")
+
+    def available(self) -> bool:
+        if sys.platform != "win32":
+            return False
+        self.win.ensure_dpi_aware()
+        self._com(lambda ui: True)
+        return True
+
+    def close(self) -> None:
+        self._pointer.close()
+        self._outline.close()
+        if self._uia is not None:
+            COM.call(lambda: self._uia.live.clear() if self._uia else None, 5.0)
+
+    # -- windows and apps ----------------------------------------------------
+
+    def _window_app(self, hwnd: int) -> Optional[str]:
+        """The app behind *hwnd*, resolved afresh: handles and frame hosts get reused."""
+        win = self.win
+        if not win.is_window(hwnd):
+            return None
+        pid = win.pid(hwnd)
+        image = win.image(pid)
+        if not image:
+            return None
+        key = app_key(image)
+        if key == "chrome" and self.managed_site and self.managed_site.owns(hwnd, pid):
+            return "managedchrome"
+        if key != _FRAME_HOST:
+            return key
+        for child in win.children(hwnd):
+            child_pid = win.pid(child)
+            if child_pid and child_pid != pid:
+                child_image = win.image(child_pid)
+                return app_key(child_image) if child_image else None
+        return None
+
+    def _visible(self, app: Optional[str]) -> bool:
+        """Whether the engine says *app* is granted. Standalone, nothing is."""
+        return bool(app) and self.visible_to is not None and bool(self.visible_to(app))
+
+    def _window_info(self, hwnd: int) -> WindowInfo:
+        win = self.win
+        return WindowInfo(
+            hwnd=hwnd,
+            pid=win.pid(hwnd),
+            app=self._window_app(hwnd),
+            title=win.text(hwnd),
+            class_name=win.class_name(hwnd),
+        )
+
+    def _elevated(self, pid: int) -> bool:
+        if self._self_elevated is None:
+            self._self_elevated = self.win.self_elevated()
+        return not self._self_elevated and self.win.elevated(pid)
+
+    @staticmethod
+    def _admin_error(app: Optional[str]) -> ComputerError:
+        who = f"{app!r}" if app else "This window"
+        return ComputerError(
+            f"{who} runs as administrator, and Windows does not let GAIA read or "
+            "operate an administrator's window. Ask the user to do this step "
+            "themselves, or to reopen the app without administrator rights."
+        )
+
+    def _check_window(self, hwnd: int) -> None:
+        win = self.win
+        if self._elevated(win.pid(hwnd)):
+            raise self._admin_error(self._window_app(hwnd))
+        if win.is_hung(hwnd):
+            raise ComputerError(
+                "That window is not responding. Wait for the app to recover, or ask "
+                "the user whether it has frozen."
+            )
+
+    def _require_visible(self, hwnd: int) -> str:
+        app = self._window_app(hwnd)
+        if not self._visible(app):
+            raise AppNotGranted(app or "unknown")
+        return app
+
+    def app_of(self, address: str) -> Optional[str]:
+        try:
+            hwnd, _, _ = parse_control_address(address)
+        except NotFound:
+            return None
+        if sys.platform != "win32" and self._win is None:
+            return None
+        return self._window_app(hwnd)
+
+    # -- find ----------------------------------------------------------------
+
+    def find(self, kind: str, query: str) -> List[Resource]:
+        win = self.win
+        self._table.prune(win.is_window)
+        windows = [self._window_info(h) for h in win.top_windows()]
+        self.calendar = None
+        self.calendar_pending = False
+        self.date_picker = None
+        self.document_empty = False
+        self.flight_search = None
+        if self.managed_site and query.partition(" ")[0] == "managedchrome":
+            windows = [
+                w
+                for w in windows
+                if self.managed_site.owns(w.hwnd, w.pid) and w.app == "managedchrome"
+            ]
+            if not windows:
+                raise ComputerError(
+                    "The managed window is not available yet. Check its state before continuing."
+                )
+        plan = parse_query(query, windows)
+        if plan.windows is None:
+            fg = win.foreground()
+            targets = [w for w in windows if w.hwnd == fg]
+            if not targets:
+                raise ComputerError(
+                    "No app window is in front. Name the app in the query, e.g. "
+                    "'notepad save' or 'settings night light'."
+                )
+        else:
+            targets = plan.windows[:MAX_WINDOWS]
+            if not targets:
+                raise ComputerError(
+                    f"{plan.app!r} has no open window. Open it first (pc_find kind "
+                    "'app', then pc_act launch), then search its controls again."
+                )
+        start = time.perf_counter()
+        out: List[Resource] = []
+        readable: List[WindowInfo] = []
+        for info in targets:
+            if self._visible(info.app):
+                readable.append(info)
+            else:
+                # Read nothing: one empty entry lets the engine name the app.
+                out.append(Resource(control_address(info.hwnd, 0, 0)))
+        open_ = [w for w in readable if not self._elevated(w.pid)]
+        if readable and not open_:
+            raise self._admin_error(readable[0].app)
+        if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
+            self._outline.mark(open_[0].hwnd)
+        for info in open_:
+            out += self._find_in(info, plan.words)
+        logger.debug(
+            "control find: %d results from %d window(s), %.0f ms",
+            len(out),
+            len(open_),
+            (time.perf_counter() - start) * 1000,
+        )
+        return out
+
+    def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
+        chromium = info.class_name.startswith("Chrome_WidgetWin")
+        gen, rows = self._com(lambda ui: self._list(ui, info, words))
+        for delay in REREAD_DELAYS:
+            if len(rows) >= 5 or not (chromium or not rows):
+                break
+            time.sleep(delay)
+            gen, rows = self._com(lambda ui: self._list(ui, info, words))
+        if info.app == "managedchrome":
+            from gaia.computer.providers.windows.managed_site import (
+                calendar_prices,
+                pending_calendar,
+                date_picker,
+                flight_search,
+            )
+
+            self.document_empty = not rows
+            self.date_picker = date_picker((item, props) for _, item, props in rows)
+            self.flight_search = (
+                None
+                if self.date_picker
+                else flight_search((item, props) for _, item, props in rows)
+            )
+            self.calendar_pending = pending_calendar(
+                [ident.name for _, ident, _ in rows]
+            )
+
+            self.calendar = calendar_prices(
+                (
+                    ident.name
+                    for _, ident, state in rows
+                    if ident.control_type == BUTTON and not state.get("offscreen")
+                ),
+                headings=(
+                    ident.name
+                    for _, ident, state in rows
+                    if ident.name and not state.get("offscreen")
+                ),
+            )
+        out = []
+        for n, ident, state in rows:
+            if info.app == "managedchrome" and self.calendar_pending:
+                # A loading grid covers the page. Offer its live navigation and
+                # Cancel together before pagination, even for a missing fare.
+                if (
+                    state.get("offscreen")
+                    or ident.control_type != BUTTON
+                    or ident.name
+                    not in {
+                        "Cancel",
+                        "Scroll right",
+                        "Scroll left",
+                        "Scroll up",
+                        "Scroll down",
+                    }
+                ):
+                    continue
+            elif not matches_words(
+                words,
+                ident.name,
+                ident.role,
+                "date arrows" if ident.date_step else ident.automation_id,
+            ):
+                continue
+            out.append(
+                Resource(
+                    control_address(info.hwnd, gen, n),
+                    ident.name,
+                    control_properties(
+                        ident, state, window=info.title, app=info.app, short=True
+                    ),
+                    [],
+                    [] if ident.control_type == TEXT else ident.actions,
+                    content=list(CONTENT_PROPERTIES),
+                )
+            )
+        return out
+
+    def _day_buttons(self, hwnd, rows):
+        """Locate unlabeled day controls only in an owned, dated search."""
+        from gaia.computer.providers.windows.date_arrows import (
+            day_arrows,
+            shifted_dates,
+        )
+        from gaia.computer.providers.windows.managed_site import (
+            date_picker,
+            flight_search,
+        )
+        from gaia.computer.providers.windows.windows import WindowProvider
+
+        if not self.managed_site or not self.managed_site.owns(
+            hwnd, self.win.pid(hwnd)
+        ):
+            return []
+        if date_picker(rows) or any(i.name in {"Dates", "Cancel"} for i, _ in rows):
+            return []
+        search = flight_search(rows)
+        if (
+            not search
+            or not search.get("dates_iso")
+            or search.get("trip") != "Round trip"
+        ):
+            return []
+        fields = ("Departure", "Return")
+        edits = [
+            [
+                i
+                for i, state in rows
+                if i.control_type == EDIT
+                and i.name == name
+                and not state.get("offscreen")
+                and state.get("enabled", True)
+            ]
+            for name in fields
+        ]
+        if any(len(matches) != 1 for matches in edits):
+            return []
+        image, origin = WindowProvider().capture_frame(f"window:{hwnd}")
+        buttons = []
+        for field, (edit,) in enumerate(edits):
+            pair = day_arrows(image, origin, edit.rect)
+            if not pair:
+                continue
+            for step, rect in zip((-1, 1), pair):
+                dates = search["dates_iso"]
+                target = shifted_dates(dates, field, step)
+                if not target:
+                    continue
+                direction = "previous" if step < 0 else "next"
+                key = (search["from"], search["to"], *dates, *target)
+                buttons.append(
+                    Identity(
+                        control_type=BUTTON,
+                        rect=rect,
+                        name=f"{fields[field]} {direction} day arrow",
+                        automation_id="visual-day:" + "|".join(key),
+                        date_step=DayStep(
+                            (search["from"], search["to"]), tuple(dates), target
+                        ),
+                    )
+                )
+        return buttons
+
+    def _list(self, ui: _Uia, info: WindowInfo, words=()):
+        rows = []
+        for ident, state, el in ui.walk(
+            info.hwnd,
+            listing=True,
+            **({"document": True} if info.app == "managedchrome" else {}),
+        ):
+            if not ident.name and ident.role not in ("field", "combo box", "slider"):
+                continue
+            rows.append((ident, state, el))
+            if len(rows) >= MAX_CONTROLS_PER_WINDOW:
+                break
+        if info.app == "managedchrome" and any(
+            word.lower() in {"arrow", "arrows", "next", "previous", "earlier", "later"}
+            for word in words
+        ):
+            visible = [(i, state) for i, state, _ in rows if not state.get("offscreen")]
+            rows.extend(
+                (button, {"enabled": True}, None)
+                for button in self._day_buttons(info.hwnd, visible)
+            )
+        gen, numbers = self._table.register(
+            info.hwnd, info.pid, info.class_name, [r[0] for r in rows]
+        )
+        ui.live[info.hwnd] = (gen, {n: r[2] for n, r in zip(numbers, rows)})
+        for h in [h for h in ui.live if not self.win.is_window(h)]:
+            del ui.live[h]
+        return gen, [(n, r[0], r[1]) for n, r in zip(numbers, rows)]
+
+    # -- one control ---------------------------------------------------------
+
+    def _entry(self, address: str) -> Tuple[int, int, int, Identity]:
+        """The listed identity at *address*, after checking the window is the same one."""
+        hwnd, gen, n = parse_control_address(address)
+        ident = self._table.get(hwnd, gen, n)
+        if ident is None:
+            raise NotFound(
+                address,
+                "That control was not listed, or the window's controls were "
+                "numbered again since; call pc_find again.",
+            )
+        owner = self._table.owner(hwnd)
+        win = self.win
+        if (
+            not win.is_window(hwnd)
+            or owner is None
+            or owner != (win.pid(hwnd), win.class_name(hwnd))
+        ):
+            self._table.drop(hwnd)
+            raise NotFound(
+                address, "That window has closed or changed; call pc_find again."
+            )
+        return hwnd, gen, n, ident
+
+    def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
+        """The live element for the control, with its fresh identity and state."""
+        ui.cancel.check()
+        if ident.date_step:
+            # Chrome can replace the listing tree while price cards settle.
+            # Discard partial reads. Never repeat input or accept a moved target.
+            for attempt in range(2):
+                try:
+                    rows = [
+                        (i, state)
+                        for i, state, _ in ui.walk(hwnd, listing=True, document=True)
+                        if not state.get("offscreen") and i.name
+                    ]
+                    break
+                except ui.COMError as exc:
+                    if attempt or _hresult(exc) not in _HRESULT_NOT_AVAILABLE:
+                        raise
+                    time.sleep(0.12)
+                    ui.cancel.check()
+            for candidate in self._day_buttons(hwnd, rows):
+                if candidate == ident:
+                    return None, candidate, {"enabled": True}
+            raise NotFound(
+                ident.name, "The date arrow or search changed. Read the controls again."
+            )
+        live_gen, elements = ui.live.get(hwnd, (0, {}))
+        el = elements.get(n) if live_gen == gen else None
+        if el is not None:
+            try:
+                fresh = el.BuildUpdatedCache(ui.req)
+                found, state = ui.read(fresh)
+                if not ident.runtime_id or found.runtime_id == ident.runtime_id:
+                    self._table.update(hwnd, gen, n, found)
+                    return fresh, found, state
+            except ui.COMError as e:
+                # Chrome can invalidate a cached UIA element while painting.
+                # On this read only, discard it and resolve against the live
+                # tree. Never retry the action or relax the identity checks.
+                if _hresult(e) not in (
+                    *_HRESULT_NOT_AVAILABLE,
+                    _HRESULT_INVALID_ARGUMENT,
+                ):
+                    raise
+            elements.pop(n, None)
+        rows = ui.walk(
+            hwnd,
+            listing=False,
+            **(
+                {"document": True}
+                if self.managed_site and self._window_app(hwnd) == "managedchrome"
+                else {}
+            ),
+        )
+        i = best_match(ident, [r[0] for r in rows])
+        if i is None:
+            raise NotFound(
+                control_address(hwnd, gen, n),
+                "The control is no longer in its window; call pc_find again.",
+            )
+        found, state, el = rows[i]
+        if live_gen == gen:
+            elements[n] = el
+        self._table.update(hwnd, gen, n, found)
+        return el, found, state
+
+    def _current(self, address: str):
+        hwnd, gen, n, ident = self._entry(address)
+        app = self._require_visible(hwnd)
+        self._check_window(hwnd)
+        _, found, state = self._com(lambda ui: self._locate(ui, hwnd, gen, n, ident))
+        return hwnd, app, found, state
+
+    def describe(self, address: str) -> Resource:
+        hwnd, app, ident, state = self._current(address)
+        return Resource(
+            address,
+            ident.name,
+            control_properties(
+                ident, state, window=self.win.text(hwnd), app=app, short=True
+            ),
+            [],
+            ident.actions,
+            content=list(CONTENT_PROPERTIES),
+        )
+
+    def identity(self, address: str) -> str:
+        return identity_key(self._entry(address)[3])
+
+    _PROPERTIES = (
+        "name",
+        "role",
+        "value",
+        "selected",
+        "expanded",
+        "enabled",
+        "offscreen",
+        "window",
+        "app",
+    )
+
+    def property_spec(self, address: str, name: str) -> Optional[PropertySpec]:
+        self._entry(address)
+        return PropertySpec(name) if name in self._PROPERTIES else None
+
+    def get(self, address: str, name: str) -> Any:
+        hwnd, app, ident, state = self._current(address)
+        if name == "name":
+            return ident.name
+        if name == "value" and ident.is_password:
+            raise Refused(
+                "GAIA never reads password or secret fields. Ask the user if you "
+                "need to know whether one is filled in."
+            )
+        props = control_properties(
+            ident, state, window=self.win.text(hwnd), app=app, short=False
+        )
+        if name not in props:
+            raise NotSupported(
+                f"{address} has no property {name!r} right now. It has: "
+                f"{', '.join(sorted(props))}."
+            )
+        return props[name]
+
+    def set(self, address: str, name: str, value: Any) -> Any:
+        raise NotSupported(
+            "Controls are changed through actions, not properties: 'type' for a "
+            "field, 'toggle' for a switch, 'select' for an item. See the "
+            "control's actions in pc_find."
+        )
+
+    def action_spec(self, address: str, name: str) -> Optional[ActionSpec]:
+        ident = self._entry(address)[3]
+        if name not in ident.actions:
+            return None
+        risk = action_risk(ident, name)
+        return ActionSpec(
+            name,
+            risk,
+            typing=name == "type",
+            description=risk_description(ident, risk, name),
+        )
+
+    # -- acting --------------------------------------------------------------
+
+    def act(self, address: str, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
+        hwnd, gen, n, ident = self._entry(address)
+        if action not in ident.actions:
+            raise NotSupported(
+                f"{address} cannot {action}. Actions: {', '.join(ident.actions)}."
+            )
+        if action == "type" and ident.is_password:
+            raise Refused(risk_description(ident, Risk.REFUSED, action))
+        if action == "type" and "value" not in args:
+            raise NotSupported("'type' needs the text to enter in value.")
+        text = str(args["value"]) if action == "type" else ""
+        # What the engine just approved; the control must not have become worse.
+        expected = action_risk(ident, action)
+        self._require_visible(hwnd)
+        self._check_window(hwnd)
+        guard = self.input_guard.checkpoint() if self.input_guard else None
+        if (
+            guard
+            and self.managed_site
+            and self.managed_site.owns(hwnd, self.win.pid(hwnd))
+        ):
+            if not self.win.bring_to_front(hwnd):
+                raise ComputerError("Could not bring the managed browser to the front.")
+        if guard and self.win.foreground() == hwnd:
+            self._outline.mark(hwnd, acting=True)
+        if action == "click":
+            return self._click(hwnd, gen, n, ident, expected, guard)
+        before = self._baseline(hwnd, gen, n, ident, action)
+        detail = self._com(
+            lambda ui: self._perform(
+                ui, hwnd, gen, n, ident, action, text, expected, guard
+            ),
+            _ACT_TIMEOUT,
+        )
+        result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        if guard:
+            guard[1]()
+        return result
+
+    def _baseline(
+        self, hwnd: int, gen: int, n: int, ident: Identity, action: str
+    ) -> Dict[str, Any]:
+        """The control's state, and two reads of the window to tell its own changes."""
+        pressing = action in ("press", "select", "click")
+
+        def first(ui: _Uia):
+            state = self._locate(ui, hwnd, gen, n, ident)[2]
+            return state, ui.fingerprint(hwnd) if pressing else None
+
+        state, fp1 = self._com(first)
+        out = {"state": state, "windows": self._pid_windows(hwnd)}
+        if pressing:
+            time.sleep(BASELINE_GAP)
+            out["baseline"] = (fp1, self._com(lambda ui: ui.fingerprint(hwnd)))
+        return out
+
+    def _pid_windows(self, hwnd: int) -> FrozenSet[int]:
+        """The app's open windows; a dialog opening shows up here."""
+        pid = self.win.pid(hwnd)
+        return frozenset(h for h in self.win.top_windows() if self.win.pid(h) == pid)
+
+    def _fresh_or_refuse(
+        self,
+        ui: _Uia,
+        hwnd: int,
+        gen: int,
+        n: int,
+        ident: Identity,
+        action: str,
+        expected: Risk,
+    ):
+        """The live element, refused if the control became riskier than approved."""
+        el, found, state = self._locate(ui, hwnd, gen, n, ident)
+        why = changed_since_approval(expected, found, action)
+        if why:
+            raise ComputerError(
+                f"Did not {action}: the control changed since it was found ({why}). "
+                "Call pc_find again and decide afresh."
+            )
+        return el, found, state
+
+    def _perform(
+        self,
+        ui: _Uia,
+        hwnd: int,
+        gen: int,
+        n: int,
+        ident: Identity,
+        action: str,
+        text: str,
+        expected: Risk,
+        guard=None,
+    ) -> str:
+        el, found, state = self._fresh_or_refuse(
+            ui, hwnd, gen, n, ident, action, expected
+        )
+        previewed = False
+        if guard:
+            marker, check = guard
+            check()
+            if not state.get("offscreen") and found.rect[2] > found.rect[0]:
+                self._pointer.show(
+                    *found.centre(), marker, label=_pointer_intent(action, found)
+                )
+                previewed = True
+                time.sleep(0.42)
+                check()
+                el, refreshed, state = self._fresh_or_refuse(
+                    ui, hwnd, gen, n, ident, action, expected
+                )
+                if refreshed.centre() != found.centre():
+                    raise ComputerError(
+                        "The target moved during the preview. No action taken."
+                    )
+            check()
+        ui.cancel.check()
+        try:
+            if action == "press":
+                ui.pattern(el, INVOKE).Invoke()
+            elif action == "toggle":
+                ui.pattern(el, TOGGLE).Toggle()
+            elif action == "select":
+                ui.pattern(el, SELECT).Select()
+            elif action == "expand":
+                ui.pattern(el, EXPAND).Expand()
+            elif action == "collapse":
+                ui.pattern(el, EXPAND).Collapse()
+            elif action == "type":
+                ui.pattern(el, VALUE).SetValue(text)
+            elif action == "focus":
+                el.SetFocus()
+        except ui.COMError as e:
+            # A button that opens a modal dialog can hold Invoke until it closes.
+            if _hresult(e) == _HRESULT_TIMEOUT and action == "press":
+                return "the app is still handling the press"
+            raise
+        if previewed and action in {"press", "select", "toggle", "expand", "collapse"}:
+            self._pointer.pulse(marker)
+        return ""
+
+    def _probe(
+        self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity, action: str
+    ):
+        if not self.win.is_window(hwnd):
+            return {"closed": True}
+        out: Dict[str, Any] = {"windows": self._pid_windows(hwnd)}
+        if action in ("press", "select", "click"):
+            out["fingerprint"] = ui.fingerprint(hwnd)
+        try:
+            out["state"] = self._locate(ui, hwnd, gen, n, ident)[2]
+        except NotFound:
+            out["gone"] = True
+        return out
+
+    def _confirm(
+        self,
+        hwnd: int,
+        gen: int,
+        n: int,
+        ident: Identity,
+        action: str,
+        text: str,
+        before: Dict[str, Any],
+        detail: str,
+    ) -> Dict[str, Any]:
+        deadline = time.monotonic() + CONFIRM_SECONDS
+        delay = 0.03
+        while True:
+            now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
+            result = _judge(action, text, before, now)
+            if result is not None:
+                return result
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(delay)
+            delay = min(delay * 2, 0.25)
+        why = {
+            "press": "nothing it could have caused changed in the window",
+            "click": "nothing it could have caused changed in the window",
+            "toggle": "the switch still reads the same",
+            "select": "the item does not read as selected",
+            "expand": "it does not read as expanded",
+            "collapse": "it does not read as collapsed",
+            "focus": "it does not have the keyboard focus",
+            "type": "the field does not hold the text",
+        }[action]
+        return {
+            "confirmed": False,
+            "detail": f"{action} was sent, but {why} after {CONFIRM_SECONDS:.0f} s"
+            + (f" ({detail})" if detail else ""),
+        }
+
+    def _click(
+        self, hwnd: int, gen: int, n: int, ident: Identity, expected: Risk, guard=None
+    ) -> Dict[str, Any]:
+        win = self.win
+        if not win.ensure_dpi_aware():
+            raise ComputerError(
+                "GAIA cannot click precisely: this process is not per-monitor DPI "
+                "aware. Use an action that does not need the pointer."
+            )
+        if not win.bring_to_front(hwnd):
+            raise ComputerError(
+                "Clicking needs the window in front, and Windows would not bring it "
+                "forward. Ask the user to click the window once, then try again."
+            )
+
+        def aim(ui: _Uia):
+            el, found, state = self._fresh_or_refuse(
+                ui, hwnd, gen, n, ident, "click", expected
+            )
+            if state.get("offscreen"):
+                raise ComputerError(
+                    "The control is scrolled out of view; scroll it into view first."
+                )
+            x, y = found.centre()
+            if found.date_step:
+                # _locate re-matched the visible pixels, field and exact dates.
+                # The final window and foreground checks still run in win.click.
+                return x, y, state
+            hit = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
+            # Some Windows hosts return the desktop for every point. Never
+            # override a different control or a real obstruction reported by UIA.
+            if (
+                hit
+                and found.control_type in (BUTTON, EDIT)
+                and ui.auto.CompareElements(hit, ui.auto.GetRootElement())
+            ):
+                managed = self.managed_site and self.managed_site.owns(
+                    hwnd, self.win.pid(hwnd)
+                )
+                if _verified_button_hit(
+                    found, hwnd, ui if managed else None, win.foreground
+                ):
+                    return x, y, state
+                raise ComputerError(
+                    "Could not verify the control under the pointer. Did not click."
+                )
+            walker = ui.auto.ControlViewWalker
+            for _ in range(8):
+                if not hit:  # a NULL element pointer past the root
+                    break
+                if ui.auto.CompareElements(hit, el):
+                    return x, y, state
+                hit = walker.GetParentElement(hit)
+            raise ComputerError(
+                "Something covers that control, so a click would land elsewhere. "
+                "Close what is on top of it first."
+            )
+
+        x, y, state = self._com(aim)
+        from gaia.computer.providers.windows.managed_site import (
+            calendar_axis,
+            calendar_effect,
+            calendar_prices,
+            date_picker,
+            day_step_effect,
+            flight_dialog_effect,
+            picker_done_effect,
+            flight_search,
+        )
+
+        def snapshot(ui):
+            rows = [
+                (item, props)
+                for item, props, _ in ui.walk(hwnd, listing=True, document=True)
+                if not props.get("offscreen") and item.name
+            ]
+            if closing_picker:
+                result = picker_done_effect(ident.name, rows)
+                if result:
+                    try:
+                        arrows = self._day_buttons(hwnd, rows)
+                    except ComputerError as exc:
+                        result["observation_error"] = str(exc)
+                    else:
+                        if arrows:
+                            result["visual_arrows"] = [a.name for a in arrows]
+                            result["note"] = (
+                                "Verified these arrows visually. Report them now. To change a date, find controls with query arrow."
+                            )
+                return [], result
+            return [item.name for item, _ in rows], (
+                date_picker(rows) if opening_picker else flight_search(rows)
+            )
+
+        managed = self.managed_site and self.managed_site.owns(hwnd, win.pid(hwnd))
+        closing_picker = (
+            managed
+            and ident.control_type == BUTTON
+            and ident.name.startswith(
+                "Done. Search for round trip flights, departing on "
+            )
+        )
+        opening_picker = (
+            managed
+            and ident.control_type == EDIT
+            and ident.name in {"Departure", "Return"}
+        )
+        previous_axis = ()
+        prior_search = None
+        selected = None
+        if managed and (
+            ident.name.startswith("Scroll ") or ident.name in {"OK", "Cancel", "Reload"}
+        ):
+            labels, prior = self._com(snapshot)
+            previous_axis = calendar_axis(ident.name, labels)
+            if ident.name in {"OK", "Cancel"} and "Dates" in labels:
+                selected = (calendar_prices(labels) or {}).get("selected")
+                prior_search = prior
+            if (
+                ident.name == "Reload"
+                and prior
+                and prior.get("results_status") == "error"
+            ):
+                prior_search = prior
+        calendar_action = managed and (
+            opening_picker
+            or closing_picker
+            or ident.date_step
+            or previous_axis
+            or prior_search
+            or ident.name == "Date grid"
+            or calendar_prices([ident.name])
+        )
+        if not calendar_action:
+            fp1 = self._com(lambda ui: ui.fingerprint(hwnd))
+            time.sleep(BASELINE_GAP)
+            fp2 = self._com(lambda ui: ui.fingerprint(hwnd))
+            before = {
+                "state": state,
+                "windows": self._pid_windows(hwnd),
+                "baseline": (fp1, fp2),
+            }
+        if guard:
+            marker, check = guard
+            x, y = _preview_click(
+                lambda: self._com(aim)[:2],
+                lambda px, py: self._pointer.show(
+                    px, py, marker, label=_pointer_intent("click", ident)
+                ),
+                check,
+                lambda: managed
+                and calendar_action
+                and win.foreground() == hwnd
+                and self.managed_site.owns(hwnd, win.pid(hwnd)),
+            )
+            check()
+        self.step_check = None
+        win.click(x, y, hwnd)
+        if guard:
+            if ident.date_step:
+                self.step_check = self.input_guard.watch()
+            # SendInput itself advances the Windows input timestamp.
+            from gaia.computer.providers.windows.input_guard import last_input
+
+            self._pointer.pulse(last_input()[0])
+        if calendar_action:
+            # Let Chrome paint before reading the new document. A full-window
+            # fingerprint during a dialog transition can stall Windows UIA.
+            deadline = time.monotonic() + 3
+            effect = None
+            for delay in (0.35, 0.5, 0.7):
+                time.sleep(delay)
+                if not self.managed_site.owns(hwnd, win.pid(hwnd)):
+                    break
+                try:
+                    labels, search = self._com(
+                        snapshot,
+                        timeout=max(0.1, deadline - time.monotonic()),
+                    )
+                except NotFound:
+                    # Chrome replaced the document while we were observing it.
+                    # Refresh only the read, never send the click twice.
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if ident.date_step:
+                    effect = day_step_effect(ident.date_step, search)
+                    if effect and search.get("results_status"):
+                        return effect
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if closing_picker:
+                    if search:
+                        return search
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if opening_picker:
+                    if search:
+                        effect = {"confirmed": True, "date_picker": search}
+                        if search["day_prices"]:
+                            return effect
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if prior_search:
+                    effect = flight_dialog_effect(
+                        ident.name, prior_search, search, selected, labels
+                    )
+                else:
+                    effect = calendar_effect(ident.name, labels, previous_axis)
+                # Dates can update before results arrive. Allow the search
+                # to settle before reporting whether the fare is available.
+                waiting = (
+                    ident.name == "OK"
+                    and effect
+                    and not effect["flight_search"].get("results_status")
+                )
+                if (
+                    effect
+                    and not waiting
+                    and effect.get("calendar_status") != "loading"
+                ):
+                    return effect
+                if time.monotonic() >= deadline:
+                    break
+            return effect or {
+                "confirmed": False,
+                "detail": "Click sent. Calendar change not verified. Check the page without clicking again.",
+            }
+        return self._confirm(hwnd, gen, n, ident, "click", "", before, "")

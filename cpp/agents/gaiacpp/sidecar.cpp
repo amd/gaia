@@ -170,6 +170,7 @@ struct Run {
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
     std::string refusedBinary;   // the program, when that tool was an install
+    std::optional<ToolConfirmResult> desktopDecision;  // one decision per interactive request
     bool skipPermissions = false;  // gated tools run unasked; a path outside still isn't granted
     int timeLimit = 0;             // seconds, 0 = none
     std::atomic<bool> timedOut{false};
@@ -384,6 +385,7 @@ struct Session {
     bool noWeb = false;
     bool noSkills = false;
     bool fullAccess = false;
+    bool scheduledDesktop = false;
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
     std::vector<std::string> roleWithheld;  // what the settings file's disallowedTools took from this agent
@@ -980,6 +982,9 @@ private:
         o.documentsOff = opts_.noDocuments;
         o.vision = !opts_.noVision;
         o.visionOff = opts_.noVision;
+        o.computerUse = opts_.computerUse;
+        o.interactiveApps = true;
+        o.scheduledDesktop = s.temporary && s.scheduledDesktop;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
@@ -1182,6 +1187,8 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
+        if (run->unattended && s.temporary && s.scheduledDesktop && tool == "pc_app")
+            return ToolConfirmResult::ALLOW_ONCE;
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
@@ -1198,6 +1205,7 @@ private:
             run->cancel();
             return ToolConfirmResult::UNATTENDED;
         }
+        if (tool == "pc_app" && run->desktopDecision) return *run->desktopDecision;
         const std::string confirmId = randomHex(16);
         {
             std::lock_guard<std::mutex> lock(run->mu);
@@ -1216,8 +1224,9 @@ private:
         const std::string autoSummary =
             s.agent ? s.agent->automationConfirmSummary(tool, args) : AutomationStore::confirmSummary(tool, args);
         const std::string learnSummary = s.agent ? s.agent->learningConfirmSummary(tool, args) : "";
+        const bool question = tool == kMcpQuestionPrompt;
         const std::string summary = shell ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess             ? approvalSummary(tool, args)
+                                    : pathAccess || question || tool == "pc_app" ? approvalSummary(tool, args)
                                     : tool == "web_fetch"    ? forwardingQuestion(args)
                                     : !learnSummary.empty() ? learnSummary
                                     : !autoSummary.empty()  ? autoSummary
@@ -1230,7 +1239,9 @@ private:
                    {"args", args}};
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
-            ev["tool_label"] = shownTool;
+            // The desktop app words its heading from this: "Allow answering ...?".
+            ev["tool_label"] = question ? "answering a question from an MCP server" : shownTool;
+            if (tool == "pc_app") ev["tool_label"] = "desktop app access";
         }
         if (!key.empty()) {
             const std::string folder = changedFolder(key);
@@ -1284,6 +1295,11 @@ private:
             // Another chat may have moved the process; the shell keeps its own folder.
             std::error_code ec;
             if (!s.shellDir.empty()) fs::current_path(s.shellDir, ec);
+        }
+        if (tool == "pc_app" && d != "always") {
+            run->desktopDecision = d == "allow" ? ToolConfirmResult::ALLOW_ONCE
+                                 : d == "deny" ? ToolConfirmResult::DENY : ToolConfirmResult::UNATTENDED;
+            return *run->desktopDecision;
         }
         if (d == "allow") return ToolConfirmResult::ALLOW_ONCE;
         if (d == "always") {
@@ -1713,6 +1729,7 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
+                                         {"scheduled_desktop", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
@@ -1994,6 +2011,10 @@ private:
         const bool noSkills = flagField(body, "no_skills");
         const bool skipPermissions = flagField(body, "skip_permissions");
         const bool fullAccess = flagField(body, "full_access");
+        const bool scheduledDesktop = flagField(body, "scheduled_desktop");
+        if (scheduledDesktop && (!sid.empty() || fullAccess || skipPermissions ||
+                                 !body.contains("can_answer_questions") || body.at("can_answer_questions") != false))
+            throw BadRequest(422, "scheduled_desktop requires an unattended one-shot run without permission overrides.");
         {
             std::vector<std::string> sent;
             if (!disallowed.empty()) sent.push_back("disallowed_tools");
@@ -2069,6 +2090,7 @@ private:
             s->noWeb = noWeb;
             s->noSkills = noSkills;
             s->fullAccess = fullAccess;
+            s->scheduledDesktop = scheduledDesktop;
             s->disallowedTools = disallowed;
             s->allowedTools = allowedTools;
             s->bypass = fullAccess;
@@ -2430,6 +2452,23 @@ private:
                             terminal["answer"] = down;
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
                         }
+                    }
+                    // Match the CLI exit status for unattended desktop tasks. A forced
+                    // wrap-up can contain useful results without completing the task.
+                    const auto grid = s->scheduledDesktop ? s->agent->checkFareGrid() : GaiaAgent::FareCheck{};
+                    const bool pendingGrid = !grid.summary.empty();
+                    if (s->scheduledDesktop && !terminal.value("failed", false) &&
+                        (pendingGrid || (r.value("status", "") == "incomplete" && !r.value("caveats_only", false)))) {
+                        const std::string why = pendingGrid
+                            ? grid.summary
+                            : r.value("stop_reason", "") == "step_limit"
+                            ? "GAIA reached the step limit before completing this scheduled task."
+                            : "GAIA could not finish this scheduled task.";
+                        // A model may claim a second search never seen in the trace.
+                        const auto partial = pendingGrid ? std::string() : terminal.value("answer", "");
+                        terminal["failed"] = true;
+                        terminal["failure"] = why;
+                        terminal["answer"] = partial.empty() ? why : why + "\n\n" + partial;
                     }
                     if (!s->temporary && !terminal.value("failed", false)) {
                         try {

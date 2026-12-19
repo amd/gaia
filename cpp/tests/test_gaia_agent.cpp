@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "settings.h"
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
@@ -2840,7 +2841,14 @@ bool has(const std::vector<std::string>& v, const std::string& x) {
 }
 }  // namespace
 
+// Inventory tests compare every enabled schema across switches, independent of request ranking.
+struct FullToolList {
+    testsupport::EnvGuard mode{settingName(Setting::DynamicTools)};
+    FullToolList() { mode.set("off"); }
+};
+
 TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponses(answer("Hi."), 2);
@@ -3343,6 +3351,13 @@ TEST(GaiaAgentTest, AFileReadInPlaceOfAMistypedOneIsSaid) {
     EXPECT_FALSE(GaiaAgent::swappedFileNote("Revenue reached $412,000.", {calls[1]}));
 }
 
+TEST(GaiaAgentTest, DesktopLookupDoesNotTurnAnOptionalClickIntoARequiredRead) {
+    const std::vector<GaiaAgent::CallSeen> calls = {{"pc_app", {{"operation", "controls"}}}};
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "I found Date grid. I haven't clicked it. Would you like me to open it?", calls));
+    EXPECT_TRUE(GaiaAgent::handBackNote("I can read report.csv if you'd like.", calls));
+}
+
 TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     const std::vector<GaiaAgent::CallSeen> listed = {{"bash_execute", {{"command", "ls"}}}};
     auto note = GaiaAgent::handBackNote(
@@ -3521,6 +3536,65 @@ TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
     EXPECT_TRUE(GaiaAgent::unlookedLiveNote("check the weather in seattle",
                                             "I can't check live data. Seattle is usually around 8\xC2\xB0""C now.", {},
                                             false));
+}
+
+TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
+    using Call = GaiaAgent::CallSeen;
+    const Call open{"pc_app", {{"operation", "open"}}, R"({"confirmed":true,"app":"app:managedchrome"})"};
+    const Call listing{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"dates_iso":["2027-01-22","2027-01-28"]}})"};
+    const Call right{"pc_app", {}, R"({"confirmed":true,"axis":"departure","calendar_status":"loading"})"};
+    const Call down{"pc_app", {}, R"({"confirmed":true,"axis":"return","calendar_status":"loading"})"};
+    const auto stalled = GaiaAgent::checkFareGrid({open, listing, right, down});
+    EXPECT_NE(stalled.summary.find("$58"), std::string::npos);
+    const Call teaser{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"cheapest_tab_from_usd":57,"dates_iso":["2027-01-22","2027-01-28"]}})"};
+    const auto prices = GaiaAgent::checkFareGrid({open, teaser, right});
+    EXPECT_NE(prices.summary.find("was $58"), std::string::npos);
+    EXPECT_NE(prices.summary.find("advertised fares from $57"), std::string::npos);
+    const Call failedSearch{"pc_app", {}, R"({"flight_search":{"results_status":"error"}})"};
+    EXPECT_EQ(GaiaAgent::checkFareGrid({open, teaser, right, failedSearch}).summary.find("$"), std::string::npos);
+    EXPECT_FALSE(stalled.review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right}).review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right, down, {"pc_app", {}, "", false}}).review.empty());
+    const auto fresh = GaiaAgent::checkFareGrid({open, listing, right, down, open});
+    EXPECT_TRUE(fresh.review.empty());
+    EXPECT_EQ(fresh.summary.find("$58"), std::string::npos);
+    EXPECT_NE(GaiaAgent::checkFareGrid({open, listing, right, down, open, listing}).summary.find("$58"),
+              std::string::npos);
+    const Call grid{"pc_app", {}, R"({"calendar":{"visible_pairs":1,"lowest_first":["$58"]}})"};
+    const std::string compare = "Compare against the new date grid.";
+    const std::vector<Call> stale{open, grid, open, listing};
+    EXPECT_TRUE(GaiaAgent::checkFareGrid(stale, "Compare with the original grid.").summary.empty());
+    const auto missed = GaiaAgent::checkFareGrid(stale, compare);
+    EXPECT_NE(missed.review.find("operation click"), std::string::npos);
+    EXPECT_NE(missed.summary.find("$58"), std::string::npos);
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, grid, open, listing, grid}, compare).summary.empty());
+    const Call uncertain{"pc_app", {{"operation", "click"}}, R"({"confirmed":false})"};
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({open, grid, open, listing, uncertain}, compare).review.empty());
+}
+
+TEST(GaiaAgentTest, LiveFiguresPendingGridNeedsActualPricesEvenAfterReopening) {
+    const GaiaAgent::CallSeen pending{"pc_app", {}, R"({"calendar_status":"loading"})"};
+    const GaiaAgent::CallSeen listing{"pc_app", {}, R"({"flight_search":{"results_status":"loaded"}})"};
+    const GaiaAgent::CallSeen ready{"pc_app", {}, R"({"calendar":{"visible_pairs":1,"lowest_first":["$58"]}})"};
+    EXPECT_FALSE(GaiaAgent::pendingFareGrid({listing}));
+    EXPECT_TRUE(GaiaAgent::pendingFareGrid({pending, listing}));
+    EXPECT_FALSE(GaiaAgent::pendingFareGrid({pending, listing, ready}));
+    EXPECT_TRUE(GaiaAgent::pendingFareGrid({ready, pending, {"pc_app", {}, ready.output, false}}));
+    EXPECT_TRUE(GaiaAgent::pendingFareGrid({{"pc_app", {}, R"({"app":"app:managedchrome","status":"loading"})"},
+                                            {"pc_app", {}, "truncated"}}));
+    EXPECT_FALSE(GaiaAgent::pendingFareGrid({{"pc_app", {}, R"({"app":"other","status":"loading"})"}}));
+}
+
+TEST(GaiaAgentTest, LiveFiguresRecognizeAnObservedFareGridButNotPlaceholders) {
+    const std::string request = "What is the lowest price in the date grid now?";
+    const std::vector<GaiaAgent::CallSeen> grid = {
+        {"pc_app", {{"operation", "controls"}},
+         R"({"calendar":{"visible_pairs":1,"lowest_first":["$58, Jan 24 to Jan 28"]}})"}};
+    EXPECT_EQ(GaiaAgent::liveLookup(request, grid), GaiaAgent::LiveLookup::Looked);
+    EXPECT_EQ(GaiaAgent::liveLookup("What's the weather now?", grid), GaiaAgent::LiveLookup::None);
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", {}, R"({"calendar_status":"loading"})"}}),
+              GaiaAgent::LiveLookup::None);
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", {}, "truncated"}}), GaiaAgent::LiveLookup::None);
 }
 
 TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
@@ -5155,6 +5229,7 @@ std::string systemMessageText(const std::string& requestBody) {
 }  // namespace
 
 TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Memory is off for this chat."));
@@ -5226,6 +5301,7 @@ TEST(GaiaAgentTest, ASaveClaimedWhileMemoryIsOffIsCorrectedNotContradicted) {
 }
 
 TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
+    FullToolList inventory;
     Workdir w;
     std::ofstream(w.path / "report.txt") << "Total Active Units: 1,480 robots.";
     bench::MockLlmServer mock;
@@ -5365,6 +5441,7 @@ TEST(GaiaAgentTest, PrivateChatTellsTheModelToSayNothingIsSavedInsteadOfHunting)
 }
 
 TEST(GaiaAgentTest, ReenablingMemoryOnCompactModelKeepsCompactWithheldMemoryToolsOff) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Off."));
@@ -5440,6 +5517,7 @@ TEST(GaiaAgentTest, ACompactModelCanForgetEverythingItWasToldToRemember) {
 }
 
 TEST(GaiaAgentTest, MemorySwitchesDoNotUndoTheCompactTierOrOtherTools) {
+    FullToolList inventory;
     Workdir w;
     bench::MockLlmServer mock;
     mock.pushResponse(answer("Private."));

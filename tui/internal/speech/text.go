@@ -33,7 +33,51 @@ var (
 	reTableRule   = regexp.MustCompile(`(?m)^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$`)
 	reTableRow    = regexp.MustCompile(`(?m)^[ \t]*\|(.*?)\|?[ \t]*$`)
 	sentenceMarks = ".!?…؟"
+
+	reDollars      = regexp.MustCompile("[$](?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)")
+	reDollarPrefix = regexp.MustCompile("[\\w$]")
+	reDollarSuffix = regexp.MustCompile("(?i)^(?:[\\w$]|[.,]\\d|\\s+(?:million|billion|trillion|thousand|dollars?)\\b)")
 )
+
+// Keep weekday abbreviations outside dates intact. Mirror speechText.ts.
+var shortDate = regexp.MustCompile(`\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.? +(?:[12]\d|3[01]|[1-9])\b`)
+var weekdayNames = map[string]string{
+	"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
+	"Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday",
+}
+
+func spokenDates(text string) string {
+	return shortDate.ReplaceAllStringFunc(text, func(date string) string {
+		return weekdayNames[date[:3]] + strings.TrimPrefix(date[3:], ".")
+	})
+}
+
+// Keep "$58" distinct from "a dollar fifty-eight". Mirror speechText.ts.
+func spokenDollars(text string) string {
+	var out strings.Builder
+	last := 0
+	for _, loc := range reDollars.FindAllStringIndex(text, -1) {
+		start, end := loc[0], loc[1]
+		if start > 0 && reDollarPrefix.MatchString(text[start-1:start]) {
+			continue
+		}
+		if reDollarSuffix.MatchString(text[end:]) {
+			continue
+		}
+		out.WriteString(text[last:start])
+		amount := strings.ReplaceAll(text[start+1:end], ",", "")
+		out.WriteString(amount + " dollar")
+		if amount != "1" {
+			out.WriteByte('s')
+		}
+		last = end
+	}
+	if last == 0 {
+		return text
+	}
+	out.WriteString(text[last:])
+	return out.String()
+}
 
 // SpeakableText is the words of a markdown reply, as a person would read them
 // aloud. Code blocks, images, raw URLs and table rules are skipped; links read
@@ -59,7 +103,7 @@ func SpeakableText(markdown string) string {
 	var lines []string
 	for _, line := range strings.Split(s, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			lines = append(lines, line)
+			lines = append(lines, spokenDollars(spokenDates(line)))
 		}
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))

@@ -12,6 +12,7 @@ import { announcePermissionMode } from '../../utils/permissionModeEvents';
 import { RadioGroup } from '../RadioGroup';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { visibleStrict } from '../CalendarApproval';
+import { ComputerUseControl } from '../ComputerUseControl';
 import type { MessageKey } from '../../i18n/registry';
 
 /** The mode new chats start in, each with what it means for them. */
@@ -119,6 +120,12 @@ export function PermissionsSettings() {
                         </div>
                     </div>
                 )}
+            </section>
+
+            <section className="settings-card" aria-labelledby="computer-use-title" data-settings-target="computer-use">
+                <h3 className="settings-label" id="computer-use-title">{t('computerUse.title')}</h3>
+                <p className="settings-hint">{t('computerUse.lede')}</p>
+                <ComputerUseControl labelledBy="computer-use-title" />
             </section>
 
             {saved && (

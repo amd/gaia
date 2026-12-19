@@ -49,21 +49,23 @@ const (
 	scrContents
 	scrTest
 	scrReady
+	scrComputerUse
 )
 
 // Names for the control API and tests.
 var screenNames = map[screen]string{
-	scrLoading:   "loading",
-	scrLoadError: "load-error",
-	scrNoServer:  "no-server",
-	scrModels:    "models",
-	scrChatPick:  "chat-pick",
-	scrGPU:       "gpu",
-	scrGuide:     "gpu-guide",
-	scrDownload:  "download",
-	scrContents:  "contents",
-	scrTest:      "test",
-	scrReady:     "ready",
+	scrLoading:     "loading",
+	scrLoadError:   "load-error",
+	scrNoServer:    "no-server",
+	scrModels:      "models",
+	scrChatPick:    "chat-pick",
+	scrGPU:         "gpu",
+	scrGuide:       "gpu-guide",
+	scrDownload:    "download",
+	scrContents:    "contents",
+	scrTest:        "test",
+	scrReady:       "ready",
+	scrComputerUse: "computer-use",
 }
 
 // Messages the screens send their host.
@@ -71,10 +73,18 @@ type (
 	// FinishedMsg: first-run setup is done and the user pressed enter on the
 	// ready summary. ChatModel is the selected local chat model; hosts persist
 	// it before re-checking and use it to switch an already-open chat.
-	FinishedMsg struct{ ChatModel string }
+	// ComputerUseChanged says the optional computer-use step wrote something,
+	// so a host with an agent already running restarts it.
+	FinishedMsg struct {
+		ChatModel          string
+		ComputerUseChanged bool
+	}
 	// BackMsg: esc on the first screen of first-run setup. Choices are what
 	// the user had ticked, for the host to pass back as Options.Keep.
-	BackMsg struct{ Choices *Choices }
+	BackMsg struct {
+		Choices            *Choices
+		ComputerUseChanged bool
+	}
 	// ClosedMsg: /models or /gpu was closed. Downloading says downloads keep
 	// going in the background.
 	ClosedMsg struct{ Downloading bool }
@@ -103,6 +113,9 @@ type Options struct {
 	// Keep is a choice the user made on an earlier visit, put back once the
 	// plan loads so leaving and coming back loses nothing.
 	Keep *Choices
+	// ComputerUse adds the optional computer-use step to first-run setup's
+	// Ready screen. Nil leaves it out.
+	ComputerUse *ComputerUseStep
 	// Now is the clock, for tests.
 	Now func() time.Time
 }
@@ -147,6 +160,7 @@ type Model struct {
 	showVision bool
 	details    bool
 	pick       int // chat picker cursor
+	cu         computerUse
 
 	ask       confirmKind
 	askRow    rowEntry
@@ -440,6 +454,11 @@ func (m Model) statusCmd() tea.Cmd {
 
 // Update applies one message.
 func (m Model) Update(msg tea.Msg) (Model, tea.Cmd) {
+	m, cmd := m.update(msg)
+	return m.loadComputerUse(), cmd
+}
+
+func (m Model) update(msg tea.Msg) (Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height

@@ -241,6 +241,11 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 	if approvalClass(last.Approval) != approvalClass(it.Approval) {
 		return false
 	}
+	if last.Tool == "pc_app" || it.Tool == "pc_app" {
+		return last.Tool == it.Tool && it.Call.Category == "desktop-read" &&
+			last.Call.Category == it.Call.Category && !failedItem(it) &&
+			it.Approval == "" && last.Approval == "" && head == e.text && last.Call.Derived == it.Call.Derived
+	}
 	if src != headDerived {
 		return e.text == head
 	}

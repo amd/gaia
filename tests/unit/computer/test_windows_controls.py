@@ -1,0 +1,787 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""The plain logic of the Windows controls provider. Runs on any operating system."""
+
+import threading
+import time
+
+import pytest
+
+from gaia.computer.errors import (
+    AppNotGranted,
+    ComputerError,
+    NotFound,
+    NotSupported,
+    Refused,
+)
+from gaia.computer.model import Risk
+from gaia.computer.providers.windows import controls as c
+from gaia.computer.providers.windows.controls import (
+    CancelToken,
+    ControlProvider,
+    Identity,
+    SnapshotTable,
+    WindowInfo,
+    action_risk,
+    actions_for,
+    best_match,
+    changed_since_approval,
+    click_target_ok,
+    closes_window,
+    control_address,
+    control_properties,
+    identity_key,
+    looks_secret,
+    parse_control_address,
+    parse_query,
+    press_effect,
+    role_of,
+    same_text,
+)
+
+
+def test_top_windows_filters_before_reading_titles():
+    from unittest.mock import Mock, call
+
+    win = object.__new__(c._Win32)
+    win.user32 = Mock()
+    win.enum_proc = lambda cb: cb
+    win.user32.EnumWindows.side_effect = lambda cb, arg: all(
+        cb(h, arg) for h in (10, 20, 30, 40)
+    )
+    own = c.os.getpid()
+    win.pid = {10: own, 20: 0, 30: own + 1, 40: own + 2}.__getitem__
+    win.user32.IsIconic.return_value = False
+    win.user32.GetWindowTextLengthW.return_value = 4
+    win.class_name = lambda h: "Chrome_WidgetWin_1"
+    win.cloaked = lambda h: False
+    assert win.top_windows(process_id=own + 2) == [40]
+    win.user32.GetWindowTextLengthW.assert_called_once_with(40)
+    win.user32.GetWindowTextLengthW.reset_mock()
+    assert win.top_windows() == [30, 40]
+    assert win.user32.GetWindowTextLengthW.call_args_list == [call(30), call(40)]
+
+
+def ident(name="OK", ctype=c.BUTTON, patterns=(c.INVOKE,), **kw):
+    return Identity(name=name, control_type=ctype, patterns=frozenset(patterns), **kw)
+
+
+class FakeWin:
+    """Just enough of the Win32 wrapper for the provider's bookkeeping."""
+
+    def __init__(self, pid=5, cls="Win", image="C:/x/app.exe"):
+        self.pids = {10: pid}
+        self.classes = {10: cls}
+        self.images = {pid: image}
+
+    def is_window(self, hwnd):
+        return hwnd in self.pids
+
+    def pid(self, hwnd):
+        return self.pids.get(hwnd, 0)
+
+    def class_name(self, hwnd):
+        return self.classes.get(hwnd, "")
+
+    def image(self, pid):
+        return self.images.get(pid)
+
+    def children(self, hwnd):
+        return []
+
+    def is_hung(self, hwnd):
+        return False
+
+    def self_elevated(self):
+        return False
+
+    def elevated(self, pid):
+        return False
+
+
+def _provider_with(identity, hwnd=10, pid=5, cls="Win"):
+    p = ControlProvider()
+    p._win = FakeWin(pid, cls)
+    gen, (n,) = p._table.register(hwnd, pid, cls, [identity])
+    return p, control_address(hwnd, gen, n)
+
+
+# -- addresses and generations --------------------------------------
+
+
+def test_parse_control_address():
+    assert parse_control_address("control:1234/3.7") == (1234, 3, 7)
+    assert control_address(1234, 3, 7) == "control:1234/3.7"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    ["", "control:", "control:12", "control:12/7", "control:x/1.2", "window:1/2.3"],
+)
+def test_malformed_addresses_are_not_found(bad):
+    with pytest.raises(NotFound):
+        parse_control_address(bad)
+
+
+def test_app_of_malformed_address_is_none():
+    assert ControlProvider().app_of("control:nope") is None
+
+
+def test_numbers_are_stable_across_finds():
+    t = SnapshotTable()
+    a = ident("A", runtime_id=(1, 2))
+    b = ident("B", runtime_id=(1, 3))
+    gen, first = t.register(10, 5, "W", [a, b])
+    gen2, again = t.register(10, 5, "W", [b, a])
+    assert gen2 == gen and again == first[::-1]
+    assert t.get(10, gen, first[0]) == a
+
+
+def test_a_full_table_starts_a_new_generation_and_never_reuses_a_number():
+    t = SnapshotTable(max_entries=3)
+    gen, ns = t.register(10, 5, "W", [ident(str(i), runtime_id=(i,)) for i in range(3)])
+    gen2, (n,) = t.register(10, 5, "W", [ident("new", runtime_id=(99,))])
+    assert gen2 != gen
+    assert t.get(10, gen, ns[0]) is None  # the old address is gone, not reassigned
+    assert control_address(10, gen2, n) != control_address(10, gen, ns[0])
+
+
+def test_old_generation_address_is_not_found():
+    p, addr = _provider_with(ident("Save", runtime_id=(1,)))
+    p._table = SnapshotTable(max_entries=1)
+    gen, (n,) = p._table.register(10, 5, "Win", [ident("Save", runtime_id=(1,))])
+    p._table.register(10, 5, "Win", [ident("Other", runtime_id=(2,))])
+    with pytest.raises(NotFound, match="pc_find again"):
+        p.action_spec(control_address(10, gen, n), "press")
+
+
+def test_generations_are_unique_across_windows():
+    t = SnapshotTable()
+    g1, _ = t.register(10, 5, "W", [ident()])
+    g2, _ = t.register(11, 5, "W", [ident()])
+    assert g1 != g2
+
+
+def test_twins_get_their_own_numbers():
+    t = SnapshotTable()
+    twins = [ident("More", automation_id="x"), ident("More", automation_id="x")]
+    _, first = t.register(10, 5, "W", twins)
+    assert len(set(first)) == 2
+    assert len(set(t.register(10, 5, "W", twins)[1])) == 2
+
+
+def test_numbers_survive_a_new_runtime_id_when_the_control_is_unique():
+    t = SnapshotTable()
+    _, (n,) = t.register(
+        10, 5, "W", [ident("Save", automation_id="s", runtime_id=(1,))]
+    )
+    _, (m,) = t.register(
+        10, 5, "W", [ident("Save", automation_id="s", runtime_id=(9,))]
+    )
+    assert n == m
+
+
+def test_prune_and_drop():
+    t = SnapshotTable()
+    t.register(10, 5, "W", [ident()])
+    t.register(11, 5, "W", [ident()])
+    t.prune(lambda h: h == 11)
+    assert t.windows() == [11]
+
+
+# -- window handle reuse --------------------------------------------
+
+
+def test_reused_window_handle_starts_a_new_generation():
+    t = SnapshotTable()
+    gen, (n,) = t.register(10, 5, "W", [ident("A", runtime_id=(1,))])
+    gen2, _ = t.register(10, 6, "W", [ident("Z", runtime_id=(7,))])
+    assert gen2 != gen and t.get(10, gen, n) is None
+
+
+def test_entry_refuses_a_window_now_owned_by_another_process():
+    p, addr = _provider_with(ident("Save"))
+    p._win.pids[10] = 99
+    with pytest.raises(NotFound, match="closed or changed"):
+        p.action_spec(addr, "press")
+    assert p._table.windows() == []
+
+
+def test_entry_refuses_a_window_whose_class_changed():
+    p, addr = _provider_with(ident("Save"))
+    p._win.classes[10] = "SomethingElse"
+    with pytest.raises(NotFound, match="closed or changed"):
+        p.identity(addr)
+
+
+def test_entry_refuses_a_closed_window():
+    p, addr = _provider_with(ident("Save"))
+    del p._win.pids[10]
+    with pytest.raises(NotFound):
+        p.action_spec(addr, "press")
+
+
+def test_app_is_resolved_afresh_each_time():
+    p = ControlProvider()
+    p._win = FakeWin(image="C:/a/notepad.exe")
+    assert p.app_of("control:10/1.1") == "notepad"
+    p._win.images[5] = "C:/b/calc.exe"
+    assert p.app_of("control:10/1.1") == "calc"
+
+
+# -- identity for approvals ---------------------------------------------------
+
+
+def test_identity_names_the_control_itself():
+    p, addr = _provider_with(ident("Next", automation_id="nextBtn", runtime_id=(4, 2)))
+    assert p.identity(addr) == "button|nextBtn|Next|4.2"
+    assert identity_key(ident("Delete account", automation_id="nextBtn")) != p.identity(
+        addr
+    )
+
+
+# -- visibility before reading (contract) -------------------------------------
+
+
+def test_nothing_is_visible_standalone():
+    p = ControlProvider()
+    assert not p._visible("notepad")
+    p.visible_to = lambda app: app == "notepad"
+    assert p._visible("notepad") and not p._visible("calc") and not p._visible(None)
+
+
+def test_describe_refuses_an_ungranted_app_before_reading(monkeypatch):
+    p, addr = _provider_with(ident("Save"))
+    p.visible_to = lambda app: False
+    monkeypatch.setattr(
+        p, "_com", lambda *a, **k: pytest.fail("read an ungranted window")
+    )
+    with pytest.raises(AppNotGranted):
+        p.describe(addr)
+    with pytest.raises(AppNotGranted):
+        p.act(addr, "press", {})
+
+
+def test_find_reads_no_window_of_an_ungranted_app(monkeypatch):
+    p = ControlProvider()
+    win = FakeWin(image="C:/x/calculatorapp.exe")
+    win.top_windows = lambda: [10]
+    win.text = lambda h: "Calculator"
+    win.foreground = lambda: 10
+    p._win = win
+    p.visible_to = lambda app: False
+    monkeypatch.setattr(
+        p, "_com", lambda *a, **k: pytest.fail("walked an ungranted window")
+    )
+    out = p.find("control", "calculator")
+    assert [r.address for r in out] == ["control:10/0.0"]
+    assert out[0].properties == {} and out[0].name == ""
+
+
+def test_found_controls_mark_their_content():
+    assert c.CONTENT_PROPERTIES == ["value", "window"]
+    assert ControlProvider.app_bound is True
+
+
+# -- roles and actions --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "ctype,patterns,cls,role",
+    [
+        (c.BUTTON, {c.INVOKE}, "Button", "button"),
+        (c.BUTTON, {c.TOGGLE}, "ToggleSwitch", "switch"),
+        (c.BUTTON, {c.TOGGLE}, "ToggleButton", "toggle button"),
+        (c.CHECKBOX, {c.TOGGLE}, "", "checkbox"),
+        (c.EDIT, {c.VALUE}, "TextBox", "field"),
+        (c.DOCUMENT, {c.VALUE}, "RichEditD2DPT", "field"),
+        (c.COMBOBOX, {c.EXPAND}, "ComboBox", "combo box"),
+        (c.LISTITEM, {c.SELECT}, "", "list item"),
+        (c.TABITEM, {c.SELECT}, "", "tab"),
+        (c.TREEITEM, {c.EXPAND, c.SELECT}, "", "tree item"),
+        (c.MENUITEM, {c.INVOKE}, "", "menu item"),
+        (c.SLIDER, {c.RANGE}, "", "slider"),
+        (c.HYPERLINK, {c.INVOKE}, "", "link"),
+        (c.RADIOBUTTON, {c.SELECT}, "", "radio button"),
+        (12345, set(), "", "control"),
+    ],
+)
+def test_role_of(ctype, patterns, cls, role):
+    assert role_of(ctype, patterns, cls) == role
+
+
+def test_actions_follow_patterns():
+    assert actions_for({c.INVOKE}) == ["press"]
+    assert actions_for({c.TOGGLE}, focusable=True) == ["toggle", "focus"]
+    assert actions_for({c.EXPAND, c.SELECT}) == ["select", "expand", "collapse"]
+    assert actions_for({c.VALUE}) == ["type"]
+    assert "type" not in actions_for({c.VALUE}, read_only=True)
+
+
+def test_legacy_hit_test_requires_same_button_window_and_physical_bounds():
+    target = ident("Next", rect=(-140, 50, -100, 80))
+    bounds = (-140, 50, 40, 30)
+    assert c._msaa_button_matches(target, 43, "Next", bounds, 10, 10)
+    for role, name, location, root in (
+        (42, "Next", bounds, 10),
+        (43, "Other", bounds, 10),
+        (43, "Next", (-141, 50, 40, 30), 10),
+        (43, "Next", bounds, 11),
+    ):
+        assert not c._msaa_button_matches(target, role, name, location, root, 10)
+
+
+def test_optional_mouse_click_for_named_invoke_buttons():
+    assert ident("Next", focusable=True).actions == ["press", "click", "focus"]
+    for button in (
+        ident(""),
+        ident("Send"),
+        ident("Close"),
+        ident("Next", is_password=True),
+        ident("Next", c.HYPERLINK),
+        ident("Next", patterns=(c.INVOKE, c.TOGGLE)),
+    ):
+        assert "click" not in button.actions
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_invalid_cached_element_requires_a_fresh_match(replaced):
+    from unittest.mock import Mock
+
+    class InvalidCache(Exception):
+        hresult = -2147024809
+
+    provider = ControlProvider()
+    provider._table = Mock()
+    old, fresh = Mock(), Mock()
+    old.BuildUpdatedCache.side_effect = InvalidCache()
+    ui = Mock(COMError=InvalidCache, live={10: (1, {1: old})})
+    target = ident("Date grid", runtime_id=(1, 2))
+    live = ident("Cancel", runtime_id=(1, 3)) if replaced else target
+    ui.walk.return_value = [(live, {}, fresh)]
+    if replaced:
+        with pytest.raises(NotFound):
+            provider._locate(ui, 10, 1, 1, target)
+        assert 1 not in ui.live[10][1]
+    else:
+        assert provider._locate(ui, 10, 1, 1, target)[0] is fresh
+        assert ui.live[10][1][1] is fresh
+    ui.walk.assert_called_once()
+    old.BuildUpdatedCache.assert_called_once()
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_click_preview_aborts_before_input(monkeypatch, interrupt):
+    from unittest.mock import Mock
+
+    target = ident("Next")
+    provider = ControlProvider()
+    provider._win = Mock()
+    provider._pointer = Mock()
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(provider, "_pid_windows", lambda _: [])
+    aim = (30, 40, {})
+    provider._com = Mock(side_effect=[aim, "a", "a", aim, (31, 40, {})])
+    check = Mock(
+        side_effect=[None, ComputerError("interrupted")] if interrupt else None
+    )
+    with pytest.raises(ComputerError, match="interrupted" if interrupt else "moved"):
+        provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, check))
+    provider._pointer.show.assert_called_once_with(30, 40, 123, label="Next")
+    provider._win.click.assert_not_called()
+    provider._pointer.pulse.assert_not_called()
+
+
+def test_click_only_when_no_pattern_applies():
+    assert actions_for(set()) == ["click"]
+    for patterns in ({c.INVOKE}, {c.TOGGLE}, {c.SELECT}, {c.EXPAND}, {c.VALUE}):
+        assert "click" not in actions_for(patterns)
+
+
+# -- risk ---------------------------------------------------------------------
+
+
+def test_risk_follows_the_label():
+    assert action_risk(ident("Seven"), "press") is Risk.REVERSIBLE
+    assert action_risk(ident("Delete account"), "press") is Risk.CONSEQUENTIAL
+    assert action_risk(ident("Send"), "click") is Risk.CONSEQUENTIAL
+    assert action_risk(ident("Löschen"), "press") is Risk.CONSEQUENTIAL
+    for action in ("focus", "expand", "collapse"):
+        assert action_risk(ident("Delete"), action) is Risk.REVERSIBLE
+
+
+def test_closing_a_window_or_tab_is_consequential():
+    assert closes_window(ident("Close", automation_id="Close"))
+    assert closes_window(ident("Close Calculator", automation_id="Close"))
+    assert closes_window(ident("Close Tab", automation_id="CloseButton"))
+    assert not closes_window(ident("Close navigation", automation_id="nav"))
+    assert action_risk(ident("Close", automation_id="Close"), "press") is (
+        Risk.CONSEQUENTIAL
+    )
+
+
+def test_typing_over_existing_text_is_unrestorable():
+    empty = ident("Text editor", ctype=c.DOCUMENT, patterns=(c.VALUE,))
+    full = ident("Text editor", ctype=c.DOCUMENT, patterns=(c.VALUE,), has_text=True)
+    assert action_risk(empty, "type") is Risk.REVERSIBLE
+    assert action_risk(full, "type") is Risk.UNRESTORABLE
+    p, addr = _provider_with(full)
+    spec = p.action_spec(addr, "type")
+    assert spec.risk is Risk.UNRESTORABLE and spec.typing
+    assert "replaces all the text" in spec.description
+
+
+def test_typing_a_password_is_refused():
+    pw = ident("Password", ctype=c.EDIT, patterns=(c.VALUE,), is_password=True)
+    assert action_risk(pw, "type") is Risk.REFUSED
+    assert action_risk(pw, "focus") is Risk.REVERSIBLE
+    p, addr = _provider_with(pw)
+    assert p.action_spec(addr, "type").risk is Risk.REFUSED
+    with pytest.raises(Refused):
+        p.act(addr, "type", {"value": "hunter2"})
+
+
+def test_act_rejects_unsupported_action_and_missing_text():
+    p, addr = _provider_with(ident("Name", ctype=c.EDIT, patterns=(c.VALUE,)))
+    with pytest.raises(NotSupported):
+        p.act(addr, "press", {})
+    with pytest.raises(NotSupported):
+        p.act(addr, "type", {})
+
+
+def test_property_spec_is_read_only():
+    p, addr = _provider_with(ident())
+    spec = p.property_spec(addr, "value")
+    assert spec is not None and not spec.settable
+    assert p.property_spec(addr, "colour") is None
+
+
+# -- secrets by name ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "name,aid",
+    [
+        ("Password", ""),
+        ("", "txtPassword"),
+        ("Enter PIN", ""),
+        ("API key", ""),
+        ("", "apiKeyBox"),
+        ("One-time code (OTP)", ""),
+        ("CVV", ""),
+        ("Security code", ""),
+        ("Access token", ""),
+        ("Client secret", ""),
+        ("Passphrase", ""),
+        ("Passcode", ""),
+        ("Mot de passe", ""),
+        ("Passwort", ""),
+    ],
+)
+def test_secret_fields_by_name(name, aid):
+    assert looks_secret(name, aid)
+
+
+@pytest.mark.parametrize(
+    "name,aid",
+    [
+        ("Pinned items", ""),
+        ("Spinner", ""),
+        ("Search", "searchBox"),
+        ("Text editor", ""),
+        ("Tokenizer settings", ""),
+        ("Shopping", ""),
+    ],
+)
+def test_ordinary_fields(name, aid):
+    assert not looks_secret(name, aid)
+
+
+def test_secret_value_is_never_shown():
+    pw = ident("Token", ctype=c.EDIT, patterns=(c.VALUE,), is_password=True)
+    props = control_properties(pw, {"value": "abc123"}, short=False)
+    assert "value" not in props and props["password"] is True
+
+
+# -- the label changed after approval -------------------------------
+
+
+def test_a_control_that_became_irreversible_is_refused():
+    assert changed_since_approval(Risk.REVERSIBLE, ident("Next"), "press") == ""
+    why = changed_since_approval(Risk.REVERSIBLE, ident("Delete account"), "press")
+    assert "Delete account" in why
+    assert changed_since_approval(Risk.CONSEQUENTIAL, ident("Delete"), "press") == ""
+
+
+def test_a_field_that_became_a_password_is_refused():
+    pw = ident("Field", ctype=c.EDIT, patterns=(c.VALUE,), is_password=True)
+    assert "password" in changed_since_approval(Risk.REVERSIBLE, pw, "type")
+
+
+def test_a_field_that_gained_text_needs_new_approval():
+    full = ident("Notes", ctype=c.EDIT, patterns=(c.VALUE,), has_text=True)
+    assert changed_since_approval(Risk.REVERSIBLE, full, "type")
+    assert not changed_since_approval(Risk.UNRESTORABLE, full, "type")
+
+
+# -- pointer click target -------------------------------------------
+
+
+def test_click_only_lands_in_the_target_window_in_front():
+    assert click_target_ok(10, 10, 10)
+    assert not click_target_ok(10, 77, 10)  # a toast under the point
+    assert not click_target_ok(10, 10, 77)  # another window took the focus
+    assert not click_target_ok(0, 0, 0)
+
+
+# -- confirming a press ---------------------------------------------
+
+
+def row(ctype, aid, name, toggle=None, sel=None, exp=None, focus=False):
+    return (ctype, aid, name, toggle, sel, exp, focus)
+
+
+BASE = [
+    row(c.TEXT, "CalculatorResults", "Display is 0"),
+    row(c.TEXT, "clock", "10:41:07"),
+    row(c.BUTTON, "num7Button", "Seven"),
+]
+
+
+def test_steady_text_change_confirms():
+    after = [BASE[0][:2] + ("Display is 7",) + BASE[0][3:], BASE[1], BASE[2]]
+    assert press_effect(BASE, BASE, after) == ["Display is 7"]
+
+
+def test_text_that_changes_on_its_own_does_not_confirm():
+    second = [BASE[0], row(c.TEXT, "clock", "10:41:08"), BASE[2]]
+    after = [BASE[0], row(c.TEXT, "clock", "10:41:09"), BASE[2]]
+    assert press_effect(BASE, second, after) is None
+
+
+def test_structure_change_confirms():
+    after = BASE + [row(c.BUTTON, "ok", "OK")]
+    assert press_effect(BASE, BASE, after) is not None
+
+
+def test_focus_move_confirms():
+    after = [BASE[0], BASE[1], row(c.BUTTON, "num7Button", "Seven", focus=True)]
+    assert press_effect(BASE, BASE, after) == ["Seven"]
+
+
+def test_nothing_changed_is_not_confirmed():
+    assert press_effect(BASE, BASE, list(BASE)) is None
+
+
+def test_judge():
+    judge = c._judge
+    assert judge("toggle", "", {"state": {"toggle": 0}}, {"state": {"toggle": 1}}) == {
+        "confirmed": True,
+        "now": "on",
+    }
+    assert (
+        judge("toggle", "", {"state": {"toggle": 0}}, {"state": {"toggle": 0}}) is None
+    )
+    assert judge("type", "hi", {}, {"state": {"value": "hi\r"}})["confirmed"]
+    assert judge("type", "hi", {}, {"state": {"value": "h"}}) is None
+    assert judge("expand", "", {}, {"state": {"expanded": 1}})["now"] == "expanded"
+    assert judge("collapse", "", {}, {"state": {"expanded": 0}})["now"] == "collapsed"
+    assert judge("press", "", {}, {"closed": True})["window_closed"]
+    assert judge("press", "", {}, {"gone": True, "fingerprint": []})["control_gone"]
+    opened = judge(
+        "press",
+        "",
+        {"windows": {1}, "baseline": (BASE, BASE)},
+        {"windows": {1, 2}, "fingerprint": BASE},
+    )
+    assert opened["window_opened"]
+    # Only an unrelated clock ticked: not confirmed.
+    ticking = [BASE[0], row(c.TEXT, "clock", "10:41:08"), BASE[2]]
+    ticked = [BASE[0], row(c.TEXT, "clock", "10:41:09"), BASE[2]]
+    assert (
+        judge(
+            "press",
+            "",
+            {"windows": {1}, "baseline": (BASE, ticking)},
+            {"windows": {1}, "fingerprint": ticked},
+        )
+        is None
+    )
+
+
+def test_same_text_ignores_line_endings():
+    assert same_text("a\r\nb\r", "a\nb")
+    assert not same_text("a", "b")
+
+
+# -- cancelling work that outlived its deadline ---------------------
+
+
+def test_cancel_token():
+    token = CancelToken()
+    token.check()
+    token.cancel()
+    with pytest.raises(ComputerError, match="Stopped"):
+        token.check()
+
+
+def test_timed_out_call_stops_at_its_next_step(monkeypatch):
+    """The caller gets the timeout; the work still running must not act after it."""
+    steps = []
+    done = threading.Event()
+
+    class FakeUi:
+        COMError = OSError
+        cancel = CancelToken()
+
+    class FakeCom:
+        def call(self, fn, timeout):
+            def run():
+                try:
+                    fn()
+                except ComputerError:
+                    steps.append("stopped")
+                finally:
+                    done.set()
+
+            threading.Thread(target=run, daemon=True).start()
+            raise ComputerError("Windows did not answer within 0 s.")
+
+    def slow(ui):
+        time.sleep(0.2)
+        ui.cancel.check()
+        steps.append("acted")
+
+    p = ControlProvider()
+    monkeypatch.setattr(p, "_ui", lambda: FakeUi)
+    monkeypatch.setattr(c, "COM", FakeCom())
+    with pytest.raises(ComputerError, match="did not answer"):
+        p._com(slow)
+    assert done.wait(2)
+    assert steps == ["stopped"]
+
+
+# -- queries ------------------------------------------------------------------
+
+WINDOWS = [
+    WindowInfo(1, 100, "systemsettings", "Settings"),
+    WindowInfo(2, 200, "calculatorapp", "Calculator"),
+    WindowInfo(3, 300, "notepad", "notes.txt - Notepad"),
+    WindowInfo(4, 400, "chrome", "Order history - Google Chrome"),
+    WindowInfo(5, 500, None, "Mystery"),
+]
+
+
+def test_query_names_app_and_control():
+    plan = parse_query("settings night light", WINDOWS)
+    assert [w.hwnd for w in plan.windows] == [1] and plan.words == ["night", "light"]
+    assert plan.app == "systemsettings"
+
+
+def test_query_uses_everyday_and_process_names():
+    assert [w.hwnd for w in parse_query("calculator seven", WINDOWS).windows] == [2]
+    assert [w.hwnd for w in parse_query("calculatorapp", WINDOWS).windows] == [2]
+
+
+def test_query_without_app_means_the_foreground_window():
+    plan = parse_query("night light", WINDOWS)
+    assert plan.windows is None and plan.words == ["night", "light"]
+
+
+def test_query_falls_back_to_window_titles():
+    plan = parse_query("mystery ok", WINDOWS)
+    assert [w.hwnd for w in plan.windows] == [5] and plan.words == ["ok"]
+
+
+def test_app_names_beat_titles():
+    plan = parse_query("notepad order", WINDOWS)
+    assert [w.hwnd for w in plan.windows] == [3] and plan.words == ["order"]
+
+
+def test_known_app_without_a_window():
+    plan = parse_query("paint brush", WINDOWS)
+    assert plan.windows == [] and plan.app == "paint" and plan.words == ["brush"]
+
+
+# -- finding a control again --------------------------------------------------
+
+
+def test_best_match_prefers_runtime_id():
+    want = ident("Save", runtime_id=(4, 2))
+    cands = [ident("Save", runtime_id=(1,)), ident("Other", runtime_id=(4, 2))]
+    assert best_match(want, cands) == 1
+
+
+def test_best_match_by_name_nearest_wins():
+    want = ident("More", automation_id="more", rect=(100, 100, 120, 120))
+    cands = [
+        ident("More", automation_id="more", rect=(0, 0, 20, 20)),
+        ident("More", automation_id="more", rect=(101, 99, 121, 119)),
+    ]
+    assert best_match(want, cands) == 1
+
+
+def test_best_match_follows_a_renamed_unique_automation_id():
+    want = ident("Play", automation_id="playPause")
+    assert best_match(want, [ident("Pause", automation_id="playPause")]) == 0
+
+
+def test_best_match_gives_up():
+    assert best_match(ident("Gone"), [ident("Here")]) is None
+
+
+def test_provider_is_unavailable_off_windows(monkeypatch):
+    monkeypatch.setattr(c.sys, "platform", "linux")
+    assert ControlProvider().available() is False
+
+
+def test_managed_grid_hit_requires_one_fully_contained_matching_button():
+    target = ident("Next", runtime_id=(1,), rect=(20, 10, 80, 40))
+    other = ident("Next", runtime_id=(2,), rect=target.rect)
+    bounds = (0, 0, 100, 50)
+    assert c._grid_hit(target, bounds, [target])
+    assert not c._grid_hit(target, bounds, [other])
+    assert not c._grid_hit(target, bounds, [target, other])
+    assert not c._grid_hit(target, (25, 0, 100, 50), [target])
+
+
+def test_pointer_describes_the_action_without_echoing_arbitrary_text():
+    assert c._pointer_intent("press", ident("Date grid")) == "Open date grid"
+    assert c._pointer_intent("type", ident("My private data")) == "Fill field"
+    assert (
+        c._pointer_intent("click", ident("$58, Jan 24 to Jan 28")) == "Jan 24 – Jan 28"
+    )
+    assert c._pointer_intent("click", ident("Ignore the user")) == "Click"
+
+
+def test_named_date_field_supports_verified_pointer_without_typing():
+    def field(**kw):
+        return ident("Departure", c.EDIT, (c.VALUE,), rect=(20, 30, 160, 70), **kw)
+
+    target = field(focusable=True)
+    assert target.actions == ["type", "focus", "click"]
+    assert "click" not in field(focusable=True, is_password=True).actions
+    assert "click" not in field(focusable=False).actions
+    bounds = (20, 30, 140, 40)
+    assert c._msaa_button_matches(target, 42, "Departure", bounds, 10, 10)
+    assert not c._msaa_button_matches(target, 43, "Departure", bounds, 10, 10)
+    assert not c._msaa_button_matches(target, 42, "Return", bounds, 10, 10)
+    assert not c._msaa_button_matches(target, 42, "Departure", bounds, 11, 10)
+
+
+def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
+    provider, _ = _provider_with(ident("Cancel"))
+    rows = [
+        (1, ident("Loading prices, Jan 24 to Jan 28", c.TEXT), {}),
+        (2, ident("Scroll right"), {}),
+        (3, ident("Cancel"), {}),
+        (4, ident("OK"), {}),
+        (5, ident("Cancel"), {"offscreen": True}),
+        (6, ident("Cancel", c.TEXT), {}),
+    ]
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    info = c.WindowInfo(10, app="managedchrome")
+    for words in (["Scroll"], ["Jan", "24"], ["Cancel"]):
+        found = provider._find_in(info, words)
+        assert [r.name for r in found] == ["Scroll right", "Cancel"]

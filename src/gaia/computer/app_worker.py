@@ -1,0 +1,740 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Private local app worker for gaiacpp. Each request is one approved tool call."""
+
+import json
+import os
+import re
+import secrets
+import sys
+import time
+
+from gaia.computer.errors import Cancelled, ComputerError, NotFound, Refused
+from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
+from gaia.computer.model import Level
+from gaia.computer.providers import simulated
+
+_ACTIONS = {"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"}
+_GRID_DIRECTIONS = (
+    "Scroll up/down for earlier/later returns; left/right for earlier/later departures."
+)
+
+
+class AppSession:
+    """Preserve provider caches, confine authorization to the current dispatch."""
+
+    def __init__(self, computer):
+        self.pc = computer
+        self.apps = set()
+        self.listed = {}
+        self.site = None
+        self.flight = None
+        self.verify_dates = False
+        self.pending_shifts = set()
+        self.turn = None
+        self.grid_retry = False
+        self.initial_dates = ()
+        self.retry_dates = ()
+        if (
+            sys.platform == "win32"
+            and not simulated()
+            and os.getenv("GAIA_MANAGED_SITE_URL")
+        ):
+            self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
+
+    def _pending_note(self, rows):
+        if self.grid_retry:
+            return "The fresh calendar is still loading. Stop. No calendar comparison verified."
+        if self.flight:
+            for arrow in ("Scroll right", "Scroll down"):
+                if arrow in self.pending_shifts:
+                    continue
+                if any(
+                    row["address"].startswith(arrow + " [")
+                    and "click" in row["actions"]
+                    for row in rows
+                ):
+                    return f"Prices pending. For flexible dates only, click {arrow} once using its returned address."
+                break
+            else:
+                if self.flight.dates:
+                    return (
+                        "Both shifts stalled. This dated search is already open. "
+                        "Stop and report that nearby prices are unavailable."
+                    )
+                return (
+                    "Both shifts stalled. For flexible dates, open the same route once with "
+                    "the original verified dates_iso, then verify the route and click Date grid."
+                )
+        return f"Prices pending. {_GRID_DIRECTIONS} Do not infer prices from placeholders or flight cards."
+
+    def _configure_site(self, url):
+        from gaia.computer.providers.windows.managed_site import ManagedSite
+
+        self.controls = self.pc._providers_for("control")[0]
+        self.site = ManagedSite(url)
+        self.controls.managed_site = self.site
+
+    def _open_site(self, site):
+        win = self.controls.win
+        site.open(win)
+        if win.foreground() != site.hwnd:
+            # A terminal may start Chrome behind other apps. Bring forward
+            # only the newly requested window, never a later background read.
+            if self.controls.input_guard:
+                check = self.controls.input_guard.begin()
+                check()
+            if not site.owns(site.hwnd, win.pid(site.hwnd)) or not win.bring_to_front(
+                site.hwnd
+            ):
+                raise Refused(
+                    "Chrome opened but Windows could not bring it to the front."
+                )
+
+    def _refresh_step(self, result, approval):
+        """Read one fresh listing for a verified day step, without replaying input."""
+        dates = tuple(result.get("stepped_dates") or ())
+        search = result.get("flight_search") or {}
+        if not (
+            dates
+            and self.flight
+            and self.flight.matches_route(search)
+            and search.get("results_status") == "error"
+            and not self.verify_dates
+            and dates != self.flight.dates
+            and not os.getenv("GAIA_MANAGED_SITE_URL")
+        ):
+            return
+        previous = self.site
+        check = self.controls.step_check
+        self.controls.step_check = None
+        value = " ".join((" to ".join(self.flight.codes), *dates))
+        result["flight_search"] = {k: v for k, v in search.items() if k != "note"}
+        result["note"] = (
+            "Dates changed. No verified fare after refresh. Stop without another click or search."
+        )
+        try:
+            if self.controls.input_guard:
+                self.controls.input_guard.begin()()
+            if check:
+                check()
+            if not self.site.owns(
+                self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+            ):
+                raise Refused("The managed window changed before the refresh.")
+            self.retry_dates = dates
+            self.dispatch(
+                {"operation": "open", "query": "Google Flights", "value": value},
+                approval,
+            )
+            page = self.dispatch(
+                {
+                    "operation": "controls",
+                    "app": "app:managedchrome",
+                    "query": "flight_search",
+                },
+                approval,
+                fresh_window=True,
+            )
+        except Cancelled:
+            raise
+        except ComputerError as exc:
+            result["observation_error"] = str(exc)
+            if self.verify_dates and self.flight.dates == dates and self.site.hwnd:
+                result["note"] = (
+                    "The new page could not be verified. Read flight_search once without another click or search. Do not use the previous price."
+                )
+            return
+        finally:
+            self.retry_dates = ()
+        fresh = page.get("flight_search")
+        if self.flight.matches(fresh) and fresh.get("results_status") == "loaded":
+            result["flight_search"] = fresh
+            result["note"] = (
+                "The original listings failed. One fresh search verified the new dates and fares. Report now."
+            )
+
+            try:
+                previous.retire_failed(self.controls, search, check)
+            except Cancelled:
+                raise
+            except ComputerError as exc:
+                # Cleanup must never turn a verified click into a retry.
+                result["window_cleanup_error"] = str(exc)
+
+    def dispatch(self, request, approval, *, settle_grid=False, fresh_window=False):
+        if "_turn" in request and self.turn != request["_turn"]:
+            self.pending_shifts.clear()
+            self.turn = request["_turn"]
+        op = request.get("operation")
+        query = request.get("query", "")
+        offset = request.get("offset", 0)
+        if not isinstance(query, str) or type(offset) is not int or offset < 0:
+            raise Refused("Expected a search string and a nonnegative offset.")
+        address = request.get("app", "")
+        flights = op == "open" and query.casefold() == "google flights"
+        if flights:
+            from gaia.computer.providers.windows.managed_site import (
+                ManagedSite,
+                flight_request,
+            )
+
+            flight = flight_request(request.get("value"))
+            url = flight.url
+            if sys.platform != "win32" or simulated():
+                raise Refused("Managed Chrome requires a live Windows desktop.")
+            if self.site and self.site.url != url:
+                if os.getenv("GAIA_MANAGED_SITE_URL"):
+                    raise Refused("A different managed site is in use.")
+                if self.site.process and self.site.process.poll() is None:
+                    if not (
+                        self.flight
+                        and (not self.flight.dates or flight.dates == self.retry_dates)
+                        and flight.dates
+                        and self.flight.codes == flight.codes
+                    ):
+                        raise Refused("A different managed site is in use.")
+                    # One dated follow-up for the same route. Only switch
+                    # ownership after Chrome has opened the new window.
+                    replacement = ManagedSite(url)
+                    self._open_site(replacement)
+                    self.site = self.controls.managed_site = replacement
+                    self.retry_dates = ()
+                    self.grid_retry = (
+                        bool(self.pending_shifts) and flight.dates == self.initial_dates
+                    )
+                    self.pending_shifts.clear()
+                    self.flight = flight
+                    self.verify_dates = True
+                    self.listed.clear()
+                    self.apps.add("app:managedchrome")
+                    return {"confirmed": True, "app": "app:managedchrome"}
+            if not self.site or self.site.url != url:
+                self._configure_site(url)
+                self.flight = flight
+                self.verify_dates = bool(flight.dates)
+        if (
+            self.site
+            and op == "open"
+            and (flights or query.casefold() == "managed chrome")
+        ):
+            if self.site.hwnd and self.site.owns(
+                self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+            ):
+                if flights and flight.dates:
+                    self.verify_dates = True
+                return {
+                    "confirmed": True,
+                    "app": "app:managedchrome",
+                    "reused": True,
+                    "note": "Same window. No new search ran. Check its current controls.",
+                }
+            self.listed.clear()
+            self.apps.discard("app:managedchrome")
+            self._open_site(self.site)
+            self.verify_dates = bool(self.flight)
+            self.pending_shifts.clear()
+            self.grid_retry = False
+            self.initial_dates = ()
+            self.apps.add("app:managedchrome")
+            return {"confirmed": True, "app": "app:managedchrome"}
+        if (
+            self.site
+            and isinstance(address, str)
+            and address.casefold().replace(" ", "")
+            in {
+                "managedchrome",
+                "chrome",
+                "googlechrome",
+                "app:chrome",
+                "app:managedchrome",
+            }
+        ):
+            address = "app:managedchrome"
+        if op == "open" or (
+            op == "controls"
+            and isinstance(address, str)
+            and not address.startswith("app:")
+        ):
+            name = query if op == "open" else address
+            if not name.strip() or (offset and op == "open") or len(name) > 100:
+                raise Refused("Use a single, exact application name.")
+            page = self.pc.find("app", name)
+            matches = [
+                row
+                for row in page["results"]
+                if row.get("name", "").casefold() == name.strip().casefold()
+            ]
+            if len(matches) != 1 or "more" in page or "note" in page:
+                raise Refused(
+                    "No unique exact app match. Use find and ask which app to open."
+                )
+            address = matches[0]["address"]
+            if op == "open":
+                result = self.pc.act(address, "launch")
+                self.apps.add(address)
+                return result
+            self.apps.add(address)
+        if self.site and op == "find" and query.strip().casefold() == "managed chrome":
+            running = self.site.hwnd is not None and self.site.owns(
+                self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+            )
+            return {
+                "results": (
+                    []
+                    if offset
+                    else [
+                        {
+                            "name": "Managed Chrome",
+                            "running": running,
+                            "address": "app:managedchrome",
+                            "actions": ["controls" if running else "open"],
+                        }
+                    ]
+                ),
+                "total": 1,
+                "note": (
+                    "Use controls here."
+                    if running
+                    else "Use open with query Managed Chrome to start the dedicated window."
+                ),
+            }
+        if op == "find":
+            page = self.pc.find("app", query, offset=offset)
+            for row in page["results"]:
+                self.apps.add(row["address"])
+                row["actions"] = [a for a in row.get("actions", []) if a == "launch"]
+            return page
+        if not isinstance(address, str) or not re.fullmatch(r"app:[\w.+-]+", address):
+            raise Refused("Use an exact app address from find.")
+        if self.site and address == "app:managedchrome" and address not in self.apps:
+            raise Refused(
+                "No managed window in this chat. Open Managed Chrome here before reading it."
+            )
+        if address not in self.apps:
+            raise Refused("Search for this app first with find.")
+        owner = (
+            "managedchrome"
+            if self.site and address == "app:managedchrome"
+            else self.pc.app_for(address)
+        )
+        if self.site and owner == "chrome":
+            raise Refused("Personal Chrome windows are unavailable in managed mode.")
+        if not owner:
+            raise Refused("The selected app is unavailable. Find it again.")
+        if op == "launch":
+            return self.pc.act(address, "launch")
+        gate = self.pc.gate
+        gate.grant_app(owner, approval)
+        try:
+            if op == "controls":
+                term = query if simulated() else f"{owner} {query}"
+                managed = owner == "managedchrome"
+                # Retry only reads while a newly opened document is populating.
+                # An immediate read after launching Chrome has no intervening
+                # model turn for the new accessibility tree to populate.
+                budget = 7.0 if fresh_window else 2.5
+                deadline = time.monotonic() + (budget if managed and not offset else 0)
+                pending_listing = None
+                grid_delays = iter((0.4, 0.65) if settle_grid else ())
+                while True:
+                    try:
+                        page = self.pc.find(
+                            "control",
+                            term,
+                            offset=offset,
+                            limit=25 if managed else 10,
+                            closest_matches=not managed,
+                        )
+                    except NotFound:
+                        if time.monotonic() >= deadline:
+                            raise
+                    else:
+                        if (
+                            managed
+                            and self.controls.document_empty
+                            and "not_granted" not in page
+                        ):
+                            if time.monotonic() < deadline:
+                                time.sleep(0.3)
+                                continue
+                            raise Refused(
+                                "Chrome has not exposed the page to Windows. No page controls can be read. "
+                                "Stop here and tell the user. Changing the query will not help."
+                            )
+                        if (
+                            managed
+                            and "not_granted" not in page
+                            and isinstance(self.controls.date_picker, dict)
+                        ):
+                            page["date_picker"] = self.controls.date_picker
+                            break
+                        # The secondary Cheapest tab can spin indefinitely while
+                        # the Best list is usable. Check the listing twice, without
+                        # waiting for or quoting the secondary tab's placeholder.
+                        if (
+                            managed
+                            and "not_granted" not in page
+                            and not self.controls.calendar_pending
+                            and isinstance(self.controls.flight_search, dict)
+                        ):
+                            current = self.controls.flight_search
+                            secondary = current.get("cheapest_pending")
+                            if current.get("fetching_results") or (
+                                secondary and current != pending_listing
+                            ):
+                                if time.monotonic() < deadline:
+                                    pending_listing = (
+                                        dict(current) if secondary else None
+                                    )
+                                    time.sleep(0.3)
+                                    continue
+                                return {
+                                    "app": address,
+                                    "results": [],
+                                    "note": "Results did not settle. Stop here. No fare verified.",
+                                }
+                        if managed and self.verify_dates and "not_granted" not in page:
+                            search = self.controls.flight_search
+                            # A failed Google search can lose the year-bearing
+                            # labels. Keep Reload reachable without trusting a fare.
+                            failed_route = (
+                                self.flight.matches_route(search)
+                                and search.get("results_status") == "error"
+                                and not search.get("dates_iso")
+                            )
+                            if failed_route:
+                                page["results"] = [
+                                    row
+                                    for row in page["results"]
+                                    if row.get("name") == "Reload"
+                                ]
+                                page["total"] = len(page["results"])
+                                page.pop("more", None)
+                                page["flight_search"] = {
+                                    "results_status": "error",
+                                    "note": "Search failed. Dates unverified. Only Reload is available. Do not quote a fare.",
+                                }
+                                break
+                            if not self.flight.matches(search):
+                                if time.monotonic() < deadline:
+                                    time.sleep(0.2)
+                                    continue
+                                if not self.flight.dates:
+                                    raise Refused(
+                                        "Could not verify the round-trip route. No fare confirmed."
+                                    )
+                                raise Refused(
+                                    "Could not verify the route and exact dates. No fare confirmed."
+                                )
+                            if (
+                                not search.get("results_status")
+                                and time.monotonic() < deadline
+                            ):
+                                time.sleep(0.2)
+                                continue
+                            if search.get("results_status") == "loaded":
+                                self.verify_dates = False
+                                self.initial_dates = tuple(search.get("dates_iso", ()))
+                            elif not search.get("results_status"):
+                                return {
+                                    "app": address,
+                                    "flight_search": search,
+                                    "results": [],
+                                    "note": "The route is verified but listings are loading. Check Date grid controls again before clicking.",
+                                }
+                        if (
+                            managed
+                            and not self.controls.calendar_pending
+                            and not self.controls.calendar
+                            and self.controls.flight_search
+                            and "not_granted" not in page
+                        ):
+                            page["flight_search"] = self.controls.flight_search
+                            if (
+                                self.grid_retry
+                                and self.controls.flight_search.get("results_status")
+                                == "loaded"
+                            ):
+                                page["note"] = (
+                                    "Fresh results loaded. Click Date grid once to finish the pending comparison."
+                                )
+                        if managed and self.controls.calendar_pending:
+                            # Keep the requested dates in view while the last
+                            # prices paint. Never repeat the physical click.
+                            delay = next(grid_delays, None)
+                            if delay and time.monotonic() + delay < deadline:
+                                time.sleep(delay)
+                                continue
+                            navigation = {
+                                "cancel",
+                                "scroll right",
+                                "scroll left",
+                                "scroll up",
+                                "scroll down",
+                            }
+                            # Keep the dialog navigable even if the fare service stalls.
+                            page["status"] = "loading"
+                            page["results"] = [
+                                row
+                                for row in page["results"]
+                                if row.get("actions")
+                                and row.get("name", "").casefold() in navigation
+                            ]
+                            page["total"] = len(page["results"])
+                            page.pop("more", None)
+                            break
+                        if (
+                            managed
+                            and self.controls.calendar
+                            and "not_granted" not in page
+                        ):
+                            from gaia.computer.providers.windows.managed_site import (
+                                grid_control,
+                            )
+
+                            page["calendar"] = self.controls.calendar
+                            self.pending_shifts.clear()
+                            self.grid_retry = False
+                            page["dialog"] = (
+                                "Date grid open. OK applies selected dates. Results behind the grid are stale."
+                            )
+                            page["results"] = [
+                                row
+                                for row in page["results"]
+                                if grid_control(row.get("name", ""))
+                            ]
+                            if len(page["results"]) > 10:
+                                page["results"] = []
+                                page.pop("more", None)
+                                page["note"] = (
+                                    "Showing the visible calendar instead of a long control list. Narrow the query for a specific control."
+                                )
+                            break
+                        # flight_search is a structured summary, never a literal
+                        # control name. A populated summary completes the read.
+                        if (
+                            managed
+                            and query == "flight_search"
+                            and page.get("flight_search", {}).get("results_status")
+                            in ("loaded", "error")
+                        ):
+                            break
+                        if page["results"] or time.monotonic() >= deadline:
+                            break
+                    time.sleep(0.15)
+                page["app"] = address
+                if "not_granted" in page:
+                    raise Refused(
+                        "The requested window could not be isolated. Check the app."
+                    )
+                tier = gate.tier(owner)
+                if tier == TIER_VIEW:
+                    page["access"] = (
+                        "View only. Use browser tools to interact with pages."
+                    )
+                for row in page["results"]:
+                    raw = row["address"]
+                    full_label = " ".join(row.get("name", "").split())
+                    label = full_label[:64]
+                    ref = f"{label} [{secrets.token_hex(6)}]"
+                    actions = row.get("actions", [])
+                    if owner == "managedchrome":
+                        actions = row["actions"] = [
+                            a
+                            for a in actions
+                            if a in {"press", "select", "click", "expand", "toggle"}
+                        ]
+                        # Chrome's Invoke can bypass pointer-driven page events.
+                        # Offer the verified mouse path for clickable buttons.
+                        if "click" in actions and "press" in actions:
+                            actions.remove("press")
+                    elif tier == TIER_VIEW:
+                        actions = row["actions"] = []
+                    elif tier == TIER_CLICK:
+                        actions = row["actions"] = [a for a in actions if a != "type"]
+                    state = (
+                        row.get("properties", {}).get("value")
+                        if "toggle" in actions
+                        else None
+                    )
+                    self.listed[ref] = (address, owner, actions, raw, state)
+                    row["address"] = ref
+                    if managed:
+                        # The app and window are constant. Avoid feeding the same title,
+                        # control metadata and display label back once per grid cell.
+                        props = row.get("properties", {})
+                        row.clear()
+                        row.update(address=ref, actions=actions)
+                        if full_label != label:
+                            row["name"] = full_label[:256]
+                        for key in ("value", "selected", "checked", "expanded"):
+                            if key in props:
+                                row[key] = props[key]
+                if len(self.listed) > 1024:
+                    self.listed = dict(list(self.listed.items())[-512:])
+                if managed and page.get("status") == "loading":
+                    page["note"] = self._pending_note(page["results"])
+                return page
+            control = request.get("control", "")
+            previous = self.listed.get(control)
+            if (
+                op not in _ACTIONS
+                or not previous
+                or previous[:2] != (address, owner)
+                or op not in previous[2]
+            ):
+                raise Refused(
+                    "Find the app's controls again and choose an available action."
+                )
+            raw = previous[3]
+            if self.pc.app_for(raw) != owner:
+                raise Refused("The control belongs to a different app. Find it again.")
+            args = {}
+            if op == "type":
+                value = request.get("value")
+                if not isinstance(value, str) or not value or len(value) > 4096:
+                    raise Refused("Type needs 1 to 4096 characters.")
+                args["value"] = value
+            if self.pc.needs_person("act", {"address": raw, "action": op, **args}):
+                raise Refused(
+                    "This control requires separate confirmation. The direct app tool cannot perform this action yet."
+                )
+            if (
+                owner == "managedchrome"
+                and op == "click"
+                and control.split(" [", 1)[0] in self.pending_shifts
+            ):
+                raise Refused(
+                    "Already moved the grid. Read the updated dates before moving it again."
+                )
+            if op in {"toggle", "type"}:
+                # A second press could invert a successful change. Expire every
+                # alias for this control even when confirmation times out.
+                self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
+            result = self.pc.act(
+                raw, op, args, expected_toggle=previous[4] if op == "toggle" else None
+            )
+            result["address"] = control
+            if (
+                owner == "managedchrome"
+                and self.verify_dates
+                and "flight_search" in result
+            ):
+                if not self.flight.matches(result["flight_search"]):
+                    result.pop("flight_search")
+                    result["note"] = (
+                        "Check the route and dates again before quoting a fare."
+                    )
+        finally:
+            gate.deny_app(owner)
+            self.pc.clear_approvals()
+
+        if owner == "managedchrome" and op == "click" and result.get("confirmed"):
+            if result.get("stepped_dates"):
+                self._refresh_step(result, approval)
+            if result.get("calendar"):
+                self.pending_shifts.clear()
+                self.grid_retry = False
+            elif result.get("calendar_status") == "loading" and result.get("axis"):
+                self.pending_shifts.add(control.split(" [", 1)[0])
+
+        if (
+            owner == "managedchrome"
+            and op == "click"
+            and result.get("confirmed")
+            and (
+                result.get("calendar_status") == "loading"
+                or result.get("applied") is False
+            )
+        ):
+            # Observe the grid and its arrows together before offering a scroll.
+            selecting = result.get("applied") is False
+            try:
+                page = self.dispatch(
+                    {
+                        "operation": "controls",
+                        "app": address,
+                        "query": "OK" if selecting else "Scroll",
+                    },
+                    approval,
+                    settle_grid=not selecting,
+                )
+            except ComputerError as exc:
+                result["observation_error"] = str(exc)
+            else:
+                if selecting:
+                    result["app"] = address
+                    result["results"] = [
+                        row
+                        for row in page["results"]
+                        if row["address"].startswith("OK [")
+                    ]
+                elif page.get("calendar"):
+                    result.pop("calendar_status")
+                    result["calendar"] = page["calendar"]
+                elif page.get("status") == "loading":
+                    result["app"] = address
+                    result["results"] = page["results"]
+                    result["note"] = page["note"]
+                    if control.startswith("Date grid [") and not self.grid_retry:
+                        result["note"] = (
+                            "Already rechecked these dates. " + page["note"]
+                        )
+        return result
+
+
+def _from_harness():
+    import psutil
+
+    if os.getenv("GAIA_AGENT_SHELL") or sys.stdin.isatty():
+        return False
+    parent = psutil.Process().parent()
+    # A venv may insert its Python redirector between the launcher and CPython.
+    if (
+        parent
+        and parent.name().lower() == "python.exe"
+        and os.path.samefile(parent.exe(), sys.executable)
+    ):
+        parent = parent.parent()
+    # pip's Windows console launcher starts the Python interpreter.
+    if parent and parent.name().lower() == "gaia.exe":
+        parent = parent.parent()
+    return bool(parent and parent.name().lower() in {"gaiacpp.exe", "gaiacpp"})
+
+
+def serve():
+    from gaia.computer.factory import build
+    from gaia.computer.store import saved_store
+
+    if not _from_harness() or Gate.locked_off():
+        raise Refused("The private app worker requires an authorized gaiacpp session.")
+    store = saved_store()
+    original = store.read_saved()
+    gate = Gate()
+    approval = PersonApproval("gaiacpp interactive app approval or All access")
+    gate.set_level(Level.APPS, approval, keep=False)
+
+    # The parent terminates the pipe worker on cancellation. A change to
+    # saved permissions must also invalidate work waiting on user input.
+    def revoked():
+        return Gate.locked_off() or store.read_saved() != original
+
+    session = AppSession(build(gate, cancelled=revoked, apps_only=True))
+    try:
+        for line in sys.stdin.buffer:
+            if revoked():
+                raise Refused("Computer-use permissions changed. Start a new chat.")
+            message = json.loads(line)
+            result = {"status": "error", "error": "Unknown app request."}
+            if message.get("method") == "app.dispatch":
+                try:
+                    result = session.dispatch(message["params"], approval)
+                except (ComputerError, TypeError, ValueError) as exc:
+                    result = {"status": "error", "error": str(exc)}
+            print(
+                json.dumps({"jsonrpc": "2.0", "id": message["id"], "result": result}),
+                flush=True,
+            )
+    finally:
+        session.pc.close()

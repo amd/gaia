@@ -1350,3 +1350,25 @@ func TestStepTwoDownloadsTheModelsTheProviderNeeds(t *testing.T) {
 		t.Errorf("a cloud setup ran %q; it must fetch embeddings only", args)
 	}
 }
+
+func TestNativeChatAcceptsRegisteredLoopbackModel(t *testing.T) {
+	isolateHome(t)
+	stubDownloadedLocalModels(t, nativeDefaultModel)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/models"):
+			fmt.Fprint(w, `{"data":[{"id":"lab.Qwen4.gguf","recipe":"cloud","cloud_provider":"lab"}]}`)
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprint(w, `{"cloud":{"providers":[{"name":"lab","base_url":"http://127.0.0.1:8012/v1"}]}}`)
+		default:
+			t.Errorf("unexpected request %s", r.URL)
+		}
+	}))
+	defer server.Close()
+	t.Setenv("LEMONADE_BASE_URL", server.URL+"/api/v1")
+	runner := localRunner{opts: LocalOptions{Model: "lab.Qwen4.gguf", Native: true}}
+	row, description, loadID := runner.verifyNativeModel(context.Background())
+	if row.State != StateOK || !strings.Contains(description, "local endpoint") || loadID != "" {
+		t.Fatalf("expected an already served model, got %+v %q %q", row, description, loadID)
+	}
+}

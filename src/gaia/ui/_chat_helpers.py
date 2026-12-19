@@ -3402,6 +3402,7 @@ def relay_one_prompt(
     memory: str,
     max_steps: int | None,
     stats: dict | None = None,
+    scheduled_desktop: bool = False,
     allowed_paths: list | None = None,
     folders: list | None = None,
     withheld: list | None = None,
@@ -3424,6 +3425,7 @@ def relay_one_prompt(
         handler,
         ChatRequest(session_id="", message=prompt, agent_type=agent_type),
         history_pairs=[],
+        scheduled_desktop=scheduled_desktop,
         model_id=model_id,
         agent_type=agent_type,
         allowed_paths=allowed_paths,
@@ -3543,6 +3545,7 @@ def _dispatch_sidecar_query(
     recording: TurnRecording | None = None,
     max_steps: int | None = None,
     turns: list | None = None,
+    scheduled_desktop: bool = False,
 ) -> None:
     """Relay one chat turn to *agent_type*'s daemon sidecar (#2109, #4161).
 
@@ -3999,6 +4002,7 @@ def _dispatch_sidecar_query(
         relay_query(
             sse_handler,
             proxy,
+            scheduled_desktop=scheduled_desktop,
             query=query,
             run_id=run_id,
             context=context,

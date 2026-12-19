@@ -561,6 +561,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;
         }
+        if (tool == "pc_app" && desktopDecision_) return *desktopDecision_;
         ++openCards_;
         answered_.clear();
     }
@@ -569,6 +570,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
     const ToolConfirmResult result = ask();
     std::lock_guard<std::mutex> lock(mutex_);
     --openCards_;
+    if (tool == "pc_app" && result != ToolConfirmResult::ALWAYS_ALLOW) desktopDecision_ = result;
     if (result == ToolConfirmResult::ALLOW_ONCE && answered_ == "always" && !pathAccess) {
         note("'always' was not offered for " + tool + ": allowed this one call");
     } else if (result == ToolConfirmResult::UNATTENDED) {
@@ -753,6 +755,7 @@ void StdioServer::clearConversation() {
 }
 
 void StdioServer::runQuery(const std::string& query, bool events) {
+    desktopDecision_.reset();
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
     try {

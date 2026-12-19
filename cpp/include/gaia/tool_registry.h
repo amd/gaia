@@ -167,6 +167,8 @@ public:
     /// suitable for the ``tools`` field of a /chat/completions request; the
     /// array is empty when no tool is enabled.
     json buildOpenAiToolSchemas() const;
+    /// Restrict the wire representation without changing registration or execution policy.
+    json buildOpenAiToolSchemas(const std::set<std::string>* selection) const;
 
     /// Execute a tool by name.
     /// Resolves the name if not found directly.
@@ -205,6 +207,11 @@ public:
     /// Set the confirmation callback used when a tool's policy is CONFIRM.
     /// If no callback is set and policy is CONFIRM, the tool is denied (fail-closed).
     void setConfirmCallback(ToolConfirmCallback cb);
+
+    /// Puts a question that is not a tool call (`prompt` names its card) to the confirm
+    /// callback. Only that answer counts: no policy, pre-approval or saved grant is read.
+    /// UNATTENDED when no callback is set.
+    ToolConfirmResult askPerson(const std::string& prompt, const json& args) const;
 
     /// Set the default policy for tools registered without an explicit policy.
     void setDefaultPolicy(ToolPolicy policy);

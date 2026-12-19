@@ -16,12 +16,13 @@ const getSpeechModel = vi.mocked(speechApi.getSpeechModel);
 
 /** Plays instantly, or never ends when `hang` is set, so a test can stop mid-piece. */
 class FakeAudio {
-    static played: string[] = [];
+    static played: (string | undefined)[] = [];
+    static unloaded = vi.fn();
     static hang = false;
     onended: (() => void) | null = null;
     onerror: (() => void) | null = null;
     error = null;
-    src: string;
+    src?: string;
     constructor(src: string) { this.src = src; }
     play() {
         FakeAudio.played.push(this.src);
@@ -29,12 +30,17 @@ class FakeAudio {
         return Promise.resolve();
     }
     pause() {}
+    removeAttribute(name: string) {
+        if (name === 'src') delete this.src;
+    }
+    load() { FakeAudio.unloaded(this.src); }
 }
 
 let urls = 0;
 
 beforeEach(() => {
     FakeAudio.played = [];
+    FakeAudio.unloaded.mockClear();
     FakeAudio.hang = false;
     vi.stubGlobal('Audio', FakeAudio);
     URL.createObjectURL = vi.fn(() => `blob:${++urls}`);
@@ -60,6 +66,7 @@ describe('readAloudStore', () => {
         expect(sent.length).toBeGreaterThan(1);
         expect(sent.join(' ')).toBe(reply);
         expect(FakeAudio.played).toHaveLength(sent.length);
+        expect(FakeAudio.unloaded).toHaveBeenCalledWith(undefined);
         expect(useReadAloudStore.getState()).toMatchObject({ messageId: null, status: null, error: null });
         expect(URL.revokeObjectURL).toHaveBeenCalledTimes(sent.length);
     });
@@ -71,6 +78,7 @@ describe('readAloudStore', () => {
         useReadAloudStore.getState().stop();
         await reading;
         expect(FakeAudio.played).toHaveLength(1);
+        expect(FakeAudio.unloaded).toHaveBeenCalledWith(undefined);
         const signal = speak.mock.calls[1][1]?.signal;
         expect(signal?.aborted).toBe(true);
         expect(useReadAloudStore.getState()).toMatchObject({ messageId: null, status: null, error: null });

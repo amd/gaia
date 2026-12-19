@@ -74,6 +74,19 @@ from gaia.utils.win_acl import AclMessages, lock_down_to_current_user
 
 logger = get_logger(__name__)
 
+#: Names the ``gaia`` program gaiacpp starts its computer-use server with.
+COMPUTER_USE_CLI_ENV = "GAIA_COMPUTER_USE_CLI"
+
+
+def _own_gaia_cli() -> Optional[str]:
+    """This install's ``gaia`` program, or None when it has no launcher of its own."""
+    if getattr(sys, "frozen", False):
+        return sys.executable
+    name = "gaia.exe" if sys.platform == "win32" else "gaia"
+    script = Path(sys.executable).with_name(name)
+    return str(script) if script.is_file() else None
+
+
 _HOST = "127.0.0.1"
 _VALID_MODES = ("user", "dev")
 # Keep only the most recent N per-port sidecar logs; ephemeral ports mean a new
@@ -421,11 +434,25 @@ class AgentSidecarManager:
                 flags, left_on = harness_modes.gaiacpp_flags_it_takes(
                     setup, fetch.native_flagship_flags(binary)
                 )
+            switches = harness_modes.current_switches()
+            switch_flags, left_off = (), ()
+            if any(switches.values()):
+                switch_flags, left_off = harness_modes.gaiacpp_switch_flags(
+                    switches, fetch.native_flagship_flags(binary)
+                )
         except (GaiaConfigError, ValueError, PlatformError) as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
             ) from e
         argv.extend(flags)
+        argv.extend(switch_flags)
+        if left_off:
+            logger.warning(
+                "This gaiacpp (%s) is older than GAIA and cannot turn on: %s. "
+                "Those stay off in the agent until it is updated (run `gaia init`).",
+                self.installed_binary_version,
+                ", ".join(left_off),
+            )
         if left_on:
             logger.warning(
                 "This gaiacpp (%s) is older than GAIA and cannot turn off: %s. "
@@ -434,6 +461,11 @@ class AgentSidecarManager:
                 ", ".join(left_on),
             )
         env = self._external_lemonade_key_env()
+        # Interactive app access starts on demand, even without a saved switch.
+        # Give gaiacpp the launcher from this install, independent of PATH.
+        own = _own_gaia_cli()
+        if own and not os.environ.get(COMPUTER_USE_CLI_ENV):
+            env[COMPUTER_USE_CLI_ENV] = own
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:

@@ -1,0 +1,56 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+ * SPDX-License-Identifier: MIT */
+.desktop-dock {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    padding: 0;
+    margin: 0;
+    border: none;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+}
+.desktop-dock header, .desktop-dock section {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-inline: 14px;
+}
+.desktop-dock header {
+    height: 48px;
+    -webkit-app-region: drag;
+    font: 600 12px var(--font-sans, sans-serif);
+    letter-spacing: .12em;
+}
+.desktop-dock section { height: calc(100% - 48px); }
+.desktop-dock section > button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    background: var(--bg-tertiary);
+    border-radius: 50%;
+    border: none;
+    color: inherit;
+    width: 34px;
+    height: 34px;
+    flex-shrink: 0;
+}
+.desktop-dock section > button:hover { background: var(--bg-hover); }
+.desktop-dock section > .desktop-progress {
+    flex: 1;
+    min-width: 0;
+    justify-content: flex-start;
+    text-align: start;
+    background: transparent;
+    border-radius: 6px;
+    font-size: 13px;
+    padding: 0 0 5px;
+    height: auto;
+}
+.desktop-dock .flow-tool-chevron { display: none; }
+.desktop-dock section > .dock-stop { color: var(--action-fill-text); background: var(--action-fill); }
+.desktop-dock section > .dock-stop:hover { background: var(--action-fill-hover); }

@@ -214,6 +214,7 @@ def gaia_extras_install_args(extras: Sequence[str]) -> List[str]:
 
 
 _EXTRA_MARKER = re.compile(r"""^extra\s*==\s*["']([^"']+)["']$""")
+_EXTRA_NAMED = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
 
 
 def gaia_extra_requirements(extras: Sequence[str]) -> List[str]:
@@ -240,6 +241,10 @@ def gaia_extra_requirements(extras: Sequence[str]) -> List[str]:
     for line in declared or []:
         requirement, _, marker = line.partition(";")
         if "extra" not in marker:
+            continue
+        # Another extra's platform condition is not ours to evaluate.
+        named = set(_EXTRA_NAMED.findall(marker))
+        if named and not named & wanted:
             continue
         match = _EXTRA_MARKER.match(marker.strip())
         if match is None:

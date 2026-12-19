@@ -21,7 +21,114 @@ function isBackgroundStep(step: AgentStep): boolean {
 export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 
 /** Which connector an MCP call went to, as the server names it. */
-type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>;
+type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>;
+
+/** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
+export function desktopOperation(detail = ''): string {
+    let op: unknown;
+    if (detail.trimStart().startsWith('{')) {
+        try { op = JSON.parse(detail)?.operation; } catch { return ''; }
+    } else {
+        op = argRows(detail).find(row => row.key === 'operation')?.value;
+    }
+    if (op === 'launch') return '_open';
+    return typeof op === 'string' && ['find', 'open', 'controls', 'press', 'select', 'click'].includes(op)
+        ? '_' + op : '';
+}
+
+export function desktopPaused(step: AgentStep): boolean {
+    return step.tool === 'pc_app' && step.success === false && !step.active &&
+        /^(?:error: )?(?:The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
+}
+
+// Use known app names only. Never echo typed values, window titles or control IDs.
+const desktopApps = new Map(Object.entries({
+    chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
+    time: 'Clock', clock: 'Clock', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
+}));
+
+// Keep page content, user text and the opaque control reference out of summaries.
+function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | undefined {
+    const detail = step.detail ?? '';
+    let args: Record<string, unknown>;
+    if (detail.trimStart().startsWith('{')) {
+        try { args = JSON.parse(detail); } catch { return; }
+    } else {
+        args = Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
+    }
+    if (args.operation === 'open' && args.query === 'Google Flights') return 'activity.flightOpen';
+    if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
+    if (step.desktopObservation === 'pending') return 'activity.flightPending';
+    const result = step.result ?? '';
+    const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
+    const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result);
+    if (args.operation === 'controls') {
+        // A pending grid returns navigation controls while prices populate.
+        // Keep those reads with the grid, including in restored chats.
+        if (!search && previous === 'activity.flightGrid' && typeof args.query === 'string'
+            && /^(?:calendar|date grid|scroll(?: right| left| up| down)?)$/i.test(args.query)) return previous;
+        if (grid || /"calendar"\s*:/.test(result) || (typeof args.query === 'string'
+            && /^[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(args.query))) return 'activity.flightGrid';
+        if (args.query === 'Date grid' || search) return 'activity.flightCheck';
+    }
+    if (args.operation !== 'click' || typeof args.control !== 'string') return;
+    const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
+    if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
+        && (grid || previous === 'activity.flightGrid' || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
+    if (/^[$€£][\d,]+, (?:\w+ price, )?[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(control))
+        return 'activity.flightPreview';
+    if (control === 'OK' && (search || previous === 'activity.flightPreview')) return 'activity.flightApply';
+}
+
+export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
+    const calls = rows.filter(r => r.type === 'tool');
+    const last = calls[calls.length - 1];
+    if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app')) return null;
+    const paused = desktopPaused(last);
+    const urgent = waiting || paused || last.success === false;
+    if (waiting) return { label: t('activity.desktopPermission'), urgent };
+    if (urgent) return { label: toolRowText(last, t), urgent };
+    const op = desktopOperation(last.detail);
+    if (op === '_find') return { label: t('activity.desktopFind'), urgent };
+    const context = flightSummary(last);
+    if (last.active && context === 'activity.flightOpen') return { label: t('activity.flightOpening'), urgent };
+    if (last.active && context === 'activity.flightCheck') return { label: t('activity.flightChecking'), urgent };
+    if (last.active && context === 'activity.flightGrid') return { label: t('activity.flightReading'), urgent };
+    const flight = !last.active && last.success === true ? context : undefined;
+    if (flight === 'activity.flightPending') return { label: t('activity.flightWaiting'), urgent };
+    if (flight && last.desktopObservation === 'prices') return { label: t('activity.desktopPrices'), urgent };
+    const pricedClick = flight === 'activity.flightGrid' && last.result?.includes('"lowest_first"');
+    if (flight && !pricedClick && op !== '_controls') return { label: t(flight), urgent };
+    if (op !== '_controls' && !pricedClick) {
+        const action = toolRowText(last, t);
+        const known = /(?:^|[" :])(Date grid|Departure|Return|Price graph) \[[0-9a-f]{12}\]/.exec(last.detail ?? '');
+        return { label: known ? action + ' · ' + known[1] : action, urgent };
+    }
+
+    const detail = last.detail ?? '';
+    let target: unknown;
+    if (detail.trimStart().startsWith('{')) {
+        try { target = JSON.parse(detail)?.app; } catch { target = undefined; }
+    } else {
+        target = argRows(detail).find(pair => pair.key === 'app')?.value;
+    }
+    const app = typeof target === 'string'
+        ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+    const reviewing = !last.active && last.success === true;
+    // Show only a strictly formatted date/amount from the latest observation.
+    const snapshot = last.result ?? '';
+    const firstPrice = /"lowest_first"\s*:\s*\[\s*"([$€£]\d{1,6}), ([A-Z][a-z]{2} \d{1,2}) to ([A-Z][a-z]{2} \d{1,2})"/.exec(snapshot);
+    const prices = app === 'Chrome' && /[$€£]\d+[^\n]{0,32}\b[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}\b/.test(snapshot);
+    if (prices && firstPrice) {
+        const [, amount, from, to] = firstPrice;
+        return { label: t('activity.desktopPrices') + ' · ' + from + ' – ' + to + ' · ' + amount, urgent };
+    }
+    const label = prices ? t('activity.desktopPrices')
+        : app ? t(reviewing ? 'activity.desktopReview' : 'activity.desktopRead', { app })
+        : t('activity.desktopScreen');
+    return { label, urgent };
+}
 
 export interface ToolLabels {
     /** "Read file"; a message, so each language says it its own way. */
@@ -45,6 +152,11 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active') };
     }
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
+    if (toolName === 'pc_app') {
+        const op = desktopOperation(mcp?.detail);
+        const key = op ? 'activity.desktop' + op : 'tool.pc_app';
+        return { label: ref((key + '.done') as MessageKey), activeLabel: ref((key + '.active') as MessageKey) };
+    }
     const bare = bareToolName(toolName);
     if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         return {
@@ -134,6 +246,8 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    if (desktopPaused(step)) return t('activity.desktopPaused');
+    if (step.tool === 'pc_app') return toolFallbackLabel(step, t);
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
     if (guessed) {
@@ -373,7 +487,16 @@ export function consolidateSteps(steps: AgentStep[], isActive: boolean): Activit
         result.push({ ...step });
     });
 
+    // Older saved steps have only the arguments and outcome. Carry a verified
+    // grid/preview across narration, but never past a failed or unrelated tool.
+    let previousFlight: MessageKey | undefined;
     for (const row of result) {
+        if (row.type === 'tool') {
+            previousFlight = row.tool === 'pc_app' && row.success === true && !row.active
+                ? flightSummary(row, previousFlight) : undefined;
+            if (!row.desktopObservation && previousFlight === 'activity.flightApply') row.desktopObservation = 'search';
+            if (!row.desktopObservation && previousFlight === 'activity.flightGrid') row.desktopObservation = 'grid';
+        } else if (row.type === 'error' || row.type === 'policy_alert') previousFlight = undefined;
         const span = planSpan.get(row.id);
         if (row.type !== 'plan' || !row.planSteps || !span) continue;
         const callsSince = steps.slice(span.anchor + 1, span.end).filter((s) => s.type === 'tool');
@@ -432,6 +555,14 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    // A single completed task gets one headline. Preserve the regular breakdown
+    // if anything failed, was interrupted or came from an unrelated operation.
+    if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
+        && !r.active && r.success === true && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined))) {
+        const labels = rows.filter(r => r.type === 'tool').map(row => flightSummary(row));
+        const last = labels[labels.length - 1];
+        if (last && labels.every(Boolean)) return t(last);
+    }
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));
@@ -443,7 +574,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             notSaved.set(row.tool, (notSaved.get(row.tool) ?? 0) + (row.count ?? 1));
             continue;
         }
-        if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
+        if (desktopPaused(row)) label = ref('activity.desktopPaused');
+        else if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');

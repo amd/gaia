@@ -1058,6 +1058,24 @@ class PaneHost {
         try {
           const ctx = {
             ...input.context(tab.cdp, stop),
+            pointer: tab.cdp.pointer,
+            preview: async (x, y, label) => {
+              // No agent input is dispatched during a glide. A user gesture wins.
+              tab.dispatching = false;
+              tab.previewing = true;
+              const started = tab.userInputAt;
+              try {
+                const delay = await tab.cdp.pointer.command("move", x, y, label);
+                if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                if (started !== tab.userInputAt) {
+                  throw new BridgeError("user_active", "You took over the tab. No input was sent.");
+                }
+                this.requireAgentInput(tab);
+              } finally {
+                tab.previewing = false;
+                tab.dispatching = true;
+              }
+            },
             // Checked in the browser, not by the page's scripts: where a click lands and where keys go.
             landing: (x, y) => tab.cdp.landingOrigin(x, y),
             frameSite: (f) => (f === wc.mainFrame ? originOf(wc.getURL()) : input.frameOrigin(f)),
@@ -1065,8 +1083,10 @@ class PaneHost {
             allowed: allowedOrigins,
           };
           const acting = input.perform({ ctx, action, frame, selector: target && target.selector });
-          done = await this.raceDialog(tab, withTimeout(acting, ACT_TIMEOUT_MS, "Acting on the page"));
+          done = await this.raceDialog(tab, acting, ACT_TIMEOUT_MS);
+          if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
         } catch (err) {
+          stop.reason = "The browser action was stopped. No more input will be sent.";
           if (err instanceof BridgeError) throw err;
           throw new BridgeError("internal", `Could not act on the page: ${err.message}`);
         } finally {
@@ -1074,8 +1094,7 @@ class PaneHost {
           tab.agentEchoUntil = Date.now() + AGENT_ECHO_MS;
         }
         // The page waits on the box, so the rest of this action must never land after it is answered.
-        if (done.dialog) stop.reason = STOPPED_FOR_DIALOG;
-        else await this.settle(wc);
+        if (!done.dialog) await this.settle(wc);
         const reply = { tabId: tab.state.id, url: wc.getURL(), title: wc.getTitle() };
         const after = this.activeByChat.get(sessionId);
         if (after !== before && after !== undefined) reply.adoptedTabId = after;
@@ -1151,14 +1170,16 @@ class PaneHost {
   }
 
   /** Waits on `work`, or on a box opening in `tab`, whichever comes first. */
-  async raceDialog(tab, work) {
+  async raceDialog(tab, work, actionTimeout = 0) {
     let opened;
     const shown = new Promise((resolve) => {
       opened = resolve;
     });
     tab.dialogWaiters.add(opened);
     try {
-      const first = await Promise.race([work.then((value) => ({ value, dialog: null })), shown.then((dialog) => ({ value: undefined, dialog }))]);
+      const race = Promise.race([work.then((value) => ({ value, dialog: null })), shown.then((dialog) => ({ value: undefined, dialog }))]);
+      // Time the whole race so a dialog also releases the timer immediately.
+      const first = await (actionTimeout ? withTimeout(race, actionTimeout, "Acting on the page") : race);
       // The page is waiting on the box, so `work` finishes only once it is answered.
       if (first.dialog) work.catch(() => {});
       return first;
@@ -1326,6 +1347,7 @@ class PaneHost {
 
   /** A click or keystroke from the user: the agent waits, and mid-task it hands the tab to the user. */
   noteUserInput(tab) {
+    if (tab.cdp?.pointer) void tab.cdp.pointer.command("hide");
     tab.userInputAt = Date.now();
     if (tab.state.agentActing && tab.state.control === "shared") {
       tab.state.control = "user";
@@ -1630,6 +1652,10 @@ class PaneHost {
     wc.on("devtools-opened", update(() => { s.devToolsOpen = true; }));
     wc.on("devtools-closed", update(() => { s.devToolsOpen = false; }));
     wc.on("input-event", (_event, event) => {
+      if (tab.previewing && (USER_INPUT.has(event.type) || event.type === "mouseMove")) {
+        this.noteUserInput(tab);
+        return;
+      }
       if (USER_INPUT.has(event.type)) this.noteGesture(tab);
       if (!USER_INPUT.has(event.type) || tab.dispatching || Date.now() < tab.agentEchoUntil) return;
       if (live()) this.noteUserInput(tab);

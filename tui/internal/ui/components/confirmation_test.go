@@ -15,6 +15,9 @@ import (
 // --- state machine: pending -> approved / denied / timed-out ---------------
 
 func TestConfirmationStartsPending(t *testing.T) {
+	if ActionTitle("pc_app") != "Allow desktop control?" {
+		t.Fatal("the permission card should describe the desktop grant")
+	}
 	m := NewConfirmationModel("run-1", "write_file", "Write notes.md", "")
 	if !m.Pending() {
 		t.Fatalf("state = %v, want Pending", m.State())

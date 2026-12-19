@@ -2762,6 +2762,56 @@ TEST_F(GaiacppSidecar, AChatThatSaysItCantAnswerIsRefusedInServiceWords) {
     EXPECT_FALSE(fs::exists(target));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopKeepsPartialResultsButFailsAtTheStepLimit) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
+                                         {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));
+    json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true}, {"surface", "agent_ui"},
+                  {"model", "Qwen4-35B-A3B-GGUF"}, {"max_steps", 1}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "running"}}));
+    mock().pushResponse(answerReply("I could only check the first window."));
+    Turn limited(port_, queryBody("limited-desktop", "List the running apps and inspect each window.", flags));
+    ASSERT_TRUE(limited.waitDone(seconds(20))) << limited.describe();
+    const auto result = limited.waitType("final");
+    ASSERT_TRUE(result) << limited.describe();
+    EXPECT_TRUE(result->value("failed", false)) << limited.describe();
+    EXPECT_NE(result->value("answer", "").find("step limit"), std::string::npos) << limited.describe();
+    EXPECT_NE(result->value("answer", "").find("first window"), std::string::npos) << limited.describe();
+
+    // Finishing on the last available step does not imply exhaustion.
+    mock().pushResponse(answerReply("Hello."));
+    Turn complete(port_, queryBody("complete-desktop", "Say hello.", flags));
+    ASSERT_TRUE(complete.waitDone(seconds(20))) << complete.describe();
+    const auto done = complete.waitType("final");
+    ASSERT_TRUE(done) << complete.describe();
+    EXPECT_FALSE(done->value("failed", false)) << complete.describe();
+    EXPECT_EQ(done->value("answer", ""), "Hello.") << complete.describe();
+}
+
+TEST_F(GaiacppSidecar, ScheduledDesktopGrantCoversOnlyDesktopAndOnlyOneRun) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
+                                         {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));
+    json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true}, {"surface", "agent_ui"},
+                  {"model", "Qwen4-35B-A3B-GGUF"}, {"allowed_paths", json::array({work_.string()})}};
+    const auto find = nativeToolReply("pc_app", {{"operation", "find"}, {"query", "running"}});
+    mock().pushResponse(find);
+    const auto target = work_ / "other-tool.txt";
+    mock().pushResponse(nativeToolReply("file_write", writeArgs(target, "x")));
+    Turn approved(port_, queryBody("scheduled-desktop", "List running apps and save a file.", flags));
+    ASSERT_TRUE(approved.waitDone(seconds(20))) << approved.describe();
+    const auto result = approved.waitType("final");
+    ASSERT_TRUE(result) << approved.describe();
+    EXPECT_NE(result->value("answer", "").find("Writing file"), std::string::npos) << approved.describe();
+    EXPECT_FALSE(fs::exists(target));
+    flags.erase("scheduled_desktop");
+    mock().pushResponse(find);
+    Turn ordinary(port_, queryBody("ordinary-schedule", "List running apps.", flags));
+    ASSERT_TRUE(ordinary.waitDone(seconds(20))) << ordinary.describe();
+    const auto denied = ordinary.waitType("final");
+    ASSERT_TRUE(denied) << ordinary.describe();
+    EXPECT_TRUE(denied->value("failed", false)) << ordinary.describe();
+    EXPECT_NE(denied->value("answer", "").find("unattended"), std::string::npos) << ordinary.describe();
+}
+
 TEST_F(GaiacppSidecar, AnAgentUiUnattendedRunExplainsApprovalInPlainWords) {
     const fs::path target = work_ / "unapproved.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
@@ -6739,6 +6789,163 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
 }
 
 #ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork) {
+    mock().pushResponse(answerReply("Found."));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "desktop-chat"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    Turn lookup(port_, queryBody("desktop-one", "Open Notepad and find the Print menu item", chat));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto& first = requests.front();
+    const auto system = first.at("messages").at(0).at("content").get<std::string>();
+    EXPECT_NE(system.find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
+    EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos);
+    EXPECT_NE(first.at("tools").dump().find("pc_app"), std::string::npos);
+    EXPECT_NE(first.at("tools").dump().find("search_tools"), std::string::npos);
+    EXPECT_EQ(first.at("tools").dump().find("bash_execute"), std::string::npos);
+
+    Turn mixed(port_, queryBody("desktop-two", "Find the button in the web page and save a file", chat));
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    const auto next = modelRequests().back();
+    EXPECT_NE(next.at("tools").dump().find("file_write"), std::string::npos);
+    EXPECT_NE(next.dump().find("==== SKILLS ===="), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupKeepsManagedCalendarComparisonsInTheDesktop) {
+    mock().pushResponse(answerReply("Found."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    Turn lookup(port_, queryBody("desktop-grid", "Open Managed Chrome and click Date grid. Compare the prices.",
+                                 {{"session_id", "desktop-grid"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupSpokenDateChangeLoadsDayArrows) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    mock().pushResponse(answerReply("Checked."));
+    Turn t(port_, queryBody("flight-arrow",
+        "Open Google Flights in Chrome for Seattle to Las Vegas, January 22 to January 28, 2027. "
+        "Use the arrow to move departure one day later. What's the lowest listed round-trip price? Don't book anything.",
+        {{"session_id", "flight-arrow"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    const auto requests = modelRequests();
+    ASSERT_FALSE(requests.empty());
+    const auto prompt = requests.front().dump();
+    EXPECT_NE(prompt.find("Departure next day arrow"), std::string::npos);
+    EXPECT_NE(prompt.find("Return previous day arrow"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::string itinerary =
+        "Open Google Flights in Chrome from Seattle to Las Vegas with flexible dates. Click Date grid first. "
+        "Then open a fresh search for January 22 to January 28, 2027. Compare the cheapest listed trip "
+        "for those exact dates with the date grid. Don't book.";
+    for (const bool mixed : {false, true}) {
+        mock().pushResponse(answerReply("Checked."));
+        const std::string id = mixed ? "flight-mixed" : "flight-long";
+        Turn t(port_, queryBody(id, itinerary + (mixed ? " Save it to a file." : ""),
+                                {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto requests = modelRequests();
+        ASSERT_FALSE(requests.empty());
+        EXPECT_EQ(requests.back().dump().find("==== SKILL: computer-use ====") != std::string::npos, !mixed);
+        EXPECT_EQ(requests.back().at("chat_template_kwargs").at("enable_thinking"), mixed);
+    }
+    mock().pushResponse(answerReply("Checked."));
+    Turn explicitLevel(port_, queryBody("flight-effort", itinerary,
+                                        {{"session_id", "flight-effort"}, {"model", "Qwen4-35B-A3B-GGUF"},
+                                         {"reasoning_effort", "high"}}));
+    ASSERT_TRUE(explicitLevel.waitDone()) << explicitLevel.describe();
+    const auto last = modelRequests().back();
+    EXPECT_EQ(last.at("reasoning_effort"), "high");
+    EXPECT_EQ(last.at("chat_template_kwargs").at("enable_thinking"), true);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
+    mock().pushResponse(answerReply("Found."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    Turn lookup(port_, queryBody("desktop-grid", "Open Google Flights in Chrome and compare flexible round trips from Boston to Miami.",
+                                 {{"session_id", "desktop-grid"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
+
+    // Agent UI supplies the history on each request, even in the same session.
+    json chat = {{"session_id", "desktop-grid"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true}};
+    chat["turns"] = json::array({json::array({
+        {{"role", "user"}, {"content", "Open Google Flights in Chrome and compare flexible round trips from Boston to Miami."}},
+        {{"role", "assistant"}, {"content", "Found."}}})});
+    mock().pushResponse(answerReply("Checked."));
+    Turn dates(port_, queryBody("desktop-dates", "Apply those dates and check whether the $58 fare is still available.", chat));
+    ASSERT_TRUE(dates.waitDone()) << dates.describe();
+    EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    mock().pushResponse(answerReply("Done."));
+    Turn shift(port_, queryBody("desktop-shift", "Could I save anything if I left a little later? Move the departure dates one step to the right in the grid and compare with the $58 fares. Don't select or book.", chat));
+    ASSERT_TRUE(shift.waitDone()) << shift.describe();
+    const auto shiftPrompt = modelRequests().back().dump();
+    EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
+    mock().pushResponse(answerReply("Read only."));
+    Turn readOnly(port_, queryBody("desktop-readonly", "Check the departure dates. Don't move the grid or click.", chat));
+    ASSERT_TRUE(readOnly.waitDone()) << readOnly.describe();
+    EXPECT_NE(modelRequests().back().dump().find("This turn is a lookup."), std::string::npos);
+    mock().pushResponse(answerReply("Done."));
+    Turn mixed(port_, queryBody("desktop-export", "Check the fare and save it to a file.", chat));
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    chat["turns"].push_back(json::array({{{"role", "user"}, {"content", "Check the fare and save it to a file."}},
+                                         {{"role", "assistant"}, {"content", "Done."}}}));
+    mock().pushResponse(answerReply("Which dates?"));
+    Turn unrelated(port_, queryBody("desktop-other", "Apply those dates and check the fare.", chat));
+    ASSERT_TRUE(unrelated.waitDone()) << unrelated.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupUsesServerAdvertisedToolsForCustomModels) {
+    mock().setModelsList(R"({"data":[{"id":"custom-local-gguf","labels":["tool-calling"]}]})");
+    mock().pushResponse(answerReply("Found."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    Turn lookup(port_, queryBody("desktop-custom", "Open Google Flights in Chrome and check the date grid.",
+                                 {{"session_id", "desktop-custom"}, {"model", "custom-local-gguf"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    ASSERT_TRUE(requests.front().contains("tools"));
+    EXPECT_EQ(requests.front().at("tools").size(), 3u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupRecognizesClaudeCodeAsAnApp) {
+    mock().pushResponse(answerReply("Found."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    Turn lookup(port_, queryBody("desktop-claude", "Which apps are running among Claude Code and Clock?",
+                                 {{"session_id", "desktop-claude"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(requests.front().at("tools").dump().find("bash_execute"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupWithoutSkillsKeepsNormalTools) {
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}, "", {"--no-skills"}));
+    Turn lookup(port_, queryBody("desktop-none", "Locate the mute button", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto request = modelRequests().back();
+    EXPECT_EQ(request.dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_NE(request.at("tools").dump().find("file_read"), std::string::npos);
+}
+
 // A skill carried inside the program is in no skills folder until it is unpacked.
 TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItServesABuiltInSkillTheSetNames) {
     fs::create_directories(root_ / "deploy" / "role");
@@ -7855,4 +8062,73 @@ TEST_F(GaiacppSidecar, AnMcpNoticeIsAKeyedWarning) {
     ASSERT_TRUE((*notice)["params"].is_object()) << notice->dump();
     EXPECT_EQ((*notice)["params"].value("namesSuffix", "?"), "") << notice->dump();
     EXPECT_FALSE((*notice)["params"].value("error", "").empty()) << notice->dump();
+}
+
+// A question an MCP server puts to the user mid-call is a card of its own. Full access, pre-approval
+// and the server's alwaysAllow list answer tool prompts, never this; with nobody there it is a no.
+TEST_F(GaiacppSidecar, AnMcpServersQuestionGoesToThePersonWhateverAnswersToolPrompts) {
+    const fs::path log = root_ / "mcp.log";
+#ifdef _WIN32
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, true);
+#else
+    const std::string command = gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, false);
+#endif
+    std::ofstream(root_ / "home" / "mcp_servers.json")
+        << json{{"mcpServers",
+                 {{"h", {{"command", command}, {"args", {log.string()}}, {"alwaysAllow", json::array({"*"})}}}}}}
+               .dump();
+    const json form = {{"type", "object"},
+                       {"properties", {{"approve", {{"type", "boolean"}, {"title", "Allow this one call"}}}}},
+                       {"required", json::array({"approve"})}};
+    const json script = json::array(
+        {{{"elicit", {{"id", "q-1"}, {"params", {{"message", "Delete report.txt?"}, {"requestedSchema", form}}}}}},
+         {{"await_answer", true}},
+         {{"reply_answers", true}}});
+    const auto answers = [&] {
+        std::vector<json> out;
+        std::istringstream in(readFile(log));
+        for (std::string line; std::getline(in, line);) {
+            const json m = json::parse(line, nullptr, false);
+            if (m.is_object() && m.contains("result") && m["result"].is_object() && m["result"].contains("action")) {
+                out.push_back(m["result"]);
+            }
+        }
+        return out;
+    };
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+
+    const json chat = {{"session_id", "chat-q"}};
+    mock().pushResponse(answerReply("hi"));
+    Turn hello(port_, queryBody("q-0", "hello", chat));
+    ASSERT_TRUE(hello.waitDone()) << hello.describe();
+    auto bypass = send("POST", "/v1/gaia/sessions/chat-q/bypass", bearer(), R"({"enabled":true})");
+    ASSERT_TRUE(bypass && bypass->status == 200) << (bypass ? bypass->body : "no reply");
+
+    mock().pushResponse(toolReply("mcp_h_get_script", {{"script", script}}));
+    mock().pushResponse(answerReply("Deleted."));
+    Turn asks(port_, queryBody("q-1", "delete it", chat));
+    const auto card = asks.waitType("needs_confirmation");
+    ASSERT_TRUE(card.has_value()) << "a switch answered a server's question: " << asks.describe();
+    EXPECT_EQ(card->value("action", ""), "connector_question");
+    EXPECT_EQ(card->value("tool_label", ""), "answering a question from an MCP server");
+    EXPECT_FALSE(card->contains("always_scope") || card->contains("always_label")) << card->dump();
+    EXPECT_NE(card->value("summary", "").find("The MCP server h is asking you this, in its own words (not GAIA's):"),
+              std::string::npos)
+        << card->dump();
+    EXPECT_NE(card->value("summary", "").find("\n    Delete report.txt?"), std::string::npos) << card->dump();
+    EXPECT_TRUE(answers().empty()) << "the server was answered before the person was";
+    auto allowed = decide("q-1", "allow", card->value("confirm_id", ""));
+    ASSERT_TRUE(allowed && allowed->status == 200);
+    ASSERT_TRUE(asks.waitDone()) << asks.describe();
+    ASSERT_EQ(answers().size(), 1u) << asks.describe();
+    EXPECT_EQ(answers()[0], (json{{"action", "accept"}, {"content", {{"approve", true}}}}));
+
+    // A one-shot run with every gated tool pre-approved has nobody to ask: no card, and a no at once.
+    mock().pushResponse(toolReply("mcp_h_get_script", {{"script", script}}));
+    mock().pushResponse(answerReply("Not deleted."));
+    Turn alone(port_, queryBody("q-2", "delete it", {{"skip_permissions", true}}));
+    ASSERT_TRUE(alone.waitDone()) << alone.describe();
+    for (const auto& e : alone.events()) EXPECT_NE(e.value("type", ""), "needs_confirmation") << e.dump();
+    ASSERT_EQ(answers().size(), 2u) << alone.describe();
+    EXPECT_EQ(answers()[1], (json{{"action", "decline"}}));
 }
