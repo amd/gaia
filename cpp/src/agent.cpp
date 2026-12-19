@@ -2673,7 +2673,7 @@ void Agent::registerBuiltinTools() {
 // ---- Tool Execution ----
 
 namespace {
-std::optional<std::string> toolFailure(const json& r);  // defined with the loop helpers
+std::optional<std::string> toolFailure(const std::string& tool, const json& r);  // defined with the loop helpers
 }  // namespace
 
 namespace {
@@ -2821,7 +2821,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         while (tail < output.size() && (static_cast<unsigned char>(output[tail]) & 0xC0) == 0x80) ++tail;
         output = output.substr(0, head) + "\n[...]\n" + output.substr(tail);
     }
-    const auto failure = toolFailure(result);
+    const auto failure = toolFailure(recordedName, result);
     const bool executed = [&result]() {
         if (!result.is_object()) return true;
         if (result.contains("executed") && result["executed"].is_boolean()) return result["executed"].get<bool>();
@@ -3402,8 +3402,9 @@ void recordToolCall(ToolCallWindow& history, const std::string& toolName,
 }
 
 // The error a tool result reports, whatever shape it uses ({"status":"error"},
-// {"ok":false}, {"error":...}, MCP {"isError":true}); nullopt for success.
-std::optional<std::string> toolFailure(const json& r) {
+// {"ok":false}, {"error":...}, MCP {"isError":true}, or a failed shell process);
+// nullopt for success.
+std::optional<std::string> toolFailure(const std::string& tool, const json& r) {
     if (!r.is_object()) return std::nullopt;
     auto message = [&r]() -> std::string {
         if (r.contains("error")) {
@@ -3424,6 +3425,18 @@ std::optional<std::string> toolFailure(const json& r) {
     if (r.contains("error") && !r["error"].is_null() && !r["error"].is_boolean() &&
         r.value("status", "") != "success") {
         return message();
+    }
+    // A shell process can return a valid result object even though its command failed.
+    // Predicate commands annotate their normal nonzero answer as expected_exit.
+    if (tool == "bash_execute") {
+        if (r.value("timed_out", false)) return "shell command timed out";
+        if (r.value("cancelled", false)) return "shell command cancelled";
+        const bool expectedExit = r.contains("expected_exit") && r["expected_exit"].is_string() &&
+                                  !r["expected_exit"].get<std::string>().empty();
+        if (!expectedExit && r.contains("exit_code") && r["exit_code"].is_number_integer() &&
+            r["exit_code"] != 0) {
+            return "shell command exited with code " + std::to_string(r["exit_code"].get<int>());
+        }
     }
     return std::nullopt;
 }
@@ -4255,7 +4268,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         if (autoStages.empty()) return false;
         const json planArgs = buildPlanArgs(autoStages, activeIdx);
         const json toolResult = executeTool("update_plan", planArgs);
-        if (toolFailure(toolResult)) return false;
+        if (toolFailure("update_plan", toolResult)) return false;
         console_->printToolUsage("update_plan");
         console_->prettyPrintJson(planArgs, "Tool Args");
         console_->printToolComplete();
@@ -5129,7 +5142,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
                 recordToolCall(toolCallHistory, tc.name, toolArgs, cfg.maxConsecutiveRepeats, loopCycleCap);
-                noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
+                noteCallRan(key, toolResult, toolFailure(tc.name, toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 
                 Message toolMsg;
@@ -5140,7 +5153,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 messages.push_back(toolMsg);
 
                 lastToolFailed = false;
-                if (auto err = toolFailure(toolResult)) {
+                if (auto err = toolFailure(tc.name, toolResult)) {
                     ++errorCount;
                     lastError = *err;
                     executionState_ = AgentState::ERROR_RECOVERY;
@@ -5475,7 +5488,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             console_->prettyPrintJson(toolResult, "Tool Result");
 
             recordToolCall(toolCallHistory, toolName, toolArgs, cfg.maxConsecutiveRepeats);
-            noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
+            noteCallRan(key, toolResult, toolFailure(toolName, toolResult).has_value());
             announcePushes = 0;  // narration that is followed by the work is progress
 
             // Add tool result to messages
@@ -5486,7 +5499,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             messages.push_back(toolMsg);
 
             lastToolFailed = false;
-            if (auto err = toolFailure(toolResult)) {
+            if (auto err = toolFailure(toolName, toolResult)) {
                 ++errorCount;
                 lastError = *err;
                 executionState_ = AgentState::ERROR_RECOVERY;

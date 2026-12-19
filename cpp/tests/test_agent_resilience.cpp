@@ -82,6 +82,18 @@ protected:
                 return json{{"ok", false}, {"error", "disk full"}};
             },
             {});
+        toolRegistry().registerTool(
+            "bash_execute", "Return a shell process result",
+            [](const json& args) -> json {
+                const std::string outcome = args.value("outcome", "success");
+                json result{{"exit_code", outcome == "failure" ? 7 : outcome == "expected" ? 1 : 0},
+                            {"timed_out", outcome == "timeout"},
+                            {"cancelled", outcome == "cancelled"},
+                            {"stdout", ""}, {"stderr", ""}};
+                if (outcome == "expected") result["expected_exit"] = "grep exits 1 when nothing matches";
+                return result;
+            },
+            {{"outcome", ToolParamType::STRING, true, "Result to simulate"}});
     }
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -2037,6 +2049,28 @@ TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
     ASSERT_EQ(tools.size(), 1u);
     EXPECT_FALSE(tools[0]["ok"].get<bool>());
     EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
+}
+
+TEST(AgentResilience, ShellExitTimeoutAndCancellationAreRecordedAsFailures) {
+    for (const auto& [outcome, expectedOk] : std::vector<std::pair<std::string, bool>>{
+             {"success", true}, {"failure", false}, {"timeout", false}, {"cancelled", false},
+             {"expected", true}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "bash_execute", json{{"outcome", outcome}}.dump()));
+        mock.pushResponse(answer("done"));
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        std::vector<json> steps;
+        agent.setStepLogger([&steps](const json& step) {
+            if (step.value("kind", "") == "tool") steps.push_back(step);
+        });
+
+        const json result = agent.processQuery("run it");
+        ASSERT_EQ(steps.size(), 1u) << outcome << ": " << result.dump();
+        EXPECT_EQ(steps[0]["ok"], expectedOk) << outcome;
+        ASSERT_FALSE(result["telemetry"]["tool_calls"].empty()) << outcome;
+        EXPECT_EQ(result["telemetry"]["tool_calls"][0]["ok"], expectedOk) << outcome;
+    }
 }
 
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {
