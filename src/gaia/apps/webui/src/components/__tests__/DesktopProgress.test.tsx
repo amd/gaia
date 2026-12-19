@@ -75,3 +75,18 @@ it('holds updates for reading but immediately surfaces a user interruption', () 
         result: 'error: The user is active. Pause until they ask to resume.' }]} />);
     expect(screen.getByRole('status').textContent).toContain('paused');
 });
+
+it('distinguishes live flight work and waiting from completed price comparisons', () => {
+    const live = { ...reads[0], active: true, success: undefined };
+    expect(desktopProgress([{ ...live, detail: 'operation: open, query: Google Flights' }], false)?.label)
+        .toBe('Opening Google Flights');
+    const detail = 'operation: controls, app: Managed Chrome, query: Date grid';
+    expect(desktopProgress([{ ...live, detail }], false)?.label).toBe('Checking flights');
+    for (const data of [{ calendar_status: 'loading' }, { status: 'loading', app: 'app:managedchrome' }]) {
+        const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true, data } as StreamEvent);
+        const row = { ...live, detail, ...updates };
+        expect(desktopProgress([row], false)?.label).toBe('Waiting for prices');
+        expect(stepsSummary([row])).toBe('Calendar prices still loading');
+        expect(desktopProgress([row], true)?.label).toBe('Waiting for your permission');
+    }
+});

@@ -1032,7 +1032,7 @@ export interface AgentStep {
     /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
     needsModel?: 'vision';
     /** Live desktop context without page text, prices or control references. */
-    desktopObservation?: 'grid' | 'prices' | 'search';
+    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending';
 }
 
 /** The text an MCP tool returned, capped by the server. */

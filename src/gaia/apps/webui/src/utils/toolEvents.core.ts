@@ -132,7 +132,8 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     if (event.tool === 'pc_app' && updates.success && event.data && typeof event.data === 'object') {
         const observation = event.data as Record<string, unknown>;
         if (observation.calendar) updates.desktopObservation = 'prices';
-        else if (observation.calendar_status === 'loading') updates.desktopObservation = 'grid';
+        else if (observation.calendar_status === 'loading' || (observation.status === 'loading'
+            && observation.app === 'app:managedchrome')) updates.desktopObservation = 'pending';
         else if (observation.flight_search) updates.desktopObservation = 'search';
     }
     const denied = denial(event);

@@ -59,6 +59,7 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     }
     if (args.operation === 'open' && args.query === 'Google Flights') return 'activity.flightOpen';
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
+    if (step.desktopObservation === 'pending') return 'activity.flightPending';
     const result = step.result ?? '';
     const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result);
@@ -90,7 +91,12 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (urgent) return { label: toolRowText(last, t), urgent };
     const op = desktopOperation(last.detail);
     if (op === '_find') return { label: t('activity.desktopFind'), urgent };
-    const flight = !last.active && last.success === true ? flightSummary(last) : undefined;
+    const context = flightSummary(last);
+    if (last.active && context === 'activity.flightOpen') return { label: t('activity.flightOpening'), urgent };
+    if (last.active && context === 'activity.flightCheck') return { label: t('activity.flightChecking'), urgent };
+    if (last.active && context === 'activity.flightGrid') return { label: t('activity.flightReading'), urgent };
+    const flight = !last.active && last.success === true ? context : undefined;
+    if (flight === 'activity.flightPending') return { label: t('activity.flightWaiting'), urgent };
     if (flight && last.desktopObservation === 'prices') return { label: t('activity.desktopPrices'), urgent };
     const pricedClick = flight === 'activity.flightGrid' && last.result?.includes('"lowest_first"');
     if (flight && !pricedClick && op !== '_controls') return { label: t(flight), urgent };
