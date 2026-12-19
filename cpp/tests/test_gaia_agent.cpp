@@ -2007,11 +2007,19 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
         "Memory in the sidebar.";
     EXPECT_FALSE(GaiaAgent::claimsMemorySave(memoryOff));
     EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(dentistAsk, memoryOff, {}));
-    for (const char* conditional : {"Turn memory on and I'll save it.", "Once you enable memory, I'll remember that.",
-                                    "If you switch memory back on, I'll save it."}) {
+    for (const char* conditional :
+         {"Turn memory on and I'll save it.", "Once you enable memory, I'll remember that.",
+          "If you switch memory back on, I'll save it.", "Once you turn memory on, I'll save it.",
+          "Ask me again after enabling memory and I'll save it."}) {
         EXPECT_FALSE(GaiaAgent::claimsMemorySave(conditional)) << conditional;
     }
-    for (const char* claim : {"Got it, I'll remember that.", "Got it, I'll save that."}) {
+    // Only a future save conditioned on memory coming back is exempt; a past-tense claim never is.
+    for (const char* claim :
+         {"Got it, I'll remember that.", "Got it, I'll save that.",
+          "Got it, I've saved that. If you ever want it changed, just tell me.",
+          "I've saved that; if you want it changed, tell me.", "I've saved it and enabled reminders.",
+          "I'll remember that when you come back.", "Noted, I'll remember that when you next book.",
+          "I've saved it, and once you turn memory on I'll remember more.", "Ask me again and I'll save it."}) {
         EXPECT_TRUE(GaiaAgent::claimsMemorySave(claim)) << claim;
         EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(dentistAsk, claim, {}).value_or(""), unsaved) << claim;
     }
@@ -2070,6 +2078,18 @@ TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
         ASSERT_EQ(bodies.size(), 3u);
         EXPECT_NE(systemMessageText(bodies[2]).find("my dog is called Pixel"), std::string::npos)
             << "the saved statement should be in the next turn's memory block";
+    }
+    {
+        // A save claimed beside "if you want it changed" is still a claim, so GAIA saves the fact itself.
+        const std::string claim = "I've saved that; if you want it changed, tell me.";
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer("my dog is called Pixel"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(r["result"], claim);
+        EXPECT_EQ(r["tool_calls"], 1) << "remember should run for a save the answer claims";
     }
     {
         // A restatement that is mostly the model's own words is not saved; the answer is sent back.

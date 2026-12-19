@@ -6971,15 +6971,22 @@ bool savedAFileNotAMemory(const std::string& answer, const std::vector<GaiaAgent
     return wroteFile && !std::regex_search(answer, memoryWords());
 }
 
+// The past-tense half of memorySaveClaim(): "I've saved", "Saved", "has been noted".
+const char* const kMemoryPastSave =
+    R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:saved|stored|remembered|noted)\b)"
+    R"(|\b(?:is|was|has\s+been|have\s+been)\s+(?:now\s+)?(?:saved|stored|remembered|noted)\b)"
+    R"(|^\W*(?:saved|stored|remembered|noted)\b)"
+    R"(|\b(?:tucked|filed|locked)\s+away\b)"
+    R"(|\bnow\s+(?:in|part\s+of)\s+(?:your|my)\s+memory\b)"
+    R"(|\badded\s+(?:\S+\s+){0,3}?to\s+(?:your|my)\s+memory\b)";
+const std::regex& memoryPastSave() {
+    static const std::regex re(kMemoryPastSave, std::regex::icase);
+    return re;
+}
 // Python's _SAVE_CLAIM (memory.py): a sentence telling the user something was kept in memory.
 const std::regex& memorySaveClaim() {
     static const std::regex re(
-        R"(\bi(?:'ve|\s+have|'ll|\s+will)?\s+(?:now\s+|also\s+)?(?:saved|stored|remembered|noted|save|store|remember|note)\b)"
-        R"(|\b(?:is|was|has\s+been|have\s+been)\s+(?:now\s+)?(?:saved|stored|remembered|noted)\b)"
-        R"(|^\W*(?:saved|stored|remembered|noted)\b)"
-        R"(|\b(?:tucked|filed|locked)\s+away\b)"
-        R"(|\bnow\s+(?:in|part\s+of)\s+(?:your|my)\s+memory\b)"
-        R"(|\badded\s+(?:\S+\s+){0,3}?to\s+(?:your|my)\s+memory\b)",
+        std::string(R"(\bi(?:'ll|\s+will)?\s+(?:now\s+|also\s+)?(?:save|store|remember|note)\b|)") + kMemoryPastSave,
         std::regex::icase);
     return re;
 }
@@ -7025,20 +7032,32 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
 
-// A save promised once the user acts ("ask me again", "turn memory on", "once you ...") saved nothing yet.
-const std::regex& memorySaveOnceUserActs() {
+// Memory coming back on: "turn memory (back) on", "enable memory", "once memory is on".
+const std::regex& memoryBackOn() {
     static const std::regex re(
-        R"(\bask\s+me\s+again\b|\b(?:turn|switch)\s+(?:\S+\s+){0,3}?on\b)"
-        R"(|\benabl(?:e|es|ing)\b|\b(?:if|once|when|after)\s+you\b)",
+        R"(\b(?:turn|switch)\w*\s+(?:your\s+|the\s+)?memory(?:\s+\S+){0,2}?\s+(?:back\s+)?on\b)"
+        R"(|\b(?:turn|switch)\w*\s+(?:back\s+)?on\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:re-?)?enabl\w*\s+(?:your\s+|the\s+)?memory\b|\bmemory\s+(?:is|'s)\s+(?:back\s+)?(?:on|enabled)\b)",
         std::regex::icase);
     return re;
+}
+// "Once you turn memory on, I'll save it" saved nothing yet. "Then ask me again and I'll save it"
+// counts when the answer says to turn memory on. A past-tense claim in the sentence never does.
+bool promisesSaveOnceMemoryIsOn(const std::string& sentence, bool answerTurnsMemoryOn) {
+    static const std::regex futureSave(R"(\bi(?:'ll|\s+will)\s+(?:then\s+|also\s+)?(?:save|store|remember|note)\b)",
+                                       std::regex::icase);
+    static const std::regex askAgain(R"(\bask\s+(?:me\s+)?again\b)", std::regex::icase);
+    if (!std::regex_search(sentence, futureSave) || std::regex_search(sentence, memoryPastSave())) return false;
+    return std::regex_search(sentence, memoryBackOn()) ||
+           (answerTurnsMemoryOn && std::regex_search(sentence, askAgain));
 }
 }  // namespace
 
 bool GaiaAgent::claimsMemorySave(const std::string& answer) {
+    const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
     for (const std::string& sentence : claimSentences(answer)) {
         if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
-            !std::regex_search(sentence, memorySaveOnceUserActs()))
+            !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
             return true;
     }
     return false;
