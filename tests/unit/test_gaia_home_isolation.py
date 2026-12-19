@@ -15,14 +15,15 @@ import pytest
 from gaia import security
 from gaia.config import gaia_home
 from gaia.logger import LOG_FILE_ENV, configure
-from tests.unit.real_home_guard import is_temporary_home
+from tests.unit.real_home_guard import is_temporary_home, protected_gaia_home
 
 # The owning process (the CLI) installs logging; under these unit tests this
 # module does the equivalent so the log-file location can be asserted.
 log_manager = configure()
 
-# Read at collection, before any test can patch the home.
-_REAL_GAIA_HOME = Path.home() / ".gaia"
+# Read at collection, before any test can patch the home. Under a test HOME it
+# is the account's own ``.gaia``; None when that can't be found.
+_REAL_GAIA_HOME = protected_gaia_home()
 
 
 def _under(path: Path, root: Path) -> bool:
@@ -39,7 +40,7 @@ def test_gaia_home_is_not_the_real_one(monkeypatch):
 
 #: A run started with a temporary ``HOME`` has no developer install to protect,
 #: so tests that hold out the *real* ``~/.gaia`` have no real home to hold out.
-_HOME_IS_TEMP = is_temporary_home(Path.home())
+_HOME_IS_TEMP = _REAL_GAIA_HOME is None or is_temporary_home(_REAL_GAIA_HOME.parent)
 
 
 @pytest.mark.skipif(

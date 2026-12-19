@@ -198,7 +198,7 @@ icon: "bug"
     - **`is running but not answering on port …`** — the server answers nothing, or its
       model backends have done no work for over 5 minutes. Check
       `~/.gaia/lemonade/lemond.log`; if it shows no progress, run
-      `gaia lemonade embedded stop`, then start it again.
+      `gaia daemon restart`.
 
     To start over with a fresh copy, run `gaia init --force-reinstall`.
   </Accordion>
@@ -212,7 +212,7 @@ icon: "bug"
     - **`GAIA's Lemonade Server … is running but stuck`** or **`Embedded Lemonade … is
       running but not answering`** — GAIA's own server. Check
       `~/.gaia/lemonade/lemond.log` for what it was doing. If it shows no progress, run
-      `gaia lemonade embedded stop`, then start it again (or run `gaia init`).
+      `gaia daemon restart` (or run `gaia init`).
     - **`… is stuck rather than loading a model`** — the Lemonade you installed. Restart
       it with the command the error names, then retry.
 
@@ -710,11 +710,7 @@ error. To run the chat model in the cloud instead, see
     Memory and document search keep working on the CPU, but indexing is slower and keeps several CPU cores busy. GAIA saves the CPU choice in Lemonade, so Lemonade's own later loads of the embedding model use the CPU too. Each time GAIA starts, it tries the GPU again and saves it back if the load works, so after a driver update you only need to restart GAIA. To retry without waiting, restart GAIA's server:
 
     ```bash
-    gaia lemonade embedded stop
-    ```
-
-    ```bash
-    gaia lemonade embedded start
+    gaia daemon restart
     ```
 
     The first GPU failure seen was llama.cpp's Vulkan cooperative-matrix path crashing on AMD Radeon GPUs ([#1831](https://github.com/amd/gaia/issues/1831)). Starting Lemonade with `GGML_VK_DISABLE_COOPMAT=1` also avoids that crash, but it slows prompt processing for every model: Qwen3 30B A3B on a Radeon 8060S drops from about 1,290 to 680 tokens/s. Generation speed is unchanged.

@@ -54,6 +54,9 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "pause_automation": "Pausing automation",
     "resume_automation": "Resuming automation",
     "remove_automation": "Removing automation",
+    # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
+    # words when it can, so this only names the wrapper itself.
+    "call_tool": "Running a found tool",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).

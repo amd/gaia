@@ -668,12 +668,16 @@ def resolve_default_vision_model(chat_model: Optional[str] = None) -> Optional[s
     cloud = current.startswith("claude-") or bool(
         cloud_model_provider(current) or is_cloud_model(current)
     )
+    chosen = config.vision_model
     # The catalog only changes the answer for an -FLM id, so only that asks it.
     if not cloud and runs_on_npu(current):
         if not is_cloud_model_with_catalog(current):
-            return current if current in VISION_CHAT_MODELS else None
+            if current in VISION_CHAT_MODELS or (
+                chosen and _model_ids_match(chosen, current)
+            ):
+                return current
+            return None
         cloud = True
-    chosen = config.vision_model
     if chosen:
         return chosen
     if cloud:
@@ -1680,7 +1684,7 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
     holds, which Lemonade unloads first. Without the second, switching between
     a model's NPU and GPU builds is sized against the build being left.
     """
-    from gaia.llm.model_fit import FreeMemory
+    import dataclasses
 
     back = 0.0
     for name, ctx in resident.items():
@@ -1703,7 +1707,12 @@ def _with_own_memory(free, resident, requirement: "ModelRequirement"):
             back += _footprint_gb(leaving, resident[name] or leaving.min_ctx_size)
     if not back:
         return free
-    return FreeMemory(free.free_gb + back, free.limit_gb + back)
+    return dataclasses.replace(
+        free,
+        free_gb=free.free_gb + back,
+        limit_gb=free.limit_gb + back,
+        gpu_in_use_gb=max(0.0, free.gpu_in_use_gb - back),
+    )
 
 
 def free_memory_verdict(url: str, requirement: "ModelRequirement", window: int):
@@ -1731,6 +1740,7 @@ def _verdict_for(free, resident, requirement: "ModelRequirement", window: int):
         kv_cache_gb(requirement.kv_bytes_per_token, window)
         + requirement.engine_extra_gb,
         free.limit_gb,
+        free.gpu_in_use_gb,
     )
 
 

@@ -203,6 +203,19 @@ public:
     /// Return names of all currently enabled tools (in registration order).
     std::vector<std::string> enabledTools() const;
 
+    /// Hold a tool back from the sent tool list without disabling it: it stays
+    /// searchable and runnable (call_tool reaches it), but its schema is not
+    /// sent. False when the tool is not registered.
+    bool setListed(const std::string& name, bool listed);
+
+    /// Whether a tool is in the sent tool list. False when not registered.
+    bool isListed(const std::string& name) const;
+
+    /// Run the tool `call_tool` names, through every check executeTool
+    /// applies. The stopgap that lets a held-back tool run without changing
+    /// the sent list mid-run, which would break prompt caching.
+    json callHeldBackTool(const std::string& name, const json& args);
+
     // ---- Security configuration ----
 
     /// Set the confirmation callback used when a tool's policy is CONFIRM.

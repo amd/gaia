@@ -2843,14 +2843,40 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
             if (!resolvedName.empty()) tool = tools_.findTool(resolvedName);
         }
     }
-    const std::string& recordedName = resolvedName.empty() ? toolName : resolvedName;
+    // A call through call_tool runs a held-back tool by name. Every name-keyed
+    // check below (privacy recording, redaction, the host's tool runner) must
+    // see that tool, not the wrapper, or a private read through call_tool would
+    // never be noted and a folder-using tool would skip the folder lock.
+    std::string unwrappedName;
+    json unwrappedArgs;
+    bool unwrapped = false;
+    if (resolvedName == "call_tool" && !deepArgs && rawToolArgs.is_object() &&
+        rawToolArgs.contains("name") && rawToolArgs["name"].is_string() && rawToolArgs.contains("arguments") &&
+        rawToolArgs["arguments"].is_object()) {
+        unwrappedName = tools_.resolveName(rawToolArgs["name"].get<std::string>());
+        if (unwrappedName.empty()) unwrappedName = rawToolArgs["name"].get<std::string>();
+        if (const ToolInfo* inner = tools_.findTool(unwrappedName)) {
+            unwrapped = true;
+            unwrappedArgs = rawToolArgs["arguments"];
+            tool = inner;
+        }
+    }
+    const std::string recordedName =
+        unwrapped ? unwrappedName : (resolvedName.empty() ? toolName : resolvedName);
     const int limitSec = turnDeadline_ ? config().timeLimitSec : 0;
     json limited;
     if (!deepArgs) {
-        limited = withinTimeLimit(recordedName, rawToolArgs, turnDeadline_, closingReserveSec(limitSec) + 5.0,
-                                  turnClock());
+        if (unwrapped) {
+            limited = rawToolArgs;
+            limited["arguments"] = withinTimeLimit(unwrappedName, unwrappedArgs, turnDeadline_,
+                                                   closingReserveSec(limitSec) + 5.0, turnClock());
+        } else {
+            limited = withinTimeLimit(recordedName, rawToolArgs, turnDeadline_,
+                                      closingReserveSec(limitSec) + 5.0, turnClock());
+        }
     }
     const json& toolArgs = deepArgs ? rawToolArgs : limited;
+    const json& recordedArgs = unwrapped ? limited["arguments"] : toolArgs;
 
     auto startedOnDisk = std::filesystem::file_time_type::clock::now();
     double wall = 0.0;
@@ -2887,8 +2913,8 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     if (result.is_object() && result.contains("cancelled") && result["cancelled"] == true) nameBudgetStop(result);
     // Masked here, before the console, the step log and the model read it.
     result = redactToolResult(recordedName, std::move(result));
-    onToolResult(recordedName, toolArgs, result);
-    stampFileSource(toolArgs, callId);
+    onToolResult(recordedName, recordedArgs, result);
+    stampFileSource(recordedArgs, callId);
     std::string output = result.is_string() ? result.get<std::string>()
                                             : result.dump(-1, ' ', false, json::error_handler_t::replace);
     // A long result keeps its head and its tail: a test runner's summary is at the end.
@@ -2912,7 +2938,7 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
         }
         return true;
     }();
-    turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : toolArgs,
+    turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : recordedArgs,
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
                               executed, failure.value_or("")});

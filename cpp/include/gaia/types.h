@@ -307,6 +307,10 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    // false = held back from the sent tool list, so it costs prompt room only
+    // when a run picks it into the starting set or reaches it through
+    // call_tool. Still searchable, still runnable, still permission-checked.
+    bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
