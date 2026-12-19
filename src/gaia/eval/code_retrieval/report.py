@@ -79,6 +79,21 @@ def _quality(q: Dict[str, Any]) -> List[str]:
             f"{r['index']['seconds']} ({r['index']['files_reparsed']}) |"
         )
     out += ["", "</details>"]
+    if q.get("size_checks"):
+        out += [
+            "",
+            "Repository size gate (one representative per repo, chosen as the "
+            "lexicographically smallest candidate issue ID):",
+            "",
+            "| Repo | Representative issue | Base commit | Chunks | Limit | Size s |",
+            "|---|---|---|---:|---:|---:|",
+        ]
+        out.extend(
+            f"| {check['repo']} | `{check['representative_id']}` | "
+            f"`{check['base_commit']}` | {check['chunks']:,} | {check['limit']:,} | "
+            f"{check['seconds']:.2f} |"
+            for check in q["size_checks"]
+        )
     if q["excluded"]:
         repos = sorted({e["repo"] for e in q["excluded"]})
         out += [
