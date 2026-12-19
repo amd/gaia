@@ -1170,13 +1170,17 @@ describe("Browsing history import, search, and clearing", () => {
       "https://sqlite.org/",
       "https://developer.mozilla.org/",
     ]);
-    expect(recentStore.save).toHaveBeenCalled();
+    // Imported history stays out of the plain-text recent-pages file.
+    expect(recentStore.save).toHaveBeenLastCalledWith(new Map());
     expect(publish).toHaveBeenCalled();
 
     host.setView("chat-existing", true);
     host.remember("chat-existing", "https://custom.local/", "Custom");
     await host.importChromeLogins([], "Default", { includeHistory: true });
     expect(host.state().recent).toEqual([{ url: "https://custom.local/", title: "Custom" }]);
+    expect(recentStore.save).toHaveBeenLastCalledWith(
+      new Map([["chat-existing", [{ url: "https://custom.local/", title: "Custom" }]]])
+    );
   });
 
   test("PaneHost.searchHistory ranks hostname prefix > hostname contains > URL/title and clearBrowsingData clears history", async () => {

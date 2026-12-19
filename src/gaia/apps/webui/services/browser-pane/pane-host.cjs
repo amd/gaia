@@ -526,6 +526,8 @@ class PaneHost {
     /** Each chat's recent pages, the chat visited last at the end. */
     /** @type {Map<ChatKey, RecentPage[]>} */
     this.recent = deps.recentStore.load();
+    /** Recent pages seeded from imported history: shown, but never written to the plain-text recent file. */
+    this.seededRecent = new WeakSet();
     const loadedHistory = this.deps.historyStore.load();
     /** Imported browsing history entries used for address bar suggestions. */
     /** @type {HistoryEntry[]} */
@@ -654,7 +656,7 @@ class PaneHost {
     for (const tab of this.chatTabs(sessionId)) this.dropTab(tab);
     this.activeByChat.delete(sessionId);
     this.recency = this.recency.filter((c) => c !== sessionId);
-    if (this.recent.delete(sessionId)) this.deps.recentStore.save(this.recent);
+    if (this.recent.delete(sessionId)) this.saveRecent();
     this.syncViews();
     this.publish();
   }
@@ -850,12 +852,23 @@ class PaneHost {
     await this.applyViewport(tab);
   }
 
+  /** Writes recent pages to disk, leaving out those seeded from imported history (kept encrypted in the history store). */
+  saveRecent() {
+    /** @type {Map<ChatKey, RecentPage[]>} */
+    const kept = new Map();
+    for (const [chat, list] of this.recent) {
+      const own = list.filter((page) => !this.seededRecent.has(page));
+      if (own.length > 0) kept.set(chat, own);
+    }
+    this.deps.recentStore.save(kept);
+  }
+
   /** Clears the pane's cookies, storage, cache, tab histories, recent pages, and imported history. Nothing outside the pane. */
   async clearBrowsingData() {
     const ses = this.deps.session;
     await Promise.all([ses.clearStorageData(), ses.clearCache(), ses.clearAuthCache()]);
     this.recent.clear();
-    this.deps.recentStore.save(this.recent);
+    this.saveRecent();
     this.importedHistory = [];
     this.deps.historyStore.save([]);
     this.importStatus = defaultImportStatus();
@@ -1005,9 +1018,10 @@ class PaneHost {
         const seeded = seedRecentFromHistory(importedEntries, SEED_RECENT_LIMIT);
         if (seeded.length > 0) {
           this.recent.delete(this.shown);
+          for (const page of seeded) this.seededRecent.add(page);
           this.recent.set(this.shown, seeded);
           for (const old of [...this.recent.keys()].slice(0, -RECENT_CHATS)) this.recent.delete(old);
-          this.deps.recentStore.save(this.recent);
+          this.saveRecent();
           seededRecents = true;
         }
       }
@@ -2550,7 +2564,7 @@ class PaneHost {
     this.recent.delete(chat);
     this.recent.set(chat, [{ url, title: title || url }, ...rest].slice(0, RECENT_LIMIT));
     for (const old of [...this.recent.keys()].slice(0, -RECENT_CHATS)) this.recent.delete(old);
-    this.deps.recentStore.save(this.recent);
+    this.saveRecent();
   }
 
   /** Called by the policy when a page asked for a permission it was refused. */
