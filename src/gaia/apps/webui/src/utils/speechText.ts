@@ -12,6 +12,18 @@ import { stripInlineLinks } from './inlineLinks';
 export const FIRST_PIECE_CHARS = 180;
 export const PIECE_CHARS = 600;
 
+// Some voices pronounce "$58" as "dollar fifty-eight", which sounds like $1.58.
+// Only expand standalone whole amounts. Keep fractions and scaled figures intact.
+function spokenDollars(text: string): string {
+    return text.replace(/\$(?:\d{1,3}(?:,\d{3})+|\d+)/g, (match, at: number) => {
+        const next = at + match.length;
+        if (at && /[\w$]/.test(text[at - 1])) return match;
+        if (/^(?:[\w$]|[.,]\d|\s+(?:million|billion|trillion|thousand|dollars?)\b)/i.test(text.slice(next))) return match;
+        const amount = match.slice(1).replace(/,/g, '');
+        return amount === '1' ? '1 dollar' : amount + ' dollars';
+    });
+}
+
 /**
  * The words of a markdown reply, as a person would read them aloud.
  *
@@ -34,7 +46,7 @@ export function speakableText(markdown: string): string {
         // Underscores mark emphasis only outside a word, never in snake_case.
         .replace(/(?<!\w)(__|_)(\S(?:[\s\S]*?\S)??)\1(?!\w)/g, '$2')
         .split('\n')
-        .map((line) => line.trim())
+        .map((line) => spokenDollars(line.trim()))
         .filter(Boolean)
         .join('\n')
         .trim();

@@ -2,6 +2,16 @@
  "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
  "cases": [
   {
+   "id": "whole dollar fares are unambiguous",
+   "markdown": "**$58** round trip, $1 extra. $1,200 total.",
+   "speech": "58 dollars round trip, 1 dollar extra. 1200 dollars total."
+  },
+  {
+   "id": "keep fractional and scaled amounts intact",
+   "markdown": "$1.58, $2,50, $7 million, $25K, US$58, $42 dollars.",
+   "speech": "$1.58, $2,50, $7 million, $25K, US$58, $42 dollars."
+  },
+  {
    "id": "mixed reply",
    "markdown": "## Results\n\nSee **the report** at [our docs](https://amd-gaia.ai/docs) or https://example.com/x.\n\n```python\nprint(\"hello\")\n```\n\n- first `item`\n1. second item\n> quoted\n![chart](chart.png)",
    "speech": "Results\nSee the report at our docs or\nfirst item\nsecond item\nquoted"
