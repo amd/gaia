@@ -153,6 +153,20 @@ describe('models by job: reading images', () => {
         expect(fact('Reading images')).toHaveTextContent(GEMMA.name);
     });
 
+    it('offers no experimental model for reading images unless experimental backends are on', () => {
+        const loom = entry({ id: 'Qwen4-35B-A3B-Loom', name: 'Qwen4 35B A3B on Loom', recipe: 'loom', experimental: true, downloaded: true, size_gb: 0, reads_images: true });
+        const catalog = [QWEN_READS, GEMMA_CHAT, GPT_OSS, EMBED, loom];
+        const off = render(<Harness plan={plan(catalog)} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        expect(vision(/Gemma-4-E4B-it/)).toBeChecked();
+        expect(job('Reading images').queryByRole('radio', { name: /on Loom/ })).not.toBeInTheDocument();
+        off.unmount();
+
+        render(<Harness plan={plan(catalog, { experimental_backends: true })} />);
+        fireEvent.click(chat(/gpt-oss 20B/));
+        expect(vision(/on Loom/)).not.toBeChecked();
+    });
+
     it("says untested, not can't read images, for a chat model Lemonade labels vision, and offers it only with untested backends on", () => {
         const loom = entry({ id: 'my-vision', name: 'My vision model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true, vision_label: true });
         const off = render(<Harness plan={plan([loom, GEMMA_CHAT, EMBED])} />);

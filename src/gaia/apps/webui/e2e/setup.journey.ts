@@ -255,7 +255,7 @@ test('Skip for now on Reading images skips its test, and an untested engine is n
     await expect(row(UNTESTED_CHAT_MODEL).getByRole('radio')).toBeChecked();
     await shot('models-offered');
     await expect.soft(page.locator(`[title="${LOOM}"]`), 'a chat model on an engine GAIA has not tested').toHaveCount(0);
-    const tested = page.locator('li.mc-row', { has: page.locator(`[title="${TESTED_LOOM}"]`) });
+    const tested = row(TESTED_LOOM);
     await expect.soft(tested, 'the Loom model GAIA has tested').toHaveCount(1);
     await expect.soft(tested.locator('.mc-chip.is-untested-backend')).toHaveCount(0);
 
