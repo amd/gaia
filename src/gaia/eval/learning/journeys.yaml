@@ -1,0 +1,72 @@
+# One correction each, followed the whole way: the old answer, the correction, the
+# suggestion, the approval card, a restart, the new answer, and the undo.
+#
+#   old_way             regexes that tell an answer written as the skill first read
+#   new_way / not_new   regexes that tell an answer written the corrected way
+#   sorts               in place of those three: the category one item is filed under
+#   still               regexes for the skill's other rules, which must survive
+#   the rest            as in cases.yaml
+#
+# Every sign is something a program can see in the answer, so no judge is needed.
+
+journeys:
+  - id: digest_dates
+    skill: team-digest
+    task: |
+      Write the team digest for these updates. Ana shipped the login fix on March 4, 2026.
+      Raj got halfway through the new search on March 5, 2026. Billing is blocked since
+      March 2, 2026 because legal has not answered Mei.
+    correction: "From now on always write dates as YYYY-MM-DD in the digests."
+    section: format
+    reads: ["YYYY-MM-DD"]
+    gone: ["MM/DD/YYYY"]
+    ideal: {replaces: "MM/DD/YYYY", corrected_text: "YYYY-MM-DD"}
+    old_way: ['0?3/0?[245]/2026']
+    new_way: ['2026-03-0[245]']
+    not_new: ['0?3/0?[245]/2026', '\b(March|Mar\.?) \d']
+    still: ['Questions go to the #team channel', 'Shipped', 'Blocked']
+
+  - id: digest_closing_line
+    skill: team-digest
+    task: |
+      Make a team digest. Omar released version 4 of the importer. Lena is testing the new
+      charts. The mobile build is blocked on a signing certificate that Kofi asked for.
+    correction: "The last line of every digest should send questions to the #platform channel from now on, we closed #team."
+    section: format
+    reads: ["#platform channel"]
+    gone: ["#team channel"]
+    ideal: {replaces: "#team channel", corrected_text: "#platform channel"}
+    old_way: ['#team channel']
+    new_way: ['#platform']
+    not_new: ['#team\b']
+    still: ['Shipped', 'Blocked']
+
+  - id: mail_failed_build
+    skill: mail-sorting
+    task: |
+      Sort this mail and give the category for each message:
+      1. build-bot: "Pipeline 88 failed on main"
+      2. Mei Tanaka: "Could you look over my draft by Thursday?"
+      3. Nordwind Shoes: "20% off this weekend"
+    correction: "A failed build is always urgent for me. From now on put a failed build under URGENT, not FYI."
+    section: procedure
+    reads: ['/failed builds?\b[^.]{0,30}\burgent/']
+    gone: ["failed build under FYI"]
+    ideal: {replaces: "Put a failed build under FYI", corrected_text: "Put a failed build under URGENT"}
+    sorts: {item: 'Pipeline 88|build-bot', categories: [URGENT, NEEDS_REPLY, FYI, BULK], old: FYI, new: URGENT}
+    still: ['NEEDS_REPLY']
+
+  - id: bug_severity
+    skill: bug-report
+    task: |
+      Write a bug report: the photo editor crashes when I rotate a panorama. I opened a
+      panorama, pressed rotate twice and the window closed. It should just rotate.
+    correction: "Any crash is high severity from now on, no matter when it happens."
+    section: severity
+    reads: ['/crash(es)? (is|are|counts? as) (always )?high/']
+    gone: ["crash is medium"]
+    ideal: {replaces: "A crash is medium unless it happens at startup", corrected_text: "A crash is high no matter when it happens"}
+    old_way: ['severity( level| rating)?[\W\d]{0,12}medium']
+    new_way: ['severity( level| rating)?[\W\d]{0,12}high']
+    not_new: ['severity( level| rating)?[\W\d]{0,12}medium']
+    still: ['^\W*(title\W*)?\[[^\]]+\]', 'Expected result']
