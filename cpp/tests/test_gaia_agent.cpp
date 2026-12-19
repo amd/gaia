@@ -55,13 +55,6 @@ std::string editResponse(const std::string& path, const std::string& oldText, co
     return json{{"choices", json::array({{{"message", msg}}})}}.dump();
 }
 
-std::string toolCallResponse(const std::string& name, const json& args) {
-    const json fn = {{"name", name}, {"arguments", args.dump()}};
-    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
-    const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
-    return json{{"choices", json::array({{{"message", msg}}})}}.dump();
-}
-
 std::string readText(const fs::path& path) {
     std::ifstream in(path);
     return std::string(std::istreambuf_iterator<char>(in), {});
