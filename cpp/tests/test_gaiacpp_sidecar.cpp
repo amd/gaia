@@ -6888,14 +6888,17 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             R"({"operation":"controls","query":"Scroll"})";
         resolved["turns"][0][2]["content"] =
             json{{"app", managed ? "app:managedchrome" : "app:calculator"}, {"status", "loading"}}.dump();
-        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "Date"}}));
-        mock().pushResponse(answerReply("Checked."));
-        Turn follow(port_, queryBody(managed ? "resolved-managed" : "resolved-other",
-            "If the grid is stuck, change the departure date and compare the actual flight listings.", resolved));
-        ASSERT_TRUE(follow.waitDone()) << follow.describe();
-        ASSERT_EQ(follow.status(), 200);
-        EXPECT_EQ(modelRequests().back().dump().find("Use the app: address") == std::string::npos, managed)
-            << follow.describe();
+        for (const std::string label : {"Date", "Scroll"}) {
+            mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", label}}));
+            mock().pushResponse(answerReply("Checked."));
+            Turn follow(port_, queryBody((managed ? "resolved-managed-" : "resolved-other-") + label,
+                "If the grid is stuck, change the departure date and compare the actual flight listings.", resolved));
+            ASSERT_TRUE(follow.waitDone()) << follow.describe();
+            ASSERT_EQ(follow.status(), 200);
+            const auto prompt = modelRequests().back().dump();
+            EXPECT_EQ(prompt.find("Continue in app:managedchrome") != std::string::npos, managed);
+            EXPECT_EQ(prompt.find("Use the app: address") == std::string::npos, managed) << follow.describe();
+        }
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "calendar"}}));
         mock().pushResponse(answerReply("Checked."));
         Turn calendar(port_, queryBody(managed ? "calendar-managed" : "calendar-other",

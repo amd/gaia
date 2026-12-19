@@ -314,6 +314,7 @@ const messages: Messages = {
     'composer.cancelVoice': 'إلغاء الإملاء',
     'composer.micError': 'تعذر التسجيل. تحقق من إذن الميكروفون.',
     'composer.listening': 'جارٍ الاستماع…',
+    'composer.dictationLimit': 'توقف التسجيل بعد دقيقة. راجع الجملة الأخيرة قبل الإرسال.',
     'composer.waitingMic': 'بانتظار الميكروفون…',
     'composer.recognizing': 'جارٍ النسخ محليًا…',
     'composer.attach': 'إرفاق ملفات',

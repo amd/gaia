@@ -298,6 +298,7 @@ const messages: Messages = {
     'composer.cancelVoice': 'Cancelar dictado',
     'composer.micError': 'No se pudo grabar. Revisa el acceso al micrófono.',
     'composer.listening': 'Escuchando…',
+    'composer.dictationLimit': 'La grabación se detuvo al minuto. Revisa la última frase antes de enviar.',
     'composer.waitingMic': 'Esperando el micrófono…',
     'composer.recognizing': 'Transcribiendo localmente…',
     'composer.attach': 'Adjuntar archivos',

@@ -315,6 +315,7 @@ export const enMessages = {
     'composer.cancelVoice': 'Cancel dictation',
     'composer.micError': 'Could not record audio. Check microphone access.',
     'composer.listening': 'Listening…',
+    'composer.dictationLimit': 'Recording stopped at 1 minute. Check the last sentence before sending.',
     'composer.waitingMic': 'Waiting for microphone…',
     'composer.recognizing': 'Transcribing locally…',
     'composer.attach': 'Attach files',

@@ -199,6 +199,41 @@
     cursor: default;
 }
 
+.composer-icon-btn.dictation-control[aria-pressed="true"] {
+    width: auto;
+    padding-inline: 9px;
+    gap: 6px;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--danger) 10%, var(--bg-input));
+    color: var(--text-primary);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.dictation-control[aria-pressed="true"] svg { color: var(--danger); }
+.dictation-status { color: var(--text-secondary); font-size: 12px; }
+
+@container composer-row (max-width: 680px) {
+    .dictation-status {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        overflow: hidden;
+        clip-path: inset(50%);
+    }
+}
+
+/* Give a long warning its own line, leaving the draft and Send visible. */
+.composer-row:has(.dictation-alert) { flex-wrap: wrap; }
+.composer-row-left:has(.dictation-alert) { display: contents; }
+.dictation-alert {
+    order: -1;
+    flex: 0 0 100%;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    color: var(--danger);
+}
+
 .composer-send {
     display: inline-flex;
     align-items: center;

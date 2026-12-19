@@ -862,7 +862,7 @@ void GaiaAgent::registerTools() {
                 const bool listing = target.empty() && request.find("grid") != std::string::npos &&
                     request.find("flight") != std::string::npos &&
                     (label == "date" || label == "departure" || label == "return" || label == "arrow" ||
-                     label == "cancel" || label == "flight_search");
+                     label == "cancel" || label == "flight_search" || label == "scroll");
                 if (desktopLookup_ && (alias || grid || cancel || scroll || listing) &&
                     (target.empty() || target == "Managed Chrome" || target == "app:managedchrome") &&
                     options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history())) {
@@ -1893,11 +1893,17 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Never say you saved, remembered or noted something unless remember succeeded in this reply: call it first, then say so, however short the reply.
 )";
     if (desktopLookup_) {
-        const bool flights = detail::lowerAscii(turnRequest()).find("google flights") != std::string::npos;
+        const auto request = detail::lowerAscii(turnRequest());
+        const bool flights = request.find("google flights") != std::string::npos;
+        const bool followGrid = !flights && request.find("grid") != std::string::npos &&
+            request.find("listing") != std::string::npos &&
+            !requestedFlightRefresh(turnRequest()) && !gridViewOnly(turnRequest()) &&
+            previousManagedWindow(history());
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
                 "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
+                followGrid ? "\nContinue in app:managedchrome. First read the current grid with pc_app controls, query Scroll. Do not launch Chrome again. If the user requested a listing comparison when prices are pending, use the returned Cancel reference." :
                 flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
@@ -2497,10 +2503,13 @@ std::string GaiaAgent::completedToolAnswer() const {
         read["app"] = "app:managedchrome";
         return pendingGridAnswer(read, json::parse(last.output, nullptr, false), false);
     }
-    if (last.args.value("app", "") != "app:managedchrome") return {};
-    if (last.args.value("operation", "") == "click" &&
+    // The worker resolves Chrome to the dedicated window during a managed
+    // search. Only its verified listing pair can complete the comparison.
+    const auto app = last.args.value("app", "");
+    if ((app == "app:managedchrome" || app == "app:chrome") && last.args.value("operation", "") == "click" &&
         last.args.value("control", "").rfind("Departure ", 0) == 0)
         return comparedListingAnswer(turnRequest(), json::parse(last.output, nullptr, false));
+    if (app != "app:managedchrome") return {};
     if (last.args.value("operation", "") == "controls") {
         if (turnToolCalls().size() != 1 || !existingGridPrices(turnRequest())) return {};
     } else if (!gridViewOnly(turnRequest())) return {};

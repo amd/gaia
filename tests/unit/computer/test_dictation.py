@@ -28,9 +28,17 @@ def post(monkeypatch):
         )
 
 
-@pytest.mark.parametrize("size,status", [(0, 400), (6401, 400), (640002, 413)])
+@pytest.mark.parametrize("size,status", [(0, 400), (6401, 400), (1920002, 413)])
 def test_invalid_audio(post, size, status):
     assert post(bytes(size)).status_code == status
+
+
+def test_full_minute_keeps_final_instruction(monkeypatch, post):
+    transcribe = Mock(return_value="Don't book anything.")
+    monkeypatch.setattr(speech, "_dictate", transcribe)
+    pcm = bytes(60 * 16000 * 2 - 2) + b"\x01\x02"
+    assert post(pcm).json() == {"text": "Don't book anything."}
+    transcribe.assert_called_once_with(pcm)
 
 
 def test_local_transcript_and_cleanup(monkeypatch, post):

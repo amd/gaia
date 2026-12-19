@@ -263,13 +263,13 @@ def _prepare_spoken_reply() -> None:
 async def dictate(
     request: Request, background_tasks: BackgroundTasks
 ) -> Dict[str, str]:
-    """Accept up to 20 seconds of 16 kHz mono signed little-endian PCM."""
+    """Accept up to one minute of 16 kHz mono signed little-endian PCM."""
     if request.headers.get("content-type") != "audio/pcm":
         raise HTTPException(415, "Expected raw PCM audio.")
     pcm = bytearray()
     async for chunk in request.stream():
-        if len(pcm) + len(chunk) > 640000:
-            raise HTTPException(413, "Dictation is limited to 20 seconds.")
+        if len(pcm) + len(chunk) > 60 * 16000 * 2:
+            raise HTTPException(413, "Dictation is limited to 60 seconds.")
         pcm.extend(chunk)
     if len(pcm) < 6400 or len(pcm) % 2:
         raise HTTPException(400, "Incomplete voice command.")

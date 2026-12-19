@@ -9,7 +9,7 @@ import { dictate } from '../../services/speechApi';
 vi.mock('../../services/speechApi', () => ({ dictate: vi.fn() }));
 vi.mock('../../stores/readAloudStore', () => ({ useReadAloudStore: { getState: () => ({ stop: vi.fn() }) } }));
 
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 function setup() {
     const stop = vi.fn();
@@ -27,7 +27,28 @@ function setup() {
 
 it('limits input and clips loud audio', () => {
     expect([...toPcm(new Float32Array([-2, 0, 2]))]).toEqual([-32767, 0, 32767]);
-    expect(toPcm(new Float32Array(400000))).toHaveLength(320000);
+    expect(toPcm(new Float32Array(400000))).toHaveLength(400000);
+    expect(toPcm(new Float32Array(960001))).toHaveLength(960000);
+});
+
+it('keeps recording past 20 seconds and flags the draft at the one-minute limit', async () => {
+    vi.useFakeTimers();
+    const { stop } = setup();
+    vi.stubGlobal('OfflineAudioContext', class {
+        async decodeAudioData() { return { getChannelData: () => new Float32Array(960000) }; }
+    });
+    vi.stubGlobal('Blob', class { async arrayBuffer() { return new ArrayBuffer(2); } });
+    vi.mocked(dictate).mockResolvedValueOnce("Don't book anything.");
+    const onText = vi.fn();
+    render(<DictationButton onText={onText} />);
+    await act(async () => { fireEvent.click(screen.getByRole('button')); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(23000); });
+    expect(screen.getByText('0:37')).toBeTruthy();
+    expect(stop).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(37000); });
+    expect(stop).toHaveBeenCalled();
+    expect(onText).toHaveBeenCalledWith("Don't book anything.");
+    expect(screen.getByRole('alert').textContent).toContain('Check');
 });
 
 it('releases a microphone that opens after leaving the chat', async () => {

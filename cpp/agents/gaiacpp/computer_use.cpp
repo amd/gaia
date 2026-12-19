@@ -127,7 +127,7 @@ std::string comparedListingAnswer(const std::string& request, const json& result
     static const std::regex question(R"(\b(cheaper|less expensive|costs? less)\b)");
     static const std::regex more(R"(\b(then|also|after|nonstop|direct|bags?|baggage|airlines?|times?|hours?|nights?|save|write|send|schedule|restore|reset|reopen|switch back|change back|leave|select|choose|book(?! anything))\b)");
     if (!std::regex_search(text, question) || std::regex_search(text, more)) return {};
-    static const std::regex date(R"(\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) +([0-3]?\d)\b)");
+    static const std::regex date(R"(\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) +([0-3]?\d)(?:st|nd|rd|th)?\b)");
     std::vector<std::string> named;
     for (std::sregex_iterator it(text.begin(), text.end(), date), end; it != end; ++it)
         named.push_back(it->str(1).substr(0, 3) + " " + std::to_string(std::stoi(it->str(2))));
@@ -340,6 +340,23 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
             ? "Report both visible_date_ranges now. The date headings are verified. Only prices are pending. No more tools."
             : "Grid open. No fares visible after waiting. Answer now. No more tools.";
         return true;
+    }
+    // A loading grid hides the date arrows. For an explicit listing
+    // comparison the existing Cancel reference is the useful next step.
+    if (!gridOnly && !lookupOnly && args.value("operation", "") == "controls" &&
+        result.value("app", "") == "app:managedchrome" && result.value("status", "") == "loading" &&
+        !result.contains("calendar") && result.contains("results") && result.at("results").is_array()) {
+        const auto text = detail::lowerAscii(request);
+        if (text.find("compare") != std::string::npos && text.find("listing") != std::string::npos &&
+            text.find("grid") != std::string::npos && text.find("scroll") == std::string::npos) {
+            for (const auto& row : result.at("results")) {
+                if (!row.contains("address") || !row.at("address").is_string() ||
+                    row.at("address").get_ref<const std::string&>().rfind("Cancel [", 0) != 0) continue;
+                result["note"] = "No grid fares. To compare listings, click the returned Cancel reference now. "
+                                 "Date arrows and individual listings are hidden until the grid closes.";
+                break;
+            }
+        }
     }
     // Keep the answer format beside the live data. Earlier chat turns can
     // contain long explanations and prices for different constraints.

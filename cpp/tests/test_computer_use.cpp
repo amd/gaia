@@ -516,6 +516,8 @@ TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
     json result = {{"confirmed", true}, {"compared_listings", json::array({
         fare("2027-01-23", 111), fare("2027-01-22", 58)})}};
     const auto answer = comparedListingAnswer(ask, result);
+    EXPECT_EQ(comparedListingAnswer("Is it cheaper to fly Friday, January 22nd, or Saturday, January 23rd, "
+                                    "coming back January 28th either way? Don't book anything.", result), answer);
     EXPECT_EQ(answer, "Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. "
                       "Both round-trip listings return Jan 28.");
     auto& rows = result["compared_listings"];
@@ -532,6 +534,17 @@ TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
     rows[1] = fare("2027-01-23", 111);
     result["confirmed"] = false;
     EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+}
+
+TEST(ComputerUseAgentTest, PendingGridExplainsHowToReachRequestedListings) {
+    const json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
+    json page = {{"app", "app:managedchrome"}, {"status", "loading"},
+                 {"results", json::array({{{"address", "Cancel [0123456789ab]"}}})}};
+    filterDesktopObservation(read, page, false, false, "Scroll the grid to compare listings.");
+    EXPECT_FALSE(page.contains("note"));
+    filterDesktopObservation(read, page, false, false, "If the grid stalls, compare flight listings.");
+    EXPECT_NE(page.at("note").get<std::string>().find("Cancel"), std::string::npos);
+    EXPECT_EQ(page.at("results")[0]["address"], "Cancel [0123456789ab]");
 }
 
 TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {

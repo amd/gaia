@@ -299,6 +299,7 @@ const messages: Messages = {
     'composer.cancelVoice': 'Diktat abbrechen',
     'composer.micError': 'Mikrofonzugriff prüfen. Aufnahme fehlgeschlagen.',
     'composer.listening': 'Höre zu…',
+    'composer.dictationLimit': 'Die Aufnahme endete nach einer Minute. Prüfe den letzten Satz vor dem Senden.',
     'composer.waitingMic': 'Warte auf Mikrofon…',
     'composer.recognizing': 'Lokale Transkription…',
     'composer.attach': 'Dateien anhängen',
