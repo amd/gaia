@@ -4084,6 +4084,35 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
            "answer again.";
 }
 
+static bool observedFareGrid(const json& page) {
+    if (!page.is_object() || !page.contains("calendar") || page.contains("calendar_status")) return false;
+    const auto& grid = page.at("calendar");
+    return grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
+           !grid.at("lowest_first").empty() && grid.contains("visible_pairs") &&
+           grid.at("visible_pairs") == grid.at("lowest_first").size();
+}
+
+bool GaiaAgent::pendingFareGrid(const std::vector<CallSeen>& calls) {
+    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
+        if (!it->succeeded || it->name != "pc_app") continue;
+        const auto page = json::parse(it->output, nullptr, false);
+        if (!page.is_object()) continue;
+        if (observedFareGrid(page)) return false;
+        if ((page.contains("calendar_status") && page.at("calendar_status") == "loading") ||
+            (page.contains("status") && page.at("status") == "loading" &&
+             page.contains("app") && page.at("app") == "app:managedchrome")) return true;
+    }
+    return false;
+}
+
+bool GaiaAgent::pendingFareGrid() const {
+    std::vector<CallSeen> calls;
+    for (const auto& c : turnToolCalls()) {
+        if (c.name == "pc_app") calls.push_back({c.name, {}, c.output, c.succeeded});
+    }
+    return pendingFareGrid(calls);
+}
+
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
     // Pasted material or a named file is the source, not the web.
     if (request.size() > 600 || asksForNoAction(request)) return LiveLookup::NotLive;
@@ -4123,11 +4152,7 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
         for (const auto& call : calls) {
             if (!call.succeeded || call.name != "pc_app") continue;
             const auto page = json::parse(call.output, nullptr, false);
-            if (!page.is_object() || !page.contains("calendar")) continue;
-            const auto& grid = page.at("calendar");
-            if (grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
-                !grid.at("lowest_first").empty() && grid.contains("visible_pairs") &&
-                grid.at("visible_pairs") == grid.at("lowest_first").size()) return LiveLookup::Looked;
+            if (observedFareGrid(page)) return LiveLookup::Looked;
         }
     }
 

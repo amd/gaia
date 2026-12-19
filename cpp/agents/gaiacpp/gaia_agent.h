@@ -525,6 +525,9 @@ public:
     /// whether a web lookup this turn succeeded, failed, or never ran.
     enum class LiveLookup { NotLive, Looked, Failed, None };
     static LiveLookup liveLookup(const std::string& request, const std::vector<CallSeen>& calls);
+    // A loaded listing alone cannot resolve a pending price calendar.
+    static bool pendingFareGrid(const std::vector<CallSeen>& calls);
+    bool pendingFareGrid() const;
 
     /// A live answer that gives current figures nobody looked up: the reason, for the user's caveat.
     static std::optional<std::string> unlookedLiveFiguresNote(const std::string& request,

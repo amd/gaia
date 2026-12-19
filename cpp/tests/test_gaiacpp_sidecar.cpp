@@ -2762,6 +2762,31 @@ TEST_F(GaiacppSidecar, AChatThatSaysItCantAnswerIsRefusedInServiceWords) {
     EXPECT_FALSE(fs::exists(target));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopKeepsPartialResultsButFailsAtTheStepLimit) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
+                                         {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));
+    json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true}, {"surface", "agent_ui"},
+                  {"model", "Qwen4-35B-A3B-GGUF"}, {"max_steps", 1}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "running"}}));
+    mock().pushResponse(answerReply("I could only check the first window."));
+    Turn limited(port_, queryBody("limited-desktop", "List the running apps and inspect each window.", flags));
+    ASSERT_TRUE(limited.waitDone(seconds(20))) << limited.describe();
+    const auto result = limited.waitType("final");
+    ASSERT_TRUE(result) << limited.describe();
+    EXPECT_TRUE(result->value("failed", false)) << limited.describe();
+    EXPECT_NE(result->value("answer", "").find("step limit"), std::string::npos) << limited.describe();
+    EXPECT_NE(result->value("answer", "").find("first window"), std::string::npos) << limited.describe();
+
+    // Finishing on the last available step does not imply exhaustion.
+    mock().pushResponse(answerReply("Hello."));
+    Turn complete(port_, queryBody("complete-desktop", "Say hello.", flags));
+    ASSERT_TRUE(complete.waitDone(seconds(20))) << complete.describe();
+    const auto done = complete.waitType("final");
+    ASSERT_TRUE(done) << complete.describe();
+    EXPECT_FALSE(done->value("failed", false)) << complete.describe();
+    EXPECT_EQ(done->value("answer", ""), "Hello.") << complete.describe();
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopGrantCoversOnlyDesktopAndOnlyOneRun) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
                                          {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));

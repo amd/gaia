@@ -2453,6 +2453,21 @@ private:
                             terminal["failure"] = nothing ? std::string(kModelServerDown) : down;
                         }
                     }
+                    // Match the CLI exit status for unattended desktop tasks. A forced
+                    // wrap-up can contain useful results without completing the task.
+                    const bool pendingGrid = s->scheduledDesktop && s->agent->pendingFareGrid();
+                    if (s->scheduledDesktop && !terminal.value("failed", false) &&
+                        (pendingGrid || (r.value("status", "") == "incomplete" && !r.value("caveats_only", false)))) {
+                        const std::string why = pendingGrid
+                            ? "GAIA could not compare the date grid because prices were still loading."
+                            : r.value("stop_reason", "") == "step_limit"
+                            ? "GAIA reached the step limit before completing this scheduled task."
+                            : "GAIA could not finish this scheduled task.";
+                        const auto partial = terminal.value("answer", "");
+                        terminal["failed"] = true;
+                        terminal["failure"] = why;
+                        terminal["answer"] = partial.empty() ? why : why + "\n\n" + partial;
+                    }
                     if (!s->temporary && !terminal.value("failed", false)) {
                         try {
                             s->agent->rememberTurn(s->id, text, terminal.value("answer", ""));

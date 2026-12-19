@@ -467,6 +467,36 @@ def test_a_run_before_agent_discovery_fails_loudly(monkeypatch, db):
 
 
 @pytest.mark.asyncio
+async def test_desktop_wrap_up_is_saved_as_a_failure(monkeypatch, sidecar_flagship, db):
+    from gaia.ui.scheduler import Scheduler
+
+    why = "GAIA reached the step limit before completing this scheduled task."
+    partial = "Prices are still loading."
+    proxy, _ = _sidecar_answers(
+        monkeypatch, [_final(f"{why}\n\n{partial}", failed=True, failure=why)]
+    )
+    proxy.capabilities = lambda: {"scheduled_desktop": True}
+
+    async def executor(prompt, *, allow_desktop=False):
+        return server._run_scheduled_prompt(db, prompt, allow_desktop=allow_desktop)
+
+    scheduler = Scheduler(db=db, executor=executor)
+    await scheduler.start()
+    try:
+        await scheduler.create_task(
+            "fares", "every 1h", "Check the date grid", allow_desktop=True
+        )
+        await scheduler._execute_task(scheduler._tasks["fares"])
+        [row] = db.list_scheduled_tasks()
+        assert row["error_count"] == 1
+        assert why in row["last_error"]
+        assert partial in row["last_error"]
+        assert row["last_result"] == row["last_error"]
+    finally:
+        await scheduler.shutdown()
+
+
+@pytest.mark.asyncio
 async def test_a_failed_run_exposes_its_error_until_a_run_succeeds(db):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

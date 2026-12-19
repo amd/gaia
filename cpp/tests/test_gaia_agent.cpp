@@ -3468,6 +3468,19 @@ TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
                                             false));
 }
 
+TEST(GaiaAgentTest, LiveFiguresPendingGridNeedsActualPricesEvenAfterReopening) {
+    const GaiaAgent::CallSeen pending{"pc_app", {}, R"({"calendar_status":"loading"})"};
+    const GaiaAgent::CallSeen listing{"pc_app", {}, R"({"flight_search":{"results_status":"loaded"}})"};
+    const GaiaAgent::CallSeen ready{"pc_app", {}, R"({"calendar":{"visible_pairs":1,"lowest_first":["$58"]}})"};
+    EXPECT_FALSE(GaiaAgent::pendingFareGrid({listing}));
+    EXPECT_TRUE(GaiaAgent::pendingFareGrid({pending, listing}));
+    EXPECT_FALSE(GaiaAgent::pendingFareGrid({pending, listing, ready}));
+    EXPECT_TRUE(GaiaAgent::pendingFareGrid({ready, pending, {"pc_app", {}, ready.output, false}}));
+    EXPECT_TRUE(GaiaAgent::pendingFareGrid({{"pc_app", {}, R"({"app":"app:managedchrome","status":"loading"})"},
+                                            {"pc_app", {}, "truncated"}}));
+    EXPECT_FALSE(GaiaAgent::pendingFareGrid({{"pc_app", {}, R"({"app":"other","status":"loading"})"}}));
+}
+
 TEST(GaiaAgentTest, LiveFiguresRecognizeAnObservedFareGridButNotPlaceholders) {
     const std::string request = "What is the lowest price in the date grid now?";
     const std::vector<GaiaAgent::CallSeen> grid = {
