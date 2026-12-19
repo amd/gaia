@@ -116,11 +116,12 @@ bool gridButton(const std::string& ref) {
 }
 
 std::string comparedListingAnswer(const std::string& request, const json& result) {
-    if (!result.contains("compared_listings") || !result.contains("confirmed") ||
-        result.at("confirmed") != true || result.contains("error") || result.contains("observation_error") ||
+    if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
         request.size() > 512) return {};
-    const auto& rows = result.at("compared_listings");
-    if (!rows.is_array() || rows.size() != 2) return {};
+    const bool grid = result.contains("calendar") && result.contains("app") &&
+                      result.at("app") == "app:managedchrome";
+    if (!grid && (!result.contains("compared_listings") || !result.contains("confirmed") ||
+                  result.at("confirmed") != true)) return {};
     // Only finish a direct price comparison. Leave follow-up actions, other
     // constraints, or a larger set of alternatives to the normal agent loop.
     const auto text = detail::lowerAscii(request);
@@ -139,38 +140,81 @@ std::string comparedListingAnswer(const std::string& request, const json& result
     struct Fare { std::string day; int price; };
     Fare fares[2];
     std::string returning;
-    for (size_t i = 0; i < 2; ++i) {
-        const auto& row = rows[i];
-        if (!row.contains("dates_iso") || !row.contains("lowest_listed_round_trip_usd")) return {};
-        const auto& dates = row.at("dates_iso");
-        const auto& price = row.at("lowest_listed_round_trip_usd");
-        if (!dates.is_array() || dates.size() != 2 || !price.is_number_integer() ||
-            price <= 0 || price > 999999 || dates[0] >= dates[1] || dates[1] != rows[0]["dates_iso"][1]) return {};
-        fares[i].price = price.get<int>();
-        for (size_t j = 0; j < 2; ++j) {
-            if (!dates[j].is_string()) return {};
-            const auto& value = dates[j].get_ref<const std::string&>();
-            if (!std::regex_match(value, iso)) return {};
-            for (std::sregex_iterator it(text.begin(), text.end(), year), end; it != end; ++it)
-                if (value.compare(0, 4, it->str()) != 0) return {};
-            const int month = std::stoi(value.substr(5, 2)) - 1, day = std::stoi(value.substr(8));
-            std::tm d{};
-            d.tm_year = std::stoi(value.substr(0, 4)) - 1900;
-            d.tm_mon = month;
-            d.tm_mday = day;
-            d.tm_hour = 12;
-            d.tm_isdst = -1;
-            if (std::mktime(&d) == -1 || d.tm_mon != month) return {};
-            const auto label = std::string(months[month]) + " " + std::to_string(day);
-            if (j == 1) {
-                if (named[2] != detail::lowerAscii(label)) return {};
-                returning = label;
-            } else {
-                const auto match = std::find(named.begin(), named.begin() + 2, detail::lowerAscii(label));
-                if (match == named.begin() + 2) return {};
-                match->clear();
-                fares[i].day = std::string(weekdays[d.tm_wday]) + ", " + label;
+    if (grid) {
+        // The two cells are enough evidence. Clicking one would change the
+        // selection and can hit an overlay while Chrome repaints the grid.
+        const auto& calendar = result.at("calendar");
+        if (!calendar.contains("lowest_first") || !calendar.at("lowest_first").is_array() ||
+            !calendar.contains("weekday_headers") || !calendar.at("weekday_headers").is_object() ||
+            result.contains("not_granted")) return {};
+        static const std::regex action(R"(\b(click|apply|open|close|navigate|refresh|change|move|check|verify|confirm|select|purchase|reserve)\b)");
+        static const std::regex fallback(R"(\bif (?:the )?(?:date )?(?:grid|calendar) (?:is stuck|stays blank|fails|does not load|won.t load)\b[^.!?]*)");
+        if (std::regex_search(std::regex_replace(text, fallback, ""), action)) return {};
+        for (std::sregex_iterator it(text.begin(), text.end(), year), end; it != end; ++it)
+            if (!calendar.contains("year") || calendar.at("year") != std::stoi(it->str())) return {};
+        const auto& headers = calendar.at("weekday_headers");
+        static const std::regex cell(R"(\$([1-9]\d{0,5}), ([A-Z][a-z]{2} [1-9]\d?) to ([A-Z][a-z]{2} [1-9]\d?))");
+        for (const auto& label : calendar.at("lowest_first")) {
+            std::smatch match;
+            if (!label.is_string() || !std::regex_match(label.get_ref<const std::string&>(), match, cell)) return {};
+            if (detail::lowerAscii(match.str(3)) != named[2]) continue;
+            const auto from = match.str(2);
+            const auto it = std::find(named.begin(), named.begin()+2, detail::lowerAscii(from));
+            if (it == named.begin()+2) continue;
+            auto& fare = fares[it - named.begin()];
+            if (!fare.day.empty() || !headers.contains(from)) return {};
+            for (const auto* day : weekdays) {
+                if (headers.at(from) == std::string(day, 3)) fare.day = std::string(day) + ", " + from;
             }
+            if (fare.day.empty()) return {};
+            fare.price = std::stoi(match.str(1));
+            returning = match.str(3);
+        }
+        if (fares[0].day.empty() || fares[1].day.empty()) return {};
+    } else {
+        const auto& rows = result.at("compared_listings");
+        if (!rows.is_array() || rows.size() != 2) return {};
+        for (size_t i = 0; i < 2; ++i) {
+            const auto& row = rows[i];
+            if (!row.contains("dates_iso") || !row.contains("lowest_listed_round_trip_usd")) return {};
+            const auto& dates = row.at("dates_iso");
+            const auto& price = row.at("lowest_listed_round_trip_usd");
+            if (!dates.is_array() || dates.size() != 2 || !price.is_number_integer() ||
+                price <= 0 || price > 999999 || dates[0] >= dates[1] || dates[1] != rows[0]["dates_iso"][1]) return {};
+            fares[i].price = price.get<int>();
+            for (size_t j = 0; j < 2; ++j) {
+                if (!dates[j].is_string()) return {};
+                const auto& value = dates[j].get_ref<const std::string&>();
+                if (!std::regex_match(value, iso)) return {};
+                for (std::sregex_iterator it(text.begin(), text.end(), year), end; it != end; ++it)
+                    if (value.compare(0, 4, it->str()) != 0) return {};
+                const int month = std::stoi(value.substr(5, 2)) - 1, day = std::stoi(value.substr(8));
+                std::tm d{};
+                d.tm_year = std::stoi(value.substr(0, 4)) - 1900;
+                d.tm_mon = month;
+                d.tm_mday = day;
+                d.tm_hour = 12;
+                d.tm_isdst = -1;
+                if (std::mktime(&d) == -1 || d.tm_mon != month) return {};
+                const auto label = std::string(months[month]) + " " + std::to_string(day);
+                if (j == 1) {
+                    if (named[2] != detail::lowerAscii(label)) return {};
+                    returning = label;
+                } else {
+                    const auto match = std::find(named.begin(), named.begin() + 2, detail::lowerAscii(label));
+                    if (match == named.begin() + 2) return {};
+                    match->clear();
+                    fares[i].day = std::string(weekdays[d.tm_wday]) + ", " + label;
+                }
+            }
+        }
+    }
+    static const std::regex spokenDay(R"(\b(sunday|monday|tuesday|wednesday|thursday|friday|saturday),? +([a-z]{3})[a-z]* +([0-3]?\d)(?:st|nd|rd|th)?\b)");
+    for (std::sregex_iterator it(text.begin(), text.end(), spokenDay), end; it != end; ++it) {
+        const auto label = it->str(2) + " " + std::to_string(std::stoi(it->str(3)));
+        for (const auto& fare : fares) {
+            const auto actual = detail::lowerAscii(fare.day);
+            if (actual.substr(actual.find(", ") + 2) == label && actual != it->str(1) + ", " + label) return {};
         }
     }
     if (fares[1].price < fares[0].price) std::swap(fares[0], fares[1]);
@@ -181,7 +225,7 @@ std::string comparedListingAnswer(const std::string& request, const json& result
         ? low.day + " and " + high.day + " both cost " + amount
         : low.day + " is $" + std::to_string(high.price - low.price) + " cheaper. It's " + amount +
           " versus $" + std::to_string(high.price) + " for " + high.day;
-    return answer + ". Both round-trip listings return " + returning + ".";
+    return answer + (grid ? ". Both grid fares return " : ". Both round-trip listings return ") + returning + ".";
 }
 
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {

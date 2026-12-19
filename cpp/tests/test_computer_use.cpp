@@ -507,6 +507,28 @@ TEST(ComputerUseAgentTest, ResolveOnlyUniqueIssuedClickIdsOnTheSameApp) {
     EXPECT_TRUE(issuedClickReference(page, app, id).empty());
 }
 
+TEST(ComputerUseAgentTest, CompareVisibleCellsWithoutClicking) {
+    const std::string ask = "Is Friday January 22nd or Saturday January 23rd cheaper returning January 28th?";
+    json result = {{"app","app:managedchrome"}, {"calendar", {
+        {"weekday_headers", {{"Jan 22","Fri"},{"Jan 23","Sat"}}},
+        {"year",2027}, {"lowest_first",json::array({"$35, Jan 22 to Jan 29", "$58, Jan 22 to Jan 28", "$111, Jan 23 to Jan 28"})}
+    }}};
+    const auto answer = comparedListingAnswer(ask, result);
+    EXPECT_EQ(answer, "Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. Both grid fares return Jan 28.");
+    EXPECT_EQ(comparedListingAnswer(ask+" If the calendar fails, change the date.", result), answer);
+    EXPECT_TRUE(comparedListingAnswer(ask+" Change the date.", result).empty());
+    EXPECT_TRUE(comparedListingAnswer(ask+" In 2028.", result).empty());
+    result["calendar"]["weekday_headers"]["Jan 22"] = "Sun";
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+    result["calendar"]["weekday_headers"]["Jan 22"] = "Fri";
+    auto& rows = result["calendar"]["lowest_first"];
+    rows.push_back("$59, Jan 22 to Jan 28");
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+    rows.erase(3);
+    rows.erase(2);
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+}
+
 TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
     const std::string ask = "Is it cheaper to fly on Friday January 22 or Saturday January 23, "
                             "coming back January 28 either way? Don't book anything.";
