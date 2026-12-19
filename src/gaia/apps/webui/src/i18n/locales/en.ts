@@ -3931,6 +3931,7 @@ export const enMessages = {
     'banner.pickLoad.noReason': 'The load stopped without saying why.',
     'banner.pickLoad.lostTrack': "GAIA couldn't check on the load: {reason}",
     'banner.pickLoad.startFailed': "GAIA couldn't start the load: {reason}",
+    'banner.pickLoad.serverStopped': 'The model server stopped while loading it. Try again.',
     'banner.dismiss': 'Dismiss',
     'banner.httpError': 'HTTP {status}: {message}',
     'banner.backendError': "GAIA's backend answered with an error ({error}).",

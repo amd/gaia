@@ -50,7 +50,14 @@ SURFACES = [
         re.compile(r"^src/gaia/apps/webui/(src|public|index\.html|app\.config\.json)"),
     ),
     ("ui-backend", re.compile(r"^src/gaia/ui/")),
-    ("agent", re.compile(r"^(hub/agents/gaia/|src/gaia/agents/|src/gaia/chat/)")),
+    # gaiacpp is the agent the app runs by default; cpp/src and cpp/include build it.
+    (
+        "agent",
+        re.compile(
+            r"^(hub/agents/gaia/|src/gaia/agents/|src/gaia/chat/|"
+            r"cpp/agents/gaiacpp/|cpp/src/|cpp/include/)"
+        ),
+    ),
     ("skills", re.compile(r"^hub/skills/|^src/gaia/skills/")),
     (
         "models-llm",

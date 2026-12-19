@@ -4928,6 +4928,33 @@ TEST_F(GaiacppSidecar, AttachedDocumentAppearsInSystemPromptAsIndexed) {
     EXPECT_NE(system.find("query_documents"), std::string::npos) << system;
 }
 
+TEST_F(GaiacppSidecar, AppChatWithNothingAttachedSaysToAttachALibraryDocumentNotSearchTheDisk) {
+    mock().pushResponse(answerReply("It isn't attached to this chat."));
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string question =
+        "In my document library, orders_big.csv has one order from Quito. What item code does that order have?";
+
+    Turn app(port_, queryBody("run-library-app", question,
+                              {{"session_id", "chat-library-app"}, {"surface", "agent_ui"},
+                               {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-library-cli", "hello", {{"session_id", "chat-library-cli"}, {"surface", "cli"},
+                                                           {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 2u);
+    const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(appSystem.find("Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("isn't attached to this chat"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("Documents in the sidebar"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("Don't search the disk"), std::string::npos) << appSystem;
+    const std::string cliSystem = reqs[1]["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
+}
+
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<json> bad = {

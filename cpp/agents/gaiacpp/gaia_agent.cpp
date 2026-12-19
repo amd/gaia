@@ -2179,6 +2179,14 @@ std::string GaiaAgent::systemContext() const {
             }
             out << ".\n";
         }
+        // The Agent UI never sends the library's names here: a chat must not see another chat's files.
+        if (appSurface_ == "agent_ui") {
+            out << "- This chat reads only the documents attached to it; the user's Document library in the app "
+                   "may hold others that you can't see. If the user asks about a document in their library or one "
+                   "that isn't attached, tell them it isn't attached to this chat and that they can attach it from "
+                   "Documents in the sidebar, or with Ask about your documents in a new chat. Don't search the disk "
+                   "or ask for another folder to find it, unless they give its path.\n";
+        }
     }
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2203,9 +2211,11 @@ std::string GaiaAgent::systemContext() const {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
     }
-    if (memoryOff()) {
-        out << "- Memory is off for this chat: nothing is read from or saved to memory. Do not search "
-               "local files to substitute for memory; tell the user memory is off.\n";
+    if (!memory_ || memoryOff()) {
+        out << "- Memory is off for this " << (memory_ ? "chat" : "run")
+            << ": nothing is read from or saved to memory, whatever the app guide says about it being on by "
+               "default. When the user asks you to remember something, tell them memory is off, so nothing "
+               "was saved. Do not search local files to substitute for memory.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
                "saved to memory. When the user asks you to remember, change or forget something, tell "
@@ -7118,10 +7128,19 @@ std::string GaiaAgent::factToKeep(const std::string& request) {
 }
 
 std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& answer) {
-    if (!memory_ || memoryOff() || memoryPrivate()) return std::nullopt;
     const std::string request = turnRequest();
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    if (!memory_ || memoryOff() || memoryPrivate()) {
+        // Nothing can be saved here, so the claim is corrected rather than honoured.
+        if (!unbackedMemoryClaim(request, answer, seen)) return std::nullopt;
+        const std::string why = !memory_      ? "memory is off for this run"
+                                : memoryOff() ? "memory is off for this chat"
+                                              : "this chat is private";
+        return "Your answer says memory was changed, but " + why +
+               ": nothing is saved to or erased from it. Give your complete answer again, saying plainly that " +
+               why + "; never say anything was saved or erased, and don't say memory is on.";
+    }
     const auto ran = [&seen](std::initializer_list<const char*> names) {
         return std::any_of(seen.begin(), seen.end(), [&](const CallSeen& c) {
             for (const char* n : names) {
