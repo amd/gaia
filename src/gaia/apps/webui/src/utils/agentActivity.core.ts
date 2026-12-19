@@ -21,7 +21,25 @@ function isBackgroundStep(step: AgentStep): boolean {
 export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 
 /** Which connector an MCP call went to, as the server names it. */
-type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>;
+type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>;
+
+/** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
+function desktopOperation(detail = ''): string {
+    let op: unknown;
+    if (detail.trimStart().startsWith('{')) {
+        try { op = JSON.parse(detail)?.operation; } catch { return ''; }
+    } else {
+        op = argRows(detail).find(row => row.key === 'operation')?.value;
+    }
+    if (op === 'launch') return '_open';
+    return typeof op === 'string' && ['find', 'open', 'controls', 'press', 'select', 'click'].includes(op)
+        ? '_' + op : '';
+}
+
+export function desktopPaused(step: AgentStep): boolean {
+    return step.tool === 'pc_app' && step.success === false && !step.active &&
+        /^(?:error: )?(?:The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
+}
 
 export interface ToolLabels {
     /** "Read file"; a message, so each language says it its own way. */
@@ -45,6 +63,11 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         return { label: ref('tool.mcp.done'), activeLabel: ref('tool.mcp.active') };
     }
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
+    if (toolName === 'pc_app') {
+        const op = desktopOperation(mcp?.detail);
+        const key = op ? 'activity.desktop' + op : 'tool.pc_app';
+        return { label: ref((key + '.done') as MessageKey), activeLabel: ref((key + '.active') as MessageKey) };
+    }
     const bare = bareToolName(toolName);
     if (isMessageKey(`tool.${bare}.done`) && isMessageKey(`tool.${bare}.active`)) {
         return {
@@ -134,6 +157,8 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    if (desktopPaused(step)) return t('activity.desktopPaused');
+    if (step.tool === 'pc_app') return toolFallbackLabel(step, t);
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
     if (guessed) {
@@ -443,7 +468,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             notSaved.set(row.tool, (notSaved.get(row.tool) ?? 0) + (row.count ?? 1));
             continue;
         }
-        if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
+        if (desktopPaused(row)) label = ref('activity.desktopPaused');
+        else if (row.type === 'tool' && row.timedOut) label = ref('activity.timedOut');
         else if (row.type === 'tool' && row.autoDeclined) label = ref('activity.autoDeclined');
         else if (row.type === 'tool' && row.skipped) label = ref('tool.notSaved');
         else if (row.type === 'tool' && row.declined) label = ref('activity.youDeclined');

@@ -273,6 +273,14 @@
 .flow-tool-icon.is-muted {
     color: var(--text-muted);
 }
+.flow-tool.desktop-paused .flow-tool-left {
+    color: var(--text-secondary);
+}
+
+.flow-tool.desktop-paused .flow-tool-icon {
+    color: var(--text-secondary);
+}
+
 .flow-tool-icon.is-error {
     color: var(--danger);
 }

@@ -5,6 +5,8 @@ import { useState, useCallback, useEffect, useLayoutEffect, useMemo, useRef } fr
 import {
     ChevronRight,
     Wrench,
+    MousePointer2,
+    PauseCircle,
     ListChecks,
     AlertCircle,
     CheckCircle2,
@@ -53,7 +55,7 @@ import { QuietNote } from './QuietNote';
 import { isMessageKey, ref, type MessageKey } from '../i18n/registry';
 import {
     FILTER_MIN_TOOL_ROWS, matchesStepFilter, MCP_OUTPUT_PREVIEW_LINES, SKILL_USE_TOOLS, consolidateSteps, failureText, foldThoughts, thoughtLabel,
-    formatElapsed, formatToolLatency, compactNarration, argRows, argsAreRows, getToolLabels, isKept, isTurnError, isWarning, shownWhenDone, stepsSummary, thoughtDurations,
+    formatElapsed, formatToolLatency, desktopPaused, compactNarration, argRows, argsAreRows, getToolLabels, isKept, isTurnError, isWarning, shownWhenDone, stepsSummary, thoughtDurations,
     toTimeline, toolRowText, AUTO_APPROVAL, allCallsFailed, autoApprovalMode, bareToolName, finalGlyphSpot,
     type ActivityRow, type PlanItemStatus, type ToolLabels,
 } from '../utils/agentActivity.core';
@@ -75,6 +77,7 @@ interface ToolMeta extends ToolLabels {
 
 /** Each known tool's icon; its labels are `tool.<name>.done` / `.active` in src/i18n/locales. */
 const TOOL_ICON: Record<string, LucideIcon> = {
+    pc_app: MousePointer2,
     // File operations
     search_file: Search,
     search_files: Search,
@@ -679,13 +682,14 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
     const Icon = getToolMeta(step.tool, step).icon;
     // A call held for the user's answer hasn't started, so it neither runs nor times.
     const waiting = !!step.active && awaitingUser;
-    const live = !waiting && !!step.active && status ? localizeLiveStatus(t, status) : '';
+    const paused = desktopPaused(step);
+    const live = !waiting && step.tool !== 'pc_app' && !!step.active && status ? localizeLiveStatus(t, status) : '';
     const line = waiting ? t('activity.waiting') : live || toolRowText(step, t);
     const count = step.count ?? 1;
     // A failed call's reason belongs on its row; a success's output stays one click deeper.
     const notRun = (!!step.declined || !!step.timedOut || !!step.refused || !!step.autoDeclined || !!step.skipped) && !step.active;
     // A missing vision model is said by the offer under the row, not by the tool's raw error.
-    const failure = step.success === false && step.result && !notRun && !step.needsModel ? failureText(step, t) : '';
+    const failure = !paused && step.success === false && step.result && !notRun && !step.needsModel ? failureText(step, t) : '';
     const timing = waiting
         ? ''
         : step.active
@@ -693,7 +697,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
         : step.latencyMs != null ? formatToolLatency(step.latencyMs) : '';
 
     return (
-        <div className={`flow-tool ${step.active ? 'active' : ''} ${step.success === false && !notRun ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
+        <div className={`flow-tool ${step.active ? 'active' : ''} ${paused ? 'desktop-paused' : step.success === false && !notRun ? 'error' : ''} ${notRun ? 'declined' : ''} ${SKILL_USE_TOOLS.has(step.tool ?? '') ? 'skill' : ''}`}>
             <button
                 className="flow-tool-header"
                 onClick={onToggle}
@@ -711,7 +715,8 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                         phase={waiting ? 'wait' : eyesPhase(toolRowText(step), false)}
                         host={host}
                         settled={
-                            notRun ? <Ban size={13} className="flow-tool-icon is-muted" />
+                            paused ? <PauseCircle size={14} className="flow-tool-icon" />
+                                : notRun ? <Ban size={13} className="flow-tool-icon is-muted" />
                                 : step.success === false ? <AlertCircle size={13} className="flow-tool-icon is-error" />
                                 : <Icon size={13} className="flow-tool-icon" />
                         }
