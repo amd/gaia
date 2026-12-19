@@ -185,6 +185,13 @@ class AppSession:
                 f"Use the returned {label} directly to restore the requested stay length."
             )
 
+    def _track_listing(self, request):
+        return bool(
+            self.grid_pending
+            or request.get("_keep_cheaper")
+            or request.get("_stay_nights")
+        )
+
     def _compare_step(self, result, nights, keep_cheaper=False, approval=None):
         """Pair this turn's starting listing with a verified alternative."""
         start = self.grid_baseline
@@ -198,8 +205,17 @@ class AppSession:
             and current.get("lowest_listed_round_trip_usd")
             and current.get("dates_iso") == result.get("stepped_dates")
             and current["dates_iso"] != start["dates_iso"]
-            and (not nights or current.get("nights") == start.get("nights") == nights)
+            and (not nights or current.get("nights") == nights)
         ):
+            return
+        # Closing a grid can leave a different stay length selected. Count
+        # the first matching listing, skipping any intermediate day steps.
+        if nights and start.get("nights") != nights:
+            self.grid_baseline = current
+            result["note"] = (
+                f"First {nights}-night fare verified. Check only the remaining "
+                "requested trip. Query arrow for fresh controls before changing dates."
+            )
             return
         # Keep the distinction between visible, dated round trips and the
         # Cheapest tab, which can still be fetching or advertise a lower fare.
@@ -215,6 +231,8 @@ class AppSession:
         ]
         result["note"] = (
             "Two listings verified. The second trip is open. All previous arrows expired. "
+            "If these are the two requested trips and no further action was requested, "
+            "report both fares now without revisiting either trip. "
             "For a requested date change (including returning to the cheaper trip), "
             "first use controls query arrow and verify the dates after changing. "
             "Report both listed prices and distinguish any lower advertised price."
@@ -400,7 +418,7 @@ class AppSession:
                 or self.controls.bags_dialog
             ):
                 raise
-            if self.grid_pending or request.get("_keep_cheaper"):
+            if self._track_listing(request):
                 self.grid_baseline = search
             self.grid_pending = False
             result.update(
@@ -1040,7 +1058,7 @@ class AppSession:
             if (
                 (closing or control.startswith("Close dialog ["))
                 and self.flight
-                and (self.grid_pending or request.get("_keep_cheaper"))
+                and self._track_listing(request)
             ):
                 self.grid_pending = False
                 observed = bool(result.get("flight_search"))
@@ -1058,8 +1076,9 @@ class AppSession:
                     result["note"] = (
                         "Grid closed. Only for a requested comparison, use the matching "
                         "arrow directly (previous for earlier, next for later). Query arrow "
-                        "only if missing. Keep any fixed return date. For a fixed stay "
-                        "length shift both dates equally. Report both verified listings."
+                        "only if missing. Change only dates that differ from the first "
+                        "requested trip. Shift both dates equally only when the current "
+                        "stay already has the requested length. Report both verified listings."
                     )
                     self.grid_baseline = search
             if result.get("calendar"):

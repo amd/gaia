@@ -1095,7 +1095,7 @@ def test_disappearing_popup_reads_same_listing_without_replaying_input(
     pc.act.assert_called_once()
 
 
-@pytest.mark.parametrize("priced_grid", [False, True])
+@pytest.mark.parametrize("grid_mode", ["pending", "keep_cheaper", "fixed_stay"])
 @pytest.mark.parametrize(
     "same_turn,loaded,popup",
     [
@@ -1106,7 +1106,7 @@ def test_disappearing_popup_reads_same_listing_without_replaying_input(
     ],
 )
 def test_grid_offers_listing_comparison_only_for_current_verified_trip(
-    monkeypatch, same_turn, loaded, popup, priced_grid
+    monkeypatch, same_turn, loaded, popup, grid_mode
 ):
     from unittest.mock import Mock
 
@@ -1138,7 +1138,7 @@ def test_grid_offers_listing_comparison_only_for_current_verified_trip(
     pc.act.assert_not_called()
     session.controls.calendar_pending = False
     session.controls.calendar = session.controls.date_picker = None
-    if priced_grid:
+    if grid_mode != "pending":
         session.grid_pending = False
     if popup:
         session.controls.bags_dialog = True
@@ -1158,7 +1158,8 @@ def test_grid_offers_listing_comparison_only_for_current_verified_trip(
             PersonApproval("test"),
         )
         assert page["results"][0]["address"].startswith("Close dialog [")
-        assert session.grid_pending == (not priced_grid) and not session.grid_baseline
+        assert session.grid_pending == (grid_mode == "pending")
+        assert not session.grid_baseline
         pc.act.assert_called_once()
         session.controls.bags_dialog = False
     pc.find.return_value = {
@@ -1195,7 +1196,8 @@ def test_grid_offers_listing_comparison_only_for_current_verified_trip(
             app=address,
             control=page["results"][0]["address"],
             _turn=1 if same_turn else 2,
-            _keep_cheaper=priced_grid and same_turn,
+            _keep_cheaper=grid_mode == "keep_cheaper" and same_turn,
+            _stay_nights=5 if grid_mode == "fixed_stay" and same_turn else None,
         ),
         PersonApproval("test"),
     )
@@ -1345,6 +1347,46 @@ def test_five_night_grid_across_january_and_february():
         "$116, Jan 27 to Feb 1",
     ]
     assert result["selected"] == "Jan 29 to Feb 3"
+
+
+def test_compare_replaces_six_night_grid_with_first_verified_five_night_trip():
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-28")
+
+    def listing(depart, back, price):
+        return {
+            "trip": "Round trip",
+            "from": "Seattle SEA",
+            "to": "Las Vegas LAS",
+            "dates_iso": [f"2027-01-{depart}", f"2027-01-{back}"],
+            "results_status": "loaded",
+            "lowest_listed_round_trip_usd": price,
+            "nights": back - depart,
+        }
+
+    def step(row):
+        result = {"stepped_dates": row["dates_iso"], "flight_search": row}
+        session._compare_step(result, 5)
+        return result
+
+    session.grid_baseline = original = listing(22, 28, 95)
+    step(listing(22, 27, None))
+    assert session.grid_baseline == original
+    first = listing(22, 27, 112)
+    assert "compared_listings" not in step(first)
+    assert session.grid_baseline == first
+    step(listing(23, 27, 80))
+    assert session.grid_baseline == first
+    last = listing(23, 28, 111)
+    assert step(last)["compared_listings"] == [
+        {"dates_iso": row["dates_iso"], "lowest_listed_round_trip_usd": price}
+        for row, price in [(first, 112), (last, 111)]
+    ]
+    assert session.grid_baseline is None
 
 
 def test_compare_only_verified_listings_with_matching_stay_length():
