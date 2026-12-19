@@ -7,7 +7,7 @@
  * the chat is reopened.
  */
 
-import { render } from '@testing-library/react';
+import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MessageBubble } from '../MessageBubble';
 import { dropAnswerDrafts } from '../../utils/answerDrafts';
@@ -64,6 +64,8 @@ const copies = (container: HTMLElement) =>
 describe('one answer per turn', () => {
     it('shows a finished turn\'s answer once, with its narration kept', () => {
         const { container } = renderTurn(FINAL, checkedTurn());
+        // The finished turn folds to one line; its narration is behind it.
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(copies(container)).toBe(1);
         expect(container.textContent).toContain('Reading both expense files first.');
         expect(container.textContent).toContain('Say the word');

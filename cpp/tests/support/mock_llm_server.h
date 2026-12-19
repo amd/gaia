@@ -213,6 +213,9 @@ public:
         return receivedPullBodies_;
     }
 
+    /// When true, every stage check goes to the queue and is recorded like any request.
+    void passStageGateToQueue(bool enabled) { passStageGateToQueue_ = enabled; }
+
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
 
@@ -328,7 +331,7 @@ private:
 
         server_->Post("/api/v1/chat/completions",
                       [this](const httplib::Request& req, httplib::Response& res) {
-                          if (isStageCheck(req.body)) {
+                          if (!passStageGateToQueue_ && isStageCheck(req.body)) {
                               bool queued = false;
                               {
                                   std::lock_guard<std::mutex> lk(mu_);
@@ -574,6 +577,7 @@ private:
     std::atomic<int> slowCount_{0};
     std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
+    std::atomic<bool> passStageGateToQueue_{false};
 };
 
 } // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

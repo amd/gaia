@@ -2499,7 +2499,9 @@ def _spaced(value: Any) -> Any:
 
 
 def declined_call_key(tool_name: str, tool_args: Any) -> str:
-    """One call's identity: its tool and arguments, whitespace aside."""
+    """Identify a call by its arguments, ignoring display titles on commands and scripts."""
+    if tool_name in ("run_shell_command", "run_python") and isinstance(tool_args, dict):
+        tool_args = {k: v for k, v in tool_args.items() if k != "description"}
     return json.dumps(
         [tool_name, _spaced(tool_args)], sort_keys=True, default=str, ensure_ascii=False
     )

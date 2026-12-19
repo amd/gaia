@@ -355,6 +355,25 @@ class TestPrintPlan:
         assert len(items[0]["args"]["content"]) == 300
         assert items[1] == {"description": "Check the totals"}
 
+    def test_the_stage_list_is_not_a_plan_step(self, handler):
+        stages = {"items": [{"content": "Find the price", "status": "in_progress"}]}
+        plan = [
+            {"tool": "update_plan", "tool_args": stages},
+            {"tool": "search_web", "tool_args": {"query": "price"}},
+            {"tool": "fetch_page", "tool_args": {"url": "https://x.test"}},
+        ]
+        handler.print_plan(plan, current_step=1)
+        event = _drain(handler)[0]
+        assert [item["tool"] for item in event["items"]] == ["search_web", "fetch_page"]
+        assert "Updating the plan" not in event["step_narrations"]
+        assert len(event["steps"]) == 2
+        assert event["current_step"] == 0
+
+    def test_a_plan_of_only_the_stage_list_sends_nothing(self, handler):
+        plan = [{"tool": "update_plan", "tool_args": {"items": []}}]
+        handler.print_plan(plan, current_step=0)
+        assert _drain(handler) == []
+
     def test_plan_with_tool_dict_no_args(self, handler):
         plan = [{"tool": "list_files"}]
         handler.print_plan(plan)
@@ -1791,6 +1810,19 @@ class TestFormatToolArgs:
         # 150 chars + "content: " prefix + "..."
         assert "x" * 150 in result
         assert "x" * 151 not in result
+
+    def test_shell_command_kept_whole_up_to_its_own_cap(self):
+        command = "ls -la; " + "x" * 300
+        assert _format_tool_args("run_shell_command", {"command": command}) == (
+            f"command: {command}"
+        )
+        huge = _format_tool_args("run_shell_command", {"command": "y" * 5000})
+        assert huge == f"command: {'y' * 4000}..."
+        # Other arguments of the same call are still cut at 150.
+        cwd = _format_tool_args(
+            "run_shell_command", {"command": "ls", "working_directory": "z" * 200}
+        )
+        assert cwd.endswith("z" * 150 + "...")
 
     def test_two_or_fewer_parts_comma_joined(self):
         result = _format_tool_args("tool", {"a": "1", "b": "2"})

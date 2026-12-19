@@ -350,6 +350,10 @@ struct ToolInfo {
     /// False only when the tool never reads or changes the process's working folder
     /// (including relative paths), so a multi-chat host can run it without locking it.
     bool usesWorkingFolder = true;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----

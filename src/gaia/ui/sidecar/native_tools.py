@@ -59,8 +59,6 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_batch": "Running browser actions",
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
-    # Reaches the chat as its step list, not a tool row; labelled like every gaiacpp tool.
-    "update_plan": "Updating the step list",
     # gaiacpp's wrapper for a held-back tool: the inner call is what the profile
     # words when it can, so this only names the wrapper itself.
     "call_tool": "Running a found tool",
