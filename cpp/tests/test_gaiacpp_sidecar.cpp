@@ -4955,6 +4955,62 @@ TEST_F(GaiacppSidecar, AppChatWithNothingAttachedSaysToAttachALibraryDocumentNot
     EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
 }
 
+// The Agent UI's request for a chat with nothing attached: it works in GAIA's folder named "documents",
+// which a model asked about the "document library" took for the library and reported empty.
+TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldItIsNotTheLibrary) {
+    const fs::path documents = root_ / "home" / "documents";
+    fs::create_directories(documents);
+    const auto lookThere = [&] {
+        mock().pushResponse(toolReply("file_search", {{"pattern", "*"}, {"path", documents.string()}}));
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls -la \"" + documents.generic_string() + "\""}}));
+        // A bare listing names no folder; the shell already works there.
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls"}}));
+        mock().pushResponse(answerReply("It isn't attached to this chat."));
+    };
+    lookThere();
+    lookThere();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const std::string question = "What does the document in my document library say?";
+    const auto chat = [&](const std::string& id, const std::string& surface) {
+        return json{{"session_id", id},
+                    {"surface", surface},
+                    {"documents", json::array()},
+                    {"working_directory", documents.string()},
+                    {"allowed_paths", json::array({documents.string()})}};
+    };
+    Turn app(port_, queryBody("run-library-folder-app", question, chat("chat-library-folder-app", "agent_ui")));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-library-folder-cli", question, chat("chat-library-folder-cli", "cli")));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 8u);
+    // Tool results come back in the messages after the system prompt, as tool or user turns.
+    const auto notesAfterSystem = [](const json& req) {
+        size_t n = 0;
+        for (size_t i = 1; i < req["messages"].size(); ++i) {
+            const auto& m = req["messages"][i];
+            if (!m.contains("content") || !m["content"].is_string()) continue;
+            const std::string text = m["content"].get<std::string>();
+            for (size_t at = text.find("not the user's Document library"); at != std::string::npos;
+                 at = text.find("not the user's Document library", at + 1)) {
+                ++n;
+            }
+        }
+        return n;
+    };
+    const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(appSystem.find("it is not the user's Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("not a folder"), std::string::npos) << appSystem;
+    EXPECT_EQ(notesAfterSystem(reqs[3]), 3u) << "the file search and both listings say so: " << reqs[3].dump();
+
+    const std::string cliSystem = reqs[4]["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
+    EXPECT_EQ(notesAfterSystem(reqs[7]), 0u) << reqs[7].dump();
+}
+
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<json> bad = {

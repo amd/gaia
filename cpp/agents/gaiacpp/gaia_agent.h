@@ -289,6 +289,8 @@ protected:
     void onTurnEnd() override;
     /// Keeps the result for remember's source check and flags instructions planted in it.
     void onToolResult(const std::string& name, const json& args, json& result) override;
+    /// Whether a file search or shell command looks in GAIA's own documents folder.
+    bool looksInGaiaDocuments(const std::string& name, const json& args) const;
 
     UsageStats sideUsage() const override;
 
