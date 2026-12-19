@@ -549,6 +549,28 @@ TEST(ComputerUseAgentTest, BareDayArrowNeedsOneFreshClickableListingControl) {
     }
 }
 
+TEST(ComputerUseAgentTest, ListingComparisonKeepsLiveArrowAndExistingAdvice) {
+    const json args = {{"app", "app:managedchrome"}, {"operation", "controls"}, {"query", "arrow"}};
+    const json button = {{"address", "Departure next day arrow [ba854ca12d9e]"}, {"actions", json::array({"click"})}};
+    const json search = {{"results_status", "loaded"}, {"lowest_listed_round_trip_usd", 58},
+                         {"dates_iso", json::array({"2027-01-22", "2027-01-28"})}};
+    const json original = {{"app", "app:managedchrome"}, {"flight_search", search},
+                           {"results", json::array({button})}, {"note", "Verify dates."}};
+    const std::string ask = "If the grid is stuck, change departure and compare actual listings.";
+    auto page = original;
+    filterDesktopObservation(args, page, false, false, ask);
+    EXPECT_EQ(page.at("results"), original.at("results"));
+    EXPECT_EQ(page.value("note", "").find("Verify dates. Listings already open"), 0u);
+    for (const auto& mode : {"pending", "duplicate", "read", "grid", "unrelated"}) {
+        page = original;
+        const std::string test = mode;
+        if (test == "pending") page["status"] = "loading";
+        if (test == "duplicate") page["results"].push_back(button);
+        filterDesktopObservation(args, page, test == "grid", test == "read", test == "unrelated" ? "Show controls" : ask);
+        EXPECT_EQ(page.value("note", ""), "Verify dates.");
+    }
+}
+
 TEST(ComputerUseAgentTest, FareClickRequiresTheSameUniqueLivePriceAndPair) {
     const std::string label = "$58, Jan 22 to Jan 28";
     const std::string ref = "$58, cheapest price, Jan 22 to Jan 28 [1cc32e2acdc8]";

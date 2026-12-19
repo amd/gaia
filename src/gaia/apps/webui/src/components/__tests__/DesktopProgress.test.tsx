@@ -51,6 +51,10 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         lookup('Date grid'), click('Date grid')];
     expect(stepsSummary(consolidateSteps(reopen, false))).toBe('Checked the date grid');
     expect(stepsSummary([click('Close dialog')])).toBe('Clicked control');
+    const dismiss = { ...click('Close dialog'), active: true };
+    expect(desktopProgress([lookup('Scroll'), click('Cancel'), dismiss], false)?.label).toBe('Checking flights');
+    expect(desktopProgress([lookup('Date grid'), dismiss], false)?.label).toBe('Checking flights');
+    expect(desktopProgress([dismiss], false)?.label).toBe('Clicking control');
     const compared = { ...click('Departure previous day arrow'),
         result: 'Result with keys: action, address, compared_listings, confirmed, flight_search, note' };
     const afterNarration = consolidateSteps([lookup('Cancel'), click('Cancel'), compared], false).slice(1);

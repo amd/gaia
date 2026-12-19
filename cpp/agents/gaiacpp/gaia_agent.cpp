@@ -1007,7 +1007,15 @@ void GaiaAgent::registerTools() {
                     const auto label = args.value("control", "");
                     if (!label.empty() && label.front() == '$' && label.find('[') == std::string::npos) {
                         std::string query;
-                        if (!turnToolCalls().empty()) {
+                        if (turnToolCalls().empty() && params.contains("_keep_cheaper")) {
+                            // A follow-up can quote the grid from the preceding turn.
+                            // Reobserve it before resolving the exact live button below.
+                            const json current = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                                  {"query", "Scroll"}, {"_turn", params.at("_turn")},
+                                                  {"_keep_cheaper", true}};
+                            query = gridFareQuery(pipe->sendRequest("app.dispatch", current).at("result"), label);
+                            if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before fare lookup."}};
+                        } else if (!turnToolCalls().empty()) {
                             const auto& last = turnToolCalls().back();
                             if (last.succeeded && last.name == "pc_app" && last.args.value("operation", "") == "controls")
                                 query = gridFareQuery(json::parse(last.output, nullptr, false), label);

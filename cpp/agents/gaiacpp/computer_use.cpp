@@ -515,6 +515,18 @@ bool keepCheaperTripOpen(const std::string& request) {
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;
+    // The listing is already visible. A conditional request to compare listings
+    // need not reopen a calendar which may still be waiting for prices.
+    if (!gridOnly && !lookupOnly && args.value("operation", "") == "controls" &&
+        args.value("app", "") == "app:managedchrome" && args.value("query", "") == "arrow" &&
+        result.contains("flight_search") && result.at("flight_search").contains("lowest_listed_round_trip_usd") &&
+        detail::lowerAscii(request).find("listing") != std::string::npos &&
+        (!gridArrowReference(result, "Departure previous day arrow").empty() ||
+         !gridArrowReference(result, "Departure next day arrow").empty())) {
+        result["note"] = result.value("note", "") +
+            " Listings already open. For an allowed adjacent departure comparison use the matching "
+            "Departure arrow address here (previous = earlier, next = later). No grid needed.";
+    }
     // A single requested pan is complete even if the price service stalls.
     // Do not offer the next axis as a way to fill an empty grid.
     if (args.value("operation", "") == "click" && args.value("app", "") == "app:managedchrome" &&

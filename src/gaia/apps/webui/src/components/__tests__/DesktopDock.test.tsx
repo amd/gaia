@@ -17,6 +17,17 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); });
 
+it('keeps the grid context when a second dialog covers the listings', async () => {
+    const app = 'app:managedchrome';
+    const steps = [
+        { ...step, active: false, success: true, detail: JSON.stringify({ app, operation: 'controls', query: 'Scroll' }) },
+        { ...step, id: 2, active: false, success: true, detail: JSON.stringify({ app, operation: 'click', control: 'Cancel' }) },
+        { ...step, id: 3, detail: JSON.stringify({ app, operation: 'click', control: 'Close dialog' }) },
+    ];
+    render(<DesktopDock {...props} steps={steps} />);
+    expect((await screen.findByRole('status')).textContent).toContain('Checking flights');
+});
+
 it('restores the chat for approval and never hides discovery or browser pane tasks', async () => {
     const { rerender } = render(<DesktopDock {...props} />);
     expect((await screen.findByRole('status')).textContent).toContain('Chrome');

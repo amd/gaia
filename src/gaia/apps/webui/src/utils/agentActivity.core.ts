@@ -115,7 +115,7 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     // same flight check. A standalone dialog has no such context.
     if (control === 'Close dialog' && (search || previous === 'activity.flightCheck'
         || previous === 'activity.flightClosed'))
-        return step.active ? 'activity.flightChecking' : 'activity.flightCheck';
+        return 'activity.flightCheck';
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
         && (grid || previous === 'activity.flightGrid' || previous === 'activity.flightPending'
             || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
@@ -135,7 +135,13 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const op = desktopOperation(last.detail);
     if (op === '_find') return { label: t('activity.desktopFind'), urgent };
     const prior = calls[calls.length - 2];
-    const context = flightSummary(last, prior?.success === true ? flightSummary(prior) : undefined);
+    // A grid read establishes what Cancel closes, then Close dialog can
+    // dismiss a second popover. Keep that context across both clicks.
+    const earlier = calls[calls.length - 3];
+    const previous = prior?.success === true
+        ? flightSummary(prior, earlier?.success === true ? flightSummary(earlier) : undefined)
+        : undefined;
+    const context = flightSummary(last, previous);
     if (last.active && context && (context.startsWith('activity.flightView')
         || context === 'activity.flightArrows' || context === 'activity.flightClosing'
         || context === 'activity.flightEarlierDeparture' || context === 'activity.flightLaterDeparture'

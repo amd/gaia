@@ -21,10 +21,12 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     useEscapeLayer(visible);
     const dialog = useRef<HTMLDialogElement>(null);
     const dock = window.gaiaAPI?.computerUse?.dock;
-    const recent = running && dock ? steps.filter(s => s.type === 'tool').slice(-2) : [];
+    const recent = running && dock ? steps.filter(s => s.type === 'tool').slice(-3) : [];
     const latest = recent[recent.length - 1];
     const step = latest?.tool === 'pc_app' ? latest : undefined;
-    const status = step && desktopProgress(recent[0]?.tool === 'pc_app' ? recent : [step], waiting, t);
+    let start = recent.length - 1;
+    while (start > 0 && recent[start - 1].tool === 'pc_app') start--;
+    const status = step && desktopProgress(recent.slice(start), waiting, t);
     const active = !!step && !expanded && !waiting && !stopping &&
         desktopOperation(step.detail) !== '_find' && (step.active || step.success === true);
 
