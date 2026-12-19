@@ -490,6 +490,10 @@ class AppSession:
                             # Keep the dialog navigable even if the fare service stalls.
                             self.grid_pending = True
                             page["status"] = "loading"
+                            if isinstance(self.controls.calendar_ranges, dict):
+                                page["visible_date_ranges"] = (
+                                    self.controls.calendar_ranges
+                                )
                             page["results"] = [
                                 row
                                 for row in page["results"]
@@ -705,6 +709,8 @@ class AppSession:
                     result["calendar"] = page["calendar"]
                 elif page.get("status") == "loading":
                     result["app"] = address
+                    if "visible_date_ranges" in page:
+                        result["visible_date_ranges"] = page["visible_date_ranges"]
                     result["results"] = page["results"]
                     result["note"] = page["note"]
                     if control.startswith("Date grid [") and not self.grid_retry:

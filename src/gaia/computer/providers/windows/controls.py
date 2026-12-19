@@ -1560,6 +1560,7 @@ class ControlProvider(Provider):
         self.managed_site = None
         self.calendar = None
         self.calendar_pending = False
+        self.calendar_ranges = None
         self.date_picker = None
         self.document_empty = False
         self.flight_search = None
@@ -1712,6 +1713,7 @@ class ControlProvider(Provider):
         windows = [self._window_info(h) for h in win.top_windows()]
         self.calendar = None
         self.calendar_pending = False
+        self.calendar_ranges = None
         self.date_picker = None
         self.document_empty = False
         self.flight_search = None
@@ -1776,6 +1778,7 @@ class ControlProvider(Provider):
         if info.app == "managedchrome":
             from gaia.computer.providers.windows.managed_site import (
                 calendar_prices,
+                calendar_ranges,
                 pending_calendar,
                 date_picker,
                 flight_search,
@@ -1791,6 +1794,10 @@ class ControlProvider(Provider):
             self.calendar_pending = pending_calendar(
                 [ident.name for _, ident, _ in rows]
             )
+            if self.calendar_pending:
+                self.calendar_ranges = calendar_ranges(
+                    [item.name for _, item, state in rows if not state.get("offscreen")]
+                )
 
             self.calendar = calendar_prices(
                 (

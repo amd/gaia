@@ -394,6 +394,20 @@ def calendar_axis(label, labels):
     )
 
 
+def calendar_ranges(labels):
+    """Visible grid headings are independent of the fare service."""
+    if not {"Dates", "Departure", "Return"}.issubset(labels):
+        return None
+    departures = calendar_axis("Scroll right", labels)
+    returns = calendar_axis("Scroll down", labels)
+    if not departures or not returns:
+        return None
+    return {
+        "departures": f"{departures[0]} to {departures[-1]}",
+        "returns": f"{returns[0]} to {returns[-1]}",
+    }
+
+
 def calendar_effect(label, labels, previous_axis=()):
     """Verify the requested transition, not incidental changes behind a dialog."""
     loading = pending_calendar(labels)

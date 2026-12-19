@@ -121,7 +121,9 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         result.erase("results");
         result.erase("total");
         result.erase("more");
-        result["note"] = "Grid open. No fares visible after waiting. Task complete. Answer now. No more tools.";
+        result["note"] = result.contains("visible_date_ranges")
+            ? "Report both visible_date_ranges now. The date headings are verified. Only prices are pending. No more tools."
+            : "Grid open. No fares visible after waiting. Answer now. No more tools.";
         return true;
     }
     // flight_search is a summary, not a literal button. A successful

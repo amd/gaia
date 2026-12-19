@@ -96,6 +96,21 @@ def test_loading_calendar_is_not_a_zero_fare():
     assert calendar_prices(labels + ["0000"] * 49) is None
 
 
+def test_pending_calendar_reports_only_complete_visible_axes():
+    from gaia.computer.providers.windows.managed_site import calendar_ranges
+
+    labels = ["Dates", "Departure", "Return", "0000"]
+    departures = [f"Mar {n}" for n in (12, 6, 7, 8, 9, 10, 11)]
+    returns = [f"Mar {n}" for n in range(12, 19)]
+    assert calendar_ranges(labels + departures + returns) == {
+        "departures": "Mar 6 to Mar 12",
+        "returns": "Mar 12 to Mar 18",
+    }
+    assert calendar_ranges(labels + departures + returns[:-1]) is None
+    assert calendar_ranges(labels + departures + returns[:-1] + ["Mar 19"]) is None
+    assert calendar_ranges(departures + returns) is None
+
+
 def test_overlay_allocates_only_edge_pixels():
     from gaia.computer.providers.windows.pointer import _edge_boxes
 

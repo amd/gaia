@@ -514,6 +514,11 @@ TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders
     EXPECT_FALSE(pending.contains("results"));
     EXPECT_EQ(pending["calendar_status"], "loading");
     EXPECT_TRUE(pending.at("confirmed"));
+    EXPECT_EQ(pending.at("note").get<std::string>().find("visible_date_ranges"), std::string::npos);
+    pending["visible_date_ranges"] = {{"departures", "Mar 6 to Mar 12"}, {"returns", "Mar 12 to Mar 18"}};
+    EXPECT_TRUE(filterDesktopObservation(click, pending, true, false));
+    EXPECT_NE(pending.at("note").get<std::string>().find("visible_date_ranges"), std::string::npos);
+    EXPECT_EQ(pending.at("visible_date_ranges").at("returns"), "Mar 12 to Mar 18");
 }
 
 TEST(ComputerUseAgentTest, LoadedFlightSummarySupersedesEmptyLiteralLabelSearch) {

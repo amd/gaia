@@ -320,6 +320,10 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         document_empty=False, flight_search=None, calendar_pending=state == "loading"
     )
     session.controls.calendar = {"visible_pairs": 49} if state == "ready" else None
+    session.controls.calendar_ranges = {
+        "departures": "Mar 6 to Mar 12",
+        "returns": "Mar 12 to Mar 18",
+    }
     sleep = Mock()
     monkeypatch.setattr(app_worker.time, "sleep", sleep)
     if state == "delayed":
@@ -371,11 +375,14 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
     elif state == "delayed":
         assert pc.find.call_count == 2
         assert result["calendar"]["visible_pairs"] == 48
+        assert "visible_date_ranges" not in result
         assert "calendar_status" not in result
     else:
         assert pc.find.call_count == 3
         assert result["results"][0]["address"] in session.listed
         assert result["calendar_status"] == "loading"
+        assert result["visible_date_ranges"] == session.controls.calendar_ranges
+        assert "calendar" not in result
 
 
 def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
