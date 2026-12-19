@@ -243,6 +243,51 @@ def test_fixed_stay_grid_excludes_cheaper_wrong_lengths_and_keeps_ties():
     assert fixed_stay_grid(grid, None) is grid
 
 
+def test_compare_stays_keeps_cheaper_fares_on_their_own_dates():
+    from gaia.computer.providers.windows.managed_site import compared_stay_grid
+
+    grid = calendar_prices(
+        [
+            "Fri",
+            "Jan 22",
+            "Sat",
+            "Jan 23",
+            "Sun",
+            "Jan 24",
+            "$58, Jan 22 to Jan 28",
+            "$88, Jan 22 to Jan 29",
+            "$112, Jan 22 to Jan 26",
+            "$112, Jan 22 to Jan 27",
+            "$157, Jan 23 to Jan 27",
+            "$111, Jan 23 to Jan 28",
+            "$58, Jan 24 to Jan 28",
+        ]
+    )
+    result = compared_stay_grid(grid, [4, 5])
+    assert result["matches_by_nights"] == {"4": 3, "5": 2}
+    assert result["grid_priced_pairs"] == grid["visible_pairs"] == 7
+    assert result["lowest_first"] == [
+        "4 nights | Sun Jan 24 to Jan 28 | $58",
+        "5 nights | Sat Jan 23 to Jan 28 | $111",
+        "4 nights | Fri Jan 22 to Jan 26 | $112",
+        "5 nights | Fri Jan 22 to Jan 27 | $112",
+        "4 nights | Sat Jan 23 to Jan 27 | $157",
+    ]
+
+
+def test_compare_stays_does_not_guess_when_year_or_weekday_is_missing():
+    from gaia.computer.providers.windows.managed_site import compared_stay_grid
+
+    grid = calendar_prices(["$91, Dec 30 to Jan 4", "$83, Feb 26 to Mar 3"])
+    result = compared_stay_grid(grid, [5, 6])
+    assert result["lowest_first"] == ["5 nights | Dec 30 to Jan 4 | $91"]
+    assert result["matches_by_nights"] == {"5": 1, "6": 0}
+    assert "could not be verified" in result["comparison"]
+    for invalid in ([1], [1, 1], [True, 2], [0, 4]):
+        with pytest.raises(ValueError):
+            compared_stay_grid(grid, invalid)
+
+
 def test_fixed_stay_grid_rollover_and_uncertain_february():
     from gaia.computer.providers.windows.managed_site import fixed_stay_grid
 

@@ -436,6 +436,47 @@ def calendar_prices(labels, *, headings=None, pending=False):
     }
 
 
+def compared_stay_grid(grid, lengths):
+    """Keep each verified price attached to its dates, weekday and duration."""
+    if (
+        not isinstance(lengths, list)
+        or len(lengths) != 2
+        or any(type(n) is not int or not 1 <= n <= 99 for n in lengths)
+        or lengths[0] == lengths[1]
+    ):
+        raise ValueError("Expected two distinct stay lengths")
+    weekdays = grid.get("weekday_headers", {})
+    by_label = {}
+    counts = {}
+    unknown = False
+    for nights in lengths:
+        group = fixed_stay_grid(grid, nights)
+        counts[str(nights)] = group["visible_pairs"]
+        unknown |= bool(group.get("unverified_stay_lengths"))
+        for label in group["lowest_first"]:
+            cell = _PRICE.fullmatch(label)
+            start, end = cell["start"], cell["end"]
+            day = weekdays.get(start, "")
+            departure = f"{day} {start}" if day else start
+            by_label[label] = (
+                f"{nights} nights | {departure} to {end} | {cell['currency']}{cell['price']}"
+            )
+    result = dict(
+        grid,
+        grid_priced_pairs=grid["visible_pairs"],
+        visible_pairs=len(by_label),
+        matches_by_nights=counts,
+        lowest_first=[by_label[x] for x in grid["lowest_first"] if x in by_label],
+        comparison=(
+            "Compare each stay length separately. Filter by requested departure weekdays "
+            "first. Use the price on that exact row only. Ignore earlier prices."
+        ),
+    )
+    if unknown:
+        result["comparison"] += " Some stay lengths could not be verified."
+    return result
+
+
 def fixed_stay_grid(grid, nights):
     """Keep ranked fares only when the grid proves the requested stay length."""
     if type(nights) is not int or not 1 <= nights <= 99:

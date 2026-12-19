@@ -941,8 +941,12 @@ void GaiaAgent::registerTools() {
                     (desktopLookup_ && args.at("operation") == "controls" && existingGridPrices(turnRequest())))
                     params["_grid_view"] = true;
                 params.erase("_stay_nights");
+                params.erase("_compare_nights");
                 if (args.value("app", "") == "app:managedchrome") {
-                    if (const int nights = requestedStayNights(turnRequest()))
+                    const auto lengths = comparedStayNights(turnRequest());
+                    if (!lengths.empty())
+                        params["_compare_nights"] = lengths;
+                    else if (const int nights = requestedStayNights(turnRequest()))
                         params["_stay_nights"] = nights;
                 }
                 {
@@ -1869,7 +1873,9 @@ std::string GaiaAgent::getSystemPrompt() const {
         const bool flights = detail::lowerAscii(turnRequest()).find("google flights") != std::string::npos;
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
-               (flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
+               (existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
+                "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
+                flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
                 observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
@@ -2403,7 +2409,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex flights(R"(\bgoogle flights\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|look at|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
+    static const std::regex flightAction(R"(\b(apply|check|look(ing)? at|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
     // A return to the flight results page stays in the same Chrome window.
@@ -2420,7 +2426,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     // A ranking answered directly from the last grid can sit between its
     // observation and a preview. Cross only one such tool-free exchange.
     static const std::regex fareContext(R"(\b((date|price|this|that|the) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
-    if (std::regex_search(text, flightAction) &&
+    if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
         std::regex_search(text, fareContext) &&
         !mixedFlightTask()) {
         bool crossedRanking = false;
@@ -7427,6 +7433,13 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    if (desktopLookup_ && turnToolCalls().empty() && existingGridPrices(turnRequest()) &&
+        !comparedStayNights(turnRequest()).empty() && previousManagedWindow(history())) {
+        static const std::regex price(R"(\$\s*[0-9]|\b[0-9]+ (dollars|USD)\b)");
+        if (std::regex_search(answer, price))
+            return "Earlier results may omit one stay length. Read the open grid once with pc_app controls, "
+                   "app:managedchrome, query Scroll. Do not click. Compare only the returned rows.";
+    }
     if (options_.scheduledDesktop || gridViewOnly(turnRequest())) {
         const auto check = checkFareGrid();
         if (!check.review.empty()) return check.review;

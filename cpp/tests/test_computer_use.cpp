@@ -531,6 +531,16 @@ TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
         EXPECT_EQ(requestedStayNights(request), 0) << request;
 }
 
+TEST(ComputerUseAgentTest, CompareExplicitStayLengthsSeparately) {
+    for (const auto* text : {"four or five nights leaving Friday or Saturday. Give nights and price for each.",
+                             "4 nights vs. 5 nights", "Compare four and five nights", "4-night versus 5-night"})
+        EXPECT_EQ(comparedStayNights(text), (std::vector<int>{4, 5})) << text;
+    for (const auto* text : {"between four and five nights", "3 to 5 nights", "four or five or six nights",
+                             "up to four or five nights", "four or five nights or six nights", "Friday or Saturday",
+                             "three, four or five nights"})
+        EXPECT_TRUE(comparedStayNights(text).empty()) << text;
+}
+
 TEST(ComputerUseAgentTest, PendingGridReadRequiresLiveHeadingsAndNoPrices) {
     const json args = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
     json page = {{"app", "app:managedchrome"}, {"status", "loading"},

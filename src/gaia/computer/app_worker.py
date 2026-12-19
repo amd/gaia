@@ -312,7 +312,13 @@ class AppSession:
             result = dict(result)
             self._offer_button(result, approval, "Date grid" if grid else "arrow")
         nights = request.get("_stay_nights")
-        if nights and result.get("calendar"):
+        if request.get("_compare_nights") and result.get("calendar"):
+            from gaia.computer.providers.windows.managed_site import compared_stay_grid
+
+            result["calendar"] = compared_stay_grid(
+                result["calendar"], request["_compare_nights"]
+            )
+        elif nights and result.get("calendar"):
             from gaia.computer.providers.windows.managed_site import fixed_stay_grid
 
             result["calendar"] = fixed_stay_grid(result["calendar"], nights)

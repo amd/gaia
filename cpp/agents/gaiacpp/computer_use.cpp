@@ -137,22 +137,44 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
            ranges.at("returns").get<std::string>() + ". Prices are still loading.";
 }
 
-int requestedStayNights(const std::string& request) {
-    if (request.size() > 1024) return 0;
-    const auto text = detail::lowerAscii(request);
-    static const std::regex length(R"(\b([1-9][0-9]?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen)[ -]+nights?\b)");
-    static const std::regex flexible(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|or|between|longer|shorter)\b|\d\s*(-|/|to|and)\s*\d+[ -]+nights?)");
-    std::smatch match;
-    if (!std::regex_search(text, match, length) || std::regex_search(text, flexible) ||
-        std::regex_search(match.suffix().str(), length)) return 0;
+namespace {
+const std::string stayNumber = R"(([1-9][0-9]?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen))";
+int stayNumberValue(const std::string& token) {
     static const char* words[] = {"one", "two", "three", "four", "five", "six", "seven",
                                   "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"};
     int n = 0;
     for (auto word : words) {
         ++n;
-        if (match[1] == word) return n;
+        if (token == word) return n;
     }
-    return std::stoi(match[1]);
+    return std::stoi(token);
+}
+}  // namespace
+
+std::vector<int> comparedStayNights(const std::string& request) {
+    if (request.size() > 1024) return {};
+    const auto text = detail::lowerAscii(request);
+    static const std::regex pair("\\b" + stayNumber + R"((?:[ -]+nights?)? +(or|and|vs\.?|versus) +)" +
+                                 stayNumber + R"([ -]+nights?\b)");
+    static const std::regex ambiguous(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|between|longer|shorter)\b)");
+    static const std::regex extra("\\b" + stayNumber + R"((?:[ -]+(nights?|or|and|to)\b|, *$))");
+    std::smatch match;
+    if (!std::regex_search(text, match, pair) || std::regex_search(text, ambiguous) ||
+        std::regex_search(match.prefix().str(), extra) || std::regex_search(match.suffix().str(), extra)) return {};
+    const int first = stayNumberValue(match[1]), second = stayNumberValue(match[3]);
+    if (first == second) return {};
+    return {first, second};
+}
+
+int requestedStayNights(const std::string& request) {
+    if (request.size() > 1024) return 0;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex length("\\b" + stayNumber + R"([ -]+nights?\b)");
+    static const std::regex flexible(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|or|between|longer|shorter)\b|\d\s*(-|/|to|and)\s*\d+[ -]+nights?)");
+    std::smatch match;
+    if (!std::regex_search(text, match, length) || std::regex_search(text, flexible) ||
+        std::regex_search(match.suffix().str(), length)) return 0;
+    return stayNumberValue(match[1]);
 }
 
 bool offerDayArrows(const json& args, const std::string& request) {

@@ -10,6 +10,7 @@
 
 #include <functional>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -62,6 +63,9 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
 
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 int requestedStayNights(const std::string& request);
+
+/// Two explicitly named alternatives, excluding ranges and open-ended stays.
+std::vector<int> comparedStayNights(const std::string& request);
 
 /// Read date controls with the initial listing. Does not choose or click one.
 bool offerDayArrows(const json& args, const std::string& request);
