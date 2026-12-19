@@ -800,6 +800,16 @@ TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
         EXPECT_EQ(requestedStayNights(request), 0) << request;
 }
 
+TEST(ComputerUseAgentTest, FlexibleDatesPreserveExactStayLengths) {
+    EXPECT_EQ(requestedStayNights("Cheapest five-night trip to Vegas around those dates? How many five-night options?"), 5);
+    EXPECT_EQ(requestedStayNights("Around the same dates, check 5 nights."), 5);
+    EXPECT_EQ(requestedStayNights("What about my travel dates for a four-night trip?"), 4);
+    EXPECT_EQ(comparedStayNights("Compare four or five nights around these dates."), (std::vector<int>{4, 5}));
+    EXPECT_EQ(requestedStayNights("Around those dates, stay around five nights."), 0);
+    EXPECT_EQ(requestedStayNights("Around my dates, not five nights."), 0);
+    EXPECT_TRUE(comparedStayNights("About four or five nights around those dates.").empty());
+}
+
 TEST(ComputerUseAgentTest, LiveStayCountUsesOnlyPricedMatches) {
     const json args = {{"operation", "controls"}, {"query", "Scroll"}, {"app", "app:managedchrome"}};
     json page = {{"app", "app:managedchrome"}, {"calendar", {

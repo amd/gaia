@@ -405,7 +405,11 @@ const std::string stayNumber = R"(([1-9][0-9]?|one|two|three|four|five|six|seven
 // genuine duration exclusions such as "not five nights" intact.
 std::string stayText(const std::string& request) {
     static const std::regex action(R"(\bdo not (?:change|click|scroll|move|select|book|refresh|close|apply)\b)");
-    return std::regex_replace(detail::lowerAscii(request), action, " ");
+    // Date flexibility does not relax a separately stated stay length.
+    // Keep "around five nights" and "about four or five nights" ambiguous.
+    static const std::regex dates(R"(\b(?:around|about) (?:these|those|the same|my|our|the original) (?:travel )?dates\b)");
+    auto text = std::regex_replace(detail::lowerAscii(request), action, " ");
+    return std::regex_replace(text, dates, " ");
 }
 int stayNumberValue(const std::string& token) {
     static const char* words[] = {"one", "two", "three", "four", "five", "six", "seven",
