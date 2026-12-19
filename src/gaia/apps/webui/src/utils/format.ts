@@ -18,7 +18,9 @@ export function formatSize(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  let i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  // Promote on the rounded value, so 1048575 B reads 1 MB, not 1024 KB.
+  if (i < sizes.length - 1 && parseFloat((bytes / Math.pow(k, i)).toFixed(1)) >= k) i += 1;
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 

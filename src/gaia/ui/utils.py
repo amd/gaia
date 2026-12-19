@@ -688,7 +688,8 @@ def format_size(size_bytes: int) -> str:
     units = ["B", "KB", "MB", "GB", "TB"]
     i = 0
     size = float(size_bytes)
-    while size >= 1024 and i < len(units) - 1:
+    # Compare the rounded value, so 1048575 B reads 1.0 MB, not 1024.0 KB.
+    while round(size, 1) >= 1024 and i < len(units) - 1:
         size /= 1024
         i += 1
     return f"{size:.1f} {units[i]}"
