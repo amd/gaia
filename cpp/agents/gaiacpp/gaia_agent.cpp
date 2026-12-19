@@ -762,6 +762,16 @@ void GaiaAgent::registerTools() {
                 const auto& name = query.empty() ? target : query;
                 if (!validName(name) || name.rfind("app:", 0) == 0 || name.find_first_of("*?") != std::string::npos)
                     throw std::invalid_argument("Open needs an exact app name. To list running apps use find with query running.");
+                if (detail::lowerAscii(name) == "google flights") {
+                    if (!options_.webTools || !tools().hasTool("web_fetch") || !tools().isEnabled("web_fetch"))
+                        throw std::invalid_argument("Opening Google Flights requires web access.");
+                    static const std::regex route(R"(([A-Za-z]{3}) [tT][oO] ([A-Za-z]{3}))");
+                    const auto value = args.value("value", "");
+                    std::smatch parts;
+                    if (!std::regex_match(value, parts, route) ||
+                        detail::lowerAscii(parts[1].str()) == detail::lowerAscii(parts[2].str()))
+                        throw std::invalid_argument("Use two distinct airport codes in value, e.g. JFK to LAX.");
+                }
                 args["operation"] = "open";
                 args["query"] = name;
                 args.erase("app");
@@ -2263,8 +2273,13 @@ bool desktopLookupRequest(const std::string& request) {
     // Managed Chrome is an owned desktop window. Grid comparisons there use
     // pc_app, without loading the embedded browser and web-research tools.
     static const std::regex managed(R"(\bmanaged chrome\b)");
+    static const std::regex flights(R"(\bgoogle flights\b)");
+    static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    if (std::regex_search(text, managed) && std::regex_search(text, starts) &&
+    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|click)\b)");
+    if (((std::regex_search(text, managed) && std::regex_search(text, starts)) ||
+         (std::regex_search(text, flights) && std::regex_search(text, chrome) &&
+          std::regex_search(text, flightAction))) &&
         !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return true;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");

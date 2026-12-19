@@ -192,3 +192,111 @@ def test_managed_browser_discovery_is_scoped_to_this_session(monkeypatch):
         assert not session.dispatch(dict(request, offset=1), proof)["results"]
     finally:
         session.pc.close()
+
+
+@pytest.mark.parametrize(
+    "value", [None, 3, "SEA to SEA", "ÅAA to BOS", "LAX to NYC&x=1", "JFK to LAS\n"]
+)
+def test_invalid_flight_routes_are_rejected(app, value):
+    with pytest.raises(ComputerError, match="distinct airport codes"):
+        app("open", query="Google Flights", value=value)
+
+
+def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    controls = Mock()
+    controls.win.pid.return_value = 31
+    pc = Mock()
+    pc._providers_for.return_value = [controls]
+    session = AppSession(pc)
+    launch = Mock()
+    monkeypatch.setattr(ManagedSite, "open", launch)
+    request = dict(operation="open", query="Google Flights", value="bos TO mia")
+    assert session.dispatch(request, None)["app"] == "app:managedchrome"
+    assert controls.managed_site.url == (
+        "https://www.google.com/travel/flights?q=Flights%20from%20BOS%20to%20MIA%20round%20trip&hl=en&curr=USD"
+    )
+    session.site.process = Mock(pid=31)
+    session.site.process.poll.return_value = None
+    session.site.hwnd = 73
+    assert session.dispatch(request, None)["reused"]
+    with pytest.raises(ComputerError, match="different managed site"):
+        session.dispatch(dict(request, value="DEN to MIA"), None)
+    launch.assert_called_once_with(controls.win)
+
+
+@pytest.mark.parametrize(
+    "state", ["loading", "ready", "unconfirmed", "error", "preview"]
+)
+def test_grid_click_observes_without_replaying(monkeypatch, state):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    pc.act.return_value = {
+        "confirmed": state != "unconfirmed",
+        "calendar_status": "loading",
+    }
+    pc.find.return_value = {
+        "results": [{"address": "arrow", "name": "Scroll right", "actions": ["click"]}]
+    }
+    if state == "error":
+        pc.find.side_effect = app_worker.Refused("Window closed")
+    session = AppSession(pc)
+    session.site = Mock()
+    session.controls = Mock(
+        document_empty=False, flight_search=None, calendar_pending=state == "loading"
+    )
+    session.controls.calendar = {"visible_pairs": 49} if state == "ready" else None
+    address = "app:managedchrome"
+    if state == "preview":
+        pc.act.return_value = {
+            "confirmed": True,
+            "applied": False,
+            "selected": "Jan 5 to Jan 9",
+        }
+        session.controls.flight_search = {"departure": "Fri, Jan 1"}
+        session.controls.calendar = {"visible_pairs": 49}
+        pc.find.return_value = {
+            "results": [
+                {"address": "ok", "name": "OK", "actions": ["click"]},
+                {
+                    "address": "old",
+                    "name": "Top departing flights",
+                    "actions": ["click"],
+                },
+            ]
+        }
+    session.apps.add(address)
+    session.listed["grid"] = (address, "managedchrome", ["click"], "button", None)
+    result = session.dispatch(
+        dict(operation="click", app=address, control="grid"), PersonApproval("test")
+    )
+    pc.act.assert_called_once()
+    if state == "unconfirmed":
+        pc.find.assert_not_called()
+    elif state == "preview":
+        assert len(result["results"]) == 1
+        assert result["results"][0]["address"].startswith("OK [")
+        assert all(entry[3] != "old" for entry in session.listed.values())
+        assert "flight_search" not in pc.find.return_value
+    elif state == "error":
+        assert "Window closed" in result["observation_error"]
+    elif state == "ready":
+        assert result["calendar"]["visible_pairs"] == 49
+        assert "calendar_status" not in result
+    else:
+        assert result["results"][0]["address"] in session.listed
+        assert result["calendar_status"] == "loading"

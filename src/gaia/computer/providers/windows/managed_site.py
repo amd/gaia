@@ -7,10 +7,22 @@ import re
 import subprocess
 import tempfile
 import time
+from datetime import date
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from gaia.computer.errors import Refused
+
+
+def flight_url(route):
+    """Only allow a round-trip query on the fixed Google Flights origin."""
+    match = isinstance(route, str) and re.fullmatch(
+        r"([a-z]{3}) to ([a-z]{3})", route, re.ASCII | re.IGNORECASE
+    )
+    if not match or match[1].upper() == match[2].upper():
+        raise Refused("Expected two distinct airport codes, e.g. JFK to LAX.")
+    query = quote(f"Flights from {match[1].upper()} to {match[2].upper()} round trip")
+    return f"https://www.google.com/travel/flights?q={query}&hl=en&curr=USD"
 
 
 class ManagedSite:
@@ -77,8 +89,32 @@ _PRICE = re.compile(
 )
 
 
-def calendar_prices(labels):
+_MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+_WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
+
+
+def _tracked_dates(label):
+    match = re.fullmatch(
+        r"Track prices from .{1,160} departing (20\d\d-\d\d-\d\d) and returning (20\d\d-\d\d-\d\d)",
+        label,
+    )
+    if not match:
+        return None
+    try:
+        return tuple(date.fromisoformat(x) for x in match.groups())
+    except ValueError:
+        return None
+
+
+def _short_date(day):
+    return f"{_MONTHS[day.month - 1]} {day.day}"
+
+
+def calendar_prices(labels, *, headings=None):
     """Compact date-pair buttons from one UIA snapshot, without mixing currencies."""
+    if headings is None:
+        labels = list(labels)
+        headings = labels
     pairs = {}
     selected = set()
     currency = None
@@ -98,7 +134,52 @@ def calendar_prices(labels):
     if not pairs:
         return None
     ranked = sorted(pairs.items(), key=lambda item: item[1])
+    # Weekday and date are adjacent text nodes. The fare buttons omit
+    # weekdays and years, so never ask the model to compute either.
+    weekdays = {}
+    dates = {day for pair in pairs for day in pair}
+    tracked = set()
+    previous = ""
+    for heading in headings:
+        if anchor := _tracked_dates(heading):
+            tracked.add(anchor)
+        if heading in dates and previous in {
+            "Mon",
+            "Tue",
+            "Wed",
+            "Thu",
+            "Fri",
+            "Sat",
+            "Sun",
+        }:
+            if weekdays.setdefault(heading, previous) != previous:
+                weekdays[heading] = None
+        previous = heading
+    known = {k: v for k, v in weekdays.items() if v}
+    scope = {}
+    if known:
+        scope["weekday_headers"] = known
+        for i, key in enumerate(("departures", "returns")):
+            axis = list(dict.fromkeys(pair[i] for pair in pairs))
+            ordered = [day for day in known if day in axis]
+            # Use the order in the price matrix. Both axes may contain the same date.
+            if len(ordered) == len(axis):
+                scope[key] = axis
+        scope["year"] = "Not verified. Omit year."
+        if len(tracked) == 1:
+            start, end = next(iter(tracked))
+            if (
+                start.year == end.year
+                and start.month == end.month
+                and all(day.startswith(_MONTHS[start.month - 1] + " ") for day in dates)
+                and all(
+                    known.get(_short_date(day)) == _WEEKDAYS[day.weekday()]
+                    for day in (start, end)
+                )
+            ):
+                scope["year"] = start.year
     return {
+        **scope,
         "visible_pairs": len(pairs),
         **(
             {"selected": " to ".join(next(iter(selected)))}
@@ -109,6 +190,18 @@ def calendar_prices(labels):
             f"{currency}{amount}, {start} to {end}" for (start, end), amount in ranked
         ],
     }
+
+
+def grid_control(label):
+    """Chrome also exposes controls from the old results behind the grid."""
+    return label in {
+        "OK",
+        "Cancel",
+        "Scroll right",
+        "Scroll left",
+        "Scroll up",
+        "Scroll down",
+    } or bool(_PRICE.fullmatch(label))
 
 
 def pending_calendar(labels):
@@ -178,7 +271,12 @@ def calendar_effect(label, labels, previous_axis=()):
             and choice.endswith(", " + prices["selected"])
             and choice in prices["lowest_first"]
         ):
-            return {"confirmed": True, "selected": choice}
+            return {
+                "confirmed": True,
+                "selected": choice,
+                "applied": False,
+                "note": "Grid selection only. To apply requested dates click OK, then verify the new results.",
+            }
     return None
 
 
@@ -186,11 +284,17 @@ def flight_search(rows):
     """Read the visible route and travel dates together, from the same snapshot."""
     route = {}
     failed = False
+    tracked = set()
+    reload_visible = False
     cards = []
     for item, state in rows:
         if state.get("offscreen") or item.is_password:
             continue
         name = item.name
+        if anchor := _tracked_dates(name):
+            tracked.add(anchor)
+        if item.role == "button" and name == "Reload":
+            reload_visible = True
         if name == "Oops, something went wrong.":
             failed = True
             continue
@@ -222,8 +326,19 @@ def flight_search(rows):
             return None
     if not {"from", "to", "departure"} <= route.keys():
         return None
+    if len(tracked) == 1:
+        dates = next(iter(tracked))
+        if all(
+            route.get(key) == f"{_WEEKDAYS[day.weekday()]}, {_short_date(day)}"
+            for key, day in zip(("departure", "return"), dates)
+        ):
+            route["dates_iso"] = [day.isoformat() for day in dates]
     if failed:
         route["results_status"] = "error"
+        if reload_visible:
+            route["note"] = (
+                "Search failed. Reload button visible. Try it at most once. If already tried, stop. No verified fare."
+            )
     elif cards:
         route["results_status"] = "loaded"
         route["lowest_listed_round_trip_usd"] = min(cards)

@@ -109,7 +109,9 @@ def test_calendar_click_checks_the_actual_result():
     assert calendar_effect(price, [price]) is None
     selected = "$58, Jan 24 to Jan 28"
     assert calendar_effect(price, [price + ", selected"])["selected"] == selected
-    assert calendar_effect(price, [selected + ", selected"])["selected"] == selected
+    preview = calendar_effect(price, [selected + ", selected"])
+    assert preview["selected"] == selected
+    assert preview["applied"] is False
     assert calendar_effect(price, ["$59, Jan 24 to Jan 28, selected"]) is None
     assert calendar_effect(price, ["$58, Jan 22 to Jan 28, selected", selected]) is None
     assert (
@@ -149,6 +151,12 @@ def test_flight_search_reads_visible_fields_without_guessing():
     card[0].role = "link"
     assert flight_search(fields + [card])["lowest_listed_round_trip_usd"] == 58
     assert flight_search(fields + [card, error])["results_status"] == "error"
+    reload_button = (
+        SimpleNamespace(role="button", name="Reload", is_password=False),
+        {},
+    )
+    assert "Reload" in flight_search(fields + [error, reload_button])["note"]
+    assert "note" not in flight_search(fields + [error])
     assert "lowest_listed_round_trip_usd" not in flight_search(fields + [card, error])
     assert flight_search(fields[1:]) is None
     assert flight_search(fields + [row("Where to? Portland PDX")]) is None
@@ -227,3 +235,29 @@ def test_chrome_hit_check_can_settle_but_never_follows_a_focus_change(monkeypatc
     attempts.clear()
     assert not controls._verified_button_hit("button", 10, None, lambda: 10)
     assert len(attempts) == 1
+
+
+def test_calendar_uses_visible_weekdays_and_omits_conflicts():
+    from gaia.computer.providers.windows.managed_site import calendar_prices
+
+    fare = "$58, Jan 24 to Jan 28"
+    headings = ["Sun", "Jan 24", "Thu", "Jan 28"]
+    assert calendar_prices([*headings, fare])["weekday_headers"] == {
+        "Jan 24": "Sun",
+        "Jan 28": "Thu",
+    }
+    assert calendar_prices([fare], headings=headings + ["Sat", "Jan 24"])[
+        "weekday_headers"
+    ] == {"Jan 28": "Thu"}
+
+
+def test_grid_requires_matching_weekdays_and_month_for_year():
+    fare = "$58, Jan 24 to Jan 28"
+    heading = "Track prices from Seattle to Las Vegas departing 2027-01-24 and returning 2027-01-28"
+    grid = [fare, "Sun", "Jan 24", "Thu", "Jan 28"]
+    data = calendar_prices(grid + [heading])
+    assert data["year"] == 2027
+    assert data["departures"] == ["Jan 24"]
+    assert data["returns"] == ["Jan 28"]
+    assert "Omit" in calendar_prices(grid + [heading.replace("2027", "2026")])["year"]
+    assert "Omit" in calendar_prices(grid + [heading, "$98, Jan 24 to Feb 1"])["year"]

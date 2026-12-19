@@ -1718,9 +1718,16 @@ class ControlProvider(Provider):
             )
 
             self.calendar = calendar_prices(
-                ident.name
-                for _, ident, state in rows
-                if ident.control_type == BUTTON and not state.get("offscreen")
+                (
+                    ident.name
+                    for _, ident, state in rows
+                    if ident.control_type == BUTTON and not state.get("offscreen")
+                ),
+                headings=(
+                    ident.name
+                    for _, ident, state in rows
+                    if ident.name and not state.get("offscreen")
+                ),
             )
         out = []
         for n, ident, state in rows:
@@ -2242,7 +2249,18 @@ class ControlProvider(Provider):
                     )
                 else:
                     effect = calendar_effect(ident.name, labels, previous_axis)
-                if effect and effect.get("calendar_status") != "loading":
+                # Dates can update before results arrive. Allow the search
+                # to settle before reporting whether the fare is available.
+                waiting = (
+                    ident.name == "OK"
+                    and effect
+                    and not effect["flight_search"].get("results_status")
+                )
+                if (
+                    effect
+                    and not waiting
+                    and effect.get("calendar_status") != "loading"
+                ):
                     return effect
                 if time.monotonic() >= deadline:
                     break

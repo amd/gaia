@@ -30,11 +30,14 @@ class AppSession:
             and not simulated()
             and os.getenv("GAIA_MANAGED_SITE_URL")
         ):
-            from gaia.computer.providers.windows.managed_site import ManagedSite
+            self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
 
-            self.site = ManagedSite(os.environ["GAIA_MANAGED_SITE_URL"])
-            self.controls = self.pc._providers_for("control")[0]
-            self.controls.managed_site = self.site
+    def _configure_site(self, url):
+        from gaia.computer.providers.windows.managed_site import ManagedSite
+
+        self.controls = self.pc._providers_for("control")[0]
+        self.site = ManagedSite(url)
+        self.controls.managed_site = self.site
 
     def dispatch(self, request, approval):
         op = request.get("operation")
@@ -43,7 +46,31 @@ class AppSession:
         if not isinstance(query, str) or type(offset) is not int or offset < 0:
             raise Refused("Expected a search string and a nonnegative offset.")
         address = request.get("app", "")
-        if self.site and op == "open" and query.casefold() == "managed chrome":
+        flights = op == "open" and query.casefold() == "google flights"
+        if flights:
+            from gaia.computer.providers.windows.managed_site import flight_url
+
+            url = flight_url(request.get("value"))
+            if sys.platform != "win32" or simulated():
+                raise Refused("Managed Chrome requires a live Windows desktop.")
+            if self.site and self.site.url != url:
+                if os.getenv("GAIA_MANAGED_SITE_URL") or (
+                    self.site.process and self.site.process.poll() is None
+                ):
+                    raise Refused("A different managed site is in use.")
+            if not self.site or self.site.url != url:
+                self._configure_site(url)
+        if (
+            self.site
+            and op == "open"
+            and (flights or query.casefold() == "managed chrome")
+        ):
+            if self.site.hwnd and self.site.owns(
+                self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+            ):
+                return {"confirmed": True, "app": "app:managedchrome", "reused": True}
+            self.listed.clear()
+            self.apps.discard("app:managedchrome")
             self.site.open(self.controls.win)
             self.apps.add("app:managedchrome")
             return {"confirmed": True, "app": "app:managedchrome"}
@@ -168,6 +195,8 @@ class AppSession:
                             )
                         if (
                             managed
+                            and not self.controls.calendar_pending
+                            and not self.controls.calendar
                             and self.controls.flight_search
                             and "not_granted" not in page
                         ):
@@ -181,7 +210,8 @@ class AppSession:
                                 "scroll down",
                             }
                             if (
-                                query.casefold() not in navigation
+                                query.casefold()
+                                not in navigation | {"scroll", "date grid"}
                                 and time.monotonic() < deadline
                             ):
                                 time.sleep(0.45)
@@ -189,7 +219,7 @@ class AppSession:
                             # Keep the dialog navigable even if the fare service stalls.
                             page["status"] = "loading"
                             page["note"] = (
-                                "The calendar is open but prices have not loaded. Report prices as unavailable. "
+                                "Prices pending. For flexible dates check adjacent dates with scroll buttons. "
                                 "Do not infer prices from placeholders or flight cards."
                             )
                             page["results"] = [
@@ -202,11 +232,22 @@ class AppSession:
                         if (
                             managed
                             and self.controls.calendar
-                            and not offset
                             and "not_granted" not in page
                         ):
+                            from gaia.computer.providers.windows.managed_site import (
+                                grid_control,
+                            )
+
                             page["calendar"] = self.controls.calendar
-                            if len(page["results"]) > 5:
+                            page["dialog"] = (
+                                "Date grid open. OK applies selected dates. Results behind the grid are stale."
+                            )
+                            page["results"] = [
+                                row
+                                for row in page["results"]
+                                if grid_control(row.get("name", ""))
+                            ]
+                            if len(page["results"]) > 10:
                                 page["results"] = []
                                 page.pop("more", None)
                                 page["note"] = (
@@ -296,10 +337,52 @@ class AppSession:
                 raw, op, args, expected_toggle=previous[4] if op == "toggle" else None
             )
             result["address"] = control
-            return result
         finally:
             gate.deny_app(owner)
             self.pc.clear_approvals()
+
+        if (
+            owner == "managedchrome"
+            and op == "click"
+            and result.get("confirmed")
+            and (
+                result.get("calendar_status") == "loading"
+                or result.get("applied") is False
+            )
+        ):
+            # A person sees the arrows and prices together. Take one fresh read
+            # after the click's wait, without authorizing another mouse action.
+            selecting = result.get("applied") is False
+            try:
+                page = self.dispatch(
+                    {
+                        "operation": "controls",
+                        "app": address,
+                        "query": "OK" if selecting else "Scroll",
+                    },
+                    approval,
+                )
+            except ComputerError as exc:
+                result["observation_error"] = str(exc)
+            else:
+                if selecting:
+                    result["app"] = address
+                    result["results"] = [
+                        row
+                        for row in page["results"]
+                        if row["address"].startswith("OK [")
+                    ]
+                elif page.get("calendar"):
+                    result.pop("calendar_status")
+                    result["calendar"] = page["calendar"]
+                elif page.get("status") == "loading":
+                    result["app"] = address
+                    result["results"] = page["results"]
+                    result["note"] = (
+                        "Already waited for prices. For flexible dates use a listed "
+                        "scroll button directly. Do not re-read Date grid."
+                    )
+        return result
 
 
 def _from_harness():
