@@ -72,6 +72,10 @@ std::string cloudProviderOf(const std::string& modelId);
 /// tools natively, and the answer streams only when tool calls are native.
 void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCalls launchMode, bool cloud = false);
 
+/// Ids of the chat models this agent's server can run now.
+/// @throws std::runtime_error when its model list is unusable.
+json switchableChatModels(GaiaAgent& agent);
+
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();
 
