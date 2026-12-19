@@ -70,13 +70,13 @@
       }
     },
     "vitest": {
-      "commit": "e8d84e80bcdcbcc944c07aaea9db6b368aca64b3",
-      "run_id": 49069185611,
+      "commit": "3b6fd3f8b3cba36d9454b7daa76f77bde17d1017",
+      "run_id": 50524740955,
       "areas": {
         "webui/renderer": {
-          "percent": 90.87,
-          "lines": 23311,
-          "covered": 21183
+          "percent": 91.04,
+          "lines": 23738,
+          "covered": 21610
         }
       }
     }
