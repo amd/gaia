@@ -351,6 +351,10 @@ def start_or_attach(
             # Its lock frees once the OS has reaped it, a moment after the kill.
             _refuse_spawn_beside_another_daemon(wait=_RECLAIM_SETTLE_S)
         else:
+            starting = _await_starting_daemon(timeout, on_progress)
+            if starting is not None:
+                _set_deferred_notice(None)
+                return starting
             _refuse_spawn_beside_another_daemon()
         missing = missing_daemon_deps()
         if missing:
@@ -361,6 +365,56 @@ def start_or_attach(
                 "(or uv pip install), then retry."
             )
         return _spawn_and_wait(timeout, on_progress, drop_env)
+
+
+def _await_starting_daemon(
+    timeout: float, on_progress: Optional[ProgressCallback] = None
+) -> Optional[DaemonInstance]:
+    """Wait for a daemon that holds this GAIA home's lock to answer, and return it.
+
+    A daemon takes the lock before it registers or binds its port, so one still
+    starting looks like a silent daemon. None when no other daemon holds the lock.
+
+    Raises:
+        DaemonBusyError: it holds the lock but did not answer within *timeout*.
+    """
+    from gaia.daemon import singleton
+
+    if not singleton.held_elsewhere():
+        return None
+    started = time.monotonic()
+    deadline = started + timeout
+    next_progress = started + _PROGRESS_AFTER
+    while singleton.held_elsewhere():
+        try:
+            inst = attach(patient=False)
+        except (DaemonBusyError, DaemonHungError):
+            inst = None
+        if inst is not None:
+            logger.info(
+                "daemon: pid=%s port=%s finished starting; using it",
+                inst.pid,
+                inst.port,
+            )
+            return inst
+        now = time.monotonic()
+        if now >= deadline:
+            raise DaemonBusyError(
+                "not starting a second GAIA daemon: one is already running for "
+                f"{singleton.managed_home()} but did not answer within "
+                f"{timeout:.0f}s. Retry in a moment, or run `gaia daemon "
+                "restart` to replace it. Where to look: `gaia daemon logs` "
+                f"({paths.log_path()})."
+            )
+        if now >= next_progress:
+            next_progress = now + _PROGRESS_EVERY
+            logger.info("daemon: waiting %.0fs for a starting daemon", now - started)
+            if on_progress is not None:
+                on_progress(now - started)
+        time.sleep(0.25)
+    # It exited while starting (a second daemon bowing out, or a crash): the
+    # caller decides afresh whether to spawn.
+    return None
 
 
 def _refuse_spawn_beside_another_daemon(wait: float = 0.0) -> None:

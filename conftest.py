@@ -39,7 +39,12 @@ from pathlib import Path
 
 import pytest
 
-from tests.unit.real_home_guard import account_home, is_temporary_home, is_within
+from tests.unit.real_home_guard import (
+    TEST_HOME_ENV,
+    account_home,
+    is_temporary_home,
+    is_within,
+)
 
 REPO_ROOT = Path(__file__).resolve().parent
 
@@ -294,6 +299,10 @@ def _isolate_user_home() -> None:
         mpl_cache = cache / "gaia-test-matplotlib"
         mpl_cache.mkdir(parents=True, exist_ok=True)
         os.environ["MPLCONFIGDIR"] = str(mpl_cache)
+    # Playwright looks for its browsers under the home's cache; keep the real ones.
+    browsers = cache / "ms-playwright"
+    if not os.environ.get("PLAYWRIGHT_BROWSERS_PATH") and browsers.is_dir():
+        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = str(browsers)
     home = Path(
         _REALPATH(tempfile.mkdtemp(prefix="home-", dir=cache / "gaia-test-homes"))
     )
@@ -303,6 +312,7 @@ def _isolate_user_home() -> None:
             (home / config).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(_REAL_USER_HOME / config, home / config)
     os.environ[_REAL_HOME_ENV] = str(_REAL_USER_HOME)
+    os.environ[TEST_HOME_ENV] = str(home)
     os.environ["HOME"] = str(home)
     if os.name == "nt":
         os.environ["USERPROFILE"] = str(home)
@@ -347,6 +357,9 @@ def _refuse_real_home_writes() -> None:
                 else bool(flags & _WRITE_FLAGS)
             )
             paths = (path,) if writes else ()
+        elif event in {"os.symlink", "os.link"}:
+            # (target, new link): only the link is written.
+            paths = args[1:2]
         else:
             paths = (
                 args[:2]

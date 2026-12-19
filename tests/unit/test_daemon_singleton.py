@@ -100,9 +100,27 @@ def test_client_never_spawns_while_another_daemon_holds_the_home(
     )
 
     with pytest.raises(DaemonBusyError) as err:
-        daemon_client.start_or_attach(timeout=5)
+        daemon_client.start_or_attach(timeout=1)
     assert spawned == []
     assert "gaia daemon restart" in str(err.value)
+
+
+def test_a_daemon_still_starting_is_waited_for_and_used(other_daemon, monkeypatch):
+    """It holds the lock before it answers: wait for it instead of refusing."""
+    from gaia.daemon.instance import DaemonInstance
+
+    spawned = []
+    started = DaemonInstance(pid=other_daemon.pid, port=1, token="t")
+    probes = iter([None, None, started])
+    monkeypatch.setattr(daemon_client, "attach", lambda *a, **k: next(probes))
+    monkeypatch.setattr(daemon_client, "read_instance", lambda *a, **k: None)
+    monkeypatch.setattr(daemon_client, "missing_daemon_deps", lambda: [])
+    monkeypatch.setattr(
+        daemon_client, "_spawn_and_wait", lambda *a, **k: spawned.append(a)
+    )
+
+    assert daemon_client.start_or_attach(timeout=30) is started
+    assert spawned == []
 
 
 # -- stopping: a live daemon's Lemonade Server is never stopped by anyone else --

@@ -197,7 +197,13 @@ def test_restart_hands_the_server_back_even_while_its_owner_is_live(tmp_path):
 
         def status(self):
             return type(
-                "S", (), {"port": 1234, "owner_pid": os.getpid() + 1, "owner_started": time.time()}
+                "S",
+                (),
+                {
+                    "port": 1234,
+                    "owner_pid": os.getpid() + 1,
+                    "owner_started": time.time(),
+                },
             )()
 
         def stop(self, allow_live_owner=False):
