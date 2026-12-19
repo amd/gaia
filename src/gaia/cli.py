@@ -7636,13 +7636,14 @@ def _resolve_gateway_token(args, *, prompt: str) -> str:
 
     import getpass
 
+    from gaia.utils.terminal import stdin_is_interactive
+
     no_terminal = (
         "\n❌ gaia gateway needs a terminal to ask for the token. Pass "
         "--token-stdin and pipe it in, or set GAIA_GATEWAY_TOKEN."
     )
-    # On Windows getpass reads the console, not stdin, so it blocks instead of
-    # raising EOFError when there is no terminal.
-    if not sys.stdin.isatty():
+    # On Windows getpass blocks on the console instead of raising EOFError.
+    if not stdin_is_interactive():
         print(no_terminal, file=sys.stderr)
         sys.exit(1)
     try:
