@@ -33,6 +33,7 @@ class AppSession:
         self.verify_dates = False
         self.pending_shifts = set()
         self.turn = None
+        self.check_cheapest = False
         self.grid_retry = False
         self.grid_pending = False
         self.grid_baseline = None
@@ -235,6 +236,12 @@ class AppSession:
                 "on the indicated dates. Its availability is unknown. Do not "
                 "claim it was unavailable or that the listed winner is cheapest overall."
             )
+        if self.check_cheapest:
+            result["fare_scope"] = (
+                "Report each lower advertised price with its exact dates separately "
+                "from the visible fares. Availability is unverified. If cheapest_pending "
+                "is true, say it was still loading. Never carry a quote from other dates."
+            )
         result["note"] = (
             "Two listings verified. The second trip is open. All previous arrows expired. "
             "If these are the two requested trips and no further action was requested, "
@@ -315,6 +322,35 @@ class AppSession:
                 self.site.url = self.flight.url
             if continuing and search.get("nights") == intermediate:
                 self._offer_button(result, approval, next_arrow)
+            elif self.check_cheapest and search.get("cheapest_pending"):
+                # In-place date changes bypass the fresh-window read below.
+                # Reobserve only the same trip, without issuing another click.
+                try:
+                    page = self.dispatch(
+                        {
+                            "operation": "controls",
+                            "app": "app:managedchrome",
+                            "query": "flight_search",
+                        },
+                        approval,
+                    )
+                except Cancelled:
+                    raise
+                except ComputerError as exc:
+                    page = {}
+                    result["observation_error"] = str(exc)
+                fresh = page.get("flight_search")
+                if (
+                    self.flight.matches(fresh)
+                    and fresh.get("results_status") == "loaded"
+                ):
+                    result["flight_search"] = fresh
+                else:
+                    result.pop("flight_search", None)
+                    result["note"] = (
+                        "Dates changed but the listing could not be reverified. "
+                        "Read flight_search without repeating the click."
+                    )
             return
         if not (
             dates
@@ -487,6 +523,8 @@ class AppSession:
             self.grid_pending = False
             self.grid_baseline = None
             self.refresh_attempted = False
+        if "_turn" in request:
+            self.check_cheapest = request.get("_check_cheapest") is True
         op = request.get("operation")
         query = request.get("query", "")
         offset = request.get("offset", 0)
@@ -687,6 +725,9 @@ class AppSession:
                 budget = 7.0 if fresh_window else 2.5
                 deadline = time.monotonic() + (budget if managed and not offset else 0)
                 pending_listing = None
+                # Allow extra time only for an explicitly requested Cheapest
+                # quote. Never delay unrelated navigation or a normal lookup.
+                tab_retries = 4 if self.check_cheapest and not offset else 0
                 pending_grid = None
                 # Let a follow-up read observe late prices in one tool call.
                 # Navigation lookups still return their live arrows immediately.
@@ -746,6 +787,16 @@ class AppSession:
                             and isinstance(self.controls.flight_search, dict)
                         ):
                             current = self.controls.flight_search
+                            if (
+                                tab_retries
+                                and current.get("cheapest_pending")
+                                and current == previous_listing
+                                and time.monotonic() + 0.35 < deadline
+                            ):
+                                tab_retries -= 1
+                                pending_listing = dict(current)
+                                time.sleep(0.35)
+                                continue
                             secondary = current.get("cheapest_pending") or current.get(
                                 "cheapest_tab_from_usd"
                             )

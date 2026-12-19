@@ -993,7 +993,9 @@ void GaiaAgent::registerTools() {
                 params.erase("_stay_nights");
                 params.erase("_compare_nights");
                 params.erase("_keep_cheaper");
+                params.erase("_check_cheapest");
                 if (args.value("app", "") == "app:managedchrome") {
+                    if (asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
                         params["_keep_cheaper"] = true;
                     const auto lengths = comparedStayNights(turnRequest());

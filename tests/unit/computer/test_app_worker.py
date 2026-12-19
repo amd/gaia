@@ -626,15 +626,20 @@ def test_obscured_grid_returns_baggage_dialog_without_clicking(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "frames,expected",
+    "frames,expected,requested",
     [
-        ([(112, None)], 112),
-        ([(112, 57), (112, 57)], 112),
-        ([(112, 57), (112, None), (111, None), (111, None)], 111),
-        ([(112, 57), (57, None), (57, None)], 57),
+        ([(112, None)], 112, False),
+        ([(112, 57), (112, 57)], 112, False),
+        ([(112, 57), (112, None), (111, None), (111, None)], 111, False),
+        ([(112, 57), (57, None), (57, None)], 57, False),
+        ([(111, "pending")] * 2, 111, False),
+        ([(111, "pending")] * 6, 111, True),
+        ([(111, "pending")] * 3 + [(111, 100)] * 2, 111, True),
     ],
 )
-def test_cheapest_tab_repaint_uses_consistent_listing(monkeypatch, frames, expected):
+def test_cheapest_tab_repaint_uses_consistent_listing(
+    monkeypatch, frames, expected, requested
+):
     from unittest.mock import Mock
 
     from gaia.computer import app_worker
@@ -663,21 +668,66 @@ def test_cheapest_tab_repaint_uses_consistent_listing(monkeypatch, frames, expec
             "results_status": "loaded",
             "lowest_listed_round_trip_usd": card,
         }
-        if tab:
+        if tab == "pending":
+            search["cheapest_pending"] = True
+        elif tab:
             search["cheapest_tab_from_usd"] = tab
         session.controls.flight_search = search
         return {"results": []}
 
     pc.find.side_effect = find
     result = session.dispatch(
-        {"operation": "controls", "app": "app:managedchrome", "query": "flight_search"},
+        {
+            "operation": "controls",
+            "app": "app:managedchrome",
+            "query": "flight_search",
+            "_turn": 1,
+            "_check_cheapest": requested,
+        },
         PersonApproval("test"),
     )
     assert pc.find.call_count == len(frames)
     pc.act.assert_not_called()
     search = result["flight_search"]
     assert search["lowest_listed_round_trip_usd"] == expected
-    assert search.get("cheapest_tab_from_usd") == frames[-1][1]
+    if frames[-1][1] == "pending":
+        assert search["cheapest_pending"] and "cheapest_tab_from_usd" not in search
+    else:
+        assert search.get("cheapest_tab_from_usd") == frames[-1][1]
+
+
+@pytest.mark.parametrize("same_dates", [True, False])
+def test_inline_step_waits_for_requested_tab_only_on_same_dates(same_dates):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-28")
+    session.check_cheapest = True
+    dates = ["2027-01-23", "2027-01-28"]
+    current = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "dates_iso": dates,
+        "results_status": "loaded",
+        "lowest_listed_round_trip_usd": 111,
+        "cheapest_pending": True,
+    }
+    fresh = {**current, "cheapest_tab_from_usd": 100}
+    fresh.pop("cheapest_pending")
+    if not same_dates:
+        fresh["dates_iso"] = list(session.flight.dates)
+    session.dispatch = Mock(return_value={"flight_search": fresh})
+    result = {"stepped_dates": dates, "flight_search": current}
+    session._refresh_step(result, PersonApproval("test"))
+    session.dispatch.assert_called_once()
+    assert session.dispatch.call_args.args[0]["operation"] == "controls"
+    if same_dates:
+        assert result["flight_search"] == fresh
+    else:
+        assert "flight_search" not in result and "without repeating" in result["note"]
 
 
 @pytest.mark.parametrize("dated", [False, True])

@@ -212,9 +212,14 @@ std::string gridFareReference(const json& page, const std::string& label) {
     return "$" + price + ", " + pair == label ? ref : std::string{};
 }
 
+bool asksForCheapestTab(const std::string& request) {
+    static const std::regex tab(R"(\bcheapest["']? +tab\b|\btab (?:marked|called|named) ["']?cheapest\b)");
+    return request.size() <= 1024 && std::regex_search(detail::lowerAscii(request), tab);
+}
+
 std::string comparedListingAnswer(const std::string& request, const json& result) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
-        request.size() > 512) return {};
+        request.size() > 512 || asksForCheapestTab(request)) return {};
     const bool grid = result.contains("calendar") && result.contains("app") &&
                       result.at("app") == "app:managedchrome";
     if (!grid && (!result.contains("compared_listings") || !result.contains("confirmed") ||

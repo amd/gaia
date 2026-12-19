@@ -702,6 +702,10 @@ TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
     std::swap(rows[0], rows[1]);
     result.erase("flight_search");
     rows[0]["cheapest_tab_from_usd"] = 52;
+    EXPECT_TRUE(asksForCheapestTab("If the Cheapest tab shows less, tell me."));
+    EXPECT_TRUE(asksForCheapestTab("Read the tab called 'Cheapest'."));
+    EXPECT_FALSE(asksForCheapestTab("Which flight is cheapest?"));
+    EXPECT_TRUE(comparedListingAnswer(ask + " What does the Cheapest tab say?", result).empty());
     const auto scoped = comparedListingAnswer(ask, result);
     EXPECT_EQ(scoped, "Among the visible listings, " + answer +
                       " The Cheapest tab advertised a lower fare I couldn't verify.");

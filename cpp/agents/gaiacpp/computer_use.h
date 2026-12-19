@@ -83,6 +83,8 @@ std::string comparedListingAnswer(const std::string& request, const json& result
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 int requestedStayNights(const std::string& request);
 
+bool asksForCheapestTab(const std::string& request);
+
 /// Two explicitly named alternatives, excluding ranges and open-ended stays.
 std::vector<int> comparedStayNights(const std::string& request);
 
