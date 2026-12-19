@@ -671,6 +671,10 @@ protected:
     /// Called once after each tool execution finishes and is added to turnToolCalls().
     virtual void onToolCallRecorded(const ToolCallRecord& /*call*/) {}
 
+    /// Optional ceiling for one tool-loop reply. Re-evaluated when the available
+    /// tools change. Does not change context size or the next turn's settings.
+    virtual std::optional<int> stepReplyLimit(const AgentConfig&) const { return std::nullopt; }
+
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }
 

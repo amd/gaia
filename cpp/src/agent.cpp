@@ -4430,9 +4430,10 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         for (const unsigned char c : userInput) chars += (c & 0xC0) != 0x80;
         return chars <= kShortRequestChars && !anyToolSucceeded;
     };
+    int lastLimit = cfg.replyTokenLimit();
     const auto unreadableRequestFailure = [&] {
         return "The model couldn't make sense of that message: its reasoning used its whole reply limit of " +
-               std::to_string(cfg.replyTokenLimit()) + " tokens without an answer" +
+               std::to_string(lastLimit) + " tokens without an answer" +
                (retriedWithoutThinking ? ", even without extended reasoning" : "") + ". Try rephrasing it.";
     };
     std::vector<std::string> autoStages;
@@ -4587,7 +4588,6 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             if (cfg.debug) std::cerr << "[stage-gate] skipped: " << e.what() << std::endl;
         }
     }
-    int lastLimit = cfg.replyTokenLimit();
     int lastBudget = cfg.reasoningBudget;  // the reasoning budget of the last request
     std::string llmError;       // the model call failure that ended the loop
     std::string llmErrorKind;   // its errorKindOf, "" when none applies
@@ -5001,6 +5001,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            if (const auto cap = stepReplyLimit(stepCfg); cap && *cap > 0)
+                stepCfg.maxTokens = std::min(stepCfg.maxTokens, *cap);
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
             std::optional<bool> thinkingFor = thinkFirst ? std::optional<bool>(true) : std::nullopt;
             if (retryWithoutThinking) {

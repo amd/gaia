@@ -3690,6 +3690,10 @@ TEST(GaiaAgentTest, LiveFiguresGridStatusDoesNotTriggerAnUnrelatedWebSearch) {
         {"pc_app", {{"operation", "click"}}, R"({"confirmed":true,"calendar_status":"loading"})"}};
     const std::string status = "The prices are still pending.";
     EXPECT_FALSE(GaiaAgent::unlookedLiveNote(request, status, pending, true));
+    const std::string pan = "Move the departure dates one step to the right in Google Flights. Can you see prices now?";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(pan, "Calendar prices are still loading.", pending, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(pan, "Still loading, but it costs $111.", pending, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(pan, status, {}, true));
     EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, status, {}, true));
     EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, "Still loading but I see $111.", pending, true));
     EXPECT_TRUE(GaiaAgent::unlookedLiveNote("What is the bitcoin price now?", status, pending, true));

@@ -115,6 +115,32 @@ bool gridButton(const std::string& ref) {
     return std::regex_match(ref, button);
 }
 
+std::string fareComparisonReview(const std::string& answer) {
+    if (answer.size() > 1024 || answer.find('$') == std::string::npos) return {};
+    auto text = detail::lowerAscii(answer);
+    text.erase(std::remove(text.begin(), text.end(), '*'), text.end());
+    // Require a named winner and two unambiguous, same-month date ranges.
+    // Avoid inferring prices from savings, taxes, advertised fares or prose order.
+    static const std::string range =
+        R"(\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) +([1-9]|[12]\d|3[01]) *(?:-|–|—|to) *([1-9]|[12]\d|3[01])\b)";
+    static const std::regex winner(range + R"( (?:is|was) (?:the )?(?:cheaper|less expensive)\b)");
+    static const std::regex priced(range + R"((?: (?:is|was|costs?)| *[:—–-]) *\$([1-9]\d{0,5})(?!\d|[.,]\d))");
+    std::smatch claim;
+    if (!std::regex_search(text, claim, winner) || std::count(text.begin(), text.end(), '$') != 2) return {};
+    auto key = [](const std::smatch& m) { return m.str(1).substr(0, 3) + " " + m.str(2) + "-" + m.str(3); };
+    int chosen = 0, other = 0;
+    for (std::sregex_iterator it(text.begin(), text.end(), priced), end; it != end; ++it) {
+        if (std::stoi(it->str(2)) >= std::stoi(it->str(3))) return {};
+        (key(*it) == key(claim) ? chosen : other) = std::stoi(it->str(4));
+    }
+    if (!chosen || !other || chosen < other) return {};
+    const auto math = chosen == other ? "The two quoted prices are equal."
+        : "$" + std::to_string(other) + " is $" + std::to_string(chosen - other) +
+          " less than $" + std::to_string(chosen) + ".";
+    return math + " Your cheaper date range contradicts the prices you quoted. Check both dates against "
+                  "the observed listings and correct the comparison. Distinguish earlier observations from fresh ones.";
+}
+
 bool listingDayArrow(const std::string& direction) {
     return direction == "Departure next day arrow" || direction == "Departure previous day arrow" ||
            direction == "Return next day arrow" || direction == "Return previous day arrow";
@@ -426,15 +452,27 @@ int stayNumberValue(const std::string& token) {
 std::vector<int> comparedStayNights(const std::string& request) {
     if (request.size() > 1024) return {};
     const auto text = stayText(request);
-    static const std::regex pair("\\b" + stayNumber + R"((?:[ -]+nights?)? +(or|and|vs\.?|versus) +)" +
+    static const std::regex pair("\\b" + stayNumber + R"((?:[ -]+nights?|-)? +(or|and|vs\.?|versus) +)" +
                                  stayNumber + R"([ -]+nights?\b)");
     static const std::regex ambiguous(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|between|longer|shorter)\b)");
     static const std::regex extra("\\b" + stayNumber + R"((?:[ -]+(nights?|or|and|to)\b|, *$))");
     std::smatch match;
     if (!std::regex_search(text, match, pair) || std::regex_search(text, ambiguous) ||
-        std::regex_search(match.prefix().str(), extra) || std::regex_search(match.suffix().str(), extra)) return {};
+        std::regex_search(match.suffix().str(), extra)) return {};
     const int first = stayNumberValue(match[1]), second = stayNumberValue(match[3]);
     if (first == second) return {};
+    // "Four nights instead of five? Compare four- and five-night fares."
+    // Ignore a restatement only when both lengths agree with the comparison.
+    auto prefix = match.prefix().str();
+    static const std::regex instead("\\b" + stayNumber + " nights? instead of " + stayNumber +
+                                    R"((?: nights?)?(?=[?.!,]|$))");
+    std::smatch prior;
+    if (std::regex_search(prefix, prior, instead)) {
+        const int a = stayNumberValue(prior[1]), b = stayNumberValue(prior[2]);
+        if (!((a == first && b == second) || (a == second && b == first))) return {};
+        prefix.erase(prior.position(), prior.length());
+    }
+    if (std::regex_search(prefix, extra)) return {};
     return {first, second};
 }
 
@@ -442,7 +480,7 @@ int requestedStayNights(const std::string& request) {
     if (request.size() > 1024) return 0;
     const auto text = stayText(request);
     static const std::regex length("\\b" + stayNumber + R"([ -]+nights?\b)");
-    static const std::regex flexible(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|or|between|longer|shorter)\b|\d\s*(-|/|to|and)\s*\d+[ -]+nights?)");
+    static const std::regex flexible(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|or|between|longer|shorter|nights? instead of)\b|\d\s*(-|/|to|and)\s*\d+[ -]+nights?)");
     if (std::regex_search(text, flexible)) return 0;
     // A request can repeat the same stay in a follow-up clause, e.g.
     // "cheapest five-night trip, and how many 5-night options did you check?"
@@ -679,6 +717,25 @@ std::string issuedClickReference(const json& page, const std::string& app, const
     }
     if (parts[2].matched && match != parts.str(2) + suffix) return {};
     return match;
+}
+
+bool normalizeManagedClick(const json& page, json& args) {
+    if (!args.is_object() || args.value("operation", "") != "click" ||
+        args.contains("value") || args.contains("offset") || page.contains("lookup_only") ||
+        page.contains("not_granted") || page.contains("observation_error")) return false;
+    const auto app = args.value("app", "");
+    if (!app.empty() && app != "app:managedchrome" && app != "Managed Chrome") return false;
+    const auto query = args.value("query", "");
+    const auto control = args.value("control", "");
+    if (!query.empty() && !control.empty()) return false;
+    const auto& label = query.empty() ? control : query;
+    const auto pos = label.rfind(" [");
+    if (pos == std::string::npos || pos == 0 || pos > 64 ||
+        issuedClickReference(page, "app:managedchrome", label.substr(pos + 1)) != label) return false;
+    args["app"] = "app:managedchrome";
+    args["control"] = label;
+    args.erase("query");
+    return true;
 }
 
 bool listedDesktopControl(const json& page, const std::string& control) {

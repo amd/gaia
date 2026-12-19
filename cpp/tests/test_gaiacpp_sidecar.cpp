@@ -6963,6 +6963,27 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {
     EXPECT_EQ(last.at("chat_template_kwargs").at("enable_thinking"), true);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupBoundsFlashRepliesOnlyDuringCompactWork) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::string ask = "Open Google Flights in Chrome and compare nearby dates.";
+    json options = {{"session_id", "flash-limits"}, {"model", "fireworks.deepseek-v4p1-flash"}, {"ctx_size", 65536}};
+    const auto run = [&](const std::string& id, const std::string& text) {
+        mock().pushResponse(answerReply("Checked."));
+        Turn turn(port_, queryBody(id, text, options));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    };
+    ASSERT_NO_FATAL_FAILURE(run("flash-grid", ask));
+    ASSERT_NO_FATAL_FAILURE(run("flash-chat", "Explain photosynthesis."));
+    options["reasoning_effort"] = "high";
+    ASSERT_NO_FATAL_FAILURE(run("flash-explicit", ask));
+    const auto sent = modelRequests();
+    ASSERT_EQ(sent.size(), 3u);
+    EXPECT_EQ(sent[0].at("max_tokens"), 4096);
+    EXPECT_GT(sent[1].value("max_tokens", 0), 4096);
+    EXPECT_GT(sent[2].value("max_tokens", 0), 4096);
+    EXPECT_EQ(sent[2].at("reasoning_effort"), "high");
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     mock().pushResponse(answerReply("Found."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
@@ -7000,6 +7021,23 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Never use references from an earlier turn"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
+    mock().pushResponse(answerReply("Checked."));
+    auto managedChat = chat;
+    managedChat["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
+        R"({"operation":"click","app":"app:managedchrome","control":"Date grid [111122223333]"})";
+    Turn nearbyGrid(port_, queryBody("nearby-grid", "Find the cheapest five-night stay around those dates. Check Google Flights.", managedChat));
+    ASSERT_TRUE(nearbyGrid.waitDone()) << nearbyGrid.describe();
+    EXPECT_NE(modelRequests().back().dump().find("First read controls query Date grid"), std::string::npos);
+    for (const bool exportFile : {false, true}) {
+        mock().pushResponse(answerReply("Checked."));
+        const std::string ask = "Can I save by staying four nights instead of five? Compare the cheapest "
+                                "four- and five-night fares in this grid. Just check the prices.";
+        Turn stays(port_, queryBody(exportFile ? "save-file" : "save-fare",
+                                    ask + (exportFile ? " Save the results to a file." : ""), chat));
+        ASSERT_TRUE(stays.waitDone()) << stays.describe();
+        EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ====") != std::string::npos,
+                  !exportFile);
+    }
     for (const bool ranking : {true, false}) {
         auto prior = chat;
         prior["turns"].push_back(json::array({

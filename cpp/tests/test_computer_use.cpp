@@ -529,6 +529,44 @@ TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
     EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
 }
 
+TEST(ComputerUseAgentTest, FareComparisonChecksTheClaimedWinnerAgainstBothAmounts) {
+    const std::string prices = "The listed round trip for January 22–27 is $112, while January 23–28 was $111.";
+    EXPECT_NE(fareComparisonReview("January 22–27 is cheaper. " + prices).find("$111 is $1 less than $112"), std::string::npos);
+    EXPECT_TRUE(fareComparisonReview("January 23–28 is cheaper. " + prices).empty());
+    EXPECT_FALSE(fareComparisonReview("**Jan 23-28** is cheaper. Jan 23-28: $99. Jan 22-27: $99.").empty());
+    EXPECT_TRUE(fareComparisonReview("Jan 23-28 is cheaper. Jan 23-28: $99. Jan 23-28: $75.").empty());
+    EXPECT_TRUE(fareComparisonReview("Jan 23-28 is cheaper. Jan 23-28: $99.50. Jan 22-27: $75.").empty());
+    EXPECT_TRUE(fareComparisonReview("Jan 23-28 is cheaper by $1. " + prices).empty());
+}
+
+TEST(ComputerUseAgentTest, MisplacedClickNeedsExactLiveManagedReference) {
+    const std::string ref = "Cancel [4a66cacb9b81]";
+    const json button = {{"address", ref}, {"actions", json::array({"click"})}};
+    const json page = {{"app", "app:managedchrome"}, {"results", json::array({button})}};
+    const json input = {{"operation", "click"}, {"query", ref}};
+    auto args = input;
+    ASSERT_TRUE(normalizeManagedClick(page, args));
+    EXPECT_EQ(args.value("app", ""), "app:managedchrome");
+    EXPECT_EQ(args.value("control", ""), ref);
+    EXPECT_FALSE(args.contains("query"));
+    for (const auto& change : std::vector<json>{{{"app", "app:chrome"}}, {{"operation", "controls"}},
+            {{"control", ref}}, {{"query", "Cancel"}}, {{"query", "OK [4a66cacb9b81]"}},
+            {{"query", "Cancel [4a66cacb9b82]"}}}) {
+        args = input;
+        args.update(change);
+        const auto original = args;
+        EXPECT_FALSE(normalizeManagedClick(page, args));
+        EXPECT_EQ(args, original);
+    }
+    args = input;
+    auto changed = page;
+    changed["results"][0]["actions"] = json::array({"press"});
+    EXPECT_FALSE(normalizeManagedClick(changed, args));
+    changed = page;
+    changed["results"].push_back(button);
+    EXPECT_FALSE(normalizeManagedClick(changed, args));
+}
+
 TEST(ComputerUseAgentTest, BareDayArrowNeedsOneFreshClickableListingControl) {
     const std::string name = "Departure next day arrow";
     const std::string ref = name + " [ba854ca12d9e]";
@@ -825,6 +863,12 @@ TEST(ComputerUseAgentTest, LiveStayCountUsesOnlyPricedMatches) {
 }
 
 TEST(ComputerUseAgentTest, CompareExplicitStayLengthsSeparately) {
+    EXPECT_EQ(comparedStayNights("Can I save by staying four nights instead of five? Compare the cheapest four- and five-night fares in this grid."),
+              (std::vector<int>{4, 5}));
+    EXPECT_EQ(comparedStayNights("5 nights instead of 4? Compare four- or five-night fares."),
+              (std::vector<int>{4, 5}));
+    EXPECT_TRUE(comparedStayNights("3 nights instead of 5? Compare four- and five-night fares.").empty());
+    EXPECT_EQ(requestedStayNights("3 nights instead of 5? Compare four- and five-night fares."), 0);
     EXPECT_EQ(comparedStayNights("Compare four or five nights. Do not click."), (std::vector<int>{4, 5}));
     for (const auto* text : {"four or five nights leaving Friday or Saturday. Give nights and price for each.",
                              "4 nights vs. 5 nights", "Compare four and five nights", "4-night versus 5-night"})

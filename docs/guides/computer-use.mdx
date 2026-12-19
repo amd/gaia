@@ -6,11 +6,9 @@ icon: "desktop"
 
 # Computer Use
 
-Computer use lets GAIA work on your PC the way you would: turn on dark mode,
-set the volume, arrange windows, open and close apps, pause the music, or
-press a button inside an app you allow. Everything on the PC is something GAIA
-can find, read and change through the same nine `pc_` tools, and every change
-is recorded in the action log.
+GAIA can find installed or running apps, open one and interact with controls
+that Windows exposes. It can also change system settings, arrange windows
+and control media.
 
 <Info>
 Windows only for now. On other systems the tools say that computer use is not
@@ -18,9 +16,28 @@ available. A pip or source install needs the `computer` extra:
 `pip install 'amd-gaia[computer]'`. The GAIA installer already includes it.
 </Info>
 
-## It is off until you turn it on
+## Ask GAIA to use a desktop app
 
-Nothing can turn computer use on except you. There are three levels:
+In Agent UI or the terminal app with gaiacpp, try “Which apps are running?”
+or “Open Calculator and click the number seven.” In Agent UI you can also
+dictate the request and turn on **Read aloud** to hear the answer.
+
+For supported models, GAIA asks for desktop access in the conversation.
+You can grant access there without first changing Settings. **Allow once**
+covers the current request, including actions that change the app.
+**Always allow** remembers the choice. **All access** skips this prompt.
+
+To try a longer task, ask “Open Google Flights in Chrome and compare
+five-night trips from Seattle to Las Vegas around January 23, 2027.
+Show me the cheapest dates and any ties. Don't book anything.”
+GAIA uses a separate Chrome window. Compare the number of priced trips
+with the dates on screen. A calendar that is still loading can leave some
+prices unknown.
+
+## Configure the system computer-use tools
+
+The separate system tools, including the `--computer-use` command-line
+option, use a saved permission level. There are three levels.
 
 | Level | What GAIA may change |
 |-------|----------------------|
@@ -103,8 +120,9 @@ Gemma 4 E4B. Elsewhere the control says why, and still lets you turn it off.
 
 ## Use it in GAIA's chat
 
-A chat gets the computer-use tools when two things are on: the level above, and
-a switch on the chat's side (`harness_switches.computer_use` in
+The system tools described below have separate permissions from
+[desktop app access](#ask-gaia-to-use-a-desktop-app). To use these tools,
+enable both the level above and the chat switch (`harness_switches.computer_use` in
 `~/.gaia/config.json`). Turning computer use on in the desktop app or the
 terminal app sets both, and turning it off clears both. The agent restarts to
 pick the change up, so it applies from your next message.
@@ -117,7 +135,7 @@ The switch only asks for the tools; the level you saved still decides what they
 may do. With the switch on and computer use off, the chat tells you once that
 computer use is off, and carries on without the tools.
 
-What you see in a chat:
+The system tools use these approval rules.
 
 - **Reading asks nothing.** Finding and reading settings, windows, apps and
   devices runs without a prompt.

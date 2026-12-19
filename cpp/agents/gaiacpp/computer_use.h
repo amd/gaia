@@ -61,6 +61,9 @@ bool gridButton(const std::string& ref);
 /// Only the four day controls on a dated listing, without a reference.
 bool listingDayArrow(const std::string& direction);
 
+/// Check arithmetic in a two-fare draft. This does not establish a live price.
+std::string fareComparisonReview(const std::string& answer);
+
 /// Resolve a bare grid or listing direction from one fresh managed-window read only.
 std::string gridArrowReference(const json& page, const std::string& direction);
 
@@ -97,5 +100,7 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
 bool listedDesktopControl(const json& page, const std::string& control);
 /// Resolve an ID-first reference against one clickable result on the named app.
 std::string issuedClickReference(const json& page, const std::string& app, const std::string& control);
+/// Normalize a misplaced click reference against only the latest managed observation.
+bool normalizeManagedClick(const json& page, json& args);
 
 }  // namespace gaia

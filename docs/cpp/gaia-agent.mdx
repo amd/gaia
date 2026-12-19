@@ -268,6 +268,14 @@ Before a headless or interactive run, `gaiacpp` checks Lemonade's catalog for th
 
 ### Computer use
 
+On Windows, Agent UI and the terminal app can offer `pc_app` directly to
+supported models. This tool starts the desktop worker on demand and reuses
+it for app discovery, launching, reading controls and verified actions.
+Desktop approval happens in the conversation. This path requires no MCP
+server setup or `--computer-use` flag. See [desktop app access](/guides/computer-use#ask-gaia-to-use-a-desktop-app).
+
+The following flag controls the separate system tools.
+
 `--computer-use` offers GAIA's [computer-use](/guides/computer-use) tools: `gaiacpp` starts GAIA's own MCP server (`gaia mcp computer`, with `GAIA_COMPUTER_MCP=1`) as the server `gaia-computer`, so the tools are `mcp_gaia-computer_pc_find`, `..._pc_set`, `..._pc_batch` and so on. Nothing goes in `mcp_servers.json`. It runs the `gaia` program beside `gaiacpp`, else the one on `PATH`; `GAIA_COMPUTER_USE_CLI` names another, and the GAIA daemon sets it to its own install's `gaia`.
 
 - **`gaiacpp` never reads whether computer use is on.** The server does, and refuses to start while it is off. `gaiacpp` then says once that computer use is off and where the user turns it on (GAIA's Settings under Computer use, `/computer-use` in the terminal app, or `gaia computer-use enable` in a terminal where there is no GAIA app), tells the model the same each turn, and runs without the tools. It does not try again in that run. A `gaia` program that is missing or fails is reported the same way, with the reason.

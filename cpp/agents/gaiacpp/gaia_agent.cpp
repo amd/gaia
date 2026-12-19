@@ -828,6 +828,12 @@ void GaiaAgent::registerTools() {
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
             if (op == "find") return args;
+            if (op == "click" && desktopLookup_ && !options_.scheduledDesktop && !turnToolCalls().empty() &&
+                (args.value("app", "").empty() || !args.contains("control"))) {
+                const auto& last = turnToolCalls().back();
+                if (last.succeeded && last.name == "pc_app")
+                    normalizeManagedClick(json::parse(last.output, nullptr, false), args);
+            }
             const std::string target = args.value("app", "");
             const std::string query = args.value("query", "");
             if (op == "refresh") {
@@ -2027,6 +2033,13 @@ std::string GaiaAgent::getSystemPrompt() const {
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
         const bool flights = request.find("google flights") != std::string::npos;
+        // A flexible follow-up ranks the grid around the current trip. Starting
+        // a new route or stepping a single date loses the comparison context.
+        static const std::regex nearby(R"(\b(around (these|those|the same) dates|nearby dates)\b)");
+        const bool rankNearby = std::regex_search(request, nearby) &&
+            (requestedStayNights(request) || !comparedStayNights(request).empty()) &&
+            !requestedFlightRefresh(turnRequest()) && !observeDesktopControls(turnRequest()) &&
+            !gridViewOnly(turnRequest()) && previousManagedWindow(history());
         const bool followGrid = !flights &&
             ((request.find("grid") != std::string::npos && request.find("listing") != std::string::npos) ||
              flightListingFollowup(request)) &&
@@ -2036,6 +2049,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
                 "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
+                rankNearby ? "\nUse app:managedchrome. First read controls query Date grid. Verify the route. If closed, click the returned Date grid once. Compare the matching stays in calendar.lowest_first. Do not change the trip to calculate stay lengths." :
                 followGrid ? "\nContinue in app:managedchrome. Include app in every pc_app call. Read controls with query Scroll once. For a requested comparison, use suggested_click as pc_app arguments to close a loading grid. Compare the live starting trip with the alternative using date arrows. Count relative days from this turn's first listing. Verify the route and dates. Do not launch Chrome again." :
                 flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
@@ -2793,7 +2807,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
     // A return to the flight results page stays in the same Chrome window.
-    static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more)|results +page)\b)");
+    static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more|by +(staying|leaving|flying|returning))|results +page)\b)");
     const auto mixedFlightTask = [&] {
         return std::regex_search(std::regex_replace(text, fareTerms, " "), mixed);
     };
@@ -2883,6 +2897,15 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (!answer.empty()) return answer;
     }
     return pendingGridAnswer(last.args, result, refreshed);
+}
+
+std::optional<int> GaiaAgent::stepReplyLimit(const AgentConfig& cfg) const {
+    // A single desktop decision is normally a short call or summary. Flash
+    // can otherwise spend the entire 32K default reasoning before any input.
+    if (desktopLookup_ && cfg.modelId == "fireworks.deepseek-v4p1-flash" &&
+        cfg.reasoningEffort.empty())
+        return 4096;
+    return std::nullopt;
 }
 
 std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
@@ -4886,7 +4909,8 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
     }
     // A web search cannot tell us whether prices painted in the user's
     // open dialog. A loading observation supports a status, never a fare.
-    static const std::regex grid(R"(\b(date grid|fare grid|price calendar)\b)", std::regex::icase);
+    static const std::regex grid(R"(\b(date grid|fare grid|price calendar|google flights|departure dates|return dates)\b)",
+                                 std::regex::icase);
     static const std::regex waiting(R"(\b(loading|pending|unavailable)\b)", std::regex::icase);
     if (std::regex_search(request, grid) && !statesLiveFigure(reply) &&
         std::regex_search(reply, waiting) && pendingFareGrid(calls)) return std::nullopt;
@@ -7910,6 +7934,10 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    if (desktopLookup_ && !turnToolCalls().empty() && turnToolCalls().back().name == "pc_app" &&
+        turnToolCalls().back().args.value("app", "") == "app:managedchrome") {
+        if (const auto note = fareComparisonReview(answer); !note.empty()) return note;
+    }
     if (desktopLookup_ && turnToolCalls().empty() && existingGridPrices(turnRequest()) &&
         previousManagedWindow(history())) {
         // A previous loading indicator can disappear between two questions.
