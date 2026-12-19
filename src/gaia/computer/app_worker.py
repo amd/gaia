@@ -551,6 +551,18 @@ class AppSession:
                     else:
                         if (
                             managed
+                            and self.controls.bags_dialog is True
+                            and "not_granted" not in page
+                            and page.get("results")
+                        ):
+                            page["note"] = (
+                                "A baggage information dialog covers the flight results. "
+                                "To resume navigation, click Close dialog once, then find "
+                                "the requested control again. For read-only requests, report the obstruction."
+                            )
+                            break
+                        if (
+                            managed
                             and self.controls.document_empty
                             and "not_granted" not in page
                         ):

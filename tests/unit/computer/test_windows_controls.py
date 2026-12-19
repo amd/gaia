@@ -770,6 +770,29 @@ def test_named_date_field_supports_verified_pointer_without_typing():
     assert not c._msaa_button_matches(target, 42, "Departure", bounds, 11, 10)
 
 
+def test_baggage_popup_offers_only_visible_close_for_obscured_grid(monkeypatch):
+    provider, _ = _provider_with(ident("Close dialog"))
+    rows = [
+        (1, ident("Close dialog"), {}),
+        (2, ident("Bags filter"), {}),
+        (3, ident("Close dialog"), {"offscreen": True}),
+    ]
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    info = c.WindowInfo(10, app="managedchrome")
+    assert [r.name for r in provider._find_in(info, ["date", "grid"])] == [
+        "Close dialog"
+    ]
+    assert provider.bags_dialog
+    assert [r.name for r in provider._find_in(info, ["bags"])] == ["Bags filter"]
+    assert not provider.bags_dialog
+    rows.append((4, ident("Close dialog"), {}))
+    assert not provider._find_in(info, ["date", "grid"])
+    assert not provider.bags_dialog
+    rows.pop()
+    rows.pop(1)
+    assert not provider._find_in(info, ["date", "grid"])
+
+
 def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
     provider, _ = _provider_with(ident("Cancel"))
     rows = [

@@ -3532,6 +3532,17 @@ TEST(GaiaAgentTest, LiveFiguresRecognizeAnObservedFareGridButNotPlaceholders) {
     EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", {}, "truncated"}}), GaiaAgent::LiveLookup::None);
 }
 
+TEST(GaiaAgentTest, LiveFiguresGridStatusDoesNotTriggerAnUnrelatedWebSearch) {
+    const std::string request = "Close the date grid with Cancel, then reopen it. Can you see prices now?";
+    const std::vector<GaiaAgent::CallSeen> pending = {
+        {"pc_app", {{"operation", "click"}}, R"({"confirmed":true,"calendar_status":"loading"})"}};
+    const std::string status = "The prices are still pending.";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(request, status, pending, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, status, {}, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote(request, "Still loading but I see $111.", pending, true));
+    EXPECT_TRUE(GaiaAgent::unlookedLiveNote("What is the bitcoin price now?", status, pending, true));
+}
+
 TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
     const std::vector<GaiaAgent::CallSeen> limited = {
         {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};

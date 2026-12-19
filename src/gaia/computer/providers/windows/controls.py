@@ -1789,6 +1789,7 @@ class ControlProvider(Provider):
         self.date_picker = None
         self.document_empty = False
         self.flight_search = None
+        self.bags_dialog = False
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
             windows = [
                 w
@@ -1857,6 +1858,24 @@ class ControlProvider(Provider):
             )
 
             self.document_empty = not rows
+            # After Cancel, Chrome can expose just the baggage popover under
+            # the pointer. Changing the search term cannot reveal the page.
+            visible = {i.name for _, i, s in rows if not s.get("offscreen")}
+            self.bags_dialog = (
+                not {"date", "grid", "cancel", "scroll", "flight_search"}.isdisjoint(
+                    words
+                )
+                and {"Bags filter", "Close dialog"} <= visible
+                and not visible.intersection({"Date grid", "Dates", "Cancel"})
+                and not any(matches_words(words, name) for name in visible)
+                and sum(
+                    i.name == "Close dialog"
+                    and i.control_type == BUTTON
+                    and not s.get("offscreen")
+                    for _, i, s in rows
+                )
+                == 1
+            )
             self.date_picker = date_picker((item, props) for _, item, props in rows)
             self.flight_search = (
                 None
@@ -1885,7 +1904,14 @@ class ControlProvider(Provider):
             )
         out = []
         for n, ident, state in rows:
-            if info.app == "managedchrome" and self.calendar_pending:
+            if info.app == "managedchrome" and self.bags_dialog:
+                if (
+                    ident.name != "Close dialog"
+                    or ident.control_type != BUTTON
+                    or state.get("offscreen")
+                ):
+                    continue
+            elif info.app == "managedchrome" and self.calendar_pending:
                 # A loading grid covers the page. Offer its live navigation and
                 # Cancel together before pagination, even for a missing fare.
                 if (

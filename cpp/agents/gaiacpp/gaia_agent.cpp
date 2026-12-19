@@ -4438,6 +4438,12 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
         reply.find_last_not_of(" \n\r\t") == reply.rfind('?')) {
         return std::nullopt;
     }
+    // A web search cannot tell us whether prices painted in the user's
+    // open dialog. A loading observation supports a status, never a fare.
+    static const std::regex grid(R"(\b(date grid|fare grid|price calendar)\b)", std::regex::icase);
+    static const std::regex waiting(R"(\b(loading|pending|unavailable)\b)", std::regex::icase);
+    if (std::regex_search(request, grid) && !statesLiveFigure(reply) &&
+        std::regex_search(reply, waiting) && pendingFareGrid(calls)) return std::nullopt;
     if (canSearch && !lookupFailed) {
         return "The user asked for live information (weather, news, a price or a score), which you cannot know "
                "from memory, and you did not look it up. Call web_search now, then answer from the results "

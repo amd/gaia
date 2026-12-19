@@ -595,6 +595,32 @@ def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
     win.bring_to_front.assert_not_called()
 
 
+def test_obscured_grid_returns_baggage_dialog_without_clicking(monkeypatch):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.find.return_value = {
+        "results": [{"address": "button", "name": "Close dialog", "actions": ["click"]}]
+    }
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS")
+    session.controls = Mock(bags_dialog=True)
+    session.apps.add("app:managedchrome")
+    page = session.dispatch(
+        dict(operation="controls", app="app:managedchrome", query="Date grid"),
+        PersonApproval("test"),
+    )
+    assert "baggage information" in page["note"]
+    assert page["results"][0]["address"].startswith("Close dialog [")
+    pc.find.assert_called_once()
+    pc.act.assert_not_called()
+
+
 @pytest.mark.parametrize("dated", [False, True])
 def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     monkeypatch, dated
