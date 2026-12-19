@@ -44,7 +44,7 @@ class AppSession:
     def _pending_note(self, rows):
         if self.grid_retry:
             return "The fresh calendar is still loading. Stop. No calendar comparison verified."
-        if self.flight and not self.flight.dates:
+        if self.flight:
             for arrow in ("Scroll right", "Scroll down"):
                 if arrow in self.pending_shifts:
                     continue
@@ -56,6 +56,11 @@ class AppSession:
                     return f"Prices pending. For flexible dates only, click {arrow} once using its returned address."
                 break
             else:
+                if self.flight.dates:
+                    return (
+                        "Both shifts stalled. This dated search is already open. "
+                        "Stop and report that nearby prices are unavailable."
+                    )
                 return (
                     "Both shifts stalled. For flexible dates, open the same route once with "
                     "the original verified dates_iso, then verify the route and click Date grid."
@@ -348,10 +353,7 @@ class AppSession:
                             if search.get("results_status") == "loaded":
                                 self.verify_dates = False
                                 self.initial_dates = tuple(search.get("dates_iso", ()))
-                            elif (
-                                not search.get("results_status")
-                                and not self.flight.dates
-                            ):
+                            elif not search.get("results_status"):
                                 return {
                                     "app": address,
                                     "flight_search": search,
@@ -590,7 +592,7 @@ class AppSession:
                     result["note"] = page["note"]
                     if control.startswith("Date grid [") and not self.grid_retry:
                         result["note"] = (
-                            'Prices pending. Recheck the same dates once with controls query "Scroll".'
+                            "Already rechecked these dates. " + page["note"]
                         )
         return result
 

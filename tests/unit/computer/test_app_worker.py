@@ -406,7 +406,10 @@ def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
     win.bring_to_front.assert_not_called()
 
 
-def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkeypatch):
+@pytest.mark.parametrize("dated", [False, True])
+def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
+    monkeypatch, dated
+):
     from unittest.mock import Mock
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.managed_site import flight_request
@@ -419,7 +422,9 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     pc.needs_person.return_value = False
     session = AppSession(pc)
     session.site = Mock()
-    session.flight = flight_request("SEA to LAS")
+    session.flight = flight_request(
+        "SEA to LAS 2027-01-22 2027-01-28" if dated else "SEA to LAS"
+    )
     session.verify_dates = True
     address = "app:managedchrome"
     session.apps.add(address)
@@ -478,8 +483,8 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     )
     controls.calendar_pending = True
     pc.act.return_value = {"confirmed": True, "calendar_status": "loading"}
-    assert "Recheck" in dispatch("click", control=grid)["note"]
-    arrows = dispatch("controls", query="Scroll")
+    arrows = dispatch("click", control=grid)
+    assert "Already rechecked" in arrows["note"]
     assert "click Scroll right" in arrows["note"]
     right = arrows["results"][1]["address"]
     pc.act.return_value = {
@@ -505,6 +510,8 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     }
     stalled = dispatch("click", control=shifted["results"][0]["address"])
     assert "Both shifts stalled" in stalled["note"]
+    assert ("Stop and report" in stalled["note"]) == dated
+    assert ("open the same route" in stalled["note"]) != dated
     assert pc.act.call_count == 4
     session.grid_retry = True
     assert "Stop." in dispatch("controls", query="Scroll")["note"]
