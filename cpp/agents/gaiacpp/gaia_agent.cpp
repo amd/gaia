@@ -1020,13 +1020,15 @@ void GaiaAgent::registerTools() {
                         if (ref.empty() || isCancelled())
                             return {{"status", "error"}, {"error", "No click sent. The live fare could not be verified."}};
                         params["control"] = ref;
-                    } else if (label == "Scroll left" || label == "Scroll right" || label == "Scroll up" || label == "Scroll down") {
-                        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                           {"query", "Scroll"}, {"_turn", params.at("_turn")}};
+                    } else if (listingDayArrow(label) || label == "Scroll left" || label == "Scroll right" ||
+                               label == "Scroll up" || label == "Scroll down") {
+                        json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                     {"query", listingDayArrow(label) ? "arrow" : "Scroll"}, {"_turn", params.at("_turn")}};
+                        if (params.contains("_keep_cheaper")) read["_keep_cheaper"] = true;
                         const auto page = pipe->sendRequest("app.dispatch", read).at("result");
                         const auto ref = gridArrowReference(page, label);
                         if (ref.empty() || isCancelled())
-                            return {{"status", "error"}, {"error", "No click sent. The grid direction could not be verified."}};
+                            return {{"status", "error"}, {"error", "No click sent. The requested date arrow could not be verified."}};
                         params["control"] = ref;
                     }
                 }

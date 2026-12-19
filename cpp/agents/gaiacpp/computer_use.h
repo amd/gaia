@@ -58,7 +58,10 @@ const char* computerUsePrompt();
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
 
-/// Resolve a bare grid direction from one fresh managed-window read only.
+/// Only the four day controls on a dated listing, without a reference.
+bool listingDayArrow(const std::string& direction);
+
+/// Resolve a bare grid or listing direction from one fresh managed-window read only.
 std::string gridArrowReference(const json& page, const std::string& direction);
 
 /// Match one displayed fare on the previous grid and again on a fresh button lookup.

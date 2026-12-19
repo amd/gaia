@@ -529,6 +529,26 @@ TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
     EXPECT_TRUE(gridArrowReference(page, "Scroll left").empty());
 }
 
+TEST(ComputerUseAgentTest, BareDayArrowNeedsOneFreshClickableListingControl) {
+    const std::string name = "Departure next day arrow";
+    const std::string ref = name + " [ba854ca12d9e]";
+    const json button = {{"address", ref}, {"actions", json::array({"click"})}};
+    const json search = {{"results_status", "loaded"}, {"dates_iso", json::array({"2027-01-22", "2027-01-28"})}};
+    json page = {{"app", "app:managedchrome"}, {"flight_search", search}, {"results", json::array({button})}};
+    EXPECT_EQ(gridArrowReference(page, name), ref);
+    EXPECT_FALSE(listingDayArrow(ref));
+    EXPECT_TRUE(gridArrowReference(page, "Return next day arrow").empty());
+    EXPECT_TRUE(gridArrowReference(page, "Scroll down").empty());
+    for (const auto& change : std::vector<json>{
+            {{"app", "app:chrome"}}, {{"status", "loading"}}, {{"calendar", json::object()}},
+            {{"flight_search", {{"results_status", "error"}}}}, {{"observation_error", "moved"}},
+            {{"results", json::array({button, button})}}}) {
+        auto changed = page;
+        changed.update(change);
+        EXPECT_TRUE(gridArrowReference(changed, name).empty());
+    }
+}
+
 TEST(ComputerUseAgentTest, FareClickRequiresTheSameUniqueLivePriceAndPair) {
     const std::string label = "$58, Jan 22 to Jan 28";
     const std::string ref = "$58, cheapest price, Jan 22 to Jan 28 [1cc32e2acdc8]";

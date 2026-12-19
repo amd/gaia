@@ -115,14 +115,28 @@ bool gridButton(const std::string& ref) {
     return std::regex_match(ref, button);
 }
 
+bool listingDayArrow(const std::string& direction) {
+    return direction == "Departure next day arrow" || direction == "Departure previous day arrow" ||
+           direction == "Return next day arrow" || direction == "Return previous day arrow";
+}
+
 std::string gridArrowReference(const json& page, const std::string& direction) {
-    if (direction != "Scroll left" && direction != "Scroll right" &&
-        direction != "Scroll up" && direction != "Scroll down") return {};
     if (!page.contains("app") || page.at("app") != "app:managedchrome" ||
         page.contains("error") || page.contains("not_granted") || page.contains("more") ||
-        !page.contains("results") || !page.at("results").is_array() ||
-        (!page.contains("calendar") && !(page.contains("status") && page.at("status") == "loading" &&
-                                         page.contains("visible_date_ranges")))) return {};
+        page.contains("observation_error") || page.contains("lookup_only") ||
+        !page.contains("results") || !page.at("results").is_array()) return {};
+    if (listingDayArrow(direction)) {
+        if (page.contains("status") || page.contains("calendar") || !page.contains("flight_search")) return {};
+        const auto& search = page.at("flight_search");
+        if (!search.contains("results_status") || search.at("results_status") != "loaded" ||
+            !search.contains("dates_iso") || !search.at("dates_iso").is_array() ||
+            search.at("dates_iso").size() != 2) return {};
+    } else {
+        if (direction != "Scroll left" && direction != "Scroll right" &&
+            direction != "Scroll up" && direction != "Scroll down") return {};
+        if (!page.contains("calendar") && !(page.contains("status") && page.at("status") == "loading" &&
+                                           page.contains("visible_date_ranges"))) return {};
+    }
     static const std::regex suffix(R"( \[[0-9a-f]{12}\])");
     std::string found;
     for (const auto& row : page.at("results")) {
