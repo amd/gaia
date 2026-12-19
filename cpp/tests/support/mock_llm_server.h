@@ -197,6 +197,9 @@ public:
         modelsList_ = body;
     }
 
+    /// GET /api/v1/models answers after `ms`, as Lemonade takes about half a second to.
+    void setModelsDelayMs(int ms) { modelsDelayMs_ = ms; }
+
     /// Body every later POST /api/v1/pull answers with, as an event stream (one
     /// `complete` event by default).
     void setPullStream(const std::string& rawSse) {
@@ -318,6 +321,7 @@ private:
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             ++modelsCount_;
+            if (const int ms = modelsDelayMs_.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
         });
@@ -547,6 +551,7 @@ private:
     int port_ = 0;
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
+    std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";

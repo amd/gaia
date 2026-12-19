@@ -304,7 +304,7 @@ json ToolRegistry::callHeldBackTool(const std::string& name, const json& args) {
     return executeTool(name, args);
 }
 
-std::string ToolRegistry::formatForPrompt() const {
+std::string ToolRegistry::formatForPrompt(bool withDescriptions) const {
     std::ostringstream oss;
     for (const auto& [name, tool] : tools_) {
         if (!tool.enabled || !tool.listed) continue;
@@ -320,7 +320,9 @@ std::string ToolRegistry::formatForPrompt() const {
             oss << ": " << paramTypeToString(param.type);
         }
 
-        oss << "): " << tool.description << "\n";
+        oss << ")";
+        if (withDescriptions) oss << ": " << tool.description;
+        oss << "\n";
     }
     return oss.str();
 }

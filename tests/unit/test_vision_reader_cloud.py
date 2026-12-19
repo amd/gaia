@@ -16,10 +16,74 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from gaia import config as config_mod
 from gaia.llm import lemonade_client as lc
 
 GEMMA = lc.DEFAULT_MODEL_NAME
 QWEN = lc.LARGE_DEFAULT_MODEL_NAME
+
+VENICE_PROVIDER = {
+    "id": "venice",
+    "name": "Venice",
+    "base_url": "https://api.venice.ai/api/v1",
+    "auth_header_name": "Authorization",
+    "auth_header_prefix": "Bearer ",
+}
+
+OPENROUTER_PROVIDER = {
+    "id": "openrouter",
+    "name": "OpenRouter",
+    "base_url": "https://openrouter.ai/api/v1",
+    "auth_header_name": "Authorization",
+    "auth_header_prefix": "Bearer ",
+}
+
+TOGETHER_PROVIDER = {
+    "id": "together",
+    "name": "Together",
+    "base_url": "https://api.together.xyz/v1",
+    "auth_header_name": "Authorization",
+    "auth_header_prefix": "Bearer ",
+}
+
+
+@pytest.fixture(autouse=True)
+def _stub_keyring(monkeypatch):
+    monkeypatch.setattr("gaia.connectors.store.peek_secret", lambda _slot: None)
+
+
+def _save_providers(*entries):
+    import json
+
+    config_mod.GAIA_CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    config_mod.GAIA_CONFIG_FILE.write_text(
+        json.dumps({"cloud_providers": list(entries)}), encoding="utf-8"
+    )
+
+
+def _mock_upstream_models(monkeypatch, payload, status_code=200):
+    calls = []
+
+    class _Resp:
+        def __init__(self):
+            self.status_code = status_code
+
+        def json(self):
+            return payload
+
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+        calls.append(
+            {
+                "url": url,
+                "headers": headers,
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
+        )
+        return _Resp()
+
+    monkeypatch.setattr("requests.get", fake_get)
+    return calls
 
 
 @pytest.fixture
@@ -157,3 +221,186 @@ def test_resolve_default_vision_model_uses_cached_cloud_vision_label(config):
         assert lc.resolve_default_vision_model(chat_model) == QWEN
     finally:
         lc.record_cloud_models({"data": []})
+
+
+def test_venice_supports_vision_routes_directly(config, monkeypatch):
+    _save_providers(VENICE_PROVIDER)
+    config(vision_model=None)
+    chat_model = "venice.abliteration-abliterated-model-large-flash-v2"
+    _mock_upstream_models(
+        monkeypatch,
+        {
+            "data": [
+                {
+                    "id": "abliteration-abliterated-model-large-flash-v2",
+                    "model_spec": {"capabilities": {"supportsVision": True}},
+                }
+            ]
+        },
+    )
+    client = _mock_client(
+        {"id": chat_model, "recipe": "cloud", "labels": ["cloud"], "downloaded": True},
+        {"id": GEMMA, "downloaded": True},
+    )
+
+    model, reason = lc.vision_reader(chat_model, client)
+
+    assert model == chat_model
+    assert reason is None
+    assert lc.resolve_default_vision_model(chat_model) == chat_model
+
+
+def test_venice_supports_vision_false_falls_back_to_local_vlm(config, monkeypatch):
+    _save_providers(VENICE_PROVIDER)
+    config(vision_model=None)
+    chat_model = "venice.qwen3-coder-480b"
+    _mock_upstream_models(
+        monkeypatch,
+        {
+            "data": [
+                {
+                    "id": "qwen3-coder-480b",
+                    "model_spec": {"capabilities": {"supportsVision": False}},
+                }
+            ]
+        },
+    )
+    client = _mock_client(
+        {"id": chat_model, "recipe": "cloud", "labels": ["cloud"], "downloaded": True},
+        {"id": GEMMA, "downloaded": True},
+    )
+
+    model, reason = lc.vision_reader(chat_model, client)
+
+    assert model == GEMMA
+    assert reason is None
+    assert lc.resolve_default_vision_model(chat_model) == GEMMA
+
+
+@pytest.mark.parametrize(
+    ("provider", "chat_model", "upstream_entry"),
+    [
+        (
+            OPENROUTER_PROVIDER,
+            "openrouter.openai/gpt-4o",
+            {
+                "id": "openai/gpt-4o",
+                "architecture": {"input_modalities": ["text", "image"]},
+            },
+        ),
+        (
+            TOGETHER_PROVIDER,
+            "together.qwen-vl",
+            {
+                "id": "qwen-vl",
+                "capabilities": {"vision": True},
+            },
+        ),
+    ],
+)
+def test_openrouter_and_generic_capabilities_route_directly(
+    config, monkeypatch, provider, chat_model, upstream_entry
+):
+    _save_providers(provider)
+    config(vision_model=None)
+    _mock_upstream_models(monkeypatch, {"data": [upstream_entry]})
+    client = _mock_client(
+        {"id": chat_model, "recipe": "cloud", "labels": ["cloud"], "downloaded": True},
+        {"id": GEMMA, "downloaded": True},
+    )
+
+    model, reason = lc.vision_reader(chat_model, client)
+
+    assert model == chat_model
+    assert reason is None
+    assert lc.resolve_default_vision_model(chat_model) == chat_model
+
+
+def test_added_provider_with_lemonade_vision_label_skips_upstream_fetch(
+    config, monkeypatch
+):
+    _save_providers(VENICE_PROVIDER)
+    config(vision_model=None)
+    calls = _mock_upstream_models(monkeypatch, {"data": []})
+    chat_model = "venice.vl-model"
+    client = _mock_client(
+        {
+            "id": chat_model,
+            "recipe": "cloud",
+            "labels": ["cloud", "vision"],
+            "downloaded": True,
+        },
+        {"id": GEMMA, "downloaded": True},
+    )
+
+    model, reason = lc.vision_reader(chat_model, client)
+
+    assert model == chat_model
+    assert reason is None
+    assert calls == []
+
+    lc.record_cloud_models(
+        {
+            "data": [
+                {
+                    "id": chat_model,
+                    "recipe": "cloud",
+                    "labels": ["cloud", "vision"],
+                }
+            ]
+        }
+    )
+    try:
+        assert lc.resolve_default_vision_model(chat_model) == chat_model
+        assert calls == []
+    finally:
+        lc.record_cloud_models({"data": []})
+
+
+@pytest.mark.parametrize("chat_model", ["fireworks.kimi-k2-instruct", "amd.gpt-4o"])
+def test_builtin_provider_without_vision_label_skips_upstream_fetch(
+    config, monkeypatch, chat_model
+):
+    config(vision_model=None)
+    calls = _mock_upstream_models(monkeypatch, {"data": []})
+    client = _mock_client(
+        {"id": chat_model, "recipe": "cloud", "labels": ["cloud"], "downloaded": True},
+        {"id": GEMMA, "downloaded": True},
+    )
+
+    model, reason = lc.vision_reader(chat_model, client)
+
+    assert model == GEMMA
+    assert reason is None
+    assert lc.resolve_default_vision_model(chat_model) == GEMMA
+    assert calls == []
+
+
+def test_explicit_vision_model_pin_wins_over_upstream_vision_capability(
+    config, monkeypatch
+):
+    _save_providers(VENICE_PROVIDER)
+    config(vision_model=QWEN)
+    chat_model = "venice.abliteration-abliterated-model-large-flash-v2"
+    calls = _mock_upstream_models(
+        monkeypatch,
+        {
+            "data": [
+                {
+                    "id": "abliteration-abliterated-model-large-flash-v2",
+                    "model_spec": {"capabilities": {"supportsVision": True}},
+                }
+            ]
+        },
+    )
+    client = _mock_client(
+        {"id": chat_model, "recipe": "cloud", "labels": ["cloud"], "downloaded": True},
+        {"id": QWEN, "downloaded": True},
+    )
+
+    model, reason = lc.vision_reader(chat_model, client)
+
+    assert model == QWEN
+    assert reason is None
+    assert lc.resolve_default_vision_model(chat_model) == QWEN
+    assert calls == []

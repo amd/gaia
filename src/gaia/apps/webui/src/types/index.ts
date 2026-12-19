@@ -728,6 +728,8 @@ export interface WarmUpStatus {
     prompt_tokens?: number | null;
     cached_tokens?: number | null;
     error?: string | null;
+    /** The failure's named cause; the UI words this one itself. */
+    error_cause?: 'model_server_down' | null;
     /** The model the warm-up loads, once it is resolved. */
     model?: string | null;
     /** Where that model runs; null when Lemonade did not say. */
@@ -1190,6 +1192,8 @@ export interface ProviderModel {
     support?: 'verified' | 'untested' | null;
     /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
     backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental. Local models only. */
+    experimental?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */

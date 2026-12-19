@@ -4928,6 +4928,139 @@ TEST_F(GaiacppSidecar, AttachedDocumentAppearsInSystemPromptAsIndexed) {
     EXPECT_NE(system.find("query_documents"), std::string::npos) << system;
 }
 
+TEST_F(GaiacppSidecar, AppChatWithNothingAttachedSaysToAttachALibraryDocumentNotSearchTheDisk) {
+    mock().pushResponse(answerReply("It isn't attached to this chat."));
+    mock().pushResponse(answerReply("Hello."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string question =
+        "In my document library, orders_big.csv has one order from Quito. What item code does that order have?";
+
+    Turn app(port_, queryBody("run-library-app", question,
+                              {{"session_id", "chat-library-app"}, {"surface", "agent_ui"},
+                               {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-library-cli", "hello", {{"session_id", "chat-library-cli"}, {"surface", "cli"},
+                                                           {"allowed_paths", json::array({work_.string()})}}));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 2u);
+    const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(appSystem.find("Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("isn't attached to this chat"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("Documents in the sidebar"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("Don't search the disk"), std::string::npos) << appSystem;
+    const std::string cliSystem = reqs[1]["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
+}
+
+// The Agent UI's request for a chat with nothing attached: it works in GAIA's folder named "documents",
+// which a model asked about the "document library" took for the library and reported empty.
+TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldItIsNotTheLibrary) {
+    const fs::path documents = root_ / "home" / "documents";
+    fs::create_directories(documents);
+    const auto lookThere = [&] {
+        mock().pushResponse(toolReply("file_search", {{"pattern", "*"}, {"path", documents.string()}}));
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls -la \"" + documents.generic_string() + "\""}}));
+        // A bare listing names no folder; the shell already works there.
+        mock().pushResponse(toolReply("bash_execute", {{"command", "ls"}}));
+        mock().pushResponse(answerReply("It isn't attached to this chat."));
+    };
+    lookThere();
+    lookThere();
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_AUTO_APPROVE_TOOLS", std::string("1")}}));
+    const std::string question = "What does the document in my document library say?";
+    const auto chat = [&](const std::string& id, const std::string& surface) {
+        return json{{"session_id", id},
+                    {"surface", surface},
+                    {"documents", json::array()},
+                    {"working_directory", documents.string()},
+                    {"allowed_paths", json::array({documents.string()})}};
+    };
+    Turn app(port_, queryBody("run-library-folder-app", question, chat("chat-library-folder-app", "agent_ui")));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-library-folder-cli", question, chat("chat-library-folder-cli", "cli")));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 8u);
+    // Tool results come back in the messages after the system prompt, as tool or user turns.
+    const auto notesAfterSystem = [](const json& req) {
+        size_t n = 0;
+        for (size_t i = 1; i < req["messages"].size(); ++i) {
+            const auto& m = req["messages"][i];
+            if (!m.contains("content") || !m["content"].is_string()) continue;
+            const std::string text = m["content"].get<std::string>();
+            for (size_t at = text.find("not the user's Document library"); at != std::string::npos;
+                 at = text.find("not the user's Document library", at + 1)) {
+                ++n;
+            }
+        }
+        return n;
+    };
+    const std::string appSystem = reqs[0]["messages"][0]["content"].get<std::string>();
+    EXPECT_NE(appSystem.find("it is not the user's Document library"), std::string::npos) << appSystem;
+    EXPECT_NE(appSystem.find("not a folder"), std::string::npos) << appSystem;
+    EXPECT_EQ(notesAfterSystem(reqs[3]), 3u) << "the file search and both listings say so: " << reqs[3].dump();
+
+    const std::string cliSystem = reqs[4]["messages"][0]["content"].get<std::string>();
+    EXPECT_EQ(cliSystem.find("Document library"), std::string::npos) << "only the Agent UI has a library";
+    EXPECT_EQ(notesAfterSystem(reqs[7]), 0u) << reqs[7].dump();
+}
+
+// rc15, Agent UI, nothing attached: list_indexed_documents came back empty and the model answered with two
+// invented books as the library's contents.
+TEST_F(GaiacppSidecar, AppChatWithAnEmptyDocumentListingCannotInventLibraryDocuments) {
+    const std::string invented =
+        "Your document library is not empty. There are 2 documents in it:\n- The Silent Harbor\n- Echoes of Ash";
+    const std::string honest =
+        "No documents are attached to this chat. I can't see your Document library from here; you can attach "
+        "one from Documents in the sidebar.";
+    mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+    mock().pushResponse(answerReply(invented));
+    mock().pushResponse(answerReply(honest));
+    mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+    mock().pushResponse(answerReply(invented));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string question = "Is my document library empty? Check it for me.";
+    const auto chat = [&](const std::string& id, const std::string& surface) {
+        return json{{"session_id", id},
+                    {"surface", surface},
+                    {"documents", json::array()},
+                    {"allowed_paths", json::array({work_.string()})}};
+    };
+    Turn app(port_, queryBody("run-empty-index-app", question, chat("chat-empty-index-app", "agent_ui")));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-empty-index-cli", question, chat("chat-empty-index-cli", "cli")));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 5u);
+    const auto said = [](const json& req, const std::string& text) {
+        for (size_t i = 1; i < req["messages"].size(); ++i) {
+            const auto& m = req["messages"][i];
+            if (m.contains("content") && m["content"].is_string() &&
+                m["content"].get<std::string>().find(text) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(said(reqs[1], "No documents are attached to or indexed in this chat")) << reqs[1].dump();
+    EXPECT_TRUE(said(reqs[1], "says nothing about the user's Document library")) << reqs[1].dump();
+    EXPECT_TRUE(said(reqs[2], "list_indexed_documents found none in this chat")) << reqs[2].dump();
+    EXPECT_EQ(app.events().back().value("answer", ""), honest) << app.describe();
+
+    // A terminal chat has no Document library: its listing and answer go through as before.
+    EXPECT_FALSE(said(reqs[4], "Document library")) << reqs[4].dump();
+    EXPECT_EQ(cli.events().back().value("answer", ""), invented) << cli.describe();
+}
+
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<json> bad = {
@@ -6326,9 +6459,11 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     ASSERT_GE(mock().requestCount(), 1);
     const json body = json::parse(mock().receivedBodies().back());
     const std::string prompt = body["messages"][0]["content"].get<std::string>();
-    // The full tier lists the extra tools in its schemas; the prose copy that
-    // used to restate them is gone whenever schemas are sent.
-    EXPECT_EQ(prompt.find("==== AVAILABLE TOOLS ===="), std::string::npos);
+    // The full tier lists the extra tools in its schemas and, by name, in the prose list.
+    const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(toolsPos, std::string::npos);
+    EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
+    EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
     std::set<std::string> offered;
     for (const auto& tool : body.value("tools", json::array())) {
         offered.insert(tool["function"].value("name", ""));

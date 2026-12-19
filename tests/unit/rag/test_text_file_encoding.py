@@ -151,3 +151,22 @@ def test_truncated_utf16_raises_with_tried_encodings(rag, tmp_path):
 
     with pytest.raises(ValueError, match="Tried encodings: .*utf-8,.*cp1252"):
         rag._extract_text_from_text_file(str(document))
+
+
+@pytest.mark.parametrize(
+    ("delimiter", "suffix", "content", "header"),
+    [
+        (",", "csv", "\nitem,price\nwidget,5\n", "Columns: item, price"),
+        ("\t", "tsv", "\nitem\tprice\nwidget\t5\n", "Columns: item, price"),
+    ],
+)
+def test_csv_skips_blank_lines_before_header(
+    rag, tmp_path, delimiter, suffix, content, header
+):
+    document = tmp_path / f"leading_blank.{suffix}"
+    document.write_text(content, encoding="utf-8")
+
+    extracted = rag._extract_text_from_csv(str(document), delimiter=delimiter)
+
+    assert extracted.splitlines()[0] == header
+    assert "item: widget | price: 5" in extracted

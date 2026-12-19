@@ -21,6 +21,8 @@ export interface SetupModelProgress {
     error_kind: 'network' | 'disk_full' | 'path_too_long' | 'lemonade' | 'verify' | 'memory' | 'memory_in_use' | 'stuck' | 'answer' | 'window' | 'refused' | null;
     in_use_models?: string[];
     in_use_chats?: string[];
+    /** Set with `memory` or `stuck` when the model server, not the file, failed the test. */
+    cause?: 'graphics_memory' | 'server_crashed' | null;
     can_retry: boolean;
     /** Unix seconds while a keep-trying wait runs; the state stays `downloading`. */
     retrying_until: number | null;
@@ -79,6 +81,8 @@ export interface SetupTest {
     agent_error?: string | null;
     /** Set with `agent` when the chosen gaiacpp is missing or damaged: the new-chat screen's fixes apply. */
     agent_problem?: AgentProblem | null;
+    /** Narrower than `kind`: the model server crashed mid-test, or couldn't get graphics memory. */
+    cause?: 'graphics_memory' | 'server_crashed' | null;
     seconds: number | null;
 }
 
@@ -109,6 +113,8 @@ export interface SetupCatalogEntry {
     support: 'verified' | 'untested' | null;
     /** Runs on a Lemonade backend GAIA hasn't tested; separate from `support`. */
     backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental, never setup's own pick. */
+    experimental?: boolean;
     /** GAIA reads images with this model itself, so no second model loads. */
     reads_images: boolean;
     /** Lemonade labels it `vision`; GAIA may not have tested it for reading images. */

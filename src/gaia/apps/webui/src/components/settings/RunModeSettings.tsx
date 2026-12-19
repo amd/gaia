@@ -122,7 +122,8 @@ export function RunModeSettings() {
         const Icon = MODE_ICONS[mode.id];
         const optionLabel = (m: ProviderModel) => {
             const base = m.display_name ?? displayModelName(m.id);
-            const name = m.backend_untested ? `${base} · ${t.bare('setup.label.untestedBackend')}` : base;
+            const tags = [m.backend_untested && t.bare('setup.label.untestedBackend'), m.experimental && t.bare('setup.label.experimental')].filter(Boolean);
+            const name = tags.length ? `${base} · ${tags.join(' · ')}` : base;
             if (m.rank) return t.bare('runMode.settings.recommended', { name });
             return m.tight ? t.bare('runMode.settings.tight', { name }) : name;
         };

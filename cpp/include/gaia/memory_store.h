@@ -197,6 +197,9 @@ public:
 
     /// Whether the user's message asks to forget something ("forget my old address").
     static bool asksToForget(const std::string& userText);
+    /// Whether the user's message asks to wipe all of memory ("forget everything about me",
+    /// "delete all my data"), not one fact: the test that also waives its approval card.
+    static bool asksToForgetEverything(const std::string& userText);
     /// Whether the user's message asks to change something or states that it changed.
     static bool asksToChangeMemory(const std::string& userText);
 

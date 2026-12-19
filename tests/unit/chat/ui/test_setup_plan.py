@@ -943,7 +943,7 @@ class _LemonadeWithQwen4Npu(_FakeLemonade):
         data.append(
             {
                 "id": NPU_LARGE_MODEL_NAME,
-                "downloaded": False,
+                "downloaded": NPU_LARGE_MODEL_NAME in self.downloaded,
                 "size": 25.0,
                 "recipe": "flm",
                 "labels": ["chat", "vision", "tool-calling"],
@@ -952,19 +952,49 @@ class _LemonadeWithQwen4Npu(_FakeLemonade):
         return {"data": data}
 
 
-def test_setup_offers_qwen4_npu_untested_and_never_picks_it(monkeypatch):
+def test_setup_offers_qwen4_npu_untested_and_never_picks_it(monkeypatch, config_file):
+    config_file.write_text(json.dumps({"experimental_backends": True}))
     fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
     monkeypatch.setattr(sp, "_client", lambda url: fake)
     plan = sp.build_plan()
     qwen = _entry(plan, NPU_LARGE_MODEL_NAME)
     assert qwen["chat_choice"] and qwen["gaia_model"] and qwen["recipe"] == "flm"
-    assert qwen["support"] == "untested"
+    assert qwen["support"] == "untested" and qwen["backend_untested"]
     # GAIA's 45 GB download, not the 25 GB Lemonade lists.
     assert qwen["full_size_gb"] == 45.0 and qwen["size_gb"] == 45.0
     assert not (qwen["planned"] or qwen["recommended"] or qwen["selected"])
 
 
-def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running):
+@pytest.mark.parametrize("downloaded", [False, True])
+def test_setup_hides_qwen4_npu_with_experimental_backends_off(
+    monkeypatch, config_file, downloaded
+):
+    """Unproven: not listed, and refused by name, until the user opts in."""
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    if downloaded:
+        fake.downloaded.add(NPU_LARGE_MODEL_NAME)
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
+    with pytest.raises(sp.UnknownModel, match="Experimental backends"):
+        sp.choose_chat_model(NPU_LARGE_MODEL_NAME, acknowledge_no_fit=True)
+    with pytest.raises(sp.UnknownModel):
+        sp.check_extra_models([NPU_LARGE_MODEL_NAME])
+
+
+@pytest.mark.parametrize("saved", ["default_model", "last_model"])
+def test_a_saved_qwen4_npu_still_loads_with_experimental_backends_off(
+    monkeypatch, config_file, saved
+):
+    config_file.write_text(json.dumps({saved: NPU_LARGE_MODEL_NAME}))
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    fake.downloaded.add(NPU_LARGE_MODEL_NAME)
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    qwen = _entry(sp.build_plan(), NPU_LARGE_MODEL_NAME)
+    assert qwen["chat_choice"] and qwen["backend_untested"]
+
+
+def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running, config_file):
+    config_file.write_text(json.dumps({"experimental_backends": True}))
     running(BIG_GPU)
     assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
     # This PC has an NPU, so the refusal must not say it has none.

@@ -158,8 +158,9 @@ public:
     void clear();
 
     /// Format tools as a string for LLM system prompt.
-    /// Mirrors Python Agent._format_tools_for_prompt().
-    std::string formatForPrompt() const;
+    /// Mirrors Python Agent._format_tools_for_prompt(). Without descriptions it is
+    /// only each tool's signature, for a request whose tool definitions carry the rest.
+    std::string formatForPrompt(bool withDescriptions = true) const;
 
     /// Build OpenAI function-calling schemas for every *enabled* tool.
     /// Mirrors Python Agent._build_openai_tool_schemas(). Returns a JSON array
