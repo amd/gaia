@@ -57,6 +57,8 @@ def test_loading_calendar_is_not_a_zero_fare():
     from gaia.computer.providers.windows.managed_site import pending_calendar
 
     labels = ["Dates", "Departure", "Return", "0000", "0000"]
+    assert pending_calendar(["Loading prices, Jan 20 to Jan 28"])
+    assert not pending_calendar(["Loading prices", "Jan 20 to Jan 28"])
     assert not pending_calendar(labels)
     assert pending_calendar(labels + ["0000"] * 49)
     assert not pending_calendar(["0000"] * 49)
@@ -69,3 +71,35 @@ def test_overlay_allocates_only_edge_pixels():
     for width, height, dpi in ((1691, 1365, 96), (3840, 2160, 144)):
         edges = _edge_boxes((width, height), dpi)
         assert sum((r - l) * (b - t) for l, t, r, b in edges) < width * height * 0.05
+
+
+def test_managed_button_text_must_match_and_cover_the_hotspot():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows.controls import BUTTON, _button_text_hit
+
+    button = SimpleNamespace(
+        control_type=BUTTON,
+        name="Date grid",
+        rect=(1078, 772, 1209, 808),
+        centre=lambda: (1143, 790),
+    )
+    bounds = (1130, 781, 63, 18)
+    assert _button_text_hit(button, "Date grid", bounds)
+    assert not _button_text_hit(button, "Other", bounds)
+    assert not _button_text_hit(button, "Date grid", (1130, 781, 10, 18))
+    assert not _button_text_hit(button, "Date grid", (1077, 781, 110, 18))
+
+
+def test_calendar_click_checks_the_actual_result():
+    from gaia.computer.providers.windows.managed_site import calendar_effect
+
+    price = "$58, cheapest price, Jan 24 to Jan 28"
+    pending = "Loading prices, Jan 20 to Jan 28"
+    assert calendar_effect("Date grid", [pending, price]) == {
+        "confirmed": True,
+        "calendar_status": "loading",
+    }
+    assert calendar_effect("Date grid", [price])["calendar"]["visible_pairs"] == 1
+    assert calendar_effect("Date grid", ["Departure", "$58"]) is None
+    assert calendar_effect(price, [price]) is None
+    assert calendar_effect(price, [price + ", selected"])["selected"] == price

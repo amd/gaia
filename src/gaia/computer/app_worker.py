@@ -178,6 +178,10 @@ class AppSession:
                             for a in actions
                             if a in {"press", "select", "click", "expand", "toggle"}
                         ]
+                        # Chrome's Invoke can bypass pointer-driven page events.
+                        # Offer the verified mouse path for clickable buttons.
+                        if "click" in actions and "press" in actions:
+                            actions.remove("press")
                     elif tier == TIER_VIEW:
                         actions = row["actions"] = []
                     elif tier == TIER_CLICK:

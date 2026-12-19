@@ -105,6 +105,27 @@ def calendar_prices(labels):
 
 def pending_calendar(labels):
     """A loading skeleton is not a set of zero-dollar fares."""
+    # Chrome exposes these groups even when the dialog headers are absent.
+    if any(
+        re.fullmatch(rf"Loading prices, {_DATE} to {_DATE}", label) for label in labels
+    ):
+        return True
     return labels.count("0000") >= 7 and {"Departure", "Return", "Dates"}.issubset(
         labels
     )
+
+
+def calendar_effect(label, labels):
+    """Verify the requested transition, not incidental changes behind a dialog."""
+    loading = pending_calendar(labels)
+    prices = calendar_prices(labels)
+    if label == "Date grid":
+        if loading:
+            return {"confirmed": True, "calendar_status": "loading"}
+        if prices:
+            return {"confirmed": True, "calendar": prices}
+    elif _PRICE.fullmatch(label) and not loading and prices:
+        choice = label.removesuffix(", selected")
+        if choice + ", selected" in labels:
+            return {"confirmed": True, "selected": choice}
+    return None

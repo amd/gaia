@@ -1150,6 +1150,20 @@ def _grid_hit(target, bounds, buttons):
     return len(matches) == 1 and matches[0] == target
 
 
+def _button_text_hit(target, name, bounds):
+    """Only accept a matching text leaf inside the target at its hotspot."""
+    left, top, width, height = bounds
+    x, y = target.centre()
+    l, t, r, b = target.rect
+    return (
+        target.control_type == BUTTON
+        and name == target.name
+        and bool(name.strip())
+        and l <= left <= x < left + width <= r
+        and t <= top <= y < top + height <= b
+    )
+
+
 def _msaa_button_at(target, hwnd, managed_ui=None):
     import ctypes
     from ctypes import wintypes
@@ -1172,6 +1186,23 @@ def _msaa_button_at(target, hwnd, managed_ui=None):
         return False
     root = ctypes.windll.user32.GetAncestor(window, 2)
     index = child.value
+    if managed_ui is not None and root == hwnd and obj.accRole[index] == 0x29:
+        # Chrome returns ROLE_SYSTEM_STATICTEXT for a button's inline label.
+        # Check the immediate parent as strictly as a direct button hit.
+        if not _button_text_hit(target, obj.accName[index], obj.accLocation(index)):
+            return False
+        if not index:
+            parent = obj.accParent
+            if not parent:
+                return False
+            obj = parent.QueryInterface(accessibility.IAccessible)
+            if (
+                oleacc.WindowFromAccessibleObject(obj, ctypes.byref(window))
+                or not window.value
+            ):
+                return False
+            root = ctypes.windll.user32.GetAncestor(window, 2)
+        index = 0
     if managed_ui is not None and root == hwnd and obj.accRole[index] == 0x18:
         # ROLE_SYSTEM_TABLE. Verify the unique frontmost button in the owned
         # document twice, also checking its UIA identity and full bounds.
@@ -2076,14 +2107,25 @@ class ControlProvider(Provider):
             )
 
         x, y, state = self._com(aim)
-        fp1 = self._com(lambda ui: ui.fingerprint(hwnd))
-        time.sleep(BASELINE_GAP)
-        fp2 = self._com(lambda ui: ui.fingerprint(hwnd))
-        before = {
-            "state": state,
-            "windows": self._pid_windows(hwnd),
-            "baseline": (fp1, fp2),
-        }
+        from gaia.computer.providers.windows.managed_site import (
+            calendar_effect,
+            calendar_prices,
+        )
+
+        calendar_action = (
+            self.managed_site
+            and self.managed_site.owns(hwnd, win.pid(hwnd))
+            and (ident.name == "Date grid" or calendar_prices([ident.name]))
+        )
+        if not calendar_action:
+            fp1 = self._com(lambda ui: ui.fingerprint(hwnd))
+            time.sleep(BASELINE_GAP)
+            fp2 = self._com(lambda ui: ui.fingerprint(hwnd))
+            before = {
+                "state": state,
+                "windows": self._pid_windows(hwnd),
+                "baseline": (fp1, fp2),
+            }
         if guard:
             marker, check = guard
             check()
@@ -2103,4 +2145,30 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows.input_guard import last_input
 
             self._pointer.pulse(last_input()[0])
+        if calendar_action:
+            # Let Chrome paint before reading the new document. A full-window
+            # fingerprint during a dialog transition can stall Windows UIA.
+            deadline = time.monotonic() + 3
+            effect = None
+            for delay in (0.35, 0.5, 0.7):
+                time.sleep(delay)
+                if not self.managed_site.owns(hwnd, win.pid(hwnd)):
+                    break
+                labels = self._com(
+                    lambda ui: [
+                        item.name
+                        for item, props, _ in ui.walk(hwnd, listing=True, document=True)
+                        if not props.get("offscreen") and item.name
+                    ],
+                    timeout=max(0.1, deadline - time.monotonic()),
+                )
+                effect = calendar_effect(ident.name, labels)
+                if effect and effect.get("calendar_status") != "loading":
+                    return effect
+                if time.monotonic() >= deadline:
+                    break
+            return effect or {
+                "confirmed": False,
+                "detail": "Click sent. Calendar change not verified. Check the page without clicking again.",
+            }
         return self._confirm(hwnd, gen, n, ident, "click", "", before, "")
