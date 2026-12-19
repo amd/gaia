@@ -34,6 +34,9 @@ struct ComputerUseHost {
 };
 ComputerUseHost realComputerUseHost();
 
+/// The managed site worker supports the system Chrome installation on Windows.
+bool managedFlightSearchAvailable(const ComputerUseHost& host = realComputerUseHost());
+
 /// The `gaia` program that serves computer use: the one kComputerUseCliEnv names, else the one
 /// beside this program, else the one on PATH. "" when there is none.
 std::string computerUseCli(const ComputerUseHost& host = realComputerUseHost());
@@ -64,7 +67,7 @@ bool listingDayArrow(const std::string& direction);
 /// Check arithmetic in a two-fare draft. This does not establish a live price.
 std::string fareComparisonReview(const std::string& answer);
 
-/// Resolve a bare grid or listing direction from one fresh managed-window read only.
+/// Resolve a grid Cancel or date arrow from one fresh managed-window read only.
 std::string gridArrowReference(const json& page, const std::string& direction);
 
 /// Match one displayed fare on the previous grid and again on a fresh button lookup.

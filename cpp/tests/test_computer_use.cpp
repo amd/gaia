@@ -507,6 +507,14 @@ TEST(ComputerUseAgentTest, ResolveOnlyUniqueIssuedClickIdsOnTheSameApp) {
     EXPECT_TRUE(issuedClickReference(page, app, id).empty());
 }
 
+TEST(ComputerUseAgentTest, ManagedFlightsNeedTheWindowsSystemChromeInstallation) {
+    const auto chrome = (fs::path("Program Files") / "Google/Chrome/Application/chrome.exe").u8string();
+    EXPECT_TRUE(managedFlightSearchAvailable(hostWith("Program Files", chrome, "", true)));
+    EXPECT_FALSE(managedFlightSearchAvailable(hostWith("Program Files", chrome, "")));
+    EXPECT_FALSE(managedFlightSearchAvailable(hostWith("Program Files", "", chrome, true)));
+    EXPECT_FALSE(managedFlightSearchAvailable(hostWith("", chrome, "", true)));
+}
+
 TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
     const auto label = "Scroll left [1cc32e2acdc8]";
     const json arrow = {{"address", label}, {"actions", json::array({"click"})}};
@@ -514,6 +522,15 @@ TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
                  {"visible_date_ranges", {{"departures", "Jan 20 to Jan 26"}, {"returns", "Jan 25 to Jan 31"}}},
                  {"results", json::array({arrow})}};
     EXPECT_EQ(gridArrowReference(page, "Scroll left"), label);
+    auto cancel = page;
+    cancel["results"][0]["address"] = "Cancel [1cc32e2acdc8]";
+    EXPECT_EQ(gridArrowReference(cancel, "Cancel"), "Cancel [1cc32e2acdc8]");
+    cancel.erase("visible_date_ranges");
+    EXPECT_TRUE(gridArrowReference(cancel, "Cancel").empty());
+    cancel["calendar"] = {{"visible_pairs", 48}};
+    EXPECT_EQ(gridArrowReference(cancel, "Cancel"), "Cancel [1cc32e2acdc8]");
+    cancel["results"].push_back(json{{"address", "Cancel [aaabbbcccddd]"}, {"actions", json::array({"click"})}});
+    EXPECT_TRUE(gridArrowReference(cancel, "Cancel").empty());
     EXPECT_TRUE(gridArrowReference(page, "Scroll right").empty());
     EXPECT_TRUE(gridArrowReference(page, "Scroll left [abcdef012345]").empty());
     page.erase("visible_date_ranges");

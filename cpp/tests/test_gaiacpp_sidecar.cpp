@@ -6,6 +6,7 @@
 // checks the HTTP + SSE contract the Agent UI and the TUI depend on.
 
 #include <gtest/gtest.h>
+#include "../agents/gaiacpp/computer_use.h"
 
 #include <gaia/mcp_client.h>
 #include <gaia/agent.h>
@@ -6935,6 +6936,38 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenDateChangeLoadsDayArrows) {
     const auto prompt = requests.front().dump();
     EXPECT_NE(prompt.find("Departure next day arrow"), std::string::npos);
     EXPECT_NE(prompt.find("Return previous day arrow"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupInfersChromeOnlyForSupportedFlightSearches) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::string ask = "Find me a cheap round trip from SeaTac to Vegas on Google Flights. "
+                            "I'm flexible on dates. What are my best options? Don't book anything.";
+    int index = 0;
+    const auto check = [&](const std::string& request, bool compact) {
+        mock().pushResponse(answerReply("Checked."));
+        const auto id = "fare-routing-" + std::to_string(++index);
+        Turn t(port_, queryBody(id, request, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto body = modelRequests().back().dump();
+        EXPECT_EQ(body.find("==== SKILL: computer-use ====") != std::string::npos, compact) << request;
+    };
+    check(ask, gaia::managedFlightSearchAvailable());
+    check(ask + " Use Edge.", false);
+    check("Click the new tab button in Edge", true);
+    check(ask + " Don't use Chrome.", false);
+    check(ask + " Use the browser pane.", false);
+    check(ask + " Save it to a file.", false);
+    check("How do I find cheap fares from Seattle to Vegas on Google Flights?", false);
+    json history = {{"session_id", "flight-continuation"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true}};
+    history["turns"] = json::array({
+        json::array({{{"role","user"},{"content",ask}}, {{"role","assistant"},{"content","The grid is open."}}}),
+        json::array({{{"role","user"},{"content","If the grid is stuck, compare the flight listings."}},
+                     {{"role","assistant"},{"content","Friday is cheaper."}}})});
+    mock().pushResponse(answerReply("Checked."));
+    Turn follow(port_, queryBody("follow-grid", "Close the grid and compare the actual listings.", history));
+    ASSERT_TRUE(follow.waitDone()) << follow.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ====") != std::string::npos,
+              gaia::managedFlightSearchAvailable());
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {

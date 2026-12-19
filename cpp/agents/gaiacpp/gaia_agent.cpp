@@ -1036,15 +1036,16 @@ void GaiaAgent::registerTools() {
                         if (ref.empty() || isCancelled())
                             return {{"status", "error"}, {"error", "No click sent. The live fare could not be verified."}};
                         params["control"] = ref;
-                    } else if (listingDayArrow(label) || label == "Scroll left" || label == "Scroll right" ||
+                    } else if (listingDayArrow(label) || label == "Cancel" || label == "Scroll left" || label == "Scroll right" ||
                                label == "Scroll up" || label == "Scroll down") {
                         json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                     {"query", listingDayArrow(label) ? "arrow" : "Scroll"}, {"_turn", params.at("_turn")}};
+                                     {"query", listingDayArrow(label) ? "arrow" : label == "Cancel" ? "Cancel" : "Scroll"},
+                                     {"_turn", params.at("_turn")}};
                         if (params.contains("_keep_cheaper")) read["_keep_cheaper"] = true;
                         const auto page = pipe->sendRequest("app.dispatch", read).at("result");
                         const auto ref = gridArrowReference(page, label);
                         if (ref.empty() || isCancelled())
-                            return {{"status", "error"}, {"error", "No click sent. The requested date arrow could not be verified."}};
+                            return {{"status", "error"}, {"error", "No click sent. The requested date control could not be verified."}};
                         params["control"] = ref;
                     }
                 }
@@ -2794,7 +2795,7 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 namespace {
 
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
-bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history) {
+bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -2812,27 +2813,41 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     // Preserve any separate save/export instruction for the full workflow.
     // A return to the flight results page stays in the same Chrome window.
     static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more|by +(staying|leaving|flying|returning))|results +page)\b)");
-    const auto mixedFlightTask = [&] {
-        return std::regex_search(std::regex_replace(text, fareTerms, " "), mixed);
+    const auto mixedFlightTask = [&](const std::string& input) {
+        return std::regex_search(std::regex_replace(input, fareTerms, " "), mixed);
     };
     // Spoken itineraries can include dates, a second search and constraints.
     // Give an anchored follow-up the same allowance as a new flight request.
-    if (std::regex_search(text, flights) && std::regex_search(text, chrome) &&
-        std::regex_search(text, flightAction) && !mixedFlightTask())
-        return true;
+    static const std::regex otherSurface(R"(\b(edge|firefox|safari|brave|opera|embedded|pane|incognito|headless|without chrome|no chrome|(?:don't|do not|never|dont) (?:open|use|launch) chrome)\b)");
+    if (std::regex_search(text, otherSurface) &&
+        (std::regex_search(text, flights) || std::regex_search(text, managed))) return false;
+    const auto startsFlightSearch = [&](const std::string& input) {
+        if (input.size() > 512 || !std::regex_search(input, flights) ||
+            !std::regex_search(input, flightAction) || mixedFlightTask(input) ||
+            std::regex_search(input, otherSurface)) return false;
+        if (std::regex_search(input, chrome)) return true;
+        // A traveler can name the site and a route without knowing the app
+        // name. Require fare intent so general questions stay conversational.
+        static const std::regex route(R"(\b(?!how |want |like |need |way |trying |flights? |trip )[a-z]{2,} +to +[a-z]{2,}\b)");
+        static const std::regex fares(R"(\b(cheap|cheapest|prices?|fares?|flexible|round[ -]trip)\b)");
+        static const std::regex guidance(R"(\b(how (do|can|would|to)|explain|tutorial|instructions|teach|guide|without opening|don't open|do not open)\b)");
+        return webEnabled && !std::regex_search(input, guidance) && std::regex_search(input, fares) &&
+               std::regex_search(input, route) && managedFlightSearchAvailable();
+    };
+    if (startsFlightSearch(text)) return true;
     // A continuation can refer to the grid without naming Chrome again.
     // A ranking answered directly from the last grid can sit between its
     // observation and a preview. Cross only one such tool-free exchange.
     static const std::regex fareContext(R"(\b((date|price|this|that|the) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
     if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
         (std::regex_search(text, fareContext) || flightListingFollowup(text)) &&
-        !mixedFlightTask()) {
+        !mixedFlightTask(text) && !std::regex_search(text, otherSurface)) {
         if (previousManagedWindow(history)) return true;
         bool crossedRanking = false;
         for (auto it = history.rbegin(); it != history.rend(); ++it) {
             if (it->role == MessageRole::USER) {
                 const auto prior = detail::lowerAscii(it->content);
-                if (prior.find("google flights") != std::string::npos && prior.find("chrome") != std::string::npos) return true;
+                if (startsFlightSearch(prior)) return true;
                 // A conditional fallback to listings may never run when the
                 // open grid already has both fares. Keep that one tool-free
                 // comparison in context without crossing an unrelated turn.
@@ -3049,7 +3064,8 @@ void GaiaAgent::onTurnStart() {
                      options_.skills && skills_ && tools().isEnabled("load_skill") &&
                      skills_->skills().count("computer-use") &&
                      skills_->skills().at("computer-use").root == "agent-bundled" &&
-                     turnResearchBrief_.empty() && desktopLookupRequest(turnRequest(), priorMessages) &&
+                     turnResearchBrief_.empty() && desktopLookupRequest(turnRequest(), priorMessages,
+                         options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")) &&
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {

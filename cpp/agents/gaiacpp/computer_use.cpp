@@ -72,6 +72,12 @@ ComputerUseHost realComputerUseHost() {
     return host;
 }
 
+bool managedFlightSearchAvailable(const ComputerUseHost& host) {
+    if (!host.windows) return false;
+    const auto root = host.env("ProgramFiles");
+    return !root.empty() && host.isFile((fs::u8path(root) / "Google/Chrome/Application/chrome.exe").u8string());
+}
+
 std::string computerUseCli(const ComputerUseHost& host) {
     if (const std::string named = host.env(kComputerUseCliEnv); !named.empty()) return named;
     const std::string folder = host.ownFolder();
@@ -158,7 +164,7 @@ std::string gridArrowReference(const json& page, const std::string& direction) {
             !search.contains("dates_iso") || !search.at("dates_iso").is_array() ||
             search.at("dates_iso").size() != 2) return {};
     } else {
-        if (direction != "Scroll left" && direction != "Scroll right" &&
+        if (direction != "Cancel" && direction != "Scroll left" && direction != "Scroll right" &&
             direction != "Scroll up" && direction != "Scroll down") return {};
         if (!page.contains("calendar") && !(page.contains("status") && page.at("status") == "loading" &&
                                            page.contains("visible_date_ranges"))) return {};
