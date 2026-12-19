@@ -80,6 +80,7 @@ STARTER_PACK = frozenset(
         "slide-decks",
         "source-watch",
         "summarize",
+        "themes",
         "transcribe-meeting",
     }
 )
