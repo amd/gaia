@@ -45,6 +45,18 @@ class _Events(InitEvents):
         self.seen.append({"event": event, **fields})
 
 
+@pytest.fixture(autouse=True)
+def _fixed_window(monkeypatch):
+    """The mocked server and config report no memory; size every window at 64K."""
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.resolve_ctx_size", lambda *_a, **_k: 65536
+    )
+    monkeypatch.setattr(
+        "gaia.llm.lemonade_client.fit_ctx_to_free_memory",
+        lambda _model, ctx, *_a, **_k: ctx,
+    )
+
+
 def _command():
     cmd = InitCommand(profile="gaia", yes=True)
     cmd.events = _Events()
@@ -69,10 +81,20 @@ def _pixels(png: bytes):
 
 
 def test_the_test_image_is_a_valid_red_png():
-    (width, height, depth, colour, *_), raw = _pixels(_solid_red_png(8))
-    assert (width, height, depth, colour) == (8, 8, 8, 2)
-    assert len(raw) == 8 * (1 + 8 * 3)
+    (width, height, depth, colour, *_), raw = _pixels(_solid_red_png(8, 6))
+    assert (width, height, depth, colour) == (8, 6, 8, 2)
+    assert len(raw) == 6 * (1 + 8 * 3)
     assert raw[0] == 0 and raw[1:4] == b"\xdc\x14\x14"
+
+
+def test_the_test_image_is_screenshot_sized_but_within_the_cap_a_picture_is_sent_at():
+    from gaia.utils.image_fit import MAX_MODEL_IMAGE_PIXELS, fit_image_bytes
+
+    png = _solid_red_png()
+    (width, height, *_), _ = _pixels(png)
+    assert width * height > MAX_MODEL_IMAGE_PIXELS * 9 // 10
+    assert width * height <= MAX_MODEL_IMAGE_PIXELS
+    assert fit_image_bytes(png) is png
 
 
 def test_the_test_tone_is_16khz_mono(tmp_path):
@@ -186,6 +208,85 @@ def test_a_wrapped_connection_error_is_not_a_broken_model():
 def test_an_unknown_test_error_is_still_a_broken_model():
     ok, error = _command()._within_limit("m", lambda: 1 / 0)
     assert ok is False and init_command.kind_of_test_failure(error) == "broken"
+
+
+#: Lemonade's 500 when loom-serve died mid-request, as rc10's setup reported it (#10973).
+_WATCHDOG_500 = (
+    "Error in chat completions (status 500) from the model server at "
+    "http://localhost:13305: "
+    '{"error":{"details":{"backend":"loom-serve","code":"backend_watchdog_reset",'
+    '"reason":"backend connection failed during request: CURL error: Server '
+    'returned nothing (no headers, no data)"},"message":"The backend stopped '
+    'responding and was reset","type":"server_error"}}'
+)
+
+
+def _failing_chat(message):
+    client = MagicMock()
+    client.chat_completions.side_effect = LemonadeClientError(message)
+    return client
+
+
+def _chat_test_command(monkeypatch):
+    """A command whose chat test goes straight to the request: no context check."""
+    cmd = _command()
+    monkeypatch.setitem(init_command.INIT_PROFILES, cmd.profile, {})
+    return cmd
+
+
+def test_a_backend_that_crashed_mid_test_is_not_a_broken_model(monkeypatch):
+    cmd = _chat_test_command(monkeypatch)
+    ok, error = cmd._test_model_inference(_failing_chat(_WATCHDOG_500), "m")
+    assert ok is False
+    assert init_command.kind_of_test_failure(error) == "stuck"
+    cmd._emit_test("chat", "m", "failed", error)
+    event = cmd.events.seen[-1]
+    assert event["kind"] == "stuck" and event["cause"] == "server_crashed"
+    # Details starts with the server's own words.
+    assert "Error in chat completions (status 500)" in event["error"]
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        # loom-serve's IREE driver failure on Windows (STATUS_GRAPHICS_NO_VIDEO_MEMORY).
+        "IREE HAL device event: driver_failure; memory.c:538: libamdf NTSTATUS "
+        "status 0xC01E0100; AMD allocation request: byte_length=1073741824",
+        # llama-server on Vulkan.
+        "ggml_vulkan: Device memory allocation of size 1073741824 failed. "
+        "vk::Device::allocateMemory: ErrorOutOfDeviceMemory",
+    ],
+)
+def test_a_graphics_memory_allocation_failure_is_memory_not_a_broken_model(said):
+    cmd = _command()
+    message = f"Error in chat completions (status 500): {said}"
+    ok, error = cmd._test_vision(_failing_chat(message), "m")
+    assert ok is False
+    assert init_command.kind_of_test_failure(error) == "memory"
+    cmd._emit_test("vision", "m", "failed", error)
+    assert cmd.events.seen[-1]["cause"] == "graphics_memory"
+
+
+def test_a_model_file_that_will_not_load_is_still_broken(monkeypatch):
+    cmd = _chat_test_command(monkeypatch)
+    ok, error = cmd._test_model_inference(
+        _failing_chat(
+            "Error in chat completions (status 500): llama-server failed to start: "
+            "gguf_init_from_file: invalid magic characters"
+        ),
+        "m",
+    )
+    assert ok is False and init_command.kind_of_test_failure(error) == "broken"
+    cmd._emit_test("chat", "m", "failed", error)
+    assert "cause" not in cmd.events.seen[-1]
+
+
+def test_the_load_check_keeps_a_crash_off_the_broken_list():
+    client = MagicMock()
+    client.get_model_info.return_value = {"size_gb": 38.0}
+    client._ensure_model_loaded.side_effect = LemonadeClientError(_WATCHDOG_500)
+    load = init_command._load_model_once(client, "Qwen4-35B-A3B-Loom")
+    assert load.loaded is False and load.kind == "stuck"
 
 
 @pytest.mark.parametrize(

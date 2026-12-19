@@ -12,7 +12,7 @@ export { Stack, Row, Spacer, type StackProps, type RowProps } from './layout/lay
 export { Floating, type FloatingProps } from './layout/Floating';
 export { HScroll } from './layout/HScroll';
 export { Surface, Card, Divider, type SurfaceProps, type CardProps } from './layout/Surface';
-export { Pressable, type PressableProps } from './controls/Pressable';
+export { Pressable, PressTarget, type PressableProps } from './controls/Pressable';
 export { Button, type ButtonProps } from './controls/Button';
 export { SmallButton, type SmallButtonProps } from './controls/SmallButton';
 export { IconButton, type IconButtonProps } from './controls/IconButton';
@@ -30,6 +30,7 @@ export { Badge, type BadgeProps, type BadgeTone } from './lists/Badge';
 export { Skeleton, ListSkeleton, type SkeletonProps } from './lists/Skeleton';
 export { EmptyState, ErrorState, LoadingState, type StateAction } from './lists/states';
 export { Sheet, type SheetProps } from './overlays/Sheet';
+export { useBackStep } from './overlays/useBackStep';
 export { ActionSheet, type ActionSheetProps, type SheetAction } from './overlays/ActionSheet';
 export { Notice, type NoticeProps, type NoticeTone } from './feedback/Notice';
 export { ProgressLine, type ProgressLineProps } from './feedback/ProgressLine';

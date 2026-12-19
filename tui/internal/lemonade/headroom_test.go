@@ -103,3 +103,17 @@ func TestLocalChatModelSkipsCloudAndClaude(t *testing.T) {
 		}
 	}
 }
+
+// Qwen4's Loom build is a 38.2 GB download but holds ~49 GB running, so a
+// 45 GB pool that holds the download must not be told it fits.
+func TestALoomModelIsChargedWhatItHolds(t *testing.T) {
+	pool := Capacity{MemoryGB: 45, MemorySource: "AMD iGPU", DiskFreeGB: -1, engines: map[string]bool{"loom": true}}
+	for recipe, want := range map[string]bool{"llamacpp": true, "loom": false} {
+		m := Model{ID: "Qwen4-35B-A3B-Loom", Recipe: recipe, Size: 38.2}
+		for _, e := range BuildEntries("local", []Model{m}, pool, nil, NPUVerdict{}) {
+			if e.Model.ID == m.ID && e.Fits != want {
+				t.Errorf("recipe %s on 45 GB: fits=%v, want %v (%s)", recipe, e.Fits, want, e.Reason)
+			}
+		}
+	}
+}

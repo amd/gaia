@@ -158,8 +158,9 @@ public:
     void clear();
 
     /// Format tools as a string for LLM system prompt.
-    /// Mirrors Python Agent._format_tools_for_prompt().
-    std::string formatForPrompt() const;
+    /// Mirrors Python Agent._format_tools_for_prompt(). Without descriptions it is
+    /// only each tool's signature, for a request whose tool definitions carry the rest.
+    std::string formatForPrompt(bool withDescriptions = true) const;
 
     /// Build OpenAI function-calling schemas for every *enabled* tool.
     /// Mirrors Python Agent._build_openai_tool_schemas(). Returns a JSON array
@@ -240,6 +241,7 @@ private:
     std::vector<std::string> declinedTargets_;          // files this turn's declined calls named
     std::vector<std::string> declinedCommands_;         // program + arguments this turn's declined commands ran
     std::string lastDeclined_;                          // this turn's latest declined call, as shown
+    std::string lastDeclinedKey_;                       // its key in declinedCalls_
     std::set<std::string> approvedCalls_;               // calls the user approved in this chat
     std::string unattendedRemedy_;
 

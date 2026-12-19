@@ -30,12 +30,12 @@ Included demos:
 
 The agent connects to an OpenAI-compatible LLM server at `http://localhost:13305/api/v1` by default. The reference backend is [Lemonade Server](https://github.com/lemonade-sdk/lemonade), which runs models locally on AMD hardware.
 
-Install Lemonade Server v2026.50.3:
+Install Lemonade Server v2026.51.5:
 
 **Windows:**
 ```powershell
 # Download and run the MSI installer
-curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.50.3/lemonade-server-minimal.msi
+curl -L -o lemonade-server-minimal.msi https://github.com/lemonade-sdk/lemonade/releases/download/v2026.51.5/lemonade-server-minimal.msi
 msiexec /i lemonade-server-minimal.msi
 ```
 
@@ -46,7 +46,7 @@ sudo add-apt-repository ppa:lemonade-team/stable
 sudo apt install lemonade-server
 ```
 
-Or browse all platform options on the [Lemonade v2026.50.3 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.50.3).
+Or browse all platform options on the [Lemonade v2026.51.5 release page](https://github.com/lemonade-sdk/lemonade/releases/tag/v2026.51.5).
 
 How the server starts depends on the install, and there is no cross-platform
 `serve` command — Lemonade removed the `lemonade-server` CLI in 10.7. Windows
@@ -196,9 +196,9 @@ whose sidecar mode runs under the GAIA daemon.
 | `FIREWORKS_API_KEY` | gaiacpp | - | Key for `--provider fireworks` |
 | `GAIACPP_CONFIG` | library, gaiacpp | `%APPDATA%\gaiacpp\config.json`, else `~/.config/gaiacpp/config.json` | gaiacpp's settings file. The file tools refuse to write it |
 | `GAIA_AGENT_MAX_STEPS` | gaiacpp | - | Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set |
-| `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
+| `GAIA_ALLOWED_PATHS` | library | - | Narrows every folder the tools may use to these absolute paths (`;`-separated on Windows, `:` elsewhere). A path outside is refused without an approval card. When it leaves a chat no folder, every shell command is refused and the reply says why. Set but empty, a relative or missing entry, or full access beside it (`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, which keeps the folders, is allowed |
 | `GAIA_API_KEY` | library, gaiacpp | - | Endpoint key when neither `AgentConfig::apiKey` nor `apiKeyEnv` names one |
-| `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools without asking, except installs, learned-skill changes, folders outside the allowed ones and shell commands that change anything |
+| `GAIA_AUTO_APPROVE_TOOLS` | gaiacpp | off | `1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, except installs, learned-skill changes and folders outside the allowed ones. A person in the Agent UI or terminal UI is no longer asked about shell commands, including ones GAIA can't check; `--mcp` still refuses those without `--full-access` |
 | `GAIA_BASE_URL` | library, gaiacpp | - | Endpoint, as `--base-url` and `AgentConfig::baseUrl` |
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
@@ -209,6 +209,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
+| `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_EVICT_KEEP` | library | `3` | Steps back whose tool results stay whole while they fit a quarter of the window |
 | `GAIA_EVICT_MIN_BATCH` | library | 15% of the window | Tokens the evictable results must add up to before they go, in one batch |
@@ -228,6 +229,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_MAX_HELPERS` | gaiacpp | Sized to the model | Helpers `delegate_task` may run, as `--max-helpers` |
 | `GAIA_MAX_STEPS` | library, gaiacpp | gaiacpp `1000`, library `50` | Steps per request, as `--max-steps`; 0 = no limit |
 | `GAIA_MAX_TOKENS` | library, gaiacpp | gaiacpp sized from the window, library `4096` | Reply limit in tokens, as `--max-tokens` |
+| `GAIA_MCP_IDLE_SECONDS` | gaiacpp | `900` | Daemon sidecar: seconds a chat goes unused before the MCP servers it started on this PC stop. The next call to one starts it again. The Python agent reads it too |
 | `GAIA_MEMORY_DB` | library | `$GAIA_HOME/memory.db` | Memory database path |
 | `GAIA_MODEL_BROKER_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
 | `GAIA_MODEL_BROKER_TOKEN_FILE` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
@@ -245,7 +247,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_TURN_LOG` | gaiacpp | - | File that `-p` appends one JSON line per run to |
 | `GAIA_VAULT_FILE` | library | `~/.gaia/connectors/vault.enc` | GAIA's encrypted credential store, where a saved key is read from |
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
-| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools reach the local network |
+| `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC and private network ranges; link-local addresses stay refused by the web tools, and a shell fetch of one still asks |
 | `GAIA_WEB_SEARCH_URL` | library | DuckDuckGo | Comma-separated search endpoints `web_search` uses instead |
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
@@ -320,10 +322,12 @@ The public headers, and which ones are stable:
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |
 | `gaia/context_eviction.h` | Experimental | Evict stale tool results from the request sent to the model, before the window fills |
+| `gaia/context_load.h` | Experimental | What a model call put on the model server, as Lemonade counted it |
 | `gaia/database.h` | Experimental | SQLite-backed structured persistence for GAIA agents |
 | `gaia/document_index.h` | Experimental | DocumentIndex: index documents into page-tagged chunks and retrieve the ones that answer a question |
 | `gaia/egress.h` | Experimental | Ask before text a turn read from a private source leaves through a web tool |
 | `gaia/file_tools.h` | Experimental | Pre-built file I/O tool callbacks for GAIA agents |
+| `gaia/gh_policy.h` | Experimental | What a loaded skill's `shell:execute:gh` grant lets a shell command do: the gh entry of BINARY_POLICIES in src/gaia/skills/binaries.py, for gaiacpp |
 | `gaia/git_tools.h` | Experimental | Pre-built read-only git tool callbacks for GAIA agents |
 | `gaia/history_summary.h` | Experimental | Folding a long chat's older turns into one summary instead of dropping them |
 | `gaia/http_client.h` | Experimental | General-purpose HTTP client for GAIA C++ tools and agents |

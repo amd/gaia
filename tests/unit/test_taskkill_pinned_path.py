@@ -181,6 +181,7 @@ def test_no_shipped_python_launches_taskkill_by_bare_name():
     offenders = [
         f"{path.relative_to(_REPO)}:{line}"
         for path in sorted((_REPO / "src" / "gaia").rglob("*.py"))
+        if "node_modules" not in path.parts
         for line in _bare_python_launches(path)
     ]
     assert (

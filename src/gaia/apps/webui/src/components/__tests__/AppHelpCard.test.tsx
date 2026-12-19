@@ -156,7 +156,7 @@ describe('open buttons', () => {
 
     it('jump to a setting on the provider view that holds it', () => {
         show({ open: 'settings.model.cloud_keys' });
-        fireEvent.click(button('Open Settings › Agent & model')!);
+        fireEvent.click(button('Open Settings › Model provider')!);
         expect(useChatStore.getState().settingsJump?.target).toBe('[data-settings-target="cloud-key"]');
         expect(useChatStore.getState().settingsProvider).toBe('fireworks');
     });

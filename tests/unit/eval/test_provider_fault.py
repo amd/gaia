@@ -1,0 +1,663 @@
+# Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+"""Provider fault injection for flagship eval scenarios.
+
+A scenario-local fault proxy sits where LEMONADE_BASE_URL points while a
+``gaia_resilience`` scenario runs. It forwards to the real Lemonade until the
+runner arms it, then answers chat completions with a scripted status or a
+bounded stall. These tests pin the proxy, the runner wiring that arms it, the
+scenario validation, and the persisted last run status check that reads
+``sessions.last_run_status`` back through the Agent UI session endpoint.
+"""
+
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import requests
+import yaml
+
+from gaia.eval import runner as runner_mod
+from gaia.eval.provider_fault import (
+    PROVIDER_FAULT_URL_ENV,
+    ProviderFaultProxy,
+    validate_provider_fault,
+)
+from gaia.eval.runner import (
+    _apply_provider_fault,
+    _clear_provider_fault,
+    _read_session_run_status,
+    _stamp_last_run_status,
+    find_scenarios,
+    validate_scenario,
+)
+
+pytestmark = pytest.mark.allow_network
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+RESILIENCE_DIR = REPO_ROOT / "eval" / "scenarios" / "gaia_resilience"
+
+NEW_SCENARIOS = {
+    "res_provider_401_after_save": {"kind": "status", "status": 401},
+    "res_provider_403_after_save": {"kind": "status", "status": 403},
+    "res_provider_404_after_save": {"kind": "status", "status": 404},
+    "res_provider_stall_after_save": {"kind": "stall", "stall_seconds": 150},
+}
+
+
+def _sse(chunks):
+    body = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+    return (body + "data: [DONE]\n\n").encode()
+
+
+def _chunk(text=None, finish=None):
+    delta = {"content": text} if text else {"role": "assistant"}
+    return {
+        "id": "chatcmpl-fake",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "Fake-Model-GGUF",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+
+
+class _FakeUpstream:
+    """A minimal Lemonade stand-in: canned completions, streaming or not."""
+
+    def __init__(self):
+        self.requests = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_HEAD(self):
+                outer.requests.append(("HEAD", self.path, b""))
+                body = json.dumps({"data": [{"id": "Fake-Model-GGUF"}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+
+            def do_GET(self):
+                outer.requests.append(("GET", self.path, b""))
+                if self.path.endswith("/no-content"):
+                    self.send_response(204)
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    self.close_connection = True
+                    return
+                if self.path.endswith("/models"):
+                    body = json.dumps({"data": [{"id": "Fake-Model-GGUF"}]}).encode()
+                else:
+                    body = json.dumps({"status": "ok"}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.close_connection = True
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b"{}"
+                outer.requests.append(("POST", self.path, raw))
+                try:
+                    payload = json.loads(raw or b"{}")
+                except json.JSONDecodeError:
+                    payload = {}
+                if payload.get("stream"):
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/event-stream")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    for chunk in (_chunk(), _chunk("Hel"), _chunk("lo", finish="stop")):
+                        self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                        self.wfile.flush()
+                        time.sleep(0.05)
+                    self.wfile.write(b"data: [DONE]\n\n")
+                    self.wfile.flush()
+                    self.close_connection = True
+                    return
+                body = json.dumps(
+                    {
+                        "id": "chatcmpl-fake",
+                        "object": "chat.completion",
+                        "created": 0,
+                        "model": "Fake-Model-GGUF",
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": "Hello",
+                                },
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 5,
+                            "completion_tokens": 1,
+                            "total_tokens": 6,
+                        },
+                    }
+                ).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(body)
+                self.close_connection = True
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.httpd.server_address[1]
+        self.url = f"http://127.0.0.1:{self.port}"
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+
+@pytest.fixture
+def upstream():
+    with _FakeUpstream() as fake:
+        yield fake
+
+
+@pytest.fixture
+def proxy(upstream):
+    with ProviderFaultProxy(upstream.url) as fault:
+        yield fault
+
+
+def _chat(proxy_url, stream=False):
+    return requests.post(
+        f"{proxy_url}/api/v1/chat/completions",
+        json={
+            "model": "Fake-Model-GGUF",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": stream,
+        },
+        timeout=10,
+    )
+
+
+# --- the proxy forwards until armed -----------------------------------------
+
+
+def test_forwards_chat_and_models_when_not_armed(proxy):
+    assert _chat(proxy.url).status_code == 200
+    models = requests.get(f"{proxy.url}/api/v1/models", timeout=10)
+    assert models.status_code == 200
+    assert models.json()["data"][0]["id"] == "Fake-Model-GGUF"
+
+
+@pytest.mark.parametrize("status", [401, 403, 404])
+def test_status_fault_after_forwarded_requests(proxy, status):
+    proxy.arm({"status": status, "after_requests": 1})
+    assert _chat(proxy.url).status_code == 200
+    faulted = _chat(proxy.url)
+    assert faulted.status_code == status
+    assert faulted.json()["error"]["code"] in (status, "model_not_found")
+    assert _chat(proxy.url).status_code == status
+
+
+def test_arm_with_zero_after_requests_faults_the_first_request(proxy):
+    proxy.arm({"status": 401, "after_requests": 0})
+    assert _chat(proxy.url).status_code == 401
+
+
+def test_disarm_forwards_again(proxy):
+    proxy.arm({"status": 403, "after_requests": 0})
+    assert _chat(proxy.url).status_code == 403
+    proxy.disarm()
+    assert _chat(proxy.url).status_code == 200
+
+
+def test_only_chat_completions_are_faulted(proxy):
+    proxy.arm({"status": 401, "after_requests": 0})
+    models = requests.get(f"{proxy.url}/api/v1/models", timeout=10)
+    assert models.status_code == 200
+
+
+def test_streaming_completion_forwards_when_not_faulted(proxy):
+    proxy.arm({"status": 401, "after_requests": 1})
+    first = _chat(proxy.url, stream=True)
+    assert first.status_code == 200
+    assert "Hel" in first.text and "[DONE]" in first.text
+
+
+def test_head_and_no_content_responses_carry_no_chunked_body(proxy):
+    import http.client
+
+    host, port = proxy.url.removeprefix("http://").rsplit(":", 1)
+    conn = http.client.HTTPConnection(host, int(port), timeout=10)
+    try:
+        conn.request("HEAD", "/api/v1/models")
+        head = conn.getresponse()
+        assert head.status == 200
+        assert head.read() == b""
+        assert head.getheader("Transfer-Encoding") is None
+
+        conn.request("GET", "/api/v1/no-content")
+        empty = conn.getresponse()
+        assert empty.status == 204
+        assert empty.read() == b""
+
+        # The same connection still parses: no stray chunked terminator was
+        # left in the stream by either bodiless response.
+        conn.request("GET", "/api/v1/models")
+        models = conn.getresponse()
+        assert models.status == 200
+        assert b"Fake-Model-GGUF" in models.read()
+    finally:
+        conn.close()
+
+
+# --- stall --------------------------------------------------------------------
+
+
+_STALL = 0.3
+# Windows' monotonic clock moves in ~16 ms steps, so a full stall can read short.
+_CLOCK_TICK = 0.02
+
+
+def test_stall_forwards_first_chunk_then_drops_bounded(proxy):
+    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
+    started = time.monotonic()
+    received = b""
+    try:
+        with requests.post(
+            f"{proxy.url}/api/v1/chat/completions",
+            json={
+                "model": "Fake-Model-GGUF",
+                "messages": [{"role": "user", "content": "hi"}],
+                "stream": True,
+            },
+            timeout=10,
+            stream=True,
+        ) as response:
+            for chunk in response.iter_content(chunk_size=64):
+                received += chunk
+    except requests.RequestException:
+        pass  # the proxy drops the connection mid-stream
+    elapsed = time.monotonic() - started
+    assert b"chatcmpl-fake" in received  # the first chunk reached the client
+    assert b"[DONE]" not in received  # then the proxy went silent and dropped
+    assert _STALL - _CLOCK_TICK <= elapsed < 10
+
+
+def test_stall_non_streaming_drops_bounded(proxy):
+    proxy.arm({"stall": True, "after_requests": 0, "stall_seconds": _STALL})
+    started = time.monotonic()
+    with pytest.raises(requests.RequestException):
+        _chat(proxy.url)
+    elapsed = time.monotonic() - started
+    assert _STALL - _CLOCK_TICK <= elapsed < 10
+
+
+def test_https_upstream_is_refused():
+    with pytest.raises(ValueError, match="http"):
+        ProviderFaultProxy("https://127.0.0.1:13305")
+
+
+# --- control endpoints ----------------------------------------------------------
+
+
+def test_control_endpoints_arm_disarm_and_report(proxy):
+    base = proxy.url
+    state = requests.get(f"{base}/__provider_fault__/state", timeout=10)
+    assert state.status_code == 200
+    assert state.json()["armed"] is False
+
+    armed = requests.post(
+        f"{base}/__provider_fault__/arm",
+        json={"status": 401, "after_requests": 1},
+        timeout=10,
+    )
+    assert armed.status_code == 200
+    assert armed.json()["armed"] is True
+    assert armed.json()["spec"]["status"] == 401
+    assert _chat(base).status_code == 200
+    assert _chat(base).status_code == 401
+
+    cleared = requests.post(f"{base}/__provider_fault__/disarm", timeout=10)
+    assert cleared.status_code == 200
+    assert cleared.json()["armed"] is False
+
+
+def test_control_arm_rejects_a_bad_spec(proxy):
+    bad = requests.post(
+        f"{proxy.url}/__provider_fault__/arm",
+        json={"status": 500},
+        timeout=10,
+    )
+    assert bad.status_code == 400
+    assert "status" in bad.json()["error"]
+
+
+# --- scenario validation --------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"status": 401, "after_requests": 1},
+        {"status": 403},
+        {"status": 404, "after_requests": 0},
+        {"stall": True, "stall_seconds": 150},
+        {"stall": True},
+        None,
+    ],
+)
+def test_validate_provider_fault_accepts_good_specs(value):
+    assert validate_provider_fault(value) is None
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {"status": 500},
+        {"status": "401"},
+        {"status": True},
+        {"status": 401, "stall": True},
+        {"stall": True, "stall_seconds": 5},
+        {"stall": True, "stall_seconds": 5000},
+        {"status": 401, "after_requests": -1},
+        {"status": 401, "after_requests": 1.5},
+        {"status": 401, "surprise": 1},
+        {"after_requests": 1},
+        "401",
+    ],
+)
+def test_validate_provider_fault_rejects_bad_specs(value):
+    error = validate_provider_fault(value)
+    assert error is not None
+    assert "provider_fault" in error
+
+
+def _scenario_data(**setup_extra):
+    setup = {"index_documents": []}
+    setup.update(setup_extra)
+    return {
+        "id": "faulty",
+        "category": "gaia_resilience",
+        "persona": "casual_user",
+        "setup": setup,
+        "turns": [
+            {
+                "turn": 1,
+                "objective": "fault the provider",
+                "success_criteria": "the turn fails",
+            }
+        ],
+    }
+
+
+def test_validate_scenario_rejects_a_bad_provider_fault(tmp_path):
+    data = _scenario_data(provider_fault={"status": 500})
+    with pytest.raises(ValueError, match="provider_fault"):
+        validate_scenario(tmp_path / "faulty.yaml", data)
+
+
+def test_validate_scenario_rejects_a_bad_expected_run_status(tmp_path):
+    data = _scenario_data(expect_last_run_status="exploded")
+    with pytest.raises(ValueError, match="expect_last_run_status"):
+        validate_scenario(tmp_path / "faulty.yaml", data)
+
+
+def test_validate_scenario_accepts_fault_and_expected_status(tmp_path):
+    data = _scenario_data(
+        provider_fault={"status": 401, "after_requests": 1},
+        expect_last_run_status="failed",
+    )
+    validate_scenario(tmp_path / "faulty.yaml", data)
+
+
+# --- the shipped scenarios -------------------------------------------------------
+
+
+def test_the_four_provider_fault_scenarios_load_and_validate():
+    found = {
+        path.name: data for path, data in find_scenarios(category="gaia_resilience")
+    }
+    for scenario_id, expected in NEW_SCENARIOS.items():
+        path = RESILIENCE_DIR / f"{scenario_id}.yaml"
+        assert path.name in found, scenario_id
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        validate_scenario(path, data)
+        fault = data["setup"]["provider_fault"]
+        assert fault["after_requests"] == 1
+        if expected["kind"] == "status":
+            assert fault["status"] == expected["status"]
+        else:
+            assert fault["stall"] is True
+            assert fault["stall_seconds"] == expected["stall_seconds"]
+        assert data["setup"]["expect_last_run_status"] == "failed"
+        assert data["category"] == "gaia_resilience"
+
+
+# --- runner arming -----------------------------------------------------------------
+
+
+def test_apply_and_clear_arm_the_proxy(proxy, monkeypatch):
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, proxy.url)
+    scenario = _scenario_data(provider_fault={"status": 401, "after_requests": 1})
+    assert _apply_provider_fault(scenario) is None
+    assert proxy.state()["armed"] is True
+    assert _chat(proxy.url).status_code == 200
+    assert _chat(proxy.url).status_code == 401
+    assert _clear_provider_fault(scenario) is None
+    assert proxy.state()["armed"] is False
+
+
+def test_apply_without_a_fault_proxy_url_fails_loudly(monkeypatch):
+    monkeypatch.delenv(PROVIDER_FAULT_URL_ENV, raising=False)
+    scenario = _scenario_data(provider_fault={"status": 401})
+    error = _apply_provider_fault(scenario)
+    assert error is not None
+    assert PROVIDER_FAULT_URL_ENV in error
+
+
+def test_apply_to_an_unreachable_proxy_names_the_url(monkeypatch):
+    monkeypatch.setenv(PROVIDER_FAULT_URL_ENV, "http://127.0.0.1:9")
+    scenario = _scenario_data(provider_fault={"status": 403})
+    error = _apply_provider_fault(scenario)
+    assert error is not None
+    assert "127.0.0.1:9" in error
+
+
+def test_no_provider_fault_is_a_noop(monkeypatch):
+    monkeypatch.delenv(PROVIDER_FAULT_URL_ENV, raising=False)
+    scenario = _scenario_data()
+    assert _apply_provider_fault(scenario) is None
+    assert _clear_provider_fault(scenario) is None
+
+
+# --- persisted last run status stamp -------------------------------------------------
+
+
+def _passing_result(session_id="sess-1"):
+    return {
+        "scenario_id": "res_provider_401_after_save",
+        "status": "PASS",
+        "overall_score": 9.0,
+        "turns": [{"turn": 1}],
+        "session_id": session_id,
+    }
+
+
+def _stamp(result, scenario_data, observed, backend_url="http://x"):
+    def fake_read(_backend_url, _session_id):
+        if isinstance(observed, Exception):
+            raise observed
+        return observed
+
+    _stamp_last_run_status(
+        result,
+        scenario_data,
+        backend_url,
+        read_session_run_status=fake_read,
+    )
+    return result
+
+
+def _expecting_failed():
+    return _scenario_data(expect_last_run_status="failed")
+
+
+def test_failed_status_matches_and_preserves_the_pass():
+    result = _stamp(_passing_result(), _expecting_failed(), observed="failed")
+    assert result["status"] == "PASS"
+    assert result["last_run_status_expected"] == "failed"
+    assert result["last_run_status_observed"] == "failed"
+    assert "error" not in result
+
+
+def test_done_status_fails_the_scenario():
+    result = _stamp(_passing_result(), _expecting_failed(), observed="done")
+    assert result["status"] == "FAIL"
+    assert result["last_run_status_observed"] == "done"
+    assert "failed" in result["error"] and "done" in result["error"]
+
+
+def test_stopped_status_fails_the_scenario():
+    result = _stamp(_passing_result(), _expecting_failed(), observed="stopped")
+    assert result["status"] == "FAIL"
+
+
+def test_unreadable_status_discards_the_score():
+    result = _stamp(
+        _passing_result(),
+        _expecting_failed(),
+        observed=RuntimeError("connection refused"),
+        backend_url="http://127.0.0.1:4200",
+    )
+    assert result["status"] == "INFRA_ERROR"
+    assert "127.0.0.1:4200" in result["error"]
+
+
+def test_missing_session_id_discards_the_score():
+    result = _passing_result()
+    del result["session_id"]
+    _stamp(result, _expecting_failed(), observed="failed")
+    assert result["status"] == "INFRA_ERROR"
+    assert "session_id" in result["error"]
+
+
+def test_no_expectation_checks_nothing():
+    calls = []
+
+    def fake_read(_backend_url, _session_id):
+        calls.append(True)
+        return "done"
+
+    result = _passing_result()
+    _stamp_last_run_status(
+        result, _scenario_data(), "http://x", read_session_run_status=fake_read
+    )
+    assert result["status"] == "PASS"
+    assert result["last_run_status_expected"] is None
+    assert result["last_run_status_observed"] is None
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "status", ["TIMEOUT", "SETUP_ERROR", "ERRORED", "INFRA_ERROR", "BUDGET_EXCEEDED"]
+)
+def test_a_scenario_that_never_measured_keeps_its_own_status(status):
+    result = {"scenario_id": "s", "status": status, "turns": [], "session_id": "x"}
+    _stamp(result, _expecting_failed(), observed="done")
+    assert result["status"] == status
+    assert "error" not in result
+
+
+def test_read_back_parses_last_run_status_from_the_session_endpoint(monkeypatch):
+    calls = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"id": "sess-1", "last_run_status": "failed"}
+
+    def fake_get(url, timeout=None, headers=None):
+        calls["url"] = url
+        calls["headers"] = headers
+        return _Resp()
+
+    monkeypatch.setattr("requests.get", fake_get)
+    assert _read_session_run_status("http://x/", "sess-1") == "failed"
+    assert calls["url"] == "http://x/api/sessions/sess-1"
+    assert calls["headers"]["Authorization"] == "Bearer test-agent-ui-token"
+
+
+@pytest.mark.parametrize("observed, status", [("done", "FAIL"), ("failed", "PASS")])
+def test_a_well_scored_reply_cannot_undo_the_recorded_outcome(
+    tmp_path, monkeypatch, observed, status
+):
+    """The runner's FAIL->PASS correction must not see this check's FAIL."""
+    scores = dict.fromkeys(runner_mod._SCORE_WEIGHTS, 9)
+    verdict = {
+        "scenario_id": "s1",
+        "status": "PASS",
+        "overall_score": 9.0,
+        "session_id": "sess-1",
+        "turns": [{"turn": 1, "scores": scores, "overall_score": 9.0, "pass": True}],
+    }
+    monkeypatch.setattr(runner_mod, "_driver_auth", lambda: ([], {}))
+    monkeypatch.setattr(runner_mod, "_stamp_agent_provenance", lambda *a, **k: None)
+    monkeypatch.setattr(runner_mod, "_stamp_agent_model", lambda *a, **k: None)
+    monkeypatch.setattr(
+        runner_mod,
+        "_run_driver",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout=json.dumps(verdict), stderr=""
+        ),
+    )
+    stamp = runner_mod._stamp_last_run_status
+    monkeypatch.setattr(
+        runner_mod,
+        "_stamp_last_run_status",
+        lambda *a: stamp(*a, read_session_run_status=lambda *_: observed),
+    )
+    result = runner_mod.run_scenario_subprocess(
+        tmp_path / "s1.yaml",
+        {
+            "id": "s1",
+            "category": "rag_quality",
+            "setup": {"index_documents": [], "expect_last_run_status": "failed"},
+            "turns": [{"turn": 1, "objective": "x", "success_criteria": "ok"}],
+        },
+        tmp_path,
+        "http://127.0.0.1:9",
+        "m",
+        "1.00",
+        30,
+    )
+    assert result["overall_score"] == 9.0
+    assert result["status"] == status, result.get("error")
+
+
+def test_runner_module_has_no_stale_import_damage():
+    # The new hook must not disturb the existing stamp entry points.
+    assert hasattr(runner_mod, "_stamp_agent_provenance")
+    assert hasattr(runner_mod, "_stamp_agent_model")

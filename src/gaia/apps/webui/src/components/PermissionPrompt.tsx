@@ -543,7 +543,11 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     )}
                     {autoReason && (
                         <p className="perm-card-detail perm-card-auto" data-testid="perm-auto-reason" role="note">
-                            {t('prompt.autoReason')} <bdi>{visibleText(autoReason, false)}</bdi>
+                            {autoKey ? (
+                                <bdi>{visibleText(autoReason, false)}</bdi>
+                            ) : (
+                                <>{t('prompt.autoReason')} <bdi>{visibleText(autoReason, false)}</bdi></>
+                            )}
                         </p>
                     )}
                     {detail && riskNote && <pre dir="ltr" className="perm-card-pre perm-card-exact">{shownDetail}</pre>}
@@ -589,7 +593,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     <ChangePreview args={args} />
                 </div>
                 {remaining !== null && !expired && (
-                    <span className="perm-card-timer" title={t('prompt.timer')}>{formatCountdown(remaining)}</span>
+                    <span className="perm-card-timer" title={t('prompt.timer')}>{t('prompt.timeLeft', { time: formatCountdown(remaining) })}</span>
                 )}
             </div>
             {hasArgs && !exactText && (

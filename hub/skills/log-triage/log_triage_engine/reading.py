@@ -290,7 +290,9 @@ def _learn_columns(headers: Sequence[str], ctx: FileContext) -> None:
     level_hits = Counter()
     for toks in rows:
         for i, tok in enumerate(toks[:5]):
-            if level_severity(_strip_token(tok)) is not None:
+            # A bare number in a text column is a pid or thread id (HDFS), not a level.
+            word = _strip_token(tok)
+            if not word.isdigit() and level_severity(word) is not None:
                 level_hits[i] += 1
                 break
     if level_hits:

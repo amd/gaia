@@ -67,6 +67,8 @@ _SCRUBBED_ENV = (
     "LEMONADE_API_KEY",
     "GAIA_UI_TOKEN_FILE",
     "GAIA_UI_ALLOWED_HOSTS",
+    "GAIA_POLICY_FILE",
+    "GAIA_ALWAYS_ALLOW_FILE",
 )
 
 #: A small built-in model: these bugs are about lifecycle, not model size.
@@ -210,6 +212,11 @@ class Scenario:
         if hf:
             env["HF_HOME"] = str(hf)
         env.pop("HF_HUB_CACHE", None)
+        # GAIA never grants a folder inside the system temp dir, and a runner's
+        # TMPDIR can hold the whole work root, so each user gets its own.
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        env["TMPDIR"] = str(tmp)
         self.env = env
         bindir = Path(sys.executable).parent
         self.gaia_bin = bindir / "gaia"
@@ -423,8 +430,18 @@ class Scenario:
             except psutil.NoSuchProcess:
                 pass
         dest = artifacts_dir() / self.name
-        dest.mkdir(parents=True, exist_ok=True)
-        for pattern in ("*.log", "**/*.log", "**/state.json", "**/last_port.json"):
+        # Two suites can share a scenario name; the later one must not overwrite.
+        n = 2
+        while dest.exists():
+            dest, n = artifacts_dir() / f"{self.name}-{n}", n + 1
+        dest.mkdir(parents=True)
+        for pattern in (
+            "*.log",
+            "**/*.log",
+            "**/state.json",
+            "**/last_port.json",
+            "**/failures/GF-*.json",
+        ):
             for path in self.root.glob(pattern):
                 if path.is_file() and "models--" not in str(path):
                     # upload-artifact drops hidden paths such as .gaia/.

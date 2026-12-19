@@ -30,7 +30,7 @@ else()
     # ---------------------------------------------------------------------------
     # Method A: FetchContent (recommended)
     # Pulls gaia from GitHub at configure time. No install step needed.
-    # GAIA_BUILD_TESTS and GAIA_BUILD_EXAMPLES are OFF automatically (sub-project).
+    # GAIA_BUILD_TESTS, GAIA_BUILD_EXAMPLES and GAIA_BUILD_GAIA_AGENT are OFF automatically (sub-project).
     # ---------------------------------------------------------------------------
     include(FetchContent)
     FetchContent_Declare(

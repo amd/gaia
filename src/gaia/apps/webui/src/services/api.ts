@@ -296,8 +296,8 @@ export async function updateSession(id: string, data: { title?: string; title_is
     return apiFetch('PUT', `/sessions/${id}`, data);
 }
 
-export async function deleteSession(id: string): Promise<void> {
-    await apiFetch('DELETE', `/sessions/${id}`);
+export async function deleteSession(id: string, options?: { keepalive?: boolean }): Promise<void> {
+    await apiFetch('DELETE', `/sessions/${id}`, undefined, undefined, undefined, options?.keepalive);
     // Unsent text must not outlive the chat it was typed into.
     clearSavedDraft(chatDraftKey(id));
 }
@@ -391,8 +391,6 @@ export interface StreamCallbacks {
     onDone: (event: StreamEvent) => void;
     /** Error occurred. */
     onError: (error: Error) => void;
-    /** A new agent was created and registered — refresh the agent list. */
-    onAgentCreated?: (event: StreamEvent) => void;
     /** The backend answered the request; a wait shown before this is over. */
     onConnected?: () => void;
 }
@@ -638,9 +636,6 @@ async function consumeSSEResponse(
                             log.stream.error(`Stream error event:`, event.content);
                             errorReceived = true;
                             callbacks.onError(new Error(event.content || 'Unknown error'));
-                        } else if (event.type === 'agent_created') {
-                            log.stream.info(`Agent created: ${event.agent_id}`);
-                            callbacks.onAgentCreated?.(event);
                         } else if (event.type === 'mcp_status') {
                             // Settings reads the same report from GET /mcp/status; here it is only logged.
                             const servers = event.servers ?? [];
@@ -748,10 +743,8 @@ export async function listDocuments(): Promise<{ documents: Document[]; total: n
     return apiFetch('GET', '/documents');
 }
 
-/** Away from the PC, the file must be in the folders of the chat `sessionId` names. */
-export async function uploadDocumentByPath(filepath: string, sessionId?: string | null): Promise<Document> {
-    const params = withChat(new URLSearchParams(), sessionId).toString();
-    return apiFetch('POST', `/documents/upload-path${params ? `?${params}` : ''}`, { filepath });
+export async function uploadDocumentByPath(filepath: string): Promise<Document> {
+    return apiFetch('POST', '/documents/upload-path', { filepath });
 }
 
 function uploadError(status: number, errorText: string): ApiError {
@@ -858,10 +851,8 @@ export async function browseFiles(path?: string, sessionId?: string | null): Pro
     return apiFetch('GET', `/files/browse${params ? `?${params}` : ''}`);
 }
 
-/** Away from the PC, the folder must be in the folders of the chat `sessionId` names. */
-export async function indexFolder(folderPath: string, recursive: boolean = true, sessionId?: string | null): Promise<IndexFolderResponse> {
-    const params = withChat(new URLSearchParams(), sessionId).toString();
-    return apiFetch('POST', `/documents/index-folder${params ? `?${params}` : ''}`, { folder_path: folderPath, recursive });
+export async function indexFolder(folderPath: string, recursive: boolean = true): Promise<IndexFolderResponse> {
+    return apiFetch('POST', '/documents/index-folder', { folder_path: folderPath, recursive });
 }
 
 export async function openFileOrFolder(path: string, reveal: boolean = true, sessionId?: string): Promise<{ status: string; path: string }> {

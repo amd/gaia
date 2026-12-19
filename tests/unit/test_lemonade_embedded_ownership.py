@@ -8,6 +8,7 @@ signal targets on Windows and on Linux.
 """
 
 import errno
+import io
 import json
 import signal
 import socket
@@ -34,6 +35,12 @@ from gaia.llm.lemonade_embedded import (
 KEY = "recorded-key"
 PORT = 50123
 PID = 4321
+
+
+@pytest.fixture(autouse=True)
+def _own_spawn_registry(monkeypatch):
+    """Fake servers started here must not stay registered for later tests."""
+    monkeypatch.setattr(embedded_mod, "_SPAWNED", {})
 
 
 @pytest.fixture
@@ -838,6 +845,27 @@ class TestUnload:
             lambda *a, **k: pytest.fail("no server, no request"),
         )
         assert manager.unload_models() is False
+
+    @pytest.mark.parametrize("status,unloaded", [(200, True), (404, False)])
+    def test_one_model_is_named_and_a_missing_one_is_not_an_error(
+        self, manager, monkeypatch, status, unloaded
+    ):
+        _record(manager)
+        monkeypatch.setattr(EmbeddedLemonade, "_health", lambda *a, **k: {"ok": 1})
+        sent = []
+
+        def _urlopen(request, timeout):
+            sent.append(request)
+            if status == 404:
+                raise urllib.error.HTTPError(
+                    request.full_url, 404, "Not Found", {}, None
+                )
+            return io.BytesIO(b"{}")
+
+        monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+        assert manager.unload_models("SDXL-Turbo") is unloaded
+        assert json.loads(sent[0].data) == {"model_name": "SDXL-Turbo"}
+        assert sent[0].get_header("Content-type") == "application/json"
 
     def test_a_refused_unload_fails_loudly(self, manager, monkeypatch):
         _record(manager)

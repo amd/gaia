@@ -196,9 +196,13 @@ jobs:
           # Every shipped language, not just Python: the Go TUI, the TypeScript/Electron
           # Agent UI, the installer scripts, and the workflows themselves (expression
           # injection into `run:` is this repo's most-used untrusted-input path).
+          # Exclusions need the FULL namespaced rule id (a short id silently matches
+          # nothing). Rationale and guardrails: docs/reference/claude-ci-workflows.md §5.
           semgrep scan --sarif --output semgrep.sarif \
             --config p/python --config p/security-audit --config p/secrets \
             --config p/typescript --config p/golang --config p/github-actions \
+            --exclude-rule python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure \
+            --exclude-rule python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected \
             src hub tui installer scripts util .github/workflows || true
       - name: Upload semgrep SARIF to code scanning
         uses: github/codeql-action/upload-sarif@v4

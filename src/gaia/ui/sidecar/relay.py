@@ -47,9 +47,11 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
 from gaia.ui import saved_grants
+from gaia.ui.error_wording import plain_error
 from gaia.ui.event_narration import (
     MEMORY_WRITE_TOOLS,
     derive_narration,
@@ -126,6 +128,32 @@ _MODEL_SERVER_RE = re.compile(
 #: What the chat says when the model server refused the connection; the
 #: address and socket error go to the log, and the app's banner offers Start.
 SERVER_DOWN_MESSAGE = "The model server isn't answering, so GAIA couldn't reply."
+
+
+def _plan_event(plan: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The sidecar's checklist (a status event's ``plan``) as the chat's ``plan`` event."""
+    steps = plan.get("steps")
+    if not isinstance(steps, list):
+        return None
+    labels: List[str] = []
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        text = str(step.get("description") or "").strip()
+        if not text and step.get("tool"):
+            tool, args = as_flagship_call(str(step["tool"]), step.get("args") or {})
+            text = derive_narration(tool, args if isinstance(args, dict) else {})
+        if text:
+            labels.append(text)
+    if not labels:
+        return None
+    current = plan.get("current_step")
+    return {
+        "type": "plan",
+        "steps": labels,
+        "step_narrations": labels,
+        "current_step": current if isinstance(current, int) else 0,
+    }
 
 
 def _loop_state_directive(args: Dict[str, Any]) -> Dict[str, Any]:
@@ -520,6 +548,14 @@ def _dispatch_one(
             handler._emit(request)
             return False
 
+    if etype == "status" and isinstance(event.get("plan"), dict):
+        plan_event = _plan_event(event["plan"])
+        if plan_event:
+            handler._emit(plan_event)
+        # A plan's status line is empty: the checklist is the whole update.
+        if not str(event.get("message") or "").strip():
+            return False
+
     if etype == "status":
         status: Dict[str, Any] = {
             "type": "status",
@@ -543,6 +579,13 @@ def _dispatch_one(
                 status["key"] = event["key"]
                 if isinstance(event.get("params"), dict):
                     status["params"] = event["params"]
+        cut = event.get("history_cut")
+        if isinstance(cut, dict):
+            # The chat keeps this line above the reply, as for an in-process agent.
+            status["status"] = "history_cut"
+            for key in ("turns", "tokens"):
+                if isinstance(cut.get(key), int):
+                    status[key] = cut[key]
         # The phase is what makes it the live line ("Reading your request").
         for key in ("phase", "words", "chars", "queue"):
             if key in event:
@@ -561,6 +604,9 @@ def _dispatch_one(
         }
         if event.get("target"):
             draft["target"] = str(event["target"])
+        # An appending draft's text is only the new part: the flag must reach the pane.
+        if event.get("append"):
+            draft["append"] = True
         handler._emit(draft)
 
     elif etype == "token":
@@ -681,6 +727,16 @@ def _dispatch_one(
         # itself (``media_card``) from the path the payload carries.
         if render and render != "media":
             out["render"] = render
+        # gaiacpp sends app_help's card inside its raw result, as the tool returned it.
+        elif tool == APP_HELP_TOOL and (app_card := app_card_in(data)):
+            app_card = {
+                **app_card,
+                "success": success,
+                "status": "ok" if success else "error",
+                "display_message": out["summary"] or "",
+            }
+            out["render"] = APP_HELP_CARD_KIND
+            out["data"] = app_card
         handler._emit(out)
 
     elif etype == "needs_confirmation":
@@ -853,7 +909,7 @@ def _full_access_error(
         "type": "agent_error",
         "content": (
             f"Couldn't {action} Full access for the {profile.display_name} "
-            f"agent, so this turn was stopped: {exc}. Send the message again; "
+            f"agent, so this turn was stopped: {plain_error(exc)}. Send the message again; "
             "if it keeps failing, restart the agent from its card."
         ),
         "fatal": True,
@@ -890,7 +946,7 @@ def _send_internet_switch(
                     "content": (
                         f"Internet was turned off as this message started, but "
                         f"the {profile.display_name} agent couldn't be told "
-                        f"({exc}), so the Agent UI ended this turn. Send the "
+                        f"({plain_error(exc)}), so the Agent UI ended this turn. Send the "
                         "message again."
                     ),
                     "fatal": True,

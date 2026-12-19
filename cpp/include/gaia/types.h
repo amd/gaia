@@ -46,6 +46,10 @@ using json = nlohmann::json;
 /// the caller to supply an explicit mimeType.
 GAIA_API std::string detectImageMimeType(const std::uint8_t* data, std::size_t size);
 
+/// Why a FastFlowLM (NPU) model can't be sent an image of this MIME type, or "".
+/// FastFlowLM 1.0.15 takes PNG, JPEG and WebP only.
+GAIA_API std::string npuImageRefusal(const std::string& modelId, const std::string& mimeType);
+
 /// A single piece of message content — either text or a base64 data-URI image.
 struct ContentPart {
     enum class Kind { TEXT, IMAGE_URL };
@@ -87,6 +91,16 @@ public:
 
     /// Produce the raw data URI string (same value as toContentPart().imageUrl).
     GAIA_API std::string toDataUri() const;
+
+    /// The most pixels a picture is sent to a model with. A 1400x900 screenshot
+    /// crashes Qwen4 on Loom, and past this size every model only gets slower.
+    static constexpr std::size_t kMaxModelPixels = 1000000;
+
+    /// This image with at most maxPixels pixels, proportions kept, re-encoded
+    /// as PNG (transparency flattened onto white). An image already within the
+    /// limit, or a WebP (not decodable here), comes back unchanged.
+    /// Throws std::invalid_argument when the bytes don't decode as an image.
+    GAIA_API Image fitWithin(std::size_t maxPixels = kMaxModelPixels) const;
 
 private:
     Image() = default;
@@ -246,8 +260,8 @@ struct ToolParameter {
     ToolParamType type = ToolParamType::UNKNOWN;
     bool required = true;
     std::string description;
-    /// The JSON schema sent for this parameter in place of the bare type, for an array or
-    /// object whose shape the model must be told. Null = type and description only.
+    /// The JSON schema sent for this parameter in place of the bare type, for a parameter
+    /// whose shape the model must be told. Null = type and description only.
     json schema = nullptr;
 };
 
@@ -328,6 +342,10 @@ struct ToolInfo {
     /// The file a draft is for, from the string arguments written before it
     /// (absolute, UTF-8). "" or a throw leaves the draft unnamed. Needs draftArgument.
     std::function<std::string(const json& written)> draftTarget;
+
+    /// False only when the tool never reads or changes the process's working folder
+    /// (including relative paths), so a multi-chat host can run it without locking it.
+    bool usesWorkingFolder = true;
 };
 
 // ---- LLM Usage Statistics ----
@@ -340,6 +358,10 @@ struct UsageStats {
     int cachedTokens = 0;
     /// Largest single call, prompt plus completion: how full the window got.
     int peakContextTokens = 0;
+    /// Lemonade's own count of the latest call's whole prompt (x_lemonade_context); 0 when not sent.
+    int serverPromptTokens = 0;
+    /// The window one request gets on that server (capacity_tokens); 0 when not sent.
+    int serverWindow = 0;
 
     void operator+=(const UsageStats& other) {
         promptTokens += other.promptTokens;
@@ -347,6 +369,11 @@ struct UsageStats {
         totalTokens += other.totalTokens;
         cachedTokens += other.cachedTokens;
         peakContextTokens = (std::max)(peakContextTokens, other.peakContextTokens);  // parenthesised: windows.h defines max()
+        // A count describes one request, so the latest one stands.
+        if (other.serverPromptTokens > 0) {
+            serverPromptTokens = other.serverPromptTokens;
+            serverWindow = other.serverWindow;
+        }
     }
 
     json toJson() const {
@@ -381,6 +408,8 @@ struct ParsedResponse {
     std::optional<std::string> malformedToolCall;
     // Further tag-written calls in the same reply; only the first one is run.
     size_t droppedToolCalls = 0;
+    // A call written in a text reply, as written: one copied out of a file read is a quote.
+    std::string callText;
 };
 
 // ---- Agent Configuration ----

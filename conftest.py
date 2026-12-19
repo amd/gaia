@@ -463,6 +463,11 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
         "real_default_flagship: an unset flagship_agent follows this PC's "
         "platform (gaiacpp where a release builds it) instead of gaiapy",
     )
+    config.addinivalue_line(
+        "markers",
+        "real_build_origin: let gaiacpp_fetch see that GAIA runs from this "
+        "checkout, and look for a gaiacpp built in its cpp/",
+    )
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -529,6 +534,47 @@ def _fixed_default_flagship(request, monkeypatch):
     import gaia.harnesses
 
     monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
+
+
+_REAL_BUILD_ORIGIN = {}
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _released_build_origin_session():
+    """Run every test as a released GAIA, whatever checkout it runs from.
+
+    The tests always run from a checkout, which has no gaiacpp download and
+    may hold the developer's own cpp/ build; without this, whether gaiacpp is
+    downloaded, found or the default would follow the machine. Tests of a
+    custom build opt out with ``@pytest.mark.real_build_origin``.
+    """
+    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+
+    _REAL_BUILD_ORIGIN.update(
+        runs_from_source=gaiacpp_fetch.runs_from_source,
+        checkout_native_flagships=fetch.checkout_native_flagships,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(gaiacpp_fetch, "runs_from_source", lambda: False)
+        mp.setattr(fetch, "checkout_native_flagships", lambda: [])
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _released_build_origin(request, monkeypatch):
+    """Give ``real_build_origin`` tests the real checkout detection back."""
+    if not request.node.get_closest_marker("real_build_origin"):
+        return
+    from gaia.daemon.sidecars import fetch, gaiacpp_fetch
+
+    monkeypatch.setattr(
+        gaiacpp_fetch, "runs_from_source", _REAL_BUILD_ORIGIN["runs_from_source"]
+    )
+    monkeypatch.setattr(
+        fetch,
+        "checkout_native_flagships",
+        _REAL_BUILD_ORIGIN["checkout_native_flagships"],
+    )
 
 
 _REAL_START_EMBEDDED = {}

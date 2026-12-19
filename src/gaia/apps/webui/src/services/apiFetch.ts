@@ -40,6 +40,7 @@ export async function apiFetch<T>(
     body?: unknown,
     extraHeaders?: Record<string, string>,
     signal?: AbortSignal,
+    keepalive?: boolean,
 ): Promise<T> {
     const url = `${getApiBase()}${path}`;
     const t = log.api.time();
@@ -56,6 +57,8 @@ export async function apiFetch<T>(
         headers: { ...UI_HEADER, ...extraHeaders, ...baseHeaders },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal,
+        // A delete flushed while the page unloads must outlive the page.
+        keepalive: keepalive || undefined,
     };
 
     let res: Response;

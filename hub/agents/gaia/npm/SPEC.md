@@ -518,6 +518,14 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+The same event follows every model call of the turn. When Lemonade counted
+that request (its `x_lemonade_context`), `measured` carries the count and
+`used` is the server's total, prompt plus reply with any thinking sent back
+included, against `window`, the window one request gets on the server (with
+parallel requests, its share). The parts stay estimates, fitted to that total,
+with `thinking` and `other` (what the estimate cannot itemize) beside them.
+Until the next request goes out, every later `context_usage` and
+`final.context` shows that count. Without one, every number is the estimate.
 
 While a local model writes, the stream also carries `speed` events, at most
 twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
@@ -552,6 +560,12 @@ An answer the end-of-turn check rewrites is taken back the same way: a
 before the new text or the check's next `tool_call`, and the client drops the
 `token` text since the last `tool_call`, so a turn shows one answer. A check
 that keeps the answer sends no retraction.
+
+A warning `status` (`level: "warning"`, for example configured MCP servers
+that were dropped or memory that is unavailable) may also carry `key`, a locale
+message key, and `params`, its string-valued interpolations, so a client can
+show the warning in its own language. A client that doesn't know the key shows
+`message`, the English sentence, as before.
 
 ```json
 {
@@ -805,6 +819,12 @@ telling the caller that per-turn state — most visibly any loaded skill — did
 not survive and should be reloaded. That turn's `final` or `error` also carries
 `session_created: true` (§5.1).
 
+A session's MCP servers stop sooner than the session does: once it has gone
+**15 minutes** without a turn (`GAIA_MCP_IDLE_SECONDS`, in seconds), the
+servers it started are stopped to free their memory. The session, its
+conversation and its tools stay, and the next call to one of those tools starts
+its server again. Anything a server held only in memory is gone by then.
+
 A second `/query` reusing a `run_id` that is still in flight gets `409` —
 `run_id` is caller-minted, so mint a fresh UUID per request; reusing one would
 leave the earlier run with no way to be cancelled. A `/query` supplying a `model`
@@ -937,8 +957,9 @@ host kills the process before the turn ends. Another process sharing the
 history file leaves a turn that is still running out of its model view.
 
 Over stdio, a recorded turn is followed by the same `context_usage` event,
-measured for the next message, so the terminal UI's context meter moves with
-every answer; and a turn that runs a plan sends it on a `status` as
+measured for the next message, and every model call is followed by one, so
+the terminal UI's context meter moves while a turn runs; and a turn that runs a
+plan sends it on a `status` as
 `plan: {steps, current_step}`. Both are in §10.3 of
 `docs/spec/agent-ui-query-sse-contract.md`.
 
@@ -1220,10 +1241,9 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
   in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
   Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
   switch off.
-- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
-  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
-  not loaded, and after a mid-chat model switch each tool refuses until the chat
-  is back on one of them. `gaia engineering` and the engineering MCP server accept only
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`.
+  On any other model the skill and tools are not loaded, and after a mid-chat
+  model switch each tool refuses until the chat is back on it. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,

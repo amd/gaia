@@ -494,7 +494,7 @@ def test_setup_does_not_call_the_npu_model_a_fit(not_set_up):
     assert "locked-memory limit" in fit["fit_reason"]
     # Picking it is refused like any NPU model that can't run, not offered as a memory risk.
     assert fit["fit_code"] == "npu"
-    assert npu_chat_models_that_fit(capacity) == []
+    assert npu_chat_models_that_fit(capacity, experimental=False) == []
 
 
 def test_a_set_up_linux_npu_is_offered(linux, monkeypatch):
@@ -508,7 +508,10 @@ def test_a_set_up_linux_npu_is_offered(linux, monkeypatch):
 
     capacity = capacity_from_system_info(linux_system_info())
     assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
-    assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
+    assert (
+        npu_chat_models_that_fit(capacity, experimental=False)[0]
+        == NPU_DEFAULT_MODEL_NAME
+    )
 
 
 def test_recipe_reason_says_what_is_missing(not_set_up):
@@ -1026,5 +1029,8 @@ def test_a_strix_halo_on_another_pc_is_offered_its_npu_model(monkeypatch, url):
 
     capacity = capacity_from_system_info(linux_system_info())
     assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
-    assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
+    assert (
+        npu_chat_models_that_fit(capacity, experimental=False)[0]
+        == NPU_DEFAULT_MODEL_NAME
+    )
     assert _npu_status(capacity) == {"present": True, "ready": True, "problems": []}

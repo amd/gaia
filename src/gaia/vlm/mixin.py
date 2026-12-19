@@ -183,8 +183,8 @@ class VLMToolsMixin:
         }
 
     def _image_reader(self) -> Any:
-        """The client that reads the next image: one for a tested vision model
-        that is already loaded, so the read doesn't unload it, else ``vlm_client``.
+        """The client that reads the next image: one for a vision model that is
+        already loaded, so the read doesn't unload it, else ``vlm_client``.
         """
         from gaia.llm.lemonade_client import resident_vision_model
         from gaia.llm.vlm_client import VLMClient

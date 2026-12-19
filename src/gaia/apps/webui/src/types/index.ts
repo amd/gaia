@@ -338,7 +338,20 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** Estimated tokens the next model call holds, by kind (GET /api/chat/context). */
+/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+export interface ContextMeasured {
+    source: 'lemonade';
+    model?: string | null;
+    prompt_tokens: number;
+    /** What the request wrote back, thinking included. */
+    completion_tokens: number;
+    /** The window one request gets on the server, when it reports it. */
+    window?: number;
+    cached_tokens?: number;
+    slot?: number;
+}
+
+/** Tokens a model call holds, by kind (GET /api/chat/context, and streamed after every call). */
 export interface ContextUsage {
     window: number;
     reply_reserve: number;
@@ -347,7 +360,16 @@ export interface ContextUsage {
     documents: number;
     history: number;
     query: number;
+    /** With `measured`, the server's count of the latest request; else the estimate. */
     used: number;
+    /** Reasoning sent back to the model. */
+    thinking?: number;
+    /** Counted by the server but not itemized: chat formatting and the like. */
+    other?: number;
+    /** The sum of the itemized estimates, before fitting them to `measured`. */
+    estimated_used?: number;
+    /** Absent or null: every number is an estimate. */
+    measured?: ContextMeasured | null;
     history_budget: number;
     history_used: number;
     turns_in_view: number;
@@ -364,7 +386,7 @@ export interface ContextUsage {
     tool_definitions?: number;
     /** Between turns only: whether the counts came from the model's own tokenizer. */
     tokenizer?: { exact: true; model: string } | { exact: false; reason: string };
-    /** Between turns only: the panel's categories; their tokens add up to `used`. */
+    /** The panel's categories; their tokens add up to `used`. Streamed reports carry them too. */
     categories?: Array<{ key: string; label: string; tokens: number }>;
     tool_loading?: { loaded: string[]; on_demand: string[] };
     model?: string | null;
@@ -609,13 +631,15 @@ export interface AgentProgram {
     /** Why gaiacpp can't be had here, when it isn't installed and can't be downloaded. */
     unavailable_reason: string | null;
     /** Set when the reason is one the UI has its own words for; any other reason is shown as it is. */
-    unavailable_code?: 'no_release' | 'unreachable' | 'unverifiable' | null;
+    unavailable_code?: 'no_release' | 'custom_build' | 'unreachable' | 'unverifiable' | null;
     /** The gaiacpp on this PC is from another GAIA release than this one; `can_download` then offers this release's. */
     update_available?: boolean;
     /** The version of the copy on this PC; null when it couldn't be read. */
     version?: string | null;
     /** The version this GAIA release's copy has; null on a development build. */
     release_version?: string | null;
+    /** The gaiacpp in use was built from this GAIA checkout's `cpp/`. */
+    from_checkout?: boolean;
 }
 
 /** `GET /api/agent-programs`: both agent programs and any running download. */
@@ -704,6 +728,8 @@ export interface WarmUpStatus {
     prompt_tokens?: number | null;
     cached_tokens?: number | null;
     error?: string | null;
+    /** The failure's named cause; the UI words this one itself. */
+    error_cause?: 'model_server_down' | null;
     /** The model the warm-up loads, once it is resolved. */
     model?: string | null;
     /** Where that model runs; null when Lemonade did not say. */
@@ -1091,8 +1117,8 @@ export interface ActiveModel {
     };
 }
 
-/** Where GAIA runs: everything on this PC, or chat in the cloud. */
-export type RunModeId = 'local' | 'cloud';
+/** Where chat runs: this PC, the AMD LLM Gateway, or a third-party cloud provider. */
+export type RunModeId = 'local' | 'gateway' | 'cloud';
 
 /** A capability other than chat, and what serves it in a run mode. */
 export interface RunModeCapability {
@@ -1103,7 +1129,7 @@ export interface RunModeCapability {
     /** The model's name as a person reads it. */
     display_name: string | null;
     unavailable: 'platform' | 'npu' | 'chat_model' | null;
-    /** Why Cloud leaves it on this PC; null in Local. */
+    /** Why a remote mode leaves it on this PC; null in Local. */
     cloud_note: 'not_offered' | 'not_tested' | null;
     /** The settings section that changes it, when one does. */
     settings: 'voice' | 'images' | null;
@@ -1166,6 +1192,8 @@ export interface ProviderModel {
     support?: 'verified' | 'untested' | null;
     /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
     backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental. Local models only. */
+    experimental?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */
@@ -1435,6 +1463,8 @@ export interface AddProviderBody {
     api_key: string;
     auth_header_name?: string;
     auth_header_prefix?: string;
+    /** The user said yes to setting the provider up on their own Lemonade Server. */
+    allow_server_change?: boolean;
 }
 
 export interface ConnectProviderBody {
@@ -1442,6 +1472,8 @@ export interface ConnectProviderBody {
     base_url?: string;
     auth_header_name?: string;
     auth_header_prefix?: string;
+    /** The user said yes to setting the provider up on their own Lemonade Server. */
+    allow_server_change?: boolean;
 }
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────

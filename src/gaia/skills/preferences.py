@@ -30,6 +30,7 @@ from typing import Any, Dict, List, Optional
 from gaia.logger import get_logger
 from gaia.skills.errors import SkillValidationError
 from gaia.skills.naming import validated_skill_name
+from gaia.utils.file_lock import replace_retrying
 
 log = get_logger(__name__)
 
@@ -280,7 +281,7 @@ class SkillPreferenceStore:
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(text)
-            os.replace(tmp, path)
+            replace_retrying(tmp, path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise

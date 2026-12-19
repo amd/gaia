@@ -26,7 +26,18 @@ import os
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    Iterator,
+    List,
+    Optional,
+    Tuple,
+)
+from urllib.parse import urlparse
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG
 from gaia.agents.base.tool_grants import (
@@ -220,9 +231,12 @@ class BrowserUseToolsMixin:
 
     _browser_driver = None  # PlaywrightDriver, lazily created
     _browser_headless: Optional[bool] = None
+    #: Origins whose saved sign-in the user already let this chat use.
+    _browser_signins_allowed: FrozenSet[str] = frozenset()
     #: Origin of the page currently open. Tracked on navigation so the
     #: confirmation gate never costs a round trip to the browser.
     _browser_current_origin: Optional[str] = None
+    _browser_current_url: str = ""
     #: ref -> accessible name, from the last snapshot.
     _browser_last_elements: Optional[dict] = None
     #: The pane serving this chat, or None for headless; read once (see _pane).
@@ -308,6 +322,7 @@ class BrowserUseToolsMixin:
 
         if not browser_driver.installed():
             raise BrowserUnavailable()
+        self._authenticated_origins().clear()  # a new browser is signed in nowhere
         self._browser_driver = browser_driver.PlaywrightDriver(
             headless=self._browser_headless if headless is None else headless,
             allow_navigation=self._navigation_allowed,
@@ -602,6 +617,8 @@ class BrowserUseToolsMixin:
     def _restore_session_for(self, url: str) -> bool:
         """Reopen the browser with a saved session for ``url``, if one exists.
 
+        Sites the open browser is signed in to stay signed in.
+
         Raises ``SessionStoreError`` when a session exists but cannot be read —
         a corrupt blob or an unreachable keyring used to be logged and swallowed,
         leaving the agent quietly signed out with the actionable message going
@@ -614,6 +631,12 @@ class BrowserUseToolsMixin:
             return False
 
         from gaia.browser.driver import PlaywrightDriver
+
+        if self._browser_driver is not None and self._browser_driver.started:
+            live = self._browser_driver.storage_state()
+            state = session_store.merge_states(live, state, url)
+        else:
+            self._authenticated_origins().clear()
 
         if self._browser_driver is not None:
             try:
@@ -629,8 +652,10 @@ class BrowserUseToolsMixin:
             allow_navigation=self._navigation_allowed,
         )
         self._browser_driver.start()
-        self._authenticated_origins().add(session_store.origin_of(url))
-        self._browser_current_origin = session_store.origin_of(url)
+        origin = session_store.origin_of(url)
+        self._authenticated_origins().add(origin)
+        self._browser_signins_allowed |= {origin}
+        self._browser_current_origin = origin
         logger.info("Restored saved browser session for %s", url)
         return True
 
@@ -687,8 +712,8 @@ class BrowserUseToolsMixin:
     def _saved_signin_to_ask(self, tool_args: Optional[dict]) -> Optional[str]:
         """The site whose saved sign-in this ``browser_open`` would first put to use, or None.
 
-        Asked once per site per chat: once restored, the site is in
-        :meth:`_authenticated_origins`. Not asked when the user's own message
+        Asked once per site per chat, even if the browser is replaced later
+        (``_browser_signins_allowed``). Not asked when the user's own message
         this turn names the address. A store that cannot be read asks.
         """
         from gaia.agents.base.agent import user_requested_call
@@ -702,7 +727,7 @@ class BrowserUseToolsMixin:
             origin = session_store.origin_of(url.strip())
         except SessionStoreError:
             return None  # not a site, so there is no sign-in for it
-        if origin in self._authenticated_origins():
+        if origin in self._authenticated_origins() | self._browser_signins_allowed:
             return None
         try:
             saved = session_store.has_saved(url.strip())
@@ -771,10 +796,27 @@ class BrowserUseToolsMixin:
         from gaia.browser.errors import SessionStoreError
 
         url = (snap or {}).get("url") or ""
+        self._browser_current_url = url
         try:
             self._browser_current_origin = session_store.origin_of(url)
         except SessionStoreError:
             self._browser_current_origin = None
+
+    def open_page_hint(self, url: str) -> str:
+        """What to do instead when ``fetch_page`` refuses the site the browser has open, or ""."""
+        # Origins leave out the port, and two local servers can share a host.
+        asked, current = urlparse(url), urlparse(self._browser_current_url)
+        if (
+            self._browser_driver is None
+            or not current.netloc
+            or (asked.scheme, asked.netloc.lower())
+            != (current.scheme, current.netloc.lower())
+        ):
+            return ""
+        return (
+            " That site is already open in the browser: read the page with "
+            "browser_snapshot, and act on it with browser_click or browser_type."
+        )
 
     def _element_label(self, ref: str) -> str:
         """Accessible name of ``ref`` from the last snapshot, or ""."""
@@ -1266,6 +1308,10 @@ class BrowserUseToolsMixin:
                 # then go to the site that needs the account"; gating on a
                 # cold driver meant the saved sign-in was skipped exactly
                 # then, and the agent landed on a login screen.
+                driver = mixin._browser_driver
+                if driver is not None and not driver.started:
+                    # The window was closed, and its sign-ins went with it.
+                    mixin._authenticated_origins().clear()
                 if not mixin.browser_origin_is_authenticated(url):
                     mixin._restore_session_for(url)
             elif not url.startswith(("http://", "https://")):
@@ -1392,6 +1438,7 @@ class BrowserUseToolsMixin:
                 state = driver.storage_state()
                 origin = session_store.save(url, state)
                 mixin._authenticated_origins().add(origin)
+                mixin._browser_signins_allowed |= {origin}
                 mixin._browser_current_origin = origin
             except Exception as e:  # noqa: BLE001 — returned to the model
                 logger.error("browser_login(%s) failed: %s", url, e)

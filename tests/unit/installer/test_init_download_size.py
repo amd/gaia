@@ -43,6 +43,15 @@ def test_sizes_come_from_lemonade_and_skip_what_is_on_disk():
     }
 
 
+def test_qwen4_npu_is_planned_at_its_45gb_download_not_lemonades_25():
+    client = MagicMock()
+    client.list_models.return_value = {
+        "data": [{"id": "qwen4-35b-a3b-FLM", "size": 25.0, "downloaded": False}]
+    }
+    sizes = pending_download_sizes(client, ["qwen4-35b-a3b-FLM"])
+    assert sizes == {"qwen4-35b-a3b-FLM": 45.0}
+
+
 def test_unlisted_model_falls_back_to_the_registry_then_unknown():
     client = MagicMock()
     client.list_models.return_value = {"data": []}

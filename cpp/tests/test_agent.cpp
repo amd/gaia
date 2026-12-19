@@ -6,6 +6,7 @@
 #include <limits>
 #include <gaia/agent.h>
 
+#include <atomic>
 #include <chrono>
 #include <future>
 #include <mutex>
@@ -518,6 +519,29 @@ TEST(AgentTest, RequestCancelClearsPendingFollowups) {
     EXPECT_EQ(agent.pendingFollowupCount(), 0u);
 }
 
+TEST(AgentTest, AStoppedTurnDoesNotCancelRequestsMadeAfterIt) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true}]})");
+    mock.setModelsDelayMs(500);  // longer than the client's 100 ms cancel poll
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+
+    MockAgent agent(mockLoopConfig(mock, 5));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("work"); });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    agent.requestCancel();
+    EXPECT_TRUE(agent.isCancelled());
+    release.set_value();
+    ASSERT_EQ(fut.get()["status"], "cancelled");
+
+    EXPECT_FALSE(agent.isCancelled()) << "the stop was the turn's";
+    const json models = agent.lemonade().listModels(true);
+    EXPECT_EQ(models["data"][0]["id"], "mock-model");
+
+    agent.requestCancel();  // with no turn running there is nothing to stop
+    EXPECT_NO_THROW(agent.lemonade().listModels(true));
+}
+
 TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     bench::MockLlmServer mock;
     std::promise<void> release;
@@ -534,4 +558,149 @@ TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     const json res = fut.get();
     EXPECT_EQ(res["status"], "success");
     EXPECT_EQ(mock.requestCount(), 1);
+}
+
+TEST(AgentTest, ToolRunnerReceivesResolvedInfoAndExcludesRunnerWaitFromWallTime) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(bench::kDefaultAnswer);
+
+    MockAgent agent(mockLoopConfig(mock, 4));
+    const ToolInfo* echoInfo = agent.tools().findTool("echo");
+    const ToolInfo* readOutInfo = agent.tools().findTool("read_tool_output");
+    ASSERT_NE(echoInfo, nullptr);
+    ASSERT_NE(readOutInfo, nullptr);
+    EXPECT_TRUE(echoInfo->usesWorkingFolder);
+    EXPECT_FALSE(readOutInfo->usesWorkingFolder);
+
+    std::string seenTool;
+    bool seenUsesFolder = false;
+    agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) -> json {
+        if (tool) {
+            seenTool = tool->name;
+            seenUsesFolder = tool->usesWorkingFolder;
+        }
+        // Simulate waiting on a shared lock before the tool runs.
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        return run();
+    });
+
+    const json res = agent.processQuery("call echo");
+    EXPECT_EQ(res["status"], "success");
+    EXPECT_EQ(seenTool, "echo");
+    EXPECT_TRUE(seenUsesFolder);
+    ASSERT_TRUE(res.contains("telemetry") && res["telemetry"]["tool_calls"].is_array());
+    ASSERT_EQ(res["telemetry"]["tool_calls"].size(), 1u);
+    const double wall = res["telemetry"]["tool_calls"][0].value("wall_s", -1.0);
+    EXPECT_GE(wall, 0.0);
+    EXPECT_LT(wall, 0.12) << "toolRunner wait time must not be charged to tool wall_s";
+}
+
+TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(bench::kToolCall);
+    mock.pushResponse(bench::kDefaultAnswer);
+
+    MockAgent agent(mockLoopConfig(mock, 4));
+    std::vector<std::string> asked;
+    agent.setModelGate([&](const std::string& model, const std::function<bool()>&) -> std::shared_ptr<void> {
+        asked.push_back(model);
+        return std::make_shared<int>(0);
+    });
+    const json res = agent.processQuery("call echo");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_GE(asked.size(), 2u) << "one hold per model request";
+    for (const auto& model : asked) EXPECT_EQ(model, "mock-model");
+}
+
+TEST(AgentTest, AutoStagesParsesThinkTagWrappedJson) {
+    bench::MockLlmServer mock;
+    const std::string gateContent =
+        "<think>This task needs three distinct steps.</think>\n"
+        R"({"stages": ["Gather prices", "Compare trends", "Give verdict"]})";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "All done."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Look up ETH price and compare its trend to SOL, then give a verdict.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 3u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Gather prices");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Compare trends");
+    EXPECT_EQ(planCalls.front()["items"][2]["content"], "Give verdict");
+}
+
+TEST(AgentTest, AutoStagesParsesProseWrappedJson) {
+    bench::MockLlmServer mock;
+    const std::string gateContent =
+        "Sure, here are the stages:\n"
+        R"({"stages": ["Inspect files", "Summarize findings"]})"
+        "\nLet me know if you want changes.";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "Summary ready."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Find where auth tokens are checked in this repo and summarize it.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 2u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Inspect files");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Summarize findings");
+}
+
+TEST(AgentTest, AutoStagesParsesJsonWithTrailingBraces) {
+    bench::MockLlmServer mock;
+    const std::string gateContent =
+        R"({"stages": ["Inspect files", "Summarize findings"]})"
+        "\nFormat was {\"stages\": ...}";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "Summary ready."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Find where auth tokens are checked in this repo and summarize it.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 2u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Inspect files");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Summarize findings");
 }

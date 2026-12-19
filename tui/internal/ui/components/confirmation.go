@@ -625,7 +625,24 @@ func (m *ConfirmationModel) SetMaxRows(rows int) {
 }
 
 func (m ConfirmationModel) textLines() []string {
-	return strings.Split(WrapText(m.body(), m.innerWidth()), "\n")
+	var parts []string
+	for _, part := range append(m.leadIn(), m.body()) {
+		parts = append(parts, WrapText(part, m.innerWidth()))
+	}
+	return strings.Split(strings.Join(parts, "\n\n"), "\n")
+}
+
+// leadIn is what a scrolling prompt says above the call: whose calendar it
+// changes, and that the user declined it before.
+func (m ConfirmationModel) leadIn() []string {
+	var lead []string
+	if m.calendarAccount != "" {
+		lead = append(lead, "Calendar: "+m.calendarAccount)
+	}
+	if said := m.rerunSaid(); said != "" {
+		lead = append(lead, said)
+	}
+	return lead
 }
 
 func (m ConfirmationModel) innerWidth() int {
@@ -1029,7 +1046,7 @@ func (m ConfirmationModel) resultOrHint(inner int) string {
 		return confirmationOkStyle.Render(WrapText(
 			"approved — "+m.alwaysScope+" won't ask again this session", inner))
 	case ConfirmationDenied:
-		return confirmationNoStyle.Render("denied")
+		return confirmationNoStyle.Render(WrapText("declined by you", inner))
 	case ConfirmationTimedOut:
 		return confirmationWarnStyle.Render(WrapText(
 			"no answer in "+HumanTimeout(m.timeout())+

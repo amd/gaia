@@ -72,7 +72,7 @@ from gaiapy.python_runner import (
 )
 from gaiapy.session import SessionManager
 from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
-from gaiapy.tool_requests import requested_tools
+from gaiapy.tool_requests import MAIL_REQUEST_TOOLS, requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
 from gaia.agents.base.checks import attach_check, check_from_python_run, snippet_target
@@ -727,6 +727,17 @@ _AGENT_UI_SCHEDULE_LINE = (
     "is unavailable."
 )
 
+#: Without it the model searched the disk for a library document not attached to the chat.
+_AGENT_UI_LIBRARY_LINE = (
+    "Document library: this chat reads only the documents attached to it; the "
+    "user's Document library in the app may hold others that you can't see. If "
+    "the user asks about a document in their library or one that isn't attached, "
+    "tell them it isn't attached to this chat and that they can attach it from "
+    "Documents in the sidebar, or with Ask about your documents in a new chat. "
+    "Don't search the disk or ask for another folder to find it, unless they "
+    "give its path."
+)
+
 #: Every other front end has no scheduler, unless the calendar skill is offered.
 _NO_SCHEDULE_LINE = (
     "Recurring tasks: scheduling is not available here. Say so and link "
@@ -929,12 +940,6 @@ def _where_text(connectors, hand_added, config_path: Path) -> str:
     return " ".join(where)
 
 
-def _where_mcp_servers_are_set_up(names: List[str], config_path: Path) -> str:
-    """Where the user fixes each of *names*: Settings for a connector, else the file."""
-    connectors, hand_added = _mcp_failed_where_parts(names)
-    return _where_text(connectors, hand_added, config_path)
-
-
 def _mcp_failed_key(connectors, hand_added):
     """The frontend key for a could-not-start notice, by where each server is fixed."""
     if connectors and hand_added:
@@ -1020,6 +1025,7 @@ class ChatAgent(
     VOLATILE_PROMPT_FRAGMENTS: ClassVar[frozenset] = Agent.VOLATILE_PROMPT_FRAGMENTS | {
         "get_scheduling_system_prompt",
         "get_session_folders_system_prompt",
+        "get_document_library_system_prompt",
     }
 
     # Tool-list bookkeeping for the session; reset by ``_on_task_start`` when the
@@ -1782,6 +1788,7 @@ class ChatAgent(
             embed_batch_fn=self._embed_texts_batch,
             mode=tool_list_mode(),
             triggers=profile_config.triggers,
+            companions=profile_config.companions,
         )
 
     def _workspace_core_tools(self) -> FrozenSet[str]:
@@ -1936,6 +1943,7 @@ class ChatAgent(
                 *requested_tools(words, self._tools_registry),
                 *self._recalled_skill_tools(),
                 *self._session_document_tools(),
+                *self._session_mail_tools(),
             ],
         )
 
@@ -1957,6 +1965,33 @@ class ChatAgent(
         ):
             return []
         return [name for name in SESSION_DOCUMENT_TOOLS if name in self._tools_registry]
+
+    def _session_mail_tools(self) -> List[str]:
+        """The read-side mail tools, on retrieval's list while a mailbox is usable.
+
+        A digest or an unpaid invoice is usually in the inbox, and a request for
+        one need not say "email" or score the mail tools. Jump mode leaves them
+        to its one jump.
+        """
+        if self.tool_loader.mode != "retrieval":
+            return []
+        registry = self._tools_registry
+        tools = [name for name in MAIL_REQUEST_TOOLS if name in registry]
+        if not tools:
+            return []
+        from gaia.connectors.errors import ConnectorsError
+
+        try:
+            states = self._mailbox_states()
+        except ConnectorsError as exc:
+            # The mail tools report this when called; an unrelated turn must not fail.
+            logger.warning(
+                "Mailbox state unreadable, mail tools not pre-offered: %s", exc
+            )
+            return []
+        if not any(state["usable"] for state in states):
+            return []
+        return tools
 
     def _apply_tool_filter(self, new_filter: Optional[List[str]]) -> None:
         """Swap the list, and note a re-read of a conversation the model has seen."""
@@ -2514,14 +2549,14 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         tool_rules = f"""
 **TOOL USAGE:**
 - Greetings, general knowledge, conversation → answer directly, no tools.
-{app_help_rule}- Files / system info questions → use the matching tool. Always show `display_message` fields when present.
-- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop.
+{app_help_rule}- Files/system info → matching tool; show `display_message` when present.
+- The user ruled a step out ("don't use the shell", "don't change permissions") → never call it, not even to ask; say what it blocks and stop. Tool safety refusal (local/private, outside folders): same this turn, all tools off limits, no hand-off command.
 
-**POST-INDEX QUERY RULE (mandatory):** After `index_document`, your next action MUST be `query_specific_file` or `query_documents`. Never answer from the filename. Never call `list_indexed_documents` and answer — it only returns filenames, not content.
+**POST-INDEX QUERY RULE (mandatory):** After `index_document`, next MUST be `query_specific_file` or `query_documents`; never answer from the filename or from `list_indexed_documents` (filenames only, no content).
 
-**FILE SEARCH:** Start with a quick search (no `deep_search`). Use `deep_search=true` only if the user asks again after a quick search returns nothing. Multiple matches → show numbered list and let the user pick.
+**FILE SEARCH:** Quick search first (no `deep_search`); `deep_search=true` only on a second ask after no hits. Multiple matches → numbered list, user picks.
 
-**NEVER FAKE TOOL OUTPUT:** Don't write JSON blocks in your reply text simulating tool results. If you need data, call the tool. Saying "I already retrieved X" without prior-turn evidence is confabulation.
+**NEVER FAKE TOOL OUTPUT:** Never write JSON simulating tool results; need data, call the tool. Saying "I already retrieved X" without prior-turn evidence is confabulation.
 """
 
         # ── Tier 1: Discovery workflow (compact form) ──
@@ -2714,6 +2749,16 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         if self._offers_scheduling():
             return _AGENT_UI_SCHEDULE_LINE
         return "" if self._offers_calendar() else _NO_SCHEDULE_LINE
+
+    def get_document_library_system_prompt(self) -> str:
+        """How to reach a library document that isn't attached, in ``session_context``."""
+        spec = get_profile_spec(getattr(self.config, "prompt_profile", "full"))
+        if spec.early_return or "doc_rag" not in spec.tool_groups:
+            return ""
+        # The Agent UI never sends the library's names: a chat must not see another chat's files.
+        if getattr(self.config, "surface", None) != "agent_ui":
+            return ""
+        return _AGENT_UI_LIBRARY_LINE
 
     def get_session_folders_system_prompt(self) -> str:
         """This session's folders and scratch directory, in ``session_context``."""
@@ -3827,17 +3872,15 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                     resp = self._inline_web_client().get(url)
                     resp.raise_for_status()
                     if extract_text:
-                        try:
-                            from bs4 import BeautifulSoup
+                        from bs4 import BeautifulSoup
 
-                            text = BeautifulSoup(resp.text, "html.parser").get_text(
-                                separator="\n", strip=True
-                            )
-                        except ImportError:
-                            import re
+                        from gaia.utils.html_text import page_text
 
-                            text = re.sub(r"<[^>]+>", "", resp.text)
-                            text = re.sub(r"\s{3,}", "\n\n", text).strip()
+                        soup = BeautifulSoup(resp.text, "html.parser")
+                        if "html" in resp.headers.get("Content-Type", "").lower():
+                            text = page_text(soup, whole_page=True)
+                        else:
+                            text = soup.get_text(separator="\n", strip=True)
                         return {
                             "status": "success",
                             "url": url,
@@ -4553,12 +4596,12 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             from gaia.mcp.external_services import get_context7_service
 
             @tool
-            def search_documentation(query: str, library: str = None) -> dict:
+            def search_documentation(query: str, library: str) -> dict:
                 """Search library documentation and code examples using Context7.
 
                 Args:
                     query: The search query (e.g., "useState hook", "async/await")
-                    library: Optional library name (e.g., "react", "fastapi")
+                    library: Library name or Context7 ID (e.g., "react", "/facebook/react")
 
                 Returns:
                     Dictionary with documentation text or error

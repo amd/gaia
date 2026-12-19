@@ -76,19 +76,28 @@ def _agent_ran(detail: str) -> bool:
 
 
 def _chosen_program(agent_id: str) -> Optional[Harness]:
-    """The flagship's program when it isn't the full-featured Python one; else ``None``."""
+    """The flagship's program when it isn't the full-featured Python one; else ``None``.
+
+    A terminal's pin wins over the saved choice, as it does when the daemon starts it.
+    """
     from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import SidecarError
 
     if agent_id != fetch.FLAGSHIP_AGENT_ID:
         return None
-    name = fetch.saved_flagship()
+    try:
+        pinned = fetch.pinned_flagship()
+    except SidecarError:
+        # The start failure itself names the unreadable pin; this only names a program.
+        pinned = None
+    name = pinned or fetch.saved_flagship()
     return None if name == PYTHON_HARNESS else harness(name)
 
 
 #: The saved agent program is one this version can't run; retrying won't help.
 HARNESS_UNAVAILABLE_MESSAGE = (
     "GAIA is set to use an agent program this version of GAIA can't run. "
-    "Choose another in Settings › Agent & model, then send your message again."
+    "Choose another in Settings › Agent, then send your message again."
 )
 
 #: What to tell the user when the agent can't start for a reason of GAIA's own,
@@ -515,7 +524,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {alternative} in Settings › Agent & model."
+        "it still fails, switch to {alternative} in Settings › Agent."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "

@@ -341,6 +341,9 @@ type ChatModel struct {
 	warming    bool
 	warmHidden bool
 	warmStart  time.Time
+	// launchTime is process start, handed in by the host for the first
+	// warm-up only; startWarmUp consumes it (warmup.go).
+	launchTime time.Time
 	warmStep   string
 	warmDone   []string
 
@@ -1228,7 +1231,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.resolveConfirmationDecision(msg)
 
 	case confirmActionResultMsg:
-		word := "denied"
+		word := "declined by you"
 		if msg.Approved {
 			word = "approved"
 		}
@@ -1239,7 +1242,7 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.messages = append(m.messages, Message{
 			Role:    RoleError,
-			Content: sanitizeErrorText(fmt.Sprintf("could not deliver the %s decision for '%s': %v", word, msg.Action, msg.err)),
+			Content: sanitizeErrorText(fmt.Sprintf("could not deliver the decision (%s) for '%s': %v", word, msg.Action, msg.err)),
 		})
 		m.updateViewport()
 		return m, nil
@@ -1937,6 +1940,10 @@ func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 		}
 		if arg := modelCommandArg(query); arg != "" && !client.IsClaudeModelID(arg) {
 			query = modelCommandPrefix + " " + m.followFeatures(arg)
+		}
+		// gaiacpp's own list is every model the server knows, tested or not.
+		if modelCommandArg(query) == "" && m.nativeAgent() {
+			return m.openModelPicker()
 		}
 		// The relay has no `/model` turn: sent as one it is a question.
 		if sw, ok := m.relayedSwitcher(); ok {

@@ -1,16 +1,24 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
+#include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -107,7 +115,8 @@ TEST_F(FileToolsTest, FileRead_AMissingFileNamesTheNearMatchBesideIt) {
     EXPECT_NE(error.find("q3_summary.md"), std::string::npos) << error;
     EXPECT_NE(error.find("tell the user"), std::string::npos) << error;
     const std::string other = real.substr(0, real.size() - std::string("q3_summary.md").size()) + "budget.md";
-    EXPECT_EQ(tool.callback({{"path", other}}).value("error", "").find("q3_summary.md"), std::string::npos);
+    const std::string unlike = tool.callback({{"path", other}}).value("error", "");
+    EXPECT_EQ(unlike.find("nearly the same name"), std::string::npos) << "no near match is claimed" << unlike;
 }
 
 TEST_F(FileToolsTest, FileRead_ALaterVersionBesideTheFileIsPointedOut) {
@@ -160,6 +169,47 @@ TEST_F(FileToolsTest, FileRead_AStrayWindows1252ByteIsShownAsItsCharacter) {
     EXPECT_NE(read.value("note", "").find("2 bytes are not UTF-8"), std::string::npos) << read.dump();
     const std::string plain = writeFile("plain.txt", "na\xC3\xAFve\n");
     EXPECT_FALSE(tool.callback({{"path", plain}}).contains("note"));
+}
+
+TEST_F(FileToolsTest, FileRead_AWindows1252FileIsDecoded) {
+    ToolInfo tool = FileIOTools::fileRead();
+    const std::string menu = writeFile("menu_ansi.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e \x97 \x80" "12, \xE0 la carte\n");
+    const json read = tool.callback({{"path", menu}});
+    EXPECT_EQ(read.value("content", ""),
+              "Caf\xC3\xA9 cr\xC3\xA8me br\xC3\xBBl\xC3\xA9" "e \xE2\x80\x94 \xE2\x82\xAC" "12, \xC3\xA0 la carte")
+        << read.dump();
+    EXPECT_NE(read.value("note", "").find("Windows-1252"), std::string::npos) << read.dump();
+
+    // Russian in CP1251 is valid Windows-1252 too, but would decode to gibberish.
+    const std::string russian = writeFile("notes_1251.txt", "\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0 \xef\xf0\xe8\xe2\xe5\xf2\n");
+    EXPECT_NE(tool.callback({{"path", russian}}).value("error", "").find("legacy encoding"), std::string::npos);
+    // A byte Windows-1252 leaves undefined rules it out.
+    const std::string undefined = writeFile("undefined.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e \x81\x9D\n");
+    EXPECT_NE(tool.callback({{"path", undefined}}).value("error", "").find("legacy encoding"), std::string::npos);
+}
+
+// file_edit adds ASCII to a Windows-1252 file but refuses text that would land as UTF-8 inside it.
+TEST_F(FileToolsTest, FileEdit_AWindows1252FileTakesOnlyAsciiText) {
+    const std::string raw = "Caf\xE9 cr\xE8me, price 12\n";
+    const std::string menu = writeFile("menu_edit.txt", raw);
+    ASSERT_FALSE(FileIOTools::fileRead().callback({{"path", menu}}).contains("error"));
+    const json refused =
+        FileIOTools::fileEdit().callback({{"path", menu}, {"old_string", "price"}, {"new_string", "prix \xC3\xA0"}});
+    EXPECT_NE(refused.value("error", "").find("legacy encoding"), std::string::npos) << refused.dump();
+    EXPECT_EQ(readFile(menu), raw) << "a refused edit leaves the file as it was";
+    const json edited =
+        FileIOTools::fileEdit().callback({{"path", menu}, {"old_string", "price"}, {"new_string", "cost"}});
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(readFile(menu), "Caf\xE9 cr\xE8me, cost 12\n");
+}
+
+// The text a helper's quotes are checked against is decoded the way file_read shows it.
+TEST(DecodeLegacyText, DecodesWhatFileReadDecodes) {
+    EXPECT_EQ(decodeLegacyText("Caf\xE9 cr\xE8me\n"), "Caf\xC3\xA9 cr\xC3\xA8me\n");
+    EXPECT_EQ(decodeLegacyText(std::string("\xFF\xFE" "A\0", 4)), "A");
+    EXPECT_EQ(decodeLegacyText("plain text\n"), "plain text\n");
+    const std::string russian = "\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0\n";
+    EXPECT_EQ(decodeLegacyText(russian), russian) << "other code pages are left as they are";
 }
 
 TEST_F(FileToolsTest, FileRead_ACsvComesWithItsTotals) {
@@ -242,6 +292,29 @@ TEST_F(FileToolsTest, FileRead_WithLineRange) {
     EXPECT_TRUE(content.find("EEE") == std::string::npos);
 }
 
+TEST_F(FileToolsTest, FileRead_AMissingFileSaysWhatItsFolderHolds) {
+    ToolInfo tool = FileIOTools::fileRead();
+    fs::create_directories(tempDir_ / "contracts");
+    for (int i = 0; i < 12; ++i) {
+        std::ofstream(tempDir_ / "contracts" / ("vendor" + std::string(1, static_cast<char>('a' + i)) + ".md")) << "Fee";
+    }
+    std::ofstream(tempDir_ / "contracts" / "index.txt") << "list";
+    std::ofstream(tempDir_ / "contracts" / ".draft.md") << "hidden";
+
+    const std::string error = tool.callback({{"path", (tempDir_ / "contracts" / "sellers.md").string()}}).value("error", "");
+    EXPECT_EQ(error.rfind("Cannot open file: ", 0), 0u) << error;
+    EXPECT_NE(error.find("Its folder holds 12 .md files: vendora.md, vendorb.md"), std::string::npos) << error;
+    EXPECT_NE(error.find("vendorj.md, and 2 more."), std::string::npos) << "ten listed, sorted" << error;
+    EXPECT_EQ(error.find(".draft.md"), std::string::npos) << error;
+    EXPECT_NE(error.find("file_search"), std::string::npos) << error;
+
+    const std::string csv = tool.callback({{"path", (tempDir_ / "contracts" / "sellers.csv").string()}}).value("error", "");
+    EXPECT_NE(csv.find("Its folder holds 13 files, none of them .csv."), std::string::npos) << csv;
+    const std::string noFolder =
+        tool.callback({{"path", (tempDir_ / "nowhere" / "sellers.md").string()}}).value("error", "");
+    EXPECT_NE(noFolder.find("neither does its folder"), std::string::npos) << noFolder;
+}
+
 TEST_F(FileToolsTest, FileRead_MissingFile) {
     ToolInfo tool = FileIOTools::fileRead();
     json result = tool.callback({{"path", (tempDir_ / "nonexistent.txt").string()}});
@@ -276,6 +349,120 @@ TEST_F(FileToolsTest, FileWrite_BasicWrite) {
 
     // Verify on disk
     EXPECT_EQ(readFile(path), "Hello, world!");
+}
+
+TEST_F(FileToolsTest, FileWrite_AppendWritesALongFileInParts) {
+    std::string path = (tempDir_ / "sub" / "parts.py").string();
+    ToolInfo tool = FileIOTools::fileWrite();
+
+    json first = tool.callback({{"path", path}, {"content", "a = 1\n"}, {"append", true}});
+    ASSERT_FALSE(first.contains("error")) << first.dump();
+    EXPECT_EQ(first["file_bytes"], 6) << "append creates a missing file";
+    json second = tool.callback({{"path", path}, {"content", "b = 2\n"}, {"append", true}});
+    ASSERT_FALSE(second.contains("error")) << second.dump();
+    EXPECT_EQ(second["bytes_written"], 6);
+    EXPECT_EQ(second["file_bytes"], 12);
+    EXPECT_EQ(readFile(path), "a = 1\nb = 2\n");
+
+    json replaced = tool.callback({{"path", path}, {"content", "c = 3\n"}});
+    ASSERT_FALSE(replaced.contains("error")) << replaced.dump();
+    EXPECT_EQ(readFile(path), "c = 3\n") << "without append the file is replaced";
+    EXPECT_FALSE(replaced.contains("file_bytes"));
+
+    // A change made by someone else since is refused, as an overwrite is.
+    { std::ofstream(path, std::ios::binary) << "changed elsewhere\n"; }
+    json stale = tool.callback({{"path", path}, {"content", "d = 4\n"}, {"append", true}});
+    EXPECT_TRUE(stale.contains("error")) << stale.dump();
+    EXPECT_EQ(readFile(path), "changed elsewhere\n");
+}
+
+namespace {
+std::string readBytes(const std::string& path) {
+    std::ifstream f(fs::u8path(path), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+}
+}  // namespace
+
+TEST_F(FileToolsTest, FileWrite_NewLineStartsTheAppendOnANewLine) {
+    ToolInfo tool = FileIOTools::fileWrite();
+    const auto appendLine = [&](const std::string& path, const std::string& content) {
+        return tool.callback({{"path", path}, {"content", content}, {"append", true}, {"new_line", true}});
+    };
+
+    const std::string bare = writeFile("bare.txt", "alpha");
+    json added = appendLine(bare, "gamma");
+    ASSERT_FALSE(added.contains("error")) << added.dump();
+    EXPECT_EQ(readBytes(bare), "alpha\ngamma");
+    EXPECT_EQ(added["line_break_added"], true);
+    EXPECT_EQ(added["bytes_written"], 6);
+
+    const std::string ended = writeFile("ended.txt", "alpha\n");
+    json plain = appendLine(ended, "gamma\n");
+    ASSERT_FALSE(plain.contains("error")) << plain.dump();
+    EXPECT_EQ(readBytes(ended), "alpha\ngamma\n") << "a file that ends in a line break gets no blank line";
+    EXPECT_FALSE(plain.contains("line_break_added"));
+
+    const std::string empty = writeFile("empty.txt", "");
+    ASSERT_FALSE(appendLine(empty, "gamma").contains("error"));
+    EXPECT_EQ(readBytes(empty), "gamma") << "an empty file gets no leading line break";
+
+    const std::string crlf = writeFile("crlf.txt", "one\r\ntwo");
+    ASSERT_FALSE(appendLine(crlf, "three").contains("error"));
+    EXPECT_EQ(readBytes(crlf), "one\r\ntwo\r\nthree") << "the break follows the file's own style";
+
+    const std::string led = writeFile("led.txt", "alpha");
+    ASSERT_FALSE(appendLine(led, "\ngamma").contains("error"));
+    EXPECT_EQ(readBytes(led), "alpha\ngamma") << "content that starts with a break gets no second one";
+
+    const std::string joined = writeFile("joined.txt", "alpha");
+    json exact = tool.callback({{"path", joined}, {"content", "gamma"}, {"append", true}});
+    ASSERT_FALSE(exact.contains("error")) << exact.dump();
+    EXPECT_EQ(readBytes(joined), "alphagamma") << "without new_line an append is byte for byte";
+    EXPECT_FALSE(exact.contains("line_break_added"));
+}
+
+TEST_F(FileToolsTest, FileWrite_AppendedPartsOfALongFileJoinByteForByte) {
+    ToolInfo tool = FileIOTools::fileWrite();
+    const auto writeInParts = [&](const std::string& name, const std::string& wanted, const std::vector<size_t>& cuts) {
+        const std::string path = (tempDir_ / name).string();
+        for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+            const std::string part = wanted.substr(cuts[i], cuts[i + 1] - cuts[i]);
+            json r = tool.callback({{"path", path}, {"content", part}, {"append", i > 0}});
+            ASSERT_FALSE(r.contains("error")) << r.dump();
+            EXPECT_FALSE(r.contains("line_break_added")) << name << " part " << i;
+        }
+        EXPECT_EQ(readBytes(path), wanted) << name;
+    };
+
+    // No line break anywhere (minified JSON, base64), split mid-token into four parts.
+    std::string minified = "{\"rows\":[";
+    for (int i = 0; i < 500; ++i) minified += "{\"id\":" + std::to_string(i) + ",\"v\":\"abc\"},";
+    minified += "{}]}";
+    writeInParts("min.json", minified, {0, 3001, 7777, 9876, minified.size()});
+
+    // Lines split mid-line, ending in a part that is a single line with no break.
+    std::string code;
+    for (int i = 0; i < 400; ++i) code += "def f" + std::to_string(i) + "(x):\n    return x * " + std::to_string(i) + "\n";
+    code += "print(f1(2))";
+    writeInParts("long.py", code, {0, 1000, 1500, 4321, code.size() - 6, code.size()});
+}
+
+TEST_F(FileToolsTest, FileWrite_TheAppendCardShowsWhereTheTextLands) {
+    const std::string bare = writeFile("card.txt", "first\nalpha");
+    EXPECT_EQ(approvalSummary("file_write",
+                              {{"path", bare}, {"content", "gamma"}, {"append", true}, {"new_line", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", bare}, {"content", "gamma"}, {"append", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added to the end of that line:\n    gamma")
+        << "without new_line the join is shown before it is approved";
+
+    const std::string crlf = writeFile("card_crlf.txt", "first\r\nalpha\r\n");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", crlf}, {"content", "gamma"}, {"append", true}}),
+              crlf + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+
+    const std::string missing = (tempDir_ / "missing.txt").string();
+    EXPECT_EQ(approvalSummary("file_write", {{"path", missing}, {"content", "gamma"}, {"append", true}}),
+              missing + "\n\nWhat will be added to the end:\n    gamma");
 }
 
 TEST_F(FileToolsTest, FileWrite_CreatesParentDirs) {
@@ -315,6 +502,49 @@ TEST_F(FileToolsTest, FileWriteAndEdit_RelativePathReturnsAbsolutePath) {
     EXPECT_TRUE(editedPath.is_absolute()) << edited.dump();
     EXPECT_EQ(fs::weakly_canonical(editedPath), fs::weakly_canonical(tempDir_ / "rel_notes.md"));
     EXPECT_EQ(readFile((tempDir_ / "rel_notes.md").string()), "hello gaia\n");
+}
+
+TEST_F(FileToolsTest, FileWrite_RefusesARelativePathThatRepeatsTheWorkingFolder) {
+    const fs::path work = tempDir_ / "todo-3" / "work";
+    fs::create_directories(work);
+    struct CwdGuard {
+        fs::path prev = fs::current_path();
+        explicit CwdGuard(const fs::path& dir) { fs::current_path(dir); }
+        ~CwdGuard() {
+            std::error_code ec;
+            fs::current_path(prev, ec);
+        }
+    } cwd(work);
+
+    for (const std::string path : {"todo-3/work/summary.md", "work/summary.md"}) {
+        json result = FileIOTools::fileWrite().callback({{"path", path}, {"content", "notes\n"}});
+        ASSERT_TRUE(result.contains("error")) << path << ": " << result.dump();
+        const std::string error = result["error"].get<std::string>();
+        EXPECT_NE(error.find("Nothing was written"), std::string::npos) << error;
+        EXPECT_NE(error.find((fs::current_path() / "summary.md").u8string()), std::string::npos) << error;
+        EXPECT_FALSE(fs::exists(work / "todo-3")) << path;
+        EXPECT_FALSE(fs::exists(work / "work")) << path;
+        EXPECT_NE(error.find("absolute path"), std::string::npos) << "a wanted subfolder stays reachable: " << error;
+    }
+
+    // A same-named subfolder the model does want (mysite/mysite/) is written by its absolute path.
+    json nested =
+        FileIOTools::fileWrite().callback({{"path", (work / "work" / "settings.py").u8string()}, {"content", "x"}});
+    ASSERT_FALSE(nested.contains("error")) << nested.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "settings.py"));
+    fs::remove_all(work / "work");
+
+    json plain = FileIOTools::fileWrite().callback({{"path", "summary.md"}, {"content", "notes\n"}});
+    ASSERT_FALSE(plain.contains("error")) << plain.dump();
+    EXPECT_TRUE(fs::exists(work / "summary.md"));
+
+    json other = FileIOTools::fileWrite().callback({{"path", "drafts/work/a.md"}, {"content", "x"}});
+    ASSERT_FALSE(other.contains("error")) << other.dump();
+
+    fs::create_directories(work / "work");
+    json existing = FileIOTools::fileWrite().callback({{"path", "work/b.md"}, {"content", "x"}});
+    ASSERT_FALSE(existing.contains("error")) << existing.dump();
+    EXPECT_TRUE(fs::exists(work / "work" / "b.md"));
 }
 
 TEST_F(FileToolsTest, FileWrite_EmptyPath) {
@@ -389,6 +619,29 @@ TEST_F(FileToolsTest, FileWriteAndEdit_AlwaysCoversTheFilesFolderOnlyWhereThatIs
     _putenv_s("PATH", savedPath.c_str());
     _putenv_s("PATHEXT", savedExt.c_str());
 #endif
+}
+
+// The shell check and the file tools read one PATH: an entry means the same folder to both.
+TEST_F(FileToolsTest, AFolderOnPathIsFoundHoweverPathSpellsIt) {
+    const fs::path bin = fs::path(writeFile("bin/notes.txt", "n")).parent_path();
+    const fs::path work = fs::path(writeFile("work/notes.txt", "n")).parent_path();
+    testsupport::EnvGuard path("PATH");
+#ifdef _WIN32
+    path.set(";;\"" + bin.string() + "\";");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), std::vector<std::string>{bin.string()});
+    EXPECT_TRUE(shadowsAProgram(work / "tool.bat", "\"" + fs::path(writeFile("bin/tool.exe", "")).parent_path().string() + "\"",
+                                ".EXE;.BAT"));
+#else
+    path.set(bin.string() + "::/usr/bin");
+    EXPECT_EQ(searchPathFolders(getEnvVar("PATH")), (std::vector<std::string>{bin.string(), "", "/usr/bin"}));
+    const fs::path before = fs::current_path();
+    fs::current_path(work);
+    const bool here = landsWhereCodeRuns(work / "tool");
+    fs::current_path(before);
+    EXPECT_TRUE(here) << "an empty entry is the working folder";
+#endif
+    EXPECT_TRUE(landsWhereCodeRuns(bin / "new.txt"));
+    EXPECT_FALSE(landsWhereCodeRuns(work / "sub" / "new.txt"));
 }
 
 // The check that rule runs on Windows, testable anywhere: every PATHEXT extension counts.
@@ -564,6 +817,131 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_EQ(result["matches"].size(), 2u);
 }
 
+// The model writes the pattern as the user named the file: a full path, on
+// Windows with backslashes. That names its own search root (#10920).
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
+    writeFile("notes.txt", "9:30 standup\n");
+    writeFile("a.txt", "a\n");
+    writeFile("sub/notes.txt", "another\n");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    const std::string generic = (tempDir_ / "notes.txt").generic_string();
+    json result = tool.callback({{"pattern", generic}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+
+#ifdef _WIN32
+    std::string native = (tempDir_ / "notes.txt").string();
+    std::replace(native.begin(), native.end(), '/', '\\');
+    ASSERT_NE(native.find('\\'), std::string::npos);
+    result = tool.callback({{"pattern", native}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+#endif
+}
+
+// A full path to one file is checked directly: no walk of the folder it sits in, which on a
+// drive root or home folder could run out of time before reaching it.
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileChecksItWithoutAWalk) {
+    writeFile("notes.txt", "9:30 standup\n");
+    const std::string file = (tempDir_ / "notes.txt").generic_string();
+
+    // No time at all: any walk would end before reading a folder and come back incomplete.
+    ToolInfo noTime = FileIOTools::fileSearch(std::chrono::milliseconds(0));
+    json result = noTime.callback({{"pattern", file}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), file);
+
+    result = noTime.callback({{"pattern", file}, {"content_pattern", "standup"}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    EXPECT_EQ(result["matches"][0]["line"], 1) << result.dump();
+
+    const std::string missing = (tempDir_ / "gone.txt").generic_string();
+    result = noTime.callback({{"pattern", missing}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+    EXPECT_EQ(result["total"], 0) << result.dump();
+    EXPECT_NE(result.value("note", "").find("No file at"), std::string::npos) << result.dump();
+}
+
+TEST_F(FileToolsTest, FileSearchScope_NamesThePlaceSearched) {
+    writeFile("notes.txt", "n\n");
+    const std::string dir = tempDir_.generic_string();
+
+    FileSearchScope scope = fileSearchScope("src", "*.cpp");
+    EXPECT_FALSE(scope.absolutePattern);
+    EXPECT_EQ(scope.target, "src");
+    EXPECT_EQ(scope.pattern, "*.cpp");
+
+    scope = fileSearchScope("elsewhere", dir + "/*.txt");
+    EXPECT_TRUE(scope.absolutePattern);
+    EXPECT_FALSE(scope.singleFile);
+    EXPECT_EQ(fs::path(scope.target), fs::path(dir)) << "the pattern's folder, not path";
+    EXPECT_EQ(scope.pattern, "*.txt");
+
+    scope = fileSearchScope(".", dir + "/notes.txt");
+    EXPECT_TRUE(scope.singleFile);
+    EXPECT_EQ(fs::path(scope.target), fs::path(dir + "/notes.txt"));
+
+    scope = fileSearchScope(".", dir);
+    EXPECT_FALSE(scope.error.empty()) << "a folder is not a file pattern";
+}
+
+TEST_F(FileToolsTest, FileSearch_AbsoluteFolderWithAWildcardSearchesThatFolder) {
+    writeFile("a.txt", "a\n");
+    writeFile("b.txt", "b\n");
+    writeFile("notes.txt", "n\n");
+    writeFile("c.cpp", "c\n");
+    writeFile("sub/d.txt", "d\n"); // a full path means that folder, not its subfolders
+    fs::create_directories(tempDir_ / "elsewhere");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    std::string pattern = (tempDir_ / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = tool.callback({{"pattern", pattern}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+
+    // An absolute pattern wins over an explicit path.
+    result = tool.callback({{"pattern", pattern}, {"path", (tempDir_ / "elsewhere").string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+}
+
+#ifdef _WIN32
+TEST_F(FileToolsTest, FileSearch_RelativeBackslashPatternIsAPath) {
+    writeFile("src/x.cpp", "x\n");
+    writeFile("src/y.cpp", "y\n");
+    writeFile("z.cpp", "z\n");
+
+    json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "src\\*.cpp"}, {"path", tempDir_.string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 2) << result.dump();
+}
+#endif
+
+TEST_F(FileToolsTest, FileSearch_AbsolutePatternInAMissingFolderSaysSo) {
+    std::string pattern = (tempDir_ / "nope" / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = FileIOTools::fileSearch().callback({{"pattern", pattern}});
+    ASSERT_TRUE(result.contains("error")) << result.dump();
+    EXPECT_NE(result["error"].get<std::string>().find("does not exist"), std::string::npos)
+        << result.dump();
+}
+
 TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
     writeFile("a.txt", "hello world\ngoodbye world\n");
     writeFile("b.txt", "nothing here\n");
@@ -587,6 +965,137 @@ TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
         std::string ctx = m["context"].get<std::string>();
         EXPECT_TRUE(ctx.find("hello") != std::string::npos);
     }
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsWhenTheTurnIsStopped) {
+    for (int i = 0; i < 50; ++i) writeFile("f" + std::to_string(i) + ".txt", "hello\n");
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 5; });
+    const json result = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", tempDir_.string()}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_GT(result.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(result.value("total", 0), 50);
+}
+
+TEST_F(FileToolsTest, FileSearch_StopsInsideALongFile) {
+    std::string lines;
+    for (int i = 0; i < 100000; ++i) lines += "hello\n";
+    writeFile("long.txt", lines);
+    int checks = 0;
+    CommandCancelScope stop([&checks] { return ++checks > 3; });
+    const json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "*.txt"}, {"path", tempDir_.string()}, {"content_pattern", "hello"}});
+    EXPECT_TRUE(result.value("incomplete", false)) << result.dump();
+    EXPECT_LT(result.value("total", 0), 100000);
+}
+
+TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
+    for (int i = 0; i < 50; ++i) writeFile("slow/f" + std::to_string(i) + ".txt", "x\n");
+    const json args = {{"pattern", "*.txt"}, {"path", (tempDir_ / "slow").string()}};
+    json cut;
+    {
+        // Each look at Stop takes 20 ms, as a slow disk would.
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_GT(cut.value("total", 0), 0) << "what was found so far is returned";
+    EXPECT_LT(cut.value("total", 0), 50);
+
+    const json whole = FileIOTools::fileSearch().callback(args);
+    EXPECT_EQ(whole.value("total", 0), 50);
+    EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
+}
+
+// A `**` search for text in every file of a large tree, as a model searches a cloned repository,
+// keeps the same time limit as a name search.
+TEST_F(FileToolsTest, FileSearch_AContentSearchOfALargeTreeStopsAtItsTimeLimit) {
+    const std::string body = std::string(9000, 'x') + "\n";
+    std::string lines;
+    for (int i = 0; i < 5000; ++i) lines += "line " + std::to_string(i) + "\n";
+    for (int d = 0; d < 20; ++d) {
+        for (int f = 0; f < 20; ++f) {
+            writeFile("repo/d" + std::to_string(d) + "/f" + std::to_string(f) + ".py", f % 2 ? body : lines);
+        }
+    }
+    const json args = {{"pattern", "**"}, {"path", (tempDir_ / "repo").string()}, {"content_pattern", "def x"}};
+    json cut;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_LT(took, std::chrono::seconds(3)) << "the 200 ms limit held only after every file was read";
+}
+
+TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
+    writeFile("proj/src/a.txt", "x\n");
+    writeFile("proj/src/deep/b.txt", "x\n");
+    fs::create_directories(tempDir_ / "elsewhere");
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_ / "proj");
+    int released = 0;
+    json found;
+    {
+        // Another chat moves the process as soon as the folder is given back.
+        const WorkingFolderHandoff handoff([&] {
+            ++released;
+            fs::current_path(tempDir_ / "elsewhere");
+        });
+        found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "src"}});
+    }
+    fs::current_path(before);
+    EXPECT_EQ(released, 1) << "a search holds the working folder only while it resolves its path";
+    ASSERT_EQ(found.value("total", 0), 2) << found.dump();
+    for (const auto& m : found["matches"]) {
+        EXPECT_EQ(m["path"].get<std::string>().rfind("src/", 0), 0u) << "shown as the path was written: " << m;
+    }
+}
+
+TEST(WorkingFolderHandoffTest, AnInnerScopeKeepsAToolFromGivingBackItsCallersFolder) {
+    int released = 0;
+    const WorkingFolderHandoff outer([&] { ++released; });
+    {
+        const WorkingFolderHandoff inner(nullptr);
+        WorkingFolderHandoff::release();
+    }
+    EXPECT_EQ(released, 0);
+    WorkingFolderHandoff::release();
+    WorkingFolderHandoff::release();
+    EXPECT_EQ(released, 1) << "given back once";
+}
+
+TEST_F(FileToolsTest, ATildePathIsTheHomeFolderInEveryFileTool) {
+    const testsupport::ScopedHome home;
+    const fs::path before = fs::current_path();
+    fs::current_path(tempDir_);
+    const json wrote = FileIOTools::fileWrite().callback({{"path", "~/notes/a.txt"}, {"content", "one"}});
+    const json read = FileIOTools::fileRead().callback({{"path", "~/notes/a.txt"}});
+    const json edited = FileIOTools::fileEdit().callback(
+        {{"path", "~/notes/a.txt"}, {"old_string", "one"}, {"new_string", "two"}});
+    const json found = FileIOTools::fileSearch().callback({{"pattern", "*.txt"}, {"path", "~/notes"}});
+    const std::string target = FileIOTools::fileWrite().draftTarget({{"path", "~/notes/a.txt"}});
+    const bool literal = fs::exists(tempDir_ / "~");
+    fs::current_path(before);
+    EXPECT_FALSE(wrote.contains("error")) << wrote.dump();
+    EXPECT_FALSE(read.contains("error")) << read.dump();
+    EXPECT_FALSE(edited.contains("error")) << edited.dump();
+    EXPECT_EQ(found.value("total", 0), 1) << found.dump();
+    EXPECT_EQ(readFile((home.path() / "notes" / "a.txt").string()), "two");
+    EXPECT_TRUE(fs::equivalent(fs::u8path(target), home.path() / "notes" / "a.txt")) << target;
+    EXPECT_FALSE(literal) << "a folder named ~ was made in the working folder";
 }
 
 TEST_F(FileToolsTest, FileSearch_NonexistentPath) {
@@ -661,11 +1170,16 @@ TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
     ToolInfo info = FileIOTools::fileWrite();
     EXPECT_EQ(info.name, "file_write");
     EXPECT_EQ(info.policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(info.parameters.size(), 2u);
+    EXPECT_EQ(info.parameters.size(), 4u);
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "content");
     EXPECT_TRUE(info.parameters[1].required);
+    EXPECT_EQ(info.parameters[2].name, "append");
+    EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "new_line");
+    EXPECT_EQ(info.parameters[3].type, ToolParamType::BOOLEAN);
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileEditParams) {

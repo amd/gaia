@@ -13,6 +13,9 @@ is a real subprocess here, not a stub of the stub.
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -161,3 +164,57 @@ def test_install_writes_the_server_list_the_agent_reads_under_gaia_home(
     finally:
         stage.remove()
     assert not {"acme_orders", "acme_shipping"} & set(MCPConfig().get_servers())
+
+
+def test_staging_refuses_a_path_that_ignores_gaia_home(
+    fake_home, tmp_path, monkeypatch
+):
+    """A settings file that skips GAIA_HOME must fail staging, not land in ~/.gaia."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "category-home"))
+    real = fake_home / ".gaia" / "connectors" / "activations.json"
+    monkeypatch.setattr(stage, "activations_path", lambda: real)
+
+    for action in (stage.install, stage.remove):
+        with pytest.raises(SystemExit, match="must follow GAIA_HOME"):
+            action()
+    assert not (fake_home / ".gaia").exists()
+    assert not (tmp_path / "category-home" / "mcp_servers.json").exists()
+
+
+def test_staging_refuses_a_gaia_imported_from_another_checkout(
+    fake_home, tmp_path, monkeypatch
+):
+    monkeypatch.delenv("GAIA_ALLOW_EXTERNAL_IMPORTS", raising=False)
+    monkeypatch.setattr(stage, "_REPO_SRC", tmp_path / "other-checkout" / "src")
+    with pytest.raises(SystemExit, match="not this checkout"):
+        stage.install()
+    assert not (fake_home / ".gaia").exists()
+
+    monkeypatch.setenv("GAIA_ALLOW_EXTERNAL_IMPORTS", "1")
+    stage.install()
+    stage.remove()
+
+
+def test_the_script_imports_its_own_checkout_when_run_directly(tmp_path):
+    """Run as the eval workflows run it: a plain script, outside pytest."""
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("PYTHONPATH", "GAIA_ALLOW_EXTERNAL_IMPORTS")
+    }
+    env["GAIA_HOME"] = str(tmp_path / "category-home")
+    for var in ("HOME", "USERPROFILE"):
+        env[var] = str(tmp_path / "user")
+    script = STUB_DIR / "stage_mcp_stub.py"
+    for action in ("install", "remove"):
+        done = subprocess.run(
+            [sys.executable, str(script), action],
+            env=env,
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+        assert done.returncode == 0, done.stderr
+    assert (tmp_path / "category-home" / "mcp_servers.json").is_file()
