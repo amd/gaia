@@ -267,7 +267,7 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "state", ["loading", "ready", "unconfirmed", "error", "preview"]
+    "state", ["loading", "ready", "delayed", "unconfirmed", "error", "preview"]
 )
 def test_grid_click_observes_without_replaying(monkeypatch, state):
     from unittest.mock import Mock
@@ -294,6 +294,16 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         document_empty=False, flight_search=None, calendar_pending=state == "loading"
     )
     session.controls.calendar = {"visible_pairs": 49} if state == "ready" else None
+    sleep = Mock()
+    monkeypatch.setattr(app_worker.time, "sleep", sleep)
+    if state == "delayed":
+        session.controls.calendar_pending = True
+
+        def paint_prices(delay):
+            session.controls.calendar_pending = False
+            session.controls.calendar = {"visible_pairs": 48}
+
+        sleep.side_effect = paint_prices
     address = "app:managedchrome"
     if state == "preview":
         pc.act.return_value = {
@@ -329,9 +339,15 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
     elif state == "error":
         assert "Window closed" in result["observation_error"]
     elif state == "ready":
+        sleep.assert_not_called()
         assert result["calendar"]["visible_pairs"] == 49
         assert "calendar_status" not in result
+    elif state == "delayed":
+        assert pc.find.call_count == 2
+        assert result["calendar"]["visible_pairs"] == 48
+        assert "calendar_status" not in result
     else:
+        assert pc.find.call_count == 3
         assert result["results"][0]["address"] in session.listed
         assert result["calendar_status"] == "loading"
 

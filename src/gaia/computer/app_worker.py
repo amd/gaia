@@ -60,7 +60,7 @@ class AppSession:
                     "Chrome opened but Windows could not bring it to the front."
                 )
 
-    def dispatch(self, request, approval):
+    def dispatch(self, request, approval, *, settle_grid=False):
         op = request.get("operation")
         query = request.get("query", "")
         offset = request.get("offset", 0)
@@ -214,6 +214,7 @@ class AppSession:
                 managed = owner == "managedchrome"
                 # Retry only reads while a newly opened document is populating.
                 deadline = time.monotonic() + (2.5 if managed and not offset else 0)
+                grid_delays = iter((0.4, 0.65) if settle_grid else ())
                 while True:
                     try:
                         page = self.pc.find(
@@ -265,6 +266,12 @@ class AppSession:
                         ):
                             page["flight_search"] = self.controls.flight_search
                         if managed and self.controls.calendar_pending:
+                            # Keep the requested dates in view while the last
+                            # prices paint. Never repeat the physical click.
+                            delay = next(grid_delays, None)
+                            if delay and time.monotonic() + delay < deadline:
+                                time.sleep(delay)
+                                continue
                             navigation = {
                                 "cancel",
                                 "scroll right",
@@ -417,8 +424,7 @@ class AppSession:
                 or result.get("applied") is False
             )
         ):
-            # A person sees the arrows and prices together. Take one fresh read
-            # after the click's wait, without authorizing another mouse action.
+            # Observe the grid and its arrows together before offering a scroll.
             selecting = result.get("applied") is False
             try:
                 page = self.dispatch(
@@ -428,6 +434,7 @@ class AppSession:
                         "query": "OK" if selecting else "Scroll",
                     },
                     approval,
+                    settle_grid=not selecting,
                 )
             except ComputerError as exc:
                 result["observation_error"] = str(exc)
