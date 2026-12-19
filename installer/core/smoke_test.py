@@ -101,6 +101,8 @@ COMPUTER_COM_CHECK = """
 import comtypes.client
 module = comtypes.client.GetModule("UIAutomationCore.dll")
 assert module.__name__ == "comtypes.gen.UIAutomationClient", module.__name__
+accessibility = comtypes.client.GetModule("oleacc.dll")
+assert accessibility.__name__ == "comtypes.gen.Accessibility", accessibility.__name__
 """
 
 #: Run by the frozen gaia: every command its own parser registers, hidden ones

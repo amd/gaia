@@ -9,7 +9,7 @@ import secrets
 import sys
 
 from gaia.computer.errors import ComputerError, Refused
-from gaia.computer.gate import Gate, PersonApproval
+from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
@@ -81,11 +81,20 @@ class AppSession:
                     raise Refused(
                         "The requested window could not be isolated. Check the app."
                     )
+                tier = gate.tier(owner)
+                if tier == TIER_VIEW:
+                    page["access"] = (
+                        "View only. Use browser tools to interact with pages."
+                    )
                 for row in page["results"]:
                     raw = row["address"]
                     label = " ".join(row.get("name", "").split())[:64]
                     ref = f"{label} [{secrets.token_hex(6)}]"
                     actions = row.get("actions", [])
+                    if tier == TIER_VIEW:
+                        actions = row["actions"] = []
+                    elif tier == TIER_CLICK:
+                        actions = row["actions"] = [a for a in actions if a != "type"]
                     state = (
                         row.get("properties", {}).get("value")
                         if "toggle" in actions

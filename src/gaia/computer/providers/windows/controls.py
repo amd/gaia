@@ -260,9 +260,19 @@ class Identity:
 
     @property
     def actions(self) -> List[str]:
-        return actions_for(
+        actions = actions_for(
             self.patterns, read_only=self.read_only, focusable=self.focusable
         )
+        # Keep Invoke preferred, but let users explicitly request a mouse click.
+        if (
+            self.control_type == BUTTON
+            and self.patterns == {INVOKE}
+            and self.name.strip()
+            and not self.is_password
+            and action_risk(self, "click") is Risk.REVERSIBLE
+        ):
+            actions.insert(1, "click")
+        return actions
 
     def centre(self) -> Tuple[int, int]:
         left, top, right, bottom = self.rect
@@ -1073,6 +1083,54 @@ class _Win32:
             )
 
 
+def _msaa_button_matches(target, role, name, location, root, hwnd):
+    """Require agreement between UIA and the independent MSAA hit test."""
+    left, top, width, height = location
+    return (
+        target.control_type == BUTTON
+        and bool(target.name.strip())
+        and role == 0x2B  # ROLE_SYSTEM_PUSHBUTTON
+        and name == target.name
+        and width > 0
+        and height > 0
+        and (left, top, left + width, top + height) == target.rect
+        and bool(hwnd)
+        and root == hwnd
+    )
+
+
+def _msaa_button_at(target, hwnd):
+    import ctypes
+    from ctypes import wintypes
+
+    import comtypes.client
+    from comtypes.automation import VARIANT
+
+    accessibility = comtypes.client.GetModule("oleacc.dll")
+    oleacc = ctypes.windll.oleacc
+    point = wintypes.POINT(*target.centre())
+    obj = ctypes.POINTER(accessibility.IAccessible)()
+    child = VARIANT()
+    if (
+        oleacc.AccessibleObjectFromPoint(point, ctypes.byref(obj), ctypes.byref(child))
+        or not obj
+    ):
+        return False
+    window = wintypes.HWND()
+    if oleacc.WindowFromAccessibleObject(obj, ctypes.byref(window)) or not window.value:
+        return False
+    root = ctypes.windll.user32.GetAncestor(window, 2)
+    index = child.value
+    return _msaa_button_matches(
+        target,
+        obj.accRole[index],
+        obj.accName[index],
+        obj.accLocation(index),
+        root,
+        hwnd,
+    )
+
+
 class _Uia:
     """UI Automation objects, created on and used only from the COM thread."""
 
@@ -1841,6 +1899,18 @@ class ControlProvider(Provider):
                 )
             x, y = found.centre()
             hit = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
+            # Some Windows hosts return the desktop for every point. Never
+            # override a different control or a real obstruction reported by UIA.
+            if (
+                hit
+                and found.control_type == BUTTON
+                and ui.auto.CompareElements(hit, ui.auto.GetRootElement())
+            ):
+                if _msaa_button_at(found, hwnd):
+                    return x, y, state
+                raise ComputerError(
+                    "Could not verify the button under the pointer. Did not click."
+                )
             walker = ui.auto.ControlViewWalker
             for _ in range(8):
                 if not hit:  # a NULL element pointer past the root
@@ -1867,6 +1937,13 @@ class ControlProvider(Provider):
             check()
             x, y, _ = self._com(aim)
             self._pointer.show(x, y, marker)
+            # Preview the target, then repeat the hit test before injecting input.
+            time.sleep(0.18)
+            check()
+            if self._com(aim)[:2] != (x, y):
+                raise ComputerError(
+                    "The control moved during the preview. Did not click."
+                )
             check()
         win.click(x, y, hwnd)
         return self._confirm(hwnd, gen, n, ident, "click", "", before, "")

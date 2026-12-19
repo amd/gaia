@@ -398,5 +398,6 @@ def test_smoke_checks_computer_use_without_changing_the_saved_level():
     assert smoke.never_started(["computer-use", "disable"])
     assert smoke.never_started(["computer-use", "status"]) is None
     assert "UIAutomationCore.dll" in smoke.COMPUTER_COM_CHECK
+    assert "oleacc.dll" in smoke.COMPUTER_COM_CHECK
     if sys.platform == "win32":
         assert "gaia.computer.providers.windows" in smoke.BUNDLED_MODULES

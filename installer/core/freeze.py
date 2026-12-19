@@ -108,7 +108,10 @@ WINDOWS_COMPUTER_REQUIRED = ["comtypes", "pycaw", "winrt.windows.media.control"]
 #: wrapper module each generates. A frozen app cannot write ``comtypes.gen``, so
 #: the build generates them first and bundles them; a test fails when a provider
 #: loads one that is not listed here.
-COMTYPES_TYPELIBS = {"UIAutomationCore.dll": "comtypes.gen.UIAutomationClient"}
+COMTYPES_TYPELIBS = {
+    "UIAutomationCore.dll": "comtypes.gen.UIAutomationClient",
+    "oleacc.dll": "comtypes.gen.Accessibility",
+}
 
 #: Imported only inside functions, so a missing one would still build.
 REQUIRED_MODULES = [

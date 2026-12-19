@@ -297,6 +297,53 @@ def test_actions_follow_patterns():
     assert "type" not in actions_for({c.VALUE}, read_only=True)
 
 
+def test_legacy_hit_test_requires_same_button_window_and_physical_bounds():
+    target = ident("Next", rect=(-140, 50, -100, 80))
+    bounds = (-140, 50, 40, 30)
+    assert c._msaa_button_matches(target, 43, "Next", bounds, 10, 10)
+    for role, name, location, root in (
+        (42, "Next", bounds, 10),
+        (43, "Other", bounds, 10),
+        (43, "Next", (-141, 50, 40, 30), 10),
+        (43, "Next", bounds, 11),
+    ):
+        assert not c._msaa_button_matches(target, role, name, location, root, 10)
+
+
+def test_optional_mouse_click_for_named_invoke_buttons():
+    assert ident("Next", focusable=True).actions == ["press", "click", "focus"]
+    for button in (
+        ident(""),
+        ident("Send"),
+        ident("Close"),
+        ident("Next", is_password=True),
+        ident("Next", c.HYPERLINK),
+        ident("Next", patterns=(c.INVOKE, c.TOGGLE)),
+    ):
+        assert "click" not in button.actions
+
+
+@pytest.mark.parametrize("interrupt", [True, False])
+def test_click_preview_aborts_before_input(monkeypatch, interrupt):
+    from unittest.mock import Mock
+
+    target = ident("Next")
+    provider = ControlProvider()
+    provider._win = Mock()
+    provider._pointer = Mock()
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(provider, "_pid_windows", lambda _: [])
+    aim = (30, 40, {})
+    provider._com = Mock(side_effect=[aim, "a", "a", aim, (31, 40, {})])
+    check = Mock(
+        side_effect=[None, ComputerError("interrupted")] if interrupt else None
+    )
+    with pytest.raises(ComputerError, match="interrupted" if interrupt else "moved"):
+        provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, check))
+    provider._pointer.show.assert_called_once_with(30, 40, 123)
+    provider._win.click.assert_not_called()
+
+
 def test_click_only_when_no_pattern_applies():
     assert actions_for(set()) == ["click"]
     for patterns in ({c.INVOKE}, {c.TOGGLE}, {c.SELECT}, {c.EXPAND}, {c.VALUE}):

@@ -158,3 +158,16 @@ def test_user_change_prevents_stale_toggle(monkeypatch):
         )
     assert providers[0].state["settings"]["night_light"] == "on"
     session.pc.close()
+
+
+def test_view_only_controls_offer_no_mutations(app, monkeypatch):
+    from gaia.computer import gate
+
+    app("open", query="Settings")
+    monkeypatch.setattr(gate, "tier_of", lambda _: gate.TIER_VIEW)
+    page = app("controls", query="night light")
+    assert "View only" in page["access"]
+    row = page["results"][0]
+    assert row["actions"] == []
+    with pytest.raises(ComputerError, match="available action"):
+        app("toggle", control=row["address"])
