@@ -11,7 +11,7 @@ import { createElement } from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AttachmentLink } from '../../components/AttachmentLink';
-import { apiFetch, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
+import { apiFetch, exportThemeZip, fetchThemeAssetBlob, sendMessageStream, uploadDocumentBlob, uploadFile, uploadMedia } from '../api';
 import { createKnowledge, deleteKnowledge, editKnowledge, streamRefusedAsPcOnly } from '../memoryApi';
 import { speak } from '../speechApi';
 
@@ -78,6 +78,18 @@ describe('every mutating request carries x-gaia-ui', () => {
         expect(uiHeaderOf(fetchMock)).toBe('1');
     });
 
+    it('loading a custom theme wallpaper asset', async () => {
+        fetchMock.mockResolvedValue(new Response('<svg/>', { status: 200 }));
+        await fetchThemeAssetBlob('oregon', 'assets/pine.svg');
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
+    it('exporting a custom theme zip', async () => {
+        fetchMock.mockResolvedValue(new Response('PK', { status: 200 }));
+        await exportThemeZip('oregon');
+        expect(uiHeaderOf(fetchMock)).toBe('1');
+    });
+
     it.each([
         ['adding a memory', () => createKnowledge({ content: 'likes tea' } as Parameters<typeof createKnowledge>[0])],
         ['editing a memory', () => editKnowledge('k1', { content: 'likes coffee' } as Parameters<typeof editKnowledge>[1])],
@@ -137,7 +149,7 @@ const SOURCES = import.meta.glob(['/src/**/*.{ts,tsx}', '!/src/**/__tests__/**',
 /** Every file that sends a request itself instead of through apiFetch, and how often. */
 const RAW_REQUESTS: Record<string, { fetch: number; xhr: number }> = {
     '/src/components/AttachmentLink.tsx': { fetch: 1, xhr: 0 },
-    '/src/services/api.ts': { fetch: 4, xhr: 1 },
+    '/src/services/api.ts': { fetch: 6, xhr: 1 },
     '/src/services/apiFetch.ts': { fetch: 1, xhr: 0 },
     '/src/services/memoryApi.ts': { fetch: 1, xhr: 0 },
     '/src/services/setupApi.ts': { fetch: 1, xhr: 0 },
