@@ -129,3 +129,34 @@ def calendar_effect(label, labels):
         if choice + ", selected" in labels:
             return {"confirmed": True, "selected": choice}
     return None
+
+
+def flight_search(rows):
+    """Read the visible route and travel dates together, from the same snapshot."""
+    route = {}
+    for item, state in rows:
+        if state.get("offscreen") or item.is_password:
+            continue
+        name = item.name
+        if item.role == "combo box":
+            match = re.fullmatch(r"Where (from|to)\? ([^\r\n]{1,64} [A-Z]{3})", name)
+            if match:
+                key, value = match.groups()
+            elif name in (
+                "Change ticket type. Round trip",
+                "Change ticket type. One way",
+            ):
+                key, value = "trip", name.split(". ", 1)[1]
+            else:
+                continue
+        elif item.role == "field" and name in ("Departure", "Return"):
+            key, value = name.lower(), state.get("value")
+            if not isinstance(value, str) or not re.fullmatch(
+                rf"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), {_DATE}", value
+            ):
+                continue
+        else:
+            continue
+        if route.setdefault(key, value) != value:
+            return None
+    return route if {"from", "to", "departure"} <= route.keys() else None

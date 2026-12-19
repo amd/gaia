@@ -171,3 +171,24 @@ def test_view_only_controls_offer_no_mutations(app, monkeypatch):
     assert row["actions"] == []
     with pytest.raises(ComputerError, match="available action"):
         app("toggle", control=row["address"])
+
+
+def test_managed_browser_discovery_is_scoped_to_this_session(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    session = AppSession(Computer(sim_providers(), gate=Gate()))
+    session.site = SimpleNamespace(hwnd=None, owns=lambda hwnd, pid: pid == 7)
+    session.controls = SimpleNamespace(win=SimpleNamespace(pid=lambda hwnd: 7))
+    request = {"operation": "find", "query": "Managed Chrome"}
+    proof = PersonApproval("test prompt")
+    try:
+        result = session.dispatch(request, proof)
+        assert result["results"][0]["actions"] == ["open"]
+        assert not result["results"][0]["running"]
+        assert not session.apps
+        session.site.hwnd = 42
+        assert session.dispatch(request, proof)["results"][0]["actions"] == ["controls"]
+        assert not session.dispatch(dict(request, offset=1), proof)["results"]
+    finally:
+        session.pc.close()

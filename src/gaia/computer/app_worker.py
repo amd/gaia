@@ -84,6 +84,30 @@ class AppSession:
                 self.apps.add(address)
                 return result
             self.apps.add(address)
+        if self.site and op == "find" and query.strip().casefold() == "managed chrome":
+            running = self.site.hwnd is not None and self.site.owns(
+                self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+            )
+            return {
+                "results": (
+                    []
+                    if offset
+                    else [
+                        {
+                            "name": "Managed Chrome",
+                            "running": running,
+                            "address": "app:managedchrome",
+                            "actions": ["controls" if running else "open"],
+                        }
+                    ]
+                ),
+                "total": 1,
+                "note": (
+                    "Use controls here."
+                    if running
+                    else "Use open with query Managed Chrome to start the dedicated window."
+                ),
+            }
         if op == "find":
             page = self.pc.find("app", query, offset=offset)
             for row in page["results"]:
@@ -130,16 +154,51 @@ class AppSession:
                         if time.monotonic() >= deadline:
                             raise
                     else:
-                        if managed and self.controls.calendar_pending:
+                        if (
+                            managed
+                            and self.controls.document_empty
+                            and "not_granted" not in page
+                        ):
                             if time.monotonic() < deadline:
+                                time.sleep(0.3)
+                                continue
+                            raise Refused(
+                                "Chrome has not exposed the page to Windows. No page controls can be read. "
+                                "Stop here and tell the user. Changing the query will not help."
+                            )
+                        if (
+                            managed
+                            and self.controls.flight_search
+                            and "not_granted" not in page
+                        ):
+                            page["flight_search"] = self.controls.flight_search
+                        if managed and self.controls.calendar_pending:
+                            navigation = {
+                                "cancel",
+                                "scroll right",
+                                "scroll left",
+                                "scroll up",
+                                "scroll down",
+                            }
+                            if (
+                                query.casefold() not in navigation
+                                and time.monotonic() < deadline
+                            ):
                                 time.sleep(0.45)
                                 continue
-                            return {
-                                "app": address,
-                                "results": [],
-                                "status": "loading",
-                                "note": "The calendar is open but prices have not loaded. Stop here and report that prices are unavailable. Do not infer prices from placeholders or flight cards.",
-                            }
+                            # Keep the dialog navigable even if the fare service stalls.
+                            page["status"] = "loading"
+                            page["note"] = (
+                                "The calendar is open but prices have not loaded. Report prices as unavailable. "
+                                "Do not infer prices from placeholders or flight cards."
+                            )
+                            page["results"] = [
+                                row
+                                for row in page["results"]
+                                if row.get("actions")
+                                and row.get("name", "").casefold() in navigation
+                            ]
+                            break
                         if (
                             managed
                             and self.controls.calendar

@@ -75,7 +75,7 @@ def test_overlay_allocates_only_edge_pixels():
 
 def test_managed_button_text_must_match_and_cover_the_hotspot():
     from types import SimpleNamespace
-    from gaia.computer.providers.windows.controls import BUTTON, _button_text_hit
+    from gaia.computer.providers.windows.controls import BUTTON, _button_child_hit
 
     button = SimpleNamespace(
         control_type=BUTTON,
@@ -84,10 +84,14 @@ def test_managed_button_text_must_match_and_cover_the_hotspot():
         centre=lambda: (1143, 790),
     )
     bounds = (1130, 781, 63, 18)
-    assert _button_text_hit(button, "Date grid", bounds)
-    assert not _button_text_hit(button, "Other", bounds)
-    assert not _button_text_hit(button, "Date grid", (1130, 781, 10, 18))
-    assert not _button_text_hit(button, "Date grid", (1077, 781, 110, 18))
+    assert _button_child_hit(button, 0x29, "Date grid", bounds)
+    assert _button_child_hit(button, 0x28, None, bounds)
+    assert not _button_child_hit(button, 0x28, "Unrelated", bounds)
+    assert not _button_child_hit(button, 0x29, None, bounds)
+    assert not _button_child_hit(button, 0x2B, None, bounds)
+    assert not _button_child_hit(button, 0x29, "Other", bounds)
+    assert not _button_child_hit(button, 0x29, "Date grid", (1130, 781, 10, 18))
+    assert not _button_child_hit(button, 0x29, "Date grid", (1077, 781, 110, 18))
 
 
 def test_calendar_click_checks_the_actual_result():
@@ -103,3 +107,32 @@ def test_calendar_click_checks_the_actual_result():
     assert calendar_effect("Date grid", ["Departure", "$58"]) is None
     assert calendar_effect(price, [price]) is None
     assert calendar_effect(price, [price + ", selected"])["selected"] == price
+
+
+def test_flight_search_reads_visible_fields_without_guessing():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows.managed_site import flight_search
+
+    def row(name, value=None, hidden=False):
+        return SimpleNamespace(
+            role="field" if value else "combo box", name=name, is_password=False
+        ), {"value": value, "offscreen": hidden}
+
+    fields = [
+        row("Where from? Seattle SEA"),
+        row("Where to? Las Vegas LAS"),
+        row("Change ticket type. Round trip"),
+        row("Departure", "Fri, Jan 22"),
+        row("Return", "Thu, Jan 28"),
+        row("Return", "Mon, Jan 25", hidden=True),
+    ]
+    assert flight_search(fields) == {
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "trip": "Round trip",
+        "departure": "Fri, Jan 22",
+        "return": "Thu, Jan 28",
+    }
+    assert flight_search(fields[1:]) is None
+    assert flight_search(fields + [row("Where to? Portland PDX")]) is None
+    assert flight_search(fields[:3] + [row("Departure", "Loading")]) is None

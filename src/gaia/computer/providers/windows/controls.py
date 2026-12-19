@@ -1150,15 +1150,15 @@ def _grid_hit(target, bounds, buttons):
     return len(matches) == 1 and matches[0] == target
 
 
-def _button_text_hit(target, name, bounds):
-    """Only accept a matching text leaf inside the target at its hotspot."""
+def _button_child_hit(target, role, name, bounds):
+    """Accept matching text or a decorative icon only within the intended button."""
     left, top, width, height = bounds
     x, y = target.centre()
     l, t, r, b = target.rect
     return (
         target.control_type == BUTTON
-        and name == target.name
-        and bool(name.strip())
+        and bool(target.name.strip())
+        and ((role == 0x29 and name == target.name) or (role == 0x28 and not name))
         and l <= left <= x < left + width <= r
         and t <= top <= y < top + height <= b
     )
@@ -1186,10 +1186,12 @@ def _msaa_button_at(target, hwnd, managed_ui=None):
         return False
     root = ctypes.windll.user32.GetAncestor(window, 2)
     index = child.value
-    if managed_ui is not None and root == hwnd and obj.accRole[index] == 0x29:
-        # Chrome returns ROLE_SYSTEM_STATICTEXT for a button's inline label.
+    if managed_ui is not None and root == hwnd and obj.accRole[index] in (0x28, 0x29):
+        # Chrome may hit a button's child GRAPHIC or STATICTEXT.
         # Check the immediate parent as strictly as a direct button hit.
-        if not _button_text_hit(target, obj.accName[index], obj.accLocation(index)):
+        if not _button_child_hit(
+            target, obj.accRole[index], obj.accName[index], obj.accLocation(index)
+        ):
             return False
         if not index:
             parent = obj.accParent
@@ -1461,6 +1463,8 @@ class ControlProvider(Provider):
         self.managed_site = None
         self.calendar = None
         self.calendar_pending = False
+        self.document_empty = False
+        self.flight_search = None
         self._pointer = TargetPointer()
         self._outline = WindowOutline()
         self._self_elevated: Optional[bool] = None
@@ -1610,6 +1614,8 @@ class ControlProvider(Provider):
         windows = [self._window_info(h) for h in win.top_windows()]
         self.calendar = None
         self.calendar_pending = False
+        self.document_empty = False
+        self.flight_search = None
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
             windows = [
                 w
@@ -1672,8 +1678,11 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows.managed_site import (
                 calendar_prices,
                 pending_calendar,
+                flight_search,
             )
 
+            self.document_empty = not rows
+            self.flight_search = flight_search((item, props) for _, item, props in rows)
             self.calendar_pending = pending_calendar(
                 [ident.name for _, ident, _ in rows]
             )
