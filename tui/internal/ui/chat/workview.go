@@ -202,6 +202,13 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 			if i == live {
 				continue
 			}
+			// A date lookup and a listing read can report the same loaded
+			// search. Keep both calls in details, with one outcome when folded.
+			if !expanded && it.Tool == "pc_app" && it.Call.Category == "desktop-read" &&
+				it.Done && it.Detail == "Flight results loaded" &&
+				(it.Call.Derived == "Read Chrome" || it.Call.Derived == "Check flight results") {
+				it.Call.Derived = it.Detail
+			}
 			head, src := headline(it)
 			if n := len(out); n > 0 && canJoin(out[n-1], it, head, src) {
 				out[n-1].items = append(out[n-1].items, it)
@@ -268,6 +275,9 @@ func entryText(e workEntry) string {
 	if n > 1 {
 		text := e.text
 		if e.src == headDerived {
+			if e.items[0].Tool == "pc_app" && text == "Flight results loaded" {
+				return text
+			}
 			if s := groupSummary(categoryOfItem(e.items[0]), n, e.items); s != "" {
 				return s
 			}
@@ -530,15 +540,18 @@ func (m ChatModel) renderActExpanded(e workEntry, recovered bool, width int) []s
 		if label == "" {
 			label = clean(it.Content)
 		}
-		meta := timing(it, true)
-		if a := clean(it.Approval); a != "" {
-			meta += " · " + a
-		}
 		// A single call is already named by its bullet; say only what is new.
-		if len(e.items) == 1 && label == e.text {
+		single := len(e.items) == 1 && label == e.text
+		meta := timing(it, !single)
+		if single {
 			label = ""
-			meta = strings.TrimPrefix(strings.TrimSpace(strings.TrimPrefix(meta, " ·")), "(")
-			meta = strings.TrimSuffix(meta, ")")
+			meta = strings.TrimSuffix(strings.TrimPrefix(meta, " ("), ")")
+		}
+		if a := clean(it.Approval); a != "" {
+			if label != "" || meta != "" {
+				meta += " · "
+			}
+			meta += a
 		}
 		if row := strings.TrimSpace(label + meta); row != "" {
 			lines = append(lines, "    "+detailStyle.Render(glyphDetail+" "+truncateRunes(row, width-4)))

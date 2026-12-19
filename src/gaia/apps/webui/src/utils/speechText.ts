@@ -105,10 +105,15 @@ export function speechPieces(markdown: string, max = 1000): string[] {
         .split(/(?<=[.!?…؟])\s+|\n+/)
         .flatMap((s, i) => cutLong(s, Math.min(i === 0 ? FIRST_PIECE_CHARS : PIECE_CHARS, max)));
     const pieces: string[] = [];
+    // Start playback at a sentence boundary while the next request runs.
+    // Keep enough speech buffered for prefetch, especially on longer replies.
+    const firstTarget = Math.max(60, Math.ceil(text.length / 4));
     let current = '';
     for (const sentence of sentences) {
         const limit = Math.min(pieces.length === 0 ? FIRST_PIECE_CHARS : PIECE_CHARS, max);
-        if (current && current.length + 1 + sentence.length > limit) {
+        const startPlayback = pieces.length === 0 && text.length > FIRST_PIECE_CHARS
+            && current.length >= firstTarget && /[.!?…؟]$/.test(current);
+        if (current && (startPlayback || current.length + 1 + sentence.length > limit)) {
             pieces.push(current);
             current = sentence;
         } else {

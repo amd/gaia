@@ -359,6 +359,13 @@ func Pieces(markdown string, max int) []string {
 		sentences = append(sentences, cutLong(s, min(limit, max))...)
 	}
 	var pieces []string
+	// Let a complete opening sentence play while prefetching the rest.
+	// Mirror the Agent UI's minimum buffer and scale it for longer replies.
+	length := runeLen(text)
+	firstTarget := (length + 3) / 4
+	if firstTarget < 60 {
+		firstTarget = 60
+	}
 	current := ""
 	for _, sentence := range sentences {
 		limit := PieceChars
@@ -366,8 +373,10 @@ func Pieces(markdown string, max int) []string {
 			limit = FirstPieceChars
 		}
 		limit = min(limit, max)
+		startPlayback := len(pieces) == 0 && length > FirstPieceChars &&
+			runeLen(current) >= firstTarget && strings.TrimRight(current, sentenceMarks) != current
 		switch {
-		case current != "" && runeLen(current)+1+runeLen(sentence) > limit:
+		case current != "" && (startPlayback || runeLen(current)+1+runeLen(sentence) > limit):
 			pieces = append(pieces, current)
 			current = sentence
 		case current != "":

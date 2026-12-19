@@ -269,6 +269,15 @@
    "pieces": []
   },
   {
+   "id": "start speaking a fare comparison before synthesizing the remaining details",
+   "markdown": "Among the visible listings, Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. Both round-trip listings return Jan 28. The Cheapest tab advertised a lower fare I couldn't verify.",
+   "max": 1000,
+   "pieces": [
+    "Among the visible listings, Friday, January 22 is 53 dollars cheaper.",
+    "It's 58 dollars versus 111 dollars for Saturday, January 23. Both round-trip listings return January 28. The Cheapest tab advertised a lower fare I couldn't verify."
+   ]
+  },
+  {
    "id": "short first piece then longer ones",
    "markdown": "This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply. This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply.",
    "max": 1000,

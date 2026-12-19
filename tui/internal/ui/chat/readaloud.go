@@ -151,7 +151,6 @@ func (m ChatModel) runReadAloudCommand(arg string) (tea.Model, tea.Cmd) {
 		if len(pieces) == 0 {
 			return m.statusNote("The last reply is all code, so there is nothing to read aloud."), nil
 		}
-		m = m.statusNote("Reading the last reply aloud. /read-aloud again stops it.")
 		return m.startReadAloud(pieces)
 	}
 	return m.errorNote(fmt.Sprintf("%q is not a /read-aloud option. /read-aloud reads the last reply "+

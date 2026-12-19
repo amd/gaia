@@ -4,9 +4,23 @@ package chat
 
 import (
 	"encoding/json"
-	"github.com/amd/gaia/tui/internal/event"
+	"strings"
 	"testing"
+	"time"
+
+	"github.com/amd/gaia/tui/internal/event"
 )
+
+func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
+	start := time.Now()
+	item := ActivityItem{Tool: "pc_app", Content: "Open Google Flights", Done: true,
+		At: start, End: start.Add(8 * time.Second), Approval: "approved"}
+	entry := workEntry{kind: "act", text: item.Content, items: []ActivityItem{item}}
+	lines := (ChatModel{}).renderActExpanded(entry, false, 100)
+	if len(lines) != 1 || !strings.Contains(lines[0], "approved") || strings.Contains(lines[0], "8.0s") || strings.Contains(lines[0], ")") {
+		t.Fatalf("unexpected approval detail: %v", lines)
+	}
+}
 
 func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
@@ -55,6 +69,23 @@ func TestDesktopWorkLog(t *testing.T) {
 		return ActivityItem{Kind: "tool", Tool: "pc_app", Content: content, Call: call, Done: true}
 	}
 	read := item("controls", "app:managedchrome")
+	listing := read
+	listing.Call.Derived = "Check flight results"
+	listing.Detail = "Flight results loaded"
+	otherRead := read
+	otherRead.Detail = listing.Detail
+	log := []ActivityItem{listing, otherRead}
+	folded := buildEntries(log, false, true)
+	if len(folded) != 1 || len(folded[0].items) != 2 || entryText(folded[0]) != listing.Detail {
+		t.Fatalf("repeated flight results did not collapse: %+v", folded)
+	}
+	if len(buildEntries(log, true, true)) != 2 {
+		t.Fatal("expanded view lost distinct Chrome reads")
+	}
+	log[1].Detail = "Flight results didn't load"
+	if len(buildEntries(log, false, true)) != 2 {
+		t.Fatal("a search error was folded into an earlier success")
+	}
 	if item("refresh", "app:managedchrome").Content != "Refresh Google Flights" {
 		t.Fatal("missing flight refresh narration")
 	}
