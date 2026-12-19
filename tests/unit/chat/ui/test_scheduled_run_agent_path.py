@@ -141,6 +141,26 @@ def test_a_desktop_install_relays_the_scheduled_prompt_to_the_sidecar(
     assert body["memory"] == ("on" if memory_on else "off")
 
 
+def test_scheduled_desktop_is_a_one_shot_grant(monkeypatch, sidecar_flagship, db):
+    proxy, _ = _sidecar_answers(monkeypatch, [_final("checked")])
+    proxy.capabilities = lambda: {"scheduled_desktop": True}
+    assert (
+        server._run_scheduled_prompt(db, "Check fares", allow_desktop=True) == "checked"
+    )
+    assert server._run_scheduled_prompt(db, "Other task") == "checked"
+    granted, other = proxy.bodies
+    assert granted["scheduled_desktop"] is True
+    assert granted["can_answer_questions"] is False
+    assert granted["max_steps"] == server._SCHEDULED_DESKTOP_MAX_STEPS
+    assert other["max_steps"] == server._SCHEDULED_MAX_STEPS
+    assert not {"session_id", "skip_permissions", "full_access"}.intersection(granted)
+    assert "scheduled_desktop" not in other
+    proxy.capabilities = lambda: {}
+    with pytest.raises(RuntimeError, match="gaiacpp"):
+        server._run_scheduled_prompt(db, "Check fares", allow_desktop=True)
+    assert len(proxy.bodies) == 2
+
+
 def test_a_relayed_scheduled_run_uses_the_model_the_user_picked(
     monkeypatch, sidecar_flagship, db
 ):

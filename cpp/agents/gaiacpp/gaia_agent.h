@@ -83,6 +83,7 @@ public:
         // itself refuses while the user has computer use switched off.
         bool computerUse = false;
         bool interactiveApps = false;  // desktop or TUI with a human approval channel
+        bool scheduledDesktop = false;  // explicit grant on a single scheduled run
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;
         // Read on every call, so a chat can flip them mid-turn. Unset = on.

@@ -1298,6 +1298,7 @@ export interface CpuUsage {
  * Request to create a new scheduled task.
  */
 export interface CreateScheduleRequest {
+  allow_desktop?: boolean;
   /**
    * Interval string, e.g. 'every 6h', 'every 30m', 'daily'
    */
@@ -1704,6 +1705,7 @@ export interface DownloadProgress {
  * Request to change when a scheduled task runs and what it asks.
  */
 export interface EditScheduleRequest {
+  allow_desktop?: boolean;
   /**
    * New schedule, in the words the create form accepts
    */
@@ -3557,6 +3559,7 @@ export interface ScheduleListResponse {
  * A scheduled task.
  */
 export interface ScheduleResponse {
+  allow_desktop?: boolean;
   created_at?: string | null;
   description: string;
   description_parts: ScheduleDescription;

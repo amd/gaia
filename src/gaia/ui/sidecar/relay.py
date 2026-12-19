@@ -1008,6 +1008,7 @@ def relay_query(
     max_steps: Optional[int] = None,
     read_timeout: float = 300.0,
     full_access: Optional[bool] = None,
+    scheduled_desktop: bool = False,
     workspace_folders: Optional[List[str]] = None,
     profile: RelayProfile = GAIA_PROFILE,
     session_id: Optional[str] = None,
@@ -1147,6 +1148,13 @@ def relay_query(
         "context": context,
         "can_answer_questions": True,
     }
+    if scheduled_desktop:
+        if session_id or not handler.background_mode or full_access:
+            raise ValueError("Desktop schedules require a fresh background run.")
+        if proxy.capabilities().get("scheduled_desktop") is not True:
+            raise RuntimeError("Update gaiacpp to use desktop control in schedules.")
+        body["scheduled_desktop"] = True
+        body["can_answer_questions"] = False
     if model_id:
         body["model"] = model_id
     if max_steps is not None:

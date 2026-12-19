@@ -385,6 +385,7 @@ struct Session {
     bool noWeb = false;
     bool noSkills = false;
     bool fullAccess = false;
+    bool scheduledDesktop = false;
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
     std::vector<std::string> roleWithheld;  // what the settings file's disallowedTools took from this agent
@@ -983,6 +984,7 @@ private:
         o.visionOff = opts_.noVision;
         o.computerUse = opts_.computerUse;
         o.interactiveApps = true;
+        o.scheduledDesktop = s.temporary && s.scheduledDesktop;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
         o.memoryOff = s.memoryOff;
@@ -1185,6 +1187,8 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
+        if (run->unattended && s.temporary && s.scheduledDesktop && tool == "pc_app")
+            return ToolConfirmResult::ALLOW_ONCE;
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
@@ -1725,6 +1729,7 @@ private:
     }
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
+                                         {"scheduled_desktop", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
@@ -2006,6 +2011,10 @@ private:
         const bool noSkills = flagField(body, "no_skills");
         const bool skipPermissions = flagField(body, "skip_permissions");
         const bool fullAccess = flagField(body, "full_access");
+        const bool scheduledDesktop = flagField(body, "scheduled_desktop");
+        if (scheduledDesktop && (!sid.empty() || fullAccess || skipPermissions ||
+                                 !body.contains("can_answer_questions") || body.at("can_answer_questions") != false))
+            throw BadRequest(422, "scheduled_desktop requires an unattended one-shot run without permission overrides.");
         {
             std::vector<std::string> sent;
             if (!disallowed.empty()) sent.push_back("disallowed_tools");
@@ -2081,6 +2090,7 @@ private:
             s->noWeb = noWeb;
             s->noSkills = noSkills;
             s->fullAccess = fullAccess;
+            s->scheduledDesktop = scheduledDesktop;
             s->disallowedTools = disallowed;
             s->allowedTools = allowedTools;
             s->bypass = fullAccess;

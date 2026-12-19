@@ -3341,6 +3341,11 @@
   "CreateScheduleRequest": {
     "description": "Request to create a new scheduled task.",
     "properties": {
+      "allow_desktop": {
+        "default": false,
+        "title": "Allow Desktop",
+        "type": "boolean"
+      },
       "interval": {
         "description": "Interval string, e.g. 'every 6h', 'every 30m', 'daily'",
         "title": "Interval",
@@ -4862,6 +4867,11 @@
   "EditScheduleRequest": {
     "description": "Request to change when a scheduled task runs and what it asks.",
     "properties": {
+      "allow_desktop": {
+        "default": false,
+        "title": "Allow Desktop",
+        "type": "boolean"
+      },
       "interval": {
         "description": "New schedule, in the words the create form accepts",
         "title": "Interval",
@@ -13134,6 +13144,11 @@
   "ScheduleResponse": {
     "description": "A scheduled task.",
     "properties": {
+      "allow_desktop": {
+        "default": false,
+        "title": "Allow Desktop",
+        "type": "boolean"
+      },
       "created_at": {
         "anyOf": [
           {

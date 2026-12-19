@@ -2762,6 +2762,31 @@ TEST_F(GaiacppSidecar, AChatThatSaysItCantAnswerIsRefusedInServiceWords) {
     EXPECT_FALSE(fs::exists(target));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopGrantCoversOnlyDesktopAndOnlyOneRun) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
+                                         {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));
+    json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true}, {"surface", "agent_ui"},
+                  {"model", "Qwen4-35B-A3B-GGUF"}, {"allowed_paths", json::array({work_.string()})}};
+    const auto find = nativeToolReply("pc_app", {{"operation", "find"}, {"query", "running"}});
+    mock().pushResponse(find);
+    const auto target = work_ / "other-tool.txt";
+    mock().pushResponse(nativeToolReply("file_write", writeArgs(target, "x")));
+    Turn approved(port_, queryBody("scheduled-desktop", "List running apps and save a file.", flags));
+    ASSERT_TRUE(approved.waitDone(seconds(20))) << approved.describe();
+    const auto result = approved.waitType("final");
+    ASSERT_TRUE(result) << approved.describe();
+    EXPECT_NE(result->value("answer", "").find("Writing file"), std::string::npos) << approved.describe();
+    EXPECT_FALSE(fs::exists(target));
+    flags.erase("scheduled_desktop");
+    mock().pushResponse(find);
+    Turn ordinary(port_, queryBody("ordinary-schedule", "List running apps.", flags));
+    ASSERT_TRUE(ordinary.waitDone(seconds(20))) << ordinary.describe();
+    const auto denied = ordinary.waitType("final");
+    ASSERT_TRUE(denied) << ordinary.describe();
+    EXPECT_TRUE(denied->value("failed", false)) << ordinary.describe();
+    EXPECT_NE(denied->value("answer", "").find("unattended"), std::string::npos) << ordinary.describe();
+}
+
 TEST_F(GaiacppSidecar, AnAgentUiUnattendedRunExplainsApprovalInPlainWords) {
     const fs::path target = work_ / "unapproved.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));

@@ -862,6 +862,7 @@ export interface ScheduleDescription {
 
 /** A recurring scheduled task. */
 export interface Schedule {
+    allow_desktop?: boolean;
     id: string;
     name: string;
     interval_seconds: number;

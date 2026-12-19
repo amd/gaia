@@ -67,7 +67,7 @@ describe('Editing a schedule', () => {
         fireEvent.change(screen.getByLabelText('What GAIA does'), { target: { value: 'Brief me on today' } });
         fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
 
-        await waitFor(() => expect(mockedApi.editSchedule).toHaveBeenCalledWith('Morning brief', 'weekdays at 9am', 'Brief me on today'));
+        await waitFor(() => expect(mockedApi.editSchedule).toHaveBeenCalledWith('Morning brief', 'weekdays at 9am', 'Brief me on today', false));
         expect(mockedApi.createSchedule).not.toHaveBeenCalled();
         await waitFor(() => expect(screen.queryByRole('heading', { name: /Editing/ })).toBeNull());
         expect(await screen.findByText('Brief me on today')).toBeInTheDocument();

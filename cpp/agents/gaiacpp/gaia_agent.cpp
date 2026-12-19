@@ -834,7 +834,8 @@ void GaiaAgent::registerTools() {
         auto worker = std::make_shared<Worker>();
         app.callback = [this, worker](const json& args) -> json {
             std::lock_guard<std::mutex> lock(worker->lock);
-            if (isCancelled() || (unattendedCheck_ && unattendedCheck_()) || !computerUseFitsModel())
+            if (isCancelled() || (!options_.scheduledDesktop && unattendedCheck_ && unattendedCheck_()) ||
+                !computerUseFitsModel())
                 return {{"status", "error"}, {"error", "Desktop control requires an active interactive chat."}};
             auto& pipe = worker->pipe;
             if (!pipe || !pipe->isConnected()) {
