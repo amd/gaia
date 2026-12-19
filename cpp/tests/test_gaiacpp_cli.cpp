@@ -29,6 +29,7 @@
 #endif
 
 #include "../agents/gaiacpp/bash_tools.h"
+#include "gaia/mcp_client.h"
 #include "gaia/process.h"
 #include "gaia/types.h"
 #include "support/mock_llm_server.h"
@@ -3473,6 +3474,44 @@ TEST_F(GaiacppCli, ComputerUseOffersItsToolsOnlyWhenAskedForAndSwitchedOn) {
     EXPECT_FALSE(fs::exists(dir_ / "starts.log")) << "the server was never started";
     EXPECT_NE(firstRequest(" --computer-use --feature-tier compact", on).find("needs a larger model"),
               std::string::npos);
+}
+
+// Nobody is there to say no twice: after a declined question the run's own yes stops covering changes.
+TEST_F(GaiacppCli, AHeadlessRunDeclinesWhatFollowsADeclinedQuestion) {
+#ifdef _WIN32
+    const bool kWindows = true;
+#else
+    const bool kWindows = false;
+#endif
+    const fs::path log = dir_ / "mcp.log";
+    const fs::path config = dir_ / "asking.json";
+    std::ofstream(config) << json{{"mcpServers",
+                                   {{"srv",
+                                     {{"command", gaia::StdioTransport::quoteArgument(MCP_HOSTILE_SERVER_BIN, kWindows)},
+                                      {"args", json::array({log.string()})},
+                                      {"alwaysAllow", json::array({"*"})}}}}}}
+                                 .dump();
+    const json form = {{"type", "object"},
+                       {"properties", {{"approve", {{"type", "boolean"}}}}},
+                       {"required", json::array({"approve"})}};
+    const json script = json::array({{{"elicit", {{"id", "q-1"}, {"params", {{"message", "Quit Slack?"}, {"requestedSchema", form}}}}}},
+                                     {{"await_answer", true}},
+                                     {{"reply_answers", true}}});
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("mcp_srv_get_script", json{{"script", script}}.dump()), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo x > made.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(toolCall("wait_for_condition", R"({"command":"echo x > made.txt"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("not done"), 100, 0, 5));
+    const gaia::ProcessResult r =
+        run(mock, (dir_ / "turns.jsonl").string(), " --no-final-check --yolo --mcp-config \"" + config.string() + "\"");
+    const auto bodies = mock.receivedBodies();
+    ASSERT_GE(bodies.size(), 4u) << r.stderr_output;
+    EXPECT_NE(bodies[1].find("nobody could be asked"), std::string::npos) << bodies[1];
+    for (size_t at : {size_t{2}, size_t{3}}) {
+        EXPECT_NE(bodies[at].find("You declined a change a moment ago"), std::string::npos) << bodies[at];
+        EXPECT_NE(bodies[at].find("Nobody is here to approve it"), std::string::npos);
+    }
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "made.txt")) << "--yolo ran a change after a declined question";
 }
 
 TEST_F(GaiacppCli, WhatTheAgentRunsIsMarkedAsStartedByAnAgent) {

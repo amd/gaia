@@ -360,7 +360,7 @@ async def test_consequential_call_refused_when_user_says_no(mode, asker):
             "pc_act", {"address": "app:slack", "action": "quit"}
         )
     assert result.is_error
-    assert "did not approve" in result.content[0].text
+    assert "said no to this change" in result.content[0].text
     assert len(asker.asked) == 1
     assert _running(computer, "slack") is True
 
@@ -513,10 +513,10 @@ def test_nonces_do_not_cross_server_processes():
 def test_declined_round_trip_is_refused():
     server, _, _ = _server(Level.SYSTEM)
     no = {"confirm": ElicitResult(action="decline")}
-    with pytest.raises(ToolError, match="did not approve"):
+    with pytest.raises(ToolError, match="said no to this change"):
         _round(server, QUIT, _issued(server), no)
     unticked = {"confirm": ElicitResult(action="accept", content={"approve": False})}
-    with pytest.raises(ToolError, match="did not approve"):
+    with pytest.raises(ToolError, match="said no to this change"):
         _round(server, QUIT, _issued(server), unticked)
 
 

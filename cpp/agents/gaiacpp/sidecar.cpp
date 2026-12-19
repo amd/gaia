@@ -1172,7 +1172,9 @@ private:
         }
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
         const std::string shownTool = visible(tool, Shown::Name);
-        if (s.bypass.load() && !needsPersonToApprove(tool)) {
+        // After a no to a server's question, no switch answers for the person.
+        const bool personOnly = s.agent && s.agent->toolRegistry().askingPersonOnly();
+        if (s.bypass.load() && !needsPersonToApprove(tool) && !personOnly) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1187,7 +1189,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && !personOnly) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {

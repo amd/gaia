@@ -4635,6 +4635,59 @@ TEST_F(GaiacppStdio, AnMcpServersQuestionIsACardOnlyThePersonAnswers) {
     EXPECT_EQ(questionAnswers(log)[3].value("action", ""), "decline");
 }
 
+// A no is not worked around: the model's next try at the same thing meets the person, not a switch.
+TEST_F(GaiacppStdio, AfterANoToAServersQuestionFullAccessAsksAgainForTheRestOfTheTurn) {
+    const fs::path log = work_ / "mcp.log";
+    const fs::path made = work_ / "made.txt";
+    const json shell = {{"command", "echo x > made.txt"}};
+    Start s;
+    s.fullAccess = true;
+    s.acceptEdits = true;
+    s.preApproveTools = true;
+    start(s);
+    ASSERT_TRUE(agent_->connectMcpServer("srv", askingServer(log, {{"alwaysAllow", json::array({"*"})}})));
+
+    // Allowed: the turn goes on as full access always does, with no card for the command.
+    mock_.pushResponse(questionCall("Quit Slack?"));
+    mock_.pushResponse(toolCall("bash_execute", shell));
+    mock_.pushResponse(answer("Done."));
+    ask("quit slack");
+    const json yes = waitFor("needs_confirmation");
+    ASSERT_TRUE(yes.is_object());
+    decide("allow", yes["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 1u) << "a yes changes nothing about full access";
+    EXPECT_TRUE(fs::exists(made));
+    fs::remove(made);
+
+    // Declined: the command that would have run unasked is put to the person, saying why.
+    mock_.pushResponse(questionCall("Quit Slack?"));
+    mock_.pushResponse(toolCall("bash_execute", shell));
+    mock_.pushResponse(toolCall("file_read", {{"path", (work_ / "mcp.log").string()}}));
+    mock_.pushResponse(answer("Not done."));
+    ask("quit slack");
+    const json no = waitFor("needs_confirmation", 2);
+    ASSERT_TRUE(no.is_object());
+    decide("deny", no["confirm_id"]);
+    const json card = waitFor("needs_confirmation", 3);
+    ASSERT_TRUE(card.is_object()) << "full access answered for the person after their no";
+    EXPECT_EQ(card.value("action", ""), "bash_execute");
+    EXPECT_NE(card.dump().find("You declined a change a moment ago"), std::string::npos) << card.dump();
+    EXPECT_FALSE(card.contains("always_scope")) << "no standing grant from this card";
+    decide("deny", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(made));
+    EXPECT_EQ(count("needs_confirmation"), 3u) << "a tool that only reads still runs unasked";
+
+    // The next turn is an ordinary full-access turn again (another command: the one declined stays declined).
+    mock_.pushResponse(toolCall("bash_execute", {{"command", "echo y > made.txt"}}));
+    mock_.pushResponse(answer("Done."));
+    ask("make the file");
+    ASSERT_TRUE(waitTerminal(3).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 3u);
+    EXPECT_TRUE(fs::exists(made));
+}
+
 TEST_F(GaiacppStdio, AnMcpQuestionNobodyAnswersIsANo) {
     const fs::path log = work_ / "mcp.log";
     Start s;

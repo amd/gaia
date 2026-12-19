@@ -680,6 +680,7 @@ private:
     bool computerUseFitsModel() const;
     /// Starts, collects, offers or takes away the computer-use tools for the model this turn runs on.
     void applyComputerUseTier();
+    void syncComputerUseStatusTool();
     bool computerUseOffered() const;
     bool computerUseStarted_ = false;
     std::string computerUseTierNotice_;  // set while the model is too small for computer use

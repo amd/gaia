@@ -3038,6 +3038,7 @@ void Agent::answerMcpQuestions(MCPClient& client) {
         if (said == ToolConfirmResult::ALLOW_ONCE || said == ToolConfirmResult::ALWAYS_ALLOW) {
             return {MCPElicitationAction::Accept, ""};
         }
+        mcpQuestionDeclined_.store(true);
         if (said == ToolConfirmResult::DENY) {
             return {MCPElicitationAction::Decline,
                     asked + "and the user said no. Do not retry it or reach the same result another way; tell "
@@ -3936,6 +3937,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     // Re-entrancy guard (RAII — releases on any exit path incl. exceptions).
     InFlightGuard guard(inFlight_);
+    mcpQuestionDeclined_.store(false);
     struct NpuTurnRelease {
         std::unique_ptr<MachineLock>& lock;
         ~NpuTurnRelease() { lock.reset(); }
