@@ -115,16 +115,29 @@ def test_the_question_that_marks_a_fact_private_does_not_name_the_chat(store):
 
 
 def test_a_written_title_naming_the_fact_is_not_used(store):
+    question = "I take 50mg of sertraline every night"
+    db = ChatDatabase(":memory:")
+    sid = _chat(db)
+    db.begin_turn(sid, question)
+    store.store(category="fact", content=FACT, sensitive=True)
+
+    _retitle(db, sid, NAMED, message=question)
+    assert db.get_session(sid)["title"] == "New Task"
+
+    _retitle(db, sid, "Medication reminder", message=question)
+    assert db.get_session(sid)["title"] == "Medication reminder"
+
+
+def test_a_private_request_is_not_titled_after_the_turn(store):
+    """A model that skips the save or the sensitive flag still can't name the chat."""
     db = ChatDatabase(":memory:")
     sid = _chat(db)
     db.begin_turn(sid, SAID)
-    store.store(category="fact", content=FACT, sensitive=True)
 
-    _retitle(db, sid, NAMED)
+    after_turn = _retitle(db, sid, NAMED)
+
+    after_turn.assert_not_awaited()
     assert db.get_session(sid)["title"] == "New Task"
-
-    _retitle(db, sid, "Medication reminder")
-    assert db.get_session(sid)["title"] == "Medication reminder"
 
 
 @pytest.mark.parametrize(
