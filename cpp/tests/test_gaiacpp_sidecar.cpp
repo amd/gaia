@@ -6633,6 +6633,53 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
 }
 
 #ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork) {
+    mock().pushResponse(answerReply("Found."));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "desktop-chat"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    Turn lookup(port_, queryBody("desktop-one", "Open Notepad and find the Print menu item", chat));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    const auto& first = requests.front();
+    const auto system = first.at("messages").at(0).at("content").get<std::string>();
+    EXPECT_NE(system.find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_NE(system.find("## Safety and honesty"), std::string::npos);
+    EXPECT_EQ(system.find("==== SKILLS ===="), std::string::npos);
+    EXPECT_NE(first.at("tools").dump().find("pc_app"), std::string::npos);
+    EXPECT_NE(first.at("tools").dump().find("search_tools"), std::string::npos);
+    EXPECT_EQ(first.at("tools").dump().find("bash_execute"), std::string::npos);
+
+    Turn mixed(port_, queryBody("desktop-two", "Find the button in the web page and save a file", chat));
+    ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
+    const auto next = modelRequests().back();
+    EXPECT_NE(next.at("tools").dump().find("file_write"), std::string::npos);
+    EXPECT_NE(next.dump().find("==== SKILLS ===="), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupRecognizesClaudeCodeAsAnApp) {
+    mock().pushResponse(answerReply("Found."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    Turn lookup(port_, queryBody("desktop-claude", "Which apps are running among Claude Code and Clock?",
+                                 {{"session_id", "desktop-claude"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(requests.front().at("tools").dump().find("bash_execute"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupWithoutSkillsKeepsNormalTools) {
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}, "", {"--no-skills"}));
+    Turn lookup(port_, queryBody("desktop-none", "Locate the mute button", {{"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto request = modelRequests().back();
+    EXPECT_EQ(request.dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_NE(request.at("tools").dump().find("file_read"), std::string::npos);
+}
+
 // A skill carried inside the program is in no skills folder until it is unpacked.
 TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItServesABuiltInSkillTheSetNames) {
     fs::create_directories(root_ / "deploy" / "role");

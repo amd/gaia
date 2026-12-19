@@ -4360,7 +4360,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     if (cfg.useNativeToolCalls() && stepsLimit > 1 &&
         !cancelRequested() && tools_.hasTool("update_plan") && tools_.isEnabled("update_plan") &&
-        countWords(userInput) >= 4 && stageCheckFits()) {
+        (!selection || selection->count("update_plan")) && countWords(userInput) >= 4 && stageCheckFits()) {
         try {
             if (!cfg.modelId.empty()) lemonade_.ensureModelLoaded();
             json gateReq = {

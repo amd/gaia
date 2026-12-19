@@ -490,6 +490,15 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
+    const json page = {{"app", "app:time"}, {"results", json::array({{{"address", "Timer [12]"}}})}};
+    EXPECT_TRUE(listedDesktopControl(page, "Timer [12]"));
+    EXPECT_FALSE(listedDesktopControl(page, "Timer"));
+    EXPECT_FALSE(listedDesktopControl(page, "Timer [13]"));
+    EXPECT_FALSE(listedDesktopControl(json::object(), "Timer [12]"));
+    EXPECT_FALSE(listedDesktopControl(json::parse("bad", nullptr, false), "Timer [12]"));
+}
+
 TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

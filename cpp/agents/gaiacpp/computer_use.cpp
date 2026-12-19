@@ -106,6 +106,15 @@ const char* computerUseNeedsLargerModel() {
            "model brings the tools back.";
 }
 
+bool listedDesktopControl(const json& page, const std::string& control) {
+    if (control.empty() || !page.is_object() || !page.contains("app") || !page.at("app").is_string() ||
+        !page.contains("results") || !page.at("results").is_array()) return false;
+    for (const auto& row : page.at("results")) {
+        if (row.is_object() && row.contains("address") && row.at("address") == control) return true;
+    }
+    return false;
+}
+
 const char* computerUsePrompt() {
     return "\n\n## Computer use\n"
            "The mcp_gaia-computer_ tools change this PC: settings, windows, apps, devices, media. Prefer a "

@@ -611,6 +611,7 @@ private:
 
     Options options_;
     bool dynamicTools_ = true;
+    std::atomic<bool> desktopLookup_{false};
     std::set<std::string> selectedTools_;
     const std::set<std::string>* nativeToolSelection() const override {
         return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
