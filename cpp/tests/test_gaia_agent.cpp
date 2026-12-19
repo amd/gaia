@@ -3483,6 +3483,44 @@ TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
     EXPECT_FALSE(GaiaAgent::handBackNote("Here is the summary you asked for.", worked));
     EXPECT_FALSE(GaiaAgent::handBackNote(
         "The first quarter total was 5M, up from 2.10M. Would you like me to compare it with Q2?", worked));
+    // Answered, then offers a download the user did not ask for: asking first is right.
+    const std::vector<GaiaAgent::CallSeen> listedModels = {{"list_sd_models", json::object()}};
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "None are downloaded yet \xE2\x80\x94 the models list is empty. Your configured default is SDXL-Turbo, but no "
+        "image generation models (SD.cpp or TheNoise) are currently on this machine, so I couldn't generate images "
+        "until one is downloaded. Want me to look into getting SDXL-Turbo set up?",
+        listedModels));
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "No image models are on this machine, so I couldn't make one. Should I check and download SDXL-Turbo?",
+        listedModels));
+    for (const char* step : {"look into getting it installed", "check and pull SDXL-Turbo",
+                             "look into turning on BitLocker", "look into adding it", "check and fetch the model",
+                             "look into turning BitLocker on", "look into getting the driver updated",
+                             "check and update the driver", "look at getting it installed", "check on installing it",
+                             "look into restarting the service", "check and rename the files",
+                             "check the image models folder on this machine, the one the settings point at, and "
+                             "then download SDXL-Turbo into it"}) {
+        EXPECT_FALSE(GaiaAgent::handBackNote(std::string("I couldn't make the image yet. Want me to ") + step + "?",
+                                             listedModels))
+            << step;
+    }
+}
+
+TEST(GaiaAgentTest, AReadThatOnlyNamesAChangeIsStillSentBack) {
+    const std::vector<GaiaAgent::CallSeen> searched = {{"file_search", {{"pattern", "report"}}}};
+    for (const char* step :
+         {"search your Downloads folder", "list the installed apps", "check whether the printer is set up",
+          "read the files you created today", "look up the install guide", "check the download link",
+          "check whether it's still set up", "check, is it set up", "find the setting to enable logging",
+          "check the steps for creating a backup"}) {
+        EXPECT_TRUE(GaiaAgent::handBackNote(
+            std::string("I couldn't find the answer in Documents. Want me to ") + step + "?", searched))
+            << step;
+    }
+    // A change in the next sentence is not part of the offered step.
+    EXPECT_TRUE(GaiaAgent::handBackNote("I couldn't find the error yet. Let me know if you want me to check the logs. "
+                                        "Then I can download and install the driver.",
+                                        searched));
 }
 
 TEST(GaiaAgentTest, ConversationWithNoToolsIsNotSentBack) {

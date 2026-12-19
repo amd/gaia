@@ -3895,11 +3895,31 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
         R"(\b(?:haven't|have not|didn't|did not|not yet|before i|could not|couldn't|wasn't able|i (?:still )?need to)\b)",
         std::regex::icase);
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
+    // "look into getting SDXL-Turbo set up": the step is a change the user must agree to first. Only the offered
+    // step's own verb counts, so "the install guide" and "whether it's set up" are still reads.
+    static const std::string changeVerb =
+        R"((?:set(?:ting)?\s+(?:\S+\s+)?up(?!-)|(?:un)?install(?:ing)?|download(?:ing)?|pull(?:ing)?|fetch(?:ing)?)"
+        R"(|add(?:ing)?|creat(?:e|ing)|send(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|configur(?:e|ing)|enabl(?:e|ing))"
+        R"(|disabl(?:e|ing)|turn(?:ing)?\s+(?:\S+\s+)?(?:on|off)|purchas(?:e|ing)|buy(?:ing)?|updat(?:e|ing))"
+        R"(|upgrad(?:e|ing)|reset(?:ting)?|restart(?:ing)?|chang(?:e|ing)|replac(?:e|ing)|mov(?:e|ing))"
+        R"(|renam(?:e|ing))\b(?!-))";
+    static const std::regex changeStep(
+        R"(^\s*(?:(?:into|about|at|on)\s+)?(?:(?:getting|having)\s+(?:\S+\s+){0,4}?)"
+        R"((?:set\s+up|(?:un)?installed|downloaded|pulled|fetched|added|created|removed|deleted|configured)"
+        R"(|enabled|disabled|turned\s+(?:on|off)|purchased|bought|updated|upgraded|reset|restarted|changed)"
+        R"(|replaced|moved|renamed)\b|)" +
+            changeVerb + R"()|\band(?:\s+then)?\s+)" + changeVerb,
+        std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     if (auto note = announcedStepNote(answer, calls)) return note;
     std::smatch m;
     if (!std::regex_search(tail, m, offer)) return std::nullopt;
+    // The whole step to its sentence end, not just the 80 characters the offer pattern keeps.
+    const std::string rest = m.suffix().str();
+    std::string step = m[2].str() + rest.substr(0, rest.find_first_of("?!\n"));
+    step = step.substr(0, step.find(". "));
+    if (std::regex_search(step, changeStep)) return std::nullopt;
     // With no tool call the turn was conversation: only an offer to open a named file is a hand-back.
     const bool offersAFile = std::regex_search(m[2].str(), namesFile);
     if (calls.empty() ? !offersAFile : !(offersAFile || std::regex_search(plain, undone))) {
