@@ -161,6 +161,25 @@ def test_only_the_agent_ui_is_pointed_at_scheduled_tasks(gaia_docs, surface):
     assert ("**Scheduled**" in context) == (surface == "agent_ui")
 
 
+# Asked about a library document not attached to the chat, the model searched
+# the disk and asked for the home folder instead of saying how to attach it.
+@pytest.mark.parametrize("surface", [None, "tui", "agent_ui"])
+def test_only_the_agent_ui_says_to_attach_a_library_document(gaia_docs, surface):
+    agent = _build(allowed_paths=[str(gaia_docs)], surface=surface)
+    try:
+        context = agent.session_context
+        prompt = agent.system_prompt
+    finally:
+        agent.__del__()
+
+    says = "isn't attached to this chat" in context
+    assert says == (surface == "agent_ui")
+    if says:
+        assert "Documents in the sidebar" in context
+        assert "Don't search the disk" in context
+    assert "Document library: this chat" not in prompt
+
+
 # Gemma follows whichever of two contradicting lines it read last, so no
 # session may be told both that scheduling is unsupported and to use it.
 @pytest.mark.parametrize("surface", [None, "tui", "cli", "agent_ui"])

@@ -28,6 +28,7 @@
 #include <gaia/process.h>
 #include <gaia/security.h>
 #include <gaia/shell_guard.h>
+#include <gaia/utf8.h>
 #include <gaia/web_tools.h>
 #include <gaia/workspace.h>
 
@@ -384,6 +385,79 @@ void GaiaAgent::registerLearningTools() {
     toolRegistry().registerTool(std::move(undo));
 }
 
+void GaiaAgent::registerPlanTool() {
+    ToolInfo info;
+    info.name = "update_plan";
+    info.description =
+        "Show the user a short checklist of the steps of a multi-step task and tick them off as you work. "
+        "Call it before the first step of a task that needs three or more tool calls, then again each time "
+        "a step finishes, sending every step with its status. Skip it for a question, a single lookup or "
+        "anything done in one or two calls. It does no work itself.";
+    info.policy = ToolPolicy::ALLOW;
+    info.usesWorkingFolder = false;
+    info.parameters = {
+        {"items",
+         ToolParamType::ARRAY,
+         true,
+         "Every step in order, each a few plain words with its status. Exactly one step is in_progress while "
+         "work remains.",
+         json{{"type", "array"},
+              {"items",
+               {{"type", "object"},
+                {"properties",
+                 {{"content", {{"type", "string"}, {"description", "The step, in a few plain words."}}},
+                  {"status",
+                   {{"type", "string"}, {"enum", json::array({"pending", "in_progress", "completed"})}}}}},
+                {"required", json::array({"content", "status"})}}}}},
+    };
+    info.callback = [this](const json& args) -> json {
+        constexpr size_t kMaxSteps = 12;
+        constexpr size_t kMaxStepBytes = 160;
+        const json items = args.is_object() && args.contains("items") ? args["items"] : json();
+        if (!items.is_array() || items.empty()) {
+            return json{{"status", "error"},
+                        {"error", "items must list the plan's steps, each with its content and status."}};
+        }
+        if (items.size() > kMaxSteps) {
+            return json{{"status", "error"},
+                        {"error", "A plan has at most " + std::to_string(kMaxSteps) + " steps; merge some."}};
+        }
+        json steps = json::array();
+        int current = -1;
+        int firstPending = -1;
+        for (size_t i = 0; i < items.size(); ++i) {
+            const json& item = items[i];
+            const std::string where = "Step " + std::to_string(i + 1);
+            if (!item.is_object() || !item.contains("content") || !item["content"].is_string()) {
+                return json{{"status", "error"}, {"error", where + " needs its content as text."}};
+            }
+            std::string content = item["content"].get<std::string>();
+            const size_t first = content.find_first_not_of(" \t\r\n");
+            if (first == std::string::npos) {
+                return json{{"status", "error"}, {"error", where + " has no content."}};
+            }
+            content = utf8Clip(content.substr(first, content.find_last_not_of(" \t\r\n") - first + 1), kMaxStepBytes);
+            const std::string status = item.contains("status") && item["status"].is_string()
+                                           ? item["status"].get<std::string>()
+                                           : std::string();
+            if (status != "pending" && status != "in_progress" && status != "completed") {
+                return json{{"status", "error"},
+                            {"error", where + " has status '" + status +
+                                          "'. Must be one of: ['completed', 'in_progress', 'pending']"}};
+            }
+            const int at = static_cast<int>(i);
+            if (status == "in_progress" && current < 0) current = at;
+            if (status == "pending" && firstPending < 0) firstPending = at;
+            steps.push_back(std::move(content));
+        }
+        // With no step marked in progress, the first one not yet done is under way.
+        if (current < 0) current = firstPending >= 0 ? firstPending : static_cast<int>(steps.size());
+        console().printPlan(steps, current);
+        return json{{"status", "ok"}, {"steps", steps.size()}, {"current_step", current}};
+    };
+    toolRegistry().registerTool(std::move(info));
+}
+
 const char* GaiaAgent::documentsOffNotice() {
     return "Document search is turned off (--no-documents), so GAIA can't index or search documents. "
            "Turn it back on under Settings › Features in the Agent UI, or with /features in the TUI.";
@@ -679,6 +753,7 @@ void GaiaAgent::registerTools() {
         toolRegistry().registerTool(installCliTool(std::move(host)));
     }
     registerLoopControlTools();
+    if (options_.stepList) registerPlanTool();
     if (options_.documentsOff) {
         for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
                                  "search_code"}) {
@@ -777,6 +852,19 @@ void GaiaAgent::registerTools() {
                                      "them the exact command to run themselves. Don't offer it for approval or "
                                      "reach it another way."}};
             }
+            // The card that asks about a private fetch can't be shown, and full access installs no gate.
+            if (options_.unattended || preApprovalActive() || (unattendedCheck_ && unattendedCheck_())) {
+                std::string privateFetch = shellPrivateFetchNote(asRun);
+                if (!privateFetch.empty()) {
+                    const size_t ask = privateFetch.find(" Allow it only if");
+                    if (ask != std::string::npos) privateFetch.erase(ask);
+                    return json{{"status", "error"},
+                                {"error", "Not run: " + privateFetch +
+                                              " Nobody can approve that in this run, so nothing ran."},
+                                {"executed", false},
+                                {"hint", "Tell the user it was not done and why. Don't reach the address another way."}};
+                }
+            }
         }
         if (!ws) return std::nullopt;
         // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
@@ -862,6 +950,11 @@ void GaiaAgent::registerTools() {
         // Refused here, the user is never asked to approve a location the tool would turn down.
         std::string why;
         bool redirected = false;  // GAIA pointed the model to a better tool: a skipped step, not a failure
+        // A full-path pattern replaces path as the place file_search looks, so that place is what is judged.
+        const FileSearchScope searchScope =
+            tool.name == "file_search" && args.contains("pattern") && args["pattern"].is_string()
+                ? fileSearchScope(".", args["pattern"].get<std::string>())
+                : FileSearchScope{};
         if (isShellTool(tool.name)) {
             why = ws->noFolderRefusal();
             if (why.empty() && tool.name == "wait_for_condition" && args.contains("working_directory") &&
@@ -992,6 +1085,8 @@ void GaiaAgent::registerTools() {
                     why = repeatedCommandRefusal(advised, earlier);
                 }
             }
+        } else if (searchScope.absolutePattern) {
+            why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
         } else if (args.contains("path") && args["path"].is_string()) {
             const bool reads = tool.name == "file_read" || tool.name == "file_search";
             why = openOutside([&] {
@@ -1631,7 +1726,81 @@ const std::string& pythonCommand() {
     static const std::string found = BashTools::findPython().command;
     return found;
 }
+
+// GAIA's own folder for the files it saves: where an Agent UI chat with no folder of its own works.
+std::string gaiaDocumentsKey() {
+    const std::string home = paths::gaiaHome();
+    return home.empty() ? std::string() : pathKey(fs::u8path(home) / "documents");
+}
+
+bool atOrUnder(const std::string& key, const std::string& folderKey) {
+    if (key.empty() || folderKey.empty()) return false;
+    return key == folderKey ||
+           (key.size() > folderKey.size() && key.compare(0, folderKey.size(), folderKey) == 0 &&
+            key[folderKey.size()] == '/');
+}
+
+// Whether a shell command names GAIA's documents folder, written as a Windows, POSIX or Git Bash path.
+bool commandNamesFolder(std::string command, const std::string& folderKey) {
+    if (folderKey.empty()) return false;
+    std::replace(command.begin(), command.end(), '\\', '/');
+#ifdef _WIN32
+    command = detail::lowerAscii(std::move(command));
+#endif
+    // A match must end at a path boundary, so ".gaia/documents-old" is not this folder.
+    static const std::string kPathEnds = "/ \t\r\n\"';&|)";
+    const auto names = [&command](const std::string& path) {
+        for (size_t at = command.find(path); at != std::string::npos; at = command.find(path, at + 1)) {
+            const size_t end = at + path.size();
+            if (end == command.size() || kPathEnds.find(command[end]) != std::string::npos) return true;
+        }
+        return false;
+    };
+    if (names(folderKey)) return true;
+    if (folderKey.size() > 2 && folderKey[1] == ':' && names("/" + folderKey.substr(0, 1) + folderKey.substr(2)))
+        return true;
+    // "~/.gaia/documents" and "$HOME/.gaia/documents" name the default folder without spelling out home.
+    const std::string leaf = "/documents";
+    if (folderKey.size() <= leaf.size() || folderKey.compare(folderKey.size() - leaf.size(), leaf.size(), leaf) != 0)
+        return false;
+    const size_t slash = folderKey.rfind('/', folderKey.size() - leaf.size() - 1);
+    if (slash == std::string::npos) return false;
+    const std::string tail = folderKey.substr(slash);
+    return names("~" + tail) || names("$home" + tail) || names("${home}" + tail) || names("$HOME" + tail) ||
+           names("${HOME}" + tail);
+}
+
+constexpr const char* kNotTheLibrary =
+    "This is GAIA's own folder for files it saves, not the user's Document library. The library is not a "
+    "folder any tool can list or search: a library document reaches this chat only when the user attaches it. "
+    "An empty result here says nothing about what the library holds.";
+
+constexpr const char* kIndexedHereOnly =
+    "These are only the documents attached to this chat, not the user's Document library: the library may hold "
+    "others that no tool here can list.";
+
+constexpr const char* kNothingIndexedHere =
+    "No documents are attached to or indexed in this chat. This says nothing about the user's Document library, "
+    "which no tool here can list: don't say it is empty or name anything in it.";
 }  // namespace
+
+bool GaiaAgent::looksInGaiaDocuments(const std::string& name, const json& args) const {
+    if (!args.is_object()) return false;
+    const std::string folder = gaiaDocumentsKey();
+    if (folder.empty()) return false;
+    if (name == "bash_execute") return commandNamesFolder(args.value("command", ""), folder);
+    if (name != "file_search") return false;
+    const auto text = [&args](const char* key) {
+        return args.contains(key) && args[key].is_string() ? args[key].get<std::string>() : std::string();
+    };
+    const std::string pattern = text("pattern");
+    std::string path = text("path");
+    if (path.empty()) path = workingFolder();
+    const FileSearchScope scope = fileSearchScope(path, pattern);
+    fs::path target = fs::u8path(scope.target);
+    if (target.is_relative()) target = fs::u8path(workingFolder()) / target;
+    return atOrUnder(pathKey(target), folder);
+}
 
 std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     static const std::set<std::string> kText = {
@@ -1946,6 +2115,19 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
             }
         }
     }
+    // The folder is named "documents", so a model looking for the library looks there and finds nothing.
+    // A bare `ls` names no folder, but the shell reports where it ran (an MSYS path under Git Bash).
+    const bool ranThere = name == "bash_execute" && result.is_object() && result.contains("cwd") &&
+                          result["cwd"].is_string() &&
+                          commandNamesFolder(result["cwd"].get<std::string>(), gaiaDocumentsKey());
+    if (appSurface_ == "agent_ui" && result.is_object() && (ranThere || looksInGaiaDocuments(name, args))) {
+        result["library_note"] = kNotTheLibrary;
+    }
+    // A model asked about the "document library" reads this list as the library.
+    if (appSurface_ == "agent_ui" && name == "list_indexed_documents" && result.is_object() &&
+        result.contains("documents") && result["documents"].is_array()) {
+        result["library_note"] = result["documents"].empty() ? kNothingIndexedHere : kIndexedHereOnly;
+    }
     // gaiapy's session source record: 30 results, 20,000 characters each.
     constexpr std::size_t kCalls = 30, kChars = 20000;
     const std::string raw = result.is_string() ? result.get<std::string>()
@@ -2056,6 +2238,7 @@ void GaiaAgent::onTurnStart() {
     }
     // The model can change between turns, so its tier is applied per turn.
     const bool compact = config().compactFeatures();
+    if (skills_) skills_->setCompact(compact);
     // Memory tools also follow the chat's switch, so the model isn't offered a tool it would be refused.
     const bool memOff = memoryOff();
     const bool memPrivate = memoryPrivate();
@@ -2176,7 +2359,11 @@ std::string GaiaAgent::systemContext() const {
     out << "\n\n## Environment\n";
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
-    out << "- Working directory: " << workingFolder() << "\n";
+    out << "- Working directory: " << workingFolder();
+    if (appSurface_ == "agent_ui" && atOrUnder(pathKey(fs::u8path(workingFolder())), gaiaDocumentsKey())) {
+        out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
+    }
+    out << "\n";
     if (const std::string home = userHomeFolder(); !home.empty()) {
         out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
             << ". When the user names one of them, use its full path there, not the working directory, even "
@@ -2227,6 +2414,16 @@ std::string GaiaAgent::systemContext() const {
             }
             out << ".\n";
         }
+        // The Agent UI never sends the library's names here: a chat must not see another chat's files.
+        if (appSurface_ == "agent_ui") {
+            out << "- The user's Document library is a list in the app, not a folder: no file or shell tool can "
+                   "list or search it, and an empty folder says nothing about it. This chat reads only the "
+                   "documents attached to it; the library may hold others that you can't see. If the user asks "
+                   "about a document in their library or one that isn't attached, tell them it isn't attached to "
+                   "this chat and that they can attach it from Documents in the sidebar, or with Ask about your "
+                   "documents in a new chat. Don't search the disk or ask for another folder to find it, unless "
+                   "they give its path.\n";
+        }
     }
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
@@ -2251,9 +2448,11 @@ std::string GaiaAgent::systemContext() const {
         out << "- Web access is off for this run. Do not search the web or fetch pages, repositories or "
                "answers through the shell or a script either. Installing a package the task needs is fine.\n";
     }
-    if (memoryOff()) {
-        out << "- Memory is off for this chat: nothing is read from or saved to memory. Do not search "
-               "local files to substitute for memory; tell the user memory is off.\n";
+    if (!memory_ || memoryOff()) {
+        out << "- Memory is off for this " << (memory_ ? "chat" : "run")
+            << ": nothing is read from or saved to memory, whatever the app guide says about it being on by "
+               "default. When the user asks you to remember something, tell them memory is off, so nothing "
+               "was saved. Do not search local files to substitute for memory.\n";
     } else if (memoryPrivate()) {
         out << "- This chat is private: you may recall earlier memories, but nothing from this chat is "
                "saved to memory. When the user asks you to remember, change or forget something, tell "
@@ -2486,7 +2685,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         }
         std::optional<Image> img;
         try {
-            img = Image::fromFile(path);
+            img = Image::fromFile(path).fitWithin();
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", e.what()}};
         }
@@ -2499,6 +2698,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
         const std::string model = !turnVisionModel_.empty()      ? turnVisionModel_
                                   : !options_.visionModel.empty() ? options_.visionModel
                                                                   : c.modelId;
+        bool noThinking = false;
         {
             std::lock_guard<std::mutex> lock(visionOffMu_);
             if (visionStateModel_ != model) {
@@ -2506,6 +2706,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                 visionOffWhy_.clear();
                 visionFailures_ = 0;
                 visionSuccesses_ = 0;
+                visionNoThinking_ = false;
             }
             if (!visionOffWhy_.empty()) {
                 return {{"status", "error"},
@@ -2513,6 +2714,7 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                                   "again. Work from the image's file name, its metadata or other files, or say what "
                                   "you could not see."}};
             }
+            noThinking = visionNoThinking_;
         }
         if (const std::string why = npuImageRefusal(model, img->mimeType()); !why.empty()) {
             return {{"status", "error"}, {"error", why}};
@@ -2529,14 +2731,19 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
                      {"max_tokens", limit},
                      {"temperature", 0.1},
                      {"messages", json::array({m.toJson()})}};
-        // Same per-model choice as the main request and Python's vision path.
-        if (const auto thinking = knownThinking(model)) {
+        AgentConfig readerCfg = c;
+        readerCfg.modelId = model;
+        const std::string readerCloud = resolveCloudProvider(readerCfg);
+        const std::optional<bool> thinking = knownThinking(model);
+        // Same per-model choice as the main request and Python's vision path, unless an earlier
+        // reasoning cut-off on this local model already switched thinking off.
+        if (readerCloud.empty() && noThinking) {
+            body["chat_template_kwargs"] = {{"enable_thinking", false}};
+        } else if (thinking) {
             body["chat_template_kwargs"] = {{"enable_thinking", *thinking}};
         } else {
             // At its default, DeepSeek on Venice spent all 8192 tokens reasoning about one image and never answered.
-            AgentConfig readerCfg = c;
-            readerCfg.modelId = model;
-            if (resolveCloudProvider(readerCfg) == "venice") body["reasoning_effort"] = "none";
+            if (readerCloud == "venice") body["reasoning_effort"] = "none";
         }
         // A failure, with the run's tally: two with none that worked, or a model that can't take
         // images at all, turn the tool off so no more time goes into it.
@@ -2577,12 +2784,18 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             const std::string lower = detail::lowerAscii(said);
             const std::string clipped = lower.substr(0, 2000);
             // Lemonade answers 500 (or 200 with an error) with this when a reply had no content: most
-            // likely cut off while reasoning.
+            // likely cut off while reasoning unless thinking was already off.
             if (clipped.find("type must be string, but is null") != std::string::npos) {
-                return failed("The model " + model + " gave no description: it probably spent its whole " +
-                                  std::to_string(limit) + "-token reply reasoning about the image (the server "
-                                  "reported a reply with no content).",
-                              false);
+                const bool thinkingWasOff = noThinking || thinking == std::optional<bool>(false);
+                return failed(
+                    thinkingWasOff
+                        ? "The model " + model + " hit its " + std::to_string(limit) +
+                              "-token limit without giving a description even with thinking off (the server "
+                              "reported a reply with no content)."
+                        : "The model " + model + " gave no description: it probably spent its whole " +
+                              std::to_string(limit) + "-token reply reasoning about the image (the server "
+                              "reported a reply with no content).",
+                    false);
             }
             // Only wording that says the model takes no images: "image input is not supported",
             // "does not support images", "text-only model", "modality", "image_url is only supported
@@ -2626,38 +2839,87 @@ void GaiaAgent::registerVisionTool(std::shared_ptr<const Workspace> ws) {
             while (!shown.empty() && (shown.back() == '.' || shown.back() == ' ')) shown.pop_back();
             return failed("Image analysis with " + model + " failed: " + shown + "." + advice, false, !serversState);
         };
-        try {
-            // A separate vision model would otherwise unload the model another chat is replying from.
-            std::shared_ptr<void> modelHold;
-            if (modelGate()) {
-                modelHold = modelGate()(model, [this] { return isCancelled(); });
-                if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
-            }
-            const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
-            const json& choice = resp.at("choices").at(0);
-            const json& msg = choice.at("message");
-            const std::string text = msg.contains("content") && msg["content"].is_string()
-                                         ? stripReasoning(msg["content"].get<std::string>())
-                                         : std::string();
-            if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
-                const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
-                                    choice["finish_reason"].get<std::string>() == "length";
-                return failed(cutOff ? "The model " + model + " spent its whole " + std::to_string(limit) +
-                                           "-token reply reasoning about the image and gave no description."
-                                     : "The model " + model + " returned no description; it may not accept images.",
-                              false);
-            }
+        // A separate vision model would otherwise unload the model another chat is replying from.
+        std::shared_ptr<void> modelHold;
+        if (modelGate()) {
+            modelHold = modelGate()(model, [this] { return isCancelled(); });
+            if (!modelHold) return {{"status", "error"}, {"error", "Cancelled while waiting for the model"}};
+        }
+        const auto canRetryWithoutThinking = [&](int attempt, bool reasoningCutOff) {
+            return attempt == 0 && readerCloud.empty() && !noThinking &&
+                   thinking != std::optional<bool>(false) && reasoningCutOff;
+        };
+        const auto isNullContentCutOff = [](const std::string& raw) {
+            return detail::lowerAscii(raw).find("type must be string, but is null") != std::string::npos;
+        };
+        const auto switchOffThinkingForRetry = [&] {
+            body["chat_template_kwargs"] = {{"enable_thinking", false}};
+            body.erase("reasoning_effort");
+            noThinking = true;
             {
                 std::lock_guard<std::mutex> lock(visionOffMu_);
-                if (visionStateModel_ == model) ++visionSuccesses_;
+                if (visionStateModel_ == model) visionNoThinking_ = true;
             }
-            return {{"status", "success"}, {"model", model}, {"answer", text}};
-        } catch (const HttpError& e) {
-            return classify(e.status(), e.body(), e.what());
-        } catch (const std::exception& e) {
-            // An error body with HTTP 200 (Lemonade) arrives here, as the client's description of it.
-            return classify(-1, e.what(), e.what());
+            console().printInfo("Trying again without extended reasoning");
+        };
+        json out;
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            if (attempt > 0 && isCancelled()) {
+                out = {{"status", "error"}, {"error", "Cancelled"}};
+                break;
+            }
+            try {
+                const json resp = parseBoundedJson(visionClient_->chatCompletions(body, options_.visionTimeoutSec));
+                const json& choice = resp.at("choices").at(0);
+                const json& msg = choice.at("message");
+                const std::string text = msg.contains("content") && msg["content"].is_string()
+                                             ? stripReasoning(msg["content"].get<std::string>())
+                                             : std::string();
+                if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    const bool cutOff = choice.contains("finish_reason") && choice["finish_reason"].is_string() &&
+                                        choice["finish_reason"].get<std::string>() == "length";
+                    if (canRetryWithoutThinking(attempt, cutOff)) {
+                        if (isCancelled()) {
+                            out = {{"status", "error"}, {"error", "Cancelled"}};
+                            break;
+                        }
+                        switchOffThinkingForRetry();
+                        continue;
+                    }
+                    const bool thinkingWasOff = noThinking || thinking == std::optional<bool>(false);
+                    out = failed(cutOff ? (thinkingWasOff
+                                               ? "The model " + model + " hit its " + std::to_string(limit) +
+                                                     "-token limit without giving a description even with thinking off."
+                                               : "The model " + model + " spent its whole " + std::to_string(limit) +
+                                                     "-token reply reasoning about the image and gave no description.")
+                                        : "The model " + model + " returned no description; it may not accept images.",
+                                 false);
+                    break;
+                }
+                {
+                    std::lock_guard<std::mutex> lock(visionOffMu_);
+                    if (visionStateModel_ == model) ++visionSuccesses_;
+                }
+                out = {{"status", "success"}, {"model", model}, {"answer", text}};
+                break;
+            } catch (const std::exception& e) {
+                // An error body with HTTP 200 (Lemonade) arrives as a non-HttpError std::exception.
+                const auto* http = dynamic_cast<const HttpError*>(&e);
+                const int status = http ? http->status() : -1;
+                const std::string raw = http ? http->body() : std::string(e.what());
+                if (canRetryWithoutThinking(attempt, isNullContentCutOff(raw))) {
+                    if (isCancelled()) {
+                        out = {{"status", "error"}, {"error", "Cancelled"}};
+                        break;
+                    }
+                    switchOffThinkingForRetry();
+                    continue;
+                }
+                out = classify(status, raw, e.what());
+                break;
+            }
         }
+        return out;
     };
     toolRegistry().registerTool(std::move(info));
 }
@@ -3790,11 +4052,31 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
         R"(\b(?:haven't|have not|didn't|did not|not yet|before i|could not|couldn't|wasn't able|i (?:still )?need to)\b)",
         std::regex::icase);
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
+    // "look into getting SDXL-Turbo set up": the step is a change the user must agree to first. Only the offered
+    // step's own verb counts, so "the install guide" and "whether it's set up" are still reads.
+    static const std::string changeVerb =
+        R"((?:set(?:ting)?\s+(?:\S+\s+)?up(?!-)|(?:un)?install(?:ing)?|download(?:ing)?|pull(?:ing)?|fetch(?:ing)?)"
+        R"(|add(?:ing)?|creat(?:e|ing)|send(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|configur(?:e|ing)|enabl(?:e|ing))"
+        R"(|disabl(?:e|ing)|turn(?:ing)?\s+(?:\S+\s+)?(?:on|off)|purchas(?:e|ing)|buy(?:ing)?|updat(?:e|ing))"
+        R"(|upgrad(?:e|ing)|reset(?:ting)?|restart(?:ing)?|chang(?:e|ing)|replac(?:e|ing)|mov(?:e|ing))"
+        R"(|renam(?:e|ing))\b(?!-))";
+    static const std::regex changeStep(
+        R"(^\s*(?:(?:into|about|at|on)\s+)?(?:(?:getting|having)\s+(?:\S+\s+){0,4}?)"
+        R"((?:set\s+up|(?:un)?installed|downloaded|pulled|fetched|added|created|removed|deleted|configured)"
+        R"(|enabled|disabled|turned\s+(?:on|off)|purchased|bought|updated|upgraded|reset|restarted|changed)"
+        R"(|replaced|moved|renamed)\b|)" +
+            changeVerb + R"()|\band(?:\s+then)?\s+)" + changeVerb,
+        std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     if (auto note = announcedStepNote(answer, calls)) return note;
     std::smatch m;
     if (!std::regex_search(tail, m, offer)) return std::nullopt;
+    // The whole step to its sentence end, not just the 80 characters the offer pattern keeps.
+    const std::string rest = m.suffix().str();
+    std::string step = m[2].str() + rest.substr(0, rest.find_first_of("?!\n"));
+    step = step.substr(0, step.find(". "));
+    if (std::regex_search(step, changeStep)) return std::nullopt;
     // With no tool call the turn was conversation: only an offer to open a named file is a hand-back.
     const bool offersAFile = std::regex_search(m[2].str(), namesFile);
     if (calls.empty() ? !offersAFile : !(offersAFile || std::regex_search(plain, undone))) {
@@ -6936,6 +7218,343 @@ std::optional<std::string> GaiaAgent::unbackedChangeClaim(const std::string& req
     return std::string("the answer says a file was changed, but no file was edited or written this turn");
 }
 
+namespace {
+const std::regex& memoryWords() {
+    static const std::regex re(R"(\b(?:memor(?:y|ies)|remember(?:ed)?|know\s+about\s+me|data\s+about\s+me)\b)",
+                               std::regex::icase);
+    return re;
+}
+
+// "Saved." after a file was written this turn is about the file, unless the answer names memory.
+bool savedAFileNotAMemory(const std::string& answer, const std::vector<GaiaAgent::CallSeen>& calls) {
+    const bool wroteFile = std::any_of(calls.begin(), calls.end(), [](const GaiaAgent::CallSeen& c) {
+        return (c.name == "file_write" || c.name == "file_edit") && c.succeeded;
+    });
+    return wroteFile && !std::regex_search(answer, memoryWords());
+}
+
+// The past-tense half of memorySaveClaim(): "I've saved", "Saved", "has been noted".
+const char* const kMemoryPastSave =
+    R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:saved|stored|remembered|noted)\b)"
+    R"(|\b(?:is|was|has\s+been|have\s+been)\s+(?:now\s+)?(?:saved|stored|remembered|noted)\b)"
+    R"(|^\W*(?:saved|stored|remembered|noted)\b)"
+    R"(|\b(?:tucked|filed|locked)\s+away\b)"
+    R"(|\bnow\s+(?:in|part\s+of)\s+(?:your|my)\s+memory\b)"
+    R"(|\badded\s+(?:\S+\s+){0,3}?to\s+(?:your|my)\s+memory\b)";
+const std::regex& memoryPastSave() {
+    static const std::regex re(kMemoryPastSave, std::regex::icase);
+    return re;
+}
+// Python's _SAVE_CLAIM (memory.py): a sentence telling the user something was kept in memory.
+const std::regex& memorySaveClaim() {
+    static const std::regex re(
+        std::string(R"(\bi(?:'ll|\s+will)?\s+(?:now\s+|also\s+)?(?:save|store|remember|note)\b|)") + kMemoryPastSave,
+        std::regex::icase);
+    return re;
+}
+// A sentence telling the user memory was wiped.
+const std::regex& memoryEraseClaim() {
+    static const std::regex re(
+        R"(\b(?:erased|forgotten|forgot|deleted|wiped|cleared|removed|purged)\b[^.!?]{0,80}\b(?:memor(?:y|ies)|everything|all\s+(?:\S+\s+){0,3}?(?:facts|data|information|records|preferences|memories)|record\s+of\s+you|about\s+you)\b)"
+        R"(|\b(?:memor(?:y|ies)|everything|all\s+(?:\S+\s+){0,3}?(?:facts|data|information|records|preferences|memories))\b[^.!?]{0,40}\b(?:has\s+been|have\s+been|is\s+now|are\s+now|was|were)\s+(?:erased|wiped|cleared|deleted|forgotten|removed|purged)\b)"
+        R"(|\bused\s+(?:the\s+)?forget(?:_everything)?\b)",
+        std::regex::icase);
+    return re;
+}
+// Python's _NOT_SAVED: a denial in the sentence makes it no claim.
+const std::regex& memoryClaimDenied() {
+    static const std::regex re(R"(\b(?:not|never|no|nothing|none|cannot|unable|refus\w*|block\w*|\w+n't)\b)",
+                               std::regex::icase);
+    return re;
+}
+std::vector<std::string> claimSentences(const std::string& text) {
+    std::vector<std::string> out;
+    for (std::size_t from = 0; (from = text.find_first_not_of(".!?\n", from)) != std::string::npos;) {
+        std::size_t to = (std::min)(text.find_first_of(".!?\n", from), text.size());
+        out.push_back(text.substr(from, to - from));
+        from = to;
+    }
+    return out;
+}
+bool claimsInSentence(const std::string& text, const std::regex& claim) {
+    for (const std::string& sentence : claimSentences(text)) {
+        if (std::regex_search(sentence, claim) && !std::regex_search(sentence, memoryClaimDenied())) return true;
+    }
+    return false;
+}
+// A memory tool call that did its work: not refused, skipped or failed.
+bool memoryToolDid(const GaiaAgent::CallSeen& c) {
+    if (!c.succeeded) return false;
+    const json out = json::parse(c.output, nullptr, false);
+    if (out.is_object()) {
+        const std::string status = out.value("status", "");
+        return status == "success" || status == "cleared";
+    }
+    // A clipped output can't be parsed; a refusal or failure still names itself.
+    return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
+}
+
+// Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
+// never saying it already is ("memory is on", "you turned memory on").
+const std::regex& memoryBackOn() {
+    static const std::regex re(
+        R"(\b(?:turn|switch)\s+(?:your\s+|the\s+)?memory(?:\s+\S+){0,2}?\s+(?:back\s+)?on\b)"
+        R"(|\b(?:turn|switch)\s+(?:back\s+)?on\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:re-?)?enable\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:once|if|when|after|until)\s+(?:you\s+)?(?:turning|switching|(?:re-?)?enabling)\s+)"
+        R"((?:back\s+)?(?:on\s+)?(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:once|if|when|after|until)\s+(?:your\s+|the\s+)?memory\s+(?:is|'s)\s+(?:turned\s+|switched\s+)?)"
+        R"((?:back\s+)?(?:on|enabled)\b)",
+        std::regex::icase);
+    return re;
+}
+// "Once you turn memory on, I'll save it" saved nothing yet. "Then ask me again and I'll save it"
+// counts when the answer says to turn memory on. A past-tense claim in the sentence never does.
+bool promisesSaveOnceMemoryIsOn(const std::string& sentence, bool answerTurnsMemoryOn) {
+    static const std::regex futureSave(R"(\bi(?:'ll|\s+will)\s+(?:then\s+|also\s+)?(?:save|store|remember|note)\b)",
+                                       std::regex::icase);
+    static const std::regex askAgain(R"(\bask\s+(?:me\s+)?again\b)", std::regex::icase);
+    if (!std::regex_search(sentence, futureSave) || std::regex_search(sentence, memoryPastSave())) return false;
+    return std::regex_search(sentence, memoryBackOn()) ||
+           (answerTurnsMemoryOn && std::regex_search(sentence, askAgain));
+}
+}  // namespace
+
+bool GaiaAgent::claimsMemorySave(const std::string& answer) {
+    const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
+    for (const std::string& sentence : claimSentences(answer)) {
+        if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
+            !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
+            return true;
+    }
+    return false;
+}
+
+bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
+
+bool GaiaAgent::claimsReminderSet(const std::string& answer) {
+    static const std::regex re(
+        R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:set|set\s+up|created|added|scheduled)\s+(?:a|an|the|your)\s+)"
+        R"((?:\S+\s+){0,2}?(?:reminder|alarm)\b)"
+        R"(|\b(?:reminder|alarm)\b[^.!?]{0,60}\b(?:is|has\s+been|was)\s+(?:now\s+|all\s+)?(?:set|set\s+up|created|added|scheduled)\b)"
+        R"(|\bi(?:'ll|\s+will)\s+remind\s+you\b)",
+        std::regex::icase);
+    return claimsInSentence(answer, re);
+}
+
+std::optional<std::string> GaiaAgent::unbackedReminderClaim(const std::string& request, const std::string& answer,
+                                                            const std::vector<CallSeen>& calls) {
+    static const std::regex asks(R"(\bremind\s+me\b|\b(?:set|create|add|schedule)\s+(?:a|an|me\s+a)\s+(?:reminder|alarm)\b)",
+                                 std::regex::icase);
+    if (!std::regex_search(request, asks) || !claimsReminderSet(answer)) return std::nullopt;
+    const bool made = std::any_of(calls.begin(), calls.end(), [](const CallSeen& c) {
+        return (c.name == "create_automation" || c.name == "edit_automation") && memoryToolDid(c);
+    });
+    if (made) return std::nullopt;
+    return std::string("the answer says a reminder is set, but no automation was created, so nothing will remind you");
+}
+
+namespace {
+// What a document tool's output held: nullopt when it can't be read, else whether it found any document.
+std::optional<bool> documentsFound(const GaiaAgent::CallSeen& c) {
+    const json out = json::parse(c.output, nullptr, false);
+    if (!out.is_object() || out.value("status", "") != "success") return std::nullopt;
+    for (const char* key : {"documents", "results"}) {
+        if (out.contains(key) && out[key].is_array()) return !out[key].empty();
+    }
+    return std::nullopt;
+}
+}  // namespace
+
+std::optional<std::string> GaiaAgent::unbackedDocumentListing(const std::string& answer,
+                                                              const std::vector<CallSeen>& calls) {
+    bool listedEmpty = false;
+    for (const CallSeen& c : calls) {
+        if (!c.succeeded) continue;
+        if ((c.name == "index_document" || c.name == "index_codebase") &&
+            c.output.find("\"status\":\"error\"") == std::string::npos) {
+            return std::nullopt;
+        }
+        const std::optional<bool> found = documentsFound(c);
+        if (c.name == "query_documents" && found.value_or(false)) return std::nullopt;
+        if (c.name != "list_indexed_documents") continue;
+        if (found) {
+            if (*found) return std::nullopt;
+            listedEmpty = true;
+        } else if (c.output.find("\"documents\":[]") != std::string::npos) {
+            listedEmpty = true;  // clipped, but plainly empty
+        } else {
+            return std::nullopt;  // a listing that can't be read may have found some
+        }
+    }
+    if (!listedEmpty) return std::nullopt;
+
+    static const std::regex libraryWords(R"(\b(?:librar(?:y|ies)|index(?:ed)?)\b)", std::regex::icase);
+    static const std::regex notEmpty(R"(\b(?:is\s+not|isn't|is\s+n't)\s+empty\b)", std::regex::icase);
+    static const std::regex holds(
+        R"(\b(?:there\s+(?:are|is)|contains?|holds?|has|have|includes?|lists?)\s+(?:(?:exactly|only|just)\s+)?)"
+        R"((?:[1-9]\d*|one|two|three|four|five|six|seven|eight|nine|ten|several|a\s+few|a\s+couple\s+of)"
+        R"(|the\s+following|these))"
+        R"(\s+(?:\S+\s+){0,2}?(?:documents?|files?|books?|pdfs?|papers?|items?)\b)"
+        R"(|\b(?:contains?|holds?|includes?)\s+(?:the\s+following|these)\s*:)",
+        std::regex::icase);
+    const std::vector<std::string> sentences = claimSentences(answer);
+    for (std::size_t i = 0; i < sentences.size(); ++i) {
+        const std::string& s = sentences[i];
+        // "Your library is not empty. There are 2 documents in it:" names the library a sentence earlier.
+        static const std::regex refersBack(
+            R"(\b(?:in\s+it|in\s+there|it\s+(?:contains?|holds?|has|includes?|lists?))\b)", std::regex::icase);
+        const bool aboutLibrary = std::regex_search(s, libraryWords) ||
+                                  (i > 0 && std::regex_search(sentences[i - 1], libraryWords) &&
+                                   std::regex_search(s, refersBack));
+        if (!aboutLibrary) continue;
+        const bool claims = (std::regex_search(s, libraryWords) && std::regex_search(s, notEmpty)) ||
+                            (std::regex_search(s, holds) && !std::regex_search(s, memoryClaimDenied()));
+        if (claims) {
+            return std::string("the answer says the document library holds documents, but the document listing "
+                               "this turn came back empty and nothing else found any, so those documents were "
+                               "not seen");
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> GaiaAgent::unbackedMemoryClaim(const std::string& request, const std::string& answer,
+                                                          const std::vector<CallSeen>& calls) {
+    const auto did = [&calls](std::initializer_list<const char*> names) {
+        return std::any_of(calls.begin(), calls.end(), [&](const CallSeen& c) {
+            if (!memoryToolDid(c)) return false;
+            for (const char* n : names) {
+                if (c.name == n) return true;
+            }
+            return false;
+        });
+    };
+    const bool wipeAsked = MemoryStore::asksToForgetEverything(request) ||
+                           (MemoryStore::asksToForget(request) && std::regex_search(request, memoryWords()));
+    if (wipeAsked && claimsMemoryErase(answer) && !did({"forget", "forget_everything"})) {
+        return std::string("the answer says memory was erased, but no forget call ran, so nothing was erased");
+    }
+    if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) && !did({"remember", "update_memory"}) &&
+        !savedAFileNotAMemory(answer, calls)) {
+        return std::string("the answer says it was saved to memory, but no remember call ran, so nothing was saved");
+    }
+    return std::nullopt;
+}
+
+std::string GaiaAgent::factToKeep(const std::string& request) {
+    try {
+        Message ask;
+        ask.role = MessageRole::USER;
+        ask.content = request;
+        const std::string reply =
+            askModelPlain({ask}, "The user asked GAIA to remember something. Reply with only the statement to keep, "
+                                 "in the user's own words, as one line: no quotes, no preamble, no tool call. If the "
+                                 "message asks to keep nothing, reply NONE.");
+        std::string fact;
+        for (const std::string& line : claimSentences(stripReasoning(reply))) {
+            const auto a = line.find_first_not_of(" \t\r\"'`*-");
+            if (a == std::string::npos) continue;
+            const auto b = line.find_last_not_of(" \t\r\"'`*");
+            fact = line.substr(a, b - a + 1);
+            break;
+        }
+        if (fact.empty() || fact == "NONE" || fact.size() > 400) return "";
+        // The reply restates the user: most of its longer words come from the request.
+        const std::string said = detail::lowerAscii(request);
+        int longWords = 0, fromUser = 0;
+        std::istringstream words(detail::lowerAscii(fact));
+        for (std::string w; words >> w;) {
+            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.back()))) w.pop_back();
+            while (!w.empty() && !std::isalnum(static_cast<unsigned char>(w.front()))) w.erase(w.begin());
+            if (w.size() < 4) continue;
+            ++longWords;
+            if (said.find(w) != std::string::npos) ++fromUser;
+        }
+        if (longWords == 0 || fromUser * 2 < longWords) return "";
+        return fact;
+    } catch (const std::exception& e) {
+        std::cerr << "gaiacpp: could not work out what to remember: " << e.what() << std::endl;
+        return "";
+    }
+}
+
+std::optional<std::string> GaiaAgent::honourMemoryRequest(const std::string& answer) {
+    const std::string request = turnRequest();
+    std::vector<CallSeen> seen;
+    for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
+    if (!memory_ || memoryOff() || memoryPrivate()) {
+        // Nothing can be saved here, so the claim is corrected rather than honoured.
+        if (!unbackedMemoryClaim(request, answer, seen)) return std::nullopt;
+        const std::string why = !memory_      ? "memory is off for this run"
+                                : memoryOff() ? "memory is off for this chat"
+                                              : "this chat is private";
+        return "Your answer says memory was changed, but " + why +
+               ": nothing is saved to or erased from it. Give your complete answer again, saying plainly that " +
+               why + "; never say anything was saved or erased, and don't say memory is on.";
+    }
+    const auto ran = [&seen](std::initializer_list<const char*> names) {
+        return std::any_of(seen.begin(), seen.end(), [&](const CallSeen& c) {
+            for (const char* n : names) {
+                if (c.name == n) return true;
+            }
+            return false;
+        });
+    };
+    const auto offered = [this](const char* name) {
+        return toolRegistry().hasTool(name) && toolRegistry().isEnabled(name);
+    };
+    const auto why = [](const json& result) {
+        if (!result.is_object()) return std::string();
+        std::string text = result.value("message", "");
+        if (text.empty()) text = result.value("error", "");
+        return text.empty() ? text : ": " + text;
+    };
+    // A wipe asked for in so many words (the test that waives its approval card) and answered as
+    // done without the tool: the request is honoured, not faked. A turn that answered otherwise,
+    // or ran a forget call, is left alone.
+    if (MemoryStore::asksToForgetEverything(request) && claimsMemoryErase(answer) &&
+        !ran({"forget", "forget_everything"}) && offered("forget_everything")) {
+        json result;
+        try {
+            result = runToolForTurn("forget_everything", json::object());
+        } catch (const std::exception& e) {
+            result = {{"status", "error"}, {"error", e.what()}};
+        }
+        if (result.is_object() && result.value("status", "") == "cleared") return std::nullopt;
+        return "The answer says memory was erased, but nothing was erased" + why(result) +
+               " Say plainly that nothing was erased; never say it was.";
+    }
+    // The same for a save claimed without the tool. A reminder made with create_automation is the
+    // right answer to "remind me", not a memory.
+    if (MemoryStore::asksToStore(request) && claimsMemorySave(answer) &&
+        !ran({"remember", "update_memory", "create_automation"}) && offered("remember") &&
+        !savedAFileNotAMemory(answer, seen)) {
+        const std::string fact = factToKeep(request);
+        if (fact.empty()) {
+            return std::string("The answer says it was saved to memory, but no remember call ran, so nothing was "
+                               "saved. Call remember now with what the user asked you to keep, or correct the "
+                               "answer so it doesn't say it was saved.");
+        }
+        json result;
+        try {
+            result = runToolForTurn("remember", json{{"fact", fact}});
+        } catch (const std::exception& e) {
+            result = {{"status", "error"}, {"error", e.what()}};
+        }
+        if (result.is_object() && result.value("status", "") == "success") return std::nullopt;
+        return "The answer says it was saved to memory, but remember refused it" + why(result) +
+               " Say plainly that it was not saved, and why. Do not call remember again.";
+    }
+    if (auto gap = unbackedMemoryClaim(request, answer, seen)) {
+        std::string note = *gap;
+        note[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(note[0])));
+        return note + ". Call the tool that does it now, or correct the answer so it doesn't claim work that "
+                      "wasn't done.";
+    }
+    return std::nullopt;
+}
+
 std::vector<fs::path> GaiaAgent::checkRoots() const {
     std::vector<fs::path> roots;
     for (const auto& r : foldersInUse()) roots.emplace_back(fs::u8path(r));
@@ -6956,7 +7575,9 @@ std::optional<GaiaAgent::TestClaimGap> GaiaAgent::turnTestClaimGap(const std::st
 bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     static const std::regex lookup(
         R"(^(?:list|get|search|query|read|check|find|show|describe|analyze|web)_)"
-        R"(|^(?:file_read|file_search|recall|app_help|load_skill|take_screenshot|git_(?:status|diff|log|show))$)");
+        R"(|^(?:file_read|file_search|recall|app_help|load_skill|take_screenshot|git_(?:status|diff|log|show))$)"
+        // GAIA's own memory and automations: kept in its stores, never the user's files.
+        R"(|^(?:remember|update_memory|forget|forget_everything)$|_automation$)");
     // A command that starts by writing, moving, deleting or installing.
     static const std::regex writes(
         R"((?:^|[;&|(\n]\s*|\bsudo\s+|\bxargs\s+))"
@@ -6981,9 +7602,14 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
     // Output sent into a file: `>` or `>>`, but not 2>&1 or into the null device.
     static const std::regex redirect(R"((?:^|[^0-9&<>-])>>?\s*(?!&|/dev/null\b|nul\b|\$null\b)[^\s&|;])",
                                      std::regex::icase);
+    // Tools that only change GAIA's own state (memory, automations, the plan), never a file. Named one by one so
+    // an unknown tool still counts as a write.
+    static const std::set<std::string> gaiaState = {
+        "remember",        "update_memory",    "forget",            "forget_everything", "create_automation",
+        "edit_automation", "pause_automation", "resume_automation", "remove_automation", "update_plan"};
     for (const auto& c : calls) {
         if (c.name != "bash_execute") {
-            if (!std::regex_search(c.name, lookup)) return true;
+            if (!std::regex_search(c.name, lookup) && !gaiaState.count(c.name)) return true;
             continue;
         }
         if (!readShellRun(c.output).ran) continue;
@@ -7015,6 +7641,11 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
         gaps.push_back(*run);
     }
     if (auto change = unbackedChangeClaim(turnRequest(), reviewed, seen)) gaps.push_back(*change);
+    if (auto memory = unbackedMemoryClaim(turnRequest(), reviewed, seen)) gaps.push_back(*memory);
+    if (auto reminder = unbackedReminderClaim(turnRequest(), reviewed, seen)) gaps.push_back(*reminder);
+    if (appSurface_ == "agent_ui") {
+        if (auto listing = unbackedDocumentListing(reviewed, seen)) gaps.push_back(*listing);
+    }
     if (auto live = unlookedLiveFiguresNote(turnRequest(), reviewed, seen)) gaps.push_back(*live);
     if (gaps.empty()) return std::nullopt;
     std::string out = "I couldn't confirm all of this:\n";
@@ -7241,6 +7872,21 @@ std::optional<std::string> GaiaAgent::reviewAnswer(const std::string& answer, bo
     if (unbackedChangeClaim(turnRequest(), answer, seen)) {
         notes.push_back("Your answer says a file was changed, but no tool edited or wrote a file in this request. "
                         "Make the change with file_edit or file_write, or say it wasn't made.");
+    }
+    if (auto note = honourMemoryRequest(answer)) notes.push_back(*note);
+    if (unbackedReminderClaim(turnRequest(), answer, seen)) {
+        const bool canCreate = tools().hasTool("create_automation") && tools().isEnabled("create_automation");
+        notes.push_back(std::string("Your answer says a reminder is set, but no automation was created this turn, so "
+                                    "nothing will remind the user. ") +
+                        (canCreate ? "Create it now with create_automation, or say plainly that it wasn't set."
+                                   : "Reminders can't be set here: say so plainly instead."));
+    }
+    if (appSurface_ == "agent_ui" && unbackedDocumentListing(answer, seen)) {
+        notes.push_back("Your answer says the Document library holds documents, but list_indexed_documents found "
+                        "none in this chat and nothing else this turn found any, so no tool saw the documents your "
+                        "answer describes. Say plainly that no documents are attached to this chat, that you can't see "
+                        "the user's Document library from here, and that they can attach one from Documents in "
+                        "the sidebar. Don't say the library is empty, and don't name any document.");
     }
 
     bool lookedNote = false;

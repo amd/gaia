@@ -626,6 +626,8 @@ export function thoughtLabel(live: boolean, durationMs?: number, t: Translate = 
 export function formatToolLatency(ms: number): string {
     if (ms < 1) return '<1ms';
     if (ms < 1000) return `${Math.round(ms)}ms`;
+    // A minute or more reads as the running timer did, so a finished step keeps its format.
+    if (ms >= 60_000) return formatElapsed(ms / 1000);
     return `${(ms / 1000).toFixed(1)}s`;
 }
 

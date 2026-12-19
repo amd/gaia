@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { ensureSearchModel } from '../utils/ensureSearchModel';
-import { useEffect, useState, useCallback, useRef } from 'react';
-import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, Clock, Link2, RefreshCcw, Undo2 } from 'lucide-react';
+import { useEffect, useState, useCallback, useId, useRef } from 'react';
+import { X, Upload, Trash2, FileText, FolderOpen, Search, StopCircle, CheckCircle, AlertCircle, Loader, MessageSquarePlus, RefreshCcw, Undo2 } from 'lucide-react';
 import { useChatStore } from '../stores/chatStore';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { useFocusTrap } from '../hooks/useFocusTrap';
@@ -52,7 +52,7 @@ const FOLDER_FAILURE_REASONS: Record<string, MessageKey> = {
 };
 
 /** One sentence on what folder indexing added, skipped and couldn't read. */
-function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse): string {
+function describeFolderResult(t: Translate, folderName: string, result: IndexFolderResponse, recursive: boolean): string {
     const skipped = result.skipped ?? 0;
     return t.compose((say) => {
         const parts: string[] = [];
@@ -76,7 +76,7 @@ function describeFolderResult(t: Translate, folderName: string, result: IndexFol
             if (first && reasonKey) parts.push(say(reasonKey, { name: first.file }));
             else if (result.errors[0]) parts.push(folderErrorSentence(result.errors[0]));
         }
-        parts.push(say('docs.folder.noSubfolders'));
+        if (!recursive) parts.push(say('docs.folder.noSubfolders'));
         return parts.join(' ');
     });
 }
@@ -167,6 +167,8 @@ export function DocumentLibrary() {
     const [isUploading, setIsUploading] = useState(false);
     const [uploadStatus, setUploadStatus] = useState('');
     const [folderPath, setFolderPath] = useState('');
+    const [includeSubfolders, setIncludeSubfolders] = useState(false);
+    const pathInputId = useId();
     // Upload error state for rich error toasts
     const [uploadError, setUploadError] = useState<{ filename: string; error: string; status?: number; kind?: string | null } | null>(null);
     // Outcome of indexing a folder typed into the path box
@@ -308,7 +310,6 @@ export function DocumentLibrary() {
     // The row waiting on Undo is already gone from the list, so from the count too.
     const shownDocs = documents.filter((d) => d.id !== pendingRemoval?.id);
     const shownCount = shownDocs.length;
-    const totalSize = shownDocs.reduce((sum, d) => sum + d.file_size, 0);
     const failedDocs = shownDocs.filter((d) => d.indexing_status === 'failed');
     // A file that failed only because the model server was down isn't unreadable.
     const serverWaitCount = failedDocs.filter((d) => waitsForServerReturn(d.error_kind)).length;
@@ -453,10 +454,10 @@ export function DocumentLibrary() {
         log.doc.info(`"${folder}" is a folder; indexing its documents`);
         setUploadStatus(t('docs.indexingFolder', { name: folderName }));
         try {
-            // Top level only: a typed path like a home folder would otherwise index everything below it.
-            const result = await api.indexFolder(folder, false);
+            // Subfolders only when asked: a typed home folder would otherwise index everything below it.
+            const result = await api.indexFolder(folder, includeSubfolders);
             await attachIndexed(result.documents.map((d) => d.id).filter(Boolean), folderName);
-            setFolderNotice(describeFolderResult(t, folderName, result));
+            setFolderNotice(describeFolderResult(t, folderName, result, includeSubfolders));
             const data = await api.listDocuments();
             setDocuments(data.documents || []);
             return true;
@@ -469,7 +470,7 @@ export function DocumentLibrary() {
         } finally {
             setUploadStatus('');
         }
-    }, [attachIndexed, setDocuments, t]);
+    }, [attachIndexed, includeSubfolders, setDocuments, t]);
 
     /** Index a document by a server-side filesystem path (used by the file browser and path input). */
     const uploadFile = useCallback(async (filepath: string, filename: string) => {
@@ -745,36 +746,47 @@ export function DocumentLibrary() {
                         <AlertCircle size={12} /> {t('docs.missing')}
                     </span>
                 );
-            default:
+            default: {
+                const usage = usageText(doc);
                 return (
                     <span className="doc-meta">
-                        <bdi dir="ltr">{formatSize(doc.file_size)}</bdi>
-                        {indexedTime && (
-                            <span className="doc-timestamp" title={t('docs.indexedAt', { time: indexedTimeFull })}>
-                                <Clock size={10} />
-                                {indexedTime}
-                            </span>
-                        )}
+                        <span className="doc-meta-items">
+                            {/* The span, not the bdi, carries the dot, so it sits on the UI's own side. */}
+                            <span><bdi dir="ltr">{formatSize(doc.file_size)}</bdi></span>
+                            {indexedTime && (
+                                <span className="doc-timestamp" title={t('docs.indexedAt', { time: indexedTimeFull })}>
+                                    {indexedTime}
+                                </span>
+                            )}
+                            {usage && <span className="doc-usage">{usage}</span>}
+                        </span>
                     </span>
                 );
+            }
         }
     };
 
-    /** Which chats a readable document is in, from the open chat and the server's count. */
-    const renderUsage = (doc: Document) => {
-        if (doc.indexing_status && doc.indexing_status !== 'complete') return null;
-        const inThisChat = !!currentSession?.document_ids?.includes(doc.id);
-        const others = Math.max((doc.sessions_using ?? 0) - (inThisChat ? 1 : 0), 0);
-        let label: string;
-        if (inThisChat) {
-            label = others > 0 ? t.plural('docs.usage.hereAndOthers', others) : t('docs.usage.here');
-        } else if (draftDocumentIds.includes(doc.id)) {
-            label = t('docs.usage.next');
-        } else {
-            label = others > 0 ? t.plural('docs.usage.chats', others) : t('docs.usage.none');
-        }
-        return <span className={`doc-usage${inThisChat ? ' is-here' : ''}`}>{label}</span>;
+    const inThisChat = (doc: Document) => (currentSession
+        ? !!currentSession.document_ids?.includes(doc.id)
+        : draftDocumentIds.includes(doc.id));
+
+    /** Which other chats a readable document is in; its group already says whether it's in this one. */
+    const usageText = (doc: Document): string => {
+        const here = !!currentSession?.document_ids?.includes(doc.id);
+        const others = Math.max((doc.sessions_using ?? 0) - (here ? 1 : 0), 0);
+        if (here) return others > 0 ? t.plural('docs.meta.alsoIn', others) : '';
+        if (others > 0) return t.plural('docs.meta.inChats', others);
+        if (draftDocumentIds.includes(doc.id)) return currentSession ? t('docs.meta.next') : '';
+        return t('docs.meta.none');
     };
+
+    // What this chat searches first, then the rest of the library.
+    const hereDocs = shownDocs.filter(inThisChat);
+    const otherDocs = shownDocs.filter((d) => !inThisChat(d));
+    const groups = [
+        { key: 'here', title: currentSession ? t('docs.group.here') : t('docs.group.next'), docs: hereDocs },
+        { key: 'other', title: hereDocs.length > 0 ? t('docs.group.other') : t('docs.group.all'), docs: otherDocs },
+    ].filter((g) => g.docs.length > 0);
 
     return (
         <div ref={dialogRef} className="modal-overlay" onClick={() => setShowDocLibrary(false)} role="dialog" aria-modal="true" aria-label={t('docs.title')}>
@@ -814,71 +826,83 @@ export function DocumentLibrary() {
                         ) : (
                             <span>{t('docs.nextChatOnly')}</span>
                         )}
-                        <span className="doc-target-hint">{t('docs.hint')}</span>
                     </div>
 
-                    {/* Drop zone */}
+                    {/* Drop zone: the one primary way in. Supported formats live in its tooltip. */}
                     <div
                         className={`drop-zone ${isDragOver ? 'drag-over' : ''} ${isUploading ? 'uploading' : ''} ${documents.length > 0 ? 'drop-zone-compact' : ''} ${docsOff ? 'is-off' : ''}`}
+                        title={t('docs.dropHint')}
                         onDragOver={(e) => { e.preventDefault(); if (!docsOff) setIsDragOver(true); }}
                         onDragLeave={() => setIsDragOver(false)}
                         onDrop={handleDrop}
-                        role="button"
-                        tabIndex={isUploading || docsOff ? -1 : 0}
-                        aria-disabled={docsOff || undefined}
-                        aria-label={t('docs.drop')}
                         onClick={() => { if (!isUploading && !docsOff) fileInputRef.current?.click(); }}
-                        onKeyDown={(e) => {
-                            if (!isUploading && !docsOff && e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-                                e.preventDefault();
-                                fileInputRef.current?.click();
-                            }
-                        }}
                     >
                         <input ref={fileInputRef} type="file" multiple hidden onClick={(e) => e.stopPropagation()} onChange={handlePickedFiles} />
-                        {isUploading ? (
-                            <>
-                                <div className="upload-spinner" />
-                                <p>{uploadStatus}</p>
-                            </>
-                        ) : (
-                            <>
-                                <Upload size={32} strokeWidth={1.5} />
-                                <p>{t('docs.drop')}</p>
-                                <span className="drop-hint">{t('docs.dropHint')}</span>
-                            </>
-                        )}
-                    </div>
-
-                    {/* Path input for folder/file */}
-                    <p className="drop-hint path-hint">{t('docs.pathHint')}</p>
-                    <form className="path-input-form" onSubmit={handleFolderSubmit}>
-                        <FolderOpen size={16} className="path-icon" />
-                        <input
-                            type="text"
-                            className="path-input"
-                            value={folderPath}
-                            onChange={(e) => setFolderPath(e.target.value)}
-                            placeholder={examplePath()}
-                            aria-label={t('docs.pathAria')}
-                            dir="auto"
-                            disabled={docsOff}
-                        />
-                        <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
-                            {t('docs.index')}
-                        </button>
+                        <div
+                            className="drop-zone-target"
+                            role="button"
+                            tabIndex={isUploading || docsOff ? -1 : 0}
+                            aria-disabled={docsOff || isUploading || undefined}
+                            onKeyDown={(e) => {
+                                if (!isUploading && !docsOff && (e.key === 'Enter' || e.key === ' ')) {
+                                    e.preventDefault();
+                                    fileInputRef.current?.click();
+                                }
+                            }}
+                        >
+                            {isUploading ? (
+                                <>
+                                    <div className="upload-spinner" />
+                                    <p>{uploadStatus}</p>
+                                </>
+                            ) : (
+                                <>
+                                    <Upload size={28} strokeWidth={1.5} aria-hidden="true" />
+                                    <p>{t('docs.drop')}</p>
+                                </>
+                            )}
+                        </div>
                         <button
                             type="button"
-                            className="btn-secondary"
-                            disabled={docsOff}
-                            onClick={openFileBrowserFromLibrary}
+                            className="btn-secondary drop-zone-browse"
+                            disabled={docsOff || isUploading}
+                            onClick={(e) => { e.stopPropagation(); openFileBrowserFromLibrary(); }}
                             title={t('docs.browseTitle')}
                         >
                             <Search size={14} />
                             {t('docs.browse')}
                         </button>
+                    </div>
+
+                    {/* By path: the secondary way in, and the only one that takes a folder's subfolders. */}
+                    <form className="path-input-form" onSubmit={handleFolderSubmit}>
+                        <label className="path-label" htmlFor={pathInputId}>{t('docs.pathLabel')}</label>
+                        <div className="path-input-row">
+                            <FolderOpen size={16} className="path-icon" aria-hidden="true" />
+                            <input
+                                id={pathInputId}
+                                type="text"
+                                className="path-input"
+                                value={folderPath}
+                                onChange={(e) => setFolderPath(e.target.value)}
+                                placeholder={examplePath()}
+                                dir="auto"
+                                disabled={docsOff}
+                            />
+                            <button type="submit" className="btn-secondary" disabled={!folderPath.trim() || isUploading || docsOff}>
+                                {t('docs.index')}
+                            </button>
+                            <label className="path-subfolders">
+                                <input
+                                    type="checkbox"
+                                    checked={includeSubfolders}
+                                    onChange={(e) => setIncludeSubfolders(e.target.checked)}
+                                    disabled={docsOff}
+                                />
+                                {t('docs.includeSubfolders')}
+                            </label>
+                        </div>
                     </form>
-                    <p className="doc-path-hint">{t('docs.pathSubfolders')}</p>
 
                     {notice && <p className="doc-target-notice" role="status">{notice}</p>}
 
@@ -934,8 +958,8 @@ export function DocumentLibrary() {
                         </div>
                     )}
 
-                    {/* Stats */}
-                    {shownCount > 0 && (
+                    {/* Only files that need attention earn a summary line. */}
+                    {failedDocs.length > 0 && (
                         <div className="doc-stats">
                             <span>{countText(t, 'docs.count', shownCount - failedDocs.length)}</span>
                             {unreadableCount > 0 && (
@@ -947,8 +971,6 @@ export function DocumentLibrary() {
                             {retryCount > 0 && (
                                 <span className="doc-stats-failed">{t.plural('docs.needsRetry', retryCount)}</span>
                             )}
-                            <span>&middot;</span>
-                            <bdi dir="ltr">{formatSize(totalSize)}</bdi>
                         </div>
                     )}
 
@@ -987,53 +1009,59 @@ export function DocumentLibrary() {
                                 <span>{t('docs.emptyHint')}</span>
                             </div>
                         )}
-                        {documents.filter((d) => d.id !== pendingRemoval?.id).map((doc) => (
-                            <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
-                                <div className="doc-info">
-                                    <DocName name={visibleName(doc.filename)} />
-                                    {renderDocStatus(doc)}
-                                    {renderUsage(doc)}
-                                </div>
-                                <div className="doc-row-actions">
-                                    {doc.filepath && (
-                                        <button
-                                            className="btn-icon-sm doc-open-folder"
-                                            onClick={() => handleOpenFolder(doc.filepath, doc.filename)}
-                                            title={t('docs.openFolder', { path: visibleName(doc.filepath) })}
-                                            aria-label={t('docs.openFolderAria', { name: visibleName(doc.filename) })}
-                                        >
-                                            <FolderOpen size={14} />
-                                        </button>
-                                    )}
-                                    {doc.indexing_status === 'complete' &&
-                                     !(targetSessionId
-                                        ? currentSession?.document_ids?.includes(doc.id)
-                                        : draftDocumentIds.includes(doc.id)) && (
-                                        <button
-                                            className="doc-attach"
-                                            disabled={docsOff}
-                                            onClick={() => handleAttachDoc(doc.id)}
-                                            title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
-                                            aria-label={targetSessionId
-                                                ? t('docs.attachAria', { name: visibleName(doc.filename), chat: targetChatName })
-                                                : t('docs.attachNextAria', { name: visibleName(doc.filename) })}
-                                        >
-                                            <Link2 size={14} />
-                                            {targetSessionId ? t('docs.addToThisChat') : t('docs.addToNextChat')}
-                                        </button>
-                                    )}
-                                    {doc.indexing_status !== 'indexing' && doc.indexing_status !== 'pending' && (
-                                        <button
-                                            className="btn-icon-sm doc-delete"
-                                            onClick={() => handleDeleteDoc(doc.id)}
-                                            title={t('docs.remove')}
-                                            aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}
-                                        >
-                                            <Trash2 size={14} />
-                                        </button>
-                                    )}
-                                </div>
-                            </div>
+                        {groups.map((group) => (
+                            <section key={group.key} className="doc-group" hidden={!group.docs.some(matchesFilter)} aria-label={group.title}>
+                                <h4 className="doc-group-title">{group.title}</h4>
+                                {group.docs.map((doc) => (
+                                    <div key={doc.id} hidden={!matchesFilter(doc)} className={`doc-row ${doc.indexing_status === 'indexing' ? 'doc-row-indexing' : ''}`}>
+                                        <div className="doc-row-head">
+                                            <div className="doc-info">
+                                                <DocName name={visibleName(doc.filename)} />
+                                            </div>
+                                            <div className="doc-row-actions">
+                                                {doc.filepath && (
+                                                    <button
+                                                        className="btn-icon-sm doc-open-folder"
+                                                        onClick={() => handleOpenFolder(doc.filepath, doc.filename)}
+                                                        title={t('docs.openFolder', { path: visibleName(doc.filepath) })}
+                                                        aria-label={t('docs.openFolderAria', { name: visibleName(doc.filename) })}
+                                                    >
+                                                        <FolderOpen size={14} />
+                                                    </button>
+                                                )}
+                                                {doc.indexing_status === 'complete' &&
+                                                 !(targetSessionId
+                                                    ? currentSession?.document_ids?.includes(doc.id)
+                                                    : draftDocumentIds.includes(doc.id)) && (
+                                                    <button
+                                                        className="btn-icon-sm doc-attach"
+                                                        disabled={docsOff}
+                                                        onClick={() => handleAttachDoc(doc.id)}
+                                                        title={targetSessionId ? t('docs.useIn', { chat: targetChatName }) : t('docs.useNext')}
+                                                        aria-label={targetSessionId
+                                                            ? t('docs.attachAria', { name: visibleName(doc.filename), chat: targetChatName })
+                                                            : t('docs.attachNextAria', { name: visibleName(doc.filename) })}
+                                                    >
+                                                        <MessageSquarePlus size={14} />
+                                                    </button>
+                                                )}
+                                                {doc.indexing_status !== 'indexing' && doc.indexing_status !== 'pending' && (
+                                                    <button
+                                                        className="btn-icon-sm doc-delete"
+                                                        onClick={() => handleDeleteDoc(doc.id)}
+                                                        title={t('docs.remove')}
+                                                        aria-label={t('docs.removeAria', { name: visibleName(doc.filename) })}
+                                                    >
+                                                        <Trash2 size={14} />
+                                                    </button>
+                                                )}
+                                            </div>
+                                        </div>
+                                        {/* Under the name and the actions both, so the muted line gets the row's full width. */}
+                                        {renderDocStatus(doc)}
+                                    </div>
+                                ))}
+                            </section>
                         ))}
                     </div>
                 </div>

@@ -57,6 +57,8 @@ export function downloadsActive(status: SetupRunStatus | null | undefined): bool
 }
 
 export function failureText(m: SetupModelProgress, name: string, freeGb: number | null, t: Translate): string {
+    // The model server failed mid-test: its file is fine, and memory is the remedy.
+    if (m.cause && (m.error_kind === 'memory' || m.error_kind === 'stuck')) return t('setup.fail.testGraphicsMemory', { name });
     switch (m.error_kind) {
         case 'network':
             return t('setup.fail.network', { name });

@@ -45,6 +45,17 @@ def test_surfaces_ignore_tests_docs_and_ci():
     assert scope.surfaces_for(["tests/unit/test_x.py", "README.md"]) == []
 
 
+def test_gaiacpp_changes_count_as_the_agent():
+    files = [
+        "cpp/agents/gaiacpp/gaia_agent.cpp",
+        "cpp/src/history_summary.cpp",
+        "cpp/include/gaia/security.h",
+    ]
+    assert scope.surfaces_for(files) == ["agent"]
+    assert scope.classify("fix", scope.surfaces_for(files))[0] == "P1"
+    assert scope.surfaces_for(["cpp/tests/test_example.cpp"]) == []
+
+
 def test_electron_shell_wins_over_the_webui_folder():
     assert scope.surfaces_for(["src/gaia/apps/webui/main.cjs"]) == ["electron-shell"]
 

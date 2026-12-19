@@ -100,6 +100,33 @@ func TestQwen4NPUIsAnOptionOnABigNPUPCOnceLemonadeListsIt(t *testing.T) {
 	}
 }
 
+// Mirrors tests/unit/test_npu_twin_models.py: GAIA's evals haven't run on it,
+// so it waits for Experimental backends, tagged Untested backend, unless the
+// user already chose it.
+func TestQwen4NPUWaitsForExperimentalBackends(t *testing.T) {
+	big := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: 900, NPUMemoryGB: 62.4}
+	entries := BuildEntries("local", qwen4NPUListed(), big, nil, verdict(true, true, true))
+	e := entriesByID(entries)[qwen4NPU]
+	if !e.BackendUntested() {
+		t.Fatalf("Qwen4 NPU must carry the Untested backend tag: %+v", e)
+	}
+	if g := entriesByID(entries)["gemma4-it-e4b-FLM"]; g.BackendUntested() {
+		t.Fatalf("Gemma NPU is proven: %+v", g)
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, nil, false))[qwen4NPU]; ok {
+		t.Fatal("Qwen4 NPU offered with Experimental backends off")
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, nil, false))["gemma4-it-e4b-FLM"]; !ok {
+		t.Fatal("Gemma NPU must stay offered with Experimental backends off")
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, nil, true))[qwen4NPU]; !ok {
+		t.Fatal("Qwen4 NPU must be offered with Experimental backends on")
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, []string{"user." + qwen4NPU}, false))[qwen4NPU]; !ok {
+		t.Fatal("a Qwen4 NPU the user already chose must stay listed")
+	}
+}
+
 // Lemonade before 2026.51.5 has no such model, so the pull could only fail.
 func TestQwen4NPUIsNotOfferedUntilLemonadeListsIt(t *testing.T) {
 	for name, models := range map[string][]Model{"backend not in": nil, "older Lemonade": flmCatalog()} {

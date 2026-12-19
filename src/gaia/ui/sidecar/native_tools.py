@@ -59,6 +59,8 @@ NATIVE_TOOL_LABELS: Dict[str, str] = {
     "browser_batch": "Running browser actions",
     "browser_browse": "Browsing pages",
     "browser_wait_for_login": "Waiting for sign-in in browser",
+    # Reaches the chat as its step list, not a tool row; labelled like every gaiacpp tool.
+    "update_plan": "Updating the step list",
 }
 
 #: gaiacpp-only tools that write or modify durable state (no Python @tool twin).
