@@ -782,11 +782,18 @@ void GaiaAgent::registerTools() {
                 // Bind a display name only to its own previously returned reference in this turn.
                 // The worker still checks ownership, the live window, the action and the reference.
                 for (const auto& call : turnToolCalls()) {
-                    if (!call.succeeded || call.name != "pc_app" || !call.args.is_object() ||
-                        call.args.value("operation", "") != "controls" ||
-                        detail::lowerAscii(call.args.value("app", "")) != detail::lowerAscii(target)) continue;
+                    if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) continue;
+                    const auto source = call.args.value("operation", "");
+                    if (source != "controls" && source != "click") continue;
+                    const auto name = detail::lowerAscii(target);
+                    const auto origin = detail::lowerAscii(call.args.value("app", ""));
                     const auto page = json::parse(call.output, nullptr, false);
-                    if (listedDesktopControl(page, args.value("control", ""))) {
+                    if (!listedDesktopControl(page, args.value("control", ""))) continue;
+                    // A confirmed click can return fresh navigation buttons from the same window.
+                    if (source == "click" && (!page.value("confirmed", false) ||
+                        page.at("app") != "app:managedchrome")) continue;
+                    if (origin == name || (name == "managed chrome" && origin == "app:managedchrome" &&
+                                           page.at("app") == "app:managedchrome")) {
                         args["app"] = page.at("app");
                         break;
                     }

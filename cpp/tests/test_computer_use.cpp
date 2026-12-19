@@ -493,6 +493,10 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
 TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
     const json page = {{"app", "app:time"}, {"results", json::array({{{"address", "Timer [12]"}}})}};
     EXPECT_TRUE(listedDesktopControl(page, "Timer [12]"));
+    const json observed = {{"app", "app:managedchrome"}, {"confirmed", true}, {"address", "Date grid [1]"},
+                           {"results", json::array({{{"address", "Scroll right [2]"}}})}};
+    EXPECT_TRUE(listedDesktopControl(observed, "Scroll right [2]"));
+    EXPECT_FALSE(listedDesktopControl(observed, "Date grid [1]"));
     EXPECT_FALSE(listedDesktopControl(page, "Timer"));
     EXPECT_FALSE(listedDesktopControl(page, "Timer [13]"));
     EXPECT_FALSE(listedDesktopControl(json::object(), "Timer [12]"));
