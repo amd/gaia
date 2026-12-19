@@ -858,6 +858,9 @@ class ChatAgentConfig:
     # Memory starts off (private chat / memory off in the UI): the embedder
     # loads only once memory is actually used.
     memory_incognito: bool = False
+    # update_plan and its prompt rule: only an app that draws the checklist
+    # turns this on, so a headless run's prompt and tool count stay as they were.
+    step_list: bool = False
 
     # Optional capability flags (disabled by default to keep document Q&A focused)
     enable_sd_tools: bool = False  # Lemonade image generation
@@ -2547,7 +2550,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             if "app_help" in spec.tool_groups
             else ""
         )
-        plan_rule = PLAN_RULE if "plan" in spec.tool_groups else ""
+        plan_rule = PLAN_RULE if self._has_step_list(spec) else ""
 
         # ── Tool usage rules (always present) ──
         tool_rules = f"""
@@ -3195,6 +3198,12 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         self.report_mcp_dropped()
         return super().process_query(user_input, *args, **kwargs)
 
+    def _has_step_list(self, spec) -> bool:
+        """Whether this agent offers update_plan: its profile has it and an app draws it."""
+        return "plan" in spec.tool_groups and bool(
+            getattr(self.config, "step_list", False)
+        )
+
     def _register_tools(self) -> None:
         """Register chat agent tools from mixins based on prompt_profile."""
         from gaia.agents.base.tools import tool
@@ -3219,6 +3228,8 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
         self.register_memory_tools()  # Persistent memory tools
 
         for _group_name in spec.tool_groups:
+            if _group_name == "plan" and not self._has_step_list(spec):
+                continue
             for _registrar_name in TOOL_GROUP_REGISTRARS[_group_name]:
                 getattr(self, _registrar_name)()
 

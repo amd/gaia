@@ -647,6 +647,8 @@ FULL_OPTIONAL_TOOLS = frozenset(
         "search_documentation",
         # Registered only on a model that grades its reasoning (gpt-oss).
         "set_reasoning_effort",
+        # Registered only where an app draws the checklist (step_list).
+        "update_plan",
         # Browser-use: registered only when the [browser] extra is installed,
         # so a core install legitimately has none of these.
         "browser_open",
