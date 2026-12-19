@@ -204,3 +204,26 @@ def test_applying_dates_does_not_imply_the_results_loaded():
         "Reload", error, dict(error, results_status="loaded"), None, []
     )
     assert flight_dialog_effect("Cancel", before, before, None, [])
+
+
+def test_chrome_hit_check_can_settle_but_never_follows_a_focus_change(monkeypatch):
+    from gaia.computer.providers.windows import controls
+
+    attempts = []
+
+    def hit(*args):
+        attempts.append(args)
+        return len(attempts) == 2
+
+    monkeypatch.setattr(controls, "_msaa_button_at", hit)
+    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    ui = object()
+    assert controls._verified_button_hit("button", 10, ui, lambda: 10)
+    assert attempts == [("button", 10, ui)] * 2
+    attempts.clear()
+    windows = iter([10, 11])
+    assert not controls._verified_button_hit("button", 10, ui, lambda: next(windows))
+    assert len(attempts) == 1
+    attempts.clear()
+    assert not controls._verified_button_hit("button", 10, None, lambda: 10)
+    assert len(attempts) == 1

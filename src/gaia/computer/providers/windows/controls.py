@@ -1062,7 +1062,11 @@ class _Win32:
         events = (INPUT * 3)()
         for i, flags in enumerate((move, 0x0002, 0x0004)):  # LEFTDOWN, LEFTUP
             events[i].type = 0
-            events[i].u.mi = MOUSEINPUT(nx, ny, 0, flags | move, 0, 0)
+            # One move followed by a stationary press and release. Extra
+            # MOVE flags during the press can turn a cell click into a drag.
+            events[i].u.mi = MOUSEINPUT(
+                nx if not i else 0, ny if not i else 0, 0, flags, 0, 0
+            )
         point, size, old = wt.POINT(x, y), ctypes.sizeof(INPUT), wt.POINT()
         user32.GetCursorPos(ctypes.byref(old))
         under = user32.WindowFromPoint(point)
@@ -1176,6 +1180,18 @@ def _button_child_hit(target, role, name, bounds):
         and l <= left <= x < left + width <= r
         and t <= top <= y < top + height <= b
     )
+
+
+def _verified_button_hit(target, hwnd, managed_ui, foreground):
+    """Give Chrome a moment to update accessibility after a focus change."""
+    if _msaa_button_at(target, hwnd, managed_ui):
+        return True
+    if managed_ui is None or foreground() != hwnd:
+        return False
+    # A second observation only. The later live-target and user-input
+    # checks still run before the single SendInput batch.
+    time.sleep(0.12)
+    return foreground() == hwnd and _msaa_button_at(target, hwnd, managed_ui)
 
 
 def _msaa_button_at(target, hwnd, managed_ui=None):
@@ -2112,7 +2128,9 @@ class ControlProvider(Provider):
                 managed = self.managed_site and self.managed_site.owns(
                     hwnd, self.win.pid(hwnd)
                 )
-                if _msaa_button_at(found, hwnd, ui if managed else None):
+                if _verified_button_hit(
+                    found, hwnd, ui if managed else None, win.foreground
+                ):
                     return x, y, state
                 raise ComputerError(
                     "Could not verify the button under the pointer. Did not click."
