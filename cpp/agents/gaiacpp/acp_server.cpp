@@ -107,22 +107,30 @@ std::string acpToolKind(const std::string& tool, const std::string& risk) {
     return "other";
 }
 
+// True when the block is marked for the agent alone, as an app's instructions are.
+static bool forAssistantOnly(const json& block) {
+    const json audience = field(field(block, "annotations"), "audience");
+    if (!audience.is_array() || audience.empty()) return false;
+    return std::all_of(audience.begin(), audience.end(),
+                       [](const json& who) { return who.is_string() && who.get<std::string>() == "assistant"; });
+}
+
 std::string acpPromptText(const json& blocks) {
     if (!blocks.is_array()) throw std::invalid_argument("'prompt' must be a list of content blocks");
-    std::string text;
-    auto add = [&text](const std::string& part) {
+    std::string text, instructions;
+    auto add = [](std::string& to, const std::string& part) {
         if (part.empty()) return;
-        if (!text.empty()) text += "\n\n";
-        text += part;
+        if (!to.empty()) to += "\n\n";
+        to += part;
     };
     for (const auto& block : blocks) {
         const std::string type = stringField(block, "type");
         if (type == "text") {
-            add(requiredString(block, "text"));
+            add(forAssistantOnly(block) ? instructions : text, requiredString(block, "text"));
         } else if (type == "resource_link") {
             const std::string uri = requiredString(block, "uri");
             const std::string name = stringField(block, "name");
-            add("[" + (name.empty() ? uri : name) + "](" + uri + ")");
+            add(text, "[" + (name.empty() ? uri : name) + "](" + uri + ")");
         } else if (type == "resource") {
             const json resource = field(block, "resource");
             if (!resource.is_object() || !resource.contains("text")) {
@@ -130,7 +138,7 @@ std::string acpPromptText(const json& blocks) {
                                             "or as a resource_link to a file the agent can open.");
             }
             const std::string uri = stringField(resource, "uri");
-            add((uri.empty() ? std::string() : uri + ":\n") + requiredString(resource, "text"));
+            add(text, (uri.empty() ? std::string() : uri + ":\n") + requiredString(resource, "text"));
         } else {
             throw std::invalid_argument("gaiacpp can't read '" + type + "' content in a prompt yet. Send text, "
                                         "a resource_link, or a text resource.");
@@ -139,7 +147,20 @@ std::string acpPromptText(const json& blocks) {
     if (text.find_first_not_of(" \t\r\n") == std::string::npos) {
         throw std::invalid_argument("The prompt has no text. Send at least one text block.");
     }
-    return text;
+    if (instructions.find_first_not_of(" \t\r\n") == std::string::npos) return text;
+    return "Instructions from the app for this chat:\n" + instructions + "\n\nThe user's message:\n" + text;
+}
+
+json acpUsage(const json& usage) {
+    auto count = [&usage](const char* key) -> long long {
+        const json value = field(usage, key);
+        return value.is_number_integer() ? value.get<long long>() : 0;
+    };
+    const long long input = count("input_tokens");
+    const long long output = count("tokens");
+    json out = {{"inputTokens", input}, {"outputTokens", output}, {"totalTokens", input + output}};
+    if (const long long cached = count("cached_tokens"); cached > 0) out["cachedReadTokens"] = cached;
+    return out;
 }
 
 json acpMcpServers(const json& servers) {
@@ -726,6 +747,7 @@ void AcpServer::onTerminal(Session& s, const json& event, bool failed) {
             closeCalls(s, /*failed=*/false);
             json result = json::object();
             result["stopReason"] = s.cancelRequested ? "cancelled" : "end_turn";
+            if (event.contains("usage")) result["usage"] = acpUsage(event["usage"]);
             respond(s.opId, result);
         }
     } else if (failed) {

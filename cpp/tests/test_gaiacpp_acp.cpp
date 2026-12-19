@@ -337,6 +337,38 @@ TEST(AcpContract, APromptIsItsTextAndItsLinkedResources) {
               "Summarise this\n\n[a.txt](file:///tmp/a.txt)\n\nfile:///tmp/b.txt:\nb's text");
 }
 
+// Open WebUI sends the chat's system prompt this way, ahead of the user's message.
+TEST(AcpContract, TextForTheAssistantAloneIsLabelledAsTheAppsInstructions) {
+    json blocks = json::array();
+    blocks.push_back({{"type", "text"}, {"text", "Answer in French."},
+                      {"annotations", {{"audience", json::array({"assistant"})}}}});
+    blocks.push_back({{"type", "text"}, {"text", "What is the capital of Italy?"}});
+    EXPECT_EQ(acpPromptText(blocks),
+              "Instructions from the app for this chat:\nAnswer in French.\n\n"
+              "The user's message:\nWhat is the capital of Italy?");
+
+    // Text for the user too is part of the message, and blank instructions add nothing.
+    json shared = textPrompt("hi");
+    shared[0]["annotations"] = {{"audience", json::array({"user", "assistant"})}};
+    EXPECT_EQ(acpPromptText(shared), "hi");
+    json blank = textPrompt("hi");
+    blank.push_back({{"type", "text"}, {"text", "  "}, {"annotations", {{"audience", json::array({"assistant"})}}}});
+    EXPECT_EQ(acpPromptText(blank), "hi");
+
+    json onlyInstructions = json::array();
+    onlyInstructions.push_back({{"type", "text"}, {"text", "Be brief."},
+                                {"annotations", {{"audience", json::array({"assistant"})}}}});
+    EXPECT_THROW(acpPromptText(onlyInstructions), std::invalid_argument) << "nothing from the user to answer";
+}
+
+TEST(AcpContract, UsageIsReportedInAcpsNames) {
+    EXPECT_EQ(acpUsage({{"steps", 2}, {"input_tokens", 200}, {"tokens", 20}, {"cached_tokens", 50}}),
+              json({{"inputTokens", 200}, {"outputTokens", 20}, {"totalTokens", 220}, {"cachedReadTokens", 50}}));
+    EXPECT_EQ(acpUsage({{"input_tokens", 10}}),
+              json({{"inputTokens", 10}, {"outputTokens", 0}, {"totalTokens", 10}}))
+        << "a zero count the final left out is zero, and no cached count is sent";
+}
+
 TEST(AcpContract, APromptGaiacppCannotReadIsRefusedAndSaysWhy) {
     json image = json::array();
     image.push_back({{"type", "image"}, {"data", "AAAA"}, {"mimeType", "image/png"}});
@@ -886,7 +918,10 @@ TEST_F(AcpAgent, APromptIsAnsweredByTheAgent) {
     ASSERT_FALSE(sessionId_.empty());
     mock_.pushResponse(modelAnswer("Hello."));
     const int id = prompt("hi");
-    EXPECT_EQ(result(id)["stopReason"], "end_turn");
+    const json done = result(id);
+    EXPECT_EQ(done["stopReason"], "end_turn");
+    EXPECT_EQ(done["usage"]["inputTokens"], 100) << done.dump();
+    EXPECT_EQ(done["usage"]["outputTokens"], 7);
     EXPECT_EQ(update("agent_message_chunk")["content"]["text"], "Hello.");
 }
 

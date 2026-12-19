@@ -280,7 +280,7 @@ gaiacpp acp
 | `initialize` | Answers `protocolVersion` 1, `agentInfo` (`gaiacpp`, its version), no `authMethods`, and `agentCapabilities`: `loadSession` false, prompt `image` and `audio` false, `embeddedContext` true, MCP `http` true and `sse` false. Must come first; anything before it is error -32600 |
 | `authenticate` | Answers `{}`: there is nothing to sign in to |
 | `session/new` | `cwd` (absolute) and optional `mcpServers`. Builds the session's agent in that folder and connects the MCP servers. Answers `sessionId`, and the models the server can run as `configOptions` (one `select` with `id` and `category` `model`) and as `models` (`currentModelId`, `availableModels`), since clients read one or the other |
-| `session/prompt` | `sessionId` and `prompt`: `text`, `resource_link` and text `resource` blocks. An image, audio or binary block is error -32602. Answers `stopReason` when the turn ends |
+| `session/prompt` | `sessionId` and `prompt`: `text`, `resource_link` and text `resource` blocks. Text marked for the assistant alone (`annotations.audience` `["assistant"]`, as Open WebUI sends its system prompt) goes to the model as the app's instructions, ahead of the user's message. An image, audio or binary block is error -32602. Answers `stopReason` when the turn ends, and `usage` (`inputTokens`, `outputTokens`, `totalTokens`, `cachedReadTokens` when some were cached) when it finished |
 | `session/cancel` | A notification. Stops the running turn, which ends with `stopReason` `cancelled` |
 | `session/set_config_option` | `configId` `model` and `value`: switches the model, and answers the new `configOptions`. A model the server can't run is error -32602 and the model stays |
 | `session/set_model` | `modelId`: the same switch for clients that send the older request. Answers `{}` |
@@ -308,11 +308,15 @@ gaiacpp acp
 - The step list (`update_plan`) is off, and `GAIA_STEP_LOG` is not read.
 - When stdin closes, running turns are stopped and the process exits.
 
-To register it with an ACP client, give the client the command `gaiacpp acp`. For Open WebUI that is one entry in Open Terminal's `OPEN_TERMINAL_ACP_AGENTS`, on a machine that has gaiacpp and can reach the model server. That route has not been verified against a real Open WebUI install yet, and Open WebUI approves tool requests by itself unless its admin turns Tool Permissions on.
+To register it with an ACP client, give the client the command `gaiacpp acp`.
+
+**Open WebUI** runs ACP agents through Open Terminal (`pip install open-terminal`) on the machine that has gaiacpp and can reach the model server. Add one entry to Open Terminal's `OPEN_TERMINAL_ACP_AGENTS` (a full path to `gaiacpp` works too; write it with forward slashes), then connect Open WebUI to that Open Terminal as a machine. GAIA's models then appear in the model picker as `acp-gaia/<model>`.
 
 ```json
 {"gaia": {"name": "GAIA", "command": "gaiacpp acp"}}
 ```
+
+Checked with Open WebUI 0.14.3 and Open Terminal 0.19.4 on Windows: the model list, a streamed answer, the chat's system prompt, tool cards, Allow and Deny, and Stop. Open WebUI starts a new `gaiacpp acp` for every message and sends the earlier messages as part of the prompt. It approves tool requests by itself unless an admin turns Tool Permissions on and the chat picks **Ask for approval**. It offers image upload for every agent model, but gaiacpp reads no images here, so Open WebUI refuses a message with an image attached. Its own MCP connectors were not part of that check.
 
 ## MCP server (`--mcp`)
 
