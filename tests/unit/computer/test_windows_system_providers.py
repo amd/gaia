@@ -795,7 +795,9 @@ def test_numbers_refuse_non_finite_and_junk(value):
             codec.encode(value)
 
 
-def test_find_offers_the_closest_catalogue_entries_for_a_wordy_query():
+def test_find_offers_the_closest_catalogue_entries_for_a_wordy_query(monkeypatch):
+    # The wallpaper entry asks the registry what kind of background is set.
+    monkeypatch.setattr(settings, "background_type", lambda: 0)
     pc = _computer(
         SettingsProvider(
             _fake_catalogue(
