@@ -15,6 +15,9 @@ from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
 _ACTIONS = {"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"}
+_GRID_DIRECTIONS = (
+    "Scroll up/down for earlier/later returns; left/right for earlier/later departures."
+)
 
 
 class AppSession:
@@ -40,6 +43,22 @@ class AppSession:
         self.controls = self.pc._providers_for("control")[0]
         self.site = ManagedSite(url)
         self.controls.managed_site = self.site
+
+    def _open_site(self, site):
+        win = self.controls.win
+        site.open(win)
+        if win.foreground() != site.hwnd:
+            # A terminal may start Chrome behind other apps. Bring forward
+            # only the newly requested window, never a later background read.
+            if self.controls.input_guard:
+                check = self.controls.input_guard.begin()
+                check()
+            if not site.owns(site.hwnd, win.pid(site.hwnd)) or not win.bring_to_front(
+                site.hwnd
+            ):
+                raise Refused(
+                    "Chrome opened but Windows could not bring it to the front."
+                )
 
     def dispatch(self, request, approval):
         op = request.get("operation")
@@ -73,7 +92,7 @@ class AppSession:
                     # One dated follow-up for the same route. Only switch
                     # ownership after Chrome has opened the new window.
                     replacement = ManagedSite(url)
-                    replacement.open(self.controls.win)
+                    self._open_site(replacement)
                     self.site = self.controls.managed_site = replacement
                     self.flight = flight
                     self.verify_dates = True
@@ -97,7 +116,7 @@ class AppSession:
                 return {"confirmed": True, "app": "app:managedchrome", "reused": True}
             self.listed.clear()
             self.apps.discard("app:managedchrome")
-            self.site.open(self.controls.win)
+            self._open_site(self.site)
             self.verify_dates = bool(self.flight and self.flight.dates)
             self.apps.add("app:managedchrome")
             return {"confirmed": True, "app": "app:managedchrome"}
@@ -253,18 +272,20 @@ class AppSession:
                                 "scroll up",
                                 "scroll down",
                             }
+                            # A pending cell has no price to read. Return live
+                            # navigation controls instead of polling a label
+                            # that cannot exist until the grid has loaded.
                             if (
-                                query.casefold()
-                                not in navigation | {"scroll", "date grid"}
-                                and time.monotonic() < deadline
+                                not offset
+                                and query.casefold() not in navigation
+                                and term != f"{owner} Scroll"
                             ):
-                                time.sleep(0.45)
+                                term = f"{owner} Scroll"
                                 continue
                             # Keep the dialog navigable even if the fare service stalls.
                             page["status"] = "loading"
                             page["note"] = (
-                                "Prices pending. For flexible dates check adjacent dates with scroll buttons. "
-                                "Do not infer prices from placeholders or flight cards."
+                                f"Prices pending. {_GRID_DIRECTIONS} Do not infer prices from placeholders or flight cards."
                             )
                             page["results"] = [
                                 row
@@ -272,6 +293,8 @@ class AppSession:
                                 if row.get("actions")
                                 and row.get("name", "").casefold() in navigation
                             ]
+                            page["total"] = len(page["results"])
+                            page.pop("more", None)
                             break
                         if (
                             managed
@@ -423,8 +446,7 @@ class AppSession:
                     result["app"] = address
                     result["results"] = page["results"]
                     result["note"] = (
-                        "Already waited for prices. For flexible dates use a listed "
-                        "scroll button directly. Do not re-read Date grid."
+                        f"Prices pending. {_GRID_DIRECTIONS} Do not re-read Date grid."
                     )
         return result
 

@@ -213,6 +213,7 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     monkeypatch.setattr(app_worker, "simulated", lambda: False)
     controls = Mock()
     controls.win.pid.return_value = 31
+    controls.win.foreground.return_value = None
     pc = Mock()
     pc._providers_for.return_value = [controls]
     session = AppSession(pc)
@@ -333,3 +334,62 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
     else:
         assert result["results"][0]["address"] in session.listed
         assert result["calendar_status"] == "loading"
+
+
+def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    session = AppSession(Mock())
+    session.controls = Mock()
+    win = session.controls.win
+    site = Mock(hwnd=42)
+    win.foreground.return_value = 88
+    win.pid.return_value = 123
+    site.owns.return_value = True
+    session._open_site(site)
+    site.owns.assert_called_once_with(42, 123)
+    win.bring_to_front.assert_called_once_with(42)
+    win.bring_to_front.reset_mock()
+    site.owns.return_value = False
+    with pytest.raises(ComputerError, match="could not bring"):
+        session._open_site(site)
+    win.bring_to_front.assert_not_called()
+    site.owns.return_value = True
+    session.controls.input_guard.begin.return_value.side_effect = ComputerError(
+        "interrupted"
+    )
+    with pytest.raises(ComputerError, match="interrupted"):
+        session._open_site(site)
+    win.bring_to_front.assert_not_called()
+
+
+def test_pending_date_lookup_returns_real_arrows_without_polling(monkeypatch):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    session = AppSession(pc)
+    session.site = Mock()
+    session.apps.add("app:managedchrome")
+    session.controls = Mock(document_empty=False, calendar_pending=True)
+    pc.find.side_effect = [
+        {"results": []},
+        {
+            "results": [
+                {"name": "Scroll up", "address": "arrow", "actions": ["click"]},
+                {"name": "0000", "address": "skeleton", "actions": []},
+            ]
+        },
+    ]
+    read = dict(operation="controls", app="app:managedchrome", query="Jan 27")
+    page = session.dispatch(read, PersonApproval("test"))
+    assert [call.args[1] for call in pc.find.call_args_list] == [
+        "managedchrome Jan 27",
+        "managedchrome Scroll",
+    ]
+    assert page["status"] == "loading" and page["total"] == 1
+    assert page["results"][0]["address"].startswith("Scroll up [")
+    assert "earlier/later returns" in page["note"]
