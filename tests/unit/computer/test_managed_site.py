@@ -180,6 +180,23 @@ def test_flight_search_reads_visible_fields_without_guessing():
     card = row("From 58 US dollars round trip total. Nonstop flight")
     card[0].role = "link"
     assert flight_search(fields + [card])["lowest_listed_round_trip_usd"] == 58
+    tab = row("Cheapest from 57 US dollars Learn more about ranking")
+    tab[0].role = "tab"
+    result = flight_search(fields + [card, tab])
+    assert result["lowest_listed_round_trip_usd"] == 58
+    assert result["cheapest_tab_from_usd"] == 57
+    assert "advertises" in result["note"]
+    tab[0].name = (
+        "Cheapest from Fetching results 57 US dollars Learn more about ranking"
+    )
+    pending = flight_search(fields + [card, tab])
+    assert pending["fetching_results"]
+    assert "lowest_listed_round_trip_usd" not in pending
+    assert "cheapest_tab_from_usd" not in pending
+    assert "cheapest_tab_from_usd" not in flight_search(fields + [tab])
+    assert "cheapest_tab_from_usd" not in flight_search(fields + [card, tab, error])
+    tab[1]["offscreen"] = True
+    assert "cheapest_tab_from_usd" not in flight_search(fields + [card, tab])
     assert flight_search(fields + [card, error])["results_status"] == "error"
     reload_button = (
         SimpleNamespace(role="button", name="Reload", is_password=False),
@@ -219,6 +236,33 @@ def test_grid_navigation_confirms_only_the_requested_axis_and_direction():
     assert result["calendar"]["visible_pairs"] == 1
     assert calendar_axis("Scroll down", after) == calendar_axis("Scroll down", grid(19))
     assert not calendar_axis("Scroll right", ["Dates", "Jan 20"])
+    recycled = grid(21)
+    recycled.insert(1, recycled.pop(7))
+    move = calendar_effect("Scroll right", recycled, tuple(result["visible_dates"]))
+    assert move["visible_dates"] == [f"Jan {n}" for n in range(21, 28)]
+    assert (
+        calendar_effect("Scroll right", grid(21), tuple(move["visible_dates"])) is None
+    )
+    recycled[1] = "Jan 28"
+    assert not calendar_axis("Scroll right", recycled)
+    recycled[1] = "Jan 21"
+    assert not calendar_axis("Scroll right", recycled)
+
+
+@pytest.mark.parametrize(
+    "days",
+    [
+        "Dec 29,Dec 30,Dec 31,Jan 1,Jan 2,Jan 3,Jan 4",
+        "Feb 26,Feb 27,Feb 28,Feb 29,Mar 1,Mar 2,Mar 3",
+        "Feb 26,Feb 27,Feb 28,Mar 1,Mar 2,Mar 3,Mar 4",
+    ],
+)
+def test_recycled_return_headers_preserve_calendar_order(days):
+    from gaia.computer.providers.windows.managed_site import calendar_axis
+
+    week = days.split(",")
+    labels = ["Dates", *(f"Feb {n}" for n in range(1, 8)), *week[-2:], *week[:-2]]
+    assert calendar_axis("Scroll down", labels) == tuple(week)
 
 
 def test_applying_dates_does_not_imply_the_results_loaded():

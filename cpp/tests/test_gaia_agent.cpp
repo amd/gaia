@@ -3476,6 +3476,12 @@ TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
     const Call down{"pc_app", {}, R"({"confirmed":true,"axis":"return","calendar_status":"loading"})"};
     const auto stalled = GaiaAgent::checkFareGrid({open, listing, right, down});
     EXPECT_NE(stalled.summary.find("$58"), std::string::npos);
+    const Call teaser{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"cheapest_tab_from_usd":57,"dates_iso":["2027-01-22","2027-01-28"]}})"};
+    const auto prices = GaiaAgent::checkFareGrid({open, teaser, right});
+    EXPECT_NE(prices.summary.find("was $58"), std::string::npos);
+    EXPECT_NE(prices.summary.find("advertised fares from $57"), std::string::npos);
+    const Call failedSearch{"pc_app", {}, R"({"flight_search":{"results_status":"error"}})"};
+    EXPECT_EQ(GaiaAgent::checkFareGrid({open, teaser, right, failedSearch}).summary.find("$"), std::string::npos);
     EXPECT_FALSE(stalled.review.empty());
     EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right}).review.empty());
     EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right, down, {"pc_app", {}, "", false}}).review.empty());

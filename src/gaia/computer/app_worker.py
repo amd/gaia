@@ -141,7 +141,12 @@ class AppSession:
             ):
                 if flights and flight.dates:
                     self.verify_dates = True
-                return {"confirmed": True, "app": "app:managedchrome", "reused": True}
+                return {
+                    "confirmed": True,
+                    "app": "app:managedchrome",
+                    "reused": True,
+                    "note": "Same window. No new search ran. Check its current controls.",
+                }
             self.listed.clear()
             self.apps.discard("app:managedchrome")
             self._open_site(self.site)
@@ -271,8 +276,45 @@ class AppSession:
                                 "Chrome has not exposed the page to Windows. No page controls can be read. "
                                 "Stop here and tell the user. Changing the query will not help."
                             )
+                        # A tab can still say Fetching results while old cards and
+                        # an enabled Date grid button are already visible.
+                        if (
+                            managed
+                            and "not_granted" not in page
+                            and not self.controls.calendar_pending
+                            and isinstance(self.controls.flight_search, dict)
+                            and self.controls.flight_search.get("fetching_results")
+                        ):
+                            if time.monotonic() < deadline:
+                                time.sleep(0.3)
+                                continue
+                            return {
+                                "app": address,
+                                "results": [],
+                                "note": "Flights still fetching results. Read once more. For exact dates, report the listing without opening the grid.",
+                            }
                         if managed and self.verify_dates and "not_granted" not in page:
                             search = self.controls.flight_search
+                            # A failed Google search can lose the year-bearing
+                            # labels. Keep Reload reachable without trusting a fare.
+                            failed_route = (
+                                self.flight.matches_route(search)
+                                and search.get("results_status") == "error"
+                                and not search.get("dates_iso")
+                            )
+                            if failed_route:
+                                page["results"] = [
+                                    row
+                                    for row in page["results"]
+                                    if row.get("name") == "Reload"
+                                ]
+                                page["total"] = len(page["results"])
+                                page.pop("more", None)
+                                page["flight_search"] = {
+                                    "results_status": "error",
+                                    "note": "Search failed. Dates unverified. Only Reload is available. Do not quote a fare.",
+                                }
+                                break
                             if not self.flight.matches(search):
                                 if time.monotonic() < deadline:
                                     time.sleep(0.2)
@@ -458,6 +500,14 @@ class AppSession:
                 raise Refused(
                     "This control requires separate confirmation. The direct app tool cannot perform this action yet."
                 )
+            if (
+                owner == "managedchrome"
+                and op == "click"
+                and control.split(" [", 1)[0] in self.pending_shifts
+            ):
+                raise Refused(
+                    "Already moved the grid. Read the updated dates before moving it again."
+                )
             if op in {"toggle", "type"}:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
@@ -466,6 +516,16 @@ class AppSession:
                 raw, op, args, expected_toggle=previous[4] if op == "toggle" else None
             )
             result["address"] = control
+            if (
+                owner == "managedchrome"
+                and self.verify_dates
+                and "flight_search" in result
+            ):
+                if not self.flight.matches(result["flight_search"]):
+                    result.pop("flight_search")
+                    result["note"] = (
+                        "Check the route and dates again before quoting a fare."
+                    )
         finally:
             gate.deny_app(owner)
             self.pc.clear_approvals()

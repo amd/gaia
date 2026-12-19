@@ -597,7 +597,7 @@ bool observeDesktopControls(const std::string& request) {
     if (request.empty() || request.size() > 1024) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex noAction(
-        R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing))\b)");
+        R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing)|mov(e|ing)|shift(ing)?|scroll(ing)?)\b)");
     static const std::regex observe(
         R"(\b((just|only) +(find|locate|verify|check|inspect|look|read|tell|show)|read[- ]only|lookup only)\b)");
     static const std::regex lookup(
@@ -606,6 +606,13 @@ bool observeDesktopControls(const std::string& request) {
         R"(\b(click|press|select|activate|toggle|change|set|switch|type|fill|enter|choose|start|turn on|turn off|open it|open the menu)\b)");
     // "Click Reload. Don't select a flight" still asks for a click.
     const auto positive = std::regex_replace(text, noAction, " ");
+    // Moving the date window is distinct from selecting an itinerary.
+    static const std::regex gridMove(R"(\b(move|shift|scroll) (the )?((departure|return) dates|date grid|grid)\b)");
+    static const std::regex noMove(R"(\b(do not|don't|without|never|dont) +(click|press|move|shift|scroll|change)\w*\b)");
+    if (std::regex_search(text, gridMove)) {
+        if (std::regex_search(text, noMove) || std::regex_search(text, observe)) return true;
+        if (text.find("select") != std::string::npos) return false;
+    }
     return (positive != text || std::regex_search(text, observe) || std::regex_search(text, lookup)) &&
            !std::regex_search(positive, change);
 }
@@ -2320,9 +2327,14 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     if (request.size() > 180) return false;
     // A short continuation can refer to the grid without naming Chrome again.
     // Scope it to the immediately preceding exchange, never the whole session.
-    static const std::regex fareContext(R"(\b(date grid|departure|return flight|fare|those dates|these dates)\b)");
-    if (std::regex_search(text, flightAction) && std::regex_search(text, fareContext) &&
-        !std::regex_search(std::regex_replace(text, compare, ""), mixed)) {
+    static const std::regex fareContext(R"(\b(date grid|departures?|return flight|fares?|those dates|these dates)\b)");
+    static const std::regex navigate(R"(\b(move|shift|scroll)\b)");
+    // "Could I save anything?" asks about cost. Keep actual save/export
+    // instructions on the full workflow, even during a grid comparison.
+    static const std::regex savings(R"(\bsave (anything|money|more)\b)");
+    if ((std::regex_search(text, flightAction) || std::regex_search(text, navigate)) &&
+        std::regex_search(text, fareContext) &&
+        !std::regex_search(std::regex_replace(std::regex_replace(text, compare, ""), savings, ""), mixed)) {
         for (auto it = history.rbegin(); it != history.rend(); ++it) {
             if (it->role == MessageRole::USER) {
                 const auto prior = detail::lowerAscii(it->content);
@@ -4172,14 +4184,21 @@ GaiaAgent::FareCheck GaiaAgent::checkFareGrid(const std::vector<CallSeen>& calls
         }
         if (!page.contains("flight_search")) continue;
         const auto& search = page.at("flight_search");
+        // The previous listing is stale once a later search fails.
+        listing.clear();
         if (!search.contains("results_status") || search.at("results_status") != "loaded" ||
             !search.contains("lowest_listed_round_trip_usd") || !search.at("lowest_listed_round_trip_usd").is_number_unsigned() ||
             !search.contains("dates_iso")) continue;
         const auto& dates = search.at("dates_iso");
         if (!dates.is_array() || dates.size() != 2 || !dates[0].is_string() || !dates[1].is_string()) continue;
-        listing = " The lowest listed round trip for " + dates[0].get<std::string>() + " to " +
-                  dates[1].get<std::string>() + " was $" + search.at("lowest_listed_round_trip_usd").dump() +
-                  ". Other dates remain unverified.";
+        const auto& lowest = search.at("lowest_listed_round_trip_usd");
+        listing = " The lowest visible round trip for " + dates[0].get<std::string>() + " to " +
+                  dates[1].get<std::string>() + " was $" + lowest.dump() + ".";
+        if (search.contains("cheapest_tab_from_usd") && search.at("cheapest_tab_from_usd").is_number_unsigned() &&
+            search.at("cheapest_tab_from_usd") < lowest)
+            listing += " The Cheapest tab advertised fares from $" + search.at("cheapest_tab_from_usd").dump() +
+                       ", which GAIA could not verify.";
+        listing += " Other dates remain unverified.";
     }
     if (needsFresh && dated && !observed) {
         if (!attempted && !uncertain && !listing.empty() && !observeDesktopControls(request))

@@ -6768,6 +6768,16 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     ASSERT_TRUE(dates.waitDone()) << dates.describe();
     EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     mock().pushResponse(answerReply("Done."));
+    Turn shift(port_, queryBody("desktop-shift", "Could I save anything if I left a little later? Move the departure dates one step to the right in the grid and compare with the $58 fares. Don't select or book.", chat));
+    ASSERT_TRUE(shift.waitDone()) << shift.describe();
+    const auto shiftPrompt = modelRequests().back().dump();
+    EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
+    mock().pushResponse(answerReply("Read only."));
+    Turn readOnly(port_, queryBody("desktop-readonly", "Check the departure dates. Don't move the grid or click.", chat));
+    ASSERT_TRUE(readOnly.waitDone()) << readOnly.describe();
+    EXPECT_NE(modelRequests().back().dump().find("This turn is a lookup."), std::string::npos);
+    mock().pushResponse(answerReply("Done."));
     Turn mixed(port_, queryBody("desktop-export", "Check the fare and save it to a file.", chat));
     ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
     EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);

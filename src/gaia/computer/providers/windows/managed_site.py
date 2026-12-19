@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -28,13 +28,17 @@ class FlightRequest:
         query = quote(text + " round trip")
         return f"https://www.google.com/travel/flights?q={query}&hl=en&curr=USD"
 
-    def matches(self, search):
+    def matches_route(self, search):
         return bool(
             search
             and search.get("trip") == "Round trip"
             and search.get("from", "").endswith(" " + self.codes[0])
             and search.get("to", "").endswith(" " + self.codes[1])
-            and (not self.dates or search.get("dates_iso") == list(self.dates))
+        )
+
+    def matches(self, search):
+        return self.matches_route(search) and (
+            not self.dates or search.get("dates_iso") == list(self.dates)
         )
 
 
@@ -198,7 +202,7 @@ def calendar_prices(labels, *, headings=None):
             ordered = [day for day in known if day in axis]
             # Use the order in the price matrix. Both axes may contain the same date.
             if len(ordered) == len(axis):
-                scope[key] = axis
+                scope[key] = list(_ordered_week(axis)) or axis
         scope["year"] = "Not verified. Omit year."
         if len(tracked) == 1:
             start, end = next(iter(tracked))
@@ -250,6 +254,27 @@ def pending_calendar(labels):
     )
 
 
+def _ordered_week(days):
+    # Chrome recycles the seven cells. UIA can enumerate the newly inserted
+    # day first, even when it is painted at the far right of the grid.
+    if len(set(days)) != 7:
+        return ()
+    parts = [(_MONTHS.index(day.split()[0]) + 1, int(day.split()[1])) for day in days]
+    # Try both February lengths. These synthetic years never leave this helper.
+    for year in (2000, 2001):
+        rollover = any(month == 12 for month, _ in parts)
+        try:
+            week = sorted(
+                date(year + int(rollover and month == 1), month, day)
+                for month, day in parts
+            )
+        except ValueError:
+            continue
+        if week[-1] - week[0] == timedelta(days=6):
+            return tuple(_short_date(day) for day in week)
+    return ()
+
+
 def calendar_axis(label, labels):
     """The visible grid exposes departure headings followed by return headings."""
     if "Dates" not in labels or label not in {
@@ -262,7 +287,9 @@ def calendar_axis(label, labels):
     days = tuple(name for name in labels if re.fullmatch(_DATE, name))
     if len(days) != 14:
         return ()
-    return days[:7] if label in {"Scroll right", "Scroll left"} else days[7:]
+    return _ordered_week(
+        days[:7] if label in {"Scroll right", "Scroll left"} else days[7:]
+    )
 
 
 def calendar_effect(label, labels, previous_axis=()):
@@ -321,6 +348,8 @@ def flight_search(rows):
     tracked = set()
     reload_visible = False
     cards = []
+    advertised = set()
+    fetching = False
     for item, state in rows:
         if state.get("offscreen") or item.is_password:
             continue
@@ -331,6 +360,20 @@ def flight_search(rows):
             reload_visible = True
         if name == "Oops, something went wrong.":
             failed = True
+            continue
+        if item.role == "tab":
+            if name.startswith(
+                ("Cheapest from Fetching results", "Best from Fetching results")
+            ):
+                fetching = True
+                continue
+            tab = re.fullmatch(
+                r"Cheapest from ([1-9]\d{0,5}|[1-9]\d{0,2},\d{3}) "
+                r"US dollars(?: Learn more about ranking)?",
+                name,
+            )
+            if tab:
+                advertised.add(int(tab[1].replace(",", "")))
             continue
         if item.role == "link":
             card = re.match(r"From ([0-9,]+) US dollars round trip total\.", name)
@@ -375,9 +418,17 @@ def flight_search(rows):
                 "After applying grid dates, use one fresh dated search with the verified "
                 "route and dates_iso instead. If already tried, stop."
             )
+    elif fetching:
+        route["fetching_results"] = True
     elif cards:
         route["results_status"] = "loaded"
         route["lowest_listed_round_trip_usd"] = min(cards)
+        if len(advertised) == 1 and min(advertised) < min(cards):
+            route["cheapest_tab_from_usd"] = min(advertised)
+            route["note"] = (
+                f"Visible round trips start at ${min(cards)}. Cheapest advertises "
+                f"from ${min(advertised)} (unverified). Report both for these dates."
+            )
     return route
 
 

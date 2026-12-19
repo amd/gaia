@@ -258,6 +258,32 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     with pytest.raises(ComputerError, match="exact dates"):
         session.dispatch(read, PersonApproval("test"))
     assert session.verify_dates
+    loaded = controls.flight_search
+    controls.flight_search = dict(loaded, results_status="error")
+    del controls.flight_search["dates_iso"]
+    pc.find.return_value = {
+        "results": [
+            {"name": "Reload", "address": "reload", "actions": ["click"]},
+            {"name": "Other", "address": "other", "actions": ["click"]},
+        ],
+        "more": True,
+    }
+    failure = session.dispatch(dict(read, query="Reload"), PersonApproval("test"))
+    assert failure["flight_search"]["results_status"] == "error"
+    assert len(failure["results"]) == 1 and "more" not in failure
+    reload_ref = failure["results"][0]["address"]
+    assert reload_ref.startswith("Reload [") and session.verify_dates
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    pc.act.return_value = {"confirmed": True, "flight_search": loaded}
+    clicked = session.dispatch(
+        dict(operation="click", app="app:managedchrome", control=reload_ref),
+        PersonApproval("test"),
+    )
+    assert "flight_search" not in clicked
+    pc.act.assert_called_once()
+    controls.flight_search = loaded
+    pc.find.return_value = {"results": [{"address": "button", "name": "Date grid"}]}
     controls.flight_search["dates_iso"][0] = "2027-01-22"
     assert (
         session.dispatch(read, PersonApproval("test"))["flight_search"]
@@ -412,6 +438,9 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
 
     def find(*args, **kwargs):
         if pc.find.call_count == 3:
+            search["fetching_results"] = True
+        if pc.find.call_count == 4:
+            search.pop("fetching_results")
             search["results_status"] = "loaded"
         names = (
             ["Scroll down", "Scroll right"]
@@ -434,7 +463,8 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     first = dispatch("controls", query="Date grid", offset=1)
     assert first["results"] == [] and session.verify_dates
     grid = dispatch("controls", query="Date grid")["results"][0]["address"]
-    app_worker.time.sleep.assert_called_once_with(0.2)
+    assert [c.args for c in app_worker.time.sleep.call_args_list] == [(0.2,), (0.3,)]
+    assert not pc.act.called
     assert not session.verify_dates and session.initial_dates == tuple(
         search["dates_iso"]
     )
@@ -458,6 +488,8 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(monkey
     }
     shifted = dispatch("click", control=right)
     assert "click Scroll down" in shifted["note"]
+    with pytest.raises(app_worker.Refused, match="Already moved"):
+        dispatch("click", control=right)
     pc.act.return_value = {
         "confirmed": True,
         "axis": "return",
