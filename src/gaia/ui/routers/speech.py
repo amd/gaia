@@ -12,9 +12,10 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import threading
 from typing import Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -236,8 +237,32 @@ def _dictate(pcm: bytes) -> str:
         ) from exc
 
 
+_prepare_lock = threading.Lock()
+
+
+def _prepare_spoken_reply() -> None:
+    """Overlap local voice startup with the turn, after returning the transcript."""
+    if not _prepare_lock.acquire(blocking=False):
+        return
+    try:
+        if not GaiaConfig.load().read_aloud_auto or speech_output_unproven_reason():
+            return
+        from gaia.audio.lemonade_tts import LemonadeTTSClient
+
+        if LemonadeTTSClient(timeout=12).prepare_installed_voice():
+            logger.info("Prepared the local voice after dictation")
+    except (OSError, RuntimeError, ValueError, GaiaConfigError) as exc:
+        # Playback has its own error reporting. A failed speculative load
+        # must not invalidate an already transcribed recording.
+        logger.warning("Voice preparation after dictation failed: %s", exc)
+    finally:
+        _prepare_lock.release()
+
+
 @router.post("/api/speech/dictate")
-async def dictate(request: Request) -> Dict[str, str]:
+async def dictate(
+    request: Request, background_tasks: BackgroundTasks
+) -> Dict[str, str]:
     """Accept up to 20 seconds of 16 kHz mono signed little-endian PCM."""
     if request.headers.get("content-type") != "audio/pcm":
         raise HTTPException(415, "Expected raw PCM audio.")
@@ -251,4 +276,5 @@ async def dictate(request: Request) -> Dict[str, str]:
     text = await asyncio.to_thread(_dictate, bytes(pcm))
     if not text:
         raise HTTPException(422, "No speech detected.")
+    background_tasks.add_task(_prepare_spoken_reply)
     return {"text": text}
