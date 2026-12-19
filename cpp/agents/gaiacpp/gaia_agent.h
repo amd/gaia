@@ -610,6 +610,11 @@ private:
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
     Options options_;
+    bool dynamicTools_ = true;
+    std::set<std::string> selectedTools_;
+    const std::set<std::string>* nativeToolSelection() const override {
+        return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
+    }
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet
     std::time_t turnStartedAt_ = 0;           // the clock time the turn states; 0 until the first turn starts

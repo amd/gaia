@@ -48,6 +48,7 @@
 #include "wait_condition.h"
 #include "text_regex.h"
 #include "text_util.h"
+#include "gaia_config.h"
 #include "settings.h"
 
 namespace gaia {
@@ -58,6 +59,17 @@ GaiaAgent::GaiaAgent(const AgentConfig& config) : GaiaAgent(config, Options{}) {
 
 GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     : Agent(config), options_(options) {
+    std::string overrideValue;
+    if (readEnvVar(settingName(Setting::DynamicTools), overrideValue)) {
+        const auto value = detail::lowerAscii(detail::trim(overrideValue));
+        dynamicTools_ = value == "1" || value == "true" || value == "yes" || value == "on";
+    } else {
+        const auto settings = detail::readGaiaConfig();
+        if (settings.contains("dynamic_tools") && !settings.at("dynamic_tools").is_boolean()) {
+            throw std::invalid_argument("dynamic_tools must be true or false in " + detail::gaiaConfigPath().u8string());
+        }
+        dynamicTools_ = settings.value("dynamic_tools", true);
+    }
     // An "always" answer lasts for this run: a saved one would outlive the chat that gave it.
     setAllowedToolsStore(std::make_shared<AllowedToolsStore>(""));
     // An MCP server's question goes to the approval card, and only where a person reads cards.
@@ -2077,6 +2089,9 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
+        for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
+    }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
     // and the tool result says so, so the reply's claim about it is backed by the removal.
     if ((name == "file_write" || name == "file_edit") && args.is_object() && args.contains("path") &&
@@ -2265,6 +2280,10 @@ void GaiaAgent::onTurnStart() {
     {
         std::lock_guard<std::mutex> lock(helperMu_);
         helperTotals_ = HelperTotals{};
+    }
+    // Re-select after tier and privacy switches. Search can expand this set until the next turn.
+    if (nativeToolSelection()) {
+        selectedTools_ = selectTurnTools(tools(), turnRequest());
     }
     const fs::path here = fs::u8path(workingFolder());
     std::string listing = folderListing(here);

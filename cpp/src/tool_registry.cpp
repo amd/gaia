@@ -320,9 +320,13 @@ bool isValidOpenAiFunctionName(const std::string& name) {
 } // namespace
 
 json ToolRegistry::buildOpenAiToolSchemas() const {
+    return buildOpenAiToolSchemas(nullptr);
+}
+
+json ToolRegistry::buildOpenAiToolSchemas(const std::set<std::string>* selection) const {
     json schemas = json::array();
     for (const auto& [name, tool] : tools_) {
-        if (!tool.enabled) continue;
+        if (!tool.enabled || (selection && !selection->count(name))) continue;
 
         if (!isValidOpenAiFunctionName(name)) {
             throw std::invalid_argument(

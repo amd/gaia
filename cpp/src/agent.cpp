@@ -749,7 +749,9 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     // a `tools` array the descriptions are already in it, so the list is names only.
     std::string toolsDesc;
     if (!willSendTools) toolsDesc = tools_.formatForPrompt();
-    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
+    else if (nativeToolSelection()) {
+        oss << "Use search_tools to find and load missing tools before saying you cannot do something.\n";
+    } else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
@@ -1129,7 +1131,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // when this is off, so non-tool-calling models see a byte-identical body.
     const bool nativeTools = allowTools && cfg.useNativeToolCalls();
     if (cfg.useNativeToolCalls()) {
-        json toolSchemas = tools_.buildOpenAiToolSchemas();
+        json toolSchemas = tools_.buildOpenAiToolSchemas(nativeToolSelection());
         if (!toolSchemas.empty()) {
             requestBody["tools"] = std::move(toolSchemas);
             // A tool-free call still declares the tools: strict servers reject a
@@ -4119,9 +4121,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     size_t removedFront = 0;  // history messages folded or dropped from the front this turn
     size_t promptOverheadBytes = 0;
     bool foldsHistory = false;
+    const auto* selection = cfg.useNativeToolCalls() ? nativeToolSelection() : nullptr;
+    size_t selectedCount = selection ? selection->size() : 0;
+    const auto promptBytes = [&] {
+        size_t bytes = composeSystemPromptFor(cfg).size();
+        if (cfg.useNativeToolCalls()) bytes += tools_.buildOpenAiToolSchemas(nativeToolSelection()).dump().size();
+        return bytes;
+    };
     if (cfg.historyCompaction) {
-        promptOverheadBytes = composeSystemPromptFor(cfg).size() +
-                              (cfg.useNativeToolCalls() ? tools_.buildOpenAiToolSchemas().dump().size() : 0);
+        promptOverheadBytes = promptBytes();
         foldsHistory = foldOlderTurns(messages, turnStart, cfg, turnWindow(cfg, hostedModel()), promptOverheadBytes,
                                       removedFront);
     }
@@ -4760,6 +4768,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Recomposed each step so mid-loop tool changes are visible, but always
         // from the turn's config snapshot — the same one callLlm() uses to
         // decide whether to send `tools`.
+        // Search only adds names during a turn. Refit older turns before sending larger schemas.
+        if (cfg.historyCompaction && selection && selection->size() != selectedCount) {
+            selectedCount = selection->size();
+            promptOverheadBytes = promptBytes();
+            if (turnStart > 0) {
+                foldsHistory = foldOlderTurns(messages, turnStart, cfg, turnWindow(cfg, hostedModel()),
+                                              promptOverheadBytes, removedFront);
+            }
+        }
         const std::string turnSystemPrompt = composeSystemPromptFor(cfg);
 
         if (evictor) {
