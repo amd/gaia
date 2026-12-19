@@ -377,6 +377,7 @@ FULL_BUNDLES = [
                 "browser_snapshot",
                 "browser_click",
                 "browser_type",
+                "browser_upload",
                 "browser_login",
                 "browser_sessions",
             }
@@ -655,6 +656,7 @@ FULL_OPTIONAL_TOOLS = frozenset(
         "browser_snapshot",
         "browser_click",
         "browser_type",
+        "browser_upload",
         "browser_login",
         "browser_sessions",
         "browser_back",

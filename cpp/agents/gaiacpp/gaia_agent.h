@@ -17,6 +17,7 @@
 
 #include <gaia/agent.h>
 #include <gaia/automation_store.h>
+#include <gaia/browser_pane.h>
 #include <gaia/document_index.h>
 #include <gaia/egress.h>
 #include <gaia/gh_policy.h>
@@ -94,6 +95,7 @@ public:
         std::string appendSystemPrompt;
         // A JSON Schema the final answer must meet, as JSON text; empty = a free-text answer.
         std::string answerSchema;
+        std::string sessionId;           // desktop chat session id for GAIA Browser pane
     };
 
     /// Have a host ask the user before a tool is refused a path outside the
@@ -178,10 +180,16 @@ public:
     /// delegate_task for this agent: runs read-only helpers on stated tasks.
     ToolInfo delegateTaskTool();
 
+    /// browser_browse for this agent: isolated sliding-window autonomous multi-page browsing loop.
+    ToolInfo browserBrowseTool();
+
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
     DocumentIndex* documents() { return docs_.get(); }
+    BrowserPaneSession* browserPane() const { return browserPane_.get(); }
+    /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
+    bool browserPaneReachable() const;
 
     /// Keeps a finished turn of chat `sessionId` for search_past_conversations, as the Python
     /// agent does. Nothing is kept with memory off, in a private chat, or with no store.
@@ -307,6 +315,9 @@ public:
     /// Installed skills available to `/<name>` and `/<plugin>:<name>` commands, sorted by name.
     /// Empty when skills are off (`--no-skills`).
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
+
+    /// Split a `/gaia-browser` turn into `{notes, rest}` when `/gaia-browser` appears as a command word.
+    static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.
     static std::vector<std::string> claimedFiles(const std::string& answer);
 
@@ -642,6 +653,8 @@ private:
     void notePendingGuardRemoval(const std::string& target, const std::filesystem::path& lock);
     std::vector<std::string> turnHostileNames_;  // file names holding shell syntax, as the turn began
     std::string turnResearchBrief_;              // active per-turn /research instructions, cleared on turn end
+    std::string turnBrowserBrief_;               // active per-turn /gaia-browser instructions, cleared on turn end
+    std::shared_ptr<BrowserPaneSession> browserPane_;
     std::unique_ptr<SkillLibrary> skills_;
     mutable std::mutex shownCardsMu_;
     mutable std::mutex toolMaterialMu_;
@@ -686,6 +699,7 @@ private:
     bool visionNoThinking_ = false;
 
     json delegateTasks(const json& args);
+    json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
