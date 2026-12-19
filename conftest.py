@@ -208,12 +208,12 @@ _REAL_HOME_ENV = "_GAIA_TEST_REAL_HOME"
 
 
 def _account_home() -> Path:
-    """The OS account's home, never a HOME a caller set by hand."""
-    if os.name != "nt":
-        import pwd
+    """The OS account's home, never a HOME or USERPROFILE a caller set by hand.
 
-        return Path(pwd.getpwuid(os.getuid()).pw_dir)
-    return Path.home()
+    Where the OS won't say (no Windows logon profile key), the run's own home:
+    the guards then treat it as the real one, as they always have.
+    """
+    return account_home() or Path.home()
 
 
 _REAL_USER_HOME = Path(os.environ.get(_REAL_HOME_ENV) or _account_home())
