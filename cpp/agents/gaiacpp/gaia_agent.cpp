@@ -954,7 +954,7 @@ void GaiaAgent::registerTools() {
                     params["_turn"] = turnCount_;
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
-                const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly);
+                const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
                 if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
                            result.contains("app") && result.at("app") == "app:managedchrome" &&
                            result.contains("flight_search") && result.contains("results") &&

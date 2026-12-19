@@ -71,7 +71,8 @@ std::vector<int> comparedStayNights(const std::string& request);
 bool offerDayArrows(const json& args, const std::string& request);
 
 /// Limit the model's observations to requested actions. Returns true for a restricted result.
-bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly);
+bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
+                              const std::string& request = {});
 
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);

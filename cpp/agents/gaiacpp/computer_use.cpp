@@ -187,7 +187,49 @@ bool offerDayArrows(const json& args, const std::string& request) {
     return std::regex_search(text, shift) && !std::regex_search(text, grid);
 }
 
-bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly) {
+// Only narrow a live comparison for an explicit pair of alternative departure
+// days. Keep the original evidence if any departure weekday is unverified.
+static void filterDepartureDays(json& grid, const std::string& request) {
+    if (request.empty() || request.size() > 512 || !grid.at("matches_by_nights").is_object()) return;
+    static const std::string day = "(monday|tuesday|wednesday|thursday|friday|saturday|sunday)";
+    static const std::regex pair("\\b(?:leave|leaving|depart|departing|fly out) (?:on )?(?:a )?" +
+                                 day + " or (?:a )?" + day + "\\b");
+    static const std::regex other("\\b" + day + "\\b");
+    static const std::regex ambiguous(R"(\b(not|never|except|avoid|exclude|can't|cannot|won't|prefer|ideally|unless|don't|instead)\b)");
+    static const std::regex preserve(R"(\b(don't|do not) change anything\b)");
+    const auto text = std::regex_replace(detail::lowerAscii(request), preserve, "");
+    std::smatch match;
+    if (!std::regex_search(text, match, pair) || std::regex_search(text, ambiguous) ||
+        std::regex_search(match.prefix().str(), other) || std::regex_search(match.suffix().str(), other)) return;
+    const auto a = match[1].str().substr(0, 3), b = match[2].str().substr(0, 3);
+    static const std::regex row(R"(([1-9][0-9]?) nights \| (Mon|Tue|Wed|Thu|Fri|Sat|Sun) .+ \| ([^0-9]+[0-9,]+))");
+    json counts = grid.at("matches_by_nights");
+    for (auto& count : counts) count = 0;
+    json rows = json::array();
+    json lowest = json::object(), prices = json::object();
+    for (const auto& fare : grid.at("lowest_first")) {
+        if (!fare.is_string() || !std::regex_match(fare.get_ref<const std::string&>(), match, row) ||
+            !counts.contains(match[1].str())) return;
+        const auto weekday = detail::lowerAscii(match[2].str());
+        if (weekday != a && weekday != b) continue;
+        rows.push_back(fare);
+        const auto length = match[1].str();
+        // The worker sorts the entire grid by numeric price. Filtering
+        // preserves that ordering and the first occurrence of every tie.
+        if (!prices.contains(length)) prices[length] = match[3].str();
+        if (prices.at(length) == match[3].str()) lowest[length].push_back(fare);
+        auto& count = counts.at(length);
+        count = count.get<int>() + 1;
+    }
+    grid["departure_days"] = {a, b};
+    grid["matches_by_nights"] = counts;
+    grid["visible_pairs"] = rows.size();
+    grid["lowest_first"] = std::move(rows);
+    grid["lowest_by_length"] = std::move(lowest);
+}
+
+bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
+                              const std::string& request) {
     if (!result.is_object()) return false;
     // Dismissing the dialog needs a fresh Cancel reference. Repeating up to
     // 49 fares here can distract the model from the original trip behind it.
@@ -208,6 +250,19 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
             ? "Report both visible_date_ranges now. The date headings are verified. Only prices are pending. No more tools."
             : "Grid open. No fares visible after waiting. Answer now. No more tools.";
         return true;
+    }
+    // Keep the answer format beside the live data. Earlier chat turns can
+    // contain long explanations and prices for different constraints.
+    if (lookupOnly && args.value("operation", "") == "controls" &&
+        result.value("app", "") == "app:managedchrome" && result.contains("calendar")) {
+        auto& grid = result.at("calendar");
+        if (grid.contains("matches_by_nights") && grid.contains("lowest_first") &&
+            grid.at("lowest_first").is_array() && !grid.at("lowest_first").empty()) {
+            filterDepartureDays(grid, request);
+            result["reply"] = "For cheapest trips use lowest_by_length when present and apply any extra constraints. "
+                              "Unless asked for more, output only one line per length: N nights, $price, departure to return. "
+                              "Include ties and missing coverage. Omit runners-up, intro, recap and confirmation.";
+        }
     }
     // flight_search is a summary, not a literal button. A successful
     // summary may still carry the empty control search's diagnostic.

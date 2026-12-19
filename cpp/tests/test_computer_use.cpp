@@ -600,6 +600,53 @@ TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders
     EXPECT_EQ(pending.at("visible_date_ranges").at("returns"), "Mar 12 to Mar 18");
 }
 
+TEST(ComputerUseAgentTest, ShortComparisonKeepsAllEvidenceAndPartialCoverage) {
+    const json args = {{"operation", "controls"}, {"query", "Scroll"}};
+    const json grid = {{"matches_by_nights", {{"4", 1}, {"5", 0}}},
+                       {"lowest_first", json::array({"4 nights | Fri Jan 22 to Jan 26 | $112"})},
+                       {"partial", true}, {"note", "Prices still loading."}};
+    json page = {{"app", "app:managedchrome"}, {"calendar", grid}};
+    filterDesktopObservation(args, page, false, false);
+    EXPECT_FALSE(page.contains("reply"));
+    filterDesktopObservation(args, page, false, true);
+    EXPECT_EQ(page.at("calendar"), grid);
+    EXPECT_NE(page.at("reply").get<std::string>().find("one line per length"), std::string::npos);
+    page.erase("reply");
+    page["calendar"]["lowest_first"] = json::array();
+    filterDesktopObservation(args, page, false, true);
+    EXPECT_FALSE(page.contains("reply"));
+}
+
+TEST(ComputerUseAgentTest, CompareOnlyExplicitVerifiedDepartureDays) {
+    const json args = {{"operation", "controls"}, {"query", "Scroll"}};
+    const json all = json::array({"4 nights | Sun Jan 24 to Jan 28 | $58", "5 nights | Sat Jan 23 to Jan 28 | $111",
+                                  "4 nights | Fri Jan 22 to Jan 26 | $112", "5 nights | Fri Jan 22 to Jan 27 | $112"});
+    const auto read = [&](const std::string& request, const json& rows) {
+        json page = {{"app", "app:managedchrome"}, {"calendar", {{"lowest_first", rows}, {"partial", true},
+                     {"matches_by_nights", {{"4", 2}, {"5", 2}}}, {"visible_pairs", 4}}}};
+        filterDesktopObservation(args, page, false, true, request);
+        return page.at("calendar");
+    };
+    const std::string request = "I have to leave on a Friday or Saturday. Don't change anything.";
+    auto grid = read(request, all);
+    EXPECT_EQ(grid.at("lowest_first"), json::array({all[1], all[2], all[3]}));
+    EXPECT_EQ(grid.at("visible_pairs"), 3);
+    EXPECT_EQ(grid.at("matches_by_nights").at("4"), 1);
+    EXPECT_EQ(grid.at("lowest_by_length").at("4"), json::array({all[2]}));
+    EXPECT_EQ(grid.at("lowest_by_length").at("5"), json::array({all[1]}));
+    auto tied = all;
+    tied[3] = "5 nights | Fri Jan 22 to Jan 27 | $111";
+    EXPECT_EQ(read(request, tied).at("lowest_by_length").at("5"), json::array({tied[1], tied[3]}));
+    EXPECT_EQ(grid.at("partial"), true);
+    EXPECT_TRUE(read("Depart on Monday or Tuesday", all).at("lowest_first").empty());
+    for (auto text : {"I can't leave on Friday or Saturday", "Return Friday or Saturday",
+                      "Leave on Friday or Saturday or Sunday", "I prefer leaving Friday or Saturday"})
+        EXPECT_EQ(read(text, all).at("lowest_first"), all);
+    auto unknown = all;
+    unknown[3] = "5 nights | Jan 22 to Jan 27 | $112";
+    EXPECT_EQ(read(request, unknown).at("lowest_first"), unknown);
+}
+
 TEST(ComputerUseAgentTest, LoadedFlightSummarySupersedesEmptyLiteralLabelSearch) {
     const json read = {{"operation", "controls"}, {"query", "flight_search"}};
     json page = {{"app", "app:managedchrome"}, {"results", json::array()}, {"total", 0},
