@@ -175,6 +175,8 @@ func desktopCall(args json.RawMessage) callInfo {
 				info.Derived = "Move return one day later"
 			case "Return previous day arrow":
 				info.Derived = "Move return one day earlier"
+			case "Close dialog":
+				info.Derived = "Dismiss the pop-up"
 			case "Cancel":
 				info.Derived = "Close the date grid"
 			case "OK", "Reload":

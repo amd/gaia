@@ -12,6 +12,7 @@ func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                        "Check the date grid",
 		`{"operation":"click","app":"app:managedchrome","control":"$58, cheapest price, Jan 24 to Jan 28 [012345abcdef]"}`: "Preview dates",
+		`{"operation":"click","app":"app:managedchrome","control":"Close dialog [012345abcdef]"}`:                          "Dismiss the pop-up",
 		`{"operation":"click","app":"app:managedchrome","control":"Cancel [012345abcdef]"}`:                                "Close the date grid",
 		`{"operation":"click","app":"app:chrome","control":"Cancel [012345abcdef]"}`:                                       "Click control in Chrome",
 		`{"operation":"open","query":"Google Flights","value":"private"}`:                                                  "Open Google Flights",
@@ -28,11 +29,13 @@ func TestDesktopFlightProgress(t *testing.T) {
 		}
 	}
 	for raw, want := range map[string]string{
-		`{"confirmed":true,"selected":"private","applied":false}`:                     "Previewed dates without applying them",
-		`{"calendar":{"partial":true,"lowest_first":["private"]},"status":"loading"}`: "Read available prices while others load",
-		`{"calendar":{"lowest_first":["private","private"]}}`:                         "Read 2 date pairs",
-		`{"flight_search":{"results_status":"error"}}`:                                "Flight results didn't load",
-		`{"flight_search":{"results_status":"loaded"}}`:                               "Flight results loaded",
+		`{"confirmed":true,"selected":"private","applied":false}`:                                    "Previewed dates without applying them",
+		`{"calendar":{"partial":true,"lowest_first":["private"]},"status":"loading"}`:                "Read available prices while others load",
+		`{"calendar":{"lowest_first":["private","private"]}}`:                                        "Read 2 date pairs",
+		`{"confirmed":true,"compared_listings":[{},{}],"flight_search":{"results_status":"loaded"}}`: "Compared two round-trip fares",
+		`{"confirmed":true,"compared_listings":[{}],"flight_search":{"results_status":"loaded"}}`:    "Flight results loaded",
+		`{"flight_search":{"results_status":"error"}}`:                                               "Flight results didn't load",
+		`{"flight_search":{"results_status":"loaded"}}`:                                              "Flight results loaded",
 	} {
 		got := toolResultDetail(event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(raw)})
 		if got != want {
