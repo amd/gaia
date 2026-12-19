@@ -23,6 +23,7 @@ type Terminal struct {
 	out     *os.File
 	process windows.Handle
 	done    chan struct{}
+	closed  bool
 }
 
 // Start runs command (one command line) on a cols x rows pseudo-console with env.
@@ -164,6 +165,10 @@ func (t *Terminal) WaitFor(timeout time.Duration, texts ...string) (string, erro
 
 // Close ends the program and the pseudo-console.
 func (t *Terminal) Close() {
+	if t.closed {
+		return
+	}
+	t.closed = true
 	windows.TerminateProcess(t.process, 1)
 	windows.WaitForSingleObject(t.process, 5000)
 	windows.CloseHandle(t.process)

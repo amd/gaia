@@ -33,6 +33,9 @@ const (
 	ModeModels
 	// ModeGPU is /gpu: the GPU memory screen alone.
 	ModeGPU
+	// ModeComputerUse is the optional computer-use step alone, for a first
+	// launch that reached chat without setup's Ready screen.
+	ModeComputerUse
 )
 
 type screen int
@@ -50,22 +53,24 @@ const (
 	scrTest
 	scrReady
 	scrComputerUse
+	scrComputerUseOffer
 )
 
 // Names for the control API and tests.
 var screenNames = map[screen]string{
-	scrLoading:     "loading",
-	scrLoadError:   "load-error",
-	scrNoServer:    "no-server",
-	scrModels:      "models",
-	scrChatPick:    "chat-pick",
-	scrGPU:         "gpu",
-	scrGuide:       "gpu-guide",
-	scrDownload:    "download",
-	scrContents:    "contents",
-	scrTest:        "test",
-	scrReady:       "ready",
-	scrComputerUse: "computer-use",
+	scrLoading:          "loading",
+	scrLoadError:        "load-error",
+	scrNoServer:         "no-server",
+	scrModels:           "models",
+	scrChatPick:         "chat-pick",
+	scrGPU:              "gpu",
+	scrGuide:            "gpu-guide",
+	scrDownload:         "download",
+	scrContents:         "contents",
+	scrTest:             "test",
+	scrReady:            "ready",
+	scrComputerUse:      "computer-use",
+	scrComputerUseOffer: "computer-use-offer",
 }
 
 // Messages the screens send their host.
@@ -273,6 +278,9 @@ func New(api setupapi.API, opts Options) Model {
 
 // Init loads the plan, the GPU split, and any download already running.
 func (m Model) Init() tea.Cmd {
+	if m.opts.Mode == ModeComputerUse {
+		return nil
+	}
 	gen := m.tickGen
 	return tea.Batch(m.loadCmd(), tickAfter(m.opts.Motion.Tick(), func(time.Time) tea.Msg { return tickMsg{gen: gen} }))
 }

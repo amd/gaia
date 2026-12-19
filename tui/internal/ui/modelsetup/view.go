@@ -13,7 +13,6 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/amd/gaia/tui/internal/computeruse"
 	"github.com/amd/gaia/tui/internal/setupapi"
 	"github.com/amd/gaia/tui/internal/textutil"
 	"github.com/amd/gaia/tui/internal/ui/components"
@@ -116,6 +115,9 @@ func (m Model) View() string {
 	case scrComputerUse:
 		title = titleComputerUse
 		body, foot = m.computerUseView(w)
+	case scrComputerUseOffer:
+		title = titleComputerUse
+		body, foot = m.computerUseOfferView(w)
 	}
 	if m.opts.Mode == ModeFirstRun {
 		right = m.stepLabel(m.scr)
@@ -1642,15 +1644,10 @@ func (m Model) readyView(w int) (body, foot []string) {
 	}
 	keys := [][2]string{{"m", "change models"}}
 	if m.opts.Mode == ModeFirstRun {
-		if line, open := m.computerUseOffer(); line != "" {
-			style := dimStyle
-			if m.cu.level != computeruse.Off {
-				style = warnStyle
-			}
-			body = append(body, "")
-			body = append(body, components.IndentAll(wrapStyled(style, line, width), indentW)...)
+		if lines, open := m.computerUseOfferLines(width); len(lines) > 0 {
+			body = append(append(body, ""), lines...)
 			if open {
-				keys = append(keys, [2]string{"c", "computer use"})
+				keys = append(keys, computerUseOfferKeyHint)
 			}
 		}
 		keys = append(keys, [2]string{"enter", "start chatting"})

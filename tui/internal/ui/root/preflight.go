@@ -199,6 +199,10 @@ func (m *FlagshipModel) closeGate() {
 }
 
 func (m FlagshipModel) proceedFromGate() (tea.Model, tea.Cmd) {
+	m, shown := m.offerComputerUseOnce()
+	if shown {
+		return m, nil
+	}
 	agent := *m.pending
 	report := m.preflight.Report()
 	// The gate has just asked whether setup is ready, so the chat's own
