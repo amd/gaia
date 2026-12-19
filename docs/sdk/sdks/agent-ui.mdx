@@ -1637,8 +1637,9 @@ Deleting a chat deletes its copies.
     set to `corrupted`, `encrypted`, `empty` (no text), `empty_file` (nothing
     to index) or `unsupported_workbook` (a legacy `.xls` or password-protected
     workbook) when retrying can't help until the file is fixed, or to
-    `model_server_down` / `model_server_busy` when the file is fine and the
-    model server didn't answer, so Retry works once it does.
+    `model_server_down` / `model_server_busy` / `model_server_failed` when
+    the file is fine and the model server didn't answer or stopped mid-file,
+    so Retry works once it does.
 
     **Errors:** 400 with `detail.status: "is_folder"` when the path is a folder
     (index it with `index-folder`); 400 for a file type GAIA doesn't index; 404
@@ -2370,10 +2371,12 @@ one else's:
     `upload-path` and whose
     `detail.message` says what to do. When the model server didn't answer,
     the copy is kept and the document comes back with `indexing_status`
-    `failed` and `error_kind` `model_server_down` or `model_server_busy`: the
+    `failed` and `error_kind` `model_server_down`, `model_server_busy` or
+    `model_server_failed` (the server stopped while reading the file): the
     file is fine. The Agent UI re-indexes a `model_server_down` document by
     itself (`POST /api/documents/{doc_id}/reindex`) once the server is back; a
-    `model_server_busy` one waits for the user's Retry.
+    `model_server_busy` or `model_server_failed` one waits for the user's
+    Retry.
   </Accordion>
 
   <Accordion title="GET /api/documents/{doc_id}/status">
@@ -2400,7 +2403,7 @@ one else's:
     `errors` and, in the same order, one `failures` entry per file with its
     `file` name and its error `kind` (`corrupted`, `encrypted`, `empty`,
     `empty_file`, `unsupported_workbook`, `model_server_down`,
-    `model_server_busy`, or `null` when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
+    `model_server_busy`, `model_server_failed`, or `null` when only `errors` explains it), `skipped`: files of a type GAIA doesn't index or that hold
     credentials or keys, and
     `skipped_images`: images, which GAIA reads only when each is added on its
     own. `skipped_files` names up to 50 of the skipped files, each with
