@@ -5269,6 +5269,31 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 note.role = MessageRole::USER;
                 note.content = batchNote;
                 messages.push_back(note);
+            } else if (batchHadRealToolSuccess && llmResult.toolCalls.size() == 1 &&
+                       !stopRequested() && !messages.empty() && messages.back().role == MessageRole::TOOL) {
+                const auto answer = completedToolAnswer();
+                if (!answer.empty()) {
+                    if (auto pushback = reviewOnce(answer)) {
+                        messages.push_back(*pushback);
+                        continue;
+                    }
+                    if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+                        firstReplyDone = false;
+                        readsSeen.clear();
+                        continue;
+                    }
+                    if (stopRequested()) {
+                        halt(true);
+                        break;
+                    }
+                    finalAnswer = withUnresolved(answer);
+                    Message reply;
+                    reply.role = MessageRole::ASSISTANT;
+                    reply.content = finalAnswer;
+                    messages.push_back(std::move(reply));
+                    console_->printFinalAnswer(finalAnswer, totalUsage);
+                    break;
+                }
             }
             continue;
         }

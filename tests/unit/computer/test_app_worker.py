@@ -228,6 +228,45 @@ def test_refresh_uses_managed_window_once_per_turn_and_expires_handles(monkeypat
     ] == [False, True]
 
 
+@pytest.mark.parametrize("op", ["open", "refresh"])
+@pytest.mark.parametrize("state", ["matching", "changed", "reused", "error"])
+def test_grid_view_offers_one_verified_button_without_clicking(op, state):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("BOS to MIA 2027-01-23 2027-01-28")
+    search = {
+        "from": "Boston BOS",
+        "to": "Miami MIA",
+        "trip": "Round trip",
+        "dates_iso": list(session.flight.dates),
+        "results_status": "loaded",
+    }
+    original = dict(confirmed=True, app="app:managedchrome", reused=state == "reused")
+    if op == "refresh":
+        original["flight_search"] = search
+    current = dict(search)
+    if state == "changed":
+        current["dates_iso"] = ["2027-01-24", "2027-01-29"]
+    button = dict(address="Date grid [123456abcdef]", actions=["click"])
+    page = dict(flight_search=current, results=[button])
+    session._dispatch = Mock(
+        side_effect=[original, ComputerError("missing") if state == "error" else page]
+    )
+    result = session.dispatch(dict(operation=op, _grid_view=True), None)
+    assert result["confirmed"] and "results" not in original
+    assert session._dispatch.call_count == (1 if state == "reused" else 2)
+    if state == "matching":
+        assert result["results"] == [button]
+        assert session._dispatch.call_args.args[0]["operation"] == "controls"
+    else:
+        assert "results" not in result
+    if state == "error":
+        assert result["observation_error"] == "missing"
+    session.pc.act.assert_not_called()
+
+
 def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     from unittest.mock import Mock
 
@@ -638,8 +677,51 @@ def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
     assert button["actions"] == ["click"]
 
 
+@pytest.mark.parametrize(
+    "scenario", ["current", "changed", "ambiguous", "disabled", "missing"]
+)
+def test_loaded_departure_step_only_offers_verified_return_arrow(scenario):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    session.flight = flight_request("SEA to LAS 2027-01-23 2027-01-28")
+    search = {
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "trip": "Round trip",
+        "dates_iso": ["2027-01-24", "2027-01-28"],
+        "results_status": "loaded",
+        "nights": 4,
+    }
+    result = dict(
+        address="Departure next day arrow [0123456789ab]",
+        stepped_dates=search["dates_iso"],
+        flight_search=search,
+    )
+    current = dict(search)
+    if scenario == "changed":
+        current["dates_iso"] = ["2027-01-25", "2027-01-29"]
+    arrow = dict(address="Return next day arrow [111111111111]", actions=["click"])
+    rows = [arrow]
+    if scenario == "ambiguous":
+        rows.append(dict(arrow, address="Return next day arrow [222222222222]"))
+    if scenario == "disabled":
+        arrow["actions"] = []
+    if scenario == "missing":
+        rows.clear()
+    session.dispatch = Mock(return_value=dict(flight_search=current, results=rows))
+    session._refresh_step(result, PersonApproval("test"), 5)
+    assert ("results" in result) == (scenario == "current")
+    session.dispatch.assert_called_once()
+    session.pc.act.assert_not_called()
+
+
 @pytest.mark.parametrize("interrupted", [True, False])
-def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, interrupted):
+@pytest.mark.parametrize("fixed", [True, False])
+def test_day_arrow_error_permits_only_the_verified_new_search(
+    monkeypatch, interrupted, fixed
+):
     from unittest.mock import Mock
     from gaia.computer import app_worker
     from gaia.computer.providers.windows.managed_site import ManagedSite, flight_request
@@ -657,7 +739,8 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
     session.site.process = Mock()
     session.site.process.poll.return_value = None
     session.apps.add("app:managedchrome")
-    session.listed["arrow"] = (
+    control = "Departure next day arrow [0123456789ab]"
+    session.listed[control] = (
         "app:managedchrome",
         "managedchrome",
         ["click"],
@@ -684,6 +767,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
         pc.act.return_value["flight_search"],
         results_status="loaded",
         dates_iso=["2027-01-23", "2027-01-28"],
+        nights=5,
         lowest_listed_round_trip_usd=111,
     )
     # A cold Chrome document appears after the ordinary read deadline.
@@ -693,6 +777,17 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
 
     def find(*args, **kwargs):
         session.controls.document_empty = pc.find.call_count == 1
+        if fixed:
+            assert args[1].endswith("Return next day arrow")
+            return {
+                "results": [
+                    {
+                        "name": "Return next day arrow",
+                        "actions": ["click"],
+                        "address": "fresh",
+                    }
+                ]
+            }
         return {"results": []}
 
     pc.find.side_effect = find
@@ -709,7 +804,12 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
             "User resumed"
         )
     result = session.dispatch(
-        dict(operation="click", app="app:managedchrome", control="arrow"),
+        dict(
+            operation="click",
+            app="app:managedchrome",
+            control=control,
+            _stay_nights=6 if fixed else None,
+        ),
         PersonApproval("test"),
     )
     pc.act.assert_called_once()
@@ -723,8 +823,15 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
         assert pc.find.call_count == 2
         assert launch.call_args.args[0].url == flight_request(value).url
         assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
-        assert "query arrow again" in result["note"]
-        assert not session.listed and not session.verify_dates
+        assert not session.verify_dates and control not in session.listed
+        if fixed:
+            ref = result["results"][0]["address"]
+            assert result["app"] == "app:managedchrome"
+            assert ref.startswith("Return next day arrow [")
+            assert session.listed[ref][3] == "fresh"
+        else:
+            assert "query arrow again" in result["note"]
+            assert not session.listed
 
 
 @pytest.mark.parametrize(
@@ -757,6 +864,13 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     )
     assert "click Cancel" in page["note"] and "flexible" in page["note"]
     pc.act.assert_not_called()
+    session.controls.calendar_pending = False
+    session.controls.calendar = session.controls.date_picker = None
+    pc.find.return_value = {
+        "results": [
+            {"name": "Departure next day arrow", "actions": ["click"], "address": "new"}
+        ]
+    }
     pc.act.return_value = {
         "confirmed": True,
         "flight_search": {
@@ -768,6 +882,7 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
             "lowest_listed_round_trip_usd": 111,
         },
     }
+    session.controls.flight_search = pc.act.return_value["flight_search"]
     result = session.dispatch(
         dict(
             operation="click",
@@ -780,4 +895,10 @@ def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
     assert ("Departure next day arrow" in result.get("note", "")) == (
         same_turn and loaded
     )
+    if same_turn and loaded:
+        ref = result["results"][0]["address"]
+        assert session.listed[ref][3] == "new"
+        assert ref.startswith("Departure next day arrow [")
+    else:
+        assert "results" not in result
     pc.act.assert_called_once()

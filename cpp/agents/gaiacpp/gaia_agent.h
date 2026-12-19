@@ -621,6 +621,7 @@ private:
     Options options_;
     bool dynamicTools_ = true;
     std::atomic<bool> desktopLookup_{false};
+    std::string completedToolAnswer() const override;
     std::optional<bool> turnThinking(const std::string& model) const override;
     std::set<std::string> selectedTools_;
     const std::set<std::string>* nativeToolSelection() const override {

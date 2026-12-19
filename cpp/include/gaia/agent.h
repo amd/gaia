@@ -535,6 +535,10 @@ protected:
     /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
     virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
 
+    /// A complete, verified reply after a single successful native call. Return
+    /// empty to continue reasoning. Never pass untrusted tool text through here.
+    virtual std::string completedToolAnswer() const { return {}; }
+
     /// Override the model's default thinking mode for a tool turn. An explicit
     /// reasoning effort and per-call overrides (e.g. a retry) take precedence.
     virtual std::optional<bool> turnThinking(const std::string&) const { return std::nullopt; }

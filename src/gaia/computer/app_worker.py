@@ -105,10 +105,68 @@ class AppSession:
                     "Chrome opened but Windows could not bring it to the front."
                 )
 
-    def _refresh_step(self, result, approval):
+    def _offer_button(self, result, approval, label, page=None):
+        """Attach one current control without delegating the decision to click."""
+        search = result.get("flight_search")
+        if page is None:
+            try:
+                page = self.dispatch(
+                    dict(operation="controls", app="app:managedchrome", query=label),
+                    approval,
+                    fresh_window=label == "Date grid",
+                )
+            except Cancelled:
+                raise
+            except ComputerError as exc:
+                result["observation_error"] = str(exc)
+                return
+        current = page.get("flight_search")
+        if (
+            not self.flight.matches_route(current)
+            or not current.get("dates_iso")
+            or (search and current["dates_iso"] != search.get("dates_iso"))
+            or (not search and not self.flight.matches(current))
+            or current.get("results_status") != "loaded"
+        ):
+            return
+        matches = [
+            row
+            for row in page.get("results", [])
+            if row["address"].startswith(label + " [") and "click" in row["actions"]
+        ]
+        if len(matches) == 1:
+            result.update(
+                app="app:managedchrome", results=matches, flight_search=current
+            )
+            if label == "Date grid":
+                return
+            result["note"] = (
+                "Grid closed. For a requested flexible comparison, use the returned Departure next day arrow directly. "
+                "Keep the requested stay length. Compare the two listings."
+                if label.startswith("Departure")
+                else "The stay is one night short. Use the returned Return next day arrow directly to restore the requested length."
+            )
+
+    def _refresh_step(self, result, approval, nights=None):
         """Read one fresh listing for a verified day step, without replaying input."""
         dates = tuple(result.get("stepped_dates") or ())
         search = result.get("flight_search") or {}
+        continuing = (
+            type(nights) is int
+            and nights > 0
+            and result["address"].startswith("Departure next day arrow [")
+        )
+        next_arrow = "Return next day arrow"
+        if (
+            continuing
+            and self.flight
+            and self.flight.matches_route(search)
+            and search.get("results_status") == "loaded"
+            and tuple(search.get("dates_iso", ())) == dates
+            and search.get("nights") == nights - 1
+        ):
+            self._offer_button(result, approval, next_arrow)
+            return
         if not (
             dates
             and self.flight
@@ -145,7 +203,7 @@ class AppSession:
                 {
                     "operation": "controls",
                     "app": "app:managedchrome",
-                    "query": "flight_search",
+                    "query": next_arrow if continuing else "flight_search",
                 },
                 approval,
                 fresh_window=True,
@@ -168,6 +226,8 @@ class AppSession:
                 "Fresh search verified the new dates and fares. Old controls expired. "
                 "If another date must change, query arrow again first. Otherwise report now."
             )
+            if continuing and fresh.get("nights") == nights - 1:
+                self._offer_button(result, approval, next_arrow, page)
 
             try:
                 previous.retire_failed(self.controls, search, check)
@@ -181,6 +241,17 @@ class AppSession:
         result = self._dispatch(
             request, approval, settle_grid=settle_grid, fresh_window=fresh_window
         )
+        if (
+            request.get("_grid_view")
+            and request.get("operation") in {"open", "refresh"}
+            and result.get("app") == "app:managedchrome"
+            and result.get("confirmed")
+            and not result.get("reused")
+            and self.flight
+        ):
+            # Keep the journal's confirmation separate from the optional read.
+            result = dict(result)
+            self._offer_button(result, approval, "Date grid")
         nights = request.get("_stay_nights")
         if nights and result.get("calendar"):
             from gaia.computer.providers.windows.managed_site import fixed_stay_grid
@@ -573,11 +644,11 @@ class AppSession:
                                     "Showing the visible calendar instead of a long control list. Narrow the query for a specific control."
                                 )
                             break
-                        # flight_search is a structured summary, never a literal
-                        # control name. A populated summary completes the read.
+                        # A verified fresh listing is enough even if an optional
+                        # next arrow is absent. Don't wait out the launch budget.
                         if (
                             managed
-                            and query == "flight_search"
+                            and (query == "flight_search" or fresh_window)
                             and page.get("flight_search", {}).get("results_status")
                             in ("loaded", "error")
                         ):
@@ -694,7 +765,7 @@ class AppSession:
 
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
             if result.get("stepped_dates"):
-                self._refresh_step(result, approval)
+                self._refresh_step(result, approval, request.get("_stay_nights"))
             if control.startswith("Cancel [") and self.flight and self.grid_pending:
                 self.grid_pending = False
                 search = result.get("flight_search")
@@ -710,6 +781,7 @@ class AppSession:
                         "and move Return one day later too before comparing. "
                         "Report both date pairs and prices. The full grid was unavailable."
                     )
+                    self._offer_button(result, approval, "Departure next day arrow")
             if result.get("calendar"):
                 self.pending_shifts.clear()
                 self.grid_retry = False

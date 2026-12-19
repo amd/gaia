@@ -15,6 +15,20 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('describes active managed grid scrolling even when narration split the group', () => {
+    for (const [direction, label] of Object.entries({
+        right: 'Checking later departures', left: 'Checking earlier departures',
+        down: 'Checking later returns', up: 'Checking earlier returns',
+    })) {
+        const row = { ...reads[0], active: true, success: undefined,
+            detail: `app: app:managedchrome\ncontrol: Scroll ${direction} [0123456789ab]\noperation: click` };
+        expect(desktopProgress([row], false)?.label).toBe(label);
+        expect(desktopProgress([row], true)?.urgent).toBe(true);
+        expect(desktopProgress([{ ...row, detail: row.detail.replace('managedchrome', 'chrome') }], false)?.label)
+            .not.toBe(label);
+    }
+});
+
 it('reconstructs a completed grid selection after reload without guessing across failures', () => {
     const inspect = { ...reads[0], detail: 'app: Managed Chrome, operation: controls, query: Jan 24 to Jan 28' };
     const preview = { ...reads[1], detail: 'app: Managed Chrome, control: $58, cheapest price, Jan 24 to Jan 28 [0123456789ab], operation: click' };

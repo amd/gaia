@@ -57,6 +57,9 @@ const char* computerUsePrompt();
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
 
+/// A view-only click has already waited for the grid in the desktop worker.
+std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
+
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
 int requestedStayNights(const std::string& request);
 

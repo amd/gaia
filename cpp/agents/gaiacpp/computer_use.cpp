@@ -113,6 +113,25 @@ bool gridButton(const std::string& ref) {
     return std::regex_match(ref, button);
 }
 
+std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
+    if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
+        result.contains("calendar") || !result.value("confirmed", false) ||
+        result.value("calendar_status", "") != "loading" || args.value("operation", "") != "click" ||
+        !gridButton(args.value("control", "")) || !result.contains("visible_date_ranges")) return {};
+    const auto& ranges = result.at("visible_date_ranges");
+    if (!ranges.is_object()) return {};
+    // The worker reads these labels from Chrome. Only speak validated dates.
+    static const std::string day = R"((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[1-9]|[12]\d|3[01]))";
+    static const std::regex range(day + " to " + day);
+    for (const auto* key : {"departures", "returns"}) {
+        if (!ranges.contains(key) || !ranges.at(key).is_string() ||
+            !std::regex_match(ranges.at(key).get_ref<const std::string&>(), range)) return {};
+    }
+    return std::string(refreshed ? "I refreshed the search and reopened the date grid. " : "The date grid is open. ") +
+           "Departures run from " + ranges.at("departures").get<std::string>() + " and returns from " +
+           ranges.at("returns").get<std::string>() + ". Prices are still loading.";
+}
+
 int requestedStayNights(const std::string& request) {
     if (request.size() > 1024) return 0;
     const auto text = detail::lowerAscii(request);
@@ -162,7 +181,10 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         for (auto& row : result["results"]) {
             if (!row.is_object()) continue;
             if (gridOnly && result.value("app", "") == "app:managedchrome" &&
-                args.at("operation") == "controls" && gridButton(row.value("address", "")) &&
+                (args.at("operation") == "controls" ||
+                 ((args.at("operation") == "open" || args.at("operation") == "refresh") &&
+                  result.value("confirmed", false) && result.contains("flight_search"))) &&
+                gridButton(row.value("address", "")) &&
                 row.contains("actions") && row.at("actions") == json::array({"click"})) {
                 offeredGrid = true;
                 continue;

@@ -68,6 +68,7 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result)
         || /^Result with keys: (?:\w+, )*flight_search(?:, |$)/.test(result);
     if (args.operation === 'controls') {
+        if (args.query === 'Scroll' && step.active) return 'activity.flightGrid';
         // A pending grid returns navigation controls while prices populate.
         // Keep those reads with the grid, including in restored chats.
         if (!search && previous === 'activity.flightGrid' && typeof args.query === 'string'
@@ -81,6 +82,14 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     }
     if (args.operation !== 'click' || typeof args.control !== 'string') return;
     const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
+    // Active scrolls can start a new group after narration. They move the
+    // calendar viewport without selecting different travel dates.
+    if (step.active) {
+        if (control === 'Scroll right') return 'activity.flightViewLaterDepartures';
+        if (control === 'Scroll left') return 'activity.flightViewEarlierDepartures';
+        if (control === 'Scroll down') return 'activity.flightViewLaterReturns';
+        if (control === 'Scroll up') return 'activity.flightViewEarlierReturns';
+    }
     const arrow = /^(Departure|Return) (previous|next) day arrow$/.exec(control);
     if (arrow) {
         const earlier = arrow[2] === 'previous';
@@ -110,7 +119,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (op === '_find') return { label: t('activity.desktopFind'), urgent };
     const prior = calls[calls.length - 2];
     const context = flightSummary(last, prior?.success === true ? flightSummary(prior) : undefined);
-    if (last.active && context && (context === 'activity.flightArrows' || context === 'activity.flightClosing'
+    if (last.active && context && (context.startsWith('activity.flightView')
+        || context === 'activity.flightArrows' || context === 'activity.flightClosing'
         || context === 'activity.flightEarlierDeparture' || context === 'activity.flightLaterDeparture'
         || context === 'activity.flightEarlierReturn' || context === 'activity.flightLaterReturn'))
         return { label: t(context), urgent };

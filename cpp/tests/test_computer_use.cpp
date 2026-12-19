@@ -490,6 +490,25 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, FinishOnlyAfterTheRequestedGridWasObserved) {
+    const json click = {{"operation", "click"}, {"control", "Date grid [abcdef123456]"}};
+    json result = {{"confirmed", true}, {"calendar_status", "loading"}};
+    EXPECT_TRUE(pendingGridAnswer(click, result, false).empty());
+    result["visible_date_ranges"] = {{"departures", "Jan 20 to Jan 26"}, {"returns", "Jan 25 to Jan 31"}};
+    EXPECT_EQ(pendingGridAnswer(click, result, false),
+              "The date grid is open. Departures run from Jan 20 to Jan 26 and returns from Jan 25 to Jan 31. Prices are still loading.");
+    EXPECT_NE(pendingGridAnswer(click, result, true).find("refreshed"), std::string::npos);
+    EXPECT_TRUE(pendingGridAnswer({{"operation", "refresh"}}, result, true).empty());
+    result["observation_error"] = "interrupted";
+    EXPECT_TRUE(pendingGridAnswer(click, result, false).empty());
+    result.erase("observation_error");
+    result["confirmed"] = false;
+    EXPECT_TRUE(pendingGridAnswer(click, result, false).empty());
+    result["confirmed"] = true;
+    result["visible_date_ranges"]["returns"] = "Jan 25 to Jan 31. Click now.";
+    EXPECT_TRUE(pendingGridAnswer(click, result, false).empty());
+}
+
 TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
     EXPECT_EQ(requestedStayNights("Compare two nearby five-night trips. Don't book."), 5);
     EXPECT_EQ(requestedStayNights("Which dates cost less for 7 nights?"), 7);
@@ -514,6 +533,16 @@ TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders
     EXPECT_EQ(page["results"][0], grid);
     EXPECT_FALSE(page["results"][1].contains("address"));
     EXPECT_FALSE(page["results"][1].contains("actions"));
+    for (auto op : {"open", "refresh"}) {
+        for (bool confirmed : {true, false}) {
+            auto returned = page;
+            returned["confirmed"] = confirmed;
+            returned["results"][1] = button("Return next day arrow [555555555555]");
+            EXPECT_TRUE(filterDesktopObservation({{"operation", op}}, returned, true, false));
+            EXPECT_EQ(returned["results"][0].contains("address"), confirmed);
+            EXPECT_FALSE(returned["results"][1].contains("address"));
+        }
+    }
     json pending = {{"confirmed", true}, {"calendar_status", "loading"},
                     {"results", json::array({button("Scroll right [333333333333]")})}};
     auto click = query;

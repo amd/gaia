@@ -886,6 +886,10 @@ void GaiaAgent::registerTools() {
                 // Per-request click suppression must expire on the next user turn.
                 // The model never supplies this private worker field.
                 auto params = args;
+                const bool gridOnly = gridViewOnly(turnRequest());
+                params.erase("_grid_view");
+                if (gridOnly && (args.at("operation") == "open" || args.at("operation") == "refresh"))
+                    params["_grid_view"] = true;
                 params.erase("_stay_nights");
                 if (args.value("app", "") == "app:managedchrome") {
                     if (const int nights = requestedStayNights(turnRequest()))
@@ -896,7 +900,6 @@ void GaiaAgent::registerTools() {
                     params["_turn"] = turnCount_;
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
-                const bool gridOnly = gridViewOnly(turnRequest());
                 const bool filtered = filterDesktopObservation(args, result, gridOnly, observeDesktopControls(turnRequest()));
                 if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
                            result.contains("app") && result.at("app") == "app:managedchrome" &&
@@ -1818,7 +1821,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
-               (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Use controls query Date grid in app:managedchrome. Click its returned Date grid button once if closed. Leave the dialog open. Only report calendar prices or loading observed this turn." :
+               (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
                 observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
     }
@@ -2391,6 +2394,21 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 }
 
 }  // namespace
+
+std::string GaiaAgent::completedToolAnswer() const {
+    if (!desktopLookup_ || turnToolCalls().empty() || !gridViewOnly(turnRequest()) ||
+        options_.scheduledDesktop) return {};
+    const auto& last = turnToolCalls().back();
+    if (!last.succeeded || last.name != "pc_app" || !last.args.is_object() ||
+        last.args.value("app", "") != "app:managedchrome") return {};
+    bool refreshed = false;
+    for (const auto& call : turnToolCalls()) {
+        if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return {};
+        if (call.args.value("operation", "") == "refresh") refreshed = true;
+    }
+    if (requestedFlightRefresh(turnRequest()) && !refreshed) return {};
+    return pendingGridAnswer(last.args, json::parse(last.output, nullptr, false), refreshed);
+}
 
 std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
     if (!desktopLookup_) return std::nullopt;

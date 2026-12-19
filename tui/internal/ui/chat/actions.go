@@ -127,8 +127,15 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Category = "desktop"
 		}
 		info.Derived = "Read " + app
-		if (target == "managedchrome" || target == "managed chrome") && argValue(args, "query") == "Date grid" {
-			info.Derived = "Check the date grid"
+		if target == "managedchrome" || target == "managed chrome" {
+			switch argValue(args, "query") {
+			case "Date grid", "Scroll":
+				info.Derived = "Check the date grid"
+			case "arrow", "arrows":
+				info.Derived = "Find date arrows"
+			case "flight_search":
+				info.Derived = "Check flight results"
+			}
 		}
 	case "refresh":
 		info.Derived = "Refresh Google Flights"
@@ -149,8 +156,22 @@ func desktopCall(args json.RawMessage) callInfo {
 			switch label {
 			case "Date grid":
 				info.Derived = "Open the date grid"
-			case "Scroll right", "Scroll left", "Scroll down", "Scroll up":
-				info.Derived = label + " in Chrome"
+			case "Scroll right":
+				info.Derived = "Check later departures"
+			case "Scroll left":
+				info.Derived = "Check earlier departures"
+			case "Scroll down":
+				info.Derived = "Check later returns"
+			case "Scroll up":
+				info.Derived = "Check earlier returns"
+			case "Departure next day arrow":
+				info.Derived = "Move departure one day later"
+			case "Departure previous day arrow":
+				info.Derived = "Move departure one day earlier"
+			case "Return next day arrow":
+				info.Derived = "Move return one day later"
+			case "Return previous day arrow":
+				info.Derived = "Move return one day earlier"
 			case "OK", "Cancel", "Reload":
 				info.Derived = "Click " + label + " in Chrome"
 			}
