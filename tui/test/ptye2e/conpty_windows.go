@@ -121,6 +121,16 @@ func (t *Terminal) Type(text string) error {
 	return nil
 }
 
+// Up and Down press an arrow key: one write, so the program reads one key and not an escape.
+func (t *Terminal) Up() error   { return t.key("\x1b[A") }
+func (t *Terminal) Down() error { return t.key("\x1b[B") }
+
+func (t *Terminal) key(sequence string) error {
+	_, err := t.in.WriteString(sequence)
+	time.Sleep(150 * time.Millisecond)
+	return err
+}
+
 // Enter presses the enter key.
 func (t *Terminal) Enter() error { return t.Type("\r") }
 
