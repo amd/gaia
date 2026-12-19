@@ -588,7 +588,7 @@ def _catalog(
                 "image_choice": is_image
                 and downloaded
                 and not same(model_id, DEFAULT_IMAGE_MODEL),
-                # Lemonade's own label: describes the model, never picks it for a job.
+                # Lemonade's label: never auto-picked; choosable with untested backends on.
                 "vision_label": "vision"
                 in {str(label).lower() for label in (entry or {}).get("labels") or []},
                 "feature_tier": model_choice.feature_tier(model_id),
@@ -1021,6 +1021,17 @@ def _saved_vision_model() -> Optional[str]:
         raise SetupPlanError(str(e)) from e
 
 
+def _untested_vision_allowed(model_id: str) -> bool:
+    """An untested vision-labelled model is accepted only with untested backends on,
+    or when it is already the saved choice."""
+    from gaia.llm.backend_support import experimental_backends_on
+
+    saved = _saved_vision_model()
+    return experimental_backends_on() or bool(
+        saved and model_choice.ids_match(saved, model_id)
+    )
+
+
 def choose_vision_model(model_id: Optional[str]) -> None:
     """Save the model that reads images; None goes back to GAIA's choice."""
     from gaia.config import GaiaConfig, GaiaConfigError
@@ -1035,7 +1046,9 @@ def choose_vision_model(model_id: Optional[str]) -> None:
             None,
         )
         if entry is None or not (
-            entry["reads_images"] or model_choice.ROLE_VISION in entry["roles"]
+            entry["reads_images"]
+            or model_choice.ROLE_VISION in entry["roles"]
+            or (entry.get("vision_label") and _untested_vision_allowed(entry["id"]))
         ):
             raise UnknownModel(f"{model_id} can't read images.")
         model_id = entry["id"]
