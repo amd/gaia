@@ -56,7 +56,7 @@ def _target_dpi(x, y):
 
 
 @lru_cache(maxsize=3)
-def _artwork(label="GAIA"):
+def _artwork(label="GAIA", *, tip_only=False):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     # Rasterize the browser arrow and pill just once, at 4x resolution.
@@ -99,10 +99,12 @@ def _artwork(label="GAIA"):
         )
         image.alpha_composite(layer, (0, dy * 4))
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle(
-        pill, radius=52, fill=(18, 17, 15, 237), outline=(105, 87, 61, 240), width=4
-    )
-    draw.text(pt(46, 34), label, font=font, fill="#F5F2EB", anchor="lm")
+    if not tip_only:
+        draw.rounded_rectangle(
+            pill, radius=52, fill=(18, 17, 15, 237), outline=(105, 87, 61, 240), width=4
+        )
+        draw.text(pt(46, 34), label, font=font, fill="#F5F2EB", anchor="lm")
+        return image
     # Project each pixel onto the browser SVG's (4,3) -> (19,20) gradient.
     for y in range(12, 83):
         for x in range(14, 82):
@@ -182,6 +184,19 @@ def _sunrise(dpi):
     return image
 
 
+@lru_cache(maxsize=1)
+def _tip():
+    # 44 logical pixels with the arrow tip at (12, 12), rasterized at 4x.
+    return _artwork(tip_only=True).crop((24, 20, 200, 196))
+
+
+@lru_cache(maxsize=16)
+def _scaled_tip(size):
+    from PIL import Image
+
+    return _tip().resize((size, size), Image.Resampling.LANCZOS)
+
+
 def _pointer_size(dpi, label):
     pad = round(_ORB_PAD * dpi / 96)
     width, height = _base_image(dpi, label).size
@@ -195,17 +210,22 @@ def _pointer_image(dpi, frame, pulse, label="GAIA"):
     image = Image.new("RGBA", _pointer_size(dpi, label))
     x, y = _placement(0, 0, dpi)
     glow = _sunrise(dpi)
+    amount = 0.0
     if pulse is not None:
         # A quiet swell, without a ring or an abrupt change of colour.
         amount = math.sin(math.pi * pulse) ** 2
         glow = glow.copy()
         glow.putalpha(
-            glow.getchannel("A").point(lambda a: round(a * (1 + 0.55 * amount)))
+            glow.getchannel("A").point(lambda a: round(a * (1 + 1.1 * amount)))
         )
-        span = round(glow.width * (1 + 0.07 * amount))
+        span = round(glow.width * (1 + 0.24 * amount))
         glow = glow.resize((span, span), Image.Resampling.BILINEAR)
     image.alpha_composite(glow, (pad - x - glow.width // 2, pad - y - glow.height // 2))
     image.alpha_composite(_frame(dpi, frame, label), (pad, pad))
+    # Scale about the hotspot, independently of the label and animated eyes.
+    size = round(44 * dpi / 96 * (1 - 0.22 * amount))
+    offset = round(size * 12 / 44)
+    image.alpha_composite(_scaled_tip(size), (pad - x - offset, pad - y - offset))
     return image
 
 

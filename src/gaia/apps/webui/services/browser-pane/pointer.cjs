@@ -10,12 +10,25 @@ function install() {
   host.ariaHidden = "true";
   host.style.cssText = "all:initial!important;position:fixed!important;inset:0 auto auto 0!important;pointer-events:none!important;z-index:2147483647!important";
   const root = host.attachShadow({ mode: "closed" });
+  const layer = document.createElement("div");
+  layer.style.cssText = "position:absolute;pointer-events:none;opacity:0";
+  // Keep the wash on its own layer so only the glow swells on click.
+  const glow = document.createElement("div");
+  const stops = Array.from({ length: 17 }, (_, i) => {
+    const t = i / 16;
+    return "rgba(249,158,90," + (126 / 255) * Math.exp(-4.8 * t * t) + ") " + t * 100 + "%";
+  });
+  glow.style.cssText = "position:absolute;left:3px;top:2px;width:98px;height:98px;opacity:" +
+    60 / 126 + ";background:radial-gradient(circle closest-side," + stops.join(",") + ")";
   const canvas = document.createElement("canvas");
-  canvas.style.cssText = "position:absolute;pointer-events:none;opacity:0";
-  root.append(canvas);
+  canvas.style.cssText = "position:absolute;pointer-events:none";
+  const tip = document.createElement("canvas");
+  tip.style.cssText = "position:absolute;left:40px;top:39px;width:44px;height:44px;transform-origin:12px 12px;pointer-events:none";
+  layer.append(glow, canvas, tip);
+  root.append(layer);
   const draw = canvas.getContext("2d");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
-  let point, animation, timer, currentLabel;
+  let point, animation, pulse, press, timer, currentLabel;
 
   function paint(label) {
     const scale = Math.max(2, Math.min(devicePixelRatio || 1, 3));
@@ -29,29 +42,26 @@ function install() {
     canvas.style.height = "112px";
     draw.scale(scale, scale);
     draw.translate(52, 51);
-    const wash = draw.createRadialGradient(0, 0, 0, 0, 0, 49);
-    for (let i = 0; i <= 16; i++) {
-      const t = i / 16;
-      wash.addColorStop(t, "rgba(249,158,90," + (60 / 255) * Math.exp(-4.8 * t * t) + ")");
-    }
-    draw.fillStyle = wash;
-    draw.fillRect(-50, -50, 100, 100);
+    tip.width = tip.height = Math.ceil(44 * scale);
+    const pen = tip.getContext("2d");
+    pen.scale(scale, scale);
+    pen.translate(12, 12);
     // Arrow geometry and colours shared with the Windows pointer and GAIA #9571.
     const arrow = new Path2D("M0 0 L15.6 7.9 Q16.5 8.5 15.4 9.3 L9.1 10.8 L6.3 16.9 Q5.6 18 4.8 16.8 Z");
-    const gold = draw.createLinearGradient(0, 0, 15, 17);
+    const gold = pen.createLinearGradient(0, 0, 15, 17);
     gold.addColorStop(0, "#F8D286");
     gold.addColorStop(.55, "#E5B567");
     gold.addColorStop(1, "#C89446");
-    draw.fillStyle = gold;
-    draw.strokeStyle = "#FFF9EC";
-    draw.lineWidth = 1.75;
-    draw.lineJoin = "round";
-    draw.shadowColor = "rgba(0,0,0,.45)";
-    draw.shadowBlur = scale * 4;
-    draw.shadowOffsetY = scale * 2;
-    draw.fill(arrow);
-    draw.shadowColor = "transparent";
-    draw.stroke(arrow);
+    pen.fillStyle = gold;
+    pen.strokeStyle = "#FFF9EC";
+    pen.lineWidth = 1.75;
+    pen.lineJoin = "round";
+    pen.shadowColor = "rgba(0,0,0,.45)";
+    pen.shadowBlur = scale * 4;
+    pen.shadowOffsetY = scale * 2;
+    pen.fill(arrow);
+    pen.shadowColor = "transparent";
+    pen.stroke(arrow);
     draw.beginPath();
     draw.roundRect(11, 18, width, 26, 13);
     draw.fillStyle = "rgba(18,17,15,.93)";
@@ -73,9 +83,11 @@ function install() {
   }
 
   function hide() {
+    pulse?.cancel();
+    press?.cancel();
     cancelAnimationFrame(animation);
     clearTimeout(timer);
-    canvas.style.opacity = "0";
+    layer.style.opacity = "0";
     timer = setTimeout(() => host.remove(), motion.matches ? 0 : 130);
   }
 
@@ -83,17 +95,24 @@ function install() {
     if (operation === "hide") return hide();
     if (operation === "pulse") {
       if (!motion.matches && host.isConnected) {
-        canvas.animate([{ filter: "brightness(1)" }, { filter: "brightness(1.24)" },
-          { filter: "brightness(1)" }], { duration: 320, easing: "ease-in-out" });
+        pulse?.cancel();
+        press?.cancel();
+        press = tip.animate([{ transform: "scale(1)" }, { transform: "scale(.78)" },
+          { transform: "scale(1)" }], { duration: 320, easing: "ease-in-out" });
+        const rest = { opacity: 60 / 126, transform: "scale(1)" };
+        pulse = glow.animate([rest, { opacity: 1, transform: "scale(1.24)" }, rest],
+          { duration: 320, easing: "ease-in-out" });
       }
       return;
     }
     clearTimeout(timer);
+    pulse?.cancel();
+    press?.cancel();
     cancelAnimationFrame(animation);
     if (!host.isConnected) document.documentElement.append(host);
     if (label !== currentLabel) paint(label);
-    canvas.style.transition = motion.matches ? "none" : "opacity 120ms ease";
-    canvas.style.opacity = "1";
+    layer.style.transition = motion.matches ? "none" : "opacity 120ms ease";
+    layer.style.opacity = "1";
     const a = point || { x: innerWidth / 2, y: innerHeight / 2 };
     const start = performance.now();
     const duration = motion.matches ? 0 : Math.min(320, 120 + Math.hypot(x - a.x, y - a.y) / 7);
@@ -101,7 +120,7 @@ function install() {
       const t = duration ? Math.min(1, Math.max(0, (now - start) / duration)) : 1;
       const f = t ** 3 * (10 + t * (6 * t - 15));
       point = { x: a.x + (x - a.x) * f, y: a.y + (y - a.y) * f };
-      canvas.style.transform = "translate3d(" + (point.x - 52) + "px," + (point.y - 51) + "px,0)";
+      layer.style.transform = "translate3d(" + (point.x - 52) + "px," + (point.y - 51) + "px,0)";
       if (t < 1) animation = requestAnimationFrame(step);
     }
     step(start);

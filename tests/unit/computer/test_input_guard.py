@@ -150,3 +150,27 @@ def test_orb_is_transparent_at_edges_and_warm_at_hotspot():
     assert alpha[0] <= 1
     assert max(b - a for a, b in zip(alpha, alpha[1:])) <= 4
     assert pointer._sunrise(96) is image
+
+
+@pytest.mark.parametrize("dpi", [96, 120, 144, 192])
+def test_click_presses_arrow_at_fixed_hotspot_and_recovers(dpi, monkeypatch):
+    from PIL import ImageFont
+    from gaia.computer.providers.windows import pointer
+
+    # Use a portable font so rendering works on non-Windows test hosts too.
+    font = ImageFont.load_default()
+    monkeypatch.setattr(ImageFont, "truetype", lambda *args, **kwargs: font)
+    rest, peak, end = [pointer._pointer_image(dpi, 0, t) for t in (None, 0.5, 1)]
+    assert rest.tobytes() == end.tobytes()
+    x, y = pointer._placement(0, 0, dpi)
+    pad = round(pointer._ORB_PAD * dpi / 96)
+
+    def alpha(image, dx, dy):
+        return image.getpixel(
+            (pad - x + round(dx * dpi / 96), pad - y + round(dy * dpi / 96))
+        )[3]
+
+    assert alpha(peak, -15, 0) > alpha(rest, -15, 0)
+    assert alpha(peak, 2, 2) > 220
+    assert alpha(peak, 14, 8) < alpha(rest, 14, 8)
+    assert alpha(peak, 40, 30) == alpha(rest, 40, 30)
