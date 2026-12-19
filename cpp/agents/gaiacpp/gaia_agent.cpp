@@ -842,10 +842,20 @@ void GaiaAgent::registerTools() {
             // A date-grid read can only address the session's existing managed
             // window. Never infer a target for a click or a personal Chrome tab.
             if (op == "controls") {
-                if (target == "Managed Chrome" ||
-                    (target.empty() && desktopLookup_ && query == "Date grid" &&
-                     detail::lowerAscii(turnRequest()).find("grid") != std::string::npos &&
-                     options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history()))) {
+                // "Calendar" is also an app. Resolve the label only for a
+                // specific Date grid request in an existing flight search.
+                const auto label = detail::lowerAscii(query);
+                const auto request = detail::lowerAscii(turnRequest());
+                const bool alias = label == "calendar" && request.find("date grid") != std::string::npos;
+                const bool grid = label == "date grid" && request.find("grid") != std::string::npos;
+                if (desktopLookup_ && (alias || grid) &&
+                    (target.empty() || target == "Managed Chrome" || target == "app:managedchrome") &&
+                    options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history())) {
+                    args["query"] = "Date grid";
+                    args["app"] = "app:managedchrome";
+                    return args;
+                }
+                if (target == "Managed Chrome") {
                     args["app"] = "app:managedchrome";
                     return args;
                 }
@@ -2393,7 +2403,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex flights(R"(\bgoogle flights\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
+    static const std::regex flightAction(R"(\b(apply|check|look at|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
     // A return to the flight results page stays in the same Chrome window.

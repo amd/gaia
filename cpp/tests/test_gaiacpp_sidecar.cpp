@@ -6867,6 +6867,16 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         ASSERT_EQ(read.status(), 200) << read.describe();
         const auto next = modelRequests().back().dump();
         EXPECT_EQ(next.find("Use the app: address") == std::string::npos, managed) << read.describe();
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "calendar"}}));
+        mock().pushResponse(answerReply("Checked."));
+        Turn calendar(port_, queryBody(managed ? "calendar-managed" : "calendar-other",
+            "Can you look at the date grid for this trip and see if there's a cheaper five-night stay nearby? "
+            "Tell me which dates and how much. Don't book anything.", prior));
+        ASSERT_TRUE(calendar.waitDone()) << calendar.describe();
+        const auto response = modelRequests().back();
+        EXPECT_EQ(response.dump().find("==== SKILL: computer-use ====") != std::string::npos, managed);
+        if (managed) EXPECT_EQ(response.at("tools").size(), 3u);
+        EXPECT_EQ(response.dump().find("Use the app: address") == std::string::npos, managed) << calendar.describe();
     }
     for (const auto* prompt : {"Can you highlight the $58 option in the date grid so I can see it? Leave the grid open and don't apply the dates or book anything.",
                                "Never mind. Close the date grid without applying that change and tell me what dates and price are still on the results page. Don't book.",

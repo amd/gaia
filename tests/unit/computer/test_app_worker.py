@@ -840,10 +840,11 @@ def test_loaded_departure_step_only_offers_verified_return_arrow(scenario):
     session.pc.act.assert_not_called()
 
 
+@pytest.mark.parametrize("back_to_start", [True, False])
 @pytest.mark.parametrize("interrupted", [True, False])
 @pytest.mark.parametrize("fixed", [True, False])
 def test_day_arrow_error_permits_only_the_verified_new_search(
-    monkeypatch, interrupted, fixed
+    monkeypatch, interrupted, fixed, back_to_start
 ):
     from unittest.mock import Mock
     from gaia.computer import app_worker
@@ -893,6 +894,24 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
         nights=5,
         lowest_listed_round_trip_usd=111,
     )
+    if back_to_start:
+        # Launch Jan 23, step back in place, then encounter an error
+        # returning to the original dates. The recovery must still run.
+        previous = session.flight
+        session.flight = flight_request("SEA to LAS 2027-01-23 2027-01-28")
+        session.site.url = session.flight.url
+        earlier = dict(
+            session.controls.flight_search,
+            dates_iso=list(previous.dates),
+            nights=6,
+            lowest_listed_round_trip_usd=58,
+        )
+        session._refresh_step(
+            dict(stepped_dates=earlier["dates_iso"], flight_search=earlier),
+            PersonApproval("test"),
+        )
+        assert session.flight == previous and session.site.url == previous.url
+        pc.act.assert_not_called()
     # A cold Chrome document appears after the ordinary read deadline.
     clock = Mock()
     clock.monotonic.side_effect = [0, 3.1, 3.2]

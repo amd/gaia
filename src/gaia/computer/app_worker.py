@@ -204,14 +204,24 @@ class AppSession:
         )
         next_arrow = "Return next day arrow"
         if (
-            continuing
+            dates
             and self.flight
+            and not self.verify_dates
             and self.flight.matches_route(search)
             and search.get("results_status") == "loaded"
             and tuple(search.get("dates_iso", ())) == dates
-            and search.get("nights") == nights - 1
         ):
-            self._offer_button(result, approval, next_arrow)
+            # Chrome can update in place. Keep both the verification target
+            # and the relaunch URL aligned with the newly observed trip.
+            from gaia.computer.providers.windows.managed_site import flight_request
+
+            self.flight = flight_request(
+                " ".join((" to ".join(self.flight.codes), *dates))
+            )
+            if self.site and not os.getenv("GAIA_MANAGED_SITE_URL"):
+                self.site.url = self.flight.url
+            if continuing and search.get("nights") == nights - 1:
+                self._offer_button(result, approval, next_arrow)
             return
         if not (
             dates
