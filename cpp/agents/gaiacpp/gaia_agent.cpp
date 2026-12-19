@@ -1683,7 +1683,58 @@ const std::string& pythonCommand() {
     static const std::string found = BashTools::findPython().command;
     return found;
 }
+
+// GAIA's own folder for the files it saves: where an Agent UI chat with no folder of its own works.
+std::string gaiaDocumentsKey() {
+    const std::string home = paths::gaiaHome();
+    return home.empty() ? std::string() : pathKey(fs::u8path(home) / "documents");
+}
+
+bool atOrUnder(const std::string& key, const std::string& folderKey) {
+    if (key.empty() || folderKey.empty()) return false;
+    return key == folderKey ||
+           (key.size() > folderKey.size() && key.compare(0, folderKey.size(), folderKey) == 0 &&
+            key[folderKey.size()] == '/');
+}
+
+// Whether a shell command names GAIA's documents folder, written as a Windows, POSIX or Git Bash path.
+bool commandNamesFolder(std::string command, const std::string& folderKey) {
+    if (folderKey.empty()) return false;
+    std::replace(command.begin(), command.end(), '\\', '/');
+#ifdef _WIN32
+    command = detail::lowerAscii(std::move(command));
+#endif
+    if (command.find(folderKey) != std::string::npos) return true;
+    if (folderKey.size() > 2 && folderKey[1] == ':') {
+        const std::string msys = "/" + folderKey.substr(0, 1) + folderKey.substr(2);
+        return command.find(msys) != std::string::npos;
+    }
+    return false;
+}
+
+constexpr const char* kNotTheLibrary =
+    "This is GAIA's own folder for files it saves, not the user's Document library. The library is not a "
+    "folder any tool can list or search: a library document reaches this chat only when the user attaches it. "
+    "An empty result here says nothing about what the library holds.";
 }  // namespace
+
+bool GaiaAgent::looksInGaiaDocuments(const std::string& name, const json& args) const {
+    if (!args.is_object()) return false;
+    const std::string folder = gaiaDocumentsKey();
+    if (folder.empty()) return false;
+    if (name == "bash_execute") return commandNamesFolder(args.value("command", ""), folder);
+    if (name != "file_search") return false;
+    const auto text = [&args](const char* key) {
+        return args.contains(key) && args[key].is_string() ? args[key].get<std::string>() : std::string();
+    };
+    const std::string pattern = text("pattern");
+    std::string path = text("path");
+    if (path.empty()) path = workingFolder();
+    const FileSearchScope scope = fileSearchScope(path, pattern);
+    fs::path target = fs::u8path(scope.target);
+    if (target.is_relative()) target = fs::u8path(workingFolder()) / target;
+    return atOrUnder(pathKey(target), folder);
+}
 
 std::string GaiaAgent::textSizeOf(const fs::path& dir) {
     static const std::set<std::string> kText = {
@@ -1908,6 +1959,10 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
             }
         }
     }
+    // The folder is named "documents", so a model looking for the library looks there and finds nothing.
+    if (appSurface_ == "agent_ui" && result.is_object() && looksInGaiaDocuments(name, args)) {
+        result["library_note"] = kNotTheLibrary;
+    }
     // gaiapy's session source record: 30 results, 20,000 characters each.
     constexpr std::size_t kCalls = 30, kChars = 20000;
     const std::string raw = result.is_string() ? result.get<std::string>()
@@ -2128,7 +2183,11 @@ std::string GaiaAgent::systemContext() const {
     out << "\n\n## Environment\n";
     std::error_code ec;
     // UTF-8, not the code page: the prompt goes into a JSON request body.
-    out << "- Working directory: " << workingFolder() << "\n";
+    out << "- Working directory: " << workingFolder();
+    if (appSurface_ == "agent_ui" && atOrUnder(pathKey(fs::u8path(workingFolder())), gaiaDocumentsKey())) {
+        out << " (GAIA's own folder for files it saves; it is not the user's Document library)";
+    }
+    out << "\n";
     if (const std::string home = userHomeFolder(); !home.empty()) {
         out << "- The user's own folders (Documents, Desktop, Downloads) are under " << home
             << ". When the user names one of them, use its full path there, not the working directory, even "
@@ -2181,11 +2240,13 @@ std::string GaiaAgent::systemContext() const {
         }
         // The Agent UI never sends the library's names here: a chat must not see another chat's files.
         if (appSurface_ == "agent_ui") {
-            out << "- This chat reads only the documents attached to it; the user's Document library in the app "
-                   "may hold others that you can't see. If the user asks about a document in their library or one "
-                   "that isn't attached, tell them it isn't attached to this chat and that they can attach it from "
-                   "Documents in the sidebar, or with Ask about your documents in a new chat. Don't search the disk "
-                   "or ask for another folder to find it, unless they give its path.\n";
+            out << "- The user's Document library is a list in the app, not a folder: no file or shell tool can "
+                   "list or search it, and an empty folder says nothing about it. This chat reads only the "
+                   "documents attached to it; the library may hold others that you can't see. If the user asks "
+                   "about a document in their library or one that isn't attached, tell them it isn't attached to "
+                   "this chat and that they can attach it from Documents in the sidebar, or with Ask about your "
+                   "documents in a new chat. Don't search the disk or ask for another folder to find it, unless "
+                   "they give its path.\n";
         }
     }
     {
