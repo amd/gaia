@@ -20,6 +20,7 @@ def test_grid_preserves_ties_and_ignores_unrelated_flight_cards():
     )
     assert data == {
         "visible_pairs": 3,
+        "selected": "Jan 22 to Jan 28",
         "lowest_first": [
             "$58, Jan 22 to Jan 28",
             "$58, Jan 24 to Jan 28",
@@ -106,7 +107,17 @@ def test_calendar_click_checks_the_actual_result():
     assert calendar_effect("Date grid", [price])["calendar"]["visible_pairs"] == 1
     assert calendar_effect("Date grid", ["Departure", "$58"]) is None
     assert calendar_effect(price, [price]) is None
-    assert calendar_effect(price, [price + ", selected"])["selected"] == price
+    selected = "$58, Jan 24 to Jan 28"
+    assert calendar_effect(price, [price + ", selected"])["selected"] == selected
+    assert calendar_effect(price, [selected + ", selected"])["selected"] == selected
+    assert calendar_effect(price, ["$59, Jan 24 to Jan 28, selected"]) is None
+    assert calendar_effect(price, ["$58, Jan 22 to Jan 28, selected", selected]) is None
+    assert (
+        calendar_effect(
+            price, ["$58, Jan 22 to Jan 28, selected", selected + ", selected"]
+        )
+        is None
+    )
 
 
 def test_flight_search_reads_visible_fields_without_guessing():
@@ -133,6 +144,63 @@ def test_flight_search_reads_visible_fields_without_guessing():
         "departure": "Fri, Jan 22",
         "return": "Thu, Jan 28",
     }
+    error = row("Oops, something went wrong.")
+    card = row("From 58 US dollars round trip total. Nonstop flight")
+    card[0].role = "link"
+    assert flight_search(fields + [card])["lowest_listed_round_trip_usd"] == 58
+    assert flight_search(fields + [card, error])["results_status"] == "error"
+    assert "lowest_listed_round_trip_usd" not in flight_search(fields + [card, error])
     assert flight_search(fields[1:]) is None
     assert flight_search(fields + [row("Where to? Portland PDX")]) is None
     assert flight_search(fields[:3] + [row("Departure", "Loading")]) is None
+
+
+def test_grid_navigation_confirms_only_the_requested_axis_and_direction():
+    from gaia.computer.providers.windows.managed_site import (
+        calendar_axis,
+        calendar_effect,
+    )
+
+    def grid(start):
+        return [
+            "Dates",
+            *(f"Jan {n}" for n in range(start, start + 7)),
+            *(f"Jan {n}" for n in range(25, 32)),
+        ]
+
+    before = calendar_axis("Scroll right", grid(19))
+    after = grid(20) + ["$58, Jan 24 to Jan 28"]
+    assert calendar_effect("Scroll right", grid(19), before) is None
+    assert calendar_effect("Scroll left", after, before) is None
+    assert calendar_effect("Scroll right", grid(22), before) is None
+    result = calendar_effect("Scroll right", after, before)
+    assert result["visible_dates"] == [f"Jan {n}" for n in range(20, 27)]
+    assert result["axis"] == "departure"
+    assert result["calendar"]["visible_pairs"] == 1
+    assert calendar_axis("Scroll down", after) == calendar_axis("Scroll down", grid(19))
+    assert not calendar_axis("Scroll right", ["Dates", "Jan 20"])
+
+
+def test_applying_dates_does_not_imply_the_results_loaded():
+    from gaia.computer.providers.windows.managed_site import flight_dialog_effect
+
+    before = {
+        "from": "SEA",
+        "to": "LAS",
+        "departure": "Fri, Jan 22",
+        "return": "Thu, Jan 28",
+    }
+    selected = "Jan 24 to Jan 28"
+    error = dict(before, departure="Sun, Jan 24", results_status="error")
+    assert not flight_dialog_effect("OK", before, before, selected, [])
+    assert not flight_dialog_effect("OK", before, error, selected, ["Dates"])
+    assert not flight_dialog_effect("OK", before, dict(error, to="SFO"), selected, [])
+    assert flight_dialog_effect("OK", before, error, selected, []) == {
+        "confirmed": True,
+        "flight_search": error,
+    }
+    assert not flight_dialog_effect("Reload", error, error, None, [])
+    assert flight_dialog_effect(
+        "Reload", error, dict(error, results_status="loaded"), None, []
+    )
+    assert flight_dialog_effect("Cancel", before, before, None, [])

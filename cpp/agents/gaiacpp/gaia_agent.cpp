@@ -604,9 +604,10 @@ bool observeDesktopControls(const std::string& request) {
         R"(\b(find|locate|look for|where is)\b.*\b(button|checkbox|check box|menu item|text field|toolbar)\b)");
     static const std::regex change(
         R"(\b(click|press|select|activate|toggle|change|set|switch|type|fill|enter|choose|start|turn on|turn off|open it|open the menu)\b)");
-    return std::regex_search(text, noAction) ||
-           ((std::regex_search(text, observe) || std::regex_search(text, lookup)) &&
-            !std::regex_search(text, change));
+    // "Click Reload. Don't select a flight" still asks for a click.
+    const auto positive = std::regex_replace(text, noAction, " ");
+    return (positive != text || std::regex_search(text, observe) || std::regex_search(text, lookup)) &&
+           !std::regex_search(positive, change);
 }
 
 // Each file's size and write time, so a server turned on or off shows as a change.
@@ -2259,6 +2260,12 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
     static const std::regex mixed(
         R"([/\\:\n]|\.\w|\b(gaia|file|folder|browser|web|website|page|url|code|script|skill|download|email|send|save|edit|delete|create|type|compare|research)\b)");
+    // Managed Chrome is an owned desktop window. Grid comparisons there use
+    // pc_app, without loading the embedded browser and web-research tools.
+    static const std::regex managed(R"(\bmanaged chrome\b)");
+    static const std::regex compare(R"(\bcompare\b)");
+    if (std::regex_search(text, managed) && std::regex_search(text, starts) &&
+        !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return true;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");
     return std::regex_search(text, starts) && std::regex_search(text, target) &&
@@ -4051,6 +4058,22 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
     if (std::regex_search(text, notALookup, std::regex_constants::match_continuous) ||
         std::regex_search(text, localSource)) {
         return LiveLookup::NotLive;
+    }
+
+    // An observed fare grid is already a live price lookup. A click alone,
+    // loading placeholders and unrelated desktop results are not evidence.
+    static const std::regex fareRequest(R"(\b(?:flights?|fares?|date grid|round[- ]trip|calendar prices?)\b)",
+                                         std::regex::icase);
+    if (std::regex_search(text, fareRequest) && !std::regex_search(text, alwaysLive)) {
+        for (const auto& call : calls) {
+            if (!call.succeeded || call.name != "pc_app") continue;
+            const auto page = json::parse(call.output, nullptr, false);
+            if (!page.is_object() || !page.contains("calendar")) continue;
+            const auto& grid = page.at("calendar");
+            if (grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
+                !grid.at("lowest_first").empty() && grid.contains("visible_pairs") &&
+                grid.at("visible_pairs") == grid.at("lowest_first").size()) return LiveLookup::Looked;
+        }
     }
 
     static const std::regex fetchCommand(R"(https?://|\b(?:curl|wget|invoke-webrequest|invoke-restmethod)\b)",

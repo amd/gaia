@@ -1075,7 +1075,21 @@ class _Win32:
                 "taken the focus. Call pc_find again once it is gone."
             )
         sent = user32.SendInput(3, ctypes.byref(events), size)
-        user32.SetCursorPos(old.x, old.y)
+        # Give the target a few frames to process the release at the actual
+        # hit point. Do not pull the pointer back if the person has taken over.
+        if sent == 3:
+            from gaia.computer.providers.windows.input_guard import last_input
+
+            marker = last_input()[0]
+            time.sleep(0.09)
+            current = wt.POINT()
+            if (
+                user32.GetCursorPos(ctypes.byref(current))
+                and abs(current.x - x) <= 1
+                and abs(current.y - y) <= 1
+                and last_input()[0] == marker
+            ):
+                user32.SetCursorPos(old.x, old.y)
         if sent != 3:
             raise ComputerError(
                 f"Windows accepted {sent} of 3 pointer events (error "
@@ -2117,14 +2131,44 @@ class ControlProvider(Provider):
 
         x, y, state = self._com(aim)
         from gaia.computer.providers.windows.managed_site import (
+            calendar_axis,
             calendar_effect,
             calendar_prices,
+            flight_dialog_effect,
+            flight_search,
         )
 
-        calendar_action = (
-            self.managed_site
-            and self.managed_site.owns(hwnd, win.pid(hwnd))
-            and (ident.name == "Date grid" or calendar_prices([ident.name]))
+        def snapshot(ui):
+            rows = [
+                (item, props)
+                for item, props, _ in ui.walk(hwnd, listing=True, document=True)
+                if not props.get("offscreen") and item.name
+            ]
+            return [item.name for item, _ in rows], flight_search(rows)
+
+        managed = self.managed_site and self.managed_site.owns(hwnd, win.pid(hwnd))
+        previous_axis = ()
+        prior_search = None
+        selected = None
+        if managed and (
+            ident.name.startswith("Scroll ") or ident.name in {"OK", "Cancel", "Reload"}
+        ):
+            labels, prior = self._com(snapshot)
+            previous_axis = calendar_axis(ident.name, labels)
+            if ident.name in {"OK", "Cancel"} and "Dates" in labels:
+                selected = (calendar_prices(labels) or {}).get("selected")
+                prior_search = prior
+            if (
+                ident.name == "Reload"
+                and prior
+                and prior.get("results_status") == "error"
+            ):
+                prior_search = prior
+        calendar_action = managed and (
+            previous_axis
+            or prior_search
+            or ident.name == "Date grid"
+            or calendar_prices([ident.name])
         )
         if not calendar_action:
             fp1 = self._com(lambda ui: ui.fingerprint(hwnd))
@@ -2163,15 +2207,23 @@ class ControlProvider(Provider):
                 time.sleep(delay)
                 if not self.managed_site.owns(hwnd, win.pid(hwnd)):
                     break
-                labels = self._com(
-                    lambda ui: [
-                        item.name
-                        for item, props, _ in ui.walk(hwnd, listing=True, document=True)
-                        if not props.get("offscreen") and item.name
-                    ],
-                    timeout=max(0.1, deadline - time.monotonic()),
-                )
-                effect = calendar_effect(ident.name, labels)
+                try:
+                    labels, search = self._com(
+                        snapshot,
+                        timeout=max(0.1, deadline - time.monotonic()),
+                    )
+                except NotFound:
+                    # Chrome replaced the document while we were observing it.
+                    # Refresh only the read, never send the click twice.
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if prior_search:
+                    effect = flight_dialog_effect(
+                        ident.name, prior_search, search, selected, labels
+                    )
+                else:
+                    effect = calendar_effect(ident.name, labels, previous_axis)
                 if effect and effect.get("calendar_status") != "loading":
                     return effect
                 if time.monotonic() >= deadline:

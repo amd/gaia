@@ -80,6 +80,7 @@ _PRICE = re.compile(
 def calendar_prices(labels):
     """Compact date-pair buttons from one UIA snapshot, without mixing currencies."""
     pairs = {}
+    selected = set()
     currency = None
     for label in labels:
         m = _PRICE.fullmatch(label)
@@ -89,6 +90,8 @@ def calendar_prices(labels):
             return None
         currency = m["currency"]
         dates = (m["start"], m["end"])
+        if label.endswith(", selected"):
+            selected.add(dates)
         amount = int(m["price"].replace(",", ""))
         if pairs.setdefault(dates, amount) != amount:
             return None
@@ -97,6 +100,11 @@ def calendar_prices(labels):
     ranked = sorted(pairs.items(), key=lambda item: item[1])
     return {
         "visible_pairs": len(pairs),
+        **(
+            {"selected": " to ".join(next(iter(selected)))}
+            if len(selected) == 1
+            else {}
+        ),
         "lowest_first": [
             f"{currency}{amount}, {start} to {end}" for (start, end), amount in ranked
         ],
@@ -115,18 +123,61 @@ def pending_calendar(labels):
     )
 
 
-def calendar_effect(label, labels):
+def calendar_axis(label, labels):
+    """The visible grid exposes departure headings followed by return headings."""
+    if "Dates" not in labels or label not in {
+        "Scroll right",
+        "Scroll left",
+        "Scroll up",
+        "Scroll down",
+    }:
+        return ()
+    days = tuple(name for name in labels if re.fullmatch(_DATE, name))
+    if len(days) != 14:
+        return ()
+    return days[:7] if label in {"Scroll right", "Scroll left"} else days[7:]
+
+
+def calendar_effect(label, labels, previous_axis=()):
     """Verify the requested transition, not incidental changes behind a dialog."""
     loading = pending_calendar(labels)
     prices = calendar_prices(labels)
+    if previous_axis:
+        axis = calendar_axis(label, labels)
+        if not axis or axis == previous_axis:
+            return None
+        if label in {"Scroll right", "Scroll down"}:
+            shifted = previous_axis[1:] == axis[:-1]
+        else:
+            shifted = previous_axis[:-1] == axis[1:]
+        if not shifted:
+            return None
+        return {
+            "confirmed": True,
+            "visible_dates": list(axis),
+            "axis": (
+                "departure" if label in {"Scroll left", "Scroll right"} else "return"
+            ),
+            **(
+                {"calendar": prices}
+                if prices and not loading
+                else {"calendar_status": "loading"}
+            ),
+        }
     if label == "Date grid":
         if loading:
             return {"confirmed": True, "calendar_status": "loading"}
         if prices:
             return {"confirmed": True, "calendar": prices}
     elif _PRICE.fullmatch(label) and not loading and prices:
-        choice = label.removesuffix(", selected")
-        if choice + ", selected" in labels:
+        # Google Flights can drop "cheapest price" when a cell is selected.
+        # Compare the actual dates, amount and currency, not display wording.
+        choice = calendar_prices([label])["lowest_first"][0]
+        if (
+            "selected" in prices
+            and choice.endswith(", " + prices["selected"])
+            and choice in prices["lowest_first"]
+        ):
             return {"confirmed": True, "selected": choice}
     return None
 
@@ -134,10 +185,20 @@ def calendar_effect(label, labels):
 def flight_search(rows):
     """Read the visible route and travel dates together, from the same snapshot."""
     route = {}
+    failed = False
+    cards = []
     for item, state in rows:
         if state.get("offscreen") or item.is_password:
             continue
         name = item.name
+        if name == "Oops, something went wrong.":
+            failed = True
+            continue
+        if item.role == "link":
+            card = re.match(r"From ([0-9,]+) US dollars round trip total\.", name)
+            if card and re.fullmatch(r"\d{1,6}|\d{1,3}(?:,\d{3})+", card[1]):
+                cards.append(int(card[1].replace(",", "")))
+            continue
         if item.role == "combo box":
             match = re.fullmatch(r"Where (from|to)\? ([^\r\n]{1,64} [A-Z]{3})", name)
             if match:
@@ -159,4 +220,31 @@ def flight_search(rows):
             continue
         if route.setdefault(key, value) != value:
             return None
-    return route if {"from", "to", "departure"} <= route.keys() else None
+    if not {"from", "to", "departure"} <= route.keys():
+        return None
+    if failed:
+        route["results_status"] = "error"
+    elif cards:
+        route["results_status"] = "loaded"
+        route["lowest_listed_round_trip_usd"] = min(cards)
+    return route
+
+
+def flight_dialog_effect(action, before, current, selected, labels):
+    """An applied search can have the right dates and still fail to return fares."""
+    if not current or not before or "Dates" in labels:
+        return None
+    if any(before.get(k) != current.get(k) for k in ("from", "to", "trip")):
+        return None
+    if action == "OK":
+        dates = " to ".join(
+            current.get(k, "").partition(", ")[2] for k in ("departure", "return")
+        )
+        if not selected or dates != selected:
+            return None
+    else:
+        if any(before.get(k) != current.get(k) for k in ("departure", "return")):
+            return None
+        if action == "Reload" and current.get("results_status") != "loaded":
+            return None
+    return {"confirmed": True, "flight_search": current}

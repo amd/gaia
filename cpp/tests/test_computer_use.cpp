@@ -555,6 +555,26 @@ TEST(ComputerUseAgentTest, InspectionDoesNotOperateControlsAndResetsOnNextTurn) 
     EXPECT_EQ(rig.starts(), "");
 }
 
+TEST(ComputerUseAgentTest, ExplicitReloadStillAsksWhenFlightSelectionIsExcluded) {
+    Rig rig;
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++asks;
+        return ToolConfirmResult::DENY;
+    });
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                               {"control", "Reload [abcdef123456]"}}));
+    rig.mock.pushResponse(answer("Done."));
+    agent.processQuery("If the grid failed, click Reload once. Don't select a flight.");
+    EXPECT_EQ(asks, 1);
+    EXPECT_EQ(rig.starts(), "");
+}
+
 TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

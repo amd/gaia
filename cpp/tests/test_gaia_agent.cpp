@@ -3468,6 +3468,18 @@ TEST(GaiaAgentTest, AdmittingNoLookupButGivingAFigureAnywayIsSentBack) {
                                             false));
 }
 
+TEST(GaiaAgentTest, LiveFiguresRecognizeAnObservedFareGridButNotPlaceholders) {
+    const std::string request = "What is the lowest price in the date grid now?";
+    const std::vector<GaiaAgent::CallSeen> grid = {
+        {"pc_app", {{"operation", "controls"}},
+         R"({"calendar":{"visible_pairs":1,"lowest_first":["$58, Jan 24 to Jan 28"]}})"}};
+    EXPECT_EQ(GaiaAgent::liveLookup(request, grid), GaiaAgent::LiveLookup::Looked);
+    EXPECT_EQ(GaiaAgent::liveLookup("What's the weather now?", grid), GaiaAgent::LiveLookup::None);
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", {}, R"({"calendar_status":"loading"})"}}),
+              GaiaAgent::LiveLookup::None);
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", {}, "truncated"}}), GaiaAgent::LiveLookup::None);
+}
+
 TEST(GaiaAgentTest, LiveFiguresNobodyLookedUpGetACaveat) {
     const std::vector<GaiaAgent::CallSeen> limited = {
         {"web_search", {{"query", "btc"}}, "{\"error\":\"rate-limited\"}", false}};
