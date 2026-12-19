@@ -377,3 +377,24 @@ def test_pointer_reaims_only_before_click_and_requires_stability(monkeypatch):
         controls._preview_click(
             lambda: first, lambda *p: previews.append(p), interrupt, lambda: True
         )
+
+
+def test_shifted_grid_reports_missing_column_without_loading_groups():
+    departures = ["Jan 27", *(f"Jan {i}" for i in range(21, 27))]
+    returns = [f"Jan {i}" for i in range(25, 32)]
+    headings = [*departures, *returns]
+    fares = [
+        f"$58, {day} to {end}"
+        for day in departures[1:]
+        for end in returns
+        if day <= end
+    ]
+    partial = calendar_prices(fares, headings=headings)
+    assert partial["visible_pairs"] == 41
+    assert partial["unpriced_departures"] == ["Jan 27"]
+    assert "unpriced_returns" not in partial
+    assert "Partial grid" in partial["note"]
+    fares.extend(f"$111, Jan 27 to {end}" for end in returns[2:])
+    full = calendar_prices(fares, headings=headings)
+    assert full["visible_pairs"] == 46
+    assert "unpriced_departures" not in full and "note" not in full

@@ -178,7 +178,10 @@ def calendar_prices(labels, *, headings=None):
     dates = {day for pair in pairs for day in pair}
     tracked = set()
     previous = ""
+    headers = []
     for heading in headings:
+        if re.fullmatch(_DATE, heading):
+            headers.append(heading)
         if anchor := _tracked_dates(heading):
             tracked.add(anchor)
         if heading in dates and previous in {
@@ -195,6 +198,19 @@ def calendar_prices(labels, *, headings=None):
         previous = heading
     known = {k: v for k, v in weekdays.items() if v}
     scope = {}
+    # Chrome sometimes omits the loading groups from the visible UIA walk.
+    # A recycled header can be on screen before any fare for it is priced.
+    if len(headers) == 14:
+        for i, key in enumerate(("departures", "returns")):
+            week = _ordered_week(headers[i * 7 : (i + 1) * 7])
+            priced = {pair[i] for pair in pairs}
+            missing = [day for day in week if day not in priced]
+            if missing:
+                scope["unpriced_" + key] = missing
+                scope["note"] = (
+                    "Partial grid. Name the unpriced dates. Compare only priced pairs. "
+                    "You cannot say whether the missing dates would save money."
+                )
     if known:
         scope["weekday_headers"] = known
         for i, key in enumerate(("departures", "returns")):
