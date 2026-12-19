@@ -106,6 +106,10 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     }
     if (control === 'Cancel' && (search || previous === 'activity.flightGrid' || previous === 'activity.flightPending' || previous === 'activity.flightPreview'))
         return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
+    // Dismissing the baggage popover during a grid lookup is part of the
+    // same flight check. A standalone dialog has no such context.
+    if (control === 'Close dialog' && previous === 'activity.flightCheck')
+        return step.active ? 'activity.flightChecking' : previous;
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
         && (grid || previous === 'activity.flightGrid' || previous === 'activity.flightPending'
             || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';

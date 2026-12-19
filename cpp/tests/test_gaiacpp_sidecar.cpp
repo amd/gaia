@@ -6867,6 +6867,14 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         ASSERT_EQ(read.status(), 200) << read.describe();
         const auto next = modelRequests().back().dump();
         EXPECT_EQ(next.find("Use the app: address") == std::string::npos, managed) << read.describe();
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "Cancel"}}));
+        mock().pushResponse(answerReply("Checked."));
+        Turn cancel(port_, queryBody(managed ? "cancel-managed" : "cancel-other",
+            "Close the date grid with Cancel, then reopen it on the same search.", prior));
+        ASSERT_TRUE(cancel.waitDone()) << cancel.describe();
+        ASSERT_EQ(cancel.status(), 200);
+        EXPECT_EQ(modelRequests().back().dump().find("Use the app: address") == std::string::npos, managed)
+            << cancel.describe();
         mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "calendar"}}));
         mock().pushResponse(answerReply("Checked."));
         Turn calendar(port_, queryBody(managed ? "calendar-managed" : "calendar-other",

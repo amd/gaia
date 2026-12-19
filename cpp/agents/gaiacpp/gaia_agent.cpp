@@ -848,10 +848,12 @@ void GaiaAgent::registerTools() {
                 const auto request = detail::lowerAscii(turnRequest());
                 const bool alias = label == "calendar" && request.find("date grid") != std::string::npos;
                 const bool grid = label == "date grid" && request.find("grid") != std::string::npos;
-                if (desktopLookup_ && (alias || grid) &&
+                const bool cancel = label == "cancel" && request.find("date grid") != std::string::npos &&
+                                    request.find("cancel") != std::string::npos;
+                if (desktopLookup_ && (alias || grid || cancel) &&
                     (target.empty() || target == "Managed Chrome" || target == "app:managedchrome") &&
                     options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history())) {
-                    args["query"] = "Date grid";
+                    args["query"] = cancel ? "Cancel" : "Date grid";
                     args["app"] = "app:managedchrome";
                     return args;
                 }

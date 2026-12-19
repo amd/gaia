@@ -45,6 +45,12 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     expect(stepsSummary(consolidateSteps([lookup('$58'), preview], false))).toBe('Previewed dates');
     expect(stepsSummary([lookup('$58 unrelated')])).toBe('Inspected controls');
     expect(stepsSummary(consolidateSteps([lookup('Cancel'), click('Cancel')], false))).toBe('Closed the date grid');
+    const reopen = [lookup('Cancel'), click('Cancel'), lookup('Date grid'), click('Close dialog'),
+        lookup('Date grid'), click('Date grid')];
+    expect(stepsSummary(consolidateSteps(reopen, false))).toBe('Checked the date grid');
+    expect(stepsSummary([click('Close dialog')])).toBe('Clicked control');
+    expect(stepsSummary([...reopen.slice(0, -1), { ...click('Date grid'), desktopObservation: 'pending' }]))
+        .toBe('Calendar prices still loading');
     expect(stepsSummary(consolidateSteps([lookup('Close'), lookup('Cancel'), click('Cancel')], false)))
         .toBe('Closed the date grid');
     expect(stepsSummary([lookup('Jan 42')])).toBe('Inspected controls');
