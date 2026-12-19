@@ -528,6 +528,33 @@ TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
     EXPECT_EQ(rig.starts(), "");
 }
 
+TEST(ComputerUseAgentTest, InspectionDoesNotOperateControlsAndResetsOnNextTurn) {
+    Rig rig;
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    int asks = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++asks;
+        return ToolConfirmResult::DENY;
+    });
+    const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", "Date grid [abcdef123456]"}};
+    for (const auto& request : {"Open Managed Chrome and find the Date grid button. Just verify the route.",
+                                "Find the Print menu item", "Check the price without clicking anything"}) {
+        rig.mock.pushResponse(toolCall("pc_app", click));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery(request);
+        EXPECT_EQ(asks, 0) << request;
+    }
+    rig.mock.pushResponse(toolCall("pc_app", click));
+    rig.mock.pushResponse(answer("Done."));
+    agent.processQuery("Find the Date grid button and click it once.");
+    EXPECT_EQ(asks, 1);
+    EXPECT_EQ(rig.starts(), "");
+}
+
 TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

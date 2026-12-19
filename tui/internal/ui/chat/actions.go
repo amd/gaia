@@ -100,8 +100,51 @@ type fileChange struct {
 	Shared int
 }
 
+// Desktop labels come from the operation and known app IDs only. Control
+// references, window titles, text being entered and raw tool payloads stay out.
+func desktopCall(args json.RawMessage) callInfo {
+	target := strings.TrimPrefix(strings.ToLower(argValue(args, "app")), "app:")
+	app := map[string]string{
+		"chrome": "Chrome", "managedchrome": "Chrome", "managed chrome": "Chrome",
+		"notepad": "Notepad", "calculator": "Calculator", "time": "Clock", "clock": "Clock",
+		"outlook": "Outlook", "slack": "Slack", "claude": "Claude", "blender": "Blender",
+	}[target]
+	op := argValue(args, "operation")
+	info := callInfo{Category: "desktop"}
+	switch op {
+	case "find":
+		info.Category = "desktop-read"
+		info.Derived = "Check installed apps"
+		if argValue(args, "query") == "running" {
+			info.Derived = "Check running apps"
+		}
+	case "controls":
+		info.Category = "desktop-read"
+		if app == "" {
+			app = "the app"
+			info.Category = "desktop"
+		}
+		info.Derived = "Read " + app
+	case "open", "launch":
+		info.Derived = "Open desktop app"
+	case "type":
+		info.Derived = "Enter text"
+	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
+		info.Derived = strings.ToUpper(op[:1]) + op[1:] + " control"
+		if app != "" {
+			info.Derived += " in " + app
+		}
+	default:
+		info.Derived = "Use desktop apps"
+	}
+	return info
+}
+
 // describeCall parses a tool call into the words the work log shows.
 func describeCall(tool string, args json.RawMessage, narration string) callInfo {
+	if tool == "pc_app" {
+		return desktopCall(args)
+	}
 	obj := decodeObject(args)
 	info := callInfo{Category: categoryOf(tool)}
 	info.Description = cleanDescription(firstStringOf(obj, "description", "purpose"))

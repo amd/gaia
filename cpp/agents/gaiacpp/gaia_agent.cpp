@@ -591,6 +591,24 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+// Treat explicit observation requests as a constraint on this turn, even if
+// the chat has a standing grant. Opening the requested app is still allowed.
+bool observeDesktopControls(const std::string& request) {
+    if (request.empty() || request.size() > 1024) return false;
+    const auto text = detail::lowerAscii(detail::trim(request));
+    static const std::regex noAction(
+        R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing))\b)");
+    static const std::regex observe(
+        R"(\b((just|only) +(find|locate|verify|check|inspect|look|read|tell|show)|read[- ]only|lookup only)\b)");
+    static const std::regex lookup(
+        R"(\b(find|locate|look for|where is)\b.*\b(button|checkbox|check box|menu item|text field|toolbar)\b)");
+    static const std::regex change(
+        R"(\b(click|press|select|activate|toggle|change|set|switch|type|fill|enter|choose|start|turn on|turn off|open it|open the menu)\b)");
+    return std::regex_search(text, noAction) ||
+           ((std::regex_search(text, observe) || std::regex_search(text, lookup)) &&
+            !std::regex_search(text, change));
+}
+
 // Each file's size and write time, so a server turned on or off shows as a change.
 std::string fileStamps(const std::vector<std::string>& paths) {
     std::string out;
@@ -766,6 +784,8 @@ void GaiaAgent::registerTools() {
             if (!std::regex_match(args.value("app", ""), std::regex("app:[A-Za-z0-9_.+-]+")))
                 throw std::invalid_argument("Use the app: address from controls and the full control reference.");
             if (op == "launch" || op == "controls") return args;
+            if (observeDesktopControls(turnRequest()))
+                throw std::invalid_argument("Lookup only. Do not operate the control. Report what you found.");
             static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"};
             if (!actions.count(op) || args.value("control", "").empty())
                 throw std::invalid_argument("Use a listed operation and the full control reference.");
@@ -795,7 +815,22 @@ void GaiaAgent::registerTools() {
             }
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
-                return pipe->sendRequest("app.dispatch", args).at("result");
+                auto result = pipe->sendRequest("app.dispatch", args).at("result");
+                if (args.at("operation") == "controls" && observeDesktopControls(turnRequest()) &&
+                    result.contains("results") && result["results"].is_array()) {
+                    // Retain visible names, but don't advertise actions or opaque handles.
+                    for (auto& row : result["results"]) {
+                        if (!row.is_object()) continue;
+                        if (!row.contains("name") && row.contains("address") && row["address"].is_string()) {
+                            const auto ref = row["address"].get<std::string>();
+                            row["name"] = ref.substr(0, ref.rfind(" ["));
+                        }
+                        row.erase("address");
+                        row.erase("actions");
+                    }
+                    result["lookup_only"] = true;
+                }
+                return result;
             } catch (const std::exception& e) {
                 pipe.reset();
                 return {{"status", "error"}, {"error", std::string("Desktop action outcome unknown. Check the app "
@@ -1699,6 +1734,7 @@ std::string GaiaAgent::getSystemPrompt() const {
     if (desktopLookup_) {
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
+               (observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
     }
     return std::string("You are GAIA, an AI agent ") +
@@ -4111,6 +4147,12 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
     if (!std::regex_search(tail, m, offer)) return std::nullopt;
     // With no tool call the turn was conversation: only an offer to open a named file is a hand-back.
     const bool offersAFile = std::regex_search(m[2].str(), namesFile);
+    // A desktop follow-up may activate a control. Never tell the model such
+    // an offer is a harmless read when the current lookup already returned.
+    if (!offersAFile && std::any_of(calls.begin(), calls.end(), [](const CallSeen& call) {
+            return call.name == "pc_app" && call.succeeded && call.args.is_object() &&
+                   call.args.value("operation", "") == "controls";
+        })) return std::nullopt;
     if (calls.empty() ? !offersAFile : !(offersAFile || std::regex_search(plain, undone))) {
         return std::nullopt;
     }

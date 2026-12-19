@@ -3281,6 +3281,13 @@ TEST(GaiaAgentTest, AFileReadInPlaceOfAMistypedOneIsSaid) {
     EXPECT_FALSE(GaiaAgent::swappedFileNote("Revenue reached $412,000.", {calls[1]}));
 }
 
+TEST(GaiaAgentTest, DesktopLookupDoesNotTurnAnOptionalClickIntoARequiredRead) {
+    const std::vector<GaiaAgent::CallSeen> calls = {{"pc_app", {{"operation", "controls"}}}};
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "I found Date grid. I haven't clicked it. Would you like me to open it?", calls));
+    EXPECT_TRUE(GaiaAgent::handBackNote("I can read report.csv if you'd like.", calls));
+}
+
 TEST(GaiaAgentTest, AnOfferToReadInsteadOfReadingIsSentBack) {
     const std::vector<GaiaAgent::CallSeen> listed = {{"bash_execute", {{"command", "ls"}}}};
     auto note = GaiaAgent::handBackNote(

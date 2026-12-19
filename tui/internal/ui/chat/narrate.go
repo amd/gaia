@@ -205,6 +205,9 @@ func toolNarration(tool string, args json.RawMessage, narration string) string {
 }
 
 func narrationFor(tool string, args json.RawMessage, narration string) string {
+	if tool == "pc_app" {
+		return desktopCall(args).Derived
+	}
 	if n := clean(narration); n != "" {
 		return truncateRunes(unclipArg(n, args), narrationMax)
 	}
@@ -298,6 +301,13 @@ func derivePhrase(tool string) toolPhrase {
 // much of it, and how long it took. One line, always — the transcript's render
 // card is where a full result goes.
 func toolResultDetail(e event.CanonicalToolResultEvent) string {
+	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
+		data := decodeObject(e.Data)
+		if data["calendar_status"] == "loading" || data["status"] == "loading" {
+			return "Waiting for calendar prices"
+		}
+		return ""
+	}
 	return shortenPaths(resultDetail(e))
 }
 
