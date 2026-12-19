@@ -48,6 +48,33 @@ const desktopApps = new Map(Object.entries({
     calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
 }));
 
+// Keep page content, user text and the opaque control reference out of summaries.
+function flightSummary(step: AgentStep): MessageKey | undefined {
+    const detail = step.detail ?? '';
+    let args: Record<string, unknown>;
+    if (detail.trimStart().startsWith('{')) {
+        try { args = JSON.parse(detail); } catch { return; }
+    } else {
+        args = Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
+    }
+    if (args.operation === 'open' && args.query === 'Google Flights') return 'activity.flightOpen';
+    if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
+    const result = step.result ?? '';
+    const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
+    const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result);
+    if (args.operation === 'controls') {
+        if (grid || /"calendar"\s*:/.test(result)) return 'activity.flightGrid';
+        if (args.query === 'Date grid' || search) return 'activity.flightCheck';
+    }
+    if (args.operation !== 'click' || typeof args.control !== 'string') return;
+    const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
+    if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
+        && (grid || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
+    if (/^[$€£][\d,]+, (?:\w+ price, )?[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(control))
+        return 'activity.flightPreview';
+    if (control === 'OK' && search) return 'activity.flightApply';
+}
+
 export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
     const calls = rows.filter(r => r.type === 'tool');
     const last = calls[calls.length - 1];
@@ -58,7 +85,11 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (urgent) return { label: toolRowText(last, t), urgent };
     const op = desktopOperation(last.detail);
     if (op === '_find') return { label: t('activity.desktopFind'), urgent };
-    if (op !== '_controls') {
+    const flight = !last.active && last.success === true ? flightSummary(last) : undefined;
+    if (flight && last.desktopObservation === 'prices') return { label: t('activity.desktopPrices'), urgent };
+    const pricedClick = flight === 'activity.flightGrid' && last.result?.includes('"lowest_first"');
+    if (flight && !pricedClick && op !== '_controls') return { label: t(flight), urgent };
+    if (op !== '_controls' && !pricedClick) {
         const action = toolRowText(last, t);
         const known = /(?:^|[" :])(Date grid|Departure|Return|Price graph) \[[0-9a-f]{12}\]/.exec(last.detail ?? '');
         return { label: known ? action + ' · ' + known[1] : action, urgent };
@@ -504,6 +535,14 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    // A single completed task gets one headline. Preserve the regular breakdown
+    // if anything failed, was interrupted or came from an unrelated operation.
+    if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
+        && !r.active && r.success === true && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined))) {
+        const labels = rows.filter(r => r.type === 'tool').map(flightSummary);
+        const last = labels[labels.length - 1];
+        if (last && labels.every(Boolean)) return t(last);
+    }
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
     const saved = new Set(rows.filter((r) => r.type === 'tool' && !r.skipped && r.success !== false && r.tool).map((r) => r.tool));

@@ -4,6 +4,9 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AgentActivity, type ActivityRow } from '../AgentActivity';
+import { desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
+import { toolResultUpdates } from '../../utils/toolEvents';
+import type { StreamEvent } from '../../types/stream';
 
 const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
     id, timestamp: id, type: 'tool', label: 'Tool', tool: 'pc_app', active: false,
@@ -11,6 +14,27 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 }));
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it('uses the latest flight observation for a successful group and preserves failed rows', () => {
+    const open = { ...reads[0], detail: 'operation: open, query: Google Flights' };
+    const inspect = { ...reads[1], detail: 'operation: controls, app: Managed Chrome, query: Date grid' };
+    const click = { ...reads[2], detail: JSON.stringify({ operation: 'click', app: 'app:managedchrome',
+        control: 'Scroll right [0123456789ab]' }), result: JSON.stringify({ calendar: {
+        lowest_first: ['$58, Jan 24 to Jan 28'] } }) };
+    expect(stepsSummary([open, inspect])).toBe('Checked flights');
+    expect(stepsSummary([open, inspect, click])).toBe('Checked the date grid');
+    const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', summary: 'Done',
+        success: true, data: { calendar: { lowest_first: ['private'] } } } as StreamEvent);
+    expect(JSON.stringify(updates)).not.toContain('private');
+    expect(stepsSummary([{ ...click, ...updates }])).toBe('Checked the date grid');
+    expect(desktopProgress([{ ...click, ...updates }], false)?.label).toBe('Comparing calendar prices');
+    expect(stepsSummary([{ ...click, ...updates, desktopObservation: 'search',
+        detail: 'app: app:managedchrome, control: OK [0123456789ab], operation: click' }])).toBe('Applied dates');
+    expect(desktopProgress([click], false)?.label).toBe('Comparing calendar prices · Jan 24 – Jan 28 · $58');
+    expect(stepsSummary([open, { ...click, success: false }])).toContain('failed');
+    expect(stepsSummary([{ ...click, detail: 'operation: click, app: Slack, control: Date grid' }]))
+        .toBe('Clicked control');
+});
 
 it('folds a live batch into one readable status and keeps details on demand', () => {
     render(<AgentActivity isActive steps={reads} />);
