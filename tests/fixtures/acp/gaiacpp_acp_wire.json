@@ -13,6 +13,7 @@
   "agent_requests": ["session/request_permission"],
   "session_updates": [
     "agent_message_chunk",
+    "agent_thought_chunk",
     "tool_call",
     "tool_call_update",
     "config_option_update"

@@ -94,6 +94,7 @@ private:
     struct Session {
         std::string id;
         std::string model;
+        std::string instructions;  // session/new's systemPrompt, added to every prompt
         bool started = false;
         json modelIds = json::array();
         enum class Op { None, Prompt, Model } op = Op::None;
@@ -152,10 +153,14 @@ private:
     int nextRequest_ = 0;
 };
 
-/// The text of a `session/prompt` content array, as one query. Text marked for the
-/// assistant alone (an app's instructions) goes first, labelled as such.
+/// The text of a `session/prompt` content array, as one query. The session's instructions
+/// and text marked for the assistant alone (an app's instructions) go first, labelled as such.
 /// @throws std::invalid_argument naming the block gaiacpp can't read.
-std::string acpPromptText(const json& blocks);
+std::string acpPromptText(const json& blocks, const std::string& sessionInstructions = "");
+
+/// `session/new`'s `systemPrompt` as text, "" when absent. Only `append` mode and text blocks.
+/// @throws std::invalid_argument naming what gaiacpp can't take.
+std::string acpSystemPrompt(const json& systemPrompt);
 
 /// ACP's `usage` for a `--stdio` final's usage object.
 json acpUsage(const json& usage);

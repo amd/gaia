@@ -1639,10 +1639,14 @@ int runAcp(const Cli& cli) {
         connectMcpServers(*agent, settings);
         // The servers the client handed this session, such as the chat's own tools.
         for (auto server = request.mcpServers.begin(); server != request.mcpServers.end(); ++server) {
-            if (!agent->connectMcpServer(server.key(), server.value())) {
+            std::string why;
+            if (!agent->connectMcpServer(server.key(), server.value(), why)) {
+                while (!why.empty() && (why.back() == '.' || std::isspace(static_cast<unsigned char>(why.back())))) {
+                    why.pop_back();
+                }
                 throw std::runtime_error("Could not connect the MCP server '" + server.key() +
-                                         "' the client passed with this session (details on stderr). "
-                                         "Fix or remove it in the client, then start a new session.");
+                                         "' the client passed with this session: " + why +
+                                         ". Fix or remove it in the client, then start a new session.");
             }
         }
         applyLaunchConfig(*agent, cli, settings);
@@ -1657,6 +1661,7 @@ int runAcp(const Cli& cli) {
         so.nativeTools = launchMode;
         so.launchEffort = settings.launchEffort;
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
+        so.reasoningDeltas = true;  // ACP clients show them as the agent's thoughts
         return std::make_unique<gaia::StdioAcpBackend>(std::move(agent), std::move(so), std::move(sink));
     };
     gaia::AcpOptions ao;

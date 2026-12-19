@@ -792,6 +792,44 @@ TEST(JsonEventStdio, ThinkTagsStayOutOfTokensEvenWhenSplit) {
     expectStdioContract(sink.lines());
 }
 
+TEST(JsonEventStdio, ReasoningIsSentOnlyToAnEmbedderThatAsksAndInOrder) {
+    {
+        LineSink sink;
+        std::ostream out(&sink);
+        JsonEventOutputHandler h(stdioOptions(out));
+        h.printReasoningDelta("plain");
+        h.printStreamToken("<think>tagged</think>Hi");
+        h.printStreamEnd();
+        for (const auto& e : sink.events()) EXPECT_NE(e["type"], "reasoning") << "off by default";
+        expectStdioContract(sink.lines());
+    }
+    LineSink sink;
+    std::ostream out(&sink);
+    JsonEventOptions o = stdioOptions(out);
+    o.reasoningDeltas = true;
+    JsonEventOutputHandler h(o);
+    h.printStreamToken("Before. ");
+    h.printReasoningDelta("plain");
+    h.printReasoningDelta("");
+    for (const char* t : {"<thi", "nk>tag", "ged</th", "ink>After."}) h.printStreamToken(t);
+    h.printStreamEnd();
+    std::vector<std::string> said;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "reasoning") said.push_back("thought:" + e["delta"].get<std::string>());
+        if (e["type"] == "token") said.push_back("answer:" + e["delta"].get<std::string>());
+    }
+    std::string joined;
+    for (const auto& s : said) joined += s + "|";
+    EXPECT_EQ(joined.find("answer:Before. |thought:plain|"), 0u) << joined;
+    EXPECT_NE(joined.find("thought:tag"), std::string::npos) << joined;
+    EXPECT_EQ(joined.find("<"), std::string::npos) << "no tag leaks into either: " << joined;
+    std::string answer;
+    for (const auto& e : sink.events()) {
+        if (e["type"] == "token") answer += e["delta"].get<std::string>();
+    }
+    EXPECT_EQ(answer, "Before. After.");
+}
+
 // The step list a multi-step ask keeps rides a status line; its bookkeeping call is no tool row.
 TEST(JsonEventStdio, AKeptStepListIsAStatusPlanAndItsToolCallIsNotSent) {
     LineSink sink;

@@ -42,6 +42,7 @@ struct StdioOptions {
     bool acceptEdits = false;  // file edits inside editRoots run without asking
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
+    bool reasoningDeltas = false;  // also send `reasoning` events (acp's thought chunks)
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
     bool memory = true;                  // false = the memory dump says memory is off

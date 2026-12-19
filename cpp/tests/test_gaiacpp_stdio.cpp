@@ -391,6 +391,7 @@ struct Start {
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    bool reasoningDeltas = false;
     NativeToolCalls nativeTools = NativeToolCalls::Always;
     std::string launchEffort;
     int unsetWindow = 0;
@@ -414,6 +415,7 @@ protected:
     std::atomic<int> exitCode_{-1};
     size_t queries_ = 0;
     bool stopped_ = false;
+    bool reasoningDeltas_ = false;
 
     void SetUp() override {
         std::mt19937_64 rng(std::random_device{}());
@@ -457,6 +459,7 @@ protected:
         so.log = &log_;
         so.hostAlive = s.hostAlive;
         so.confirmTimeout = s.confirmTimeout;
+        so.reasoningDeltas = reasoningDeltas_ = s.reasoningDeltas;
         server_ = std::make_unique<StdioServer>(*agent_, in_, out_, so);
         thread_ = std::thread([this] {
             exitCode_ = server_->run();
@@ -492,6 +495,31 @@ protected:
         return n;
     }
 
+    // Run one streamed turn whose model thinks, and return the thoughts written to stdout.
+    std::string thoughtsOf(bool deltas) {
+        mock_.enableSseStreaming(true);
+        const auto chunk = [](const json& delta, const char* finish) {
+            json choice = {{"index", 0}, {"delta", delta}};
+            if (finish) choice["finish_reason"] = finish;
+            return "data: " + json{{"choices", json::array({choice})}}.dump() + "\n\n";
+        };
+        mock_.pushSseStream(chunk({{"reasoning_content", "Two plus two."}}, nullptr) + chunk({{"content", "4"}}, "stop") +
+                            "data: [DONE]\n\n");
+        Start s;
+        s.streaming = true;
+        s.reasoningDeltas = deltas;
+        start(s);
+        ask("2+2?");
+        const json terminal = waitTerminal(1);
+        EXPECT_EQ(terminal.value("type", ""), "final") << terminal.dump();
+        EXPECT_EQ(terminal.value("answer", ""), "4") << terminal.dump();
+        std::string thoughts;
+        for (const auto& e : events()) {
+            if (e.value("type", "") == "reasoning") thoughts += e.value("delta", "");
+        }
+        return thoughts;
+    }
+
     // Close stdin, let the server finish, and check what every test must hold.
     void stop() {
         if (stopped_) return;
@@ -499,7 +527,12 @@ protected:
         outBuf_.unblock();
         inBuf_.close();
         if (thread_.joinable()) thread_.join();
-        const auto all = events();
+        auto all = events();
+        if (reasoningDeltas_) {  // an embedder's extra event, outside the terminal UI's contract
+            all.erase(std::remove_if(all.begin(), all.end(),
+                                     [](const json& e) { return e.is_object() && e.value("type", "") == "reasoning"; }),
+                      all.end());
+        }
         expectCanonical(all);
         EXPECT_EQ(countTerminals(all), queries_) << "each query ends in exactly one final or error";
     }
@@ -876,6 +909,15 @@ TEST_F(GaiacppStdio, AReplyThatRunsOutWhileReasoningIsNotBlamedOnTheModelServer)
         EXPECT_EQ(e.dump().find("thinking for"), std::string::npos) << e.dump();
     }
     EXPECT_TRUE(progress) << "no reasoning progress was reported";
+}
+
+// The terminal UI's contract has no thoughts; an embedder that asks for them gets each one.
+TEST_F(GaiacppStdio, TheTerminalUiIsNeverSentTheModelsThoughts) {
+    EXPECT_EQ(thoughtsOf(false), "");
+}
+
+TEST_F(GaiacppStdio, AnEmbedderThatAsksForThoughtsGetsThem) {
+    EXPECT_EQ(thoughtsOf(true), "Two plus two.");
 }
 
 TEST_F(GaiacppStdio, APlainLineAndAJsonLookingLineAreBothQueries) {

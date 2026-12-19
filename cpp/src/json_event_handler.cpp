@@ -668,6 +668,12 @@ void JsonEventOutputHandler::printReasoningProgress(size_t words) {
           {"message", "Reasoning - " + std::to_string(words) + " words so far"}});
 }
 
+void JsonEventOutputHandler::printReasoningDelta(const std::string& piece) {
+    if (!stdio() || !options_.reasoningDeltas || piece.empty()) return;
+    flushTokens();  // answer text the model wrote before this thought goes first
+    emit({{"type", "reasoning"}, {"delta", piece}});
+}
+
 // ---------------------------------------------------------------------------
 // Status Messages
 // ---------------------------------------------------------------------------
@@ -744,12 +750,18 @@ void JsonEventOutputHandler::printStreamToken(const std::string& token) {
               {"content", token}});
         return;
     }
-    std::lock_guard<std::mutex> lock(streamMutex_);
-    // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
-    // tag prefix is held back.
-    // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
-    pending_ += detail::splitThinkTags(token, inThink_, held_).outside;
-    if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokensLocked();
+    std::string thought;
+    {
+        std::lock_guard<std::mutex> lock(streamMutex_);
+        // Reasoning stays out of the answer. A tag may be split across tokens, so a possible
+        // tag prefix is held back.
+        // One event per token fills a pipe faster than a UI draws it, so tokens go in small batches.
+        detail::ThinkParts parts = detail::splitThinkTags(token, inThink_, held_);
+        pending_ += parts.outside;
+        thought = std::move(parts.inside);
+        if (std::chrono::steady_clock::now() - lastTokens_ >= kTokenBatch) flushTokensLocked();
+    }
+    printReasoningDelta(thought);
 }
 
 void JsonEventOutputHandler::printStreamEnd() {

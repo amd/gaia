@@ -508,6 +508,72 @@ TEST_F(AcpBridge, TheSessionsMcpServersReachTheAgentInMcpJsonShape) {
     EXPECT_EQ(asked_.mcpServers["tools"]["command"], "tool-server");
 }
 
+TEST_F(AcpBridge, ASessionsSystemPromptGoesWithEveryPromptAsTheAppsInstructions) {
+    start();
+    json content = json::array();
+    content.push_back({{"type", "text"}, {"text", "Answer in French."}});
+    newSession({{"cwd", absolute_},
+                {"mcpServers", json::array()},
+                {"systemPrompt", {{"mode", "append"}, {"content", content}}}});
+    prompt("hi");
+    EXPECT_EQ(sentQuery()["gaia_query"],
+              "Instructions from the app for this chat:\nAnswer in French.\n\nThe user's message:\nhi");
+}
+
+TEST_F(AcpBridge, InitializeAdvertisesTheSystemPromptAndNothingItCannotTake) {
+    start();
+    const json caps = result(request("initialize", {{"protocolVersion", 1}}))["agentCapabilities"];
+    ASSERT_TRUE(caps.contains("sessionCapabilities"));
+    EXPECT_TRUE(caps["sessionCapabilities"]["systemPrompt"].is_object());
+    EXPECT_FALSE(caps["sessionCapabilities"].contains("additionalDirectories"));
+    EXPECT_FALSE(caps["sessionCapabilities"].contains("options"));
+    EXPECT_FALSE(caps["sessionCapabilities"].contains("delete")) << "Open Terminal would call session/delete";
+}
+
+TEST_F(AcpBridge, NewSessionFieldsItCannotHonourAreRefusedNotIgnored) {
+    start();
+    result(request("initialize"));
+    const json override_ = {{"mode", "override"}, {"content", json::array({{{"type", "text"}, {"text", "x"}}})}};
+    const json refused = error(request("session/new", {{"cwd", absolute_}, {"systemPrompt", override_}}));
+    ASSERT_TRUE(refused.is_object());
+    EXPECT_EQ(refused["code"], -32602);
+    EXPECT_NE(refused["message"].get<std::string>().find("append"), std::string::npos) << refused.dump();
+
+    const json dirs = error(request("session/new", {{"cwd", absolute_}, {"additionalDirectories", json::array({absolute_})}}));
+    EXPECT_EQ(dirs["code"], -32602);
+    EXPECT_NE(dirs["message"].get<std::string>().find("additionalDirectories"), std::string::npos);
+
+    json initial = json::array();
+    initial.push_back({{"configId", "model"}, {"value", "beta"}});
+    const json opts = error(request("session/new", {{"cwd", absolute_}, {"configOptions", initial}}));
+    EXPECT_EQ(opts["code"], -32602);
+    EXPECT_NE(opts["message"].get<std::string>().find("set_config_option"), std::string::npos);
+
+    // Empty lists ask for nothing, so they are fine.
+    const json fine = result(request("session/new", {{"cwd", absolute_},
+                                                     {"additionalDirectories", json::array()},
+                                                     {"configOptions", json::array()}}));
+    EXPECT_TRUE(fine.is_object() && fine.contains("sessionId")) << fine.dump();
+}
+
+TEST(AcpContract, ASystemPromptIsTextInAppendModeOnly) {
+    EXPECT_EQ(acpSystemPrompt(json()), "");
+    json two = json::array();
+    two.push_back({{"type", "text"}, {"text", "One."}});
+    two.push_back({{"type", "text"}, {"text", "Two."}});
+    EXPECT_EQ(acpSystemPrompt({{"mode", "append"}, {"content", two}}), "One.\n\nTwo.");
+    EXPECT_THROW(acpSystemPrompt({{"mode", "append"}, {"content", json::array()}}), std::invalid_argument);
+    EXPECT_THROW(acpSystemPrompt({{"content", two}}), std::invalid_argument) << "mode is required";
+    json image = json::array();
+    image.push_back({{"type", "image"}, {"data", "AAAA"}, {"mimeType", "image/png"}});
+    EXPECT_THROW(acpSystemPrompt({{"mode", "append"}, {"content", image}}), std::invalid_argument);
+    // The session's instructions and the prompt's own come first, in that order.
+    json blocks = textPrompt("hi");
+    blocks.push_back({{"type", "text"}, {"text", "Be brief."}, {"annotations", {{"audience", json::array({"assistant"})}}}});
+    EXPECT_EQ(acpPromptText(blocks, "Answer in French."),
+              "Instructions from the app for this chat:\nAnswer in French.\n\nBe brief.\n\nThe user's message:\nhi");
+}
+
 TEST_F(AcpBridge, SwitchingTheModelRunsTheModelCommandAndAnswersWithTheNewChoice) {
     open();
     const int id = request("session/set_config_option",
@@ -570,6 +636,22 @@ TEST_F(AcpBridge, AStreamedAnswerArrivesAsChunksAndEndsTheTurn) {
     EXPECT_EQ(all[0]["content"]["type"], "text");
     EXPECT_EQ(all[0]["content"]["text"], "Hel");
     EXPECT_EQ(all[1]["content"]["text"], "lo.");
+}
+
+TEST_F(AcpBridge, TheModelsReasoningArrivesAsThoughtsApartFromTheAnswer) {
+    open();
+    const int id = prompt("hi");
+    ASSERT_TRUE(sentQuery().is_object());
+    emit({{"type", "reasoning"}, {"delta", "The user greets me."}});
+    emit({{"type", "reasoning"}, {"delta", ""}});
+    emit({{"type", "final"}, {"answer", "Hello."}});
+    EXPECT_EQ(result(id)["stopReason"], "end_turn");
+    const auto all = updates();
+    ASSERT_EQ(all.size(), 2u) << "an empty piece is not sent, and thoughts don't count as a streamed answer";
+    EXPECT_EQ(all[0]["sessionUpdate"], "agent_thought_chunk");
+    EXPECT_EQ(all[0]["content"]["text"], "The user greets me.");
+    EXPECT_EQ(all[1]["sessionUpdate"], "agent_message_chunk");
+    EXPECT_EQ(all[1]["content"]["text"], "Hello.");
 }
 
 TEST_F(AcpBridge, AnAnswerThatWasNotStreamedArrivesWhole) {

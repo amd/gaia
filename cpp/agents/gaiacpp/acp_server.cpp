@@ -115,9 +115,35 @@ static bool forAssistantOnly(const json& block) {
                        [](const json& who) { return who.is_string() && who.get<std::string>() == "assistant"; });
 }
 
-std::string acpPromptText(const json& blocks) {
+std::string acpSystemPrompt(const json& systemPrompt) {
+    if (systemPrompt.is_null()) return "";
+    if (!systemPrompt.is_object()) throw std::invalid_argument("'systemPrompt' must be an object");
+    const std::string mode = requiredString(systemPrompt, "mode");
+    if (mode != "append") {
+        throw std::invalid_argument("gaiacpp takes 'systemPrompt' in 'append' mode only, got '" + mode +
+                                    "'. GAIA keeps its own instructions and adds yours after them.");
+    }
+    const json content = field(systemPrompt, "content");
+    if (!content.is_array() || content.empty()) {
+        throw std::invalid_argument("'systemPrompt.content' must be a non-empty list of text blocks");
+    }
+    std::string text;
+    for (const auto& block : content) {
+        const std::string type = stringField(block, "type");
+        if (type != "text") {
+            throw std::invalid_argument("gaiacpp reads only 'text' blocks in 'systemPrompt', got '" + type + "'");
+        }
+        const std::string part = requiredString(block, "text");
+        if (part.empty()) continue;
+        if (!text.empty()) text += "\n\n";
+        text += part;
+    }
+    return text;
+}
+
+std::string acpPromptText(const json& blocks, const std::string& sessionInstructions) {
     if (!blocks.is_array()) throw std::invalid_argument("'prompt' must be a list of content blocks");
-    std::string text, instructions;
+    std::string text, instructions = sessionInstructions;
     auto add = [](std::string& to, const std::string& part) {
         if (part.empty()) return;
         if (!to.empty()) to += "\n\n";
@@ -208,8 +234,8 @@ const std::vector<std::string>& AcpServer::methods() {
 }
 
 const std::vector<std::string>& AcpServer::updateKinds() {
-    static const std::vector<std::string> kinds = {"agent_message_chunk", "tool_call", "tool_call_update",
-                                                   "config_option_update"};
+    static const std::vector<std::string> kinds = {"agent_message_chunk", "agent_thought_chunk", "tool_call",
+                                                   "tool_call_update", "config_option_update"};
     return kinds;
 }
 
@@ -375,7 +401,8 @@ json AcpServer::initialize() {
             {"agentCapabilities",
              {{"loadSession", false},
               {"promptCapabilities", {{"image", false}, {"audio", false}, {"embeddedContext", true}}},
-              {"mcpCapabilities", {{"http", true}, {"sse", false}}}}},
+              {"mcpCapabilities", {{"http", true}, {"sse", false}}},
+              {"sessionCapabilities", {{"systemPrompt", json::object()}}}}},
             {"agentInfo", {{"name", "gaiacpp"}, {"title", "GAIA"}, {"version", options_.agentVersion}}},
             {"authMethods", json::array()}};
 }
@@ -420,8 +447,19 @@ void AcpServer::newSession(const json& id, const json& params) {
         throw std::invalid_argument("'cwd' must be an absolute path, got '" + request.cwd + "'");
     }
     request.mcpServers = acpMcpServers(field(params, "mcpServers"));
+    const std::string instructions = acpSystemPrompt(field(params, "systemPrompt"));
+    // Not advertised, so a client that sends them anyway is told rather than ignored.
+    if (const json dirs = field(params, "additionalDirectories"); !dirs.is_null() && !(dirs.is_array() && dirs.empty())) {
+        throw std::invalid_argument("gaiacpp works in one folder per session and does not take "
+                                    "'additionalDirectories'. Start the session in a folder that holds them all.");
+    }
+    if (const json initial = field(params, "configOptions"); !initial.is_null() && !(initial.is_array() && initial.empty())) {
+        throw std::invalid_argument("gaiacpp does not take initial 'configOptions' in 'session/new'. Create the "
+                                    "session, then pick the model with 'session/set_config_option'.");
+    }
 
     auto session = std::make_shared<Session>();
+    session->instructions = instructions;
     session->id = "gaia-" + wire::randomHex(24);
     // The session outlives its backend, which stops writing before it is gone.
     Session* raw = session.get();
@@ -470,7 +508,7 @@ std::shared_ptr<AcpServer::Session> AcpServer::findSession(const json& params) {
 
 void AcpServer::prompt(const json& id, const json& params) {
     const std::shared_ptr<Session> session = findSession(params);
-    const std::string text = acpPromptText(field(params, "prompt"));
+    const std::string text = acpPromptText(field(params, "prompt"), session->instructions);
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (session->op != Session::Op::None) {
@@ -605,6 +643,9 @@ void AcpServer::onEvent(Session& s, const json& event) {
         }
         update(s, {{"sessionUpdate", "agent_message_chunk"}, {"content", textContent(delta)}});
         s.streamed = true;
+    } else if (type == "reasoning") {
+        const std::string delta = stringField(event, "delta");
+        if (!delta.empty()) update(s, {{"sessionUpdate", "agent_thought_chunk"}, {"content", textContent(delta)}});
     } else if (type == "tool_call") {
         onToolCall(s, event);
     } else if (type == "tool_result") {
