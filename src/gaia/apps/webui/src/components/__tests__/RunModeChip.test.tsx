@@ -477,6 +477,24 @@ describe('RunModeChip', () => {
         expect(rows[4].querySelector('.mc-chip')).toHaveClass('is-untested');
     });
 
+    it('tags an untested model on an untested backend once, as Untested backend', async () => {
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [
+                    model('Gemma-4-E4B-it-GGUF', { support: 'verified' }),
+                    model('qwen4-35b-a3b-FLM', { display_name: 'Qwen4 35B A3B NPU', support: 'untested', backend_untested: true, recipe: 'flm' }),
+                ]
+                : [],
+        }));
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        const row = await within(dialog).findByRole('option', { name: /^Qwen4 35B A3B NPU/ });
+        const chips = Array.from(row.querySelectorAll('.mc-chip'));
+        expect(chips.map((c) => c.textContent)).toEqual(['Untested backend']);
+        expect(chips[0]).toHaveClass('is-untested-backend');
+    });
+
     it('caps the list to the room the main column leaves it, so its last row can be scrolled to', async () => {
         vi.stubGlobal('innerHeight', 800);
         const real = HTMLElement.prototype.getBoundingClientRect;
