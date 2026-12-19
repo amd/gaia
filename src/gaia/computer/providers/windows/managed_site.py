@@ -5,7 +5,6 @@
 import os
 import re
 import subprocess
-import tempfile
 import time
 from dataclasses import dataclass
 from datetime import date, timedelta
@@ -13,6 +12,7 @@ from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 from gaia.computer.errors import ComputerError, NotFound, Refused
+from gaia.computer.providers.windows.chrome_profiles import launch_chrome
 
 
 @dataclass(frozen=True)
@@ -255,11 +255,9 @@ class ManagedSite:
         exe = Path(os.environ["ProgramFiles"]) / "Google/Chrome/Application/chrome.exe"
         if not exe.is_file():
             raise Refused("System Chrome installation was not found.")
-        profile = tempfile.mkdtemp(prefix="gaia-site-")
-        self.process = subprocess.Popen(
+        self.process = launch_chrome(
             [
                 str(exe),
-                "--user-data-dir=" + profile,
                 "--no-first-run",
                 "--no-default-browser-check",
                 "--disable-background-mode",
