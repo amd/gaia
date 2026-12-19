@@ -46,6 +46,8 @@ import { RunModeChip } from './RunModeChip';
 import { SessionFolderChip } from './FolderChip';
 import { PermissionModeChip } from './PermissionModeChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { HistoryNotice } from './ChatNotices';
 import { PermissionPrompt } from './PermissionPrompt';
 import { QueuedMessages } from './QueuedMessages';
@@ -163,6 +165,14 @@ export function ChatView({ sessionId }: ChatViewProps) {
     const liveStatus = useChatStore((s) => s.liveStatus);
     const toolStatus = useChatStore(selectToolStatus);
     const awaitingUser = useChatStore((s) => s.awaitingUser);
+    const sentAt = useChatStore((s) => s.turnStarts[sessionId]);
+    // The running turn's start: when it was sent from this window, else (after a reload) when its message was saved.
+    const turnStartedAt = useMemo(() => {
+        const asked = [...messages].reverse().find((m) => m.role === 'user');
+        const askedAt = asked ? Date.parse(asked.created_at) : NaN;
+        const known = [sentAt, Number.isFinite(askedAt) ? askedAt : undefined].filter((at): at is number => at != null);
+        return known.length ? Math.max(...known) : undefined;
+    }, [messages, sentAt]);
     // Other events can arrive while a question waits; it still waits on the user.
     const hasLiveQuestion = useChatStore((s) => Object.values(s.liveQuestions).some((q) => q.sessionId === sessionId));
     // While GAIA waits on a question, the message box answers it instead of queueing a new message.
@@ -613,6 +623,9 @@ export function ChatView({ sessionId }: ChatViewProps) {
             leftDuringRead = isStale();
         }
         const takeDraft = () => {
+            if (browserPaneApi() && hasGaiaBrowserCommand(text)) {
+                useBrowserPaneStore.getState().setOpen(true);
+            }
             if (!fromComposer) return text;
             const composed = attach.compose(withResearch(text, sessionId));
             setInput('');
@@ -698,6 +711,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             addMessage(userMsg);
             optimisticUser = userMsg;
             sentRef.current += 1;
+            useChatStore.getState().setTurnStart(sessionId, Date.now());
         } else {
             log.chat.info(`Re-attaching to background run for session=${sessionId}${reconnect ? ` (reconnect ${reconnect})` : ''}`);
         }
@@ -993,7 +1007,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     useChatStore.getState().setLiveStatus(null);
                 }
                 if (event.type === 'tool_end') {
-                    updateLastToolStep({ active: false, success: event.success !== false });
+                    updateLastToolStep({ active: false, success: event.success !== false, liveOutput: undefined });
                     return;
                 }
                 if (event.type === 'tool_result') {
@@ -1013,6 +1027,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     updateLastToolStep({
                         ...(detail ? { detail } : {}),
                         ...(event.narration ? { narration: event.narration } : {}),
+                        ...(event.model_title ? { modelTitle: true } : {}),
                     });
                     const store = useChatStore.getState();
                     const tool = [...store.agentSteps].reverse().find((s) => s.type === 'tool');
@@ -1364,6 +1379,17 @@ export function ChatView({ sessionId }: ChatViewProps) {
                 clearCards();
             },
         };
+
+        if (!reattach) {
+            const bpApi = browserPaneApi();
+            const pane = useBrowserPaneStore.getState().pane;
+            const activeTab = pane?.tabs.find((tab) => tab.id === pane.activeTabId);
+            if (bpApi && activeTab && activeTab.control === 'user') {
+                await bpApi.setControl(activeTab.id, 'shared').catch((err) => {
+                    log.ui.warn('Could not auto-resume paused browser tab before send', err);
+                });
+            }
+        }
 
         const controller = reattach
             ? api.attachToRun(sessionId, streamCallbacks)
@@ -1946,6 +1972,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
                                 liveStatus={isStreaming ? liveStatus : null}
                                 toolStatus={isStreaming ? toolStatus : null}
                                 awaitingUser={isStreaming && (awaitingUser || hasLiveQuestion || hasOpenPrompt)}
+                                turnStartedAt={turnStartedAt}
                             />
                         </div>
                     )}

@@ -29,6 +29,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { FuseVersion, FuseV1Options } = require("@electron/fuses");
 const { launchWrapper } = require("./linux-launch-wrapper.cjs");
 
 // Windows/Linux Chromium ships one .pak per locale. Keep en-US.pak only.
@@ -178,6 +179,12 @@ function pruneLprojParent(parent) {
 }
 
 module.exports = async function afterPack(context) {
+  // The default electronFuses step runs after this hook, when gaia-ui is a shell script on Linux.
+  await context.packager.addElectronFuses(context, {
+    version: FuseVersion.V1,
+    [FuseV1Options.EnableCookieEncryption]: true,
+  });
+
   const root = context.appOutDir;
   const platform =
     (context.packager && context.packager.platform && context.packager.platform.name) ||

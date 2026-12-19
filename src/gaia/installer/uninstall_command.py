@@ -50,8 +50,8 @@ Environment:
       into it first checks that it is not the user's home directory, a
       directory containing it, or a drive root, and that it carries some sign
       GAIA owns it — see :func:`_assert_purgeable_home`.
-    * ``HF_HOME``    — standard HuggingFace cache override, respected by
-      ``--purge-hf-cache``.
+    * ``HF_HUB_CACHE`` / ``HF_HOME`` — standard HuggingFace cache overrides,
+      respected by ``--purge-hf-cache``.
 
 Exit codes:
     * 0  — success, dry-run, or no-op
@@ -147,22 +147,22 @@ def _huggingface_cache_dir(home: Optional[Path] = None) -> Path:
 
     Many GAIA models (sentence-transformers, embedding models, etc.) are
     downloaded into the standard HuggingFace cache rather than Lemonade's
-    cache. The location follows the HF convention:
+    cache. The location follows ``huggingface_hub``'s own resolution, on
+    every OS (Windows included):
 
-      * ``HF_HOME/hub`` if ``HF_HOME`` is set
-      * Otherwise ``%LOCALAPPDATA%\\huggingface\\hub`` on Windows when set
-      * Otherwise ``~/.cache/huggingface/hub`` on POSIX and macOS
+      * ``HF_HUB_CACHE`` if set
+      * Otherwise ``HF_HOME/hub`` if ``HF_HOME`` is set
+      * Otherwise ``~/.cache/huggingface/hub``
 
     Restoring the cleanup capability that the legacy
     ``gaia uninstall --models`` flag provided before Phase D's refactor.
     """
+    hf_hub_cache = os.environ.get("HF_HUB_CACHE")
+    if hf_hub_cache:
+        return Path(hf_hub_cache)
     hf_home = os.environ.get("HF_HOME")
     if hf_home:
         return Path(hf_home) / "hub"
-    if sys.platform.startswith("win"):
-        local_app_data = os.environ.get("LOCALAPPDATA")
-        if local_app_data:
-            return Path(local_app_data) / "huggingface" / "hub"
     base = home if home is not None else Path.home()
     return base / ".cache" / "huggingface" / "hub"
 

@@ -203,6 +203,8 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_BRAVE_SEARCH_URL` | library | `https://api.search.brave.com/res/v1/web/search` | Endpoint `web_search` asks with `BRAVE_API_KEY` once DuckDuckGo turns a search away |
 | `GAIA_COMPUTER_MCP` | gaiacpp | - | Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use server it starts, which will not serve without it |
 | `GAIA_COMPUTER_USE_CLI` | gaiacpp | the `gaia` beside gaiacpp, else on `PATH` | The `gaia` program `--computer-use` starts as `gaia mcp computer` |
+| `GAIA_BROWSER_PANE_DISCOVERY` | library | `<gaiaHome>/run/browser-pane.json` | Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`) |
+| `GAIA_BROWSER_TRACE_LOG` | gaiacpp | - | Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl` |
 | `GAIA_CONFIG_DIR` | library, gaiacpp | - | GAIA's settings folder (`config.json`, `project_trust.json`). Stands in for `GAIA_HOME` where that is unset |
 | `GAIA_CONFIG_FILE` | library, gaiacpp | `$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json` | GAIA's `config.json`, read for the model picked in GAIA |
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
@@ -320,6 +322,7 @@ The public headers, and which ones are stable:
 | `gaia/api_server.h` | Experimental | OpenAI-compatible HTTP server that serves any gaia::Agent |
 | `gaia/approval_text.h` | Experimental | The words a person reads about a tool call: the approval card, the "always" label, and the one-line narration and preview of a call and its result |
 | `gaia/automation_store.h` | Experimental | AutomationStore: scheduled reminders, summaries, alerts and triggers stored in $GAIA_HOME/automations/automations.json |
+| `gaia/browser_pane.h` | Experimental | Native client for GAIA desktop's browser-pane bridge (bridge-server.cjs) |
 | `gaia/chunking.h` | Experimental | Text extraction and semantic chunking for GAIA retrieval |
 | `gaia/clean_console.h` | Experimental | Clean console output handler for agent examples |
 | `gaia/console.h` | Stable | Console output system for agent display |

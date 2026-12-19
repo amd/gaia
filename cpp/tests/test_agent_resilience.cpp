@@ -985,6 +985,27 @@ TEST(AgentResilience, MalformedArgumentsAreNotReplayed) {
     }
 }
 
+TEST(AgentResilience, EmptyArgumentsAreSentBackAsAnObject) {
+    // FastFlowLM 400s a request whose history holds a call with arguments "", even mid-turn.
+    for (const std::string raw : {"", "  \n"}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "add", raw));
+        mock.pushResponse(answer("ok"));
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        agent.processQuery("go");
+        ASSERT_EQ(mock.requestCount(), 2) << json(raw);
+        const json second = json::parse(mock.receivedBodies()[1]);
+        int calls = 0;
+        for (const auto& m : second["messages"]) {
+            if (!m.contains("tool_calls")) continue;
+            ++calls;
+            EXPECT_EQ(m["tool_calls"][0]["function"]["arguments"], "{}") << json(raw);
+        }
+        EXPECT_EQ(calls, 1) << json(raw);
+    }
+}
+
 namespace {
 std::string withUsage(const std::string& body, int prompt, int cached, int completion) {
     json j = json::parse(body);
@@ -3579,6 +3600,39 @@ TEST(AgentHeadlessChecks, TwoLookupsAreStillChecked) {
     agent.initForTest();
     EXPECT_EQ(agent.processQuery("fix it")["result"], "Done and checked.");
     EXPECT_EQ(mock.requestCount(), 4);
+}
+
+// Reading and shell tools, in a turn known to have changed no file.
+class ShellLookupAgent : public LookupAgent {
+public:
+    using LookupAgent::LookupAgent;
+
+protected:
+    void registerTools() override {
+        LookupAgent::registerTools();
+        for (const char* name : {"file_read", "bash_execute"}) {
+            toolRegistry().registerTool(
+                name, name, [](const json&) -> json { return json{{"status", "success"}}; },
+                {{"command", ToolParamType::STRING, false, "Command"}, {"path", ToolParamType::STRING, false, "Path"}});
+        }
+    }
+};
+
+// A repository cloned to a scratch folder and read there is a lookup: the answer that names the
+// file is not sent back to search the clone again.
+TEST(AgentHeadlessChecks, AScratchCloneSearchedForAnAnswerIsNotSentBack) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(call("c1", "bash_execute", R"({"command":"gh repo clone amd/gaia \"$TEMP/gaia-src\" -- --depth 1"})"));
+    mock.pushResponse(call("c2", "file_read", R"({"path":"gaia-src/src/gaia/harness_cli.py"})"));
+    mock.pushResponse(answerReply("It is defined in src/gaia/harness_cli.py."));
+    mock.pushResponse(answerReply("Checked: src/gaia/harness_cli.py."));
+    AgentConfig cfg = cfgFor(mock);
+    cfg.headless = true;
+    ShellLookupAgent agent(cfg);
+    agent.initForTest();
+    EXPECT_EQ(agent.processQuery("which file defines resolve_gaiacpp?")["result"],
+              "It is defined in src/gaia/harness_cli.py.");
+    EXPECT_EQ(mock.requestCount(), 3);
 }
 
 TEST(AgentHeadlessChecks, TheCheckIsAskedOnceOnly) {

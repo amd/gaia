@@ -7,11 +7,10 @@ import { useT } from '../../i18n/useT';
 import type { SetupCatalogEntry, SetupPlan } from '../../types';
 import { ExperimentalWarning } from '../ExperimentalTag';
 import { SupportTag } from '../SupportTag';
-import { UntestedBackendTag } from '../UntestedBackendTag';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
-    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, pickChat, pickImage, pickVision, resolveVision,
+    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, isVisionChoice, pickChat, pickImage, pickVision, resolveVision,
     sdxlOf, visionOffOnNpu, toggle, VISION_NONE, type Selection,
 } from './selection';
 
@@ -37,8 +36,7 @@ function RadioRow({ name, entry: e, checked, recommended, disabled, remote, onPi
                         <span className="mc-name" title={e.id}><bdi>{e.name}</bdi></span>
                         <span className="mc-chips">
                             {recommended && <span className="mc-pill">{t('setup.models.recommended')}</span>}
-                            <SupportTag support={e.support} experimental={!!e.experimental} />
-                            <UntestedBackendTag show={!!e.backend_untested} />
+                            <SupportTag support={e.support} experimental={!!e.experimental} backendUntested={!!e.backend_untested} />
                             {isNpu(e) && <bdi className="mc-chip is-npu">{t('setup.models.npu')}</bdi>}
                         </span>
                     </span>
@@ -139,7 +137,9 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
-    const visionRows = catalog.filter((e) => isVision(e) && e.id !== chat?.id);
+    const visionRows = catalog
+        .filter((e) => (isVisionChoice(e, !!plan.experimental_backends) || e.id === plan.vision_model) && (!builtIn || e.id !== chat?.id))
+        .sort((a, b) => Number(isVision(b) || b.reads_images) - Number(isVision(a) || a.reads_images));
     const embedder = catalog.find(isEmbedding);
     const extra = (role: string) => catalog.find((e) => isOptional(e) && e.roles.includes(role as never));
     const remote = !!plan.lemonade?.remote;

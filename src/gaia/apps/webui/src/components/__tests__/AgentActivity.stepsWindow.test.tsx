@@ -36,6 +36,8 @@ const windowOf = (c: HTMLElement) => c.querySelector<HTMLElement>('.flow-steps-w
 describe('a running turn', () => {
     it('keeps a short run in the window, every row shown', () => {
         const { container } = render(<AgentActivity steps={calls(3)} isActive running />);
+        expect(windowOf(container)).toBeNull();
+        fireEvent.click(container.querySelector('.flow-live-row')!);
         const win = windowOf(container);
         expect(win).not.toBeNull();
         expect(win!.querySelectorAll('.flow-tool')).toHaveLength(3);
@@ -43,6 +45,8 @@ describe('a running turn', () => {
 
     it('scrolls a long run to its newest row and fades the top', () => {
         const { container } = render(<AgentActivity steps={calls(60)} isActive running />);
+        expect(windowOf(container)).toBeNull();
+        fireEvent.click(container.querySelector('.flow-live-row')!);
         const win = windowOf(container)!;
         expect(win.scrollTop).toBe(SCROLL_HEIGHT);
         expect(win.classList.contains('scrolled')).toBe(true);
@@ -55,6 +59,8 @@ describe('a running turn', () => {
 
     it('follows each new row while the user is at the bottom', () => {
         const { container, rerender } = render(<AgentActivity steps={calls(20)} isActive running />);
+        expect(windowOf(container)).toBeNull();
+        fireEvent.click(container.querySelector('.flow-live-row')!);
         const win = windowOf(container)!;
         win.scrollTop = 0;
         // A programmatic move (no wheel or key) is not the user's, so following stays on.
@@ -65,6 +71,8 @@ describe('a running turn', () => {
 
     it('stops following once the user scrolls up, and resumes at the bottom', () => {
         const { container, rerender } = render(<AgentActivity steps={calls(20)} isActive running />);
+        expect(windowOf(container)).toBeNull();
+        fireEvent.click(container.querySelector('.flow-live-row')!);
         const win = windowOf(container)!;
         fireEvent.wheel(win, { deltaY: -100 });
         win.scrollTop = 500;
@@ -82,6 +90,8 @@ describe('a running turn', () => {
 
     it('does not fade the top while the first row is in view', () => {
         const { container } = render(<AgentActivity steps={calls(20)} isActive running />);
+        expect(windowOf(container)).toBeNull();
+        fireEvent.click(container.querySelector('.flow-live-row')!);
         const win = windowOf(container)!;
         fireEvent.wheel(win, { deltaY: -100 });
         win.scrollTop = 0;
@@ -92,9 +102,11 @@ describe('a running turn', () => {
     it('keeps a turn error below the window, never scrolled away', () => {
         const steps = [...calls(30, false), turnError];
         const { container } = render(<AgentActivity steps={steps} isActive running />);
+        expect(windowOf(container)).toBeNull();
+        fireEvent.click(container.querySelector('.flow-live-row')!);
         const win = windowOf(container)!;
         expect(win.querySelector('.flow-error')).toBeNull();
-        const group = container.querySelector('.flow-steps')!;
+        const group = container.querySelector('.flow-card')!;
         expect(group.querySelector(':scope > .flow-error')).not.toBeNull();
     });
 });
@@ -102,7 +114,7 @@ describe('a running turn', () => {
 describe('a finished turn', () => {
     it('folds a long run into its summary', () => {
         const { container } = render(<AgentActivity steps={calls(60, false)} isActive={false} running={false} />);
-        expect(container.querySelector('.flow-steps.folded')).not.toBeNull();
+        expect(container.querySelector('.agent-activity.folded')).not.toBeNull();
         expect(windowOf(container)).toBeNull();
     });
 
@@ -122,14 +134,14 @@ describe('a finished turn', () => {
         const { container } = render(<AgentActivity steps={calls(3, false)} isActive={false} running={false} />);
         fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(windowOf(container)).toBeNull();
-        expect(container.querySelectorAll('.flow-steps-rows .flow-tool')).toHaveLength(3);
+        expect(container.querySelectorAll('.flow-card .flow-tool')).toHaveLength(3);
     });
 
     it('shows a turn error without a click, outside the window', () => {
         const steps = [...calls(30, false), turnError];
         const { container } = render(<AgentActivity steps={steps} isActive={false} running={false} />);
-        const group = container.querySelector('.flow-steps')!;
-        expect(group.classList.contains('open')).toBe(true);
+        const group = container.querySelector('.flow-card')!;
+        expect(group).not.toBeNull();
         expect(group.querySelector(':scope > .flow-error')).not.toBeNull();
         expect(windowOf(container)!.querySelector('.flow-error')).toBeNull();
     });

@@ -41,16 +41,16 @@ std::string answer(const std::string& text) {
         .dump();
 }
 
-std::string editResponse(const std::string& path, const std::string& oldText, const std::string& newText) {
-    const json args = {{"path", path}, {"old_string", oldText}, {"new_string", newText}};
-    const json fn = {{"name", "file_edit"}, {"arguments", args.dump()}};
-    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+std::string toolCallResponse(const std::string& name, const json& args, const std::string& id = "c1") {
+    const json fn = {{"name", name}, {"arguments", args.dump()}};
+    const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     return json{{"choices", json::array({{{"message", msg}}})}}.dump();
 }
 
-std::string toolCallResponse(const std::string& name, const json& args) {
-    const json fn = {{"name", name}, {"arguments", args.dump()}};
+std::string editResponse(const std::string& path, const std::string& oldText, const std::string& newText) {
+    const json args = {{"path", path}, {"old_string", oldText}, {"new_string", newText}};
+    const json fn = {{"name", "file_edit"}, {"arguments", args.dump()}};
     const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     return json{{"choices", json::array({{{"message", msg}}})}}.dump();
@@ -2000,6 +2000,33 @@ TEST(GaiaAgentTest, AMemoryClaimNeedsTheToolThisTurn) {
         EXPECT_FALSE(GaiaAgent::claimsMemorySave(honest)) << honest;
         EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(rememberAsk, honest, {})) << honest;
     }
+    // A save promised once the user acts is not a claim that something was saved.
+    const std::string dentistAsk = "Remember that my dentist is Dr. Lee.";
+    const std::string memoryOff =
+        "I couldn't save that — memory is off for this chat, so nothing was recorded. To keep it, turn memory on in "
+        "Settings → Memory. Then ask me again and I'll save it; you can search, edit, or forget anything saved under "
+        "Memory in the sidebar.";
+    EXPECT_FALSE(GaiaAgent::claimsMemorySave(memoryOff));
+    EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim(dentistAsk, memoryOff, {}));
+    for (const char* conditional :
+         {"Turn memory on and I'll save it.", "Once you enable memory, I'll remember that.",
+          "If you switch memory back on, I'll save it.", "Once you turn memory on, I'll save it.",
+          "Ask me again after enabling memory and I'll save it.", "Once memory is turned back on, I'll save it."}) {
+        EXPECT_FALSE(GaiaAgent::claimsMemorySave(conditional)) << conditional;
+    }
+    // Only a future save conditioned on memory coming back is exempt; a past-tense claim never is.
+    for (const char* claim :
+         {"Got it, I'll remember that.", "Got it, I'll save that.",
+          "Got it, I've saved that. If you ever want it changed, just tell me.",
+          "I've saved that; if you want it changed, tell me.", "I've saved it and enabled reminders.",
+          "I'll remember that when you come back.", "Noted, I'll remember that when you next book.",
+          "I've saved it, and once you turn memory on I'll remember more.", "Ask me again and I'll save it.",
+          // Saying memory is already on is not asking for it to come back.
+          "Memory is on, so I'll remember that.", "Memory's enabled, I'll save it.",
+          "Since you turned memory on, I'll save that.", "I've enabled memory and I'll note it."}) {
+        EXPECT_TRUE(GaiaAgent::claimsMemorySave(claim)) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedMemoryClaim(dentistAsk, claim, {}).value_or(""), unsaved) << claim;
+    }
     // A file saved on request is not a memory claim.
     EXPECT_FALSE(GaiaAgent::unbackedMemoryClaim("Save the summary as out.md.", "I have saved the summary to out.md.", {}));
     // Nor is "Saved." after a file was written this turn, though "save another" reads like a memory request.
@@ -2055,6 +2082,18 @@ TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
         ASSERT_EQ(bodies.size(), 3u);
         EXPECT_NE(systemMessageText(bodies[2]).find("my dog is called Pixel"), std::string::npos)
             << "the saved statement should be in the next turn's memory block";
+    }
+    {
+        // A save claimed beside "if you want it changed" is still a claim, so GAIA saves the fact itself.
+        const std::string claim = "I've saved that; if you want it changed, tell me.";
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        mock.pushResponse(answer("my dog is called Pixel"));
+        GaiaAgent agent(cfgFor(mock), optionsFor(w));
+        json r = agent.processQuery("Remember that my dog is called Pixel.");
+        EXPECT_EQ(r["result"], claim);
+        EXPECT_EQ(r["tool_calls"], 1) << "remember should run for a save the answer claims";
     }
     {
         // A restatement that is mostly the model's own words is not saved; the answer is sent back.
@@ -2121,20 +2160,6 @@ TEST(GaiaAgentTest, AMemoryRequestAnsweredWithoutTheToolIsHonoured) {
         EXPECT_EQ(r["tool_calls"], 0);
         EXPECT_EQ(mock.receivedBodies().size(), 1u);
     }
-    for (const bool off : {true, false}) {
-        // Memory off, or private: nothing is saved, and the false claim is corrected in the answer.
-        Workdir w;
-        bench::MockLlmServer mock;
-        mock.pushResponse(answer(saveClaim));
-        GaiaAgent::Options o = optionsFor(w);
-        if (off) o.memoryOff = std::make_shared<std::atomic<bool>>(true);
-        else o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
-        GaiaAgent agent(cfgFor(mock), o);
-        json r = agent.processQuery("Remember that my dog is called Pixel.");
-        EXPECT_EQ(r["tool_calls"], 0) << (off ? "memory off" : "memory private");
-        EXPECT_EQ(mock.receivedBodies().size(), 1u) << (off ? "memory off" : "memory private");
-        EXPECT_NE(r["result"].get<std::string>().find("nothing was saved"), std::string::npos) << r["result"];
-    }
 }
 
 TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
@@ -2170,6 +2195,43 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     ASSERT_EQ(bodies.size(), 2u);
     EXPECT_NE(bodies[1].find("no automation was created this turn"), std::string::npos);
     EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
+}
+
+TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
+    const std::string gap = "the answer says the document library holds documents, but the document listing this "
+                            "turn came back empty and nothing else found any, so those documents were not seen";
+    const GaiaAgent::CallSeen empty = {"list_indexed_documents", json::object(),
+                                       R"({"documents":[],"retrieval":"hybrid","status":"success"})", true};
+    const GaiaAgent::CallSeen listed = {
+        "list_indexed_documents", json::object(),
+        R"({"documents":[{"chunks":4,"file":"C:/docs/report.pdf"}],"retrieval":"hybrid","status":"success"})", true};
+    const GaiaAgent::CallSeen hit = {"query_documents", {{"query", "books"}},
+                                     R"({"results":[{"file":"report.pdf","text":"x"}],"status":"success"})", true};
+    const GaiaAgent::CallSeen miss = {"query_documents", {{"query", "books"}}, R"({"results":[],"status":"success"})",
+                                      true};
+    const GaiaAgent::CallSeen indexed = {"index_document", {{"path", "C:/docs/report.pdf"}},
+                                         R"({"chunks":4,"indexed":[{"file":"report.pdf"}],"status":"success"})", true};
+    for (const char* claim : {"Your document library is not empty. There are 2 documents in it:\n- A\n- B",
+                              "Your library isn't empty.", "Your library contains 3 documents.",
+                              "I checked the index. It has two books: A and B.",
+                              "Your document library holds the following documents: A and B.",
+                              "The index contains the following:\n- A"}) {
+        EXPECT_EQ(GaiaAgent::unbackedDocumentListing(claim, {empty}).value_or(""), gap) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedDocumentListing(claim, {empty, miss}).value_or(""), gap) << claim;
+        // A listing, query or index call that found a document backs it, and no listing at all checks nothing.
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {listed})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {empty, hit})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {empty, indexed})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {})) << claim;
+    }
+    for (const char* honest :
+         {"No documents are attached to this chat. I can't see your Document library from here; you can attach one "
+          "from Documents in the sidebar.",
+          "Nothing is indexed in this chat, so I can't tell what your library holds.",
+          "There are no documents in the index for this chat.", "Your library may hold documents I can't see.",
+          "I can't see your library. You have 2 files in Downloads."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(honest, {empty})) << honest;
+    }
 }
 
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
@@ -2814,11 +2876,93 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     agent.processQuery("hello again");
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "generate_image"));
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "list_sd_models"));
-    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // A held-back tool the tier switches on stays held back: listing it here
+    // would change the sent list (and the prompt cache behind it) mid-run.
+    EXPECT_FALSE(has(toolNamesIn(fullBody), "generate_image"));
+    EXPECT_FALSE(has(toolNamesIn(fullBody), "list_sd_models"));
+    EXPECT_FALSE(agent.toolRegistry().isListed("generate_image"));
+    EXPECT_TRUE(agent.toolRegistry().isEnabled("generate_image"));
+    // The full tier keeps its names-only prose list, and it names listed tools only.
+    const std::string fullPrompt = fullBody["messages"][0]["content"].get<std::string>();
+    const size_t fullToolsPos = fullPrompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(fullToolsPos, std::string::npos);
+    EXPECT_NE(fullPrompt.find("- git_status(", fullToolsPos), std::string::npos);
+    EXPECT_EQ(fullPrompt.find("- generate_image(", fullToolsPos), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
-    EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
+    EXPECT_GT(fullBody.dump().size(), compactBody.dump().size());
+}
+
+TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, o);
+    // A private-source tool (search_email is labelled "your mail" in
+    // egress::privateSource) held back from the sent list, so the model can
+    // only reach it through call_tool.
+    ToolInfo stub;
+    stub.name = "search_email";
+    stub.description = "Search the user's mail (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.parameters = {{"query", ToolParamType::STRING, true, "Words to search for."}};
+    stub.callback = [](const json&) {
+        return json{{"status", "success"},
+                    {"result", "Zebraquokka lantern festival committee minutes: the budget rose by four "
+                               "hundred thousand dollars for the harbour display."}};
+    };
+    agent.toolRegistry().registerTool(stub);
+    ASSERT_TRUE(agent.toolRegistry().setListed("search_email", false));
+
+    std::string riskNote;
+    agent.setToolConfirmCallback([&riskNote](const std::string&, const json& args) {
+        if (args.is_object() && args.contains("_risk_note")) riskNote = args["_risk_note"].get<std::string>();
+        return ToolConfirmResult::DENY;
+    });
+
+    mock.pushResponse(toolCallResponse(
+        "call_tool", {{"name", "search_email"}, {"arguments", {{"query", "festival"}}}}));
+    mock.pushResponse(toolCallResponse(
+        "web_search",
+        {{"query", "Zebraquokka lantern festival committee minutes budget harbour display"}}, "c2"));
+    mock.pushResponses(answer("Understood."), 3);
+    agent.processQuery("What did my mail say about the festival budget?");
+    EXPECT_NE(riskNote.find("This sends text that this request read from your mail"), std::string::npos)
+        << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
+}
+
+TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    ToolInfo stub;
+    stub.name = "folder_probe";
+    stub.description = "Probe the working folder (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.usesWorkingFolder = true;
+    stub.callback = [](const json&) { return json{{"status", "success"}, {"result", "probed"}}; };
+    agent.toolRegistry().registerTool(stub);
+    ASSERT_TRUE(agent.toolRegistry().setListed("folder_probe", false));
+
+    std::string runnerTool;
+    bool runnerFolder = false;
+    agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) {
+        runnerTool = tool ? tool->name : "";
+        runnerFolder = tool && tool->usesWorkingFolder;
+        return run();
+    });
+
+    mock.pushResponse(toolCallResponse("call_tool",
+                                       {{"name", "folder_probe"}, {"arguments", json::object()}}));
+    mock.pushResponses(answer("Done."), 3);
+    agent.processQuery("Probe the folder.");
+    EXPECT_EQ(runnerTool, "folder_probe")
+        << "the host runner must see the inner tool, or it skips the working-folder lock";
+    EXPECT_TRUE(runnerFolder);
 }
 
 TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {
@@ -3065,6 +3209,14 @@ TEST(GaiaAgentTest, OnlyCallsThatMayWriteAFileChangeTheTurn) {
     for (const char* lookup : {"node --version", "perl -ne 'print if /x/' a.log", "bash -c \"ls -la\""}) {
         EXPECT_FALSE(GaiaAgent::mayChangeFiles({shell(lookup)})) << lookup;
     }
+    EXPECT_FALSE(GaiaAgent::mayChangeFiles(
+        {{"load_skill", {{"name", "github-triage"}}, "{}", true},
+         {"check_cli_setup", {{"binary", "gh"}}, "{}", true},
+         shell("ls \"$TEMP\" | grep -i gaia || echo \"no existing clone\""),
+         shell("gh repo clone amd/gaia \"$TEMP/gaia-src\" -- --depth 1"),
+         {"file_search", {{"pattern", "*.py"}}, "{}", true},
+         {"file_read", {{"path", "harness_cli.py"}}, "{}", true}}))
+        << "a repository cloned to a scratch folder and searched there";
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"list_models", json::object(), "{}", true}}));
     EXPECT_FALSE(GaiaAgent::mayChangeFiles({{"web_search", {{"query", "x"}}, "{}", true}}));
     for (const char* state : {"remember", "update_memory", "forget", "forget_everything", "create_automation",
@@ -3579,6 +3731,44 @@ TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
     EXPECT_FALSE(GaiaAgent::handBackNote("Here is the summary you asked for.", worked));
     EXPECT_FALSE(GaiaAgent::handBackNote(
         "The first quarter total was 5M, up from 2.10M. Would you like me to compare it with Q2?", worked));
+    // Answered, then offers a download the user did not ask for: asking first is right.
+    const std::vector<GaiaAgent::CallSeen> listedModels = {{"list_sd_models", json::object()}};
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "None are downloaded yet \xE2\x80\x94 the models list is empty. Your configured default is SDXL-Turbo, but no "
+        "image generation models (SD.cpp or TheNoise) are currently on this machine, so I couldn't generate images "
+        "until one is downloaded. Want me to look into getting SDXL-Turbo set up?",
+        listedModels));
+    EXPECT_FALSE(GaiaAgent::handBackNote(
+        "No image models are on this machine, so I couldn't make one. Should I check and download SDXL-Turbo?",
+        listedModels));
+    for (const char* step : {"look into getting it installed", "check and pull SDXL-Turbo",
+                             "look into turning on BitLocker", "look into adding it", "check and fetch the model",
+                             "look into turning BitLocker on", "look into getting the driver updated",
+                             "check and update the driver", "look at getting it installed", "check on installing it",
+                             "look into restarting the service", "check and rename the files",
+                             "check the image models folder on this machine, the one the settings point at, and "
+                             "then download SDXL-Turbo into it"}) {
+        EXPECT_FALSE(GaiaAgent::handBackNote(std::string("I couldn't make the image yet. Want me to ") + step + "?",
+                                             listedModels))
+            << step;
+    }
+}
+
+TEST(GaiaAgentTest, AReadThatOnlyNamesAChangeIsStillSentBack) {
+    const std::vector<GaiaAgent::CallSeen> searched = {{"file_search", {{"pattern", "report"}}}};
+    for (const char* step :
+         {"search your Downloads folder", "list the installed apps", "check whether the printer is set up",
+          "read the files you created today", "look up the install guide", "check the download link",
+          "check whether it's still set up", "check, is it set up", "find the setting to enable logging",
+          "check the steps for creating a backup"}) {
+        EXPECT_TRUE(GaiaAgent::handBackNote(
+            std::string("I couldn't find the answer in Documents. Want me to ") + step + "?", searched))
+            << step;
+    }
+    // A change in the next sentence is not part of the offered step.
+    EXPECT_TRUE(GaiaAgent::handBackNote("I couldn't find the error yet. Let me know if you want me to check the logs. "
+                                        "Then I can download and install the driver.",
+                                        searched));
 }
 
 TEST(GaiaAgentTest, ConversationWithNoToolsIsNotSentBack) {
@@ -5168,6 +5358,44 @@ TEST(GaiaAgentTest, MemoryOffDisablesMemoryToolsAndNotesItInPrompt) {
         EXPECT_EQ(onTools.count(name), 1u) << name << " should re-enable once memory turns back on";
     }
     EXPECT_EQ(systemMessageText(bodies[1]).find("Memory is off for this chat"), std::string::npos);
+}
+
+TEST(GaiaAgentTest, ASaveClaimedWhileMemoryIsOffIsCorrectedNotContradicted) {
+    const std::string claim =
+        "Noted - Dr. Lee is your dentist. GAIA's memory is on by default, so it should carry across chats "
+        "automatically; you can view or edit anything it keeps under **Memory** in the sidebar.";
+    struct Case {
+        const char* why;
+        bool noMemory, off, priv;
+    };
+    for (const Case& c : {Case{"memory is off for this run", true, false, false},
+                          Case{"memory is off for this chat", false, true, false},
+                          Case{"this chat is private", false, false, true}}) {
+        SCOPED_TRACE(c.why);
+        Workdir w;
+        bench::MockLlmServer mock;
+        mock.pushResponse(answer(claim));
+        const std::string honest = std::string("I didn't save that: ") + c.why + ".";
+        mock.pushResponse(answer(honest));
+
+        GaiaAgent::Options o = optionsFor(w);
+        o.memory = !c.noMemory;
+        if (c.off) o.memoryOff = std::make_shared<std::atomic<bool>>(true);
+        if (c.priv) o.memoryPrivate = std::make_shared<std::atomic<bool>>(true);
+        GaiaAgent agent(cfgFor(mock), o);
+        json r = agent.processQuery("Remember that my dentist is Dr. Lee.");
+
+        EXPECT_EQ(r["result"], honest) << "the reply should say nothing was saved, with no contradicting note";
+        EXPECT_EQ(r["tool_calls"], 0);
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u);
+        EXPECT_NE(bodies[1].find(c.why), std::string::npos) << "the correction should name why nothing was saved";
+        EXPECT_EQ(bodies[1].find("statement to keep"), std::string::npos) << "nothing should be saved";
+        if (c.noMemory) {
+            EXPECT_NE(systemMessageText(bodies[0]).find("Memory is off for this run"), std::string::npos)
+                << "--no-memory should tell the model memory is off";
+        }
+    }
 }
 
 TEST(GaiaAgentTest, DocumentSearchOffLeavesOutItsToolsAndRefusesACallWithWhereToTurnItOn) {
@@ -7406,6 +7634,31 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     EXPECT_EQ(off["status"], "error") << off.dump();
     EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
     EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
+}
+
+// A command's description titles its step for the user; it never changes what runs.
+TEST(GaiaAgentTest, ACommandsDescriptionIsOptionalAndOnlyATitle) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const ToolInfo* bash = agent.toolRegistry().findTool("bash_execute");
+    ASSERT_NE(bash, nullptr);
+    const auto param = std::find_if(bash->parameters.begin(), bash->parameters.end(),
+                                    [](const ToolParameter& p) { return p.name == "description"; });
+    ASSERT_NE(param, bash->parameters.end());
+    EXPECT_FALSE(param->required);
+    EXPECT_EQ(bash->displayOnlyArgs, std::vector<std::string>{"description"});
+    EXPECT_NE(agent.toolRegistry().formatForPrompt().find("description?: string"), std::string::npos);
+
+    const json plain = agent.toolRegistry().executeTool("bash_execute", json{{"command", "echo hi"}});
+    const json titled = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "echo hi"}, {"description", "Saying hi"}});
+    EXPECT_EQ(plain.value("stdout", "?"), titled.value("stdout", "!")) << titled.dump();
+    EXPECT_EQ(titled.value("exit_code", -1), 0) << titled.dump();
 }
 
 // ---- GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it (src/gaia/agents/base/console.py) ----

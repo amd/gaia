@@ -448,6 +448,8 @@ type ChatModel struct {
 	modelRemote  bool
 	// plan is the running turn's plan checklist (plan.go).
 	plan livePlan
+	// stageCall is true while the legacy stream is inside an update_plan call.
+	stageCall bool
 	// ctxMeter is how full the model's context is (context.go).
 	ctxMeter contextMeter
 	// starters are the first screen's suggestions (suggestions.go); suggests
@@ -2238,6 +2240,7 @@ func (m ChatModel) startTurn(query string) (tea.Model, tea.Cmd) {
 	m.userWait, m.userWaitStart = 0, time.Time{}
 	m.goalFresh = false
 	m.plan = livePlan{}
+	m.stageCall = false
 	m.updateViewport()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -2401,6 +2404,11 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 
 	case event.ToolStartEvent:
 		m.stashNarration()
+		// update_plan's events up to the next call are the checklist, not a step.
+		m.stageCall = e.Tool == planTool
+		if m.stageCall {
+			break
+		}
 		m.activity = append(m.activity, ActivityItem{
 			Kind:    "tool",
 			Tool:    e.Tool,
@@ -2411,6 +2419,10 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		})
 
 	case event.ToolArgsEvent:
+		if m.stageCall {
+			m.showStages(e.Args)
+			break
+		}
 		if len(m.activity) > 0 {
 			last := &m.activity[len(m.activity)-1]
 			if last.Kind == "tool" {
@@ -2428,6 +2440,9 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		}
 
 	case event.ToolResultEvent:
+		if m.stageCall {
+			break
+		}
 		summary := e.Summary
 		if summary == "" {
 			summary = e.Title
@@ -2455,6 +2470,10 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 		}
 
 	case event.ToolEndEvent:
+		if m.stageCall {
+			m.stageCall = false
+			break
+		}
 		if len(m.activity) > 0 {
 			last := &m.activity[len(m.activity)-1]
 			if last.Kind == "tool" && !last.Done {

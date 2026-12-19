@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Maximize2, Square } from 'lucide-react';
 import { useT } from '../i18n/useT';
+import { useEscapeLayer } from '../hooks/useEscapeToClose';
 import type { AgentStep } from '../types';
 import { desktopOperation, desktopProgress } from '../utils/agentActivity.core';
 import { log } from '../utils/logger';
@@ -17,6 +18,7 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     const t = useT();
     const [expanded, setExpanded] = useState(false);
     const [visible, setVisible] = useState(false);
+    useEscapeLayer(visible);
     const dialog = useRef<HTMLDialogElement>(null);
     const dock = window.gaiaAPI?.computerUse?.dock;
     const recent = running && dock ? steps.filter(s => s.type === 'tool').slice(-2) : [];

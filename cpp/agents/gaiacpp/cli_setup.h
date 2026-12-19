@@ -79,7 +79,7 @@ inline bool changesLearnedSkills(const std::string& tool) {
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
 inline bool needsPersonToApprove(const std::string& tool) {
     // An MCP server's question is answered by the person it was put to, never on their behalf.
-    return tool == "install_cli" || changesLearnedSkills(tool) || tool == kMcpQuestionPrompt;
+    return tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) || tool == kMcpQuestionPrompt;
 }
 
 }  // namespace gaia

@@ -334,6 +334,7 @@ add_library(gaia_core
     src/database.cpp
     src/api_server.cpp
     src/egress.cpp
+    src/browser_pane.cpp
     src/web_tools.cpp
     src/workspace.cpp
     src/shell_guard.cpp
@@ -725,6 +726,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_gaia_agent.cpp
         tests/test_gaia_voice.cpp
         tests/test_launch_role.cpp
+        tests/test_browser_pane.cpp
         tests/test_delegation.cpp
         tests/test_memory_store.cpp
         tests/test_automation_store.cpp
