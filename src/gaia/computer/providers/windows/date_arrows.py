@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Local recognition of paired, unlabeled day steppers beside date fields."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from statistics import median
 
@@ -77,6 +77,8 @@ class DayStep:
     route: tuple
     before: tuple
     after: tuple
+    # The cards may repaint during pointer travel without moving the arrow.
+    prior_fare: int = field(default=0, compare=False)
 
     def matches(self, search):
         return bool(

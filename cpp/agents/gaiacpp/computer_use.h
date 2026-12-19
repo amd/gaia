@@ -67,6 +67,9 @@ bool listingDayArrow(const std::string& direction);
 /// Check arithmetic in a two-fare draft. This does not establish a live price.
 std::string fareComparisonReview(const std::string& answer);
 
+/// Catch unsupported amounts in a single trip reply while the tab is loading.
+std::string pendingQuoteReview(const std::string& answer, const json& page);
+
 /// Resolve a grid Cancel or date arrow from one fresh managed-window read only.
 std::string gridArrowReference(const json& page, const std::string& direction);
 

@@ -3632,6 +3632,13 @@ TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
     EXPECT_TRUE(GaiaAgent::checkFareGrid({listing, right}, view).review.empty());
     EXPECT_TRUE(GaiaAgent::checkFareGrid({listing, {"pc_app", {{"operation", "click"}}, "", false}}, view).review.empty());
     const auto stalled = GaiaAgent::checkFareGrid({open, listing, right, down});
+    auto route = open;
+    route.args["value"] = "SEA to LAS";
+    const std::string flexible = "Find cheap Google Flights from Seattle to Vegas. I'm flexible on dates.";
+    const auto retry = GaiaAgent::checkFareGrid({route, listing, right, down}, flexible);
+    EXPECT_NE(retry.review.find("SEA to LAS 2027-01-22 2027-01-28"), std::string::npos);
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({route, listing, right, down}, flexible + " Don't click.").review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({route, listing, right, down, open}, flexible).review.empty());
     EXPECT_NE(stalled.summary.find("$58"), std::string::npos);
     const Call teaser{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"cheapest_tab_from_usd":57,"dates_iso":["2027-01-22","2027-01-28"]}})"};
     const auto prices = GaiaAgent::checkFareGrid({open, teaser, right});

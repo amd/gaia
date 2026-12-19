@@ -515,6 +515,17 @@ TEST(ComputerUseAgentTest, ManagedFlightsNeedTheWindowsSystemChromeInstallation)
     EXPECT_FALSE(managedFlightSearchAvailable(hostWith("", chrome, "", true)));
 }
 
+TEST(ComputerUseAgentTest, PendingTabCannotSupplyAnotherPrice) {
+    json page = {{"flight_search", {{"cheapest_pending", true}, {"results_status", "loaded"},
+                                     {"lowest_listed_round_trip_usd", 58}}}};
+    EXPECT_NE(pendingQuoteReview("Listing $58. Still loading but the current price is $57.", page).find("$58"),
+              std::string::npos);
+    EXPECT_FALSE(pendingQuoteReview("57 dollars", page).empty());
+    EXPECT_TRUE(pendingQuoteReview("Listing $58. Cheapest is loading.", page).empty());
+    page["flight_search"]["cheapest_pending"] = false;
+    EXPECT_TRUE(pendingQuoteReview("Listing $58. Tab $57.", page).empty());
+}
+
 TEST(ComputerUseAgentTest, OnlyResolveOneLiveManagedGridArrow) {
     const auto label = "Scroll left [1cc32e2acdc8]";
     const json arrow = {{"address", label}, {"actions", json::array({"click"})}};

@@ -769,6 +769,9 @@ def flight_search(rows):
                 "Only compare stays matching the requested length. "
                 "Cheapest is still fetching so the overall minimum is unknown."
             )
+        elif advertised == {min(cards)}:
+            # Absence of a lower offer alone does not prove a matching quote.
+            route["cheapest_matches_listing"] = True
         elif len(advertised) == 1 and min(advertised) < min(cards):
             route["cheapest_tab_from_usd"] = min(advertised)
             route["note"] = (

@@ -240,3 +240,49 @@ def test_wait_for_stable_day_results(monkeypatch, frames, expected):
             search.get("lowest_listed_round_trip_usd", search["results_status"])
             == expected
         )
+
+
+@pytest.mark.parametrize(
+    "frames,expected,reads",
+    [
+        ([111, 111, 111, 58, 58], 58, 5),
+        ([111] * 5, 111, 5),
+        ([58, 58], 58, 2),
+        ([111, 111, 111, 111, 58], None, 5),
+    ],
+)
+def test_day_step_ignores_old_cards_after_dates_change(
+    monkeypatch, frames, expected, reads
+):
+    from gaia.computer.providers.windows import controls as c
+
+    clock = [0.0]
+    monkeypatch.setattr(c.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        c.time, "sleep", lambda delay: clock.__setitem__(0, clock[0] + delay)
+    )
+    step = DayStep(
+        ("Seattle SEA", "Las Vegas LAS"),
+        ("2027-01-23", "2027-01-28"),
+        ("2027-01-24", "2027-01-28"),
+        prior_fare=111,
+    )
+    samples = []
+
+    def read(timeout):
+        samples.append(clock[0])
+        return {
+            "trip": "Round trip",
+            "from": step.route[0],
+            "to": step.route[1],
+            "dates_iso": list(step.after),
+            "results_status": "loaded",
+            "lowest_listed_round_trip_usd": frames.pop(0),
+        }
+
+    result = c._observe_day_step(step, read, lambda: True)
+    assert len(samples) == reads
+    assert result["confirmed"] == (expected is not None)
+    assert (
+        result.get("flight_search", {}).get("lowest_listed_round_trip_usd") == expected
+    )

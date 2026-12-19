@@ -507,6 +507,11 @@ def test_flight_search_reads_visible_fields_without_guessing():
     assert result["lowest_listed_round_trip_usd"] == 58
     assert result["cheapest_tab_from_usd"] == 57
     assert "advertises" in result["note"]
+    tab[0].name = "Cheapest from 58 US dollars Learn more about ranking"
+    equal = flight_search(fields + [card, tab])
+    assert equal["cheapest_matches_listing"] is True
+    assert "cheapest_tab_from_usd" not in equal
+    assert "cheapest_matches_listing" not in flight_search(fields + [card])
     tab[0].name = (
         "Cheapest from Fetching results 57 US dollars Learn more about ranking"
     )
@@ -714,6 +719,18 @@ def test_pointer_reaims_only_before_click_and_requires_stability(monkeypatch):
 
     assert run([first, first]) == first
     assert previews == [first]
+    previews.clear()
+    assert (
+        controls._preview_click(
+            iter([second, second]).__next__,
+            lambda *p: previews.append(p),
+            lambda: None,
+            lambda: True,
+            initial=first,
+        )
+        == second
+    )
+    assert previews == [first, second]
     assert run([first, second, second]) == second
     assert previews == [first, second]
     with pytest.raises(controls.ComputerError, match="Did not click"):

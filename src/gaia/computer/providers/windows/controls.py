@@ -1306,7 +1306,8 @@ def _observe_day_step(step, read, owns):
     """
     from gaia.computer.providers.windows.managed_site import day_step_effect
 
-    deadline = time.monotonic() + 3
+    started = time.monotonic()
+    deadline = started + 3
     previous = None
     for delay in (0.35, 0.24, 0.39, 0.55, 0.65):
         if time.monotonic() + delay >= deadline:
@@ -1324,6 +1325,16 @@ def _observe_day_step(step, read, owns):
             continue
         effect = day_step_effect(step, search)
         if effect and search.get("results_status") in {"loaded", "error"}:
+            # The date fields can advance while the old cards still appear
+            # loaded for several frames. Only count later matching samples
+            # for an unchanged fare. A changed fare takes the fast path.
+            if (
+                step.prior_fare
+                and search.get("lowest_listed_round_trip_usd") == step.prior_fare
+                and time.monotonic() - started < 1.2
+            ):
+                previous = None
+                continue
             if previous == effect and owns():
                 return effect
             previous = effect
@@ -1335,10 +1346,10 @@ def _observe_day_step(step, read, owns):
     }
 
 
-def _preview_click(aim, show, check, can_reaim):
+def _preview_click(aim, show, check, can_reaim, initial=None):
     """Follow one verified layout shift before sending any mouse input."""
     check()
-    point = aim()
+    point = initial if initial is not None else aim()
     for attempt in range(2):
         show(*point)
         time.sleep(0.42)
@@ -2071,7 +2082,10 @@ class ControlProvider(Provider):
                         name=f"{fields[field]} {direction} day arrow",
                         automation_id="visual-day:" + "|".join(key),
                         date_step=DayStep(
-                            (search["from"], search["to"]), tuple(dates), target
+                            (search["from"], search["to"]),
+                            tuple(dates),
+                            target,
+                            search.get("lowest_listed_round_trip_usd", 0),
                         ),
                     )
                 )
@@ -2484,7 +2498,10 @@ class ControlProvider(Provider):
                 "forward. Ask the user to click the window once, then try again."
             )
 
+        step = ident.date_step
+
         def aim(ui: _Uia):
+            nonlocal step
             el, found, state = self._fresh_or_refuse(
                 ui, hwnd, gen, n, ident, "click", expected
             )
@@ -2494,6 +2511,7 @@ class ControlProvider(Provider):
                 )
             x, y = found.centre()
             if found.date_step:
+                step = found.date_step
                 # _locate re-matched the visible pixels, field and exact dates.
                 # The final window and foreground checks still run in win.click.
                 return x, y, state
@@ -2638,6 +2656,9 @@ class ControlProvider(Provider):
                 and calendar_action
                 and win.foreground() == hwnd
                 and self.managed_site.owns(hwnd, win.pid(hwnd)),
+                # No intervening snapshot for a day arrow. Still recheck
+                # its pixels, dates and ownership after the pointer moves.
+                initial=(x, y) if step else None,
             )
             check()
         self.step_check = None
@@ -2650,9 +2671,9 @@ class ControlProvider(Provider):
 
             self._pointer.pulse(last_input()[0])
         if calendar_action:
-            if ident.date_step:
+            if step:
                 return _observe_day_step(
-                    ident.date_step,
+                    step,
                     lambda timeout: self._com(snapshot, timeout=timeout)[1],
                     lambda: self.managed_site.owns(hwnd, win.pid(hwnd)),
                 )

@@ -635,6 +635,9 @@ def test_obscured_grid_returns_baggage_dialog_without_clicking(monkeypatch):
         ([(111, "pending")] * 2, 111, False),
         ([(111, "pending")] * 6, 111, True),
         ([(111, "pending")] * 3 + [(111, 100)] * 2, 111, True),
+        ([(58, "equal")], 58, False),
+        ([(58, "equal")] * 2, 58, True),
+        ([(58, "equal"), (58, 57), (58, 57)], 58, True),
     ],
 )
 def test_cheapest_tab_repaint_uses_consistent_listing(
@@ -670,9 +673,21 @@ def test_cheapest_tab_repaint_uses_consistent_listing(
         }
         if tab == "pending":
             search["cheapest_pending"] = True
+        elif tab == "equal":
+            search["cheapest_matches_listing"] = True
         elif tab:
             search["cheapest_tab_from_usd"] = tab
         session.controls.flight_search = search
+        if tab == "pending":
+            return {
+                "results": [
+                    {
+                        "name": "Cheapest from Fetching results 57 US dollars Learn more about ranking",
+                        "address": "control:original",
+                        "actions": ["select"],
+                    }
+                ]
+            }
         return {"results": []}
 
     pc.find.side_effect = find
@@ -692,6 +707,15 @@ def test_cheapest_tab_repaint_uses_consistent_listing(
     assert search["lowest_listed_round_trip_usd"] == expected
     if frames[-1][1] == "pending":
         assert search["cheapest_pending"] and "cheapest_tab_from_usd" not in search
+        row = result["results"][0]
+        assert row["address"].startswith("Cheapest (loading) [")
+        assert "57 US dollars" not in str(row)
+        assert session.listed[row["address"]][3] == "control:original"
+        assert ("poll again" in result.get("note", "")) == requested
+    elif frames[-1][1] == "equal":
+        assert (
+            search["cheapest_matches_listing"] and "cheapest_tab_from_usd" not in search
+        )
     else:
         assert search.get("cheapest_tab_from_usd") == frames[-1][1]
 

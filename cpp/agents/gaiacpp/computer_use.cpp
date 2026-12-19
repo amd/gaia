@@ -121,6 +121,27 @@ bool gridButton(const std::string& ref) {
     return std::regex_match(ref, button);
 }
 
+std::string pendingQuoteReview(const std::string& answer, const json& page) {
+    if (!page.contains("flight_search") || page.contains("compared_listings") ||
+        page.contains("error") || page.contains("observation_error")) return {};
+    const auto& search = page.at("flight_search");
+    if (!search.contains("cheapest_pending") || search.at("cheapest_pending") != true ||
+        !search.contains("results_status") || search.at("results_status") != "loaded" ||
+        !search.contains("lowest_listed_round_trip_usd")) return {};
+    const auto& fare = search.at("lowest_listed_round_trip_usd");
+    if (!fare.is_number_integer() || fare <= 0 || fare > 999999) return {};
+    static const std::regex money(R"((?:\$\s*|\bUSD\s*)(\d[\d,]*)(?:\.\d+)?|\b(\d[\d,]*)\s+(?:dollars?|USD)\b)",
+                                  std::regex::icase);
+    for (std::sregex_iterator it(answer.begin(), answer.end(), money), end; it != end; ++it) {
+        auto amount = it->str(1) + it->str(2);
+        amount.erase(std::remove(amount.begin(), amount.end(), ','), amount.end());
+        if (amount != fare.dump())
+            return "The current trip's only verified listing starts at $" + fare.dump() +
+                ". Cheapest is still loading. Report just this trip and no price for that tab. Do not click again.";
+    }
+    return {};
+}
+
 std::string fareComparisonReview(const std::string& answer) {
     if (answer.size() > 1024 || answer.find('$') == std::string::npos) return {};
     auto text = detail::lowerAscii(answer);

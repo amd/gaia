@@ -224,6 +224,7 @@ class AppSession:
             "dates_iso",
             "lowest_listed_round_trip_usd",
             "cheapest_pending",
+            "cheapest_matches_listing",
             "cheapest_tab_from_usd",
         )
         result["compared_listings"] = [
@@ -797,8 +798,13 @@ class AppSession:
                                 pending_listing = dict(current)
                                 time.sleep(0.35)
                                 continue
-                            secondary = current.get("cheapest_pending") or current.get(
-                                "cheapest_tab_from_usd"
+                            secondary = (
+                                current.get("cheapest_pending")
+                                or current.get("cheapest_tab_from_usd")
+                                or (
+                                    self.check_cheapest
+                                    and current.get("cheapest_matches_listing")
+                                )
                             )
                             if current.get("fetching_results") or (
                                 (secondary or previous_listing is not None)
@@ -984,6 +990,21 @@ class AppSession:
                     raise Refused(
                         "The requested window could not be isolated. Check the app."
                     )
+                if (
+                    managed
+                    and self.check_cheapest
+                    and not offset
+                    and query.casefold()
+                    in {"cheapest", "cheapest tab", "flight_search"}
+                    and page.get("flight_search", {}).get("cheapest_pending")
+                ):
+                    # This single call already sampled the tab several times.
+                    # Don't make the agent alternate between equivalent reads.
+                    page["note"] = (
+                        "Cheapest is still loading after repeated checks. Do not "
+                        "poll again for these dates. Report the listed fare and "
+                        "no tab price. Continue only for other requested dates."
+                    )
                 tier = gate.tier(owner)
                 if tier == TIER_VIEW:
                     page["access"] = (
@@ -992,6 +1013,13 @@ class AppSession:
                 for row in page["results"]:
                     raw = row["address"]
                     full_label = " ".join(row.get("name", "").split())
+                    # Chrome appends a provisional amount even while the tab
+                    # is fetching. Keep it out of the model's name and alias.
+                    # The worker still targets the original control by address.
+                    if managed and full_label.startswith(
+                        ("Cheapest from Fetching results", "Best from Fetching results")
+                    ):
+                        full_label = full_label.partition(" from ")[0] + " (loading)"
                     label = full_label[:64]
                     ref = f"{label} [{secrets.token_hex(6)}]"
                     actions = row.get("actions", [])

@@ -7044,6 +7044,18 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     Turn dates(port_, queryBody("desktop-dates", "Apply those dates and check whether the $58 fare is still available.", chat));
     ASSERT_TRUE(dates.waitDone()) << dates.describe();
     EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    auto listingHistory = chat;
+    listingHistory["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
+        R"({"operation":"click","app":"app:managedchrome","control":"Return next day arrow [111122223333]"})";
+    const std::string later = "What if I leave a day later on January 24 and still come back January 28? "
+                              "Check the actual listings and the Cheapest tab. Don't book.";
+    for (const bool mixed : {false, true}) {
+        mock().pushResponse(answerReply("Checked."));
+        Turn t(port_, queryBody(mixed ? "later-export" : "later-listing",
+            later + (mixed ? " Save it to a file." : ""), listingHistory));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        EXPECT_EQ(modelRequests().back().dump().find("cheapest_matches_listing") != std::string::npos, !mixed);
+    }
     mock().pushResponse(answerReply("Done."));
     Turn shift(port_, queryBody("desktop-shift", "Could I save anything if I left a little later? Move the departure dates one step to the right in the grid and compare with the $58 fares. Don't select or book.", chat));
     ASSERT_TRUE(shift.waitDone()) << shift.describe();

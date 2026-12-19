@@ -109,7 +109,10 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         return !step.active ? 'activity.flightReturnChanged'
             : earlier ? 'activity.flightEarlierReturn' : 'activity.flightLaterReturn';
     }
-    if (control === 'Cancel' && (search || previous === 'activity.flightGrid' || previous === 'activity.flightPending' || previous === 'activity.flightPreview'))
+    // gaiacpp resolves bare Cancel only against the live flight grid.
+    // A referenced Cancel can belong to a different dialog.
+    if (control === 'Cancel' && ((step.active && args.control === 'Cancel') || search
+        || previous === 'activity.flightGrid' || previous === 'activity.flightPending' || previous === 'activity.flightPreview'))
         return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
     // Dismissing the baggage popover during a grid lookup is part of the
     // same flight check. A standalone dialog has no such context.

@@ -58,6 +58,12 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     expect(stepsSummary(consolidateSteps([lookup('$58'), preview], false))).toBe('Previewed dates');
     expect(stepsSummary([lookup('$58 unrelated')])).toBe('Inspected controls');
     expect(stepsSummary(consolidateSteps([lookup('Cancel'), click('Cancel')], false))).toBe('Closed the date grid');
+    const bare = { ...click('Cancel'), active: true,
+        detail: 'app: app:managedchrome\ncontrol: Cancel\noperation: click' };
+    expect(desktopProgress([bare], false)?.label).toBe('Closing the date grid');
+    expect(desktopProgress([{ ...click('Cancel'), active: true }], false)?.label).toBe('Clicking control');
+    expect(desktopProgress([{ ...bare, detail: bare.detail.replace('managedchrome', 'notepad') }], false)?.label)
+        .toBe('Clicking control');
     const reopen = [lookup('Cancel'), click('Cancel'), lookup('Date grid'), click('Close dialog'),
         lookup('Date grid'), click('Date grid')];
     expect(stepsSummary(consolidateSteps(reopen, false))).toBe('Checked the date grid');
