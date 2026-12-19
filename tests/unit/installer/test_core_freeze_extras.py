@@ -314,7 +314,12 @@ def _install_requires() -> set[str]:
 
 
 #: Import name -> distribution, where they differ.
-_DISTRIBUTION = {"PIL": "pillow"}
+_DISTRIBUTION = {
+    "PIL": "pillow",
+    "win32api": "pywin32",
+    "win32con": "pywin32",
+    "win32gui": "pywin32",
+}
 
 
 def test_computer_use_bindings_are_collected():

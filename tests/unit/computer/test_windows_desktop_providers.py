@@ -453,6 +453,8 @@ def test_rank_matches_puts_running_apps_first():
 
 def test_protected_apps():
     assert A._protected("gaia")
+    assert A._protected("gaia-cli")
+    assert A._protected("gaiacpp")
     assert A._protected("svchost")
     assert not A._protected("notepad")
 

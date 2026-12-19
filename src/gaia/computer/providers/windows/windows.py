@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.computer.errors import ComputerError, NotFound, NotSupported
-from gaia.computer.gate import TIER_NEVER, app_key, tier_of
+from gaia.computer.gate import GAIA_APPS, TIER_NEVER, app_key, tier_of
 from gaia.computer.model import (
     ActionSpec,
     Level,
@@ -49,8 +49,6 @@ RECT_TOLERANCE = 2
 _SKIP_CLASSES = frozenset(
     {"Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"}
 )
-#: GAIA's own processes; their windows are never listed or arranged.
-_OWN_APPS = frozenset({"gaia", "gaia-agent", "gaia-tui"})
 _FRAME_HOST = "applicationframehost"
 #: What may be shown about a window of an app GAIA never touches: never its title.
 PUBLIC = (
@@ -857,7 +855,7 @@ class _Desktop:
                 if _api().IsWindow(h):
                     raise
                 continue  # closed while being read
-            if w.app in _OWN_APPS:
+            if w.app in GAIA_APPS:
                 continue
             out.append(w)
         return out

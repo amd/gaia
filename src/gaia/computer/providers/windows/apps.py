@@ -28,6 +28,7 @@ from typing import Any, Callable, Collection, Dict, Iterable, List, Optional, Se
 
 from gaia.computer.errors import ComputerError, NotFound, NotSupported
 from gaia.computer.gate import (
+    GAIA_APPS,
     TIER_CLICK,
     TIER_CONFIRM,
     TIER_FULL,
@@ -63,8 +64,6 @@ WINDOW_GRACE = 5.0
 #: How long one process and window snapshot answers repeated questions.
 SNAPSHOT_SECONDS = 0.5
 
-#: GAIA itself: quitting it would end the conversation asking for it.
-_SELF_APPS = frozenset({"gaia", "gaia-agent", "gaia-tui"})
 #: Processes Windows needs; ending them signs the user out or crashes the PC.
 _SYSTEM_CRITICAL = frozenset(
     {
@@ -687,7 +686,7 @@ def control_of(exe: Optional[str], key: str, name: str) -> str:
 def _protected(exe: str) -> bool:
     """GAIA itself, the program GAIA runs in, and processes Windows needs."""
     return (
-        exe in _SELF_APPS or exe in _SYSTEM_CRITICAL or exe == app_key(sys.executable)
+        exe in GAIA_APPS or exe in _SYSTEM_CRITICAL or exe == app_key(sys.executable)
     )
 
 

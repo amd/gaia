@@ -99,6 +99,9 @@ _CLICK_ONLY = frozenset(
 _CONFIRM = frozenset(
     {"systemsettings", "control", "gnome-control-center", "systempreferences"}
 )
+#: Current and legacy GAIA hosts. Quitting one could end the active request.
+GAIA_APPS = frozenset({"gaia", "gaia-agent", "gaia-tui", "gaia-cli", "gaiacpp"})
+
 #: Never granted: credentials, money, security prompts, things that type for
 #: you, hosts that carry many unrelated windows, and GAIA itself.
 _NEVER = frozenset(
@@ -121,9 +124,7 @@ _NEVER = frozenset(
         "securityhealthui",
         "sechealthui",
         "securityhealthservice",
-        "gaia",
-        "gaia-agent",
-        "gaia-tui",
+        *GAIA_APPS,
         "taskmgr",
         "regedit",
         "mmc",

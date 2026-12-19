@@ -435,6 +435,8 @@ def test_level_allows_is_ordered():
         ("consent.exe", TIER_NEVER),
         ("Taskmgr.exe", TIER_NEVER),
         ("gaia", TIER_NEVER),
+        ("GAIA-CLI.EXE", TIER_NEVER),
+        ("gaiacpp.exe", TIER_NEVER),
         ("notepad.exe", TIER_FULL),
         ("slack", TIER_FULL),
     ],

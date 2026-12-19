@@ -60,6 +60,7 @@ def test_freeze_refuses_without_a_webui_build(tmp_path, monkeypatch):
     # Only the UI build is missing; the test env need not hold every bundled module.
     for name in ("COLLECT_SUBMODULES", "COLLECT_ALL", "REQUIRED_MODULES"):
         monkeypatch.setattr(freeze, name, [])
+    monkeypatch.setattr(freeze, "windows_computer_required", lambda: [])
     with pytest.raises(SystemExit) as exc:
         freeze._verify_freeze_env()
     message = str(exc.value)
