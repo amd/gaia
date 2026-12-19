@@ -3929,6 +3929,7 @@ const messages: Messages = {
     'banner.pickLoad.noReason': 'توقّف التحميل دون ذكر السبب.',
     'banner.pickLoad.lostTrack': 'تعذّر على GAIA متابعة التحميل: {reason}',
     'banner.pickLoad.startFailed': 'تعذّر على GAIA بدء التحميل: {reason}',
+    'banner.pickLoad.serverStopped': 'توقّف خادم النماذج أثناء تحميله. أعد المحاولة.',
     'banner.dismiss': 'إغلاق',
     'banner.httpError': 'HTTP {status}: {message}',
     'banner.configError': 'تعذّر تحميل إعدادات GAIA.',

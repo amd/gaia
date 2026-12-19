@@ -839,6 +839,19 @@ void GaiaAgent::registerTools() {
                                      "them the exact command to run themselves. Don't offer it for approval or "
                                      "reach it another way."}};
             }
+            // The card that asks about a private fetch can't be shown, and full access installs no gate.
+            if (options_.unattended || preApprovalActive() || (unattendedCheck_ && unattendedCheck_())) {
+                std::string privateFetch = shellPrivateFetchNote(asRun);
+                if (!privateFetch.empty()) {
+                    const size_t ask = privateFetch.find(" Allow it only if");
+                    if (ask != std::string::npos) privateFetch.erase(ask);
+                    return json{{"status", "error"},
+                                {"error", "Not run: " + privateFetch +
+                                              " Nobody can approve that in this run, so nothing ran."},
+                                {"executed", false},
+                                {"hint", "Tell the user it was not done and why. Don't reach the address another way."}};
+                }
+            }
         }
         if (!ws) return std::nullopt;
         // Canonical/normalized spelling for comparing refused paths (follows symlinks, strips trailing slash).
@@ -2165,6 +2178,14 @@ std::string GaiaAgent::systemContext() const {
                 out << " and " << (indexed.size() - kMaxListedDocs) << " more (search them with query_documents)";
             }
             out << ".\n";
+        }
+        // The Agent UI never sends the library's names here: a chat must not see another chat's files.
+        if (appSurface_ == "agent_ui") {
+            out << "- This chat reads only the documents attached to it; the user's Document library in the app "
+                   "may hold others that you can't see. If the user asks about a document in their library or one "
+                   "that isn't attached, tell them it isn't attached to this chat and that they can attach it from "
+                   "Documents in the sidebar, or with Ask about your documents in a new chat. Don't search the disk "
+                   "or ask for another folder to find it, unless they give its path.\n";
         }
     }
     {

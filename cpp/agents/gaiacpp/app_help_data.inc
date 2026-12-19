@@ -359,8 +359,8 @@ constexpr SectionEntry kSections[] = {
          "on Vulkan, or **Ryzen AI NPU**, which uses FastFlowLM, on a PC whose NPU has\n"
          "the memory for one of GAIA's NPU models or already has an NPU model. These are the\n"
          "two GAIA has tested. **Experimental backends**, under it, also offers models\n"
-         "on Lemonade backends GAIA hasn't tested, tagged **Untested backend**; GAIA asks\n"
-         "before it turns on. Picking a device picks that device's chat model, and the\n"
+         "on Lemonade backends GAIA hasn't tested, and Qwen4 35B A3B NPU, tagged\n"
+         "**Untested backend**; GAIA asks before it turns on. Picking a device picks that device's chat model, and the\n"
          "chat list shows only that device's models. Setup keeps llama.cpp on Vulkan\n"
          "when it starts. On an integrated GPU, **Change how memory is split** opens GPU\n"
          "memory from there or from Check this PC. It is optional: unless you pick a\n"
@@ -372,13 +372,13 @@ constexpr SectionEntry kSections[] = {
          "gaiacpp build (an Intel Mac, Windows or Linux on ARM), Full-featured is the default.\n"
          "A custom build of GAIA, run from source, has no Fast and light to download: its\n"
          "row says so, and Full-featured is the default until you build gaiacpp from the\n"
-         "checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.\n"
-         "**Compare the two** under the choice lists what changes on Fast and light: its",
+         "checkout's `cpp/`, which GAIA then uses and tags **Built from this checkout**.",
      "",
      ""},
     {"agent_ui",
      "Getting started \342\200\272 Setup in detail \342\200\272 Customize \342\200\272 Every choice on Customize",
-     "file changes can't be undone from the\n"
+     "**Compare the two** under the choice lists what changes on Fast and light: its\n"
+         "file changes can't be undone from the\n"
          "chat, document search matches words and not meaning, it can't\n"
          "transcribe audio or turn a document into speech, and the context meter shows\n"
          "how full the conversation is only on a Lemonade Server that counts each request. Your pick is saved when you press **Continue**, before\n"
@@ -1388,7 +1388,9 @@ constexpr SectionEntry kSections[] = {
          "library, so one chat's files don't leak into another's answers. The library\n"
          "says where the documents you add go: the open chat, or your next new chat. A\n"
          "new chat lists the library's documents and offers to attach them; picking\n"
-         "**Ask about your documents** attaches them all.\n"
+         "**Ask about your documents** attaches them all. Ask about a library document\n"
+         "that isn't attached and GAIA says so and how to attach it, instead of looking\n"
+         "for it on your disk.\n"
          "\n"
          "A document you ask the agent to index (\"add this file to my documents\") goes\n"
          "into the library and is attached to the chat you asked in, the same as one you\n"
@@ -1728,7 +1730,10 @@ constexpr SectionEntry kSections[] = {
          "a narrow window, select the card to open the document on top of the chat.\n"
          "\n"
          "It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself\n"
-         "wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file\n"
+         "wrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with\n"
+         "Full access or for this chat only. Taking that folder away from the chat later\n"
+         "doesn't hide what it already wrote there. Files the chat didn't change, and\n"
+         "files in a credentials or system folder, aren't shown. Other files open in their own app from **Outputs**. A file\n"
          "that isn't saved as UTF-8 can be read here but not edited. Editing works on the\n"
          "PC running GAIA, not over mobile access.",
      "",
@@ -2008,7 +2013,8 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 Switching models \342\200\272 Switching models and providers, loading and the model pill",
      "The run-mode chip in the composer lists the same models under **Local**,\n"
-         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified**, **Untested** or **Experimental** tag on each local model and\n"
+         "**AMD LLM Gateway** and **Cloud**, with setup's **Verified**, **Untested** or **Experimental** tag on each local model\n"
+         "(**Untested backend** in place of **Untested** for one on a backend GAIA hasn't tested) and\n"
          "the verified ones first among those to download. It fits the window and scrolls\n"
          "inside. While GAIA is answering, a mode or model you pick there applies to your\n"
          "next message. On most PCs, a local\n"
@@ -2017,7 +2023,8 @@ constexpr SectionEntry kSections[] = {
          "of RAM, or when the GAIA agent runs as a Hub install, it loads with your first\n"
          "message instead. If the model can't load, for\n"
          "example because other apps hold the memory it needs, the banner says why and\n"
-         "offers **Try again**. The model pill\n"
+         "offers **Try again**. A message you sent that couldn't go out goes back into\n"
+         "the message box, so you can send it again once the model loads. The model pill\n"
          "at the bottom of the sidebar shows whether the model is loaded, warming up or\n"
          "stopped, where it runs, memory in use and free, and its context window, with a\n"
          "**Restart** button. On a Lemonade you run yourself, GAIA asks before Restart\n"
@@ -3587,7 +3594,7 @@ constexpr SectionEntry kSections[] = {
      "**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),\n"
          "the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and\n"
          "every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo\n"
-         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**). Each is tagged **Untested backend**. Turning it off hides them again; a\n"
+         "and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. Turning it off hides them again; a\n"
          "backend or model you already chose keeps working. See\n"
          "Try backends GAIA hasn't tested.\n"
          "\n"
@@ -5464,7 +5471,7 @@ constexpr SectionEntry kSections[] = {
          "NPU, chosen by picking that model. It applies the next time the chat model\n"
          "loads. With `gaia config set experimental_backends true`, the model pickers also\n"
          "list models on Lemonade engines GAIA hasn't tested, such as gufo and Loom (Qwen4-35B-A3B-Loom is\n"
-         "listed without it where Loom runs, tagged **Experimental**), tagged\n"
+         "listed without it where Loom runs, tagged **Experimental**) and Qwen4 35B A3B NPU, tagged\n"
          "**Untested backend**, and `llamacpp_backend` accepts any runnable backend Lemonade reports (such as `rocm`, `metal`, or `cpu`).",
      "",
      "settings.advanced"},

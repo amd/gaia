@@ -3867,6 +3867,7 @@ const messages: Messages = {
     'banner.pickLoad.noReason': 'La carga se detuvo sin indicar el motivo.',
     'banner.pickLoad.lostTrack': 'GAIA no pudo revisar la carga: {reason}',
     'banner.pickLoad.startFailed': 'GAIA no pudo iniciar la carga: {reason}',
+    'banner.pickLoad.serverStopped': 'El servidor de modelos se detuvo mientras lo cargaba. Inténtalo de nuevo.',
     'banner.dismiss': 'Descartar',
     'banner.httpError': 'HTTP {status}: {message}',
     'banner.download.failed': 'Falló la descarga de {model}.',

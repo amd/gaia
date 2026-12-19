@@ -67,6 +67,15 @@ describe('picking a local model', () => {
         expect(useModelStore.getState().pickLoad?.error).toEqual({ key: 'banner.pickLoad.noReason', reason: '' });
     });
 
+    it('words a model server that stopped mid-load itself, not with the backend text (#11028)', async () => {
+        const raw = "Could not load gemma4-it-e4b-FLM before answering: Request failed: ('Connection aborted.', ConnectionResetError(10054))";
+        mocked.selectModel.mockResolvedValue(local);
+        mocked.getWarmUp.mockResolvedValue({ state: 'failed', elapsed_seconds: 9, model: QWEN, error: raw, error_cause: 'model_server_down' } as never);
+        await useModelStore.getState().select(QWEN);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(useModelStore.getState().pickLoad?.error).toEqual({ key: 'banner.pickLoad.serverStopped', reason: raw });
+    });
+
     it('says so when it loses track of the load', async () => {
         mocked.selectModel.mockResolvedValue(local);
         mocked.getWarmUp.mockRejectedValue(new Error('offline'));

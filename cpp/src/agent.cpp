@@ -2260,13 +2260,39 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
     }
 
     const double perByte = tokensPerByte_ > 0 ? tokensPerByte_ : kGuessedTokensPerByte;
-    const double used = static_cast<double>(historyBytes(messages)) * perByte;
+    double used = static_cast<double>(historyBytes(messages)) * perByte;
     if (used > budget * kFoldFraction && !cfg.maxTokensFromWindow) {
         // Another program may have loaded the model with a larger window than the configured one.
         const LemonadeHealth h = lemonade_.healthCheck();
         if (h.running && h.modelId == cfg.modelId && h.contextSize > window) {
             window = h.contextSize;
             budget = historyBudget(cfg, window, overheadBytes);
+        }
+    }
+
+    // Turns an earlier turn dropped stay dropped while the chat before them is unchanged and the rest
+    // fits, unless the whole chat fits by the byte guess (a larger window): a server's token count
+    // can't vouch for turns it never saw. Once the rest outgrows the room, a fresh summary is tried.
+    const bool wholeChatFits =
+        static_cast<double>(historyBytes(messages)) * (std::max)(perByte, kGuessedTokensPerByte) <=
+        budget * kFoldFraction;
+    if (!wholeChatFits && failedPrefix_ && failedPrefix_->drop > rawOffset &&
+        failedPrefix_->drop <= failedPrefix_->count &&
+        failedPrefix_->count <= raw.size() && failedPrefix_->drop - rawOffset <= turnStart &&
+        startsTurn(messages[failedPrefix_->drop - rawOffset]) &&
+        prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
+        const size_t drop = failedPrefix_->drop - rawOffset;
+        const std::string block = failedPrefix_->block;
+        const size_t noteBytes = block.size() + std::string(hs::kHiddenTurnsNote).size() + 2;
+        if (static_cast<double>(bytesBetween(messages, drop, messages.size()) + noteBytes) * perByte <=
+            static_cast<double>(budget)) {
+            messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
+            turnStart -= drop;
+            removed += drop;
+            rawOffset += drop;
+            openWithHiddenTurnsNote(messages.front(), block);
+            foldedPrefix_.reset();
+            used = static_cast<double>(historyBytes(messages)) * perByte;
         }
     }
     if (budget < kMinSummaryBudget) {
@@ -2283,30 +2309,8 @@ bool Agent::foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, co
         return false;
     }
     if (used <= budget * kFoldFraction) return true;
+    // A failed summary is retried only once the history (after any cut above) outgrows the room.
     if (summaryBackoff_ && used <= budget) return true;
-
-    // A host that resends the whole chat (the Agent UI's sidecar) would otherwise pay
-    // for the same failed summary every turn. While the prefix that failed is still
-    // there unchanged, drop to where that attempt stopped, and retry only once the
-    // turns after it outgrow the room again.
-    if (summaryBackoff_ && failedPrefix_ && !raw.empty() && failedPrefix_->count <= turnStart &&
-        failedPrefix_->drop >= rawOffset &&
-        prefixHash(raw, failedPrefix_->count) == failedPrefix_->hash) {
-        const size_t drop = failedPrefix_->drop - rawOffset;
-        if (drop <= turnStart && failedPrefix_->drop <= failedPrefix_->count &&
-            static_cast<double>(bytesBetween(messages, drop, messages.size())) * perByte <=
-                static_cast<double>(budget)) {
-            const std::string block = failedPrefix_->block;
-            messages.erase(messages.begin(), messages.begin() + static_cast<std::ptrdiff_t>(drop));
-            turnStart -= drop;
-            removed += drop;
-            stripOpening(messages.front());
-            openWith(messages.front(), block + hs::kHiddenTurnsNote + "\n\n");
-            foldedPrefix_.reset();
-            return true;
-        }
-        failedPrefix_.reset();  // the conversation outgrew it: try a fresh summary
-    }
 
     std::vector<size_t> starts;
     for (size_t i = 0; i < messages.size(); ++i) {
@@ -3506,6 +3510,20 @@ std::string loopNudge(const std::string& toolName, int repeats, int period) {
         .dump();
 }
 
+// Strict servers (FastFlowLM) reject a tool call in history whose arguments are
+// not a JSON object, empty included, so every call sent back carries one.
+static void makeArgumentsSendable(ToolCall& tc) {
+    if (tc.arguments.find_first_not_of(" \t\n\r") == std::string::npos) {
+        tc.arguments = "{}";
+        return;
+    }
+    try {
+        (void)tc.parsedArgs();
+    } catch (const std::exception&) {
+        tc.arguments = "{}";
+    }
+}
+
 // Make native tool_calls and their role=tool replies consistent before the
 // history is stored. OpenAI-compatible servers reject both halves of a broken
 // pair, and history is replayed verbatim on the next turn.
@@ -3533,17 +3551,8 @@ void repairToolCallPairing(std::vector<Message>& messages) {
             std::vector<ToolCall> live;
             for (auto& tc : msg.toolCalls) {
                 if (answered.count(tc.id)) {
-                    // Replayed history must satisfy strict servers even when an older run saved
-                    // malformed arguments; the paired tool result retains the original error text.
-                    if (tc.arguments.empty()) {
-                        tc.arguments = "{}";
-                    } else {
-                        try {
-                            (void)tc.parsedArgs();
-                        } catch (const std::exception&) {
-                            tc.arguments = "{}";
-                        }
-                    }
+                    // An older run may have saved malformed arguments; the paired result keeps the error text.
+                    makeArgumentsSendable(tc);
                     requested.insert(tc.id);
                     live.push_back(std::move(tc));
                 }
@@ -4491,7 +4500,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             stepsTaken + 5 > stepsLimit) {
             return std::nullopt;
         }
-        if (turnToolCalls_.size() <= 1 && !turnMayHaveChangedFiles()) return std::nullopt;
+        // Reads beside shell commands that wrote no file, such as a scratch clone to search, are a lookup.
+        const auto readOrShell = [&](const ToolCallRecord& c) {
+            return c.name == "bash_execute" || onlyReads(tools_.findTool(c.name), c.name, c.args);
+        };
+        if ((turnToolCalls_.size() <= 1 || std::all_of(turnToolCalls_.begin(), turnToolCalls_.end(), readOrShell)) &&
+            !turnMayHaveChangedFiles()) {
+            return std::nullopt;
+        }
         // Saving a note or a list, setting a reminder: nothing ran and no code changed, so there is
         // nothing a check could run, and a small model answers it with a recital of the check.
         const auto plainCall = [](const ToolCallRecord& c) {
@@ -5000,8 +5016,12 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 nativeAssistantMsg.reasoningField = llmResult.reasoningField;
             }
             // Never replay arguments the server's chat template may fail to parse.
-            if (!decodeError.empty()) {
-                for (auto& tc : nativeAssistantMsg.toolCalls) tc.arguments = "{}";
+            for (auto& tc : nativeAssistantMsg.toolCalls) {
+                if (decodeError.empty()) {
+                    makeArgumentsSendable(tc);
+                } else {
+                    tc.arguments = "{}";
+                }
             }
             messages.push_back(nativeAssistantMsg);
 

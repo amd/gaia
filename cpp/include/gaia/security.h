@@ -88,7 +88,8 @@ GAIA_API std::string shellCredentialReadRefusal(const std::string& command, cons
 /// localhost or a name that always answers locally. Honors
 /// GAIA_WEB_FETCH_ALLOW_PRIVATE and GAIA_WEB_ALLOWED_HOSTS as the web tools
 /// do. gaiacpp shows it on an approval card each time, never covered by a
-/// standing grant, as gaiapy asks once for the same command.
+/// standing grant, as gaiapy asks once for the same command, and refuses the
+/// command in a run nobody can approve, full access included.
 /// Words a fetcher does not connect to (an -o output file, a header, data)
 /// are not destinations.
 GAIA_API std::string shellPrivateFetchNote(const std::string& command);

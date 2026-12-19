@@ -197,9 +197,12 @@ def _is_local(lemonade: Dict[str, Any]) -> bool:
     )
 
 
-def _known_chat_models(capacity=None, listed=None) -> List[str]:
+def _known_chat_models(
+    capacity=None, listed=None, *, experimental: bool = False, keep=()
+) -> List[str]:
     """GAIA's chat models, with its NPU ones on a PC whose NPU holds them.
-    *listed* is the ids Lemonade lists. An experimental one follows the ladder."""
+    *listed*, *experimental* and *keep* are ``npu_chat_models_that_fit``'s.
+    An experimental one follows the ladder."""
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         EXPERIMENTAL_CHAT_MODELS,
@@ -208,7 +211,11 @@ def _known_chat_models(capacity=None, listed=None) -> List[str]:
         npu_chat_models_that_fit,
     )
 
-    npu = npu_chat_models_that_fit(capacity, listed) if capacity is not None else []
+    npu = (
+        npu_chat_models_that_fit(capacity, listed, experimental=experimental, keep=keep)
+        if capacity is not None
+        else []
+    )
     return [
         *(m for m in DEFAULT_MODEL_LADDER if m not in EXPERIMENTAL_CHAT_MODELS),
         *(m for m in DEFAULT_MODEL_LADDER if m in EXPERIMENTAL_CHAT_MODELS),
@@ -469,7 +476,10 @@ def _catalog(
         if c["downloaded"]
     ]
     gaia_chat = _known_chat_models(
-        capacity, [e.get("id") for e in lemonade_list if e.get("id")]
+        capacity,
+        [e.get("id") for e in lemonade_list if e.get("id")],
+        experimental=experimental,
+        keep=saved,
     )
     known = [*planned, *gaia_chat, *offered, *image_models]
     # GAIA's own models: a Lemonade-only model the user made the chat model is
@@ -872,6 +882,7 @@ def choose_chat_model(
     only checks.
     """
     from gaia.config import GaiaConfig, GaiaConfigError
+    from gaia.llm.backend_support import experimental_backends_on, npu_build_untested
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
         NPU_OPTIONAL_CHAT_MODELS,
@@ -898,6 +909,20 @@ def choose_chat_model(
         ),
         None,
     )
+    if (
+        entry is None
+        and npu_build_untested(model_id)
+        and not experimental_backends_on()
+        and not any(
+            model_choice.ids_match(model_id, m)
+            for m in model_choice.saved_chat_models()
+        )
+    ):
+        raise UnknownModel(
+            f"GAIA hasn't tested {_display_name(model_id)}, so it is offered only "
+            "with Experimental backends on (Settings → Advanced → Model server). "
+            "Choose another chat model, or turn that on first."
+        )
     if entry is None and any(
         model_choice.ids_match(model_id, m) for m in NPU_OPTIONAL_CHAT_MODELS
     ):

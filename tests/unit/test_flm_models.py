@@ -962,16 +962,23 @@ def _capacity(npu_gb, gpu_gb=8.0):
 
 def test_npu_models_are_offered_where_they_fit():
     listed = list(lc.NPU_OFFERED_MODELS)
-    assert lc.npu_chat_models_that_fit(_capacity(64.0), listed) == listed
-    assert lc.npu_chat_models_that_fit(_capacity(64.0)) == list(lc.NPU_MODEL_LADDER)
-    assert lc.npu_chat_models_that_fit(_capacity(16.0), listed) == list(
+    on = {"experimental": True}
+    assert lc.npu_chat_models_that_fit(_capacity(64.0), listed, **on) == listed
+    assert lc.npu_chat_models_that_fit(_capacity(64.0), **on) == list(
         lc.NPU_MODEL_LADDER
     )
+    assert lc.npu_chat_models_that_fit(_capacity(16.0), listed, **on) == list(
+        lc.NPU_MODEL_LADDER
+    )
+    # Untested NPU builds wait for the Experimental backends switch.
+    assert lc.npu_chat_models_that_fit(
+        _capacity(64.0), listed, experimental=False
+    ) == list(lc.NPU_MODEL_LADDER)
 
 
 @pytest.mark.parametrize("npu_gb", [None, 0.0, 1.0, 9.0])
 def test_no_npu_or_no_room_offers_none(npu_gb):
-    assert lc.npu_chat_models_that_fit(_capacity(npu_gb)) == []
+    assert lc.npu_chat_models_that_fit(_capacity(npu_gb), experimental=True) == []
 
 
 def test_the_npu_is_judged_on_system_ram_not_the_gpu_pool():

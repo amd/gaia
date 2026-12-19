@@ -3534,8 +3534,9 @@ EXPERIMENTAL_PASSED_OVER = (
 #: NPU belong here.
 NPU_MODEL_LADDER = (NPU_DEFAULT_MODEL_NAME,)
 
-#: NPU chat models offered beside the ladder, labelled Untested until their
-#: evals run. Never picked for the user, and offered only once Lemonade lists them.
+#: NPU chat models GAIA hasn't run its evals on. Offered only with Experimental
+#: backends on (or once chosen), tagged Untested backend, and only once
+#: Lemonade lists them; never picked for the user.
 NPU_OPTIONAL_CHAT_MODELS = (NPU_LARGE_MODEL_NAME,)
 
 #: Every NPU chat model the pickers may offer, the pick first.
@@ -3623,11 +3624,15 @@ def engine_download_hint(recipe: str) -> str:
 
 
 def optional_chat_models_that_fit(
-    capacity: Any, listed: Optional[Iterable[str]] = None
+    capacity: Any,
+    listed: Optional[Iterable[str]] = None,
+    *,
+    experimental: bool,
+    keep: Iterable[str] = (),
 ) -> List[str]:
     """``OPTIONAL_CHAT_MODELS`` that fit *capacity*, KV cache at their floor
-    included, then the NPU models that fit its NPU memory. *listed* is the ids
-    Lemonade lists (:func:`npu_chat_models_that_fit`)."""
+    included, then the NPU models that fit its NPU memory. *listed*,
+    *experimental* and *keep* are :func:`npu_chat_models_that_fit`'s."""
     from gaia.llm.model_fit import check_fit, kv_cache_gb
 
     out = []
@@ -3636,18 +3641,26 @@ def optional_chat_models_that_fit(
         kv = kv_cache_gb(mr.kv_bytes_per_token, mr.min_ctx_size)
         if check_fit(mr.size_gb, capacity, kv).fits:
             out.append(model_id)
-    return out + npu_chat_models_that_fit(capacity, listed)
+    return out + npu_chat_models_that_fit(
+        capacity, listed, experimental=experimental, keep=keep
+    )
 
 
 def npu_chat_models_that_fit(
-    capacity: Any, listed: Optional[Iterable[str]] = None
+    capacity: Any,
+    listed: Optional[Iterable[str]] = None,
+    *,
+    experimental: bool,
+    keep: Iterable[str] = (),
 ) -> List[str]:
     """``NPU_OFFERED_MODELS`` this PC's NPU memory holds, KV cache at their
     floor included; none without an NPU, or one not set up to run them yet.
 
     An optional one needs its id in *listed*, the ids Lemonade lists: an older
-    Lemonade cannot pull it. A ladder model is offered unlisted, since its
-    download installs the NPU backend that lists it."""
+    Lemonade cannot pull it. It is also untested, so it needs *experimental*
+    (the Experimental backends switch) or its id in *keep*, the models the user
+    already chose. A ladder model is offered unlisted, since its download
+    installs the NPU backend that lists it."""
     from gaia.llm.model_fit import (
         check_fit,
         kv_cache_gb,
@@ -3659,10 +3672,12 @@ def npu_chat_models_that_fit(
     if npu is None or npu_not_ready_reason(npu):
         return []
     listed = list(listed or ())
+    keep = list(keep)
     out = []
     for model_id in NPU_OFFERED_MODELS:
-        if model_id in NPU_OPTIONAL_CHAT_MODELS and not any(
-            _model_ids_match(model_id, m) for m in listed
+        if model_id in NPU_OPTIONAL_CHAT_MODELS and not (
+            any(_model_ids_match(model_id, m) for m in listed)
+            and (experimental or any(_model_ids_match(model_id, k) for k in keep))
         ):
             continue
         mr = find_model_requirement(model_id)
