@@ -32,6 +32,9 @@ class CapabilityOff(ComputerError):
 #: How an app is asked for. Every refusal a grant would lift ends with it.
 ASK_FOR_APP = "To ask the user, call request_app_access with the app and a reason."
 
+#: Shown with the volume setting, so "mute" is not done by losing the level.
+MUTE_NOT_VOLUME = "To silence the sound, set setting:mute to on; that keeps this level."
+
 #: How a refusal no grant would lift ends.
 NOT_FOR_ASKING = "Asking the user will not change that; tell them it was not done."
 
