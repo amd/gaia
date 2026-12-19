@@ -456,6 +456,138 @@
 
 .palette-custom .settings-hint { flex-basis: 100%; margin: 0; }
 
+.custom-themes-section {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border-light);
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.custom-themes-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.custom-themes-create {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.custom-theme-card {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 40px;
+    padding: 4px 6px 4px 10px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+}
+
+.custom-theme-card:hover { border-color: var(--text-muted); }
+
+.custom-theme-card.is-active {
+    border-color: var(--accent);
+    background: var(--accent-fill);
+}
+
+.custom-theme-pick {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--text-primary);
+    text-align: start;
+}
+
+.custom-theme-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.custom-theme-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 13px;
+}
+
+.custom-theme-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex-shrink: 0;
+}
+
+.theme-mode-badge {
+    font-size: var(--fs-label);
+    color: var(--text-muted);
+}
+
+.theme-link-import {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.theme-link-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+.theme-link-row .settings-input {
+    flex: 1;
+    min-width: 0;
+}
+
+.theme-link-preview {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    background: var(--bg-card);
+}
+
+.theme-link-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.theme-link-item {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.theme-link-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    color: var(--text-primary);
+    cursor: pointer;
+}
+
+.theme-link-label {
+    font-weight: 500;
+}
+
 .provider-tabs {
     display: flex;
     flex-wrap: wrap;

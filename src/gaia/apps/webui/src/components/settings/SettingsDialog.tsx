@@ -140,7 +140,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
 
     const pane = (() => {
         switch (section) {
-            case 'general': return <GeneralSettings />;
+            case 'general': return <GeneralSettings onUseSkill={(name) => { close(); onUseSkill(name); }} />;
             case 'setup': return <SetupSettings />;
             case 'agent': return <AgentSettings />;
             case 'model': return <ModelSettings />;

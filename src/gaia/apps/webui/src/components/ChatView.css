@@ -41,6 +41,16 @@
     outline-offset: -4px;
 }
 
+.task-view.has-chat-wallpaper > :not(.theme-wallpaper) {
+    position: relative;
+    z-index: 1;
+}
+
+.task-view.has-chat-wallpaper .task-header {
+    background: color-mix(in srgb, var(--bg-primary) 78%, transparent);
+    backdrop-filter: blur(8px);
+}
+
 /* ── Header ─────────────────────────────────────────────────────── */
 
 .task-header {

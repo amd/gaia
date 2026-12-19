@@ -17,6 +17,7 @@
     position: absolute;
     top: 0;
     right: 0;
+    z-index: 1;
     min-height: 52px;
     padding-right: 12px;
     display: flex;
@@ -37,8 +38,17 @@
 
 .new-chat-inner {
     position: relative;
+    z-index: 1;
     width: 100%;
     max-width: var(--content-w);
+}
+
+.new-chat.has-wallpaper .new-chat-greeting {
+    display: inline-block;
+    padding: 6px 18px;
+    border-radius: var(--radius-full);
+    background: color-mix(in srgb, var(--bg-primary) 72%, transparent);
+    backdrop-filter: blur(8px);
 }
 
 .new-chat-error {

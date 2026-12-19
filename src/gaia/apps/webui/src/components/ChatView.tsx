@@ -5,6 +5,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useCallback, useSta
 import { flushSync } from 'react-dom';
 import { Activity, Edit3, Download, Upload, ArrowDown, FolderSearch, Clock } from 'lucide-react';
 import { TurnAnnouncer } from './TurnAnnouncer';
+import { ThemeWallpaper } from './ThemeWallpaper';
 import { MessageBubble, cleanToolCallContent } from './MessageBubble';
 import { toolRowText } from './AgentActivity';
 import { agentEventToStep } from '../utils/streamSteps';
@@ -1814,9 +1815,11 @@ export function ChatView({ sessionId }: ChatViewProps) {
             ? STARTING_REASON
             : null;
 
+    const [chatWallpaperLoaded, setChatWallpaperLoaded] = useState(false);
+
     return (
         <main
-            className={`task-view ${isDragOver ? 'drag-active' : ''}`}
+            className={`task-view ${isDragOver ? 'drag-active' : ''} ${chatWallpaperLoaded ? 'has-chat-wallpaper' : ''}`}
             style={{ '--session-panel-w': `${panelWidth}px` } as CSSProperties}
             onDrop={handleDrop}
             // The composer handles its own drops and stops them, so clear the overlay on the way down.
@@ -1825,6 +1828,7 @@ export function ChatView({ sessionId }: ChatViewProps) {
             onDragLeave={handleDragLeave}
             aria-label={shownTitle(t, session) || t('chat.label')}
         >
+            <ThemeWallpaper surface="chat" onLoadedChange={setChatWallpaperLoaded} />
             <TurnAnnouncer busy={busy} />
             <header className="task-header">
                 <div className="task-header-left">

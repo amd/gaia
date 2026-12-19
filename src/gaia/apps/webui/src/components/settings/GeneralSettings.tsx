@@ -9,7 +9,8 @@ import type { ThemePreference } from '../../utils/theme';
 import { DesktopAppSettings } from './DesktopAppSettings';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import { UpdatesSection } from './UpdatesSection';
-import { DEFAULT_CUSTOM, PALETTES, type CustomColors, type PaletteId } from '../../utils/palette';
+import { DEFAULT_CUSTOM, PALETTES, isCustomThemeSelection, type BuiltinPaletteId, type CustomColors } from '../../utils/palette';
+import { CustomThemesSection } from './CustomThemesSection';
 import { formatShortcut } from '../../utils/platform';
 import { visibleShortcuts } from '../ShortcutsDialog';
 import { LOCALES, localeOptionLabel, type MessageKey } from '../../i18n/registry';
@@ -21,7 +22,7 @@ const THEMES: Array<{ value: ThemePreference; label: MessageKey }> = [
     { value: 'system', label: 'settings.theme.system' },
 ];
 
-const PALETTE_NAME: Record<PaletteId, MessageKey> = {
+const PALETTE_NAME: Record<BuiltinPaletteId, MessageKey> = {
     default: 'palette.default',
     stone: 'palette.stone',
     marble: 'palette.marble',
@@ -34,7 +35,7 @@ const PALETTE_NAME: Record<PaletteId, MessageKey> = {
     custom: 'settings.colors.custom',
 };
 
-export function GeneralSettings() {
+export function GeneralSettings({ onUseSkill }: { onUseSkill?: (name: string) => void } = {}) {
     const t = useT();
     const locale = useChatStore((s) => s.locale);
     const setLocale = useChatStore((s) => s.setLocale);
@@ -103,7 +104,7 @@ export function GeneralSettings() {
             <SettingsDisclosure title={t('resources.choose')} titleId="resource-choices-label">
                 <ResourceChoices />
             </SettingsDisclosure>
-            <SettingsDisclosure title={t('settings.colors')} titleId="palette-label" defaultOpen={palette === 'custom'}>
+            <SettingsDisclosure title={t('settings.colors')} titleId="palette-label" defaultOpen={palette === 'custom' || isCustomThemeSelection(palette)}>
                 <RadioGroup className="palette-grid" aria-labelledby="palette-label">
                     {PALETTES.map((p) => (
                         <button
@@ -147,6 +148,7 @@ export function GeneralSettings() {
                         <button type="button" className="btn-secondary" onClick={() => setCustom(DEFAULT_CUSTOM)}>{t('settings.colors.reset')}</button>
                     </div>
                 )}
+                <CustomThemesSection onUseSkill={onUseSkill} />
             </SettingsDisclosure>
             <DesktopAppSettings />
             <UpdatesSection />
