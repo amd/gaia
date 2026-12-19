@@ -796,6 +796,7 @@ _FRAME_HOST = "applicationframehost"
 _HRESULT_NOT_AVAILABLE = (0x80040201, 0x80040202)
 _HRESULT_TIMEOUT = 0x80131505
 _HRESULT_NOT_SUPPORTED = 0x80040204
+_HRESULT_INVALID_ARGUMENT = 0x80070057
 _READ_TIMEOUT = 10.0
 _ACT_TIMEOUT = 12.0
 
@@ -1823,7 +1824,13 @@ class ControlProvider(Provider):
                     self._table.update(hwnd, gen, n, found)
                     return fresh, found, state
             except ui.COMError as e:
-                if _hresult(e) not in _HRESULT_NOT_AVAILABLE:
+                # Chrome can invalidate a cached UIA element while painting.
+                # On this read only, discard it and resolve against the live
+                # tree. Never retry the action or relax the identity checks.
+                if _hresult(e) not in (
+                    *_HRESULT_NOT_AVAILABLE,
+                    _HRESULT_INVALID_ARGUMENT,
+                ):
                     raise
             elements.pop(n, None)
         rows = ui.walk(

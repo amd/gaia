@@ -323,6 +323,32 @@ def test_optional_mouse_click_for_named_invoke_buttons():
         assert "click" not in button.actions
 
 
+@pytest.mark.parametrize("replaced", [False, True])
+def test_invalid_cached_element_requires_a_fresh_match(replaced):
+    from unittest.mock import Mock
+
+    class InvalidCache(Exception):
+        hresult = -2147024809
+
+    provider = ControlProvider()
+    provider._table = Mock()
+    old, fresh = Mock(), Mock()
+    old.BuildUpdatedCache.side_effect = InvalidCache()
+    ui = Mock(COMError=InvalidCache, live={10: (1, {1: old})})
+    target = ident("Date grid", runtime_id=(1, 2))
+    live = ident("Cancel", runtime_id=(1, 3)) if replaced else target
+    ui.walk.return_value = [(live, {}, fresh)]
+    if replaced:
+        with pytest.raises(NotFound):
+            provider._locate(ui, 10, 1, 1, target)
+        assert 1 not in ui.live[10][1]
+    else:
+        assert provider._locate(ui, 10, 1, 1, target)[0] is fresh
+        assert ui.live[10][1][1] is fresh
+    ui.walk.assert_called_once()
+    old.BuildUpdatedCache.assert_called_once()
+
+
 @pytest.mark.parametrize("interrupt", [True, False])
 def test_click_preview_aborts_before_input(monkeypatch, interrupt):
     from unittest.mock import Mock
