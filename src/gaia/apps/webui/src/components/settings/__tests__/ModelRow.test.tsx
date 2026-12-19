@@ -109,10 +109,16 @@ describe('ModelRow backend tag', () => {
         );
     };
 
-    it('shows Untested backend beside the Untested tag for a model on an untested backend', () => {
+    it('shows Untested backend in place of the Untested tag for a model on an untested backend', () => {
         local(LOOM);
         expect(screen.getByText('Untested backend')).toHaveClass('is-untested-backend');
-        expect(screen.getByText('Untested')).toHaveClass('is-untested');
+        expect(screen.queryByText('Untested')).not.toBeInTheDocument();
+    });
+
+    it('keeps Verified beside Untested backend: the model is tested, the backend is not', () => {
+        local({ ...LOOM, support: 'verified' });
+        expect(screen.getByText('Verified')).toHaveClass('is-verified');
+        expect(screen.getByText('Untested backend')).toHaveClass('is-untested-backend');
     });
 
     it('shows no backend tag on a tested backend', () => {

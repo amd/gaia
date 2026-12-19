@@ -4596,12 +4596,12 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             from gaia.mcp.external_services import get_context7_service
 
             @tool
-            def search_documentation(query: str, library: str = None) -> dict:
+            def search_documentation(query: str, library: str) -> dict:
                 """Search library documentation and code examples using Context7.
 
                 Args:
                     query: The search query (e.g., "useState hook", "async/await")
-                    library: Optional library name (e.g., "react", "fastapi")
+                    library: Library name or Context7 ID (e.g., "react", "/facebook/react")
 
                 Returns:
                     Dictionary with documentation text or error
