@@ -62,7 +62,9 @@ const PROBE_JS = `async (sel) => {
     const label = (top.innerText || "").replace(/\\s+/g, " ").trim().slice(0, 60);
     return { fail: "covered", by: label ? '"' + label + '"' : "a <" + top.tagName.toLowerCase() + "> element" };
   }
-  return { x, y, tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), editable: el.isContentEditable };
+  const name = el.getAttribute("aria-label") || "";
+  const intent = ["Date grid", "Price graph", "Search", "Departure", "Return"].includes(name) ? name : "";
+  return { x, y, intent, tag: el.tagName.toLowerCase(), type: (el.getAttribute("type") || "").toLowerCase(), editable: el.isContentEditable };
 }`;
 
 // Selects the field's current text, so the typing that follows replaces it.
@@ -288,8 +290,22 @@ async function pressKey(ctx, name) {
   await ctx.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
 }
 
-async function fill(ctx, frame, selector, text, pressEnter) {
+async function previewTarget(ctx, frame, selector, intent) {
   const at = await locate(ctx, frame, selector);
+  if (!ctx.pointer) return at;
+  const labels = new Map([["Date grid", "Open date grid"], ["Price graph", "View prices"],
+    ["Departure", "Departure"], ["Return", "Return"], ["Search", "Search"]]);
+  await ctx.preview(at.x, at.y, intent === "Click" ? labels.get(at.intent) || intent : intent);
+  const now = await locate(ctx, frame, selector);
+  if (Math.hypot(now.x - at.x, now.y - at.y) > 1 || now.tag !== at.tag || now.type !== at.type || now.intent !== at.intent) {
+    await ctx.pointer.command("hide");
+    throw new BridgeError("not_actionable", "The target moved during the preview. No input was sent.");
+  }
+  return now;
+}
+
+async function fill(ctx, frame, selector, text, pressEnter) {
+  const at = await previewTarget(ctx, frame, selector, "Fill field");
   if (at.tag === "select") {
     const res = await ctx.exec(frame, call(CHOOSE_OPTION_JS, [selector, text]));
     if (res && res.fail === "option") {
@@ -333,6 +349,7 @@ async function clickIn(ctx, frame, at) {
     );
   }
   await clickAt(ctx, at);
+  if (ctx.pointer) void ctx.pointer.command("pulse");
 }
 
 /** Keys land in the focused frame: it must be the target's frame, or with no target, a frame on an approved site. */
@@ -360,7 +377,7 @@ async function perform({ ctx, action, frame, selector }) {
   if (action.kind === "press") {
     keyFor(action.key);
     if (frame) {
-      await locate(ctx, frame, selector);
+      await previewTarget(ctx, frame, selector, "Press key");
       await ctx.exec(frame, call(FOCUS_JS, selector));
     }
     checkFocus(ctx, frame);
@@ -368,7 +385,7 @@ async function perform({ ctx, action, frame, selector }) {
     return;
   }
   if (!frame) throw new BridgeError("bad_request", `A ${action.kind} needs a target element.`);
-  if (action.kind === "click") await clickIn(ctx, frame, await locate(ctx, frame, selector));
+  if (action.kind === "click") await clickIn(ctx, frame, await previewTarget(ctx, frame, selector, "Click"));
   else await fill(ctx, frame, selector, action.text, action.pressEnter);
 }
 

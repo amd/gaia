@@ -66,6 +66,37 @@ function pageSays(wc, probe) {
 
 const inputSent = (cdp) => cdp.send.mock.calls.filter(([method]) => method.startsWith("Input."));
 
+describe("agent pointer", () => {
+  test("moving targets cancel input before dispatch", async () => {
+    const { host, wc, cdp } = makeHost();
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
+    wc.mainFrame.executeJavaScript.mockResolvedValueOnce(POINT).mockResolvedValueOnce({ ...POINT, x: 201 });
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toThrow(/moved/);
+    expect(inputSent(cdp)).toEqual([]);
+    expect(cdp.pointer.command).toHaveBeenLastCalledWith("hide");
+  });
+
+  test("mouse movement during the glide hands control back before a click", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, POINT);
+    cdp.pointer = { command: jest.fn(async op => {
+      if (op === "move") wc.emit("input-event", {}, { type: "mouseMove" });
+      return 0;
+    }) };
+    await expect(host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP)).rejects.toThrow(/took over/);
+    expect(inputSent(cdp)).toEqual([]);
+  });
+
+  test("uses fixed labels, then pulses only after the click", async () => {
+    const { host, wc, cdp } = makeHost();
+    pageSays(wc, { ...POINT, intent: "Date grid" });
+    cdp.pointer = { command: jest.fn().mockResolvedValue(0) };
+    await host.agentAct("chat-1", null, { kind: "click" }, TARGET, APP);
+    expect(cdp.pointer.command.mock.calls).toEqual([["move", 120, 48, "Open date grid"], ["pulse"]]);
+    expect(inputSent(cdp)).toHaveLength(3);
+  });
+});
+
 describe("trusted input", () => {
   test("a click is a real mouse press and release at the element's centre", async () => {
     const { host, wc, cdp } = makeHost();
