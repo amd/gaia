@@ -1,0 +1,46 @@
+/* Computer use: Off and two levels, one per row, with what each allows. */
+.computer-use { display: flex; flex-direction: column; gap: 10px; }
+
+.computer-use-levels { display: flex; flex-direction: column; gap: 8px; }
+
+.computer-use-level {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 10px 12px;
+    color: var(--text-primary);
+    font: inherit;
+    text-align: start;
+    background: var(--bg-card);
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-lg);
+    cursor: pointer;
+}
+.computer-use-level:hover:not(:disabled) { border-color: var(--accent-solid); }
+.computer-use-level.is-active { border-color: var(--accent-solid); box-shadow: 0 0 0 1px var(--accent-solid); }
+.computer-use-level:disabled { cursor: not-allowed; opacity: 0.6; }
+.computer-use-level:focus-visible { outline: 2px solid var(--accent-solid); outline-offset: 2px; }
+
+.computer-use-level-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 600;
+}
+.computer-use-level-what { color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+
+.computer-use-note { margin: 0; color: var(--text-secondary); font-size: 13px; line-height: 1.45; }
+.computer-use-note code { font-family: var(--font-mono); font-size: 12.5px; }
+
+.computer-use-pending {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    font-size: 13px;
+}
+
+.computer-use-more > p { margin-block: 6px 0; }

@@ -53,7 +53,7 @@ browser and desktop controls in v0.21.0, and autonomous execution safety in v0.2
 | RAG cache | Pickle deserialization (RCE) | No pickle: chunks are HMAC-signed JSON, vectors are `.npy` loaded with `allow_pickle=False` (`src/gaia/rag/sdk.py`) — shipped in v0.17.3 | Done |
 | Credentials | Secret leakage via logs/env | Env vars (`ATLASSIAN_SITE_URL`, `GITHUB_TOKEN`, etc.) | Encrypted credential vault |
 | Browser automation | Navigation to malicious URLs | No URL restrictions on Playwright MCP | URL allowlist + domain restrictions (#459) |
-| Desktop control | Unauthorized system modification | Not yet implemented | Opt-in model with screenshot permissions (#461) |
+| Desktop control | Unauthorized system modification | Computer use, off by default (Windows) | Terminal-only opt-in, per-app grants, app tiers, person-only approval for risky calls (#461) |
 | Messaging adapters | Prompt injection from untrusted input | Not yet implemented | Restricted tool set, input sanitization (#635) |
 | Skill marketplace | Malicious third-party skills | No marketplace yet | Code signing + declared permissions |
 
@@ -557,50 +557,102 @@ The Playwright MCP tool wrapper intercepts `browser_navigate` calls:
 
 ---
 
-## 9. Desktop Control Security
+## 9. Computer Use Security
 
-**GitHub issue:** #461 (v0.21.0)
+**GitHub issue:** #461. User guide: [Computer Use](/guides/computer-use).
 
 ### 9.1 Opt-In Model
 
-Desktop control (CUA) capabilities are disabled by default. Users must explicitly
-enable them:
+Computer use is off by default. Only a person turns it on, in one of three
+places, each of which takes the yes somewhere the agent cannot reach:
+
+- **Desktop app**, Settings › Permissions: the Electron main process asks in a
+  native dialog and writes the level itself. The backend's HTTP API can lower
+  the level or turn it off, never raise it, because the agent's shell can read
+  that API's token and call it.
+- **Terminal app**, `/computer-use` and the optional step in first-run setup: a
+  typed confirmation, refused while the control API is on or the keyboard is
+  not a terminal.
+- **Command line**, at an interactive terminal, by typing a confirmation:
 
 ```bash
-# CLI opt-in
-gaia config set desktop_control.enabled true
-
-# Or via Electron UI: Settings > Security > Desktop Control > Enable
+gaia computer-use enable [--level system|apps]
+gaia computer-use disable
 ```
 
-### 9.2 Permission Tiers
+A browser tab has no such place, so it shows the level and can only lower it.
 
-| Permission | Description | Default | Requires Confirmation |
-|-----------|-------------|---------|----------------------|
-| `screenshot` | Capture screen regions | Off | Yes (first time) |
-| `mouse_move` | Move mouse cursor | Off | Yes (per session) |
-| `mouse_click` | Click at coordinates | Off | Yes (per action) |
-| `keyboard_type` | Type text | Off | Yes (per action) |
-| `keyboard_shortcut` | Press key combinations | Off | Yes (per action) |
-| `window_manage` | Resize, move, close windows | Off | Yes (per action) |
+The level (`off`, `system`, `apps`) is kept in the OS credential store, not in a
+GAIA file, so GAIA's file tools cannot write it and `gaia config` has no key for
+it. `GAIA_COMPUTER_USE=off` keeps it off whatever is saved.
 
-### 9.3 Screenshot Permissions
+**Threat model.** Code running as the user can always write the user's own
+credential store, so this is not a sandbox. The bar is that none of the agent's
+own tools (its shell, the desktop app's agent terminal and what the agent types
+into it, GAIA's HTTP APIs) offers a working route to a higher level. That holds
+under full access and when the model is following planted instructions.
 
-Screenshots capture potentially sensitive information. Controls:
+**A terminal the agent types into is not a person's terminal.** The desktop app
+runs the agent's commands on a real pseudo-terminal and lets the agent type
+into them, so "stdin is a terminal" does not prove a person. Both terminal
+paths therefore ask who started them, and refuse to raise the level when the
+answer is GAIA:
 
-- Screenshots are stored in `~/.gaia/screenshots/` with session-scoped filenames.
-- Screenshots are auto-deleted after session ends (configurable retention).
-- Screenshots are never sent to external services (processed locally via VLM).
-- The Electron UI displays a persistent indicator when screenshot capture is active.
+| Sign | Rule |
+|------|------|
+| `GAIA_AGENT_SHELL=1` in the environment | Refuse. The desktop app sets it on every command it runs for the agent, and the native agent sets it on everything its shell starts |
+| A GAIA program among the processes that started this one, at any depth | Refuse. By name: the native agent, the Python agent's binary, the `gaia` command, the desktop app. An interpreter (Python, `uv`, Node, Electron) counts only when its command line runs GAIA, so VS Code's terminal and other Electron apps are not refused |
+| A GAIA program started the Windows job this command runs in | Refuse. The native agent runs each command in a job, and nothing in a job can leave it. This holds when a script clears the mark and Git Bash has cut the chain |
+| The chain of processes, or an interpreter's command line, cannot be read | Refuse, and say why |
 
-### 9.4 Safety Constraints
+Git Bash can start a program so that Windows no longer knows its parent. The
+chain is then read on from Git Bash's own process list.
 
-- Desktop control actions execute with a minimum 500ms delay between actions
-  (prevents runaway automation).
-- A global kill switch: pressing `Escape` three times rapidly cancels all pending
-  desktop control actions.
-- Desktop control is not available over messaging adapters (CLI and desktop UI only).
-- CUA sessions are time-bounded (default: 5 minutes, configurable).
+The refusal points the person to Settings › Permissions in the desktop app, or
+to their own terminal outside GAIA. Lowering the level and turning it off are
+never refused. One rule serves `gaia computer-use enable`
+(`src/gaia/computer/origin.py`) and the terminal app
+(`tui/internal/computeruse/origin.go`); a test keeps their lists the same.
+
+As a second lock, the desktop app's terminal does not pass on what the agent
+types when the command, the text typed (whole or in pieces) or the line being
+answered is about turning computer use on.
+
+What these checks do not cover: a process that hides both signs (clears the
+marker and detaches from its parent) is code running as the user, which is the
+limit above. The agent's shell guard is what stops the agent from writing such
+a command.
+
+### 9.2 Levels, Grants and App Tiers
+
+| Control | Rule |
+|---------|------|
+| `system` level | Settings, windows, apps, devices, displays and media. No pointer, keys or app windows |
+| `apps` level | Adds reading and operating the windows of apps a person grants, one app at a time. Grants last for the session and are never saved |
+| App tiers | Most apps: full. System settings apps: every action approved. Terminals, editors and remote-desktop apps: click only. Browsers and the file manager: view only. Credential, money and security-prompt apps, and GAIA itself: never |
+
+The agent cannot raise its level or grant itself an app: both take an approval
+that only a real person's answer produces.
+
+### 9.3 What Always Asks a Person
+
+A call that cannot be undone automatically, is consequential (pay, send,
+publish, share, delete for good, install, restart, sign out), or needs the OS
+administrator prompt asks a person every time, whatever the level or permission
+mode. That includes pressing a control whose label names such an action.
+Password and secret fields are never read or typed into.
+
+### 9.4 Undo, Audit and Limits
+
+- Each change is recorded; `pc_restore` undoes the last one or returns to a
+  `pc_save` point.
+- Every change is written to `~/.gaia/computer/actions.log`.
+- A `pc_batch` runs at most 20 steps and 120 seconds, and stops at the first
+  failure; every OS call has a timeout.
+- Over MCP (`gaia mcp computer`, which also needs `GAIA_COMPUTER_MCP=1`) the
+  saved level is the ceiling and is never raised; calls that ask a person are
+  confirmed through MCP elicitation or refused.
+- Windows only for now.
 
 ---
 
@@ -634,7 +686,7 @@ Dangerous mode CANNOT be:
 - Enabled via config file (must be per-session, explicit).
 - Activated over messaging adapters (Discord, Slack, Telegram).
 - Activated via the API server (only CLI and desktop UI).
-- Combined with desktop control permissions (CUA always requires confirmation).
+- Used to skip computer use's person-only approvals: risky computer-use calls always ask a person.
 
 ### 10.3 What Changes in Dangerous Mode
 
@@ -857,7 +909,7 @@ document once on first use.
 | #438 | Tool execution guardrails | v0.18.2 | Risk tiers, confirmation flow |
 | #447 | Pickle deserialization vulnerability in RAG cache | v0.17.2 | Serialization safety |
 | #459 | Browser use security policy and URL allowlisting | v0.21.0 | Browser domain restrictions |
-| #461 | Desktop control security policy and opt-in model | v0.21.0 | CUA permissions |
+| #461 | Desktop control security policy and opt-in model | v0.21.0 | Computer use levels, grants and app tiers |
 | #559 | Dangerous mode -- opt-in guardrail bypass | v0.23.0 | Autonomous execution |
 | #612 | Agent registry | v0.18.2 | Tool discovery trust |
 | #635 | Messaging adapters | v0.23.0 | Input sanitization, restricted tools |

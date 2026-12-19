@@ -3,7 +3,7 @@
 
 /** AI providers and models, run modes and features (the TUI's /provider). */
 
-import type { ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, ConnectProviderBody, RunModeId, RunModesView, HarnessUpdate, HarnessView } from '../types';
+import type { ProvidersResponse, ProviderInfo, ProviderModelsResponse, ActiveModel, ContextChoice, CustomModelReport, CustomModelRemoved, LocalModelStatus, ConnectProviderBody, RunModeId, RunModesView, HarnessUpdate, HarnessView, ComputerUseLevel, ComputerUseView } from '../types';
 import type { ContextCap } from '../types/contextCap';
 import { ApiError, apiFetch } from './api';
 
@@ -130,6 +130,22 @@ export async function updateHarness(body: HarnessUpdate): Promise<HarnessView> {
 
 export async function postHarnessNotice(): Promise<HarnessView> {
     return apiFetch('POST', '/harness/notice');
+}
+
+// -- Computer use: read it, lower it, and make chat follow it. Turning it on is the desktop app's. --
+
+export async function getComputerUse(): Promise<ComputerUseView> {
+    return apiFetch('GET', '/computer-use');
+}
+
+/** Turn computer use off, or drop it to a lower level. A raise is refused with 403. */
+export async function lowerComputerUse(level: ComputerUseLevel): Promise<ComputerUseView> {
+    return apiFetch('POST', '/computer-use/lower', { level });
+}
+
+/** Make chat follow the level saved on this PC. Refused with 409 while a chat answers. */
+export async function syncComputerUse(): Promise<ComputerUseView> {
+    return apiFetch('POST', '/computer-use/sync');
 }
 
 /** Check a pasted Hugging Face link; nothing is saved or downloaded. */

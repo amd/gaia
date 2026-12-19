@@ -69,6 +69,11 @@ func (m ChatModel) openModelSetup(mode modelsetup.Mode) (tea.Model, tea.Cmd) {
 	}
 	if mode == modelsetup.ModeFirstRun {
 		opts.Keep = m.setupChoices
+		if m.agentID == setupAgentID {
+			opts.ComputerUse = &modelsetup.ComputerUseStep{
+				Native: m.nativeAgent(), Agent: m.agentName, SetSwitch: setComputerUseSwitch,
+			}
+		}
 	}
 	s := modelsetup.New(newChatSetupAPI(), opts)
 	s, _ = s.Update(tea.WindowSizeMsg{Width: m.width, Height: m.height})
@@ -90,13 +95,13 @@ func (m ChatModel) updateModelSetup(msg tea.Msg) (tea.Model, tea.Cmd, bool) {
 		}
 		m.messages = append(m.messages, Message{Role: RoleStatus, Content: "[✓] Setup complete."})
 		m.updateViewport()
-		return m, tea.Batch(switchCmd, m.releaseAfterSetupGate()), true
+		return m, tea.Batch(switchCmd, m.releaseAfterSetupGate(), m.afterSetupComputerUse(msg.ComputerUseChanged)), true
 	case modelsetup.BackMsg:
 		m.modelSetup, m.modelSetupOpen = nil, false
 		m.setupChoices = msg.Choices
 		m.messages = append(m.messages, Message{Role: RoleStatus, Content: setupLeftNotice})
 		m.updateViewport()
-		return m, m.releaseAfterSetupGate(), true
+		return m, tea.Batch(m.releaseAfterSetupGate(), m.afterSetupComputerUse(msg.ComputerUseChanged)), true
 	case modelsetup.ClosedMsg:
 		m.modelSetupOpen = false
 		if !msg.Downloading {
@@ -169,4 +174,13 @@ func (m ChatModel) downloadHint() string {
 		return ""
 	}
 	return fmt.Sprintf("downloading %d%% · /models", pct)
+}
+
+// afterSetupComputerUse restarts the agent when setup's computer-use step
+// changed what it should start with; it reads the switch only when it starts.
+func (m ChatModel) afterSetupComputerUse(changed bool) tea.Cmd {
+	if !changed || !m.agentProgramHost || !m.nativeAgent() {
+		return nil
+	}
+	return func() tea.Msg { return FeaturesChangedMsg{} }
 }

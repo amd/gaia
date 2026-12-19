@@ -30,6 +30,8 @@ const (
 	HarnessModeKey = "harness_mode"
 	// HarnessPartsKey is the config.json key holding part -> bool overrides.
 	HarnessPartsKey = "harness_parts"
+	// HarnessSwitchesKey is the config.json key holding switch -> bool.
+	HarnessSwitchesKey = "harness_switches"
 	// HarnessRAMEnv gives the installed RAM in GB in place of what the OS reports.
 	HarnessRAMEnv = "GAIA_HARNESS_RAM_GB"
 	// ImageReadingPart is the part that decides between a chat model and its text-only twin.
@@ -88,6 +90,13 @@ func (p HarnessPart) LoadsEmbedder(harness string) bool {
 	return false
 }
 
+// HarnessSwitch is a feature that is off until the user turns it on; no mode sets it.
+type HarnessSwitch struct {
+	ID                 string   `json:"id"`
+	AppliesTo          []string `json:"applies_to"`
+	GaiacppFlagsWhenOn []string `json:"gaiacpp_flags_when_on"`
+}
+
 //go:embed harness_modes.json
 var harnessModesJSON []byte
 
@@ -122,6 +131,7 @@ type harnessModesTable struct {
 	auto       harnessAuto
 	twins      []textTwin
 	parts      []HarnessPart
+	switches   []HarnessSwitch
 	modeOrder  []string
 	modes      map[string]map[string]bool
 }
@@ -142,8 +152,9 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 			Models       map[string]string           `json:"models"`
 			Registration map[string]TwinRegistration `json:"registration"`
 		} `json:"text_twins"`
-		Parts []HarnessPart   `json:"parts"`
-		Modes json.RawMessage `json:"modes"`
+		Parts    []HarnessPart   `json:"parts"`
+		Switches []HarnessSwitch `json:"switches"`
+		Modes    json.RawMessage `json:"modes"`
 	}
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return harnessModesTable{}, err
@@ -152,6 +163,7 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 		embedderMB: doc.EmbedderMB,
 		auto:       doc.Auto,
 		parts:      doc.Parts,
+		switches:   doc.Switches,
 		modes:      map[string]map[string]bool{},
 	}
 	for original, twin := range doc.TextTwins.Models {
@@ -175,6 +187,12 @@ func parseHarnessModes(raw []byte) (harnessModesTable, error) {
 			return t, fmt.Errorf("part id %q is empty or repeated", p.ID)
 		}
 		seen[p.ID] = true
+	}
+	for _, s := range t.switches {
+		if s.ID == "" || seen[s.ID] {
+			return t, fmt.Errorf("switch id %q is empty, repeated or a part's", s.ID)
+		}
+		seen[s.ID] = true
 	}
 	if err := json.Unmarshal(doc.Modes, &t.modes); err != nil {
 		return t, fmt.Errorf("modes: %w", err)
@@ -232,6 +250,11 @@ func HarnessModes() []string { return append([]string(nil), harnessModes.modeOrd
 
 // HarnessParts lists every part in table order.
 func HarnessParts() []HarnessPart { return append([]HarnessPart(nil), harnessModes.parts...) }
+
+// HarnessSwitches lists every switch in table order.
+func HarnessSwitches() []HarnessSwitch {
+	return append([]HarnessSwitch(nil), harnessModes.switches...)
+}
 
 // HarnessPartIDs lists every part id in table order.
 func HarnessPartIDs() []string {
@@ -497,6 +520,41 @@ func HarnessSetupFromConfig(raw []byte, isCloud func(model string) bool) (Harnes
 	return ResolveHarness(mode, parts, host)
 }
 
+// HarnessSwitchesFromConfig reads harness_switches out of a config.json
+// document: every known switch, off unless the document turns it on. A switch
+// this build does not know is ignored; a value that is not a bool is an error.
+func HarnessSwitchesFromConfig(raw []byte) (map[string]bool, error) {
+	var doc struct {
+		Switches json.RawMessage `json:"harness_switches"`
+	}
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return nil, err
+		}
+	}
+	var saved map[string]any
+	if len(doc.Switches) > 0 && string(doc.Switches) != "null" {
+		if err := json.Unmarshal(doc.Switches, &saved); err != nil {
+			return nil, fmt.Errorf("%s must map switch names to true or false, got %s",
+				HarnessSwitchesKey, string(doc.Switches))
+		}
+	}
+	out := make(map[string]bool, len(harnessModes.switches))
+	for _, s := range harnessModes.switches {
+		out[s.ID] = false
+		v, set := saved[s.ID]
+		if !set {
+			continue
+		}
+		on, ok := v.(bool)
+		if !ok {
+			return nil, fmt.Errorf("%s.%s must be true or false, got %v", HarnessSwitchesKey, s.ID, v)
+		}
+		out[s.ID] = on
+	}
+	return out, nil
+}
+
 // TextTwin is the text-only twin of model, and whether it has one.
 func TextTwin(model string) (string, bool) {
 	for _, t := range harnessModes.twins {
@@ -577,4 +635,23 @@ func GaiacppFlags(setup HarnessSetup) []string {
 		}
 	}
 	return flags
+}
+
+// GaiacppSwitchFlags is the gaiacpp command line for the switches that are on,
+// in table order. With known (the flags that gaiacpp's --help lists; nil skips
+// the check), a switch whose flag it lacks is left off and returned in leftOff:
+// an older gaiacpp exits on a flag it doesn't know.
+func GaiacppSwitchFlags(switches, known map[string]bool) (flags, leftOff []string) {
+	flags = []string{}
+	for _, s := range harnessModes.switches {
+		if !switches[s.ID] || len(s.GaiacppFlagsWhenOn) == 0 {
+			continue
+		}
+		if known == nil || known[s.GaiacppFlagsWhenOn[0]] {
+			flags = append(flags, s.GaiacppFlagsWhenOn...)
+		} else {
+			leftOff = append(leftOff, s.ID)
+		}
+	}
+	return flags, leftOff
 }

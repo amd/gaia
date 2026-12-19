@@ -398,7 +398,7 @@ func TestPaletteListsEverySubmitCommand(t *testing.T) {
 	}
 	// /read-aloud and /voice take arguments too (readaloud.go), and so do
 	// /agent (agentcmd.go) and /retention (retention.go).
-	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand, featuresCommand, retentionCommand} {
+	for _, cmd := range []string{"/read-aloud", "/voice", agentCommand, featuresCommand, computerUseCommand, retentionCommand} {
 		seen[cmd] = true
 		if !known[cmd] {
 			t.Errorf("paletteCommands does not offer %s", cmd)

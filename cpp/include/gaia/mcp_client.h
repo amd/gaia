@@ -71,9 +71,11 @@ GAIA_API std::vector<std::string> mcpAlwaysAllow(const std::string& name, const 
 
 /// A `tools/call` result as the model reads it: the `content[]` blocks joined into one
 /// `content` string (text as written, a text resource's text, a line naming an image,
-/// audio, binary resource or link), with `structuredContent` kept. `isError: true` comes
-/// back as `{"isError": true, "error": <the text>}`. A result with no `content` array
-/// is returned unchanged.
+/// audio, binary resource or link), with `structuredContent` kept. When the text is that
+/// same structured content as JSON (whole, or the value under its only key `result`), it
+/// is kept once, without indentation. `isError: true` comes back as
+/// `{"isError": true, "error": <the text>}`. A result with no `content` array is
+/// returned unchanged.
 GAIA_API json mcpToolResultForModel(const json& result);
 
 /// A request the caller stopped waiting for (its cancel check returned true). The
@@ -84,6 +86,37 @@ class GAIA_API MCPCancelledError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+/// A yes/no question a server put to the user mid-call (MCP `elicitation/create`, form
+/// mode), once checked. Every string is the server's own and untrusted.
+struct GAIA_API MCPElicitation {
+    std::string server;                 ///< the client's name for the server that asked
+    std::string message;                ///< the server's question, as sent
+    std::vector<std::string> confirms;  ///< what a yes answers true: each required boolean, described
+};
+
+/// The three answers MCP defines: the person agreed, refused, or was never heard from.
+enum class MCPElicitationAction { Accept, Decline, Cancel };
+
+struct GAIA_API MCPElicitationAnswer {
+    MCPElicitationAction action = MCPElicitationAction::Decline;
+    std::string note;  ///< what the model is told with the call's result; "" for nothing
+};
+
+/// Who answers a server's question. Setting `ask` before connect() is what makes the client
+/// offer the `elicitation` capability (form mode, on a stdio server).
+struct GAIA_API MCPElicitationHost {
+    /// Puts the question to a person and waits. Runs on the thread inside callTool().
+    std::function<MCPElicitationAnswer(const MCPElicitation&)> ask;
+    /// One line on a question that was answered no without asking anyone, and why.
+    std::function<void(const std::string&)> refused;
+};
+
+/// The most questions one tools/call may put to the user; later ones are declined unasked.
+constexpr int kMaxMcpElicitationsPerCall = 3;
+/// The longest question (bytes) and schema (bytes of JSON) a server may send.
+constexpr size_t kMaxMcpElicitationMessageBytes = 4096;
+constexpr size_t kMaxMcpElicitationSchemaBytes = 16 * 1024;
 
 /// Represents an MCP tool with its JSON Schema.
 /// Mirrors Python MCPTool dataclass.
@@ -135,6 +168,17 @@ public:
         onProgress_ = std::move(onProgress);
     }
 
+    /// Answers a request the server sends while `inFlight` (the client's own request) waits:
+    /// returns the whole JSON-RPC reply to write back, or null to leave it unanswered.
+    /// Only a transport whose answersServerRequests() is true calls it. Time spent in it is
+    /// not counted against the request's timeout.
+    using ServerRequestHandler = std::function<json(const std::string& inFlight, const json& request)>;
+    virtual void setServerRequestHandler(ServerRequestHandler handler) {
+        serverRequestHandler_ = std::move(handler);
+    }
+    /// Whether this transport can write back a reply to a server's request.
+    virtual bool answersServerRequests() const { return false; }
+
     /// For tests only: the most one call may take, in place of 10x the timeout
     /// (which is at least 10 s), so a test of that limit needn't wait it out.
     void setTotalCallLimitForTest(std::chrono::milliseconds limit) { totalLimitForTest_ = limit; }
@@ -146,6 +190,7 @@ protected:
 
     std::function<bool()> cancelCheck_;
     std::function<void(const json&)> onProgress_;
+    ServerRequestHandler serverRequestHandler_;
     std::chrono::milliseconds totalLimitForTest_{0};  // 0 = not set
 };
 
@@ -187,6 +232,7 @@ public:
     json sendRequest(const std::string& method, const json& params = json::object()) override;
     void sendNotification(const std::string& method, const json& params = json::object()) override;
     bool isConnected() const override;
+    bool answersServerRequests() const override { return true; }
 
 private:
     std::string command_;
@@ -207,7 +253,8 @@ private:
 /// Every JSON-RPC message is a POST to one endpoint URL with
 /// `Accept: application/json, text/event-stream`. The server answers with a
 /// JSON body or an SSE stream; the event whose `id` matches the request is the
-/// reply, and server messages sent ahead of it are skipped. The
+/// reply, and server messages sent ahead of it are skipped, except an
+/// `elicitation/create`: this transport cannot answer one, so the call fails. The
 /// `Mcp-Session-Id` returned by `initialize` and the negotiated
 /// `MCP-Protocol-Version` are sent on every later request.
 ///
@@ -336,6 +383,14 @@ public:
     /// prompts/get — {description, messages} with `arguments` filled in. Throws on error.
     json getPrompt(const std::string& name, const json& arguments = json::object());
 
+    /// Lets the server put a yes/no question to the user during a tools/call (MCP
+    /// elicitation, form mode). Set it before connect(): the capability is offered only
+    /// then, and only on a transport that can answer (stdio). The server's request is
+    /// answered `decline` without asking when its form is more than required booleans,
+    /// or once a call has asked kMaxMcpElicitationsPerCall times; a malformed or oversized
+    /// request gets a JSON-RPC error. callTool() then reports it in `client_note`.
+    void setElicitationHost(MCPElicitationHost host);
+
     /// See MCPTransport::setCancelCheck(): a call in flight ends with MCPCancelledError.
     void setCancelCheck(std::function<bool()> check);
 
@@ -364,6 +419,9 @@ private:
     /// Send a request and return its `result`; throws naming the server and
     /// method when not connected or the server answers with an error.
     json request(const std::string& method, const json& params);
+
+    struct Elicitation;  // the host, and what the call in flight was asked
+    std::shared_ptr<Elicitation> elicitation_;
     std::optional<std::vector<MCPToolSchema>> cachedTools_;
     std::string lastError_;
 };

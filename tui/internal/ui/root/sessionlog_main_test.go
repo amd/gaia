@@ -13,6 +13,7 @@ import (
 	"github.com/amd/gaia/tui/internal/catalog"
 	"github.com/amd/gaia/tui/internal/client"
 	"github.com/amd/gaia/tui/internal/control"
+	"github.com/amd/gaia/tui/internal/ui/modelsetup"
 	"github.com/amd/gaia/tui/internal/ui/preflight"
 )
 
@@ -39,6 +40,8 @@ func TestMain(m *testing.M) {
 		}
 		return errors.New("test: no Lemonade")
 	})
+	// Nor read this PC's saved computer-use level; the tests of the offer set their own.
+	offerComputerUse = func(modelsetup.ComputerUseStep, string) (bool, string) { return false, "" }
 	code := m.Run()
 	control.CloseLog()
 	os.RemoveAll(dir)

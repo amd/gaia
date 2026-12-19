@@ -27,6 +27,10 @@ from typing import List, Optional, Sequence, Tuple
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
+from packaging.markers import UndefinedComparison, UndefinedEnvironmentName
+from packaging.requirements import InvalidRequirement, Requirement
+from packaging.utils import canonicalize_name
+
 # hub/agents/<subdir>/python for each wheel this module has a hint for. Keep
 # in sync with the directories under hub/agents/ (ls hub/agents/).
 _AGENT_SOURCE_SUBDIRS = {
@@ -213,15 +217,18 @@ def gaia_extras_install_args(extras: Sequence[str]) -> List[str]:
     return [f"amd-gaia[{joined}]"]
 
 
-_EXTRA_MARKER = re.compile(r"""^extra\s*==\s*["']([^"']+)["']$""")
+_EXTRA_NAMED = re.compile(r"""\bextra\s*==\s*["']([^"']+)["']""")
 
 
 def gaia_extra_requirements(extras: Sequence[str]) -> List[str]:
-    """Return the requirements ``extras`` add to the installed GAIA.
+    """Return the requirements ``extras`` add to the installed GAIA on this OS.
 
     Installing these, rather than ``amd-gaia[...]``, never reinstalls GAIA
     itself: on Windows the running ``gaia.exe`` cannot be replaced, so an
     editable checkout's ``gaia init`` failed while adding its own extras.
+
+    A requirement whose marker is false here (a Windows-only package on Linux)
+    is left out, as pip would leave it out, so the list can be empty.
 
     Raises:
         RuntimeError: GAIA's install record is missing, names no requirement
@@ -234,26 +241,33 @@ def gaia_extra_requirements(extras: Sequence[str]) -> List[str]:
             "amd-gaia is not installed in this Python, so its extras cannot be "
             "added. Reinstall GAIA (https://amd-gaia.ai/docs/guides/install)."
         ) from e
-    wanted = set(extras)
+    wanted = {canonicalize_name(extra): extra for extra in extras}
     found = set()
     requirements = []
     for line in declared or []:
         requirement, _, marker = line.partition(";")
-        if "extra" not in marker:
+        named = {canonicalize_name(n) for n in _EXTRA_NAMED.findall(marker)}
+        ours = [name for name in wanted if name in named]
+        if not ours:
             continue
-        match = _EXTRA_MARKER.match(marker.strip())
-        if match is None:
+        found.update(ours)
+        try:
+            parsed = Requirement(line).marker
+            applies = parsed is not None and any(
+                parsed.evaluate({"extra": name}) for name in ours
+            )
+        except (InvalidRequirement, UndefinedComparison, UndefinedEnvironmentName) as e:
             raise RuntimeError(
                 f"amd-gaia declares {line!r}, a condition GAIA cannot evaluate "
-                f"while adding extras. Run: {pip_install_hint(*gaia_extras_install_args(extras))}"
-            )
-        if match.group(1) in wanted:
-            found.add(match.group(1))
+                f"while adding extras ({e}). Run: "
+                f"{pip_install_hint(*gaia_extras_install_args(extras))}"
+            ) from e
+        if applies:
             requirements.append(requirement.strip())
-    missing = wanted - found
+    missing = sorted(wanted[name] for name in set(wanted) - found)
     if missing:
         raise RuntimeError(
-            f"amd-gaia declares no extra {sorted(missing)}. Reinstall GAIA "
+            f"amd-gaia declares no extra {missing}. Reinstall GAIA "
             "(https://amd-gaia.ai/docs/guides/install)."
         )
     return list(dict.fromkeys(requirements))

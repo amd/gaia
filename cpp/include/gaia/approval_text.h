@@ -21,6 +21,11 @@ using json = nlohmann::json;
 /// The action name of a prompt to let a path in: its card has no `risk` and no "always".
 constexpr const char* kPathAccessPrompt = "allow_path_access";
 
+/// The action name of a card that passes on a question an MCP server put to the user mid-call
+/// (MCP elicitation). Its arguments are {server, message, confirms}. A person answers it: no
+/// switch, saved grant or "always" does.
+constexpr const char* kMcpQuestionPrompt = "connector_question";
+
 /// The body of an approval card: what the call will do, with no tool name or JSON,
 /// and `shellNote` (see JsonEventOptions::shellNote) under a command.
 GAIA_API std::string approvalSummary(const std::string& tool, const json& args,
