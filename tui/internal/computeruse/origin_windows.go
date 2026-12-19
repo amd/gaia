@@ -7,6 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -74,6 +77,117 @@ func commandLine(pid uint32) (string, error) {
 	return (*windows.NTUnicodeString)(unsafe.Pointer(&buffer[0])).String(), nil
 }
 
+// msysLibraries mark a folder of Cygwin or MSYS programs.
+var msysLibraries = []string{"msys-2.0.dll", "cygwin1.dll"}
+
+// msysStarter is the Windows process that started pid according to the Cygwin
+// or MSYS it belongs to; 0 when pid is neither, or is a root there.
+func msysStarter(pid uint32) (uint32, error) {
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return 0, nil
+	}
+	defer func() { _ = windows.CloseHandle(handle) }()
+	path := make([]uint16, windows.MAX_LONG_PATH)
+	size := uint32(len(path))
+	if err := windows.QueryFullProcessImageName(handle, 0, &path[0], &size); err != nil {
+		return 0, nil
+	}
+	folder := filepath.Dir(windows.UTF16ToString(path[:size]))
+	found := false
+	for _, library := range msysLibraries {
+		if _, err := os.Stat(filepath.Join(folder, library)); err == nil {
+			found = true
+		}
+	}
+	if !found {
+		return 0, nil
+	}
+	ps := exec.Command(filepath.Join(folder, "ps.exe"), "-el")
+	ps.WaitDelay = 20 * time.Second
+	table, err := ps.Output()
+	if err != nil {
+		return 0, fmt.Errorf("a shell has no parent, and %s did not say why: %w", ps.Path, err)
+	}
+	return msysParent(string(table), pid)
+}
+
+// describe is one process of the table, with its command line when that decides what it is.
+func describe(pid uint32, entry processEntry) Process {
+	p := Process{Name: entry.name}
+	if isInterpreter(entry.name) {
+		p.Command, p.CommandErr = commandLine(pid)
+	}
+	return p
+}
+
+// alive reports whether parent is still the process that started child, not a newer one with its number.
+func alive(table map[uint32]processEntry, child, parent uint32) bool {
+	if _, ok := table[parent]; !ok || parent == 0 {
+		return false
+	}
+	childStart, childKnown := started(child)
+	parentStart, parentKnown := started(parent)
+	return !(childKnown && parentKnown && parentStart > childStart)
+}
+
+const (
+	jobProcessIDList = 3
+	maxJobProcesses  = 16384
+)
+
+var isProcessInJob = windows.NewLazySystemDLL("kernel32.dll").NewProc("IsProcessInJob")
+
+// jobProcessIDs lists the processes in this process's job, or nil when it is in none.
+func jobProcessIDs() ([]uint32, error) {
+	var inJob int32
+	if ok, _, err := isProcessInJob.Call(uintptr(windows.CurrentProcess()), 0, uintptr(unsafe.Pointer(&inJob))); ok == 0 {
+		return nil, fmt.Errorf("IsProcessInJob: %w", err)
+	}
+	if inJob == 0 {
+		return nil, nil
+	}
+	var list struct {
+		assigned, listed uint32
+		ids              [maxJobProcesses]uintptr
+	}
+	if err := windows.QueryInformationJobObject(0, jobProcessIDList, uintptr(unsafe.Pointer(&list)), uint32(unsafe.Sizeof(list)), nil); err != nil {
+		return nil, fmt.Errorf("QueryInformationJobObject: %w", err)
+	}
+	if list.assigned > list.listed {
+		return nil, fmt.Errorf("this job holds %d processes, too many to check", list.assigned)
+	}
+	ids := make([]uint32, 0, list.listed)
+	for _, id := range list.ids[:list.listed] {
+		ids = append(ids, uint32(id))
+	}
+	return ids, nil
+}
+
+func readJobStarters() ([]Process, error) {
+	ids, err := jobProcessIDs()
+	if err != nil || len(ids) == 0 {
+		return nil, err
+	}
+	table, err := processTable()
+	if err != nil {
+		return nil, err
+	}
+	inside := map[uint32]bool{}
+	for _, id := range ids {
+		inside[id] = true
+	}
+	var starters []Process
+	for _, id := range ids {
+		entry, ok := table[id]
+		if !ok || inside[entry.parent] || !alive(table, id, entry.parent) {
+			continue
+		}
+		starters = append(starters, describe(entry.parent, table[entry.parent]))
+	}
+	return starters, nil
+}
+
 func readAncestors() ([]Process, error) {
 	table, err := processTable()
 	if err != nil {
@@ -88,23 +202,22 @@ func readAncestors() ([]Process, error) {
 	seen := map[uint32]bool{pid: true}
 	child, entry := pid, self
 	for len(chain) < maxAncestors {
-		parent, ok := table[entry.parent]
-		if !ok || entry.parent == 0 || seen[entry.parent] {
+		parent := entry.parent
+		if !alive(table, child, parent) {
+			// Windows has lost track; Git Bash and its kin keep their own record.
+			if parent, err = msysStarter(child); err != nil {
+				return nil, err
+			}
+			if _, ok := table[parent]; !ok || parent == 0 {
+				return chain, nil
+			}
+		}
+		if seen[parent] {
 			return chain, nil
 		}
-		// A parent that exited leaves its number behind, and a newer process may now carry it.
-		childStart, childKnown := started(child)
-		parentStart, parentKnown := started(entry.parent)
-		if childKnown && parentKnown && parentStart > childStart {
-			return chain, nil
-		}
-		p := Process{Name: parent.name}
-		if isInterpreter(parent.name) {
-			p.Command, p.CommandErr = commandLine(entry.parent)
-		}
-		chain = append(chain, p)
-		seen[entry.parent] = true
-		child, entry = entry.parent, parent
+		chain = append(chain, describe(parent, table[parent]))
+		seen[parent] = true
+		child, entry = parent, table[parent]
 	}
 	return nil, fmt.Errorf("more than %d processes started this one", maxAncestors)
 }

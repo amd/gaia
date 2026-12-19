@@ -7,3 +7,5 @@ package computeruse
 
 // Computer use is Windows only, so a raise is refused here before the chain would matter.
 func readAncestors() ([]Process, error) { return nil, nil }
+
+func readJobStarters() ([]Process, error) { return nil, nil }

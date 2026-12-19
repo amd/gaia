@@ -601,8 +601,12 @@ answer is GAIA:
 | Sign | Rule |
 |------|------|
 | `GAIA_AGENT_SHELL=1` in the environment | Refuse. The desktop app sets it on every command it runs for the agent, and the native agent sets it on everything its shell starts |
-| A GAIA program among the processes that started this one, at any depth | Refuse. By name: the native agent, the Python agent's binary, the `gaia` command, the terminal app, the desktop app. An interpreter (Python, `uv`, Node) counts when its command line runs GAIA |
+| A GAIA program among the processes that started this one, at any depth | Refuse. By name: the native agent, the Python agent's binary, the `gaia` command, the desktop app. An interpreter (Python, `uv`, Node, Electron) counts only when its command line runs GAIA, so VS Code's terminal and other Electron apps are not refused |
+| A GAIA program started the Windows job this command runs in | Refuse. The native agent runs each command in a job, and nothing in a job can leave it. This holds when a script clears the mark and Git Bash has cut the chain |
 | The chain of processes, or an interpreter's command line, cannot be read | Refuse, and say why |
+
+Git Bash can start a program so that Windows no longer knows its parent. The
+chain is then read on from Git Bash's own process list.
 
 The refusal points the person to Settings › Permissions in the desktop app, or
 to their own terminal outside GAIA. Lowering the level and turning it off are

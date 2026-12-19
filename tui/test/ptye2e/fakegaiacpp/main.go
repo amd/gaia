@@ -48,6 +48,16 @@ func main() {
 	}
 	cmd := exec.Command(mock)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+	// Started on a pseudo-console with no standard handles: hand the child the console itself.
+	if os.Getenv("FAKEGAIACPP_CONSOLE") != "" {
+		in, inErr := os.OpenFile("CONIN$", os.O_RDWR, 0)
+		out, outErr := os.OpenFile("CONOUT$", os.O_RDWR, 0)
+		if inErr != nil || outErr != nil {
+			fmt.Fprintf(os.Stderr, "fakegaiacpp: no console to hand on: %v %v\n", inErr, outErr)
+			os.Exit(1)
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = in, out, out
+	}
 	cmd.Env = append(os.Environ(), "MOCKAGENT_CANONICAL=1")
 	if err := cmd.Run(); err != nil {
 		if exit, ok := err.(*exec.ExitError); ok {
