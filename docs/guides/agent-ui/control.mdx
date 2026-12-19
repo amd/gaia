@@ -451,6 +451,22 @@ When the same question comes back after you allowed it once, the prompt says
 so and highlights **Always allow**. It never answers for you, and a different
 tool or a riskier call gets no hint.
 
+Some questions have no **Always allow**, on purpose, because a standing yes
+would defeat the reason for asking. Each of these asks every time:
+
+- letting the chat use a folder it can't reach yet (a yes covers this chat
+  only);
+- a call GAIA warns about (one that could delete, overwrite or reach outside
+  what you asked);
+- a shell line GAIA can't split into the programs it runs, or one that chains
+  a delete (`rm`, `git reset`) with other commands;
+- sharing context with a coding app in developer mode.
+
+A line of several commands (`mkdir out && cp a out`) does get **Always allow**,
+for the programs it names (*Always allow running mkdir, cp commands*).
+Trusting a project folder asks once per folder: GAIA saves the answer, and
+`gaia trust list` and `gaia trust forget` show and undo it.
+
 </Accordion>
 
 <Accordion title="Ask before acting, Full access and Settings → Permissions">
