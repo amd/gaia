@@ -910,3 +910,14 @@ def test_one_search_that_finds_something_starts_the_count_again():
     assert computer.find("setting", "dark")["results"]
     for _ in range(EMPTY_FINDS_BEFORE_STOP - 1):
         assert STOP_SEARCHING not in computer.find("setting", "zzz")["note"]
+
+
+def test_the_volume_setting_points_at_mute_on_both_pcs():
+    from gaia.computer.errors import MUTE_NOT_VOLUME
+    from gaia.computer.providers.windows.settings import CATALOGUE
+
+    pc, _ = make()
+    assert pc.find("setting", "volume")["results"][0]["note"] == MUTE_NOT_VOLUME
+    volume = next(e for e in CATALOGUE if e.id == "volume")
+    assert volume.note_now() == MUTE_NOT_VOLUME
+    assert "setting:mute" in MUTE_NOT_VOLUME

@@ -20,7 +20,7 @@ import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from gaia.computer.errors import NotFound, NotSupported
+from gaia.computer.errors import MUTE_NOT_VOLUME, NotFound, NotSupported
 from gaia.computer.model import (
     ActionSpec,
     Level,
@@ -275,6 +275,8 @@ class SimPC(Provider):
                 )
             elif key != "firewall":
                 r.settable = ["value"]
+            if key == "volume":
+                r.note = MUTE_NOT_VOLUME
             return r
         if kind == "window":
             w = s["windows"].get(_num(key))
