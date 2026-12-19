@@ -112,3 +112,41 @@ def test_takeover_never_brightens_or_resurrects_the_indicator():
         assert before >= frames[0]
         assert frames == sorted(frames, reverse=True)
         assert frames[-1] == 0
+
+
+def test_outline_eases_in_and_out_and_hands_back_immediately():
+    animation = _Transition(0, True, duration=2, ramp=0.28)
+    assert 110 <= animation.frame(0.14, False) <= 145
+    assert animation.frame(0.4, False) == 255
+    assert 110 <= animation.frame(1.86, False) <= 145
+    assert animation.frame(2, False) is None
+    reduced = _Transition(0, False, duration=2, ramp=0.28)
+    assert reduced.frame(0.01, False) == 255
+    assert reduced.frame(0.02, True) is None
+
+
+def test_pointer_glide_clamps_and_eases_without_overshoot():
+    from gaia.computer.providers.windows.pointer import _glide
+
+    start, end = (-1800, 100), (1200, -400)
+    samples = [_glide(start, end, i / 1000) for i in range(0, 321, 20)]
+    assert _glide(start, end, -1) == samples[0] == start
+    assert _glide(start, end, 1) == samples[-1] == end
+    assert samples[8] == (-300, -150)
+    assert all(a[0] <= b[0] and a[1] >= b[1] for a, b in zip(samples, samples[1:]))
+    assert samples[1][0] - start[0] < samples[8][0] - samples[7][0]
+    assert _glide(end, end, 0.05) == end
+
+
+def test_orb_is_transparent_at_edges_and_warm_at_hotspot():
+    from gaia.computer.providers.windows import pointer
+
+    image = pointer._sunrise(96)
+    centre = image.width // 2
+    r, g, b, a = image.getpixel((centre, centre))
+    assert r > g > b and 0 < a <= 60
+    alpha = [image.getpixel((x, centre))[3] for x in range(centre + 1)]
+    assert alpha == sorted(alpha)
+    assert alpha[0] <= 1
+    assert max(b - a for a, b in zip(alpha, alpha[1:])) <= 4
+    assert pointer._sunrise(96) is image

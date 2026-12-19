@@ -523,7 +523,13 @@ class Computer:
         return [hit[0] for hit in ranked], ungranted
 
     def find(
-        self, kind: str, query: str = "", limit: Any = DEFAULT_LIMIT, offset: Any = 0
+        self,
+        kind: str,
+        query: str = "",
+        limit: Any = DEFAULT_LIMIT,
+        offset: Any = 0,
+        *,
+        closest_matches: bool = True,
     ) -> Dict[str, Any]:
         """Search resources of one kind.
 
@@ -544,7 +550,7 @@ class Computer:
                 self.gate.require(highest)
         closest = False
         words = _meaningful_words(query)
-        if not found and not ungranted and len(words) > 1:
+        if closest_matches and not found and not ungranted and len(words) > 1:
             found, ungranted = self._closest(providers, kind, words)
             closest = bool(found)
         page = found[offset : offset + limit]

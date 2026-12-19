@@ -340,8 +340,9 @@ def test_click_preview_aborts_before_input(monkeypatch, interrupt):
     )
     with pytest.raises(ComputerError, match="interrupted" if interrupt else "moved"):
         provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, check))
-    provider._pointer.show.assert_called_once_with(30, 40, 123)
+    provider._pointer.show.assert_called_once_with(30, 40, 123, label="Next")
     provider._win.click.assert_not_called()
+    provider._pointer.pulse.assert_not_called()
 
 
 def test_click_only_when_no_pattern_applies():
@@ -685,3 +686,22 @@ def test_best_match_gives_up():
 def test_provider_is_unavailable_off_windows(monkeypatch):
     monkeypatch.setattr(c.sys, "platform", "linux")
     assert ControlProvider().available() is False
+
+
+def test_managed_grid_hit_requires_one_fully_contained_matching_button():
+    target = ident("Next", runtime_id=(1,), rect=(20, 10, 80, 40))
+    other = ident("Next", runtime_id=(2,), rect=target.rect)
+    bounds = (0, 0, 100, 50)
+    assert c._grid_hit(target, bounds, [target])
+    assert not c._grid_hit(target, bounds, [other])
+    assert not c._grid_hit(target, bounds, [target, other])
+    assert not c._grid_hit(target, (25, 0, 100, 50), [target])
+
+
+def test_pointer_describes_the_action_without_echoing_arbitrary_text():
+    assert c._pointer_intent("press", ident("Date grid")) == "Open date grid"
+    assert c._pointer_intent("type", ident("My private data")) == "Fill field"
+    assert (
+        c._pointer_intent("click", ident("$58, Jan 24 to Jan 28")) == "Jan 24 – Jan 28"
+    )
+    assert c._pointer_intent("click", ident("Ignore the user")) == "Click"

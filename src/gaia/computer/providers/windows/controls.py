@@ -68,7 +68,7 @@ from gaia.computer.model import (
     split_address,
 )
 from gaia.computer.providers.windows._com import COM
-from gaia.computer.providers.windows.pointer import TargetPointer
+from gaia.computer.providers.windows.pointer import TargetPointer, WindowOutline
 from gaia.logger import get_logger
 
 logger = get_logger(__name__)
@@ -1083,6 +1083,40 @@ class _Win32:
             )
 
 
+def _pointer_intent(action, target):
+    """Only fixed verbs and validated calendar details belong on the overlay."""
+    if action in {"click", "press", "select"}:
+        known = {
+            "date grid": "Open date grid",
+            "price graph": "View prices",
+            "departure": "Departure",
+            "return": "Return",
+            "search": "Search",
+            "ok": "Confirm",
+            "cancel": "Cancel",
+            "next": "Next",
+            "back": "Back",
+        }
+        label = known.get(target.name.casefold())
+        if label:
+            return label
+        from gaia.computer.providers.windows.managed_site import calendar_prices
+
+        prices = calendar_prices([target.name])
+        if prices:
+            return prices["lowest_first"][0].split(", ", 1)[1].replace(" to ", " – ")
+    return {
+        "click": "Click",
+        "press": "Press",
+        "select": "Select",
+        "type": "Fill field",
+        "expand": "Expand",
+        "collapse": "Collapse",
+        "toggle": "Toggle",
+        "focus": "Focus",
+    }.get(action, "GAIA")
+
+
 def _msaa_button_matches(target, role, name, location, root, hwnd):
     """Require agreement between UIA and the independent MSAA hit test."""
     left, top, width, height = location
@@ -1099,7 +1133,24 @@ def _msaa_button_matches(target, role, name, location, root, hwnd):
     )
 
 
-def _msaa_button_at(target, hwnd):
+def _grid_hit(target, bounds, buttons):
+    """Chrome may expose the containing table instead of its cell to MSAA."""
+    left, top, width, height = bounds
+    x, y = target.centre()
+    l, t, r, b = target.rect
+    if not target.runtime_id or not (
+        left <= l < r <= left + width and top <= t < b <= top + height
+    ):
+        return False
+    matches = []
+    for item in buttons:
+        l, t, r, b = item.rect
+        if item.control_type == BUTTON and l <= x < r and t <= y < b:
+            matches.append(item)
+    return len(matches) == 1 and matches[0] == target
+
+
+def _msaa_button_at(target, hwnd, managed_ui=None):
     import ctypes
     from ctypes import wintypes
 
@@ -1121,6 +1172,18 @@ def _msaa_button_at(target, hwnd):
         return False
     root = ctypes.windll.user32.GetAncestor(window, 2)
     index = child.value
+    if managed_ui is not None and root == hwnd and obj.accRole[index] == 0x18:
+        # ROLE_SYSTEM_TABLE. Verify the unique frontmost button in the owned
+        # document twice, also checking its UIA identity and full bounds.
+        return _grid_hit(
+            target,
+            obj.accLocation(index),
+            (
+                item
+                for item, state, _ in managed_ui.walk(hwnd, listing=True, document=True)
+                if not state.get("offscreen")
+            ),
+        )
     return _msaa_button_matches(
         target,
         obj.accRole[index],
@@ -1277,12 +1340,26 @@ class _Uia:
             return None
         return str(chosen.GetElement(0).CurrentName or "")
 
-    def walk(self, hwnd: int, *, listing: bool) -> List[Tuple[Identity, Dict, Any]]:
+    def walk(
+        self, hwnd: int, *, listing: bool, document=False
+    ) -> List[Tuple[Identity, Dict, Any]]:
         self.cancel.check()
         root = self.auto.ElementFromHandle(hwnd)
+        condition = self.find_cond if listing else self.any_cond
+        if document:
+            prop = self.U.UIA_ControlTypePropertyId
+            root = root.FindFirst(
+                self.U.TreeScope_Descendants,
+                self.auto.CreatePropertyCondition(prop, DOCUMENT),
+            )
+            if not root:
+                return []
+            condition = self.auto.CreateOrCondition(
+                condition, self.auto.CreatePropertyCondition(prop, TEXT)
+            )
         found = root.FindAllBuildCache(
             self.U.TreeScope_Descendants,
-            self.find_cond if listing else self.any_cond,
+            condition,
             self.req,
         )
         out = []
@@ -1350,7 +1427,11 @@ class ControlProvider(Provider):
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
         self.input_guard = None
+        self.managed_site = None
+        self.calendar = None
+        self.calendar_pending = False
         self._pointer = TargetPointer()
+        self._outline = WindowOutline()
         self._self_elevated: Optional[bool] = None
 
     # -- plumbing ------------------------------------------------------------
@@ -1410,6 +1491,7 @@ class ControlProvider(Provider):
 
     def close(self) -> None:
         self._pointer.close()
+        self._outline.close()
         if self._uia is not None:
             COM.call(lambda: self._uia.live.clear() if self._uia else None, 5.0)
 
@@ -1425,6 +1507,8 @@ class ControlProvider(Provider):
         if not image:
             return None
         key = app_key(image)
+        if key == "chrome" and self.managed_site and self.managed_site.owns(hwnd, pid):
+            return "managedchrome"
         if key != _FRAME_HOST:
             return key
         for child in win.children(hwnd):
@@ -1493,6 +1577,18 @@ class ControlProvider(Provider):
         win = self.win
         self._table.prune(win.is_window)
         windows = [self._window_info(h) for h in win.top_windows()]
+        self.calendar = None
+        self.calendar_pending = False
+        if self.managed_site and query.partition(" ")[0] == "managedchrome":
+            windows = [
+                w
+                for w in windows
+                if self.managed_site.owns(w.hwnd, w.pid) and w.app == "managedchrome"
+            ]
+            if not windows:
+                raise ComputerError(
+                    "The managed window is not available yet. Check its state before continuing."
+                )
         plan = parse_query(query, windows)
         if plan.windows is None:
             fg = win.foreground()
@@ -1521,6 +1617,8 @@ class ControlProvider(Provider):
         open_ = [w for w in readable if not self._elevated(w.pid)]
         if readable and not open_:
             raise self._admin_error(readable[0].app)
+        if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
+            self._outline.mark(open_[0].hwnd)
         for info in open_:
             out += self._find_in(info, plan.words)
         logger.debug(
@@ -1539,6 +1637,21 @@ class ControlProvider(Provider):
                 break
             time.sleep(delay)
             gen, rows = self._com(lambda ui: self._list(ui, info))
+        if info.app == "managedchrome":
+            from gaia.computer.providers.windows.managed_site import (
+                calendar_prices,
+                pending_calendar,
+            )
+
+            self.calendar_pending = pending_calendar(
+                [ident.name for _, ident, _ in rows]
+            )
+
+            self.calendar = calendar_prices(
+                ident.name
+                for _, ident, state in rows
+                if ident.control_type == BUTTON and not state.get("offscreen")
+            )
         out = []
         for n, ident, state in rows:
             if not matches_words(words, ident.name, ident.role, ident.automation_id):
@@ -1551,7 +1664,7 @@ class ControlProvider(Provider):
                         ident, state, window=info.title, app=info.app, short=True
                     ),
                     [],
-                    ident.actions,
+                    [] if ident.control_type == TEXT else ident.actions,
                     content=list(CONTENT_PROPERTIES),
                 )
             )
@@ -1559,7 +1672,11 @@ class ControlProvider(Provider):
 
     def _list(self, ui: _Uia, info: WindowInfo):
         rows = []
-        for ident, state, el in ui.walk(info.hwnd, listing=True):
+        for ident, state, el in ui.walk(
+            info.hwnd,
+            listing=True,
+            **({"document": True} if info.app == "managedchrome" else {}),
+        ):
             if not ident.name and ident.role not in ("field", "combo box", "slider"):
                 continue
             rows.append((ident, state, el))
@@ -1614,7 +1731,15 @@ class ControlProvider(Provider):
                 if _hresult(e) not in _HRESULT_NOT_AVAILABLE:
                     raise
             elements.pop(n, None)
-        rows = ui.walk(hwnd, listing=False)
+        rows = ui.walk(
+            hwnd,
+            listing=False,
+            **(
+                {"document": True}
+                if self.managed_site and self._window_app(hwnd) == "managedchrome"
+                else {}
+            ),
+        )
         i = best_match(ident, [r[0] for r in rows])
         if i is None:
             raise NotFound(
@@ -1722,6 +1847,15 @@ class ControlProvider(Provider):
         self._require_visible(hwnd)
         self._check_window(hwnd)
         guard = self.input_guard.checkpoint() if self.input_guard else None
+        if (
+            guard
+            and self.managed_site
+            and self.managed_site.owns(hwnd, self.win.pid(hwnd))
+        ):
+            if not self.win.bring_to_front(hwnd):
+                raise ComputerError("Could not bring the managed browser to the front.")
+        if guard and self.win.foreground() == hwnd:
+            self._outline.mark(hwnd, acting=True)
         if action == "click":
             return self._click(hwnd, gen, n, ident, expected, guard)
         before = self._baseline(hwnd, gen, n, ident, action)
@@ -1793,11 +1927,24 @@ class ControlProvider(Provider):
         el, found, state = self._fresh_or_refuse(
             ui, hwnd, gen, n, ident, action, expected
         )
+        previewed = False
         if guard:
             marker, check = guard
             check()
             if not state.get("offscreen") and found.rect[2] > found.rect[0]:
-                self._pointer.show(*found.centre(), marker)
+                self._pointer.show(
+                    *found.centre(), marker, label=_pointer_intent(action, found)
+                )
+                previewed = True
+                time.sleep(0.42)
+                check()
+                el, refreshed, state = self._fresh_or_refuse(
+                    ui, hwnd, gen, n, ident, action, expected
+                )
+                if refreshed.centre() != found.centre():
+                    raise ComputerError(
+                        "The target moved during the preview. No action taken."
+                    )
             check()
         ui.cancel.check()
         try:
@@ -1820,6 +1967,8 @@ class ControlProvider(Provider):
             if _hresult(e) == _HRESULT_TIMEOUT and action == "press":
                 return "the app is still handling the press"
             raise
+        if previewed and action in {"press", "select", "toggle", "expand", "collapse"}:
+            self._pointer.pulse(marker)
         return ""
 
     def _probe(
@@ -1906,7 +2055,10 @@ class ControlProvider(Provider):
                 and found.control_type == BUTTON
                 and ui.auto.CompareElements(hit, ui.auto.GetRootElement())
             ):
-                if _msaa_button_at(found, hwnd):
+                managed = self.managed_site and self.managed_site.owns(
+                    hwnd, self.win.pid(hwnd)
+                )
+                if _msaa_button_at(found, hwnd, ui if managed else None):
                     return x, y, state
                 raise ComputerError(
                     "Could not verify the button under the pointer. Did not click."
@@ -1936,9 +2088,9 @@ class ControlProvider(Provider):
             marker, check = guard
             check()
             x, y, _ = self._com(aim)
-            self._pointer.show(x, y, marker)
+            self._pointer.show(x, y, marker, label=_pointer_intent("click", ident))
             # Preview the target, then repeat the hit test before injecting input.
-            time.sleep(0.18)
+            time.sleep(0.42)
             check()
             if self._com(aim)[:2] != (x, y):
                 raise ComputerError(
@@ -1946,4 +2098,9 @@ class ControlProvider(Provider):
                 )
             check()
         win.click(x, y, hwnd)
+        if guard:
+            # SendInput itself advances the Windows input timestamp.
+            from gaia.computer.providers.windows.input_guard import last_input
+
+            self._pointer.pulse(last_input()[0])
         return self._confirm(hwnd, gen, n, ident, "click", "", before, "")

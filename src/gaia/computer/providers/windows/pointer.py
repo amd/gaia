@@ -3,6 +3,7 @@
 """A non-activating, click-through Windows target indicator for UI Automation."""
 
 import ctypes
+import math
 import threading
 import time
 from functools import lru_cache
@@ -14,13 +15,13 @@ from gaia.logger import get_logger
 logger = get_logger(__name__)
 
 
-def opacity(elapsed, remaining, animate):
+def opacity(elapsed, remaining, animate, ramp=0.12):
     """120 ms ease-in/out, with an instant handoff when motion is disabled."""
     if min(elapsed, remaining) <= 0:
         return 0
     if not animate:
         return 255
-    t = min(1, elapsed / 0.12, remaining / 0.12)
+    t = min(1, elapsed / ramp, remaining / ramp)
     return round(255 * t * t * (3 - 2 * t))
 
 
@@ -54,12 +55,14 @@ def _target_dpi(x, y):
     return horizontal.value
 
 
-@lru_cache(maxsize=1)
-def _artwork():
+@lru_cache(maxsize=3)
+def _artwork(label="GAIA"):
     from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
     # Rasterize the browser arrow and pill just once, at 4x resolution.
-    size = (_WIDTH * 4, _HEIGHT * 4)
+    font = ImageFont.truetype("seguisb.ttf", 46)
+    extra = max(0, math.ceil((font.getlength(label) - font.getlength("GAIA")) / 4))
+    size = ((_WIDTH + extra) * 4, _HEIGHT * 4)
 
     def pt(x, y):
         return (round((x + _MARGIN) * 4), round((y + _MARGIN) * 4))
@@ -78,7 +81,7 @@ def _artwork():
     ]
     arrow = Image.new("L", size)
     ImageDraw.Draw(arrow).polygon(points, fill=255)
-    pill = pt(15, 21) + pt(86, 47)
+    pill = pt(15, 21) + pt(86 + extra, 47)
     mask = Image.new("L", size)
     ImageDraw.Draw(mask).rounded_rectangle(pill, radius=52, fill=255)
     image = Image.new("RGBA", size)
@@ -99,8 +102,7 @@ def _artwork():
     draw.rounded_rectangle(
         pill, radius=52, fill=(18, 17, 15, 237), outline=(105, 87, 61, 240), width=4
     )
-    font = ImageFont.truetype("seguisb.ttf", 46)
-    draw.text(pt(46, 34), "GAIA", font=font, fill="#F5F2EB", anchor="lm")
+    draw.text(pt(46, 34), label, font=font, fill="#F5F2EB", anchor="lm")
     # Project each pixel onto the browser SVG's (4,3) -> (19,20) gradient.
     for y in range(12, 83):
         for x in range(14, 82):
@@ -128,18 +130,20 @@ def _eyes():
 
 
 @lru_cache(maxsize=4)
-def _base_image(dpi):
+def _base_image(dpi, label="GAIA"):
     from PIL import Image
 
-    return _artwork().resize(
-        (round(_WIDTH * dpi / 96), round(_HEIGHT * dpi / 96)), Image.Resampling.LANCZOS
+    art = _artwork(label)
+    return art.resize(
+        (round(art.width * dpi / 384), round(_HEIGHT * dpi / 96)),
+        Image.Resampling.LANCZOS,
     )
 
 
-def _frame(dpi, index):
+def _frame(dpi, index, label="GAIA"):
     from PIL import Image
 
-    image = _base_image(dpi).copy()
+    image = _base_image(dpi, label).copy()
     x, y = (index % 48) * 16, (index // 48) * 16
     side = round(16 * dpi / 96)
     mask = (
@@ -152,8 +156,60 @@ def _frame(dpi, index):
     return image
 
 
-def _bitmap(dpi, index):
-    image = _frame(dpi, index)
+def _glide(origin, destination, elapsed):
+    """Minimum-jerk motion with zero velocity and acceleration at each end."""
+    seconds = min(0.32, 0.12 + math.dist(origin, destination) / 7000)
+    u = max(0.0, min(1.0, elapsed / seconds))
+    blend = u**3 * (10 + u * (6 * u - 15))
+    return tuple(round(a + (b - a) * blend) for a, b in zip(origin, destination))
+
+
+_ORB_PAD = 34
+
+
+@lru_cache(maxsize=3)
+def _sunrise(dpi):
+    """A soft amber wash with no disc, rim or bright central hotspot."""
+    from PIL import Image, ImageFilter
+
+    radius = round(49 * dpi / 96)
+    side = 2 * radius + 1
+    mask = Image.new("L", (side, side))
+    falloff = [math.exp(-4.8 * ((x - radius) / radius) ** 2) for x in range(side)]
+    mask.putdata([round(60 * a * b) for a in falloff for b in falloff])
+    image = Image.new("RGBA", mask.size, (249, 158, 90))
+    image.putalpha(mask.filter(ImageFilter.GaussianBlur(max(1, radius / 12))))
+    return image
+
+
+def _pointer_size(dpi, label):
+    pad = round(_ORB_PAD * dpi / 96)
+    width, height = _base_image(dpi, label).size
+    return width + pad, height + pad
+
+
+def _pointer_image(dpi, frame, pulse, label="GAIA"):
+    from PIL import Image
+
+    pad = round(_ORB_PAD * dpi / 96)
+    image = Image.new("RGBA", _pointer_size(dpi, label))
+    x, y = _placement(0, 0, dpi)
+    glow = _sunrise(dpi)
+    if pulse is not None:
+        # A quiet swell, without a ring or an abrupt change of colour.
+        amount = math.sin(math.pi * pulse) ** 2
+        glow = glow.copy()
+        glow.putalpha(
+            glow.getchannel("A").point(lambda a: round(a * (1 + 0.55 * amount)))
+        )
+        span = round(glow.width * (1 + 0.07 * amount))
+        glow = glow.resize((span, span), Image.Resampling.BILINEAR)
+    image.alpha_composite(glow, (pad - x - glow.width // 2, pad - y - glow.height // 2))
+    image.alpha_composite(_frame(dpi, frame, label), (pad, pad))
+    return image
+
+
+def _image_bitmap(image):
     data = image.convert("RGBa").tobytes("raw", "BGRa")
     create = ctypes.windll.gdi32.CreateBitmap
     create.restype = ctypes.c_void_p
@@ -166,7 +222,8 @@ def _bitmap(dpi, index):
 class _Transition:
     """Fade from the last displayed frame if input arrives mid-entrance."""
 
-    def __init__(self, start, animate, duration=0.65):
+    def __init__(self, start, animate, duration=0.65, ramp=0.12):
+        self.ramp = ramp
         self.start = start
         self.end = start + duration
         self.animate = animate
@@ -190,7 +247,7 @@ class _Transition:
                 )
                 or None
             )
-        self.level = opacity(now - self.start, remaining, self.animate)
+        self.level = opacity(now - self.start, remaining, self.animate, self.ramp)
         return self.level
 
 
@@ -202,15 +259,20 @@ class TargetPointer:
         self._stop = threading.Event()
         self._target = None
         self._thread = None
+        self._pulse = None
 
-    def show(self, x, y, marker, *, duration=0.65):
-        self._target = (x, y, marker, time.monotonic(), duration)
+    def show(self, x, y, marker, *, duration=1.35, label="GAIA"):
+        self._target = (x, y, marker, time.monotonic(), duration, label)
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(
                 target=self._run, daemon=True, name="gaia-pointer"
             )
             self._thread.start()
         self._wake.set()
+
+    def pulse(self, marker):
+        """Called after dispatch, never during hit testing or a denied action."""
+        self._pulse = (self._target, marker, time.monotonic())
 
     def close(self):
         self._stop.set()
@@ -225,6 +287,7 @@ class TargetPointer:
             logger.exception("GAIA could not draw the desktop pointer")
 
     def _render(self):
+        import win32api
         import win32con as con
         import win32gui as gui
 
@@ -246,29 +309,55 @@ class TargetPointer:
         try:
             dc = gui.CreateCompatibleDC(0)
             index = None
+            previous_point = None
+            previous_marker = None
             while not self._stop.is_set():
                 self._wake.wait()
                 self._wake.clear()
                 if self._stop.is_set():
                     break
-                x, y, marker, start, duration = self._target
+                target = self._target
+                x, y, marker, start, duration, label = target
                 dpi = _target_dpi(x, y)
-                position = _placement(x, y, dpi)
-                dimensions = _base_image(dpi).size
+                pad = round(_ORB_PAD * dpi / 96)
+                dimensions = _pointer_size(dpi, label)
+                origin = (
+                    previous_point
+                    if previous_marker == marker
+                    else win32api.GetCursorPos()
+                )
+                destination = (x, y)
+                if not motion.value:
+                    origin = destination
                 transition = _Transition(start, motion.value, duration)
                 while not self._wake.is_set():
                     gui.PumpWaitingMessages()
-                    fade = transition.frame(time.monotonic(), last_input()[0] != marker)
+                    now = time.monotonic()
+                    pulse = None
+                    signal = self._pulse
+                    if signal and signal[0] is target:
+                        marker = signal[1]
+                        age = now - signal[2]
+                        if motion.value and 0 <= age < 0.32:
+                            pulse = age / 0.32
+                    fade = transition.frame(now, last_input()[0] != marker)
                     if fade is None:
                         gui.ShowWindow(hwnd, con.SW_HIDE)
                         break
+                    if transition.interrupted is None:
+                        previous_point = _glide(origin, destination, now - start)
+                        previous_marker = marker
+                    left, top = _placement(*previous_point, dpi)
+                    position = (left - pad, top - pad)
                     frame = 624 + (
                         int((time.monotonic() - start) * 40) % 76
                         if motion.value
                         else 20
                     )
-                    if (dpi, frame) != index:
-                        next_bitmap = _bitmap(dpi, frame)
+                    if (dpi, frame, pulse, label) != index:
+                        next_bitmap = _image_bitmap(
+                            _pointer_image(dpi, frame, pulse, label)
+                        )
                         try:
                             previous = gui.SelectObject(dc, next_bitmap)
                         except Exception:
@@ -278,7 +367,7 @@ class TargetPointer:
                             old = previous
                         else:
                             gui.DeleteObject(bitmap)
-                        bitmap, index = next_bitmap, (dpi, frame)
+                        bitmap, index = next_bitmap, (dpi, frame, pulse, label)
                     gui.UpdateLayeredWindow(
                         hwnd,
                         0,
@@ -291,7 +380,7 @@ class TargetPointer:
                         2,
                     )
                     gui.ShowWindow(hwnd, con.SW_SHOWNOACTIVATE)
-                    self._wake.wait(0.016)
+                    self._wake.wait(max(0, 1 / 60 - (time.monotonic() - now)))
         finally:
             gui.DestroyWindow(hwnd)
             if old:
@@ -300,3 +389,204 @@ class TargetPointer:
                 gui.DeleteObject(bitmap)
             if dc:
                 gui.DeleteDC(dc)
+
+
+def _visible_frame(hwnd):
+    """DWM excludes the invisible resize gutters included in GetWindowRect."""
+    from ctypes import wintypes
+    import win32gui
+
+    rect = wintypes.RECT()
+    status = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+        wintypes.HWND(hwnd), 9, ctypes.byref(rect), ctypes.sizeof(rect)
+    )
+    if status == 0 and rect.right > rect.left and rect.bottom > rect.top:
+        return rect.left, rect.top, rect.right, rect.bottom
+    return win32gui.GetWindowRect(hwnd)
+
+
+def _edge_boxes(size, dpi):
+    """Only the four narrow edges own pixels, including space for the pill."""
+    width, height = size
+    top = min(height // 2, round(30 * dpi / 96))
+    edge = min(width // 3, height // 3, round(10 * dpi / 96))
+    return (
+        (0, 0, width, top),
+        (0, height - edge, width, height),
+        (0, top, edge, height - edge),
+        (width - edge, top, width, height - edge),
+    )
+
+
+def _edge_image(size, dpi, box):
+    from PIL import Image, ImageDraw
+
+    width, height = size
+    scale = dpi / 96
+    x, y, right, bottom = box
+    image = Image.new("RGBA", (right - x, bottom - y))
+    draw = ImageDraw.Draw(image)
+    colors = ("#FFF9EC", "#F8D286", "#E5B567", "#C89446", "#69573D")
+    for inset, color in enumerate(colors):
+        d = round(inset * scale)
+        draw.rounded_rectangle(
+            (d - x, d - y, width - 1 - d - x, height - 1 - d - y),
+            radius=max(0, round(9 * scale) - d),
+            outline=color,
+            width=max(1, round((inset + 1) * scale) - d),
+        )
+    if not y and width >= round(140 * scale):
+        badge = _frame(dpi, 644).crop(
+            tuple(round(v * scale) for v in (29, 35, 101, 62))
+        )
+        mask = Image.new("L", badge.size)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, badge.width - 1, badge.height - 1),
+            radius=badge.height // 2,
+            fill=255,
+        )
+        badge.putalpha(mask)
+        image.alpha_composite(badge, ((width - badge.width) // 2, round(2 * scale)))
+    return image
+
+
+class _Edge:
+    def __init__(self, gui, style, popup):
+        self.gui = gui
+        self.hwnd = gui.CreateWindowEx(
+            style, "STATIC", "", popup, 0, 0, 1, 1, 0, 0, 0, None
+        )
+        self.dc = gui.CreateCompatibleDC(0)
+        self.old = self.bitmap = None
+
+    def prepare(self, size, dpi, box):
+        image = _edge_image(size, dpi, box)
+        self.size = image.size
+        self.dx, self.dy = box[:2]
+        handle = _image_bitmap(image)
+        try:
+            previous = self.gui.SelectObject(self.dc, handle)
+        except Exception:
+            self.gui.DeleteObject(handle)
+            raise
+        if self.bitmap is None:
+            self.old = previous
+        else:
+            self.gui.DeleteObject(self.bitmap)
+        self.bitmap = handle
+
+    def draw(self, x, y, alpha):
+        self.gui.UpdateLayeredWindow(
+            self.hwnd,
+            0,
+            (x + self.dx, y + self.dy),
+            self.size,
+            self.dc,
+            (0, 0),
+            0,
+            (0, 0, alpha, 1),
+            2,
+        )
+        if not self.gui.IsWindowVisible(self.hwnd):
+            self.gui.ShowWindow(self.hwnd, 4)  # SW_SHOWNOACTIVATE
+
+    def close(self):
+        self.gui.DestroyWindow(self.hwnd)
+        if self.old:
+            self.gui.SelectObject(self.dc, self.old)
+        if self.bitmap:
+            self.gui.DeleteObject(self.bitmap)
+        self.gui.DeleteDC(self.dc)
+
+
+class WindowOutline(TargetPointer):
+    """Show only the foreground target. Renew reads without restarting the fade."""
+
+    def mark(self, hwnd, acting=False):
+        marker, idle = last_input()
+        if idle < 0.35:
+            return
+        self.show(hwnd, acting, marker, duration=2.6)
+
+    def _render(self):
+        import win32con as con
+        import win32gui as gui
+
+        user = ctypes.windll.user32
+        user.SetThreadDpiAwarenessContext(ctypes.c_void_p(-4))
+        motion = ctypes.c_int()
+        user.SystemParametersInfoW(0x1042, 0, ctypes.byref(motion), 0)
+        style = (
+            con.WS_EX_LAYERED
+            | con.WS_EX_TRANSPARENT
+            | con.WS_EX_TOOLWINDOW
+            | con.WS_EX_TOPMOST
+            | 0x08000000
+        )
+        edges = []
+
+        def hide():
+            for edge in edges:
+                gui.ShowWindow(edge.hwnd, con.SW_HIDE)
+
+        key = transition = None
+        try:
+            for _ in range(4):
+                edges.append(_Edge(gui, style, con.WS_POPUP))
+            while not self._stop.is_set():
+                self._wake.wait()
+                self._wake.clear()
+                if self._stop.is_set():
+                    break
+                target, acting, marker, start, duration, _ = self._target
+                if gui.GetForegroundWindow() != target or not gui.IsWindow(target):
+                    hide()
+                    transition = None
+                    continue
+                rect = _visible_frame(target)
+                x, y, right, bottom = rect
+                size = (right - x, bottom - y)
+                if min(size) < 64 or size[0] * size[1] > 17000000:
+                    hide()
+                    transition = None
+                    continue
+                dpi = user.GetDpiForWindow(target) or 96
+                if key != (size, dpi):
+                    for edge, box in zip(edges, _edge_boxes(size, dpi)):
+                        edge.prepare(size, dpi, box)
+                    key = (size, dpi)
+                if transition is None or transition.interrupted is not None:
+                    transition = _Transition(
+                        time.monotonic(), motion.value, duration, ramp=0.28
+                    )
+                else:
+                    transition.end = start + duration
+                previous_alpha = None
+                while not self._wake.is_set():
+                    gui.PumpWaitingMessages()
+                    if (
+                        gui.GetForegroundWindow() != target
+                        or not gui.IsWindow(target)
+                        or _visible_frame(target) != rect
+                    ):
+                        break
+                    now = time.monotonic()
+                    fade = transition.frame(now, last_input()[0] != marker)
+                    if fade is None:
+                        break
+                    alpha = fade
+                    if previous_alpha != alpha:
+                        for edge in edges:
+                            edge.draw(x, y, alpha)
+                        previous_alpha = alpha
+                    self._wake.wait(
+                        0.06
+                        if alpha == 255 and transition.end - now > 0.34
+                        else max(0, 1 / 60 - (time.monotonic() - now))
+                    )
+                if not self._wake.is_set():
+                    hide()
+                    transition = None
+        finally:
+            for edge in edges:
+                edge.close()

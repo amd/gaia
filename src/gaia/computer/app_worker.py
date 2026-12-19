@@ -7,8 +7,9 @@ import os
 import re
 import secrets
 import sys
+import time
 
-from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.errors import ComputerError, NotFound, Refused
 from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
@@ -23,6 +24,17 @@ class AppSession:
         self.pc = computer
         self.apps = set()
         self.listed = {}
+        self.site = None
+        if (
+            sys.platform == "win32"
+            and not simulated()
+            and os.getenv("GAIA_MANAGED_SITE_URL")
+        ):
+            from gaia.computer.providers.windows.managed_site import ManagedSite
+
+            self.site = ManagedSite(os.environ["GAIA_MANAGED_SITE_URL"])
+            self.controls = self.pc._providers_for("control")[0]
+            self.controls.managed_site = self.site
 
     def dispatch(self, request, approval):
         op = request.get("operation")
@@ -31,6 +43,23 @@ class AppSession:
         if not isinstance(query, str) or type(offset) is not int or offset < 0:
             raise Refused("Expected a search string and a nonnegative offset.")
         address = request.get("app", "")
+        if self.site and op == "open" and query.casefold() == "managed chrome":
+            self.site.open(self.controls.win)
+            self.apps.add("app:managedchrome")
+            return {"confirmed": True, "app": "app:managedchrome"}
+        if (
+            self.site
+            and isinstance(address, str)
+            and address.casefold().replace(" ", "")
+            in {
+                "managedchrome",
+                "chrome",
+                "googlechrome",
+                "app:chrome",
+                "app:managedchrome",
+            }
+        ):
+            address = "app:managedchrome"
         if op == "open" or (
             op == "controls"
             and isinstance(address, str)
@@ -63,9 +92,19 @@ class AppSession:
             return page
         if not isinstance(address, str) or not re.fullmatch(r"app:[\w.+-]+", address):
             raise Refused("Use an exact app address from find.")
+        if self.site and address == "app:managedchrome" and address not in self.apps:
+            raise Refused(
+                "No managed window in this chat. Open Managed Chrome here before reading it."
+            )
         if address not in self.apps:
             raise Refused("Search for this app first with find.")
-        owner = self.pc.app_for(address)
+        owner = (
+            "managedchrome"
+            if self.site and address == "app:managedchrome"
+            else self.pc.app_for(address)
+        )
+        if self.site and owner == "chrome":
+            raise Refused("Personal Chrome windows are unavailable in managed mode.")
         if not owner:
             raise Refused("The selected app is unavailable. Find it again.")
         if op == "launch":
@@ -75,7 +114,49 @@ class AppSession:
         try:
             if op == "controls":
                 term = query if simulated() else f"{owner} {query}"
-                page = self.pc.find("control", term, offset=offset)
+                managed = owner == "managedchrome"
+                # Retry only reads while a newly opened document is populating.
+                deadline = time.monotonic() + (2.5 if managed and not offset else 0)
+                while True:
+                    try:
+                        page = self.pc.find(
+                            "control",
+                            term,
+                            offset=offset,
+                            limit=25 if managed else 10,
+                            closest_matches=not managed,
+                        )
+                    except NotFound:
+                        if time.monotonic() >= deadline:
+                            raise
+                    else:
+                        if managed and self.controls.calendar_pending:
+                            if time.monotonic() < deadline:
+                                time.sleep(0.45)
+                                continue
+                            return {
+                                "app": address,
+                                "results": [],
+                                "status": "loading",
+                                "note": "The calendar is open but prices have not loaded. Stop here and report that prices are unavailable. Do not infer prices from placeholders or flight cards.",
+                            }
+                        if (
+                            managed
+                            and self.controls.calendar
+                            and not offset
+                            and "not_granted" not in page
+                        ):
+                            page["calendar"] = self.controls.calendar
+                            if len(page["results"]) > 5:
+                                page["results"] = []
+                                page.pop("more", None)
+                                page["note"] = (
+                                    "Showing the visible calendar instead of a long control list. Narrow the query for a specific control."
+                                )
+                            break
+                        if page["results"] or time.monotonic() >= deadline:
+                            break
+                    time.sleep(0.15)
                 page["app"] = address
                 if "not_granted" in page:
                     raise Refused(
@@ -91,7 +172,13 @@ class AppSession:
                     label = " ".join(row.get("name", "").split())[:64]
                     ref = f"{label} [{secrets.token_hex(6)}]"
                     actions = row.get("actions", [])
-                    if tier == TIER_VIEW:
+                    if owner == "managedchrome":
+                        actions = row["actions"] = [
+                            a
+                            for a in actions
+                            if a in {"press", "select", "click", "expand", "toggle"}
+                        ]
+                    elif tier == TIER_VIEW:
                         actions = row["actions"] = []
                     elif tier == TIER_CLICK:
                         actions = row["actions"] = [a for a in actions if a != "type"]
@@ -102,6 +189,15 @@ class AppSession:
                     )
                     self.listed[ref] = (address, owner, actions, raw, state)
                     row["address"] = ref
+                    if managed:
+                        # The app and window are constant. Avoid feeding the same title,
+                        # control metadata and display label back once per grid cell.
+                        props = row.get("properties", {})
+                        row.clear()
+                        row.update(address=ref, actions=actions)
+                        for key in ("value", "selected", "checked", "expanded"):
+                            if key in props:
+                                row[key] = props[key]
                 if len(self.listed) > 1024:
                     self.listed = dict(list(self.listed.items())[-512:])
                 return page
