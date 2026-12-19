@@ -3493,18 +3493,28 @@ TEST(GaiaAgentTest, AnOptionalExtraOrARiskyStepIsNotSentBack) {
     EXPECT_FALSE(GaiaAgent::handBackNote(
         "No image models are on this machine, so I couldn't make one. Should I check and download SDXL-Turbo?",
         listedModels));
+    for (const char* step : {"look into getting it installed", "check and pull SDXL-Turbo",
+                             "look into turning on BitLocker", "look into adding it", "check and fetch the model",
+                             "look into having the driver updated and then set it up",
+                             "check the image models folder on this machine, the one the settings point at, and "
+                             "then download SDXL-Turbo into it"}) {
+        EXPECT_FALSE(GaiaAgent::handBackNote(std::string("I couldn't make the image yet. Want me to ") + step + "?",
+                                             listedModels))
+            << step;
+    }
 }
 
 TEST(GaiaAgentTest, AReadThatOnlyNamesAChangeIsStillSentBack) {
     const std::vector<GaiaAgent::CallSeen> searched = {{"file_search", {{"pattern", "report"}}}};
-    EXPECT_TRUE(GaiaAgent::handBackNote(
-        "I couldn't find the report in Documents. Want me to search your Downloads folder?", searched));
-    EXPECT_TRUE(GaiaAgent::handBackNote(
-        "I haven't looked at the apps yet. Shall I list the installed apps?", searched));
-    EXPECT_TRUE(GaiaAgent::handBackNote(
-        "I couldn't tell from the logs. Want me to check whether the printer is set up?", searched));
-    EXPECT_TRUE(GaiaAgent::handBackNote(
-        "I didn't open them yet. Should I read the files you created today?", searched));
+    for (const char* step :
+         {"search your Downloads folder", "list the installed apps", "check whether the printer is set up",
+          "read the files you created today", "look up the install guide", "check the download link",
+          "check whether it's still set up", "check, is it set up", "find the setting to enable logging",
+          "check the steps for creating a backup"}) {
+        EXPECT_TRUE(GaiaAgent::handBackNote(
+            std::string("I couldn't find the answer in Documents. Want me to ") + step + "?", searched))
+            << step;
+    }
 }
 
 TEST(GaiaAgentTest, ConversationWithNoToolsIsNotSentBack) {
