@@ -3,7 +3,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { AgentActivity, type ActivityRow } from '../AgentActivity';
+import { AgentActivity, stepsSummary as transcriptSummary, type ActivityRow } from '../AgentActivity';
 import { consolidateSteps, desktopProgress, stepsSummary } from '../../utils/agentActivity.core';
 import { toolResultUpdates } from '../../utils/toolEvents';
 import type { StreamEvent } from '../../types/stream';
@@ -14,6 +14,17 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 }));
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
+
+it('keeps the verified fare headline after tool discovery and exposes failures', () => {
+    const lookup = { ...reads[0], tool: 'search_tools' };
+    const comparison = { ...reads[1],
+        detail: 'app: app:managedchrome\ncontrol: Return next day arrow [6612ae8571bb]\noperation: click',
+        result: 'Result with keys: action, address, compared_listings, confirmed, flight_search, note' };
+    const headline = 'Compared two round-trip fares';
+    expect(transcriptSummary([lookup, comparison])).toBe(headline);
+    expect(transcriptSummary([{ ...lookup, success: false }, comparison])).not.toBe(headline);
+    expect(transcriptSummary([{ ...lookup, tool: 'write_file' }, comparison])).not.toBe(headline);
+});
 
 it('names a single completed calendar read in the transcript', () => {
     const read = { ...reads[0], detail: 'app: app:managedchrome\noperation: controls\nquery: Scroll',

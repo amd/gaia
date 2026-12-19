@@ -723,8 +723,15 @@ const SUMMARY_KINDS = 3;
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered = false): string {
-    if (rows.some(row => row.tool === 'pc_app') && rows.every(row => row.type === 'thinking' || row.tool === 'pc_app'))
-        return desktopSummary(rows, t);
+    if (rows.some(row => row.tool === 'pc_app')) {
+        // Successful tool discovery is setup. Keep it in the expanded trace
+        // without replacing the desktop task headline with raw action counts.
+        const desktop = rows.filter(row => !(row.type === 'tool' && row.tool === 'search_tools'
+            && row.success === true && !row.active && !row.skipped && !row.declined
+            && !row.refused && !row.timedOut && !row.autoDeclined));
+        if (desktop.every(row => row.type === 'thinking' || row.tool === 'pc_app'))
+            return desktopSummary(desktop, t);
+    }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => summaryIn(rows, sayIn, answered));
 }
