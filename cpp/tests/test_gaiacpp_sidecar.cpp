@@ -6777,6 +6777,12 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     json chat = {{"session_id", "desktop-grid"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true}};
     chat["turns"] = json::array({json::array({
         {{"role", "user"}, {"content", "Open Google Flights in Chrome and compare flexible round trips from Boston to Miami."}},
+        {{"role", "assistant"}, {"tool_calls", json::array({{
+            {"id", "old-click"}, {"type", "function"}, {"function", {
+                {"name", "pc_app"}, {"arguments", R"({"operation":"click","control":"Date grid [111122223333]"})"}}}
+        }})}},
+        {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "old-click"},
+         {"content", R"({"address":"Date grid [111122223333]","results":[{"address":"Scroll right [abcdabcdabcd]"}],"note":"Fare [123456abcdef]"})"}},
         {{"role", "assistant"}, {"content", "Found."}}})});
     mock().pushResponse(answerReply("Checked."));
     Turn dates(port_, queryBody("desktop-dates", "Apply those dates and check whether the $58 fare is still available.", chat));
@@ -6786,8 +6792,20 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     Turn shift(port_, queryBody("desktop-shift", "Could I save anything if I left a little later? Move the departure dates one step to the right in the grid and compare with the $58 fares. Don't select or book.", chat));
     ASSERT_TRUE(shift.waitDone()) << shift.describe();
     const auto shiftPrompt = modelRequests().back().dump();
+    EXPECT_EQ(shiftPrompt.find("111122223333"), std::string::npos);
+    EXPECT_EQ(shiftPrompt.find("abcdabcdabcd"), std::string::npos);
+    EXPECT_NE(shiftPrompt.find("Scroll right"), std::string::npos);
+    EXPECT_NE(shiftPrompt.find("Fare [123456abcdef]"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_NE(shiftPrompt.find("Never use references from an earlier turn"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
+    for (const auto* prompt : {"In Google Flights in Chrome, move my return one day earlier using the arrow. How much now? No booking.",
+                               "Move my return a day earlier."}) {
+        mock().pushResponse(answerReply("Moved."));
+        Turn earlier(port_, queryBody("desktop-earlier", prompt, chat));
+        ASSERT_TRUE(earlier.waitDone()) << earlier.describe();
+        EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    }
     mock().pushResponse(answerReply("Read only."));
     Turn readOnly(port_, queryBody("desktop-readonly", "Check the departure dates. Don't move the grid or click.", chat));
     ASSERT_TRUE(readOnly.waitDone()) << readOnly.describe();

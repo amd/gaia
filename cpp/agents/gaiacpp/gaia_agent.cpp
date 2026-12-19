@@ -2325,7 +2325,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex flights(R"(\bgoogle flights\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|click)\b)");
+    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|click|move|shift|scroll)\b)");
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
     static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more))\b)");
@@ -2340,9 +2340,8 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     if (request.size() > 180) return false;
     // A short continuation can refer to the grid without naming Chrome again.
     // Scope it to the immediately preceding exchange, never the whole session.
-    static const std::regex fareContext(R"(\b(date grid|departures?|return flight|fares?|those dates|these dates)\b)");
-    static const std::regex navigate(R"(\b(move|shift|scroll)\b)");
-    if ((std::regex_search(text, flightAction) || std::regex_search(text, navigate)) &&
+    static const std::regex fareContext(R"(\b(date grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates)\b)");
+    if (std::regex_search(text, flightAction) &&
         std::regex_search(text, fareContext) &&
         !mixedFlightTask()) {
         for (auto it = history.rbegin(); it != history.rend(); ++it) {

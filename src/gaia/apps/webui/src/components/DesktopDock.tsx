@@ -19,9 +19,10 @@ export function DesktopDock({ running, waiting, steps, stop, stopping }: {
     const [visible, setVisible] = useState(false);
     const dialog = useRef<HTMLDialogElement>(null);
     const dock = window.gaiaAPI?.computerUse?.dock;
-    const latest = running && dock ? [...steps].reverse().find(s => s.type === 'tool') : undefined;
+    const recent = running && dock ? steps.filter(s => s.type === 'tool').slice(-2) : [];
+    const latest = recent[recent.length - 1];
     const step = latest?.tool === 'pc_app' ? latest : undefined;
-    const status = step && desktopProgress([step], waiting, t);
+    const status = step && desktopProgress(recent[0]?.tool === 'pc_app' ? recent : [step], waiting, t);
     const active = !!step && !expanded && !waiting && !stopping &&
         desktopOperation(step.detail) !== '_find' && (step.active || step.success === true);
 

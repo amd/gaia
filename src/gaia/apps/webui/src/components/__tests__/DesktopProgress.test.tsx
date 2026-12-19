@@ -90,3 +90,38 @@ it('distinguishes live flight work and waiting from completed price comparisons'
         expect(desktopProgress([row], true)?.label).toBe('Waiting for your permission');
     }
 });
+
+it('summarizes the fallback date change from saved steps without implying a verified price', () => {
+    const rows = [
+        'operation: open\nquery: Google Flights\nvalue: SEA to LAS 2027-02-12 2027-02-17',
+        'app: app:managedchrome\noperation: controls\nquery: flight_search',
+        'app: app:managedchrome\noperation: controls\nquery: Date grid',
+        'app: app:managedchrome\ncontrol: Date grid [123456789abc]\noperation: click',
+        'app: app:managedchrome\ncontrol: Cancel [23456789abcd]\noperation: click',
+        'app: app:managedchrome\noperation: controls\nquery: arrow',
+        'app: app:managedchrome\ncontrol: Departure next day arrow [3456789abcde]\noperation: click',
+    ].map((detail, i) => ({ ...reads[i], detail }));
+    expect(stepsSummary(rows)).toBe('Changed departure date');
+    expect(stepsSummary(consolidateSteps(rows, false))).toBe('Changed departure date');
+    expect(stepsSummary(rows.slice(0, 5))).toBe('Closed the date grid');
+    expect(stepsSummary([rows[4]])).toBe('Clicked control');
+    const afterNarration = { ...rows[4], result: 'Result with keys: action, address, confirmed, flight_search, note' };
+    expect(stepsSummary([afterNarration, ...rows.slice(5)])).toBe('Changed departure date');
+    expect(desktopProgress([rows[3], { ...rows[4], active: true }], false)?.label).toBe('Closing the date grid');
+    expect(desktopProgress([{ ...rows[5], active: true }], false)?.label).toBe('Finding date arrows');
+    expect(stepsSummary([...rows, { ...rows[6], success: false }])).toContain('failed');
+    expect(stepsSummary([...reads.slice(0, 1), rows[6]])).toContain('Inspected controls');
+});
+
+it.each([
+    ['Departure', 'previous', 'Moving departure earlier'],
+    ['Departure', 'next', 'Moving departure later'],
+    ['Return', 'previous', 'Moving return earlier'],
+    ['Return', 'next', 'Moving return later'],
+])('names the direction of a %s %s click in the dock', (field, direction, label) => {
+    const args = { operation: 'click', app: 'app:managedchrome', control: field + ' ' + direction + ' day arrow [3456789abcde]' };
+    const step = { ...reads[0], detail: JSON.stringify(args) };
+    expect(desktopProgress([{ ...step, active: true }], false)?.label).toBe(label);
+    expect(stepsSummary([step])).toBe('Changed ' + field.toLowerCase() + ' date');
+    expect(stepsSummary([{ ...step, detail: JSON.stringify({ ...args, app: 'app:slack' }) }])).toBe('Clicked control');
+});

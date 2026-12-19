@@ -62,7 +62,9 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     if (step.desktopObservation === 'pending') return 'activity.flightPending';
     const result = step.result ?? '';
     const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
-    const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result);
+    // A narration can split the grid and Cancel into separate activity groups.
+    const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result)
+        || /^Result with keys: (?:\w+, )*flight_search(?:, |$)/.test(result);
     if (args.operation === 'controls') {
         // A pending grid returns navigation controls while prices populate.
         // Keep those reads with the grid, including in restored chats.
@@ -70,10 +72,23 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
             && /^(?:calendar|date grid|scroll(?: right| left| up| down)?)$/i.test(args.query)) return previous;
         if (grid || /"calendar"\s*:/.test(result) || (typeof args.query === 'string'
             && /^[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(args.query))) return 'activity.flightGrid';
-        if (args.query === 'Date grid' || search) return 'activity.flightCheck';
+        if (typeof args.query === 'string'
+            && /^(?:(?:Departure|Return) )?(?:(?:next|previous) day )?arrows?$/i.test(args.query))
+            return step.active ? 'activity.flightArrows' : 'activity.flightCheck';
+        if (args.query === 'Date grid' || args.query === 'flight_search' || search) return 'activity.flightCheck';
     }
     if (args.operation !== 'click' || typeof args.control !== 'string') return;
     const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
+    const arrow = /^(Departure|Return) (previous|next) day arrow$/.exec(control);
+    if (arrow) {
+        const earlier = arrow[2] === 'previous';
+        if (arrow[1] === 'Departure') return !step.active ? 'activity.flightDepartureChanged'
+            : earlier ? 'activity.flightEarlierDeparture' : 'activity.flightLaterDeparture';
+        return !step.active ? 'activity.flightReturnChanged'
+            : earlier ? 'activity.flightEarlierReturn' : 'activity.flightLaterReturn';
+    }
+    if (control === 'Cancel' && (search || previous === 'activity.flightGrid' || previous === 'activity.flightPending'))
+        return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
         && (grid || previous === 'activity.flightGrid' || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
     if (/^[$€£][\d,]+, (?:\w+ price, )?[A-Z][a-z]{2} \d{1,2} to [A-Z][a-z]{2} \d{1,2}$/.test(control))
@@ -91,7 +106,12 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (urgent) return { label: toolRowText(last, t), urgent };
     const op = desktopOperation(last.detail);
     if (op === '_find') return { label: t('activity.desktopFind'), urgent };
-    const context = flightSummary(last);
+    const prior = calls[calls.length - 2];
+    const context = flightSummary(last, prior?.success === true ? flightSummary(prior) : undefined);
+    if (last.active && context && (context === 'activity.flightArrows' || context === 'activity.flightClosing'
+        || context === 'activity.flightEarlierDeparture' || context === 'activity.flightLaterDeparture'
+        || context === 'activity.flightEarlierReturn' || context === 'activity.flightLaterReturn'))
+        return { label: t(context), urgent };
     if (last.active && context === 'activity.flightOpen') return { label: t('activity.flightOpening'), urgent };
     if (last.active && context === 'activity.flightCheck') return { label: t('activity.flightChecking'), urgent };
     if (last.active && context === 'activity.flightGrid') return { label: t('activity.flightReading'), urgent };
@@ -559,9 +579,13 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     // if anything failed, was interrupted or came from an unrelated operation.
     if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
         && !r.active && r.success === true && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined))) {
-        const labels = rows.filter(r => r.type === 'tool').map(row => flightSummary(row));
-        const last = labels[labels.length - 1];
-        if (last && labels.every(Boolean)) return t(last);
+        let last: MessageKey | undefined;
+        for (const row of rows) {
+            if (row.type !== 'tool') continue;
+            last = flightSummary(row, last);
+            if (!last) break;
+        }
+        if (last) return t(last);
     }
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.
