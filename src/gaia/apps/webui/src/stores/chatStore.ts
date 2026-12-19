@@ -8,7 +8,8 @@ import { create } from 'zustand';
 import * as api from '../services/api';
 import type { ActiveRuns, AwaitingUser, Session, Message, Document, AgentStep, SystemStatus, AgentInfo, RenderCardData, PermissionMode, ProviderId, FoundItem } from '../types';
 import { applyTheme, resolveTheme, syncTitleBar, type ThemePreference } from '../utils/theme';
-import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, isHexColor, type CustomColors, type PaletteId } from '../utils/palette';
+import { DEFAULT_CUSTOM, PALETTE_IDS, applyPalette, customThemeIdOf, isCustomThemeSelection, isHexColor, resolveCustomThemeVariant, type CustomColors, type PaletteId } from '../utils/palette';
+import { useThemeStore } from './themeStore';
 import { log } from '../utils/logger';
 import { MOBILE_MAX_PX } from '../utils/constants';
 import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
@@ -82,7 +83,16 @@ function readThemePreference(): ThemePreference {
 /** The saved palette; anything unrecognised reads as the default look. */
 export function readPalette(): PaletteId {
     const v = readPref('gaia-chat-palette', 'default');
-    return (PALETTE_IDS.has(v) ? v : 'default') as PaletteId;
+    if (PALETTE_IDS.has(v) || isCustomThemeSelection(v)) return v as PaletteId;
+    return 'default';
+}
+
+function applyActivePalette(palette: PaletteId, custom: CustomColors, theme: 'light' | 'dark'): void {
+    const activeId = customThemeIdOf(palette);
+    const resolved = activeId
+        ? resolveCustomThemeVariant(useThemeStore.getState().themes, activeId, theme)
+        : null;
+    applyPalette(palette, custom, theme, resolved);
 }
 
 /** The saved custom colors, or the starting pair when none or a broken value is saved. */
@@ -829,14 +839,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         writePref('gaia-chat-theme', pref);
         const theme = resolveTheme(pref);
         applyTheme(theme);
-        applyPalette(get().palette, get().customColors, theme);
+        applyActivePalette(get().palette, get().customColors, theme);
         set({ themePreference: pref, theme });
     },
     syncSystemTheme: () => {
         if (get().themePreference !== 'system') return;
         const theme = resolveTheme('system');
         applyTheme(theme);
-        applyPalette(get().palette, get().customColors, theme);
+        applyActivePalette(get().palette, get().customColors, theme);
         set({ theme });
     },
     locale: readLocale(),
@@ -850,12 +860,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     customColors: readCustomColors(),
     setPalette: (palette) => {
         writePref('gaia-chat-palette', palette);
-        applyPalette(palette, get().customColors, get().theme);
+        applyActivePalette(palette, get().customColors, get().theme);
         set({ palette });
     },
     setCustomColors: (colors) => {
         writePref('gaia-chat-custom-colors', JSON.stringify(colors));
-        applyPalette('custom', colors, get().theme);
+        applyActivePalette('custom', colors, get().theme);
         writePref('gaia-chat-palette', 'custom');
         set({ customColors: colors, palette: 'custom' });
     },

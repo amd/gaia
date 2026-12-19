@@ -107,6 +107,7 @@ from .routers import skills as skills_router_mod
 from .routers import speech as speech_router_mod
 from .routers import spending as spending_router_mod
 from .routers import system as system_router_mod
+from .routers import themes as themes_router_mod
 from .routers import tunnel as tunnel_router_mod
 from .routers import usage as usage_router_mod
 from .routers import whats_new as whats_new_router_mod
@@ -836,6 +837,7 @@ def create_app(
     app.include_router(spending_router_mod.router)
     app.include_router(usage_router_mod.router)
     app.include_router(skills_router_mod.router)
+    app.include_router(themes_router_mod.router)
     app.include_router(hub_router_mod.router)
     app.include_router(images_router_mod.router)
     app.include_router(agents_router_mod.router)

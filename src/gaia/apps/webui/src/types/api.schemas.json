@@ -4006,6 +4006,74 @@
     "title": "CustomModelVariant",
     "type": "object"
   },
+  "CustomThemeEntry": {
+    "additionalProperties": true,
+    "description": "One valid custom theme discovered under ``~/.gaia/themes/``.",
+    "properties": {
+      "description": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Description"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "mode": {
+        "enum": [
+          "light",
+          "dark"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "seeds": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Seeds",
+        "type": "object"
+      },
+      "swatch": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Swatch",
+        "type": "array"
+      },
+      "wallpapers": {
+        "$ref": "#/components/schemas/ThemeWallpapers"
+      },
+      "warnings": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Warnings",
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "label",
+      "mode",
+      "seeds",
+      "swatch",
+      "wallpapers",
+      "warnings"
+    ],
+    "title": "CustomThemeEntry",
+    "type": "object"
+  },
   "DefaultPermissionModeResponse": {
     "additionalProperties": true,
     "description": "The mode new chats start in.",
@@ -18433,6 +18501,317 @@
       "history"
     ],
     "title": "TemperatureUsage",
+    "type": "object"
+  },
+  "ThemeLinkAddRequest": {
+    "properties": {
+      "force": {
+        "default": false,
+        "title": "Force",
+        "type": "boolean"
+      },
+      "ids": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Ids"
+      },
+      "pin": {
+        "title": "Pin",
+        "type": "string"
+      },
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url",
+      "pin"
+    ],
+    "title": "ThemeLinkAddRequest",
+    "type": "object"
+  },
+  "ThemeLinkAddResponse": {
+    "additionalProperties": true,
+    "description": "Result of ``POST /api/themes/link/add``.",
+    "properties": {
+      "added": {
+        "items": {
+          "$ref": "#/components/schemas/ThemeLinkAdded"
+        },
+        "title": "Added",
+        "type": "array"
+      },
+      "failed": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Failed",
+        "type": "object"
+      }
+    },
+    "required": [
+      "added",
+      "failed"
+    ],
+    "title": "ThemeLinkAddResponse",
+    "type": "object"
+  },
+  "ThemeLinkAdded": {
+    "additionalProperties": true,
+    "description": "One theme installed into ``~/.gaia/themes/``.",
+    "properties": {
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "path": {
+        "title": "Path",
+        "type": "string"
+      },
+      "updated": {
+        "title": "Updated",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "id",
+      "label",
+      "updated",
+      "path"
+    ],
+    "title": "ThemeLinkAdded",
+    "type": "object"
+  },
+  "ThemeLinkEntry": {
+    "additionalProperties": true,
+    "description": "One theme found behind a pasted link.",
+    "properties": {
+      "description": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Description"
+      },
+      "error": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error"
+      },
+      "has_wallpapers": {
+        "title": "Has Wallpapers",
+        "type": "boolean"
+      },
+      "id": {
+        "title": "Id",
+        "type": "string"
+      },
+      "installed": {
+        "title": "Installed",
+        "type": "boolean"
+      },
+      "label": {
+        "title": "Label",
+        "type": "string"
+      },
+      "mode": {
+        "enum": [
+          "light",
+          "dark"
+        ],
+        "title": "Mode",
+        "type": "string"
+      },
+      "swatch": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Swatch",
+        "type": "array"
+      }
+    },
+    "required": [
+      "id",
+      "label",
+      "mode",
+      "swatch",
+      "has_wallpapers",
+      "installed"
+    ],
+    "title": "ThemeLinkEntry",
+    "type": "object"
+  },
+  "ThemeLinkPreviewResponse": {
+    "additionalProperties": true,
+    "description": "Result of ``POST /api/themes/link/preview``; ``pin`` goes back on add.",
+    "properties": {
+      "link": {
+        "title": "Link",
+        "type": "string"
+      },
+      "pin": {
+        "title": "Pin",
+        "type": "string"
+      },
+      "source": {
+        "title": "Source",
+        "type": "string"
+      },
+      "themes": {
+        "items": {
+          "$ref": "#/components/schemas/ThemeLinkEntry"
+        },
+        "title": "Themes",
+        "type": "array"
+      }
+    },
+    "required": [
+      "link",
+      "source",
+      "themes",
+      "pin"
+    ],
+    "title": "ThemeLinkPreviewResponse",
+    "type": "object"
+  },
+  "ThemeLinkRequest": {
+    "properties": {
+      "url": {
+        "title": "Url",
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "title": "ThemeLinkRequest",
+    "type": "object"
+  },
+  "ThemeRemoveResponse": {
+    "additionalProperties": true,
+    "description": "Result of ``DELETE /api/themes/{theme_id}``.",
+    "properties": {
+      "removed": {
+        "title": "Removed",
+        "type": "string"
+      }
+    },
+    "required": [
+      "removed"
+    ],
+    "title": "ThemeRemoveResponse",
+    "type": "object"
+  },
+  "ThemeWallpaperSpec": {
+    "additionalProperties": true,
+    "description": "A validated local wallpaper reference inside a theme folder.",
+    "properties": {
+      "opacity": {
+        "title": "Opacity",
+        "type": "number"
+      },
+      "rendering": {
+        "enum": [
+          "auto",
+          "pixelated"
+        ],
+        "title": "Rendering",
+        "type": "string"
+      },
+      "src": {
+        "title": "Src",
+        "type": "string"
+      }
+    },
+    "required": [
+      "src",
+      "opacity",
+      "rendering"
+    ],
+    "title": "ThemeWallpaperSpec",
+    "type": "object"
+  },
+  "ThemeWallpapers": {
+    "additionalProperties": true,
+    "description": "Optional Home and Chat wallpapers declared by a custom theme.",
+    "properties": {
+      "chat": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ThemeWallpaperSpec"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "home": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/ThemeWallpaperSpec"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "title": "ThemeWallpapers",
+    "type": "object"
+  },
+  "ThemesListResponse": {
+    "additionalProperties": true,
+    "description": "Installed custom themes and any folders skipped during validation.",
+    "properties": {
+      "invalid": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "title": "Invalid",
+        "type": "object"
+      },
+      "themes": {
+        "items": {
+          "$ref": "#/components/schemas/CustomThemeEntry"
+        },
+        "title": "Themes",
+        "type": "array"
+      },
+      "themes_dir": {
+        "title": "Themes Dir",
+        "type": "string"
+      }
+    },
+    "required": [
+      "themes",
+      "invalid",
+      "themes_dir"
+    ],
+    "title": "ThemesListResponse",
     "type": "object"
   },
   "ThinkingRequest": {

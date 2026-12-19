@@ -11,6 +11,7 @@ import { FolderChip } from './FolderChip';
 import { InternetChip } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
+import { ThemeWallpaper } from './ThemeWallpaper';
 import { PermissionModeChip } from './PermissionModeChip';
 import { PrivateChip } from './PrivateChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
@@ -396,17 +397,21 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
     const downloading = download?.state === 'starting' || download?.state === 'downloading';
     const activity = sending ? 'sending' : downloading ? 'download' : starting || warming !== null ? 'loading' : 'idle';
     const folder = start?.working_folder;
+    const [homeWallpaperLoaded, setHomeWallpaperLoaded] = useState(false);
 
     return (
-        <main className={`new-chat${docked ? ' is-docked' : ''}`} aria-label={t('newChat.label')}>
-            <NpuBackdrop
-                activity={activity}
-                progress={(download?.percent ?? 0) / 100}
-                pulse={text.length}
-                docked={docked}
-                contentRef={innerRef}
-                composerRef={composerRef}
-            />
+        <main className={`new-chat${docked ? ' is-docked' : ''}${homeWallpaperLoaded ? ' has-wallpaper' : ''}`} aria-label={t('newChat.label')}>
+            <ThemeWallpaper surface="home" onLoadedChange={setHomeWallpaperLoaded} />
+            {!homeWallpaperLoaded && (
+                <NpuBackdrop
+                    activity={activity}
+                    progress={(download?.percent ?? 0) / 100}
+                    pulse={text.length}
+                    docked={docked}
+                    contentRef={innerRef}
+                    composerRef={composerRef}
+                />
+            )}
             <div className="new-chat-actions">
                 <BrowserPaneToggle />
             </div>

@@ -1440,3 +1440,14 @@ export interface LinkAddResult {
     added: Array<{ name: string; updated: boolean; verdict: string; has_code: boolean; findings: string[] }>;
     failed: Record<string, string>;
 }
+
+export type {
+    CustomThemeEntry as CustomTheme,
+    ThemeLinkAddResponse as ThemeLinkAddResult,
+    ThemeLinkAdded,
+    ThemeLinkEntry,
+    ThemeLinkPreviewResponse as ThemeLinkPreview,
+    ThemeWallpaperSpec,
+    ThemeWallpapers,
+    ThemesListResponse,
+} from './api.gen';
