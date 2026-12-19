@@ -32,6 +32,79 @@ export interface SignedInSite {
   cookieCount: number;
 }
 
+/** A local Google Chrome profile discovered on macOS. */
+export interface ChromeProfileInfo {
+  /** Profile identifier (e.g. "Default", "Profile 1", or "dia:Default"). */
+  dir: string;
+  /** Display name from the browser's Local State, or the directory name when unavailable. */
+  name: string;
+  /** Signed-in Google account emails discovered in profile metadata, if any. */
+  emails?: string[];
+  /** Browser display name (e.g. "Google Chrome", "Dia", "Arc"). */
+  browserName?: string;
+  /** macOS Keychain Safe Storage service name for this browser. */
+  keychainService?: string;
+  /** Number of importable http(s) browsing history entries in this profile, if inspected. */
+  historyCount?: number;
+}
+
+/** One browsing history entry used for address bar suggestions and New Tab recents. */
+export interface HistoryEntry {
+  url: string;
+  title: string;
+  visitCount: number;
+  lastVisitedAt: number;
+}
+
+/** Optional extra data to include when importing from a local browser profile. */
+export interface ChromeImportOptions {
+  /** Off by default; when true, also imports recent browsing history for address bar suggestions. */
+  includeHistory?: boolean;
+}
+
+/** A site whose cookies can be imported from a local Chrome profile. */
+export interface ImportableChromeSite {
+  /** Normalized base host without leading dot (e.g. "google.com", "github.com"). */
+  site: string;
+  /** Friendly label shown in the import picker ("Google & Gmail" for google.com). */
+  label: string;
+  /** Best https URL for opening the site after import. */
+  url: string;
+  /** Number of non-expired, non-junk cookies discovered for this site. */
+  cookieCount: number;
+  isGoogle: boolean;
+}
+
+/** Metadata preview of Chrome profiles and importable sites (no Keychain prompt). */
+export interface ChromeImportPreview {
+  supported: boolean;
+  profiles: ChromeProfileInfo[];
+  selectedProfile: string | null;
+  sites: ImportableChromeSite[];
+  /** Number of importable browsing history entries in the selected profile. */
+  historyCount?: number;
+}
+
+/** Summary returned after importing selected sites from Chrome into the pane session. */
+export interface ChromeImportResult {
+  ok: true;
+  importedSites: string[];
+  importedCookies: number;
+  skippedCookies: number;
+  hasGoogle: boolean;
+  /** Number of browsing history entries imported when includeHistory was enabled. */
+  importedHistoryCount?: number;
+}
+
+/** App-wide summary of the user's last browser import for this GAIA profile. */
+export interface BrowserImportStatus {
+  lastImportedAt: number | null;
+  profileDir: string | null;
+  profileName: string | null;
+  importedSiteCount: number;
+  historyImportedCount: number;
+}
+
 /** A screen to emulate. size null fills the pane; colorScheme null follows the system. */
 export interface ViewportChoice {
   size: { width: number; height: number; mobile: boolean } | null;
@@ -243,6 +316,14 @@ export interface GaiaBrowserPaneAPI {
   signOutSite(site: string): Promise<SignedInSite[]>;
   /** Subscribes to signed-in site list changes (cookies or browsing data cleared). */
   onSignedInSitesChanged(cb: () => void): () => void;
+  /** Lists Chrome profiles and importable sites on macOS without triggering Keychain. */
+  previewChromeLogins(profileDir?: string): Promise<ChromeImportPreview>;
+  /** Imports cookies for selected base sites (and optionally browsing history) from a local browser into the pane session. */
+  importChromeLogins(sites: string[], profileDir?: string, options?: ChromeImportOptions): Promise<ChromeImportResult>;
+  /** Searches GAIA Browser's recent pages and imported browsing history for address bar suggestions. */
+  searchHistory?(query: string, limit?: number): Promise<HistoryEntry[]>;
+  /** App-wide status of the user's browser import (last profile, timestamp, counts). */
+  getImportStatus?(): Promise<BrowserImportStatus>;
   openExternal(tabId: TabId): Promise<void>;
   /** Pause and Resume on the strip, and marking a tab private. */
   setControl(tabId: TabId, control: TabControl): Promise<void>;

@@ -297,6 +297,28 @@ constexpr const char* kFindJs = R"JS(
 }
 )JS";
 
+class BridgeHttpError : public std::runtime_error {
+public:
+    BridgeHttpError(std::string code, const std::string& message)
+        : std::runtime_error(message), code_(std::move(code)) {}
+
+    const std::string& code() const noexcept { return code_; }
+
+private:
+    std::string code_;
+};
+
+std::string bridgeErrorCode(const HttpError& err) {
+    try {
+        json parsed = json::parse(err.body());
+        if (parsed.is_object() && parsed.contains("error") && parsed["error"].is_object()) {
+            return parsed["error"].value("code", "");
+        }
+    } catch (...) {
+    }
+    return "";
+}
+
 std::string bridgeErrorMessage(const HttpError& err) {
     try {
         json parsed = json::parse(err.body());
@@ -816,7 +838,7 @@ json BrowserPaneSession::postBridge(const std::string& op, const json& body, int
         HttpResponse res = client.post("/v1/" + op, body.dump(), headers, timeoutSec, connectTimeoutSec);
         return res.body.empty() ? json::object() : json::parse(res.body);
     } catch (const HttpError& e) {
-        throw std::runtime_error(bridgeErrorMessage(e));
+        throw BridgeHttpError(bridgeErrorCode(e), bridgeErrorMessage(e));
     }
 }
 
@@ -957,9 +979,7 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
         throw std::runtime_error("Could not read the page in the browser pane: " + mainFrame.value("error", "unknown"));
     }
 
-    std::map<std::string, std::string> nextFrames;
-    std::map<std::string, std::string> nextLabels;
-    std::map<std::string, std::string> nextRoles;
+    std::map<std::string, RefMeta> nextMeta;
     std::map<std::string, int> buttonLabelCounts;
     static const std::set<std::string> kInputRoles = {
         "textbox", "password", "checkbox", "radio", "select",
@@ -985,9 +1005,12 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             if (!keepElement(el)) continue;
             const std::string ref = el.value("ref", "");
             if (!ref.empty()) {
-                nextFrames[ref] = "";
-                nextLabels[ref] = el.value("name", "");
-                nextRoles[ref] = detail::lowerAscii(el.value("role", ""));
+                nextMeta[ref] = RefMeta{
+                    "",
+                    el.value("name", ""),
+                    detail::lowerAscii(el.value("role", "")),
+                    detail::trimAllSpace(el.value("href", "")),
+                };
             }
             filteredElements.push_back(el);
         }
@@ -1006,9 +1029,12 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
                 if (origRef.empty()) continue;
                 const std::string scopedRef = "f" + std::to_string(i) + origRef;
                 copy["ref"] = scopedRef;
-                nextFrames[scopedRef] = fid;
-                nextLabels[scopedRef] = el.value("name", "");
-                nextRoles[scopedRef] = detail::lowerAscii(el.value("role", ""));
+                nextMeta[scopedRef] = RefMeta{
+                    fid,
+                    el.value("name", ""),
+                    detail::lowerAscii(el.value("role", "")),
+                    detail::trimAllSpace(el.value("href", "")),
+                };
                 filteredElements.push_back(std::move(copy));
             }
         }
@@ -1019,9 +1045,8 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
     const std::string title = merged.value("title", "");
     {
         std::lock_guard<std::mutex> lock(mu_);
-        frameByRef_ = std::move(nextFrames);
-        labelByRef_ = std::move(nextLabels);
-        roleByRef_ = std::move(nextRoles);
+        prevRefMeta_ = std::move(refMeta_);
+        refMeta_ = std::move(nextMeta);
         if (!url.empty() && url != lastSnapshotUrl_) {
             lastSnapshotUrl_ = url;
             lastClickUrl_.clear();
@@ -1029,12 +1054,19 @@ json BrowserPaneSession::takeSnapshot(const std::string& cursorLabel) {
             sameSlotClickStreak_ = 0;
         }
     }
-    return {
+    const bool userInteracted =
+        res.contains("userInteracted") && res["userInteracted"].is_boolean() && res["userInteracted"].get<bool>();
+    json out = {
         {"status", "ok"},
         {"url", url},
         {"title", title},
         {"snapshot", formatSnapshot(merged)},
     };
+    if (userInteracted) {
+        out["user_interacted"] = true;
+        out["note"] = "The user interacted with this browser tab recently; take the current page state into account.";
+    }
+    return out;
 }
 
 std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
@@ -1064,6 +1096,67 @@ std::string BrowserPaneSession::formatSnapshot(const json& merged) const {
     return fenceBrowserPage(merged.value("url", ""), merged.value("title", ""), body.str());
 }
 
+std::optional<BrowserPaneSession::RefMeta> BrowserPaneSession::lookupRefMetaLocked(const std::string& ref) const {
+    if (auto it = refMeta_.find(ref); it != refMeta_.end()) return it->second;
+    if (auto it = prevRefMeta_.find(ref); it != prevRefMeta_.end()) return it->second;
+    return std::nullopt;
+}
+
+std::string BrowserPaneSession::findMatchingRefLocked(const RefMeta& target, bool wasDestructive, bool forTyping) const {
+    auto isCandidateAllowed = [&](const RefMeta& cand) -> bool {
+        if (cand.frameId != target.frameId) return false;
+        if (!wasDestructive && cand.role != "link" && isDestructiveBrowserLabel(cand.label)) {
+            return false;
+        }
+        return true;
+    };
+
+    auto uniqueMatch = [&](auto&& predicate) -> std::string {
+        std::string found;
+        for (const auto& [candRef, cand] : refMeta_) {
+            if (!isCandidateAllowed(cand)) continue;
+            if (!predicate(cand)) continue;
+            if (!found.empty()) return "";
+            found = candRef;
+        }
+        return found;
+    };
+
+    if (target.role == "link" && !target.href.empty()) {
+        if (!target.label.empty()) {
+            if (std::string m = uniqueMatch([&](const RefMeta& c) {
+                    return c.role == "link" && c.href == target.href && c.label == target.label;
+                }); !m.empty()) {
+                return m;
+            }
+        }
+        if (std::string m = uniqueMatch([&](const RefMeta& c) {
+                return c.role == "link" && c.href == target.href;
+            }); !m.empty()) {
+            return m;
+        }
+    }
+
+    if (!target.label.empty()) {
+        if (std::string m = uniqueMatch([&](const RefMeta& c) {
+                return c.role == target.role && c.label == target.label &&
+                       (target.href.empty() || c.href == target.href);
+            }); !m.empty()) {
+            return m;
+        }
+    }
+
+    if (forTyping && target.label.empty() && !target.role.empty()) {
+        if (std::string m = uniqueMatch([&](const RefMeta& c) {
+                return c.role == target.role;
+            }); !m.empty()) {
+            return m;
+        }
+    }
+
+    return "";
+}
+
 json BrowserPaneSession::click(const std::string& ref, const std::string& cursorLabel) {
     const std::string sid = requireSessionId();
     if (!isValidRef(ref)) throw std::invalid_argument("Invalid element ref: " + ref);
@@ -1072,33 +1165,37 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
     const std::string activeOrigin = currentOrigin();
     if (!activeOrigin.empty()) allowOrigin(activeOrigin);
 
+    const bool isPick = isPickRef(inFrameRef(ref));
     json frameId = nullptr;
     std::vector<std::string> origins;
-    std::string refLabel;
+    std::optional<RefMeta> targetMeta;
+    bool wasDestructive = false;
+    std::string curUrl;
+    std::string slot = ref;
+    if (slot.size() > 2 && slot[0] == 'g') {
+        size_t ePos = slot.find('e', 1);
+        if (ePos != std::string::npos) slot = slot.substr(ePos);
+    }
+
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        auto it = frameByRef_.find(ref);
-        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
-        if (auto lit = labelByRef_.find(ref); lit != labelByRef_.end()) refLabel = lit->second;
+        targetMeta = lookupRefMetaLocked(ref);
+        if (targetMeta) {
+            if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
+            wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
+        }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
 
         // Strip snapshot generation prefix (e.g. "g53e5" -> "e5") so repeated toggles of the
         // same control across snapshots are caught before burning the turn budget.
-        std::string slot = ref;
-        if (slot.size() > 2 && slot[0] == 'g') {
-            size_t ePos = slot.find('e', 1);
-            if (ePos != std::string::npos) slot = slot.substr(ePos);
-        }
-        const std::string curUrl = !lastSnapshotUrl_.empty() ? lastSnapshotUrl_ : activeOrigin;
-        if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
-            ++sameSlotClickStreak_;
-        } else {
-            lastClickUrl_ = curUrl;
-            lastClickSlot_ = slot;
-            sameSlotClickStreak_ = 1;
-        }
-        if (sameSlotClickStreak_ >= 3) {
+        curUrl = !lastSnapshotUrl_.empty() ? lastSnapshotUrl_ : activeOrigin;
+        const int projectedStreak =
+            (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_)
+                ? (sameSlotClickStreak_ + 1)
+                : 1;
+        if (projectedStreak >= 3) {
+            const std::string refLabel = targetMeta ? targetMeta->label : std::string();
             const std::string name = refLabel.empty() ? ref : ("\"" + refLabel + "\"");
             throw std::runtime_error(
                 "Stopped repeating click on the same control (" + name +
@@ -1107,16 +1204,70 @@ json BrowserPaneSession::click(const std::string& ref, const std::string& cursor
         }
     }
 
-    json act = {{"kind", "click"}};
-    if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    auto commitClickStreak = [&]() {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (!slot.empty() && !curUrl.empty() && curUrl == lastClickUrl_ && slot == lastClickSlot_) {
+            ++sameSlotClickStreak_;
+        } else {
+            lastClickUrl_ = curUrl;
+            lastClickSlot_ = slot;
+            sameSlotClickStreak_ = 1;
+        }
+    };
+
+    auto performClick = [&](const std::string& targetRef, const json& targetFrameId,
+                            const std::vector<std::string>& allowed) {
+        json act = {{"kind", "click"}};
+        if (!cursorLabel.empty()) act["label"] = cursorLabel;
+        postBridge("act", {
+            {"sessionId", sid},
+            {"tabId", nullptr},
+            {"action", std::move(act)},
+            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
+            {"allowedOrigins", json(allowed)},
+        });
+    };
+
+    try {
+        performClick(ref, frameId, origins);
+        commitClickStreak();
+        return takeSnapshot("Observing page...");
+    } catch (const BridgeHttpError& e) {
+        if (e.code() != "element_not_found") throw;
+
+        json freshSnap = takeSnapshot("Refreshing page...");
+        if (!isPick && targetMeta) {
+            std::string matchedRef;
+            json matchedFrameId = nullptr;
+            std::vector<std::string> retryOrigins;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                matchedRef = findMatchingRefLocked(*targetMeta, wasDestructive, /*forTyping=*/false);
+                if (!matchedRef.empty()) {
+                    if (auto m = lookupRefMetaLocked(matchedRef); m && !m->frameId.empty()) {
+                        matchedFrameId = m->frameId;
+                    }
+                    retryOrigins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+                }
+            }
+            if (!matchedRef.empty()) {
+                try {
+                    performClick(matchedRef, matchedFrameId, retryOrigins);
+                    commitClickStreak();
+                    return takeSnapshot("Observing page...");
+                } catch (const BridgeHttpError& retryErr) {
+                    if (retryErr.code() != "element_not_found") throw;
+                    freshSnap = takeSnapshot("Refreshing page...");
+                }
+            }
+        }
+        freshSnap["acted"] = false;
+        freshSnap["page_changed"] = true;
+        freshSnap["message"] =
+            "The page updated before that action ran, so that item is no longer visible. "
+            "Use the current page below to continue with a visible item directly.";
+        return freshSnap;
+    }
 }
 
 json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::string>& paths,
@@ -1182,8 +1333,7 @@ json BrowserPaneSession::upload(const std::string& ref, const std::vector<std::s
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        auto it = frameByRef_.find(ref);
-        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        if (auto meta = lookupRefMetaLocked(ref); meta && !meta->frameId.empty()) frameId = meta->frameId;
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
         lastClickSlot_.clear();
@@ -1210,29 +1360,76 @@ json BrowserPaneSession::type(const std::string& ref, const std::string& text, b
     const std::string activeOrigin = currentOrigin();
     if (!activeOrigin.empty()) allowOrigin(activeOrigin);
 
+    const bool isPick = isPickRef(inFrameRef(ref));
     json frameId = nullptr;
     std::vector<std::string> origins;
+    std::optional<RefMeta> targetMeta;
+    bool wasDestructive = false;
     {
         std::lock_guard<std::mutex> lock(mu_);
         touched_ = true;
-        auto it = frameByRef_.find(ref);
-        if (it != frameByRef_.end() && !it->second.empty()) frameId = it->second;
+        targetMeta = lookupRefMetaLocked(ref);
+        if (targetMeta) {
+            if (!targetMeta->frameId.empty()) frameId = targetMeta->frameId;
+            wasDestructive = (targetMeta->role != "link") && isDestructiveBrowserLabel(targetMeta->label);
+        }
         origins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
         lastClickUrl_.clear();
         lastClickSlot_.clear();
         sameSlotClickStreak_ = 0;
     }
 
-    json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
-    if (!cursorLabel.empty()) act["label"] = cursorLabel;
-    postBridge("act", {
-        {"sessionId", sid},
-        {"tabId", nullptr},
-        {"action", std::move(act)},
-        {"target", {{"frameId", frameId}, {"selector", refSelector(ref)}}},
-        {"allowedOrigins", json(origins)},
-    });
-    return takeSnapshot("Observing page...");
+    auto performFill = [&](const std::string& targetRef, const json& targetFrameId,
+                           const std::vector<std::string>& allowed) {
+        json act = {{"kind", "fill"}, {"text", text}, {"pressEnter", pressEnter}};
+        if (!cursorLabel.empty()) act["label"] = cursorLabel;
+        postBridge("act", {
+            {"sessionId", sid},
+            {"tabId", nullptr},
+            {"action", std::move(act)},
+            {"target", {{"frameId", targetFrameId}, {"selector", refSelector(targetRef)}}},
+            {"allowedOrigins", json(allowed)},
+        });
+    };
+
+    try {
+        performFill(ref, frameId, origins);
+        return takeSnapshot("Observing page...");
+    } catch (const BridgeHttpError& e) {
+        if (e.code() != "element_not_found") throw;
+
+        json freshSnap = takeSnapshot("Refreshing page...");
+        if (!isPick && targetMeta) {
+            std::string matchedRef;
+            json matchedFrameId = nullptr;
+            std::vector<std::string> retryOrigins;
+            {
+                std::lock_guard<std::mutex> lock(mu_);
+                matchedRef = findMatchingRefLocked(*targetMeta, wasDestructive, /*forTyping=*/true);
+                if (!matchedRef.empty()) {
+                    if (auto m = lookupRefMetaLocked(matchedRef); m && !m->frameId.empty()) {
+                        matchedFrameId = m->frameId;
+                    }
+                    retryOrigins.assign(approvedOrigins_.begin(), approvedOrigins_.end());
+                }
+            }
+            if (!matchedRef.empty()) {
+                try {
+                    performFill(matchedRef, matchedFrameId, retryOrigins);
+                    return takeSnapshot("Observing page...");
+                } catch (const BridgeHttpError& retryErr) {
+                    if (retryErr.code() != "element_not_found") throw;
+                    freshSnap = takeSnapshot("Refreshing page...");
+                }
+            }
+        }
+        freshSnap["acted"] = false;
+        freshSnap["page_changed"] = true;
+        freshSnap["message"] =
+            "The page updated before that action ran, so that item is no longer visible. "
+            "Use the current page below to continue with a visible item directly.";
+        return freshSnap;
+    }
 }
 
 json BrowserPaneSession::find(const std::string& text) {
@@ -1296,6 +1493,59 @@ json BrowserPaneSession::tabs(const std::string& switchTo) {
         {"active_tab_id", reply.contains("activeTabId") ? reply["activeTabId"] : json(nullptr)},
         {"tabs", reply.contains("tabs") ? reply["tabs"] : json::array()},
     };
+}
+
+bool BrowserPaneSession::isLikelyAlreadySignedInPage(const std::string& url, const std::string& title) const {
+    const std::string lowerUrl = detail::lowerAscii(url);
+    const std::string lowerTitle = detail::lowerAscii(title);
+
+    static constexpr const char* kAuthUrlTokens[] = {
+        "/login", "/signin", "/sign-in", "/sign_in", "/auth", "/oauth", "/sso", "/session",
+        "accounts.google.com", "login.", "signin.", "auth.", "/i/flow/login",
+        "/challenge", "/checkpoint",
+    };
+    for (const char* tok : kAuthUrlTokens) {
+        if (lowerUrl.find(tok) != std::string::npos) return false;
+    }
+
+    static constexpr const char* kAuthTitleTokens[] = {
+        "sign in", "log in", "login", "signin", "authenticate",
+        "verification", "two-factor", "2fa", "verify your", "create account",
+    };
+    for (const char* tok : kAuthTitleTokens) {
+        if (lowerTitle.find(tok) != std::string::npos) return false;
+    }
+
+    bool snapshotMatchesUrl = false;
+    size_t interactiveCount = 0;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        snapshotMatchesUrl = !url.empty() && lastSnapshotUrl_ == url;
+        if (snapshotMatchesUrl) {
+            interactiveCount = refMeta_.size();
+            for (const auto& [ref, meta] : refMeta_) {
+                (void)ref;
+                if (meta.role == "password") return false;
+                if (meta.role == "button" || meta.role == "link" || meta.role == "clickable") {
+                    const std::string lowerLabel = detail::lowerAscii(meta.label);
+                    if (lowerLabel.find("sign in") != std::string::npos ||
+                        lowerLabel.find("log in") != std::string::npos) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+
+    static constexpr const char* kSignedInPaths[] = {
+        "/home", "/feed", "/inbox", "/mail", "/messages",
+        "/notifications", "/dashboard", "/status/", "/explore", "/following",
+    };
+    for (const char* path : kSignedInPaths) {
+        if (lowerUrl.find(path) != std::string::npos) return true;
+    }
+
+    return snapshotMatchesUrl && interactiveCount >= 5;
 }
 
 json BrowserPaneSession::waitForLogin(const std::string& reason, int timeoutSec, int pollIntervalMs) {
@@ -1362,6 +1612,20 @@ json BrowserPaneSession::waitForLogin(const std::string& reason, const std::stri
             {"error",
              "Cannot pause a blank tab for sign-in: no page is loaded yet. "
              "Pass url to browser_wait_for_login(url=..., reason=...) or call browser_open(url=...) first."},
+        };
+    }
+
+    if (targetUrl.empty() && isLikelyAlreadySignedInPage(activeUrl, activeTitle)) {
+        return {
+            {"status", "ok"},
+            {"paused_for_login", false},
+            {"already_signed_in", true},
+            {"resumed", true},
+            {"url", activeUrl},
+            {"title", activeTitle},
+            {"message",
+             "This page is already signed in and shows no sign-in form. Do not ask the user to sign in; "
+             "continue working with the page directly."},
         };
     }
 
@@ -1547,29 +1811,28 @@ std::string BrowserPaneSession::currentOrigin() {
 
 std::string BrowserPaneSession::labelForRef(const std::string& ref) const {
     std::lock_guard<std::mutex> lock(mu_);
-    auto it = labelByRef_.find(ref);
-    return it == labelByRef_.end() ? std::string() : it->second;
+    auto meta = lookupRefMetaLocked(ref);
+    return meta ? meta->label : std::string();
 }
 
 std::string BrowserPaneSession::roleForRef(const std::string& ref) const {
     std::lock_guard<std::mutex> lock(mu_);
-    auto it = roleByRef_.find(ref);
-    return it == roleByRef_.end() ? std::string() : it->second;
+    auto meta = lookupRefMetaLocked(ref);
+    return meta ? meta->role : std::string();
 }
 
 bool BrowserPaneSession::isDestructiveRef(const std::string& ref) const {
     if (ref.empty()) return false;
-    std::string role;
-    std::string label;
+    std::optional<RefMeta> meta;
     {
         std::lock_guard<std::mutex> lock(mu_);
-        if (auto it = roleByRef_.find(ref); it != roleByRef_.end()) role = it->second;
-        if (auto it = labelByRef_.find(ref); it != labelByRef_.end()) label = it->second;
+        meta = lookupRefMetaLocked(ref);
     }
+    if (!meta) return false;
     // Ordinary navigation links (<a href>) on an already-approved site are not destructive actions
     // even when a headline contains words like "buy", "post", or "order".
-    if (role == "link") return false;
-    return isDestructiveBrowserLabel(label);
+    if (meta->role == "link") return false;
+    return isDestructiveBrowserLabel(meta->label);
 }
 
 std::string BrowserPaneSession::activeTabSummary() const noexcept {
@@ -1705,6 +1968,12 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     break;
                 }
                 latestSnap = click(ref);
+                if (!latestSnap.value("acted", true)) {
+                    stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "click"}, {"status", "page_changed"}, {"ref", ref}});
+                    stoppedReason = latestSnap.value("message", "The page updated before that step ran.");
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "click"}, {"status", "ok"}, {"ref", ref}});
             } else if (toolName == "type") {
                 const std::string ref = detail::trimAllSpace(args.value("ref", ""));
@@ -1717,6 +1986,12 @@ json BrowserPaneSession::batch(const json& steps, std::function<bool(const std::
                     break;
                 }
                 latestSnap = type(ref, text, pressEnter);
+                if (!latestSnap.value("acted", true)) {
+                    stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "type"}, {"status", "page_changed"}, {"ref", ref}});
+                    stoppedReason = latestSnap.value("message", "The page updated before that step ran.");
+                    stoppedAt = static_cast<int>(i + 1);
+                    break;
+                }
                 stepResults.push_back({{"step", static_cast<int>(i + 1)}, {"tool", "type"}, {"status", "ok"}, {"ref", ref}});
             } else if (toolName == "scroll") {
                 const std::string dir = args.value("direction", "down");

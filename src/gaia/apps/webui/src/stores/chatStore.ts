@@ -32,6 +32,7 @@ export type SettingsSection =
     | 'devices'
     | 'automations'
     | 'memory'
+    | 'browser'
     | 'privacy'
     | 'notifications'
     | 'voice'

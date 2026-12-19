@@ -1630,7 +1630,12 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "you they are signed in. Use browser_open "
                       "only to open a single known page or reveal a blank pane (omit url only to open "
                       "a blank pane). Use browser_scroll to page through feeds and browser_batch to "
-                      "chain steps on an already-approved site. Never run bash_execute to open a browser.")
+                      "chain steps on an already-approved site. When taking multiple browser steps "
+                      "(reading, scrolling, clicking, typing, or adapting after a page update), call "
+                      "the next browser tool directly without writing mid-task narration, progress "
+                      "updates, or apologies into chat. Never mention internal tool names, element "
+                      "refs, or snapshots to the user; reply only once the task is complete or you "
+                      "need their input. Never run bash_execute to open a browser.")
                 : std::string()) +
            "\n\n" + gaiaVoicePrompt(tools().hasTool("list_skills") && tools().isEnabled("list_skills")) +
            turnResearchBrief_ +
@@ -2063,7 +2068,10 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
                 "show a blank pane). To hand off for sign-in, call browser_wait_for_login (pass url if the login page "
                 "is not open yet and pass reason; it returns immediately while the user signs in). You also have "
                 "browser_snapshot, browser_click, browser_type, browser_scroll, browser_batch, browser_find, "
-                "browser_back, and browser_tabs. Never use bash_execute to launch an external browser.";
+                "browser_back, and browser_tabs. When taking multiple browser steps or adapting after a page "
+                "update, call the next browser tool directly without mid-task narration or apologies, and "
+                "never mention internal tool names, element refs, or snapshots to the user. Never use "
+                "bash_execute to launch an external browser.";
             const std::string prompt = rest.empty() ? std::string("Open the GAIA browser pane.") : rest;
             *textField = notes.empty() ? prompt : notes + "\n\n" + prompt;
             return;
@@ -8249,6 +8257,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         }
     };
 
+    bool snapshotUserInteracted = false;
     auto recordSnapshot = [&](const json& snapRes) {
         if (!snapRes.is_object()) return;
         const std::string u = snapRes.value("url", "");
@@ -8260,6 +8269,21 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         if (!t.empty()) lastTitle = t;
         latestSnapshot = snapRes.value("snapshot", "");
         collectSnapshotUrls(latestSnapshot, seenUrls);
+        if (snapRes.contains("user_interacted") && snapRes["user_interacted"].is_boolean() &&
+            snapRes["user_interacted"].get<bool>()) {
+            snapshotUserInteracted = true;
+        }
+    };
+    auto appendUserInteractedNote = [&]() {
+        if (!snapshotUserInteracted) return;
+        snapshotUserInteracted = false;
+        const std::string note =
+            "The user recently interacted with this browser tab; adapt to the current page state.";
+        if (lastFeedback.empty()) {
+            lastFeedback = note;
+        } else {
+            lastFeedback += " (" + note + ")";
+        }
     };
 
     // Initial page load or snapshot.
@@ -8269,6 +8293,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         browserPane_->allowOrigin(browserOriginOf(normUrl));
         recordSnapshot(browserPane_->openUrl(normUrl));
         lastFeedback = "Opened " + lastUrl;
+        appendUserInteractedNote();
     } else {
         bool blankTab = false;
         try {
@@ -8281,6 +8306,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
             blankTab = true;
         }
         if (blankTab) {
+            snapshotUserInteracted = false;
             try {
                 browserPane_->showPane();
             } catch (const std::exception&) {
@@ -8294,6 +8320,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
         } else {
             browserPane_->allowOrigin(browserOriginOf(lastUrl));
             lastFeedback = "Loaded current page snapshot.";
+            appendUserInteractedNote();
         }
     }
 
@@ -8556,6 +8583,12 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
             const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
                                        std::chrono::steady_clock::now() - stepStartTime)
                                        .count();
+            const bool alreadySignedIn = browserPane_->isLikelyAlreadySignedInPage(lastUrl, lastTitle);
+            if (alreadySignedIn) {
+                lastFeedback = "You are already signed in on " + lastUrl +
+                               " (no sign-in form is shown). Do not call wait_for_login; scroll, click a post, or "
+                               "continue the goal directly.";
+            }
             appendBrowserBrowseTrace({
                 {"source", "browser_browse"},
                 {"sessionId", browserPane_->sessionId()},
@@ -8568,12 +8601,17 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 {"elementLabel", ""},
                 {"elementRole", ""},
                 {"note", reason},
-                {"feedback", "Sign-in needed; handing off to browser_wait_for_login."},
-                {"ok", true},
+                {"feedback", alreadySignedIn
+                                 ? lastFeedback
+                                 : std::string("Sign-in needed; handing off to browser_wait_for_login.")},
+                {"ok", !alreadySignedIn},
                 {"elapsedMs", elapsedMs},
                 {"promptTokens", stepPromptTokens},
                 {"completionTokens", stepCompletionTokens},
             });
+            if (alreadySignedIn) {
+                continue;
+            }
             console().printToolProgress("browser_browse", "Waiting for sign-in in browser");
             return {
                 {"status", "ok"},
@@ -8686,6 +8724,31 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
 
         bool actionSucceeded = false;
         bool approvalNeeded = false;
+        snapshotUserInteracted = false;
+        auto finishRefAction = [&](const json& res, const std::string& ref, const char* verb,
+                                   const char* blockedPrefix) {
+            if (res.value("status", "") == "ok") {
+                recordSnapshot(res);
+                const bool acted = !res.contains("acted") || !res["acted"].is_boolean() || res["acted"].get<bool>();
+                if (!acted) {
+                    lastFeedback =
+                        (res.contains("message") && res["message"].is_string() &&
+                         !res["message"].get<std::string>().empty())
+                            ? res["message"].get<std::string>()
+                            : std::string(
+                                  "The page updated before that action ran, so nothing happened. Choose a visible item "
+                                  "from the current snapshot.");
+                    recordFailureHint(ref);
+                } else {
+                    lastFeedback = std::string(verb) + ref;
+                    actionSucceeded = true;
+                }
+            } else {
+                lastFeedback = std::string(blockedPrefix) + res.value("error", "denied");
+                if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
+                recordFailureHint(ref);
+            }
+        };
         try {
             if (action == "open") {
                 const std::string normUrl = normalizeBrowserUrl(cmd.value("url", ""));
@@ -8711,15 +8774,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                 json res = needsGate
                                ? toolRegistry().executeTool("browser_click", {{"ref", ref}})
                                : browserPane_->click(ref, pill);
-                if (res.value("status", "") == "ok") {
-                    recordSnapshot(res);
-                    lastFeedback = "Clicked " + ref;
-                    actionSucceeded = true;
-                } else {
-                    lastFeedback = "Click blocked: " + res.value("error", "denied");
-                    if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
-                    recordFailureHint(ref);
-                }
+                finishRefAction(res, ref, "Clicked ", "Click blocked: ");
             } else if (action == "type") {
                 const std::string ref = actionRef;
                 const std::string text = cmd.value("text", "");
@@ -8731,15 +8786,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
                                ? toolRegistry().executeTool(
                                      "browser_type", {{"ref", ref}, {"text", text}, {"press_enter", pressEnter}})
                                : browserPane_->type(ref, text, pressEnter, pill);
-                if (res.value("status", "") == "ok") {
-                    recordSnapshot(res);
-                    lastFeedback = "Typed into " + ref;
-                    actionSucceeded = true;
-                } else {
-                    lastFeedback = "Type blocked: " + res.value("error", "denied");
-                    if (isUnapprovedOriginError(lastFeedback)) approvalNeeded = true;
-                    recordFailureHint(ref);
-                }
+                finishRefAction(res, ref, "Typed into ", "Type blocked: ");
             } else if (action == "scroll") {
                 const std::string dir = cmd.value("direction", "down");
                 const double pages =
@@ -8826,6 +8873,7 @@ json GaiaAgent::runBrowserBrowse(const json& args) {
             }
         }
 
+        appendUserInteractedNote();
         emitBrowseTrace(actionSucceeded, lastFeedback);
 
         if (approvalNeeded) {

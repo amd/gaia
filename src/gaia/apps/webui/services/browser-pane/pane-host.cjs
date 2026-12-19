@@ -28,6 +28,18 @@ const { BridgeError } = require("./bridge-error.cjs");
 const input = require("./input.cjs");
 const { AgentCursor } = require("./cursor.cjs");
 const { PickerSession } = require("./picker.cjs");
+const chromeCookieImport = require("./chrome-cookie-import.cjs");
+const {
+  AUTH_SESSION_COOKIE_NAMES,
+  GOOGLE_AUTH_COOKIE_NAMES,
+  baseDomainOf,
+  compareGoogleFirst,
+  isLoggedOutCookie,
+  isLoopbackCookieDomain,
+  isNoiseCookieDomain,
+  isNonAuthCookie,
+  normalizeCookieDomain,
+} = require("./cookie-sites.cjs");
 
 /** @typedef {import("./contract").TabId} TabId */
 /** @typedef {import("./contract").ChatKey} ChatKey */
@@ -36,11 +48,16 @@ const { PickerSession } = require("./picker.cjs");
 /** @typedef {import("./contract").RecentPage} RecentPage */
 /** @typedef {import("./contract").CssRect} CssRect */
 /** @typedef {import("./contract").HistoryAction} HistoryAction */
+/** @typedef {import("./contract").HistoryEntry} HistoryEntry */
+/** @typedef {import("./contract").BrowserImportStatus} BrowserImportStatus */
 
 const PANE_PARTITION = "persist:gaia-browser-pane";
 // Docks DevTools inside the tab's own view, so it stays in the pane and moves with it.
 const DEVTOOLS_MODE = "bottom";
 const RECENT_LIMIT = 8;
+const IMPORTED_HISTORY_LIMIT = 500;
+const SEED_RECENT_LIMIT = 6;
+const SEARCH_HISTORY_MAX_LIMIT = 20;
 // Chats whose recent pages are kept; the least recently visited drop first.
 const RECENT_CHATS = 50;
 const ERR_ABORTED = -3;
@@ -50,11 +67,42 @@ const HIDDEN_BOUNDS = { x: 0, y: 0, width: 1024, height: 768 };
 const BUSY_LINGER_MS = 1500;
 // Lets a script redirect fire after load, so the agent reads where the page settled.
 const SETTLE_MS = 400;
+const SPA_DOM_QUIET_MS = 250;
+const SPA_DOM_MAX_WAIT_MS = 1200;
+
+function waitForDomQuietScript(quietMs, maxWaitMs) {
+  return `(() => new Promise((resolve) => {
+    const root = document.body || document.documentElement;
+    if (!root || typeof MutationObserver !== "function") {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    let quietTimer = null;
+    const finish = (quiet) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(quietTimer);
+      clearTimeout(maxTimer);
+      observer.disconnect();
+      resolve(quiet);
+    };
+    const arm = () => {
+      clearTimeout(quietTimer);
+      quietTimer = setTimeout(() => finish(true), ${Number(quietMs)});
+    };
+    const observer = new MutationObserver(() => arm());
+    observer.observe(root, { childList: true, subtree: true });
+    const maxTimer = setTimeout(() => finish(false), ${Number(maxWaitMs)});
+    arm();
+  }))()`;
+}
 const LOAD_TIMEOUT_MS = 30000;
 const EVAL_TIMEOUT_MS = 15000;
 const ACT_TIMEOUT_MS = 15000;
-// After the user clicks or types in a tab, the agent's input waits this long there.
-const USER_PAUSE_MS = 4000;
+// After the user clicks or types in a tab, the agent yields this long so user input can finish.
+const USER_PAUSE_MS = 1500;
+const USER_YIELD_MAX_MS = 6000;
 // "GAIA is using this tab" stays up this long after an action, covering the model's think time between steps.
 const ACT_LINGER_MS = 10000;
 // The page reports the agent's own CDP input back as input events for a moment after it lands.
@@ -232,53 +280,76 @@ function isWebUrl(url) {
   return /^https?:/i.test(url);
 }
 
-const MULTI_LABEL_TLDS = new Set([
-  "co.uk", "org.uk", "gov.uk", "ac.uk", "me.uk",
-  "com.au", "net.au", "org.au", "edu.au",
-  "co.jp", "ne.jp", "or.jp", "ac.jp",
-  "co.nz", "co.kr", "co.in", "com.br", "com.cn", "com.mx", "com.sg", "com.tw", "com.hk",
-  "github.io", "vercel.app", "netlify.app", "pages.dev", "appspot.com",
-]);
+function profileOpts(profileDir) {
+  return profileDir !== undefined && profileDir !== null ? { profileDir } : {};
+}
 
-const NON_AUTH_COOKIE_NAMES = new Set([
-  "nid", "aec", "socs", "enid", "__secure-enid", "1p_jar", "consent", "otz", "dv",
-  "__host-gaps", "gaps", "lsolh", "search_samesite", "uule", "cgic", "smsv",
-  "_ga", "_gid", "_gat", "_gcl_au", "_fbp", "_fbc", "_uetsid", "_uetvid", "_clck", "_clsk",
-  "hubspotutk", "__hstc", "__hssc", "__hssrc",
-  "__cf_bm", "cf_clearance", "_cfuvid", "__cflb", "aws-waf-token", "ak_bmsc", "bm_sz",
-  "_abck", "datadome", "reese84", "__ddg1_", "__ddg2_",
-  "csrftoken", "csrf_token", "_csrf", "xsrf-token",
-  "cookie_consent", "cookieconsent_status", "optanonconsent", "optanonalertboxclosed", "euconsent-v2",
-  "_octo", "_device_id", "color_mode", "preferred_color_mode", "tz",
-]);
+/** @returns {BrowserImportStatus} */
+function defaultImportStatus() {
+  return {
+    lastImportedAt: null,
+    profileDir: null,
+    profileName: null,
+    importedSiteCount: 0,
+    historyImportedCount: 0,
+  };
+}
 
-const NON_AUTH_COOKIE_PREFIXES = [
-  /^_ga_/,
-  /^_gat_/,
-  /^_gcl_/,
-  /^_hj/,
-  /^_pk_/,
-  /^__utm/,
-  /^ajs_/,
-  /^__hs/,
-  /^_px\d*(?:$|_)/,
-  /^_pxde$/,
-  /^_pxvid$/,
-  /^incap_ses_/,
-  /^visid_incap_/,
-  /^ph_/i,
-];
+function upsertHistoryEntry(byUrl, raw) {
+  if (!raw || typeof raw.url !== "string" || !raw.url) return;
+  const url = raw.url;
+  const title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : url;
+  const visitCount = Math.max(0, Number(raw.visitCount) || 0);
+  const lastVisitedAt = Math.max(0, Number(raw.lastVisitedAt) || 0);
+  const prev = byUrl.get(url);
+  if (prev) {
+    if (
+      (lastVisitedAt >= prev.lastVisitedAt && typeof raw.title === "string" && raw.title.trim()) ||
+      (prev.title === prev.url && title !== url)
+    ) {
+      prev.title = title;
+    }
+    prev.visitCount = Math.max(prev.visitCount, visitCount);
+    prev.lastVisitedAt = Math.max(prev.lastVisitedAt, lastVisitedAt);
+  } else {
+    byUrl.set(url, { url, title, visitCount, lastVisitedAt });
+  }
+}
 
-const AUTH_SESSION_COOKIE_NAMES = new Set([
-  "user_session",
-  "__host-user_session_same_site",
-  "dotcom_user",
-]);
+/** Merge history entries by URL, keeping max visitCount and lastVisitedAt, sorted newest first. */
+function mergeHistoryEntries(existing, incoming, cap = IMPORTED_HISTORY_LIMIT) {
+  /** @type {Map<string, HistoryEntry>} */
+  const byUrl = new Map();
+  for (const list of [existing, incoming]) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) upsertHistoryEntry(byUrl, raw);
+  }
+  return [...byUrl.values()]
+    .sort((a, b) => b.lastVisitedAt - a.lastVisitedAt || b.visitCount - a.visitCount)
+    .slice(0, cap);
+}
 
-const GOOGLE_AUTH_COOKIE_NAMES = new Set([
-  "sid", "hsid", "ssid", "apisid", "sapisid",
-  "__secure-1psid", "__secure-3psid", "__secure-1papisid", "__secure-3papisid",
-]);
+/** Pick up to maxCount distinct-origin RecentPage entries, preferring higher visitCount then recency. */
+function seedRecentFromHistory(entries, maxCount = SEED_RECENT_LIMIT) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const ranked = [...entries]
+    .filter((e) => e && typeof e.url === "string" && e.url)
+    .sort((a, b) => (Number(b.visitCount) || 0) - (Number(a.visitCount) || 0) || (Number(b.lastVisitedAt) || 0) - (Number(a.lastVisitedAt) || 0));
+  const seenOrigins = new Set();
+  /** @type {RecentPage[]} */
+  const seeded = [];
+  for (const entry of ranked) {
+    const key = originOf(entry.url) || entry.url;
+    if (seenOrigins.has(key)) continue;
+    seenOrigins.add(key);
+    seeded.push({
+      url: entry.url,
+      title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : entry.url,
+    });
+    if (seeded.length >= maxCount) break;
+  }
+  return seeded;
+}
 
 const AUTH_PATH_RE = /(?:^|\/)(?:log[_-]?in|sign[_-]?in|sign[_-]?out|log[_-]?out|oauth[^/]*|auth(?:enticate|orize)?|sso|saml|rejected)(?:\.[a-z0-9]+)?(?:\/|$)/i;
 
@@ -298,44 +369,6 @@ function isGoogleSigninRejectedUrl(rawUrl) {
     parsed.pathname === "/signin/rejected" ||
     parsed.pathname.startsWith("/signin/rejected/")
   );
-}
-
-function isNonAuthCookie(cookie) {
-  const name = String(cookie.name || "").trim().toLowerCase();
-  if (!name) return false;
-  if (NON_AUTH_COOKIE_NAMES.has(name)) return true;
-  if (NON_AUTH_COOKIE_PREFIXES.some((re) => re.test(name))) return true;
-  if (
-    /(^|[-_.])(csrf|xsrf)[-_]?token$/i.test(name) ||
-    /(?:csrf|xsrf)token/i.test(name) ||
-    /^__(?:host|secure)-(?:next-auth|authjs)\.(?:csrf-token|callback-url)$/i.test(name)
-  ) {
-    return true;
-  }
-  if (name === "logged_in" && typeof cookie.value === "string") {
-    const val = cookie.value.trim().toLowerCase();
-    if (val === "no" || val === "false" || val === "0") return true;
-  }
-  return false;
-}
-
-function normalizeCookieDomain(raw) {
-  return String(raw || "").trim().toLowerCase().replace(/^\.+/, "").replace(/\.+$/, "");
-}
-
-function isLoopbackCookieDomain(domain) {
-  return domain === "localhost" || domain.endsWith(".localhost") || domain === "127.0.0.1" || domain === "::1" || domain === "[::1]";
-}
-
-function baseDomainOf(host) {
-  if (!host || /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return host;
-  const labels = host.split(".").filter(Boolean);
-  if (labels.length <= 2) return labels.join(".");
-  const lastTwo = `${labels[labels.length - 2]}.${labels[labels.length - 1]}`;
-  if (MULTI_LABEL_TLDS.has(lastTwo) && labels.length >= 3) {
-    return labels.slice(-3).join(".");
-  }
-  return labels.slice(-2).join(".");
 }
 
 /**
@@ -359,13 +392,10 @@ function groupSignedInSites(cookies, recentPages = []) {
     const domain = normalizeCookieDomain(cookie.domain);
     if (!domain || isLoopbackCookieDomain(domain)) continue;
     const site = baseDomainOf(domain);
-    if (!site) continue;
+    if (!site || isNoiseCookieDomain(site)) continue;
     const name = String(cookie.name || "").trim().toLowerCase();
-    if (name === "logged_in" && typeof cookie.value === "string") {
-      const val = cookie.value.trim().toLowerCase();
-      if (val === "no" || val === "false" || val === "0") {
-        loggedOutSites.add(site);
-      }
+    if (isLoggedOutCookie(cookie)) {
+      loggedOutSites.add(site);
     }
     if (isNonAuthCookie(cookie)) continue;
     let entry = groups.get(site);
@@ -393,6 +423,8 @@ function groupSignedInSites(cookies, recentPages = []) {
   let sawRejectedGoogle = false;
   /** @type {Map<string, string>} */
   const recentUrlBySite = new Map();
+  /** @type {Map<string, number>} */
+  const recentRankBySite = new Map();
   for (const page of recentPages || []) {
     if (!page || typeof page.url !== "string") continue;
     if (isGoogleSigninRejectedUrl(page.url)) {
@@ -409,7 +441,11 @@ function groupSignedInSites(cookies, recentPages = []) {
     const host = normalizeCookieDomain(parsed.hostname);
     if (!host) continue;
     const site = baseDomainOf(host);
-    if (!groups.has(site) || recentUrlBySite.has(site)) continue;
+    if (!groups.has(site)) continue;
+    if (!recentRankBySite.has(site)) {
+      recentRankBySite.set(site, recentRankBySite.size);
+    }
+    if (recentUrlBySite.has(site)) continue;
     if (host !== site && isAuthHostUrl(parsed.href)) continue;
     const targetUrl = AUTH_PATH_RE.test(parsed.pathname) ? parsed.origin : parsed.href;
     recentUrlBySite.set(site, targetUrl);
@@ -434,7 +470,15 @@ function groupSignedInSites(cookies, recentPages = []) {
     }
     sites.push({ site, url, cookieCount: entry.cookieCount });
   }
-  return sites.sort((a, b) => a.site.localeCompare(b.site));
+  return sites.sort((a, b) => {
+    const googleOrder = compareGoogleFirst(a.site, b.site);
+    if (googleOrder !== 0) return googleOrder;
+    const aRecent = recentRankBySite.get(a.site) ?? Infinity;
+    const bRecent = recentRankBySite.get(b.site) ?? Infinity;
+    if (aRecent !== bRecent) return aRecent - bRecent;
+    if (a.cookieCount !== b.cookieCount) return b.cookieCount - a.cookieCount;
+    return a.site.localeCompare(b.site);
+  });
 }
 
 class PaneHost {
@@ -445,6 +489,8 @@ class PaneHost {
    *   publish: (state: PaneState) => void,
    *   blockedPorts: () => number[],
    *   recentStore: { load: () => Map<ChatKey, RecentPage[]>, save: (pages: Map<ChatKey, RecentPage[]>) => void },
+   *   historyStore?: { load: () => HistoryEntry[], save: (entries: HistoryEntry[]) => void },
+   *   importStatusStore?: { load: () => BrowserImportStatus, save: (status: BrowserImportStatus) => void },
    *   goneChats: Set<string>,
    *   onToggleRequest: () => void,
    *   onShowRequest: (chat: string) => void,
@@ -452,10 +498,14 @@ class PaneHost {
    *   onPicked: (event: import("./contract").PickEvent) => void,
    *   createCdp?: (webContents: Electron.WebContents) => TabCdp,
    *   createPicker?: (deps: ConstructorParameters<typeof PickerSession>[0]) => PickerSession,
+   *   chromeImporter?: typeof chromeCookieImport,
    * }} deps
    */
   constructor(deps) {
-    this.deps = deps;
+    const historyStore = deps.historyStore || { load: () => [], save: () => {} };
+    const importStatusStore = deps.importStatusStore || { load: defaultImportStatus, save: () => {} };
+    this.deps = { ...deps, historyStore, importStatusStore };
+    this.chromeImporter = deps.chromeImporter || chromeCookieImport;
     this.window = deps.window;
     /** Every chat's tabs; each record's `chat` says whose. */
     /** @type {Map<TabId, { chat: ChatKey, state: TabState, view: Electron.WebContentsView | null }>} */
@@ -476,6 +526,22 @@ class PaneHost {
     /** Each chat's recent pages, the chat visited last at the end. */
     /** @type {Map<ChatKey, RecentPage[]>} */
     this.recent = deps.recentStore.load();
+    /** Recent pages seeded from imported history: shown, but never written to the plain-text recent file. */
+    this.seededRecent = new WeakSet();
+    const loadedHistory = this.deps.historyStore.load();
+    /** Imported browsing history entries used for address bar suggestions. */
+    /** @type {HistoryEntry[]} */
+    this.importedHistory = Array.isArray(loadedHistory) ? loadedHistory.slice(0, IMPORTED_HISTORY_LIMIT) : [];
+    const loadedImportStatus = this.deps.importStatusStore.load();
+    /** App-wide summary of the last browser import. */
+    /** @type {BrowserImportStatus} */
+    this.importStatus =
+      loadedImportStatus && typeof loadedImportStatus === "object"
+        ? { ...defaultImportStatus(), ...loadedImportStatus }
+        : defaultImportStatus();
+    /** Cache of profileDir -> display name observed during previewChromeLogins. */
+    /** @type {Map<string, string>} */
+    this.knownProfileNames = new Map();
     this.disposed = false;
     /** Chats the user deleted, shared by every window this app run; their ids never come back. */
     /** @type {Set<string>} */
@@ -590,7 +656,7 @@ class PaneHost {
     for (const tab of this.chatTabs(sessionId)) this.dropTab(tab);
     this.activeByChat.delete(sessionId);
     this.recency = this.recency.filter((c) => c !== sessionId);
-    if (this.recent.delete(sessionId)) this.deps.recentStore.save(this.recent);
+    if (this.recent.delete(sessionId)) this.saveRecent();
     this.syncViews();
     this.publish();
   }
@@ -786,12 +852,27 @@ class PaneHost {
     await this.applyViewport(tab);
   }
 
-  /** Clears the pane's cookies, storage, cache, tab histories and recent pages. Nothing outside the pane. */
+  /** Writes recent pages to disk, leaving out those seeded from imported history (kept encrypted in the history store). */
+  saveRecent() {
+    /** @type {Map<ChatKey, RecentPage[]>} */
+    const kept = new Map();
+    for (const [chat, list] of this.recent) {
+      const own = list.filter((page) => !this.seededRecent.has(page));
+      if (own.length > 0) kept.set(chat, own);
+    }
+    this.deps.recentStore.save(kept);
+  }
+
+  /** Clears the pane's cookies, storage, cache, tab histories, recent pages, and imported history. Nothing outside the pane. */
   async clearBrowsingData() {
     const ses = this.deps.session;
     await Promise.all([ses.clearStorageData(), ses.clearCache(), ses.clearAuthCache()]);
     this.recent.clear();
-    this.deps.recentStore.save(this.recent);
+    this.saveRecent();
+    this.importedHistory = [];
+    this.deps.historyStore.save([]);
+    this.importStatus = defaultImportStatus();
+    this.deps.importStatusStore.save(this.importStatus);
     for (const tab of this.tabs.values()) {
       if (tab.saved) {
         const current = tab.saved.entries[tab.saved.index];
@@ -803,10 +884,8 @@ class PaneHost {
       tab.view.webContents.navigationHistory.clear();
       this.readNavigation(tab);
     }
-    clearTimeout(this._cookieDebounceTimer);
-    this._cookieDebounceTimer = null;
     this.publish();
-    this.notifySignedInSitesChanged();
+    this.flushSignedInSitesChanged();
   }
 
   /** @returns {Promise<import("./contract").SignedInSite[]>} */
@@ -856,25 +935,12 @@ class PaneHost {
 
     const matchingTabs = [];
     const storageOrigins = new Set([...hosts].map((host) => `https://${host}`));
-    for (const tab of this.tabs.values()) {
-      if (!tab.view) continue;
-      const wc = tab.view.webContents;
-      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) continue;
-      const currentUrl = wc.getURL() || tab.state.url;
-      if (!currentUrl) continue;
-      let parsed;
-      try {
-        parsed = new URL(currentUrl);
-      } catch {
-        continue;
-      }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
-      const host = normalizeCookieDomain(parsed.hostname);
+    this.forEachLiveHttpTab((_tab, wc, parsed, host) => {
       if (baseDomainOf(host) === target || host === target || host.endsWith(`.${target}`)) {
         storageOrigins.add(parsed.origin);
         matchingTabs.push(wc);
       }
-    }
+    });
 
     if (ses && typeof ses.clearStorageData === "function") {
       await Promise.all(
@@ -886,10 +952,179 @@ class PaneHost {
     for (const wc of matchingTabs) {
       if (typeof wc.reload === "function") wc.reload();
     }
-    clearTimeout(this._cookieDebounceTimer);
-    this._cookieDebounceTimer = null;
-    this.notifySignedInSitesChanged();
+    this.flushSignedInSitesChanged();
     return await this.listSignedInSites();
+  }
+
+  /** @param {string} [profileDir] @returns {Promise<import("./contract").ChromeImportPreview>} */
+  async previewChromeLogins(profileDir) {
+    const preview = await this.chromeImporter.listImportableChromeSites(profileOpts(profileDir));
+    if (preview && Array.isArray(preview.profiles)) {
+      for (const profile of preview.profiles) {
+        if (profile && typeof profile.dir === "string" && profile.dir && typeof profile.name === "string" && profile.name) {
+          this.knownProfileNames.set(profile.dir, profile.name);
+        }
+      }
+    }
+    return preview;
+  }
+
+  /** @param {string[]} sites @param {string} [profileDir] @param {import("./contract").ChromeImportOptions} [options] @returns {Promise<import("./contract").ChromeImportResult>} */
+  async importChromeLogins(sites, profileDir, options = {}) {
+    const includeHistory = Boolean(options && options.includeHistory);
+    const siteList = Array.isArray(sites) ? sites : [];
+    const rawResult =
+      siteList.length === 0 && includeHistory
+        ? { ok: true, importedSites: [], importedCookies: 0, skippedCookies: 0, hasGoogle: false }
+        : await this.chromeImporter.importChromeSites({
+            session: this.deps.session,
+            sites: siteList,
+            ...profileOpts(profileDir),
+          });
+    const result = { ...rawResult };
+
+    if (siteList.length > 0) {
+      const importedSet = new Set(Array.isArray(result.importedSites) ? result.importedSites : []);
+      const hasGoogle = Boolean(result.hasGoogle);
+
+      this.forEachLiveHttpTab((tab, wc, _parsed, host) => {
+        if (tab.state.notice && tab.state.notice.kind === "auth-blocked" && hasGoogle) {
+          tab.state.notice = null;
+          Promise.resolve(this.load(tab, "https://mail.google.com")).catch((err) => {
+            console.warn(`[browser-pane] Loading https://mail.google.com after Chrome import failed: ${err.message}`);
+          });
+          return;
+        }
+        if (importedSet.has(baseDomainOf(host)) && typeof wc.reload === "function") {
+          wc.reload();
+        }
+      });
+    }
+
+    if (includeHistory && typeof this.chromeImporter.readImportableHistory === "function") {
+      const rawImported = await Promise.resolve(
+        this.chromeImporter.readImportableHistory({
+          ...profileOpts(profileDir),
+          limit: IMPORTED_HISTORY_LIMIT,
+        })
+      );
+      const importedEntries = Array.isArray(rawImported) ? rawImported : [];
+      this.importedHistory = mergeHistoryEntries(this.importedHistory, importedEntries, IMPORTED_HISTORY_LIMIT);
+      this.deps.historyStore.save(this.importedHistory);
+
+      const currentRecent = this.recent.get(this.shown);
+      let seededRecents = false;
+      if ((!currentRecent || currentRecent.length === 0) && importedEntries.length > 0) {
+        const seeded = seedRecentFromHistory(importedEntries, SEED_RECENT_LIMIT);
+        if (seeded.length > 0) {
+          this.recent.delete(this.shown);
+          for (const page of seeded) this.seededRecent.add(page);
+          this.recent.set(this.shown, seeded);
+          for (const old of [...this.recent.keys()].slice(0, -RECENT_CHATS)) this.recent.delete(old);
+          this.saveRecent();
+          seededRecents = true;
+        }
+      }
+
+      result.importedHistoryCount = importedEntries.length;
+      if (seededRecents) this.publish();
+    }
+
+    const resolvedDir = profileDir || this.importStatus.profileDir || null;
+    const resolvedName =
+      (profileDir && this.knownProfileNames.get(profileDir)) ||
+      (resolvedDir && this.knownProfileNames.get(resolvedDir)) ||
+      (resolvedDir && resolvedDir === this.importStatus.profileDir ? this.importStatus.profileName : null) ||
+      resolvedDir ||
+      null;
+    this.importStatus = {
+      lastImportedAt: Date.now(),
+      profileDir: resolvedDir,
+      profileName: resolvedName,
+      importedSiteCount:
+        siteList.length > 0
+          ? (Array.isArray(result.importedSites) ? result.importedSites.length : this.importStatus.importedSiteCount)
+          : this.importStatus.importedSiteCount,
+      historyImportedCount: this.importedHistory.length,
+    };
+    this.deps.importStatusStore.save(this.importStatus);
+    this.flushSignedInSitesChanged();
+
+    return result;
+  }
+
+  /** @returns {BrowserImportStatus} */
+  getImportStatus() {
+    return { ...this.importStatus, historyImportedCount: this.importedHistory.length };
+  }
+
+  /**
+   * Search GAIA's own recent pages and imported browsing history for address bar suggestions.
+   *
+   * @param {string} [query]
+   * @param {number} [limit]
+   * @returns {HistoryEntry[]}
+   */
+  searchHistory(query = "", limit = 8) {
+    const q = String(query || "").trim().toLowerCase();
+    const maxResults = Math.min(Math.max(1, Math.floor(Number(limit) || 8)), SEARCH_HISTORY_MAX_LIMIT);
+
+    /** @type {Map<string, HistoryEntry>} */
+    const byUrl = new Map();
+    const shownPages = this.recent.get(this.shown);
+    if (Array.isArray(shownPages)) {
+      for (const page of shownPages) {
+        if (page && typeof page.url === "string") {
+          upsertHistoryEntry(byUrl, { url: page.url, title: page.title || page.url, visitCount: 1, lastVisitedAt: 0 });
+        }
+      }
+    }
+    for (const [chat, list] of [...this.recent.entries()].reverse()) {
+      if (chat === this.shown || !Array.isArray(list)) continue;
+      for (const page of list) {
+        if (page && typeof page.url === "string") {
+          upsertHistoryEntry(byUrl, { url: page.url, title: page.title || page.url, visitCount: 1, lastVisitedAt: 0 });
+        }
+      }
+    }
+    for (const entry of this.importedHistory) {
+      upsertHistoryEntry(byUrl, entry);
+    }
+
+    const scored = [];
+    for (const entry of byUrl.values()) {
+      if (!q) {
+        scored.push({ tier: 0, entry });
+        continue;
+      }
+      let hostname = "";
+      try {
+        hostname = new URL(entry.url).hostname.toLowerCase();
+      } catch {
+        hostname = "";
+      }
+      const bareHostname = hostname.replace(/^www\./, "");
+      const urlLower = entry.url.toLowerCase();
+      const titleLower = entry.title.toLowerCase();
+      let tier = 0;
+      if (hostname.startsWith(q) || bareHostname.startsWith(q)) {
+        tier = 3;
+      } else if (hostname.includes(q)) {
+        tier = 2;
+      } else if (urlLower.includes(q) || titleLower.includes(q)) {
+        tier = 1;
+      }
+      if (tier > 0) scored.push({ tier, entry });
+    }
+
+    scored.sort(
+      (a, b) =>
+        b.tier - a.tier ||
+        b.entry.visitCount - a.entry.visitCount ||
+        b.entry.lastVisitedAt - a.entry.lastVisitedAt
+    );
+
+    return scored.slice(0, maxResults).map((item) => item.entry);
   }
 
   /** @param {TabId} id */
@@ -1020,20 +1255,33 @@ class PaneHost {
     return tab;
   }
 
-  /** Agent input lands only in a tab the user has not taken over and has not touched in the last few seconds. */
+  /** Agent input lands only when the user has not paused the tab (manually or for sign-in). */
   requireAgentInput(tab) {
     if (tab.state.control === "user") {
+      if (tab.state.pauseReason === "login") {
+        throw new BridgeError(
+          "user_active",
+          "This browser tab is paused for sign-in. Ask the user to finish signing in and press Resume in the browser pane (or reply in chat when ready)."
+        );
+      }
       throw new BridgeError(
         "user_active",
-        "FAILED: this step was not done. The user took control of this browser tab, so GAIA is paused there. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
+        "FAILED: this step was not done. The user paused GAIA in this browser tab. Stop using the browser now. Tell the user which steps are not done, and ask how to continue (they can press Resume in the browser pane)."
       );
     }
-    if (Date.now() - tab.userInputAt < USER_PAUSE_MS) {
-      throw new BridgeError(
-        "user_active",
-        "FAILED: this step was not done. The user is clicking or typing in this browser tab right now. Stop using the browser now. Tell the user which steps are not done, and ask how to continue."
-      );
+  }
+
+  /** Wait briefly for recent user clicks or typing to settle before dispatching agent input. */
+  async yieldToUserInput(tab) {
+    let waited = 0;
+    while (tab.userInputAt > 0) {
+      const elapsed = Date.now() - tab.userInputAt;
+      if (elapsed >= USER_PAUSE_MS || waited >= USER_YIELD_MAX_MS || tab.state.control !== "shared") break;
+      const step = Math.max(10, Math.min(USER_PAUSE_MS - elapsed, USER_YIELD_MAX_MS - waited));
+      await new Promise((resolve) => setTimeout(resolve, step));
+      waited += step;
     }
+    this.requireAgentInput(tab);
   }
 
   requirePage(tab, allowedOrigins) {
@@ -1077,7 +1325,7 @@ class PaneHost {
   /**
    * Run one agent op on a tab: shows the strip, and stops navigations off the
    * allowed origins. An acting op shows "GAIA is using this tab", which stays
-   * up between the agent's steps; touching the page then takes the tab over.
+   * up between the agent's steps.
    */
   async withAgent(tab, allowedOrigins, fn, { acting = false } = {}) {
     tab.busy = (tab.busy || 0) + 1;
@@ -1202,6 +1450,9 @@ class PaneHost {
   async agentNavigate(sessionId, id, to, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
+      await this.yieldToUserInput(tab);
+    }
     this.requireNoDialog(tab);
     if (to === "back" || to === "forward" || to === "reload") {
       if (!tab.view) throw new BridgeError("no_page", "This tab has no page yet, so it has no history.");
@@ -1306,16 +1557,36 @@ class PaneHost {
     });
   }
 
-  /** Wait briefly for a script redirect, and for its load if one starts. */
+  /** Wait briefly for a script redirect or SPA route render, and for its load if one starts. */
   async settle(wc) {
     let started = false;
+    let spaNavigated = false;
     const onStart = (details) => {
       if (details && details.isMainFrame && !details.isSameDocument) started = true;
     };
+    const onSpaNav = (_event, _url, isMainFrame) => {
+      if (isMainFrame !== false) spaNavigated = true;
+    };
     wc.on("did-start-navigation", onStart);
+    wc.on("did-navigate-in-page", onSpaNav);
     await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
     wc.removeListener("did-start-navigation", onStart);
-    if (started && wc.isLoading()) await this.nextLoad(wc).catch(() => {});
+    wc.removeListener("did-navigate-in-page", onSpaNav);
+    if (started && wc.isLoading()) {
+      await this.nextLoad(wc).catch(() => {});
+    } else if (
+      spaNavigated &&
+      wc &&
+      (!wc.isDestroyed || !wc.isDestroyed()) &&
+      wc.mainFrame &&
+      typeof wc.mainFrame.executeJavaScript === "function"
+    ) {
+      await withTimeout(
+        wc.mainFrame.executeJavaScript(waitForDomQuietScript(SPA_DOM_QUIET_MS, SPA_DOM_MAX_WAIT_MS), false),
+        SPA_DOM_MAX_WAIT_MS + 300,
+        "Waiting for page update"
+      ).catch(() => {});
+    }
   }
 
   /**
@@ -1355,7 +1626,9 @@ class PaneHost {
       if (tab.cursor && tab.state.control === "shared") {
         tab.cursor.setStatus("Thinking...", { thinking: true, eyes: "think" }).catch(() => {});
       }
-      return { tabId: tab.state.id, url: wc.getURL(), frames: results };
+      const userInteracted = Boolean(tab.userTouchedSinceEval);
+      tab.userTouchedSinceEval = false;
+      return { tabId: tab.state.id, url: wc.getURL(), frames: results, ...(userInteracted ? { userInteracted: true } : {}) };
     }, { acting: Boolean(label) });
   }
 
@@ -1440,9 +1713,9 @@ class PaneHost {
 
   /**
    * The only way the agent changes a page: a click, typing, or a key, as
-   * trusted input (input.cjs). Refused in a tab the user holds or has just
-   * touched. Waits for a navigation the action starts, and follows a popup
-   * the pane opened as a new tab.
+   * trusted input (input.cjs). Refused in a tab the user paused; yields briefly
+   * to recent user input. Waits for a navigation the action starts, and follows
+   * a popup the pane opened as a new tab.
    *
    * @param {string} sessionId
    * @param {TabId | null} id
@@ -1453,6 +1726,9 @@ class PaneHost {
   async agentAct(sessionId, id, action, target, allowedOrigins) {
     const tab = this.agentTab(sessionId, id);
     this.requireAgentInput(tab);
+    if (tab.userInputAt > 0 && Date.now() - tab.userInputAt < USER_PAUSE_MS) {
+      await this.yieldToUserInput(tab);
+    }
     const wc = this.requirePage(tab, allowedOrigins);
     this.requireNoDialog(tab);
     const frame = target ? input.frameFor(wc, target.frameId) : null;
@@ -1814,14 +2090,36 @@ class PaneHost {
     return false;
   }
 
-  /** A click or keystroke from the user: the agent waits, and mid-task it hands the tab to the user. */
+  /** Record user input for brief yielding and evaluate reporting, hiding the agent cursor while active. */
   noteUserInput(tab) {
     tab.userInputAt = Date.now();
-    if (tab.state.agentActing && tab.state.control === "shared") {
-      tab.state.control = "user";
-      tab.state.pauseReason = "user";
-      if (tab.cursor) tab.cursor.hide({ immediate: true }).catch(() => {});
-      this.publish();
+    tab.userTouchedSinceEval = true;
+    if (tab.state.agentActing && tab.cursor) {
+      tab.cursor.hide({ immediate: true }).catch(() => {});
+    }
+  }
+
+  flushSignedInSitesChanged() {
+    clearTimeout(this._cookieDebounceTimer);
+    this._cookieDebounceTimer = null;
+    this.notifySignedInSitesChanged();
+  }
+
+  forEachLiveHttpTab(fn) {
+    for (const tab of this.tabs.values()) {
+      if (!tab.view) continue;
+      const wc = tab.view.webContents;
+      if (typeof wc.isDestroyed === "function" && wc.isDestroyed()) continue;
+      const currentUrl = wc.getURL() || tab.state.url;
+      if (!currentUrl) continue;
+      let parsed;
+      try {
+        parsed = new URL(currentUrl);
+      } catch {
+        continue;
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") continue;
+      fn(tab, wc, parsed, normalizeCookieDomain(parsed.hostname));
     }
   }
 
@@ -1891,6 +2189,7 @@ class PaneHost {
       actTimer: null,
       scope: null,
       userInputAt: 0,
+      userTouchedSinceEval: false,
       userGestureAt: 0,
       gestureAt: 0,
       popups: 0,
@@ -2265,7 +2564,7 @@ class PaneHost {
     this.recent.delete(chat);
     this.recent.set(chat, [{ url, title: title || url }, ...rest].slice(0, RECENT_LIMIT));
     for (const old of [...this.recent.keys()].slice(0, -RECENT_CHATS)) this.recent.delete(old);
-    this.deps.recentStore.save(this.recent);
+    this.saveRecent();
   }
 
   /** Called by the policy when a page asked for a permission it was refused. */
@@ -2291,6 +2590,7 @@ module.exports = {
   PANE_PARTITION,
   PaneHost,
   USER_PAUSE_MS,
+  USER_YIELD_MAX_MS,
   groupSignedInSites,
   inScope,
   isLoopbackUrl,
