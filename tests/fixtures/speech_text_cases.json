@@ -4,7 +4,17 @@
   {
    "id": "speak weekdays before flight dates",
    "markdown": "Fri, Jan 22 to Thu. Jan 28 for $58. Leave Fri unchanged. Sun Feb 2.",
-   "speech": "Friday, Jan 22 to Thursday Jan 28 for 58 dollars. Leave Fri unchanged. Sunday Feb 2."
+   "speech": "Friday, January 22 to Thursday January 28 for 58 dollars. Leave Fri unchanged. Sunday February 2."
+  },
+  {
+   "id": "read flight date arrows as ranges",
+   "markdown": "Your dates (**Jan 23 → Jan 28**) are unchanged. Mar 6–Mar 12. Sat, Jan. 23, 2027 → Thu, January 28, 2027.",
+   "speech": "Your dates (January 23 to January 28) are unchanged. March 6 to March 12. Saturday, January 23, 2027 to Thursday, January 28, 2027."
+  },
+  {
+   "id": "keep navigation arrows and ordinary text",
+   "markdown": "Press → to continue. File → Open. SEA → LAS. May I go? Jan 2027. March 9 → Settings.",
+   "speech": "Press → to continue. File → Open. SEA → LAS. May I go? Jan 2027. March 9 → Settings."
   },
   {
    "id": "whole dollar fares are unambiguous",
@@ -265,6 +275,15 @@
    "pieces": [
     "This is sentence number 0 of a long reply. This is sentence number 1 of a long reply. This is sentence number 2 of a long reply. This is sentence number 3 of a long reply.",
     "This is sentence number 4 of a long reply. This is sentence number 5 of a long reply. This is sentence number 6 of a long reply. This is sentence number 7 of a long reply. This is sentence number 8 of a long reply. This is sentence number 9 of a long reply. This is sentence number 10 of a long reply. This is sentence number 11 of a long reply."
+   ]
+  },
+  {
+   "id": "keep a parenthetical advertised fare together",
+   "markdown": "The lowest listed round-trip price for Seattle to Las Vegas, departing Saturday, January 23 and returning Thursday, January 28, 2027, is $111 (the Cheapest tab advertises from $100, unverified).",
+   "max": 1000,
+   "pieces": [
+    "The lowest listed round-trip price for Seattle to Las Vegas, departing Saturday, January 23 and returning Thursday, January 28, 2027, is 111 dollars",
+    "(the Cheapest tab advertises from 100 dollars, unverified)."
    ]
   },
   {

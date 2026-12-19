@@ -3341,6 +3341,24 @@ private:
     std::atomic<bool>& flag_;
 };
 
+// A native response can echo the previous call's progress note glued to a
+// restarted answer ("...check again.The date grid..."). Keep the note on
+// the call. Leave standalone replies, paragraphs and different clauses alone.
+void removeGluedProgress(std::string& reply, const std::vector<Message>& messages, size_t turnStart) {
+    size_t prior = messages.size();
+    while (prior > turnStart && messages[prior - 1].role == MessageRole::TOOL) --prior;
+    if (prior <= turnStart || prior == messages.size()) return;
+    const auto& call = messages[prior - 1];
+    const auto& note = call.content;
+    if (call.role != MessageRole::ASSISTANT || call.toolCalls.empty() || note.empty() ||
+        note.back() != '.' || reply.size() <= note.size() || reply.compare(0, note.size(), note) != 0 ||
+        std::isspace(static_cast<unsigned char>(reply[note.size()]))) return;
+    const size_t clause = note.find_first_of(",.");
+    if (clause < 16 || reply.compare(note.size(), clause + 1, note, 0, clause + 1) != 0) return;
+    if (note.find("I will ") != std::string::npos || note.find("I'll ") != std::string::npos)
+        reply.erase(0, note.size());
+}
+
 // Strip any ContentPart{IMAGE_URL} parts, leaving only text. Concatenates
 // all text parts into `content` and clears `parts`. Tool/assistant/system
 // messages are unaffected.
@@ -4982,6 +5000,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         }
         if (!cfg.streaming) console_->stopProgress();
 
+        if (llmResult.toolCalls.empty()) removeGluedProgress(llmResult.content, messages, turnStart);
         const std::string& response = llmResult.content;
         totalUsage += llmResult.usage;
         reportContext(llmResult.usage, messages, turnSystemPrompt, cfg);

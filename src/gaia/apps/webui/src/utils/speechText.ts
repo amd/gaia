@@ -17,9 +17,20 @@ const weekdays: Record<string, string> = {
     Mon: 'Monday', Tue: 'Tuesday', Wed: 'Wednesday', Thu: 'Thursday',
     Fri: 'Friday', Sat: 'Saturday', Sun: 'Sunday',
 };
+const months: Record<string, string> = {
+    Jan: 'January', Feb: 'February', Mar: 'March', Apr: 'April', May: 'May', Jun: 'June',
+    Jul: 'July', Aug: 'August', Sep: 'September', Oct: 'October', Nov: 'November', Dec: 'December',
+};
+const dateLabel = String.raw`\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? +(?:[12]\d|3[01]|[1-9])\b`;
+const dateRange = new RegExp(String.raw`(${dateLabel}(?:,? +\d{4})?) *[→–] *(${dateLabel})`, 'g');
+const spokenDate = new RegExp(dateLabel, 'g');
 function spokenDates(text: string): string {
-    return text.replace(/\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.? +(?:[12]\d|3[01]|[1-9])\b/g,
-        (date, day: string) => weekdays[day] + date.slice(3).replace(/^\./, ''));
+    // "Right arrow" is meaningful in keyboard instructions, but not between two dates.
+    return text.replace(dateRange, '$1 to $2').replace(spokenDate, date => {
+        const day = weekdays[date.slice(0, 3)];
+        const rest = day ? date.slice(3).replace(/^\.?,? +/, '') : date;
+        return (day ? day + (date.includes(',') ? ', ' : ' ') : '') + months[rest.slice(0, 3)] + rest.slice(rest.indexOf(' '));
+    });
 }
 
 // Some voices pronounce "$58" as "dollar fifty-eight", which sounds like $1.58.
@@ -68,7 +79,10 @@ function cutLong(sentence: string, max: number): string[] {
     let rest = sentence.trim();
     while (rest.length > max) {
         const window = rest.slice(0, max);
-        const at = Math.max(window.lastIndexOf(', '), window.lastIndexOf('; '), window.lastIndexOf(' '));
+        // A last space always beats the comma immediately before it. Pick a
+        // phrase boundary first so a spoken price and its qualifier stay together.
+        const phrase = Math.max(window.lastIndexOf(', '), window.lastIndexOf('; '), window.lastIndexOf(' ('));
+        const at = phrase > max / 3 ? phrase : window.lastIndexOf(' ');
         const cut = at > max / 3 ? at + 1 : max;
         pieces.push(rest.slice(0, cut).trim());
         rest = rest.slice(cut).trim();

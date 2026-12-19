@@ -40,15 +40,32 @@ var (
 )
 
 // Keep weekday abbreviations outside dates intact. Mirror speechText.ts.
-var shortDate = regexp.MustCompile(`\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.? +(?:[12]\d|3[01]|[1-9])\b`)
+const dateLabel = `\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? +(?:[12]\d|3[01]|[1-9])\b`
+
+var spokenDate = regexp.MustCompile(dateLabel)
+var dateRange = regexp.MustCompile(`(` + dateLabel + `(?:,? +\d{4})?) *[→–] *(` + dateLabel + `)`)
+var monthNames = map[string]string{
+	"Jan": "January", "Feb": "February", "Mar": "March", "Apr": "April", "May": "May", "Jun": "June",
+	"Jul": "July", "Aug": "August", "Sep": "September", "Oct": "October", "Nov": "November", "Dec": "December",
+}
+
 var weekdayNames = map[string]string{
 	"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
 	"Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday",
 }
 
 func spokenDates(text string) string {
-	return shortDate.ReplaceAllStringFunc(text, func(date string) string {
-		return weekdayNames[date[:3]] + strings.TrimPrefix(date[3:], ".")
+	text = dateRange.ReplaceAllString(text, "$1 to $2")
+	return spokenDate.ReplaceAllStringFunc(text, func(date string) string {
+		day := weekdayNames[date[:3]]
+		if day != "" {
+			if strings.Contains(date, ",") {
+				day += ","
+			}
+			day += " "
+			date = strings.TrimLeft(date[3:], "., ")
+		}
+		return day + monthNames[date[:3]] + date[strings.IndexByte(date, ' '):]
 	})
 }
 
@@ -290,8 +307,11 @@ func cutLong(sentence string, max int) []string {
 		if v := lastRuneIndex(window, "; "); v > at {
 			at = v
 		}
-		if v := lastRuneIndex(window, " "); v > at {
+		if v := lastRuneIndex(window, " ("); v > at {
 			at = v
+		}
+		if at*3 <= max {
+			at = lastRuneIndex(window, " ")
 		}
 		cut := max
 		if at*3 > max {

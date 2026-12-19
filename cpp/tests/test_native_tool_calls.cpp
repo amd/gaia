@@ -1231,6 +1231,29 @@ private:
 
 }  // namespace
 
+TEST(NativeToolCallsTest, GluedProgressStaysOnTheCallAndOutOfTheFinalReply) {
+    const std::string progress = "The date grid is open, but the fares are still loading. I will wait a moment and check again.";
+    const std::string answer = "The date grid is open, but the calendar prices haven't loaded yet.";
+    for (const auto& text : {progress + answer, progress, progress + "\n\n" + answer,
+                             progress + "Another observation.", answer}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(toolCallsResponse(
+            R"([{"id":"call_1","type":"function","function":{"name":"ping","arguments":"{}"}}])",
+            json(progress).dump()));
+        mock.pushResponse(json{{"choices", json::array({{{"message", {{"role", "assistant"}, {"content", text}}}}})}}.dump());
+        ToolAgent agent(makeCfg(mock.baseUrl(), kToolCallingModel));
+        agent.initForTest();
+        const auto result = agent.processQuery("check", 4);
+        const auto expected = text == progress + answer ? answer : text;
+        EXPECT_EQ(result.at("result"), expected);
+        const auto history = agent.history();
+        ASSERT_GE(history.size(), 3u);
+        EXPECT_EQ(history.back().content, expected);
+        EXPECT_EQ(history[history.size() - 3].content, progress);
+        EXPECT_EQ(agent.executed, std::vector<std::string>{"ping"});
+    }
+}
+
 TEST(NativeToolCallsTest, CallMarkupBesideANativeCallIsNotShownAsANote) {
     bench::MockLlmServer mock;
     mock.pushResponse(toolCallsResponse(
