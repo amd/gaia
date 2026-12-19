@@ -33,6 +33,18 @@ GAIA_API std::string decodeLegacyText(const std::string& raw);
 /// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are. Returns how many.
 GAIA_API size_t repairLegacyBytes(std::string& text);
 
+/// Where one file_search call looks. A full-path pattern names its own place and overrides
+/// `path`: the folders before its first wildcard are walked, and a full path to one file with
+/// no wildcard is that file, checked without a walk. The permission gate judges `target`.
+struct FileSearchScope {
+    std::string target;           ///< The folder walked, or the one file checked.
+    std::string pattern;          ///< The glob matched under `target` (empty for one file).
+    bool absolutePattern = false; ///< The pattern was a full path, so `path` was not used.
+    bool singleFile = false;      ///< `target` is one file named without wildcards.
+    std::string error;            ///< Set when the pattern names a folder rather than files.
+};
+GAIA_API FileSearchScope fileSearchScope(const std::string& path, std::string pattern);
+
 /// A path as a comparable key: the filesystem's own spelling, case-folded on Windows.
 GAIA_API std::string pathKey(const std::filesystem::path& p);
 
@@ -215,9 +227,11 @@ public:
     static ToolInfo fileRead();
 
     /// file_write: Write content to a file (creates parent dirs).
-    /// Args: {"path": string, "content": string}
+    /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
     /// Returns: {"success": true, "path": string, "bytes_written": int,
-    ///           "content_hash": string}
+    ///           "content_hash": string, "line_break_added"?: true}
+    /// An append adds the content byte for byte; with new_line it first adds
+    /// the line break the file lacks (see breakBeforeAppend).
     /// Rejected with {"error": ..., "stale": true} when the file changed
     /// since it was read.
     /// On error: {"error": string}
@@ -262,6 +276,19 @@ public:
     /// home or root folder, a hidden or .git part, a folder on PATH, a link out
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
+
+    /// The line break a new_line append puts before `content` on a file holding
+    /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text
+    /// and neither it ends nor `content` starts with a line break; "" otherwise.
+    static std::string breakBeforeAppend(const std::string& existing, const std::string& content);
+
+    /// Where an append of `content` to `path` lands, for the approval card.
+    struct AppendLanding {
+        bool fileHasText = false;  ///< the file exists, can be read, and isn't empty
+        std::string lastLine;      ///< its last line, without the line break
+        bool newLine = false;      ///< the content starts on a line of its own
+    };
+    static AppendLanding appendLanding(const std::string& path, const std::string& content, bool newLine);
 
 private:
     // Implementation callbacks

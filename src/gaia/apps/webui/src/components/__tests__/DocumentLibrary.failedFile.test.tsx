@@ -54,8 +54,8 @@ beforeEach(() => {
 });
 
 function addByPath(path: string) {
-    fireEvent.change(screen.getByLabelText(/^File path to/), { target: { value: path } });
-    fireEvent.submit(screen.getByLabelText(/^File path to/).closest('form')!);
+    fireEvent.change(screen.getByLabelText(/^Add a file or folder by path/), { target: { value: path } });
+    fireEvent.submit(screen.getByLabelText(/^Add a file or folder by path/).closest('form')!);
 }
 
 describe('a file GAIA could not read', () => {
@@ -146,7 +146,7 @@ describe('a file the model server could not embed', () => {
         const alert = await screen.findByRole('alert');
         expect(alert).toHaveTextContent("third.md couldn't be added: GAIA's model server isn't answering");
         expect(alert).not.toHaveTextContent("can't read it");
-        expect(screen.getByLabelText(/^File path to/)).toHaveValue('/tmp/third.md');
+        expect(screen.getByLabelText(/^Add a file or folder by path/)).toHaveValue('/tmp/third.md');
     });
 
     it('says so when the server refuses the add with a 503', async () => {
@@ -162,7 +162,7 @@ describe('a file the model server could not embed', () => {
         const toast = document.querySelector('.upload-error-toast')!;
         expect(toast).toHaveTextContent("GAIA's model server isn't answering");
         expect(toast).not.toHaveTextContent('Server error 503');
-        expect(screen.getByLabelText(/^File path to/)).toHaveValue('/tmp/third.md');
+        expect(screen.getByLabelText(/^Add a file or folder by path/)).toHaveValue('/tmp/third.md');
     });
 
     it('is not counted as a file that could not be read', async () => {

@@ -875,3 +875,50 @@ def test_browser_wait_for_login_relays_detail_and_bare_label():
         }
     )
     assert bare.events[0]["narration"] == "Waiting for sign-in in browser"
+
+
+class TestStepList:
+    """gaiacpp sends a multi-step ask's step list on a status line (#10965)."""
+
+    def test_the_step_list_becomes_the_chats_plan(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [
+                        {"description": "Gather prices"},
+                        {"description": "Compare trends"},
+                        {"tool": "file_read", "args": {"path": "notes.txt"}},
+                    ],
+                    "current_step": 1,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["type"] == "plan"
+        assert plan["steps"][:2] == ["Gather prices", "Compare trends"]
+        assert len(plan["steps"]) == 3
+        assert "file_read" not in plan["steps"][2]
+        assert plan["step_narrations"] == plan["steps"]
+        assert plan["current_step"] == 1
+
+    def test_a_status_with_words_still_shows_them(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "Thinking",
+                "plan": {"steps": [{"description": "Read"}], "current_step": 0},
+            }
+        )
+
+        assert [e["type"] for e in handler.events] == ["plan", "status"]
+        assert handler.events[1]["message"] == "Thinking"
+
+    def test_a_plan_with_no_steps_shows_nothing(self):
+        handler = _relay(
+            {"type": "status", "message": "", "plan": {"steps": [], "current_step": 0}}
+        )
+
+        assert handler.events == []

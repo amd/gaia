@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DocumentLibrary, NAME_TAIL_CHARS } from '../DocumentLibrary';
 import { useChatStore } from '../../stores/chatStore';
@@ -68,9 +68,22 @@ describe('long document names', () => {
     });
 });
 
-it('says before a folder is added that its subfolders are skipped', async () => {
+it('offers subfolders as a choice, off by default, instead of a sentence', async () => {
     mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
     render(<DocumentLibrary />);
 
-    expect(await screen.findByText(/A folder typed here adds only .* subfolders are skipped/)).toBeInTheDocument();
+    expect(await screen.findByRole('checkbox', { name: 'Include subfolders' })).not.toBeChecked();
+    expect(screen.queryByText(/subfolders are skipped/)).toBeNull();
+});
+
+it('drops the standing explanations: the formats list is the drop zone\'s tooltip', async () => {
+    mockedApi.listDocuments.mockResolvedValue({ documents: [], total: 0, total_size_bytes: 0, total_chunks: 0 });
+    render(<DocumentLibrary />);
+
+    const zone = (await screen.findByRole('button', { name: 'Drop files here to add them' })).closest('.drop-zone')!;
+    expect(zone).toHaveAttribute('title', 'PDF, TXT, MD, code files, and 50+ formats');
+    expect(screen.queryByText('PDF, TXT, MD, code files, and 50+ formats')).toBeNull();
+    expect(screen.queryByText(/A chat searches only/)).toBeNull();
+    expect(screen.queryByText(/Or enter a file or folder path/)).toBeNull();
+    expect(within(zone as HTMLElement).getByRole('button', { name: /Browse files/ })).toBeInTheDocument();
 });

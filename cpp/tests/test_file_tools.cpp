@@ -4,17 +4,21 @@
 #include "support/env.h"
 #include "support/unique_temp.h"
 #include <gtest/gtest.h>
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
 #include <gaia/process.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace fs = std::filesystem;
 using namespace gaia;
@@ -372,6 +376,95 @@ TEST_F(FileToolsTest, FileWrite_AppendWritesALongFileInParts) {
     EXPECT_EQ(readFile(path), "changed elsewhere\n");
 }
 
+namespace {
+std::string readBytes(const std::string& path) {
+    std::ifstream f(fs::u8path(path), std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
+}
+}  // namespace
+
+TEST_F(FileToolsTest, FileWrite_NewLineStartsTheAppendOnANewLine) {
+    ToolInfo tool = FileIOTools::fileWrite();
+    const auto appendLine = [&](const std::string& path, const std::string& content) {
+        return tool.callback({{"path", path}, {"content", content}, {"append", true}, {"new_line", true}});
+    };
+
+    const std::string bare = writeFile("bare.txt", "alpha");
+    json added = appendLine(bare, "gamma");
+    ASSERT_FALSE(added.contains("error")) << added.dump();
+    EXPECT_EQ(readBytes(bare), "alpha\ngamma");
+    EXPECT_EQ(added["line_break_added"], true);
+    EXPECT_EQ(added["bytes_written"], 6);
+
+    const std::string ended = writeFile("ended.txt", "alpha\n");
+    json plain = appendLine(ended, "gamma\n");
+    ASSERT_FALSE(plain.contains("error")) << plain.dump();
+    EXPECT_EQ(readBytes(ended), "alpha\ngamma\n") << "a file that ends in a line break gets no blank line";
+    EXPECT_FALSE(plain.contains("line_break_added"));
+
+    const std::string empty = writeFile("empty.txt", "");
+    ASSERT_FALSE(appendLine(empty, "gamma").contains("error"));
+    EXPECT_EQ(readBytes(empty), "gamma") << "an empty file gets no leading line break";
+
+    const std::string crlf = writeFile("crlf.txt", "one\r\ntwo");
+    ASSERT_FALSE(appendLine(crlf, "three").contains("error"));
+    EXPECT_EQ(readBytes(crlf), "one\r\ntwo\r\nthree") << "the break follows the file's own style";
+
+    const std::string led = writeFile("led.txt", "alpha");
+    ASSERT_FALSE(appendLine(led, "\ngamma").contains("error"));
+    EXPECT_EQ(readBytes(led), "alpha\ngamma") << "content that starts with a break gets no second one";
+
+    const std::string joined = writeFile("joined.txt", "alpha");
+    json exact = tool.callback({{"path", joined}, {"content", "gamma"}, {"append", true}});
+    ASSERT_FALSE(exact.contains("error")) << exact.dump();
+    EXPECT_EQ(readBytes(joined), "alphagamma") << "without new_line an append is byte for byte";
+    EXPECT_FALSE(exact.contains("line_break_added"));
+}
+
+TEST_F(FileToolsTest, FileWrite_AppendedPartsOfALongFileJoinByteForByte) {
+    ToolInfo tool = FileIOTools::fileWrite();
+    const auto writeInParts = [&](const std::string& name, const std::string& wanted, const std::vector<size_t>& cuts) {
+        const std::string path = (tempDir_ / name).string();
+        for (size_t i = 0; i + 1 < cuts.size(); ++i) {
+            const std::string part = wanted.substr(cuts[i], cuts[i + 1] - cuts[i]);
+            json r = tool.callback({{"path", path}, {"content", part}, {"append", i > 0}});
+            ASSERT_FALSE(r.contains("error")) << r.dump();
+            EXPECT_FALSE(r.contains("line_break_added")) << name << " part " << i;
+        }
+        EXPECT_EQ(readBytes(path), wanted) << name;
+    };
+
+    // No line break anywhere (minified JSON, base64), split mid-token into four parts.
+    std::string minified = "{\"rows\":[";
+    for (int i = 0; i < 500; ++i) minified += "{\"id\":" + std::to_string(i) + ",\"v\":\"abc\"},";
+    minified += "{}]}";
+    writeInParts("min.json", minified, {0, 3001, 7777, 9876, minified.size()});
+
+    // Lines split mid-line, ending in a part that is a single line with no break.
+    std::string code;
+    for (int i = 0; i < 400; ++i) code += "def f" + std::to_string(i) + "(x):\n    return x * " + std::to_string(i) + "\n";
+    code += "print(f1(2))";
+    writeInParts("long.py", code, {0, 1000, 1500, 4321, code.size() - 6, code.size()});
+}
+
+TEST_F(FileToolsTest, FileWrite_TheAppendCardShowsWhereTheTextLands) {
+    const std::string bare = writeFile("card.txt", "first\nalpha");
+    EXPECT_EQ(approvalSummary("file_write",
+                              {{"path", bare}, {"content", "gamma"}, {"append", true}, {"new_line", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", bare}, {"content", "gamma"}, {"append", true}}),
+              bare + "\n\nThe file ends with:\n    alpha\n\nWhat will be added to the end of that line:\n    gamma")
+        << "without new_line the join is shown before it is approved";
+
+    const std::string crlf = writeFile("card_crlf.txt", "first\r\nalpha\r\n");
+    EXPECT_EQ(approvalSummary("file_write", {{"path", crlf}, {"content", "gamma"}, {"append", true}}),
+              crlf + "\n\nThe file ends with:\n    alpha\n\nWhat will be added on a new line:\n    gamma");
+
+    const std::string missing = (tempDir_ / "missing.txt").string();
+    EXPECT_EQ(approvalSummary("file_write", {{"path", missing}, {"content", "gamma"}, {"append", true}}),
+              missing + "\n\nWhat will be added to the end:\n    gamma");
+}
+
 TEST_F(FileToolsTest, FileWrite_CreatesParentDirs) {
     std::string path = (tempDir_ / "sub" / "dir" / "nested.txt").string();
 
@@ -724,6 +817,131 @@ TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     EXPECT_EQ(result["matches"].size(), 2u);
 }
 
+// The model writes the pattern as the user named the file: a full path, on
+// Windows with backslashes. That names its own search root (#10920).
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileFindsExactlyIt) {
+    writeFile("notes.txt", "9:30 standup\n");
+    writeFile("a.txt", "a\n");
+    writeFile("sub/notes.txt", "another\n");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    const std::string generic = (tempDir_ / "notes.txt").generic_string();
+    json result = tool.callback({{"pattern", generic}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+
+#ifdef _WIN32
+    std::string native = (tempDir_ / "notes.txt").string();
+    std::replace(native.begin(), native.end(), '/', '\\');
+    ASSERT_NE(native.find('\\'), std::string::npos);
+    result = tool.callback({{"pattern", native}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), generic);
+#endif
+}
+
+// A full path to one file is checked directly: no walk of the folder it sits in, which on a
+// drive root or home folder could run out of time before reaching it.
+TEST_F(FileToolsTest, FileSearch_AbsolutePathToAFileChecksItWithoutAWalk) {
+    writeFile("notes.txt", "9:30 standup\n");
+    const std::string file = (tempDir_ / "notes.txt").generic_string();
+
+    // No time at all: any walk would end before reading a folder and come back incomplete.
+    ToolInfo noTime = FileIOTools::fileSearch(std::chrono::milliseconds(0));
+    json result = noTime.callback({{"pattern", file}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 1u);
+    EXPECT_EQ(result["matches"][0]["path"].get<std::string>(), file);
+
+    result = noTime.callback({{"pattern", file}, {"content_pattern", "standup"}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 1) << result.dump();
+    EXPECT_EQ(result["matches"][0]["line"], 1) << result.dump();
+
+    const std::string missing = (tempDir_ / "gone.txt").generic_string();
+    result = noTime.callback({{"pattern", missing}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_FALSE(result.contains("incomplete")) << result.dump();
+    EXPECT_EQ(result["total"], 0) << result.dump();
+    EXPECT_NE(result.value("note", "").find("No file at"), std::string::npos) << result.dump();
+}
+
+TEST_F(FileToolsTest, FileSearchScope_NamesThePlaceSearched) {
+    writeFile("notes.txt", "n\n");
+    const std::string dir = tempDir_.generic_string();
+
+    FileSearchScope scope = fileSearchScope("src", "*.cpp");
+    EXPECT_FALSE(scope.absolutePattern);
+    EXPECT_EQ(scope.target, "src");
+    EXPECT_EQ(scope.pattern, "*.cpp");
+
+    scope = fileSearchScope("elsewhere", dir + "/*.txt");
+    EXPECT_TRUE(scope.absolutePattern);
+    EXPECT_FALSE(scope.singleFile);
+    EXPECT_EQ(fs::path(scope.target), fs::path(dir)) << "the pattern's folder, not path";
+    EXPECT_EQ(scope.pattern, "*.txt");
+
+    scope = fileSearchScope(".", dir + "/notes.txt");
+    EXPECT_TRUE(scope.singleFile);
+    EXPECT_EQ(fs::path(scope.target), fs::path(dir + "/notes.txt"));
+
+    scope = fileSearchScope(".", dir);
+    EXPECT_FALSE(scope.error.empty()) << "a folder is not a file pattern";
+}
+
+TEST_F(FileToolsTest, FileSearch_AbsoluteFolderWithAWildcardSearchesThatFolder) {
+    writeFile("a.txt", "a\n");
+    writeFile("b.txt", "b\n");
+    writeFile("notes.txt", "n\n");
+    writeFile("c.cpp", "c\n");
+    writeFile("sub/d.txt", "d\n"); // a full path means that folder, not its subfolders
+    fs::create_directories(tempDir_ / "elsewhere");
+
+    ToolInfo tool = FileIOTools::fileSearch();
+    std::string pattern = (tempDir_ / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = tool.callback({{"pattern", pattern}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+
+    // An absolute pattern wins over an explicit path.
+    result = tool.callback({{"pattern", pattern}, {"path", (tempDir_ / "elsewhere").string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 3) << result.dump();
+}
+
+#ifdef _WIN32
+TEST_F(FileToolsTest, FileSearch_RelativeBackslashPatternIsAPath) {
+    writeFile("src/x.cpp", "x\n");
+    writeFile("src/y.cpp", "y\n");
+    writeFile("z.cpp", "z\n");
+
+    json result = FileIOTools::fileSearch().callback(
+        {{"pattern", "src\\*.cpp"}, {"path", tempDir_.string()}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["total"], 2) << result.dump();
+}
+#endif
+
+TEST_F(FileToolsTest, FileSearch_AbsolutePatternInAMissingFolderSaysSo) {
+    std::string pattern = (tempDir_ / "nope" / "*.txt").string();
+#ifdef _WIN32
+    std::replace(pattern.begin(), pattern.end(), '/', '\\');
+#endif
+    json result = FileIOTools::fileSearch().callback({{"pattern", pattern}});
+    ASSERT_TRUE(result.contains("error")) << result.dump();
+    EXPECT_NE(result["error"].get<std::string>().find("does not exist"), std::string::npos)
+        << result.dump();
+}
+
 TEST_F(FileToolsTest, FileSearch_WithContentPattern) {
     writeFile("a.txt", "hello world\ngoodbye world\n");
     writeFile("b.txt", "nothing here\n");
@@ -792,6 +1010,34 @@ TEST_F(FileToolsTest, FileSearch_PastItsTimeLimitReturnsWhatItFoundAndSaysSo) {
     const json whole = FileIOTools::fileSearch().callback(args);
     EXPECT_EQ(whole.value("total", 0), 50);
     EXPECT_FALSE(whole.contains("incomplete")) << "a finished search says nothing about limits";
+}
+
+// A `**` search for text in every file of a large tree, as a model searches a cloned repository,
+// keeps the same time limit as a name search.
+TEST_F(FileToolsTest, FileSearch_AContentSearchOfALargeTreeStopsAtItsTimeLimit) {
+    const std::string body = std::string(9000, 'x') + "\n";
+    std::string lines;
+    for (int i = 0; i < 5000; ++i) lines += "line " + std::to_string(i) + "\n";
+    for (int d = 0; d < 20; ++d) {
+        for (int f = 0; f < 20; ++f) {
+            writeFile("repo/d" + std::to_string(d) + "/f" + std::to_string(f) + ".py", f % 2 ? body : lines);
+        }
+    }
+    const json args = {{"pattern", "**"}, {"path", (tempDir_ / "repo").string()}, {"content_pattern", "def x"}};
+    json cut;
+    const auto start = std::chrono::steady_clock::now();
+    {
+        const CommandCancelScope slow([] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return false;
+        });
+        cut = FileIOTools::fileSearch(std::chrono::milliseconds(200)).callback(args);
+    }
+    const auto took = std::chrono::steady_clock::now() - start;
+    ASSERT_FALSE(cut.contains("error")) << cut.dump();
+    EXPECT_TRUE(cut.value("incomplete", false)) << cut.dump();
+    EXPECT_NE(cut.value("note", "").find("time limit"), std::string::npos) << cut.dump();
+    EXPECT_LT(took, std::chrono::seconds(3)) << "the 200 ms limit held only after every file was read";
 }
 
 TEST_F(FileToolsTest, FileSearch_GivesBackTheWorkingFolderAndWalksWhereItStarted) {
@@ -924,13 +1170,16 @@ TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {
     ToolInfo info = FileIOTools::fileWrite();
     EXPECT_EQ(info.name, "file_write");
     EXPECT_EQ(info.policy, ToolPolicy::CONFIRM);
-    EXPECT_EQ(info.parameters.size(), 3u);
+    EXPECT_EQ(info.parameters.size(), 4u);
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "content");
     EXPECT_TRUE(info.parameters[1].required);
     EXPECT_EQ(info.parameters[2].name, "append");
     EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "new_line");
+    EXPECT_EQ(info.parameters[3].type, ToolParamType::BOOLEAN);
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileEditParams) {

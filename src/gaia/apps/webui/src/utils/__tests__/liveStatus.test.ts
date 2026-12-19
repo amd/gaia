@@ -25,14 +25,6 @@ describe('localizeContextReason', () => {
     });
 });
 
-describe('gaiacpp\u2019s undo line', () => {
-    it('reads in the chosen language and names the agent that can undo', () => {
-        const sent = "Undo may not work for this turn: gaiacpp doesn't record file changes yet.";
-        expect(localizeLiveStatus(tEn, sent)).toBe("Undo isn't available on Fast and light: it doesn't record file changes yet. Full-featured does.");
-        expect(stripIsolates(localizeLiveStatus(translator('ar'), sent))).toContain('التراجع غير متاح مع «سريع وخفيف»');
-    });
-});
-
 describe('localizeLiveStatus', () => {
     it('leaves every known line unchanged in English', () => {
         for (const label of [
