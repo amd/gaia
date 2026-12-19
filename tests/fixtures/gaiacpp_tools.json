@@ -16,6 +16,7 @@
     "browser_type",
     "browser_upload",
     "browser_wait_for_login",
+    "call_tool",
     "check_cli_setup",
     "clear_code_index",
     "create_automation",

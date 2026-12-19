@@ -10,7 +10,7 @@ import { SupportTag } from '../SupportTag';
 import { formatSize } from './format';
 import { onDiskKey, statusText, tooBigText } from './ModelChecklist';
 import {
-    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, pickChat, pickImage, pickVision, resolveVision,
+    canCreateImages, cantRunHere, catalogOf, imageChoices, isEmbedding, isNpu, isOptional, isVision, isVisionChoice, pickChat, pickImage, pickVision, resolveVision,
     sdxlOf, visionOffOnNpu, toggle, VISION_NONE, type Selection,
 } from './selection';
 
@@ -137,7 +137,9 @@ export function JobModels({ plan, selection, onSelection, disabled }: Props) {
     const untested = chatRows.filter((e) => e.support !== 'verified');
     const visionPick = resolveVision(catalog, selection);
     const builtIn = !!chat?.reads_images;
-    const visionRows = catalog.filter((e) => isVision(e) && e.id !== chat?.id);
+    const visionRows = catalog
+        .filter((e) => (isVisionChoice(e, !!plan.experimental_backends) || e.id === plan.vision_model) && (!builtIn || e.id !== chat?.id))
+        .sort((a, b) => Number(isVision(b) || b.reads_images) - Number(isVision(a) || a.reads_images));
     const embedder = catalog.find(isEmbedding);
     const extra = (role: string) => catalog.find((e) => isOptional(e) && e.roles.includes(role as never));
     const remote = !!plan.lemonade?.remote;
