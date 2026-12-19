@@ -681,3 +681,59 @@ def test_day_arrow_error_permits_only_the_verified_new_search(monkeypatch, inter
         assert launch.call_args.args[0].url == flight_request(value).url
         assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
         assert not session.listed and not session.verify_dates
+
+
+@pytest.mark.parametrize(
+    "same_turn,loaded", [(True, True), (True, False), (False, True)]
+)
+def test_stalled_grid_offers_listing_comparison_only_for_current_verified_trip(
+    monkeypatch, same_turn, loaded
+):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-23 2027-01-28")
+    address = "app:managedchrome"
+    session.apps.add(address)
+    session.controls = Mock(document_empty=False, calendar_pending=True)
+    pc.find.return_value = {
+        "results": [{"name": "Cancel", "actions": ["click"], "address": "btn"}]
+    }
+    page = session.dispatch(
+        dict(operation="controls", app=address, query="Scroll", _turn=1),
+        PersonApproval("test"),
+    )
+    assert "click Cancel" in page["note"] and "flexible" in page["note"]
+    pc.act.assert_not_called()
+    pc.act.return_value = {
+        "confirmed": True,
+        "flight_search": {
+            "trip": "Round trip",
+            "from": "Seattle SEA",
+            "to": "Las Vegas LAS",
+            "dates_iso": list(session.flight.dates),
+            "results_status": "loaded" if loaded else "error",
+            "lowest_listed_round_trip_usd": 111,
+        },
+    }
+    result = session.dispatch(
+        dict(
+            operation="click",
+            app=address,
+            control=page["results"][0]["address"],
+            _turn=1 if same_turn else 2,
+        ),
+        PersonApproval("test"),
+    )
+    assert ("Departure next day arrow" in result.get("note", "")) == (
+        same_turn and loaded
+    )
+    pc.act.assert_called_once()

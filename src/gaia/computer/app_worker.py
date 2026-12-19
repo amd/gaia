@@ -33,6 +33,7 @@ class AppSession:
         self.pending_shifts = set()
         self.turn = None
         self.grid_retry = False
+        self.grid_pending = False
         self.initial_dates = ()
         self.retry_dates = ()
         if (
@@ -43,6 +44,18 @@ class AppSession:
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
 
     def _pending_note(self, rows):
+        if (
+            self.flight
+            and self.flight.dates
+            and any(
+                row["address"].startswith("Cancel [") and "click" in row["actions"]
+                for row in rows
+            )
+        ):
+            return (
+                "Grid prices unavailable. Only for flexible dates where the user permits changing dates, "
+                "click Cancel once to compare individual listings. Otherwise report the grid is unavailable."
+            )
         if self.grid_retry:
             return "The fresh calendar is still loading. Stop. No calendar comparison verified."
         if self.flight:
@@ -166,6 +179,7 @@ class AppSession:
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
+            self.grid_pending = False
         op = request.get("operation")
         query = request.get("query", "")
         offset = request.get("offset", 0)
@@ -474,6 +488,7 @@ class AppSession:
                                 "scroll down",
                             }
                             # Keep the dialog navigable even if the fare service stalls.
+                            self.grid_pending = True
                             page["status"] = "loading"
                             page["results"] = [
                                 row
@@ -493,6 +508,7 @@ class AppSession:
                                 grid_control,
                             )
 
+                            self.grid_pending = False
                             page["calendar"] = self.controls.calendar
                             self.pending_shifts.clear()
                             self.grid_retry = False
@@ -633,6 +649,20 @@ class AppSession:
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
             if result.get("stepped_dates"):
                 self._refresh_step(result, approval)
+            if control.startswith("Cancel [") and self.flight and self.grid_pending:
+                self.grid_pending = False
+                search = result.get("flight_search")
+                if (
+                    self.flight.matches(search)
+                    and search.get("results_status") == "loaded"
+                    and search.get("lowest_listed_round_trip_usd")
+                    and search.get("dates_iso")
+                ):
+                    result["note"] = (
+                        "Grid closed. Only for a requested flexible comparison, use controls query arrow, "
+                        "click Departure next day arrow once and compare its listing with this one. "
+                        "Report both date pairs and prices. The full grid was unavailable."
+                    )
             if result.get("calendar"):
                 self.pending_shifts.clear()
                 self.grid_retry = False

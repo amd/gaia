@@ -6740,7 +6740,7 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsLongFlightRequestsCompactUnlessMixed) {
     const std::string itinerary =
         "Open Google Flights in Chrome from Seattle to Las Vegas with flexible dates. Click Date grid first. "
         "Then open a fresh search for January 22 to January 28, 2027. Compare the cheapest listed trip "
-        "for those exact dates with the date grid. Don't book.";
+        "for those exact dates with the date grid. Can I save money by flying a day later? Don't book.";
     for (const bool mixed : {false, true}) {
         mock().pushResponse(answerReply("Checked."));
         const std::string id = mixed ? "flight-mixed" : "flight-long";
