@@ -370,9 +370,49 @@ class AppSession:
             and request.get("operation") == "controls"
             and request.get("app") == "app:managedchrome"
         )
-        result = self._dispatch(
-            request, approval, grid_click=grid_click, fresh_window=fresh_window
-        )
+        try:
+            result = self._dispatch(
+                request, approval, grid_click=grid_click, fresh_window=fresh_window
+            )
+        except NotFound:
+            # The baggage popover can disappear as the pointer leaves it.
+            # Reobserve after _dispatch releases the grant. Never replay a click
+            # or treat a missing control as proof that the listing is visible.
+            control = request.get("control", "")
+            if not (
+                self.flight
+                and request.get("operation") == "click"
+                and request.get("app") == "app:managedchrome"
+                and isinstance(control, str)
+                and control.startswith("Close dialog [")
+                and control in self.listed
+                and self.controls.bags_dialog is True
+            ):
+                raise
+            self.listed.pop(control)
+            result = {"confirmed": False, "address": control}
+            self._offer_button(result, approval, "arrow")
+            search = result.get("flight_search")
+            if (
+                not result.get("results")
+                or not self.flight.matches(search)
+                or not search.get("lowest_listed_round_trip_usd")
+                or self.controls.bags_dialog
+            ):
+                raise
+            if self.grid_pending or request.get("_keep_cheaper"):
+                self.grid_baseline = search
+            self.grid_pending = False
+            result.update(
+                app="app:managedchrome",
+                listing_visible=True,
+                note=(
+                    "The dialog disappeared. The close click was not confirmed. "
+                    "Do not repeat it. The current listing and arrows are verified. "
+                    "Change only dates that differ from the requested trip."
+                ),
+            )
+            return result
         # Relative dates refer to the visible trip now, even when an older
         # search in the conversation used a different departure.
         if first_read and self.flight and not result.get("calendar"):

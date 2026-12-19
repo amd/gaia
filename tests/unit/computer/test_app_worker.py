@@ -1019,6 +1019,82 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
             assert not session.listed
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["visible", "wrong_dates", "covered", "unpriced", "no_arrow", "other", "interrupt"],
+)
+def test_disappearing_popup_reads_same_listing_without_replaying_input(
+    monkeypatch, case
+):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.errors import Cancelled, NotFound
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    pc.act.side_effect = Cancelled() if case == "interrupt" else NotFound("control")
+    session = AppSession(pc)
+    session.site = Mock()
+    session.flight = flight_request("SEA to LAS 2027-01-22 2027-01-28")
+    session.controls = Mock(
+        document_empty=False,
+        bags_dialog=True,
+        calendar_pending=False,
+        calendar=None,
+        date_picker=None,
+    )
+    session.grid_pending = True
+    address = "app:managedchrome"
+    session.apps.add(address)
+    ref = ("Other" if case == "other" else "Close dialog") + " [123456789012]"
+    session.listed[ref] = (address, "managedchrome", ["click"], "popup", None)
+    listing = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "dates_iso": list(session.flight.dates),
+        "results_status": "loaded",
+        "lowest_listed_round_trip_usd": 58,
+    }
+    if case == "wrong_dates":
+        listing["dates_iso"][0] = "2027-01-21"
+    if case == "unpriced":
+        listing.pop("lowest_listed_round_trip_usd")
+
+    def observe(*args, **kwargs):
+        pc.gate.deny_app.assert_called_once_with("managedchrome")
+        session.controls.bags_dialog = case == "covered"
+        session.controls.flight_search = listing
+        buttons = [
+            {
+                "name": "Departure next day arrow",
+                "actions": ["click"],
+                "address": "fresh",
+            }
+        ]
+        return {"results": [] if case == "no_arrow" else buttons}
+
+    pc.find.side_effect = observe
+    request = {"operation": "click", "app": address, "control": ref}
+    if case == "visible":
+        result = session.dispatch(request, PersonApproval("test"))
+        assert result["listing_visible"] and not result["confirmed"]
+        assert result["flight_search"] == session.grid_baseline == listing
+        assert not session.grid_pending and ref not in session.listed
+        assert session.listed[result["results"][0]["address"]][3] == "fresh"
+    else:
+        with pytest.raises(Cancelled if case == "interrupt" else NotFound):
+            session.dispatch(request, PersonApproval("test"))
+        assert not session.grid_baseline
+    assert pc.find.call_count == (0 if case in ("other", "interrupt") else 1)
+    pc.act.assert_called_once()
+
+
 @pytest.mark.parametrize("priced_grid", [False, True])
 @pytest.mark.parametrize(
     "same_turn,loaded,popup",
