@@ -108,6 +108,7 @@ from .utils import (
     UPLOAD_LINK_RE,
     attached_upload_paths,
     managed_documents_dir,
+    mark_running_call_auto_approved,
     resolve_upload_links,
 )
 from .warmup import turn_ended, wait_for_warm_up
@@ -2693,6 +2694,7 @@ def _session_agent_kwargs(
         "ui_session_id": session_id,
         "memory_incognito": memory_incognito,
         "surface": "agent_ui",
+        "step_list": True,
     }
 
 
@@ -6522,6 +6524,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             "mcpTool": event.get("mcp_tool"),
                         }
                     )
+                    if event.get("model_title"):
+                        captured_steps[-1]["modelTitle"] = True
                 elif event_type == "skill_use" and event.get("how") != "model":
                     # A load_skill call is already its own step.
                     step_id += 1
@@ -6547,6 +6551,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         tool_step["detail"] = event.get("detail", "")
                         if event.get("narration"):
                             tool_step["narration"] = event["narration"]
+                        if event.get("model_title"):
+                            tool_step["modelTitle"] = True
                         # Whole, unlike the detail: a cut-off turn names what it ran.
                         args = event.get("args")
                         command = (
@@ -6621,9 +6627,12 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         ),
                         None,
                     )
+                    # A stage list keeps every update in place: the steps after
+                    # one belong to the stage it marks in progress.
                     same_plan = (
                         last_plan
                         if last_plan is not None
+                        and "stage_statuses" not in event
                         and last_plan.get("planSteps") == event.get("steps")
                         else None
                     )
@@ -6643,6 +6652,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                                 "planSteps": event.get("steps"),
                                 "planNarrations": event.get("step_narrations"),
                                 "currentStep": event.get("current_step"),
+                                "stageStatuses": event.get("stage_statuses"),
                                 "active": False,
                                 "success": True,
                                 "timestamp": int(
@@ -6650,6 +6660,14 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                                 ),
                             }
                         )
+                elif (
+                    event_type == "status"
+                    and isinstance(event.get("auto_approved"), dict)
+                    and mark_running_call_auto_approved(
+                        captured_steps, event["auto_approved"]
+                    )
+                ):
+                    pass  # The call's own step carries it.
                 elif (
                     event_type == "status"
                     and event.get("status") == "warning"

@@ -617,6 +617,9 @@ class OutputHandler(ABC):
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
 
+    def report_tool_output(self, lines: List[str]) -> None:
+        """The last few lines the running tool's command printed, masked. Optional."""
+
     def report_context(self, usage: Dict[str, Any]) -> None:
         """What a model call held, in the ``context_usage`` shape, after each call. Optional."""
 

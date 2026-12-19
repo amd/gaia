@@ -212,7 +212,7 @@ class TestActivityLines:
         )
 
         assert handler.events[0]["tool"] == "run_shell_command"
-        assert handler.events[0]["narration"] == "Running command: pytest -q"
+        assert handler.events[0]["narration"] == "Running tests"
         assert handler.events[-1]["summary"] == "3 passed"
         assert handler.events[-1]["success"] is True
 
@@ -903,6 +903,22 @@ class TestStepList:
         assert "file_read" not in plan["steps"][2]
         assert plan["step_narrations"] == plan["steps"]
         assert plan["current_step"] == 1
+        assert plan["stage_statuses"] == ["completed", "in_progress", "pending"]
+
+    def test_a_finished_step_list_ticks_every_stage(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [{"description": "Gather"}, {"description": "Compare"}],
+                    "current_step": 2,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["stage_statuses"] == ["completed", "completed"]
 
     def test_a_status_with_words_still_shows_them(self):
         handler = _relay(

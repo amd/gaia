@@ -83,7 +83,7 @@ _DEVICE_REMEDY = {
     ),
     "gpu": (
         "No AMD GPU available on this host; run `gaia init` to set up GPU "
-        "acceleration, or choose --device cpu"
+        "acceleration"
     ),
     "cpu": "CPU is unavailable on this host",
 }

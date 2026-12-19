@@ -619,7 +619,7 @@
             "where": [
               "Settings › Permissions"
             ],
-            "text_bytes": 488
+            "text_bytes": 757
           },
           {
             "app": "GAIA desktop app",
@@ -689,7 +689,7 @@
             "where": [
               "Settings › Permissions"
             ],
-            "text_bytes": 488
+            "text_bytes": 757
           },
           {
             "app": "GAIA desktop app",
@@ -921,7 +921,7 @@
             "app": "GAIA desktop app",
             "title": "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
             "where": [],
-            "text_bytes": 368
+            "text_bytes": 371
           }
         ],
         "app_card": {
@@ -987,7 +987,7 @@
             "app": "GAIA desktop app",
             "title": "Chatting with GAIA › While GAIA works › GAIA's eyes and how they react",
             "where": [],
-            "text_bytes": 370
+            "text_bytes": 373
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."
