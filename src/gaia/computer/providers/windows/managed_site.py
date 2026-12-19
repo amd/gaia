@@ -131,6 +131,53 @@ _MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 _WEEKDAYS = "Mon Tue Wed Thu Fri Sat Sun".split()
 
 
+_DAY_BUTTON = re.compile(
+    r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), "
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December) "
+    r"(?:[12]\d|3[01]|[1-9]), 20\d\d"
+)
+
+
+def date_picker(rows):
+    """Summarize visible day buttons without importing fares behind the picker."""
+    days = {}
+    fields = set()
+    for item, state in rows:
+        if state.get("offscreen") or item.is_password:
+            continue
+        if item.role == "field":
+            fields.add(item.name)
+        if item.role != "button":
+            continue
+        match = _DAY_BUTTON.match(item.name)
+        if not match:
+            continue
+        day = match[0]
+        # Only amounts on the same day button are evidence. Currency text,
+        # background flight links and arbitrary neighboring labels are not.
+        amounts = re.findall(
+            r"\$(?:[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d{0,5})(?![\w,]|\.\d)",
+            item.name[match.end() :],
+        )
+        days.setdefault(day, set()).update(amounts)
+    if len(days) < 2 or not {"Departure", "Return"} <= fields:
+        return None
+    prices = [
+        f"{next(iter(values))}, {day}"
+        for day, values in days.items()
+        if len(values) == 1
+    ]
+    return {
+        "visible_days": len(days),
+        "day_prices": prices,
+        "note": (
+            "These are day labels, not confirmed round-trip listings."
+            if prices
+            else "No prices readable on the day buttons. Report that now. Do not page through dates or quote background fares."
+        ),
+    }
+
+
 def _tracked_dates(label):
     match = re.fullmatch(
         r"Track prices from .{1,160} departing (20\d\d-\d\d-\d\d) and returning (20\d\d-\d\d-\d\d)",

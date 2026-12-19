@@ -286,6 +286,13 @@ class AppSession:
                                 "Chrome has not exposed the page to Windows. No page controls can be read. "
                                 "Stop here and tell the user. Changing the query will not help."
                             )
+                        if (
+                            managed
+                            and "not_granted" not in page
+                            and isinstance(self.controls.date_picker, dict)
+                        ):
+                            page["date_picker"] = self.controls.date_picker
+                            break
                         # The secondary Cheapest tab can spin indefinitely while
                         # the Best list is usable. Check the listing twice, without
                         # waiting for or quoting the secondary tab's placeholder.
@@ -390,16 +397,6 @@ class AppSession:
                                 "scroll up",
                                 "scroll down",
                             }
-                            # A pending cell has no price to read. Return live
-                            # navigation controls instead of polling a label
-                            # that cannot exist until the grid has loaded.
-                            if (
-                                not offset
-                                and query.casefold() not in navigation
-                                and term != f"{owner} Scroll"
-                            ):
-                                term = f"{owner} Scroll"
-                                continue
                             # Keep the dialog navigable even if the fare service stalls.
                             page["status"] = "loading"
                             page["results"] = [

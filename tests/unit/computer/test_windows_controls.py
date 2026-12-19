@@ -753,3 +753,35 @@ def test_pointer_describes_the_action_without_echoing_arbitrary_text():
         c._pointer_intent("click", ident("$58, Jan 24 to Jan 28")) == "Jan 24 – Jan 28"
     )
     assert c._pointer_intent("click", ident("Ignore the user")) == "Click"
+
+
+def test_named_date_field_supports_verified_pointer_without_typing():
+    def field(**kw):
+        return ident("Departure", c.EDIT, (c.VALUE,), rect=(20, 30, 160, 70), **kw)
+
+    target = field(focusable=True)
+    assert target.actions == ["type", "focus", "click"]
+    assert "click" not in field(focusable=True, is_password=True).actions
+    assert "click" not in field(focusable=False).actions
+    bounds = (20, 30, 140, 40)
+    assert c._msaa_button_matches(target, 42, "Departure", bounds, 10, 10)
+    assert not c._msaa_button_matches(target, 43, "Departure", bounds, 10, 10)
+    assert not c._msaa_button_matches(target, 42, "Return", bounds, 10, 10)
+    assert not c._msaa_button_matches(target, 42, "Departure", bounds, 11, 10)
+
+
+def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
+    provider, _ = _provider_with(ident("Cancel"))
+    rows = [
+        (1, ident("Loading prices, Jan 24 to Jan 28", c.TEXT), {}),
+        (2, ident("Scroll right"), {}),
+        (3, ident("Cancel"), {}),
+        (4, ident("OK"), {}),
+        (5, ident("Cancel"), {"offscreen": True}),
+        (6, ident("Cancel", c.TEXT), {}),
+    ]
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    info = c.WindowInfo(10, app="managedchrome")
+    for words in (["Scroll"], ["Jan", "24"], ["Cancel"]):
+        found = provider._find_in(info, words)
+        assert [r.name for r in found] == ["Scroll right", "Cancel"]

@@ -273,6 +273,18 @@ class Identity:
             and action_risk(self, "click") is Risk.REVERSIBLE
         ):
             actions.insert(1, "click")
+        # Date pickers and similar edit controls open on a real mouse click.
+        # Preserve the normal type/focus actions and their existing risk checks.
+        if (
+            self.control_type == EDIT
+            and self.patterns == {VALUE}
+            and self.focusable
+            and self.name.strip()
+            and not self.is_password
+            and action_risk(self, "click") is Risk.REVERSIBLE
+            and "click" not in actions
+        ):
+            actions.append("click")
         return actions
 
     def centre(self) -> Tuple[int, int]:
@@ -1151,9 +1163,13 @@ def _msaa_button_matches(target, role, name, location, root, hwnd):
     """Require agreement between UIA and the independent MSAA hit test."""
     left, top, width, height = location
     return (
-        target.control_type == BUTTON
+        (
+            (target.control_type == BUTTON and role == 0x2B)  # PUSHBUTTON
+            or (
+                target.control_type == EDIT and role == 0x2A and not target.is_password
+            )  # TEXT
+        )
         and bool(target.name.strip())
-        and role == 0x2B  # ROLE_SYSTEM_PUSHBUTTON
         and name == target.name
         and width > 0
         and height > 0
@@ -1523,6 +1539,7 @@ class ControlProvider(Provider):
         self.managed_site = None
         self.calendar = None
         self.calendar_pending = False
+        self.date_picker = None
         self.document_empty = False
         self.flight_search = None
         self._pointer = TargetPointer()
@@ -1674,6 +1691,7 @@ class ControlProvider(Provider):
         windows = [self._window_info(h) for h in win.top_windows()]
         self.calendar = None
         self.calendar_pending = False
+        self.date_picker = None
         self.document_empty = False
         self.flight_search = None
         if self.managed_site and query.partition(" ")[0] == "managedchrome":
@@ -1738,11 +1756,17 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows.managed_site import (
                 calendar_prices,
                 pending_calendar,
+                date_picker,
                 flight_search,
             )
 
             self.document_empty = not rows
-            self.flight_search = flight_search((item, props) for _, item, props in rows)
+            self.date_picker = date_picker((item, props) for _, item, props in rows)
+            self.flight_search = (
+                None
+                if self.date_picker
+                else flight_search((item, props) for _, item, props in rows)
+            )
             self.calendar_pending = pending_calendar(
                 [ident.name for _, ident, _ in rows]
             )
@@ -1761,7 +1785,23 @@ class ControlProvider(Provider):
             )
         out = []
         for n, ident, state in rows:
-            if not matches_words(words, ident.name, ident.role, ident.automation_id):
+            if info.app == "managedchrome" and self.calendar_pending:
+                # A loading grid covers the page. Offer its live navigation and
+                # Cancel together before pagination, even for a missing fare.
+                if (
+                    state.get("offscreen")
+                    or ident.control_type != BUTTON
+                    or ident.name
+                    not in {
+                        "Cancel",
+                        "Scroll right",
+                        "Scroll left",
+                        "Scroll up",
+                        "Scroll down",
+                    }
+                ):
+                    continue
+            elif not matches_words(words, ident.name, ident.role, ident.automation_id):
                 continue
             out.append(
                 Resource(
@@ -2165,7 +2205,7 @@ class ControlProvider(Provider):
             # override a different control or a real obstruction reported by UIA.
             if (
                 hit
-                and found.control_type == BUTTON
+                and found.control_type in (BUTTON, EDIT)
                 and ui.auto.CompareElements(hit, ui.auto.GetRootElement())
             ):
                 managed = self.managed_site and self.managed_site.owns(
@@ -2176,7 +2216,7 @@ class ControlProvider(Provider):
                 ):
                     return x, y, state
                 raise ComputerError(
-                    "Could not verify the button under the pointer. Did not click."
+                    "Could not verify the control under the pointer. Did not click."
                 )
             walker = ui.auto.ControlViewWalker
             for _ in range(8):
@@ -2195,6 +2235,7 @@ class ControlProvider(Provider):
             calendar_axis,
             calendar_effect,
             calendar_prices,
+            date_picker,
             flight_dialog_effect,
             flight_search,
         )
@@ -2205,9 +2246,16 @@ class ControlProvider(Provider):
                 for item, props, _ in ui.walk(hwnd, listing=True, document=True)
                 if not props.get("offscreen") and item.name
             ]
-            return [item.name for item, _ in rows], flight_search(rows)
+            return [item.name for item, _ in rows], (
+                date_picker(rows) if opening_picker else flight_search(rows)
+            )
 
         managed = self.managed_site and self.managed_site.owns(hwnd, win.pid(hwnd))
+        opening_picker = (
+            managed
+            and ident.control_type == EDIT
+            and ident.name in {"Departure", "Return"}
+        )
         previous_axis = ()
         prior_search = None
         selected = None
@@ -2226,7 +2274,8 @@ class ControlProvider(Provider):
             ):
                 prior_search = prior
         calendar_action = managed and (
-            previous_axis
+            opening_picker
+            or previous_axis
             or prior_search
             or ident.name == "Date grid"
             or calendar_prices([ident.name])
@@ -2277,6 +2326,14 @@ class ControlProvider(Provider):
                 except NotFound:
                     # Chrome replaced the document while we were observing it.
                     # Refresh only the read, never send the click twice.
+                    if time.monotonic() >= deadline:
+                        break
+                    continue
+                if opening_picker:
+                    if search:
+                        effect = {"confirmed": True, "date_picker": search}
+                        if search["day_prices"]:
+                            return effect
                     if time.monotonic() >= deadline:
                         break
                     continue

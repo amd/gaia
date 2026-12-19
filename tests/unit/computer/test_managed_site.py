@@ -398,3 +398,31 @@ def test_shifted_grid_reports_missing_column_without_loading_groups():
     full = calendar_prices(fares, headings=headings)
     assert full["visible_pairs"] == 46
     assert "unpriced_departures" not in full and "note" not in full
+
+
+def test_picker_uses_only_visible_day_buttons_and_no_background_fares():
+    from gaia.computer.providers.windows.managed_site import date_picker
+
+    def item(role, name, **props):
+        return SimpleNamespace(role=role, name=name, is_password=False), props
+
+    jan22 = "Friday, January 22, 2027"
+    jan23 = "Saturday, January 23, 2027"
+    rows = [
+        item("field", "Departure"),
+        item("field", "Return"),
+        item("button", jan22 + ", departure date."),
+        item("button", jan23),
+        item("button", "Sunday, January 24, 2027, $14", offscreen=True),
+        item("link", "From 58 US dollars round trip total. Nonstop flight"),
+        item("text", "$57"),
+    ]
+    assert date_picker(rows[1:]) is None
+    blank = date_picker(rows)
+    assert blank["visible_days"] == 2 and blank["day_prices"] == []
+    assert "No prices" in blank["note"]
+    rows.append(item("button", jan22 + ", $1,250"))
+    rows.append(item("button", jan23 + ", $10.95"))
+    assert date_picker(rows)["day_prices"] == ["$1,250, " + jan22]
+    rows.append(item("button", jan22 + ", $80"))
+    assert date_picker(rows)["day_prices"] == []

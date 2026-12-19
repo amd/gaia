@@ -539,21 +539,44 @@ def test_pending_date_lookup_returns_real_arrows_without_polling(monkeypatch):
     session.site = Mock()
     session.apps.add("app:managedchrome")
     session.controls = Mock(document_empty=False, calendar_pending=True)
-    pc.find.side_effect = [
-        {"results": []},
-        {
-            "results": [
-                {"name": "Scroll up", "address": "arrow", "actions": ["click"]},
-                {"name": "0000", "address": "skeleton", "actions": []},
-            ]
-        },
-    ]
+    pc.find.return_value = {
+        "results": [
+            {"name": "Scroll up", "address": "arrow", "actions": ["click"]},
+            {"name": "Cancel", "address": "cancel", "actions": ["click"]},
+            {"name": "0000", "address": "skeleton", "actions": []},
+        ]
+    }
     read = dict(operation="controls", app="app:managedchrome", query="Jan 27")
     page = session.dispatch(read, PersonApproval("test"))
     assert [call.args[1] for call in pc.find.call_args_list] == [
         "managedchrome Jan 27",
-        "managedchrome Scroll",
     ]
-    assert page["status"] == "loading" and page["total"] == 1
+    assert page["status"] == "loading" and page["total"] == 2
+    assert page["results"][1]["address"].startswith("Cancel [")
     assert page["results"][0]["address"].startswith("Scroll up [")
     assert "earlier/later returns" in page["note"]
+
+
+def test_open_date_picker_does_not_inherit_background_search(monkeypatch):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    session = AppSession(pc)
+    session.site = Mock()
+    session.apps.add("app:managedchrome")
+    picker = {"visible_days": 31, "day_prices": []}
+    session.controls = Mock(
+        document_empty=False,
+        date_picker=picker,
+        flight_search={"lowest_listed_round_trip_usd": 58},
+    )
+    pc.find.return_value = {"results": []}
+    result = session.dispatch(
+        dict(operation="controls", app="app:managedchrome", query="price"),
+        PersonApproval("test"),
+    )
+    assert result["date_picker"] == picker and "flight_search" not in result
+    assert pc.find.call_count == 1
