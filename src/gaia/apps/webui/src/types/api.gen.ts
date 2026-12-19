@@ -86,6 +86,7 @@ export interface ApiSchemas {
   CustomModelReport: CustomModelReport;
   CustomModelRequest: CustomModelRequest;
   CustomModelVariant: CustomModelVariant;
+  CustomThemeEntry: CustomThemeEntry;
   DefaultPermissionModeResponse: DefaultPermissionModeResponse;
   DeviceAccessStatus: DeviceAccessStatus;
   DevicePairRequest: DevicePairRequest;
@@ -370,6 +371,16 @@ export interface ApiSchemas {
   TaskCreate: TaskCreate;
   TaskStatusUpdate: TaskStatusUpdate;
   TemperatureUsage: TemperatureUsage;
+  ThemeLinkAddRequest: ThemeLinkAddRequest;
+  ThemeLinkAddResponse: ThemeLinkAddResponse;
+  ThemeLinkAdded: ThemeLinkAdded;
+  ThemeLinkEntry: ThemeLinkEntry;
+  ThemeLinkPreviewResponse: ThemeLinkPreviewResponse;
+  ThemeLinkRequest: ThemeLinkRequest;
+  ThemeRemoveResponse: ThemeRemoveResponse;
+  ThemeWallpaperSpec: ThemeWallpaperSpec;
+  ThemeWallpapers: ThemeWallpapers;
+  ThemesListResponse: ThemesListResponse;
   ThinkingRequest: ThinkingRequest;
   ToolConfirmRequest: ToolConfirmRequest;
   ToolLoading: ToolLoading;
@@ -1422,6 +1433,39 @@ export interface CustomModelRemoved {
 export interface CustomModelRequest {
   quant?: string | null;
   url: string;
+}
+/**
+ * One valid custom theme discovered under ``~/.gaia/themes/``.
+ */
+export interface CustomThemeEntry {
+  description?: string | null;
+  id: string;
+  label: string;
+  mode: "light" | "dark";
+  seeds: {
+    [k: string]: string | undefined;
+  };
+  swatch: string[];
+  wallpapers: ThemeWallpapers;
+  warnings: string[];
+  [k: string]: unknown | undefined;
+}
+/**
+ * Optional Home and Chat wallpapers declared by a custom theme.
+ */
+export interface ThemeWallpapers {
+  chat?: ThemeWallpaperSpec | null;
+  home?: ThemeWallpaperSpec | null;
+  [k: string]: unknown | undefined;
+}
+/**
+ * A validated local wallpaper reference inside a theme folder.
+ */
+export interface ThemeWallpaperSpec {
+  opacity: number;
+  rendering: "auto" | "pixelated";
+  src: string;
+  [k: string]: unknown | undefined;
 }
 /**
  * The mode new chats start in.
@@ -4561,6 +4605,77 @@ export interface TaskCreate {
 export interface TaskStatusUpdate {
   result?: string | null;
   status: string;
+}
+export interface ThemeLinkAddRequest {
+  force?: boolean;
+  ids?: string[] | null;
+  pin: string;
+  url: string;
+}
+/**
+ * Result of ``POST /api/themes/link/add``.
+ */
+export interface ThemeLinkAddResponse {
+  added: ThemeLinkAdded[];
+  failed: {
+    [k: string]: string | undefined;
+  };
+  [k: string]: unknown | undefined;
+}
+/**
+ * One theme installed into ``~/.gaia/themes/``.
+ */
+export interface ThemeLinkAdded {
+  id: string;
+  label: string;
+  path: string;
+  updated: boolean;
+  [k: string]: unknown | undefined;
+}
+/**
+ * One theme found behind a pasted link.
+ */
+export interface ThemeLinkEntry {
+  description?: string | null;
+  error?: string | null;
+  has_wallpapers: boolean;
+  id: string;
+  installed: boolean;
+  label: string;
+  mode: "light" | "dark";
+  swatch: string[];
+  [k: string]: unknown | undefined;
+}
+/**
+ * Result of ``POST /api/themes/link/preview``; ``pin`` goes back on add.
+ */
+export interface ThemeLinkPreviewResponse {
+  link: string;
+  pin: string;
+  source: string;
+  themes: ThemeLinkEntry[];
+  [k: string]: unknown | undefined;
+}
+export interface ThemeLinkRequest {
+  url: string;
+}
+/**
+ * Result of ``DELETE /api/themes/{theme_id}``.
+ */
+export interface ThemeRemoveResponse {
+  removed: string;
+  [k: string]: unknown | undefined;
+}
+/**
+ * Installed custom themes and any folders skipped during validation.
+ */
+export interface ThemesListResponse {
+  invalid: {
+    [k: string]: string | undefined;
+  };
+  themes: CustomThemeEntry[];
+  themes_dir: string;
+  [k: string]: unknown | undefined;
 }
 /**
  * ``level`` None returns the model to its own default.
