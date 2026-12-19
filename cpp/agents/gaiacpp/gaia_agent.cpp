@@ -780,7 +780,14 @@ void GaiaAgent::registerTools() {
                 return args;
             }
             if (op == "controls" && validName(target) && target.rfind("app:", 0) != 0) return args;
-            if (target.rfind("app:", 0) != 0 && validName(target) && op != "launch") {
+            // A follow-up may refer to a button observed on the preceding turn.
+            // Managed Chrome is a single reserved address in the session worker,
+            // which still requires the exact issued reference and a live hit test.
+            static const std::regex managedRef(R"(.{1,64} \[[0-9a-f]{12}\])");
+            if (op == "click" && detail::lowerAscii(target) == "managed chrome" &&
+                std::regex_match(args.value("control", ""), managedRef)) {
+                args["app"] = "app:managedchrome";
+            } else if (target.rfind("app:", 0) != 0 && validName(target) && op != "launch") {
                 // Bind a display name only to its own previously returned reference in this turn.
                 // The worker still checks ownership, the live window, the action and the reference.
                 for (const auto& call : turnToolCalls()) {

@@ -503,6 +503,26 @@ TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
     EXPECT_FALSE(listedDesktopControl(json::parse("bad", nullptr, false), "Timer [12]"));
 }
 
+TEST(ComputerUseAgentTest, ManagedChromeFollowUpClickUsesOnlyTheDedicatedWindow) {
+    Rig rig;
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    const auto* tool = agent.toolRegistry().findTool("pc_app");
+    ASSERT_NE(tool, nullptr);
+    auto click = [&](const std::string& app, const std::string& ref) {
+        return tool->validateArgs.value()("pc_app", {{"operation", "click"}, {"app", app}, {"control", ref}});
+    };
+    const std::string ref = "Date grid [123456abcdef]";
+    const auto request = click("Managed Chrome", ref);
+    EXPECT_EQ(request.at("app"), "app:managedchrome");
+    EXPECT_THROW(click("Chrome", ref), std::invalid_argument);
+    EXPECT_THROW(click("Managed Chrome", "Date grid"), std::invalid_argument);
+    EXPECT_EQ(rig.starts(), "");
+}
+
 TEST(ComputerUseAgentTest, DatedFlightRequestsRequireWebAndOrderedDates) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

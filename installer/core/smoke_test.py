@@ -62,7 +62,11 @@ if sys.platform == "win32":
     # Computer use's Windows providers and the bindings they import lazily.
     BUNDLED_MODULES += [
         "gaia.mcp.servers.computer_mcp",
+        "gaia.computer.app_worker",
         "gaia.computer.providers.windows",
+        "gaia.computer.providers.windows.managed_site",
+        "gaia.computer.providers.windows.input_guard",
+        "gaia.computer.providers.windows.pointer",
         "pycaw.api.endpointvolume",
         "winrt.windows.media.control",
     ]
@@ -99,10 +103,21 @@ if not sys.platform.startswith("linux"):
 #: from the bundle, since a frozen app cannot generate them.
 COMPUTER_COM_CHECK = """
 import comtypes.client
+from gaia.computer.app_worker import AppSession
+from gaia.computer.factory import build
+from gaia.computer.gate import Gate
+from gaia.computer.providers.windows.controls import ControlProvider
 module = comtypes.client.GetModule("UIAutomationCore.dll")
 assert module.__name__ == "comtypes.gen.UIAutomationClient", module.__name__
 accessibility = comtypes.client.GetModule("oleacc.dll")
 assert accessibility.__name__ == "comtypes.gen.Accessibility", accessibility.__name__
+pc = build(Gate(), apps_only=True)
+try:
+    session = AppSession(pc)
+    controls = session.pc._providers_for("control")
+    assert any(isinstance(p, ControlProvider) and p.input_guard for p in controls), controls
+finally:
+    pc.close()
 """
 
 #: Run by the frozen gaia: every command its own parser registers, hidden ones
