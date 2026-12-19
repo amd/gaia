@@ -4,7 +4,9 @@ All notable changes to `@amd-gaia/gaia` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this package adheres
 to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.14]
+
+Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Added
 
@@ -41,7 +43,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `params`, its string values, for the memory-unavailable and dropped-MCP-server
   warnings. `message` keeps the English sentence for clients that don't know
   the key.
-Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Changed
 
