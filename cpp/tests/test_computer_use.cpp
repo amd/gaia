@@ -543,6 +543,18 @@ TEST(ComputerUseAgentTest, CompareVerifiedPricesNumericallyInEitherOrder) {
     EXPECT_EQ(answer, "Friday, Jan 22 is $53 cheaper. It's $58 versus $111 for Saturday, Jan 23. "
                       "Both round-trip listings return Jan 28.");
     auto& rows = result["compared_listings"];
+    rows[0]["cheapest_tab_from_usd"] = 52;
+    const auto scoped = comparedListingAnswer(ask, result);
+    EXPECT_EQ(scoped, "Among the visible listings, " + answer +
+                      " The Cheapest tab advertised a lower fare I couldn't verify.");
+    EXPECT_EQ(scoped.find("$52"), std::string::npos);
+    rows[0]["cheapest_tab_from_usd"] = "invalid";
+    EXPECT_TRUE(comparedListingAnswer(ask, result).empty());
+    rows[0].erase("cheapest_tab_from_usd");
+    rows[1]["cheapest_pending"] = true;
+    EXPECT_EQ(comparedListingAnswer(ask, result), "Among the visible listings, " + answer +
+                                                 " The Cheapest tab was still loading.");
+    rows[1].erase("cheapest_pending");
     std::swap(rows[0], rows[1]);
     EXPECT_EQ(comparedListingAnswer(ask, result), answer);
     EXPECT_TRUE(comparedListingAnswer(ask + " Then restore the original dates.", result).empty());

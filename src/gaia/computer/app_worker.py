@@ -188,8 +188,16 @@ class AppSession:
             and (not nights or current.get("nights") == start.get("nights") == nights)
         ):
             return
+        # Keep the distinction between visible, dated round trips and the
+        # Cheapest tab, which can still be fetching or advertise a lower fare.
+        fields = (
+            "dates_iso",
+            "lowest_listed_round_trip_usd",
+            "cheapest_pending",
+            "cheapest_tab_from_usd",
+        )
         result["compared_listings"] = [
-            {key: listing[key] for key in ("dates_iso", "lowest_listed_round_trip_usd")}
+            {key: listing[key] for key in fields if key in listing}
             for listing in (start, current)
         ]
         result["note"] = (

@@ -1157,3 +1157,13 @@ def test_compare_only_verified_listings_with_matching_stay_length():
         dict(dates_iso=dates, lowest_listed_round_trip_usd=88),
     ]
     assert session.grid_baseline is None
+    session.grid_baseline = dict(start, cheapest_tab_from_usd=103)
+    result = dict(
+        stepped_dates=dates, flight_search=dict(current, cheapest_pending=True)
+    )
+    session._compare_step(result, 5)
+    first, second = result["compared_listings"]
+    assert first["cheapest_tab_from_usd"] == 103
+    assert first["lowest_listed_round_trip_usd"] == 111
+    assert second["cheapest_pending"] is True
+    assert "cheapest_tab_from_usd" not in second

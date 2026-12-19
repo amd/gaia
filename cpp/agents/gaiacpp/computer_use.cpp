@@ -140,6 +140,7 @@ std::string comparedListingAnswer(const std::string& request, const json& result
     struct Fare { std::string day; int price; };
     Fare fares[2];
     std::string returning;
+    bool pending = false, advertised = false;
     if (grid) {
         // The two cells are enough evidence. Clicking one would change the
         // selection and can hit an overlay while Chrome repaints the grid.
@@ -182,6 +183,12 @@ std::string comparedListingAnswer(const std::string& request, const json& result
             if (!dates.is_array() || dates.size() != 2 || !price.is_number_integer() ||
                 price <= 0 || price > 999999 || dates[0] >= dates[1] || dates[1] != rows[0]["dates_iso"][1]) return {};
             fares[i].price = price.get<int>();
+            if (row.contains("cheapest_pending") && row.at("cheapest_pending") == true) pending = true;
+            if (row.contains("cheapest_tab_from_usd")) {
+                const auto& teaser = row.at("cheapest_tab_from_usd");
+                if (!teaser.is_number_integer() || teaser <= 0 || teaser >= price) return {};
+                advertised = true;
+            }
             for (size_t j = 0; j < 2; ++j) {
                 if (!dates[j].is_string()) return {};
                 const auto& value = dates[j].get_ref<const std::string&>();
@@ -225,7 +232,11 @@ std::string comparedListingAnswer(const std::string& request, const json& result
         ? low.day + " and " + high.day + " both cost " + amount
         : low.day + " is $" + std::to_string(high.price - low.price) + " cheaper. It's " + amount +
           " versus $" + std::to_string(high.price) + " for " + high.day;
-    return answer + (grid ? ". Both grid fares return " : ". Both round-trip listings return ") + returning + ".";
+    const auto scope = advertised || pending ? "Among the visible listings, " : "";
+    const auto caveat = advertised ? " The Cheapest tab advertised a lower fare I couldn't verify."
+                      : pending ? " The Cheapest tab was still loading." : "";
+    return scope + answer + (grid ? ". Both grid fares return " : ". Both round-trip listings return ") +
+           returning + "." + caveat;
 }
 
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
