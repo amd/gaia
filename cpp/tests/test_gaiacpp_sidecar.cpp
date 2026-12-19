@@ -6839,12 +6839,30 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Never use references from an earlier turn"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
-    for (const auto* prompt : {"In Google Flights in Chrome, move my return one day earlier using the arrow. How much now? No booking.",
+    for (const bool managed : {true, false}) {
+        auto prior = chat;
+        prior.erase("session_id");
+        prior.erase("turns_complete");
+        prior["skip_permissions"] = true;
+        prior["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
+            json{{"operation", "controls"}, {"app", managed ? "app:managedchrome" : "app:calculator"}}.dump();
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", "Date grid"}}));
+        mock().pushResponse(answerReply("Read."));
+        Turn read(port_, queryBody(managed ? "grid-managed" : "grid-other", "Check the grid that's open.", prior));
+        ASSERT_TRUE(read.waitDone()) << read.describe();
+        ASSERT_EQ(read.status(), 200) << read.describe();
+        const auto next = modelRequests().back().dump();
+        EXPECT_EQ(next.find("Use the app: address") == std::string::npos, managed) << read.describe();
+    }
+    for (const auto* prompt : {"Can you highlight the $58 option in the date grid so I can see it? Leave the grid open and don't apply the dates or book anything.",
+                               "Never mind. Close the date grid without applying that change and tell me what dates and price are still on the results page. Don't book.",
+                               "In Google Flights in Chrome, move my return one day earlier using the arrow. How much now? No booking.",
                                "Move my return a day earlier."}) {
         mock().pushResponse(answerReply("Moved."));
         Turn earlier(port_, queryBody("desktop-earlier", prompt, chat));
         ASSERT_TRUE(earlier.waitDone()) << earlier.describe();
         EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+        EXPECT_EQ(modelRequests().back().at("tools").size(), 3u);
     }
     const std::string flexible = "I'm flexible. Try the next few dates in this grid. If prices still don't load, "
         "go back to the results and compare two nearby five-night trips instead. Which is cheaper? Don't book anything.";

@@ -68,7 +68,13 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result)
         || /^Result with keys: (?:\w+, )*flight_search(?:, |$)/.test(result);
     if (args.operation === 'controls') {
-        if (args.query === 'Scroll' && step.active) return 'activity.flightGrid';
+        // Saved calls often retain only "Found N result(s)". Recognize the
+        // same managed-grid lookups in the dock and the restored transcript.
+        if (!search && typeof args.query === 'string' && (
+            /^(?:Scroll|Cancel|Close)$/i.test(args.query)
+            || /^[$€£](?:\d{1,6}|\d{1,3},\d{3})$/.test(args.query)
+            || /^(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?:[1-9]|[12]\d|3[01])$/i.test(args.query)
+        )) return 'activity.flightGrid';
         // A pending grid returns navigation controls while prices populate.
         // Keep those reads with the grid, including in restored chats.
         if (!search && previous === 'activity.flightGrid' && typeof args.query === 'string'
@@ -98,7 +104,7 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
         return !step.active ? 'activity.flightReturnChanged'
             : earlier ? 'activity.flightEarlierReturn' : 'activity.flightLaterReturn';
     }
-    if (control === 'Cancel' && (search || previous === 'activity.flightGrid' || previous === 'activity.flightPending'))
+    if (control === 'Cancel' && (search || previous === 'activity.flightGrid' || previous === 'activity.flightPending' || previous === 'activity.flightPreview'))
         return step.active ? 'activity.flightClosing' : 'activity.flightClosed';
     if (control === 'Date grid' || (/^Scroll (right|left|up|down)$/.test(control)
         && (grid || previous === 'activity.flightGrid' || /"(calendar|calendar_status|visible_dates)"\s*:/.test(result)))) return 'activity.flightGrid';
@@ -127,11 +133,12 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (last.active && context === 'activity.flightOpen') return { label: t('activity.flightOpening'), urgent };
     if (last.active && context === 'activity.flightCheck') return { label: t('activity.flightChecking'), urgent };
     if (last.active && context === 'activity.flightGrid') return { label: t('activity.flightReading'), urgent };
+    if (last.active && context === 'activity.flightPreview') return { label: t('activity.flightPreviewing'), urgent };
     const flight = !last.active && last.success === true ? context : undefined;
     if (flight === 'activity.flightPending') return { label: t('activity.flightWaiting'), urgent };
     if (flight && last.desktopObservation === 'prices') return { label: t('activity.desktopPrices'), urgent };
     const pricedClick = flight === 'activity.flightGrid' && last.result?.includes('"lowest_first"');
-    if (flight && !pricedClick && op !== '_controls') return { label: t(flight), urgent };
+    if (flight && !pricedClick && (op !== '_controls' || flight === 'activity.flightGrid')) return { label: t(flight), urgent };
     if (op !== '_controls' && !pricedClick) {
         const action = toolRowText(last, t);
         const known = /(?:^|[" :])(Date grid|Departure|Return|Price graph) \[[0-9a-f]{12}\]/.exec(last.detail ?? '');

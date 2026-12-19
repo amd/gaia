@@ -591,6 +591,18 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+bool previousManagedWindow(const std::vector<Message>& messages) {
+    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
+        if (it->role == MessageRole::USER) break;
+        if (it->toolCalls.empty()) continue;
+        const auto& call = it->toolCalls.back();
+        if (call.name != "pc_app") return false;
+        const auto args = json::parse(call.arguments, nullptr, false);
+        return args.contains("app") && args.at("app") == "app:managedchrome";
+    }
+    return false;
+}
+
 // Viewing the comparison dialog leaves the itinerary intact. A request to
 // preserve travel dates still permits opening that dialog, never applying it.
 bool gridViewOnly(const std::string& request) {
@@ -815,7 +827,18 @@ void GaiaAgent::registerTools() {
                 args.erase("app");
                 return args;
             }
-            if (op == "controls" && validName(target) && target.rfind("app:", 0) != 0) return args;
+            // A date-grid read can only address the session's existing managed
+            // window. Never infer a target for a click or a personal Chrome tab.
+            if (op == "controls") {
+                if (target == "Managed Chrome" ||
+                    (target.empty() && desktopLookup_ && query == "Date grid" &&
+                     detail::lowerAscii(turnRequest()).find("grid") != std::string::npos &&
+                     options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history()))) {
+                    args["app"] = "app:managedchrome";
+                    return args;
+                }
+                if (validName(target) && target.rfind("app:", 0) != 0) return args;
+            }
             // A follow-up may refer to a button observed on the preceding turn.
             // Managed Chrome is a single reserved address in the session worker,
             // which still requires the exact issued reference and a live hit test.
@@ -2353,10 +2376,11 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex flights(R"(\bgoogle flights\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload)\b)");
+    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
-    static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more))\b)");
+    // A return to the flight results page stays in the same Chrome window.
+    static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more)|results +page)\b)");
     const auto mixedFlightTask = [&] {
         return std::regex_search(std::regex_replace(text, fareTerms, " "), mixed);
     };

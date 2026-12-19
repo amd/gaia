@@ -1039,6 +1039,7 @@ const messages: Messages = {
     'activity.flightClosed': 'تم إغلاق جدول التواريخ',
     'activity.flightArrows': 'جارٍ البحث عن أسهم التواريخ',
     'activity.flightGrid': 'تم التحقق من جدول التواريخ',
+    'activity.flightPreviewing': 'جارٍ عرض معاينة التواريخ',
     'activity.flightPreview': 'تمت معاينة التواريخ',
     'activity.flightApply': 'تم تطبيق التواريخ',
     'activity.flightCheck': 'تم التحقق من الرحلات',

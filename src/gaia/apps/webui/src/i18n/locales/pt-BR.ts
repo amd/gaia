@@ -1004,6 +1004,7 @@ const messages: Messages = {
     'activity.flightClosed': 'Grade de datas fechada',
     'activity.flightArrows': 'Procurando setas de data',
     'activity.flightGrid': 'Grade de datas consultada',
+    'activity.flightPreviewing': 'Visualizando datas',
     'activity.flightPreview': 'Datas visualizadas',
     'activity.flightApply': 'Datas aplicadas',
     'activity.flightCheck': 'Voos consultados',

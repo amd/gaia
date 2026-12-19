@@ -999,6 +999,7 @@ const messages: Messages = {
     'activity.flightClosed': 'Datumsübersicht geschlossen',
     'activity.flightArrows': 'Datumspfeile werden gesucht',
     'activity.flightGrid': 'Datumsübersicht geprüft',
+    'activity.flightPreviewing': 'Datumsvorschau wird angezeigt',
     'activity.flightPreview': 'Datumsvorschau angezeigt',
     'activity.flightApply': 'Reisedaten übernommen',
     'activity.flightCheck': 'Flüge geprüft',

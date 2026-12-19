@@ -152,6 +152,14 @@ int requestedStayNights(const std::string& request) {
 
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly) {
     if (!result.is_object()) return false;
+    // Dismissing the dialog needs a fresh Cancel reference. Repeating up to
+    // 49 fares here can distract the model from the original trip behind it.
+    if (args.value("operation", "") == "controls" && args.value("query", "") == "Cancel" &&
+        args.value("app", "") == "app:managedchrome" && result.value("app", "") == "app:managedchrome" &&
+        result.contains("results") && result["results"].is_array() && !result["results"].empty() &&
+        !lookupOnly && !gridOnly) {
+        result.erase("calendar");
+    }
     // A pending grid already had its bounded wait in the worker. The
     // navigation controls are irrelevant when the view must stay put.
     if (gridOnly && args.value("app", "") == "app:managedchrome" &&

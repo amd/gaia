@@ -1004,6 +1004,7 @@ const messages: Messages = {
     'activity.flightClosed': 'Tabla de fechas cerrada',
     'activity.flightArrows': 'Buscando flechas de fecha',
     'activity.flightGrid': 'Tabla de fechas revisada',
+    'activity.flightPreviewing': 'Previsualizando fechas',
     'activity.flightPreview': 'Fechas previsualizadas',
     'activity.flightApply': 'Fechas aplicadas',
     'activity.flightCheck': 'Vuelos revisados',

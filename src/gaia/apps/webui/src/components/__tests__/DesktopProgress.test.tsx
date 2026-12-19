@@ -15,6 +15,26 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('keeps short fare lookups, previews and dismissal readable across separate turns', () => {
+    const lookup = (query: string) => ({ ...reads[0], result: 'Found 4 result(s)',
+        detail: 'app: app:managedchrome\noperation: controls\nquery: ' + query });
+    const click = (control: string) => ({ ...reads[1], result: 'Found 1 result(s)',
+        detail: 'app: app:managedchrome\ncontrol: ' + control + ' [0123456789ab]\noperation: click' });
+    const preview = click('$58, cheapest price, Jan 24 to Jan 28');
+    expect(stepsSummary([lookup('Scroll')])).toBe('Checked the date grid');
+    expect(desktopProgress([{ ...lookup('Jan 24'), active: true }], false)?.label).toBe('Reading the date grid');
+    expect(desktopProgress([lookup('Jan 24'), { ...preview, active: true }], false)?.label).toBe('Previewing dates');
+    expect(stepsSummary(consolidateSteps([lookup('Jan 24'), preview], false))).toBe('Previewed dates');
+    expect(stepsSummary(consolidateSteps([lookup('$58'), preview], false))).toBe('Previewed dates');
+    expect(stepsSummary([lookup('$58 unrelated')])).toBe('Inspected controls');
+    expect(stepsSummary(consolidateSteps([lookup('Cancel'), click('Cancel')], false))).toBe('Closed the date grid');
+    expect(stepsSummary(consolidateSteps([lookup('Close'), lookup('Cancel'), click('Cancel')], false)))
+        .toBe('Closed the date grid');
+    expect(stepsSummary([lookup('Jan 42')])).toBe('Inspected controls');
+    expect(stepsSummary([{ ...lookup('Scroll'), detail: lookup('Scroll').detail.replace('managedchrome', 'chrome') }]))
+        .toBe('Inspected controls');
+});
+
 it('describes active managed grid scrolling even when narration split the group', () => {
     for (const [direction, label] of Object.entries({
         right: 'Checking later departures', left: 'Checking earlier departures',

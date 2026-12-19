@@ -1040,6 +1040,7 @@ export const enMessages = {
     'activity.flightClosed': 'Closed the date grid',
     'activity.flightArrows': 'Finding date arrows',
     'activity.flightGrid': 'Checked the date grid',
+    'activity.flightPreviewing': 'Previewing dates',
     'activity.flightPreview': 'Previewed dates',
     'activity.flightApply': 'Applied dates',
     'activity.flightCheck': 'Checked flights',

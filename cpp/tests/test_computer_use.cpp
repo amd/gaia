@@ -587,6 +587,18 @@ TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
     EXPECT_FALSE(listedDesktopControl(json::parse("bad", nullptr, false), "Timer [12]"));
 }
 
+TEST(ComputerUseAgentTest, CancelLookupKeepsTheButtonWithoutRepeatingTheGrid) {
+    json args = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Cancel"}};
+    const json rows = json::array({{{"address", "Cancel [123456abcdef]"}}});
+    json page = {{"app", "app:managedchrome"}, {"calendar", {{"visible_pairs", 48}}}, {"results", rows}};
+    auto read = page;
+    filterDesktopObservation(args, read, false, true);
+    EXPECT_TRUE(read.contains("calendar"));
+    filterDesktopObservation(args, page, false, false);
+    EXPECT_FALSE(page.contains("calendar"));
+    EXPECT_EQ(page.at("results"), rows);
+}
+
 TEST(ComputerUseAgentTest, ManagedChromeFollowUpClickUsesOnlyTheDedicatedWindow) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
@@ -604,6 +616,13 @@ TEST(ComputerUseAgentTest, ManagedChromeFollowUpClickUsesOnlyTheDedicatedWindow)
     EXPECT_EQ(request.at("app"), "app:managedchrome");
     EXPECT_THROW(click("Chrome", ref), std::invalid_argument);
     EXPECT_THROW(click("Managed Chrome", "Date grid"), std::invalid_argument);
+    const auto read = [&](const std::string& app) {
+        return tool->validateArgs.value()("pc_app", {{"operation", "controls"}, {"app", app}, {"query", "Date grid"}});
+    };
+    EXPECT_EQ(read("Managed Chrome").at("app"), "app:managedchrome");
+    EXPECT_THROW(read(""), std::invalid_argument);
+    EXPECT_EQ(read("Chrome").at("app"), "Chrome") << "Preserve a user-specified personal browser";
+    EXPECT_THROW(click("", ref), std::invalid_argument);
     EXPECT_EQ(rig.starts(), "");
 }
 
