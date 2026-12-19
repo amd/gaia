@@ -2397,7 +2397,7 @@ void GaiaAgent::onTurnStart() {
     }
     // Re-select after tier and privacy switches. Search can expand this set until the next turn.
     // A user skill with the same name must never be implicitly executed as the built-in guide.
-    desktopLookup_ = nativeToolSelection() && config().useNativeToolCalls() && tools().isEnabled("pc_app") &&
+    desktopLookup_ = nativeToolSelection() && turnUsesNativeTools() && tools().isEnabled("pc_app") &&
                      options_.skills && skills_ && tools().isEnabled("load_skill") &&
                      skills_->skills().count("computer-use") &&
                      skills_->skills().at("computer-use").root == "agent-bundled" &&

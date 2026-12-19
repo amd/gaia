@@ -669,6 +669,9 @@ protected:
     /// (for answer review): what the user typed, minus input no check should scan.
     const std::string& turnRequest() const { return turnRequest_; }
 
+    /// The turn's resolved protocol, including tool support discovered from the server.
+    bool turnUsesNativeTools() const { return turnUsesNativeTools_; }
+
     /// Keep text for read_tool_output and return its output_id.
     int storeToolOutput(const std::string& text);
 
@@ -932,6 +935,7 @@ private:
     std::vector<std::string> errorHistory_;
     std::vector<ToolCallRecord> turnToolCalls_;
     std::string turnRequest_;
+    bool turnUsesNativeTools_ = false;
     mutable std::mutex serverModelInfoMutex_;
     std::map<std::string, ServerModelInfo> serverModelInfo_;  // base URL + model id -> catalog metadata
     std::map<std::string, bool> toldNoProbeAnswer_;  // base URL + model id -> fallback already said; same mutex

@@ -6682,6 +6682,20 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupUsesServerAdvertisedToolsForCustomModels) {
+    mock().setModelsList(R"({"data":[{"id":"custom-local-gguf","labels":["tool-calling"]}]})");
+    mock().pushResponse(answerReply("Found."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    Turn lookup(port_, queryBody("desktop-custom", "Open Google Flights in Chrome and check the date grid.",
+                                 {{"session_id", "desktop-custom"}, {"model", "custom-local-gguf"}}));
+    ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 1u);
+    EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    ASSERT_TRUE(requests.front().contains("tools"));
+    EXPECT_EQ(requests.front().at("tools").size(), 3u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRecognizesClaudeCodeAsAnApp) {
     mock().pushResponse(answerReply("Found."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));

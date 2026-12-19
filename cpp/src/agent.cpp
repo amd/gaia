@@ -4105,6 +4105,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
     const std::string userInput = summarizeUserInput(turnMessages);
     turnRequest_ = textForChecks(userInput);
+    turnUsesNativeTools_ = cfg.useNativeToolCalls();
     onTurnStart();
     frameTurnContext(messages, turnStart, turnContext());
 
