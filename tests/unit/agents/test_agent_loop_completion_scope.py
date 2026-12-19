@@ -1277,3 +1277,44 @@ def test_a_batch_over_the_completed_cap_runs_24_and_says_so(agent):
         "Only the first 24 of your 25 tool calls ran" in str(m.get("content"))
         for m in sent[1]
     ), sent[1]
+
+
+def test_the_flood_counter_is_given_back_by_a_clean_reply(agent):
+    """The three-flood limit counts consecutive floods, as gaiacpp's streak does."""
+    calls = _streams(
+        agent,
+        _flood(),
+        call("write_file", file_path="a.md", content="real\n"),
+        _flood(),
+        _flood(),
+        {"answer": "Wrote a.md."},
+    )
+    result = agent.process_query("Write a.md with the word real.")
+    assert len(calls) == 5
+    assert result["status"] == "success"
+    assert agent.writes == [("a.md", "real\n")]
+
+
+def test_a_capped_batch_records_no_call_without_a_result(agent):
+    """Saved history pairs up: the dropped 25th call is nowhere in it."""
+    many = {
+        "__tool_calls__": [
+            {
+                "id": f"c{i}",
+                "type": "function",
+                "function": {
+                    "name": "write_file",
+                    "arguments": json.dumps({"file_path": f"f{i}.md", "content": "x"}),
+                },
+            }
+            for i in range(25)
+        ]
+    }
+    sent = script(agent, json.dumps(many), {"answer": "done"})
+    agent.process_query("Write 25 files.")
+    history = sent[1]
+    assistant = next(m for m in history if m.get("tool_calls"))
+    recorded = [c["id"] for c in assistant["tool_calls"]]
+    answered = [m.get("tool_call_id") for m in history if m.get("role") == "tool"]
+    assert recorded == [f"c{i}" for i in range(24)]
+    assert sorted(answered) == sorted(recorded)

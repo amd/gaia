@@ -16632,7 +16632,24 @@ Do NOT wrap conversational replies in JSON.
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0
+                tool_call_floods = 0
                 self._mark_errors_recovered()
+                # One reply runs at most _MAX_TOOL_CALLS_PER_REPLY calls, capped here,
+                # before the assistant turn is recorded, so every recorded call has
+                # a matching result, as when gaiacpp resizes before emitting its turn.
+                over_cap_note = ""
+                if (
+                    parsed.get("tool_calls")
+                    and len(parsed["tool_calls"]) > _MAX_TOOL_CALLS_PER_REPLY
+                ):
+                    over_cap_note = (
+                        f"[Only the first {_MAX_TOOL_CALLS_PER_REPLY} of your "
+                        f"{len(parsed['tool_calls'])} tool calls ran. Send the rest "
+                        "in later replies.]"
+                    )
+                    parsed["tool_calls"] = parsed["tool_calls"][
+                        :_MAX_TOOL_CALLS_PER_REPLY
+                    ]
             except ValueError as parse_exc:
                 error_count += 1
                 parse_failures += 1
@@ -17049,16 +17066,6 @@ Do NOT wrap conversational replies in JSON.
             # linkage on the result message.
             if parsed.get("tool_calls"):
                 tc_list = parsed["tool_calls"]
-                # One reply's batch is bounded like the stream that built it:
-                # the calls past the cap do not run, and the model is told so it
-                # can send them in later replies (gaiacpp does the same).
-                over_cap_note = ""
-                if len(tc_list) > _MAX_TOOL_CALLS_PER_REPLY:
-                    over_cap_note = (
-                        f"[Only the first {_MAX_TOOL_CALLS_PER_REPLY} of your "
-                        f"{len(tc_list)} tool calls ran. Send the rest in later replies.]"
-                    )
-                    tc_list = tc_list[:_MAX_TOOL_CALLS_PER_REPLY]
                 any_error = False
                 last_error = None
                 fanout_repeat_break = False
