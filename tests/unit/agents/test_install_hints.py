@@ -395,6 +395,11 @@ class TestAgentImportErrorMessage:
         assert "gaia_agent_chat" in message
 
 
+#: Platform conditions that are true and false on the machine running the tests.
+HERE = f'sys_platform == "{sys.platform}"'
+ELSEWHERE = 'sys_platform == "no-such-os"'
+
+
 class TestGaiaExtraRequirements:
     """Adding extras installs their requirements, never GAIA itself."""
 
@@ -430,10 +435,64 @@ class TestGaiaExtraRequirements:
         with pytest.raises(RuntimeError, match="no extra"):
             install_hints.gaia_extra_requirements(["nope"])
 
-    def test_a_condition_it_cannot_evaluate_is_loud(self, monkeypatch):
-        self._declare(monkeypatch, ['x; extra == "rag" and sys_platform == "win32"'])
+    def test_a_true_platform_condition_is_installed(self, monkeypatch):
+        self._declare(monkeypatch, [f'x>=1; {HERE} and extra == "computer"'])
+        assert install_hints.gaia_extra_requirements(["computer"]) == ["x>=1"]
+
+    def test_a_false_platform_condition_installs_nothing(self, monkeypatch):
+        """An extra that exists but needs nothing on this OS is not an error."""
+        self._declare(monkeypatch, [f'x>=1; {ELSEWHERE} and extra == "computer"'])
+        assert install_hints.gaia_extra_requirements(["computer"]) == []
+
+    def test_only_the_requirements_for_this_platform_are_returned(self, monkeypatch):
+        self._declare(
+            monkeypatch,
+            self.DECLARED
+            + [
+                f'here; extra == "computer" and {HERE}',
+                f'elsewhere; extra == "computer" and {ELSEWHERE}',
+                'everywhere; extra == "computer"',
+            ],
+        )
+        assert install_hints.gaia_extra_requirements(["computer", "ui"]) == [
+            "fastapi",
+            "pypdf",
+            "here",
+            "everywhere",
+        ]
+
+    def test_a_requirement_shared_by_two_extras_follows_either(self, monkeypatch):
+        self._declare(monkeypatch, ['x; extra == "rag" or extra == "ui"'])
+        assert install_hints.gaia_extra_requirements(["ui"]) == ["x"]
+
+    def test_an_extra_name_is_matched_as_pip_normalizes_it(self, monkeypatch):
+        self._declare(monkeypatch, ['x; extra == "release-tools"'])
+        assert install_hints.gaia_extra_requirements(["Release_Tools"]) == ["x"]
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            'x; extra == "rag" and sys_platform ==',
+            'x; extra == "rag" and no_such_variable == "1"',
+            'x y z; extra == "rag"',
+        ],
+    )
+    def test_a_condition_it_cannot_evaluate_is_loud(self, monkeypatch, line):
+        self._declare(monkeypatch, [line])
         with pytest.raises(RuntimeError, match="cannot evaluate"):
             install_hints.gaia_extra_requirements(["rag"])
+
+    def test_another_extras_condition_is_not_evaluated(self, monkeypatch):
+        """Adding [ui] must not trip over a marker only [computer] carries."""
+        self._declare(
+            monkeypatch,
+            self.DECLARED
+            + [
+                f'comtypes>=1.4; {ELSEWHERE} and extra == "computer"',
+                'broken; extra == "computer" and sys_platform ==',
+            ],
+        )
+        assert install_hints.gaia_extra_requirements(["ui"]) == ["fastapi", "pypdf"]
 
     def test_gaia_not_installed_is_loud(self, monkeypatch):
         def missing(_name):
