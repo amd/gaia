@@ -167,9 +167,6 @@ gaia chat --device npu
 # Chat on GPU (default)
 gaia chat
 
-# Chat on CPU
-gaia chat --device cpu
-
 # Single prompt on NPU
 gaia prompt "Hello" --device npu
 ```
@@ -205,8 +202,15 @@ gaia eval agent --compare eval/results/run1/scorecard.json eval/results/run2/sco
 | Device | Model | Backend | Best For |
 |--------|-------|---------|----------|
 | **GPU** (default) | The chat model for this PC (see the [CLI reference](/reference/cli#choosing-models)) | llamacpp:vulkan | General use, best throughput |
-| **CPU** | The chat model for this PC (Qwen3.5 2B with 16 GB of RAM or less) | llamacpp:cpu | No GPU available (slower) |
-| **NPU** | gemma4-it-e4b-FLM | flm:npu | Power efficiency, leaving the GPU free |
+| **NPU** | gemma4-it-e4b-FLM, or the NPU model you set as `default_model` | flm:npu | Power efficiency, leaving the GPU free |
+
+`--device cpu` runs llama.cpp's CPU backend, which GAIA hasn't tested, so it is
+refused until you choose that backend yourself:
+
+```bash
+gaia config set experimental_backends true
+gaia config set llamacpp_backend cpu
+```
 
 ### Fallback Behavior
 
