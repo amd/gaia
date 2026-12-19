@@ -1156,6 +1156,8 @@ def test_compare_only_verified_listings_with_matching_stay_length():
         dict(dates_iso=list(session.flight.dates), lowest_listed_round_trip_usd=111),
         dict(dates_iso=dates, lowest_listed_round_trip_usd=88),
     ]
+    assert "second trip is open" in result["note"]
+    assert "first use controls query arrow" in result["note"]
     assert session.grid_baseline is None
     session.grid_baseline = dict(start, cheapest_tab_from_usd=103)
     result = dict(

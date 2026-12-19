@@ -6888,11 +6888,14 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             R"({"operation":"controls","query":"Scroll"})";
         resolved["turns"][0][2]["content"] =
             json{{"app", managed ? "app:managedchrome" : "app:calculator"}, {"status", "loading"}}.dump();
-        for (const std::string label : {"Date", "Scroll"}) {
+        for (const std::string label : {"Date", "Scroll", "Cancel"}) {
             mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"query", label}}));
             mock().pushResponse(answerReply("Checked."));
             Turn follow(port_, queryBody((managed ? "resolved-managed-" : "resolved-other-") + label,
-                "If the grid is stuck, change the departure date and compare the actual flight listings.", resolved));
+                label == "Cancel" ?
+                    "I'm flying Seattle to Vegas, returning January 28. Can you check whether leaving January 22 or 23 is cheaper? "
+                    "If the calendar is stuck, check both dates in the flight listings. Leave the cheaper trip open. Don't book anything." :
+                    "If the grid is stuck, change the departure date and compare the actual flight listings.", resolved));
             ASSERT_TRUE(follow.waitDone()) << follow.describe();
             ASSERT_EQ(follow.status(), 200);
             const auto prompt = modelRequests().back().dump();

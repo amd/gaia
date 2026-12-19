@@ -201,8 +201,10 @@ class AppSession:
             for listing in (start, current)
         ]
         result["note"] = (
-            "Comparison complete. Report both trips and prices now. Only two listings "
-            "were checked because the grid did not load. Stop unless more dates were explicitly requested."
+            "Two listings verified. The second trip is open. All previous arrows expired. "
+            "For a requested date change (including returning to the cheaper trip), "
+            "first use controls query arrow and verify the dates after changing. "
+            "Report both listed prices and distinguish any lower advertised price."
         )
         self.grid_baseline = None
 

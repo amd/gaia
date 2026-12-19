@@ -619,11 +619,19 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
         && !r.active && r.success === true && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined))) {
         let last: MessageKey | undefined;
+        let compared = false;
         for (const row of rows) {
             if (row.type !== 'tool') continue;
             last = flightSummary(row, last);
             if (!last) break;
+            // Returning to one of the two trips is part of the comparison.
+            // A fresh arrow lookup can separate the two clicks.
+            if (last === 'activity.flightCompared') compared = true;
+            else if (last !== 'activity.flightCheck' && last !== 'activity.flightDepartureChanged'
+                && last !== 'activity.flightReturnChanged') compared = false;
         }
+        if (compared && (last === 'activity.flightDepartureChanged' || last === 'activity.flightReturnChanged'))
+            return t('activity.flightCompared');
         if (last) return t(last);
     }
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];

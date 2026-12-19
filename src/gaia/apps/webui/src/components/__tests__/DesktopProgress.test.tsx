@@ -55,6 +55,10 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         result: 'Result with keys: action, address, compared_listings, confirmed, flight_search, note' };
     const afterNarration = consolidateSteps([lookup('Cancel'), click('Cancel'), compared], false).slice(1);
     expect(stepsSummary(afterNarration)).toBe('Compared two round-trip fares');
+    const restore = click('Departure next day arrow');
+    const comparison = [lookup('Scroll'), click('Cancel'), compared, lookup('arrow')];
+    expect(stepsSummary(consolidateSteps([...comparison, restore], false))).toBe('Compared two round-trip fares');
+    expect(stepsSummary([...comparison, { ...restore, success: false }])).not.toBe('Compared two round-trip fares');
     expect(stepsSummary(consolidateSteps([
         { ...lookup('arrow'), desktopObservation: 'pending' }, click('Cancel'),
         { ...click('Close dialog'), desktopObservation: 'search' }, compared,

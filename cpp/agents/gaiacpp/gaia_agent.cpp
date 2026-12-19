@@ -623,6 +623,14 @@ bool gridViewOnly(const std::string& request) {
            !std::regex_search(text, forbid);
 }
 
+// A follow-up may call the date grid a calendar. Require flight-specific
+// context before treating that word as a reference to the managed browser.
+bool flightListingFollowup(const std::string& text) {
+    static const std::regex calendar(R"(\bcalendar\b)");
+    static const std::regex listings(R"(\b(flight|airfare) listings?\b)");
+    return std::regex_search(text, calendar) && std::regex_search(text, listings);
+}
+
 bool requestedFlightRefresh(const std::string& request) {
     const auto text = detail::lowerAscii(request);
     static const std::regex reload(R"(\b(refresh|reload)\b)");
@@ -859,8 +867,9 @@ void GaiaAgent::registerTools() {
                 const bool cancel = label == "cancel" && request.find("date grid") != std::string::npos &&
                                     request.find("cancel") != std::string::npos;
                 const bool scroll = label == "scroll" && existingGridPrices(turnRequest());
-                const bool listing = target.empty() && request.find("grid") != std::string::npos &&
-                    request.find("flight") != std::string::npos &&
+                const bool listing = target.empty() &&
+                    ((request.find("grid") != std::string::npos && request.find("flight") != std::string::npos) ||
+                     flightListingFollowup(request)) &&
                     (label == "date" || label == "departure" || label == "return" || label == "arrow" ||
                      label == "cancel" || label == "flight_search" || label == "scroll");
                 if (desktopLookup_ && (alias || grid || cancel || scroll || listing) &&
@@ -1910,15 +1919,16 @@ std::string GaiaAgent::getSystemPrompt() const {
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
         const bool flights = request.find("google flights") != std::string::npos;
-        const bool followGrid = !flights && request.find("grid") != std::string::npos &&
-            request.find("listing") != std::string::npos &&
+        const bool followGrid = !flights &&
+            ((request.find("grid") != std::string::npos && request.find("listing") != std::string::npos) ||
+             flightListingFollowup(request)) &&
             !requestedFlightRefresh(turnRequest()) && !gridViewOnly(turnRequest()) &&
             previousManagedWindow(history());
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
                 "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
-                followGrid ? "\nContinue in app:managedchrome. First read the current grid with pc_app controls, query Scroll. Do not launch Chrome again. If the user requested a listing comparison when prices are pending, use the returned Cancel reference." :
+                followGrid ? "\nContinue in app:managedchrome. First read the current grid with pc_app controls, query Scroll. While the grid is loading, other queries repeat the same navigation buttons. If prices are pending and the user wants individual listings, click the returned Cancel reference once. Verify the route and dates before comparing listings. Do not launch Chrome again." :
                 flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
@@ -2471,7 +2481,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     // observation and a preview. Cross only one such tool-free exchange.
     static const std::regex fareContext(R"(\b((date|price|this|that|the) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
     if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
-        std::regex_search(text, fareContext) &&
+        (std::regex_search(text, fareContext) || flightListingFollowup(text)) &&
         !mixedFlightTask()) {
         if (previousManagedWindow(history)) return true;
         bool crossedRanking = false;
