@@ -164,23 +164,11 @@ def inbox_dir() -> Path:
     return gaia_home() / "slack" / "inbox"
 
 
-#: How to bring the bridge back once its agent has been given up on. A second
-#: `gaia slack start` while this one runs would open a second connection.
-def slack_restart_hint(background: bool = False) -> str:
-    """How to restart this bridge, matching how it was started."""
-    if background:
-        return (
-            "Stop the Slack bridge with `gaia slack stop`, then start it again "
-            "with `gaia slack start --allowed-users <your member id> "
-            "--background`."
-        )
-    return (
-        "Stop the Slack bridge with Ctrl+C, then start it again with "
-        "`gaia slack start --allowed-users <your member id>`."
-    )
-
-
-SLACK_RESTART_HINT = slack_restart_hint()
+#: Shown in Slack once the bridge has given up on its agent.
+SLACK_RESTART_HINT = (
+    "On the PC running GAIA, stop the Slack bridge and start it again. How: "
+    "https://amd-gaia.ai/docs/guides/slack"
+)
 
 
 class SlackAllowlistError(ValueError):

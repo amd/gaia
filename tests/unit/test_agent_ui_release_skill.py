@@ -353,3 +353,91 @@ def test_benchmark_driver_does_not_take_the_permissions_button_for_a_prompt():
     assert chips, "the composer's Permissions button changed its class"
     assert ":not(.composer-chip)" in evals.PROMPT_SELECTOR
     assert "[role=alertdialog]" in evals.PROMPT_SELECTOR
+
+
+def test_benchmark_driver_does_not_take_the_side_panel_permissions_row_for_a_prompt():
+    """The side panel's Permissions row is an `sp-row` whose class also says "permission"."""
+    env = (
+        Path(__file__).parents[2]
+        / "src/gaia/apps/webui/src/components/session-panel/EnvironmentSection.tsx"
+    ).read_text(encoding="utf-8")
+    assert (
+        'className="sp-row-permission"' in env
+    ), "the Permissions row changed its class"
+    assert "className={`sp-row${className" in env, "Row no longer renders sp-row"
+    assert ":not(.sp-row)" in evals.PROMPT_SELECTOR
+
+
+class _FakePage:
+    """A window with no permission prompt up, or *prompts* to show one by one."""
+
+    def __init__(self, prompts, driven, task_ids):
+        self._prompts = prompts
+        self._driven = driven
+        self._task_ids = task_ids
+
+    def eval(self, js):
+        if evals.PROMPT_SELECTOR in js:
+            return self._prompts.pop(0) if self._prompts else ""
+        return True
+
+    def call(self, method, params):
+        if method == "Input.insertText":
+            self._driven.append(self._task_ids[params["text"]])
+
+    def close(self):
+        pass
+
+
+def _drive(tmp_path, monkeypatch, prompts=(), force=False):
+    """Run `pc_evals.py drive` against a fake window; return the tasks it typed and recorded."""
+    tasks = [
+        {"id": f"t{i}", "prompt": f"prompt {i}", "folder": TASK, "max_minutes": 5}
+        for i in (1, 2)
+    ]
+    (evals.bench_dir(tmp_path) / "prepared.json").write_text(
+        json.dumps({"tasks": tasks}), encoding="utf-8"
+    )
+    driven, recorded = [], []
+    prompts = list(prompts)
+    task_ids = {t["prompt"]: t["id"] for t in tasks}
+    cdp = SimpleNamespace(
+        CLICK_JS="click(%s)",
+        Page=lambda _port: _FakePage(prompts, driven, task_ids),
+    )
+    monkeypatch.setitem(sys.modules, "cdp", cdp)
+    monkeypatch.setattr("time.sleep", lambda _s: None)
+    monkeypatch.setattr(evals, "get", lambda _port, _path: {"answers": []})
+    monkeypatch.setattr(evals, "approve", lambda _prompt, _folder: True)
+    monkeypatch.setattr(evals, "cmd_record", lambda a: recorded.append(a.task))
+    evals.cmd_drive(
+        SimpleNamespace(run=tmp_path, cdp=9333, port=4200, force=force, evals_dir=None)
+    )
+    return driven, recorded
+
+
+def test_benchmark_driver_skips_tasks_already_recorded(tmp_path, monkeypatch):
+    (evals.bench_dir(tmp_path) / "t1.answer.md").write_text("done", encoding="utf-8")
+    assert _drive(tmp_path, monkeypatch) == (["t2"], ["t2"])
+
+
+def test_benchmark_driver_redoes_recorded_tasks_with_force(tmp_path, monkeypatch):
+    (evals.bench_dir(tmp_path) / "t1.answer.md").write_text("done", encoding="utf-8")
+    assert _drive(tmp_path, monkeypatch, force=True) == (["t1", "t2"], ["t1", "t2"])
+
+
+def test_benchmark_driver_keeps_earlier_approvals_on_a_resumed_run(
+    tmp_path, monkeypatch
+):
+    approvals = evals.bench_dir(tmp_path) / "approvals.json"
+    earlier = {"task": "t1", "prompt": "Allow writing file?", "choice": "Allow once"}
+    approvals.write_text(json.dumps([earlier]), encoding="utf-8")
+    (evals.bench_dir(tmp_path) / "t1.answer.md").write_text("done", encoding="utf-8")
+
+    _drive(tmp_path, monkeypatch, prompts=["Let GAIA use this folder?\n" + TASK])
+
+    log = json.loads(approvals.read_text(encoding="utf-8"))
+    assert log[0] == earlier
+    assert [(e["task"], e["choice"]) for e in log[1:]] == [
+        ("t2", "Allow for this chat")
+    ]

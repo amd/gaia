@@ -170,7 +170,6 @@ def run_start(
         SlackAdapter,
         SlackAllowlistError,
         SlackDependencyError,
-        slack_restart_hint,
     )
     from gaia.stream_timeout import stream_timeout_from_env
 
@@ -201,7 +200,6 @@ def run_start(
             agent_argv=agent_argv,
             deny_gated_tools=deny_gated_tools,
             upload_roots=upload_roots,
-            restart_hint=slack_restart_hint(background),
         )
     except SlackAllowlistError as e:
         emit(f"❌ {e}")
