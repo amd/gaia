@@ -490,6 +490,46 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders) {
+    const json query = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Date grid"}};
+    const auto button = [](const char* ref) { return json{{"address", ref}, {"actions", json::array({"click"})}}; };
+    const auto grid = button("Date grid [abcdef123456]");
+    json page = {{"app", "app:managedchrome"}, {"flight_search", json::object()},
+                 {"results", json::array({grid, button("Departure next day arrow [222222222222]")})}};
+    auto readOnly = page;
+    EXPECT_TRUE(filterDesktopObservation(query, readOnly, false, true));
+    EXPECT_TRUE(readOnly.at("lookup_only"));
+    EXPECT_FALSE(readOnly["results"][0].contains("address"));
+    EXPECT_TRUE(filterDesktopObservation(query, page, true, false));
+    EXPECT_EQ(page["results"][0], grid);
+    EXPECT_FALSE(page["results"][1].contains("address"));
+    EXPECT_FALSE(page["results"][1].contains("actions"));
+    json pending = {{"confirmed", true}, {"calendar_status", "loading"},
+                    {"results", json::array({button("Scroll right [333333333333]")})}};
+    auto click = query;
+    click["operation"] = "click";
+    EXPECT_FALSE(filterDesktopObservation(click, pending, false, false));
+    EXPECT_TRUE(pending.contains("results"));
+    EXPECT_TRUE(filterDesktopObservation(click, pending, true, false));
+    EXPECT_FALSE(pending.contains("results"));
+    EXPECT_EQ(pending["calendar_status"], "loading");
+    EXPECT_TRUE(pending.at("confirmed"));
+}
+
+TEST(ComputerUseAgentTest, LoadedFlightSummarySupersedesEmptyLiteralLabelSearch) {
+    const json read = {{"operation", "controls"}, {"query", "flight_search"}};
+    json page = {{"app", "app:managedchrome"}, {"results", json::array()}, {"total", 0},
+                 {"note", "Nothing of kind 'control' matches 'managedchrome flight_search'."}};
+    const auto empty = page;
+    filterDesktopObservation(read, page, false, false);
+    EXPECT_EQ(page, empty);
+    page["flight_search"] = {{"results_status", "loaded"}};
+    filterDesktopObservation(read, page, false, false);
+    EXPECT_FALSE(page.contains("note"));
+    EXPECT_FALSE(page.contains("results"));
+    EXPECT_EQ(page["flight_search"]["results_status"], "loaded");
+}
+
 TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
     const json page = {{"app", "app:time"}, {"results", json::array({{{"address", "Timer [12]"}}})}};
     EXPECT_TRUE(listedDesktopControl(page, "Timer [12]"));

@@ -591,6 +591,18 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+// Viewing the comparison dialog leaves the itinerary intact. A request to
+// preserve travel dates still permits opening that dialog, never applying it.
+bool gridViewOnly(const std::string& request) {
+    if (request.empty() || request.size() > 1024) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex show(R"(\b(show|open|display|click|bring up) (me )?((the|my) )?(google flights )?date grid\b)");
+    static const std::regex keep(R"(\b((don't|dont|do not|never|without) +(chang(e|ing)|mov(e|ing)|shift(ing)?|select(ing)?) +(my |the |any |our |these )?(travel |flight )?dates|keep (my |the |our )?dates (unchanged|the same)|leave the (date )?grid open)\b)");
+    static const std::regex forbid(R"(\b((don't|dont|do not|never|without|no|not) +(click|press|open|show|display|activate|use|touch|interact)\w*|read[- ]only|lookup only)\b)");
+    return std::regex_search(text, show) && std::regex_search(text, keep) &&
+           !std::regex_search(text, forbid);
+}
+
 // Treat explicit observation requests as a constraint on this turn, even if
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
@@ -822,7 +834,11 @@ void GaiaAgent::registerTools() {
             if (!std::regex_match(args.value("app", ""), std::regex("app:[A-Za-z0-9_.+-]+")))
                 throw std::invalid_argument("Use the app: address from controls and the full control reference.");
             if (op == "launch" || op == "controls") return args;
-            if (observeDesktopControls(turnRequest()))
+            if (gridViewOnly(turnRequest())) {
+                if (op != "click" || args.at("app") != "app:managedchrome" ||
+                    !gridButton(args.value("control", "")))
+                    throw std::invalid_argument("View the Date grid only. Preserve the current dates.");
+            } else if (observeDesktopControls(turnRequest()))
                 throw std::invalid_argument("Lookup only. Do not operate the control. Report what you found.");
             static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"};
             if (!actions.count(op) || args.value("control", "").empty())
@@ -862,20 +878,9 @@ void GaiaAgent::registerTools() {
                     params["_turn"] = turnCount_;
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
-                if (args.at("operation") == "controls" && observeDesktopControls(turnRequest()) &&
-                    result.contains("results") && result["results"].is_array()) {
-                    // Retain visible names, but don't advertise actions or opaque handles.
-                    for (auto& row : result["results"]) {
-                        if (!row.is_object()) continue;
-                        if (!row.contains("name") && row.contains("address") && row["address"].is_string()) {
-                            const auto ref = row["address"].get<std::string>();
-                            row["name"] = ref.substr(0, ref.rfind(" ["));
-                        }
-                        row.erase("address");
-                        row.erase("actions");
-                    }
-                    result["lookup_only"] = true;
-                } else if (options_.scheduledDesktop && args.at("operation") == "controls" &&
+                const bool gridOnly = gridViewOnly(turnRequest());
+                const bool filtered = filterDesktopObservation(args, result, gridOnly, observeDesktopControls(turnRequest()));
+                if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
                            result.contains("app") && result.at("app") == "app:managedchrome" &&
                            result.contains("flight_search") && result.contains("results") &&
                            result.at("results").is_array()) {
@@ -1794,7 +1799,8 @@ std::string GaiaAgent::getSystemPrompt() const {
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
-               (observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
+               (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Use controls query Date grid in app:managedchrome. Click its returned Date grid button once if closed. Leave the dialog open. Only report calendar prices or loading observed this turn." :
+                observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
     }
     return std::string("You are GAIA, an AI agent ") +
@@ -2325,7 +2331,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     static const std::regex flights(R"(\bgoogle flights\b)");
     static const std::regex chrome(R"(\bchrome\b)");
     static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|click|move|shift|scroll)\b)");
+    static const std::regex flightAction(R"(\b(apply|check|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll)\b)");
     // "Can I save money?" concerns the fare, including in the first request.
     // Preserve any separate save/export instruction for the full workflow.
     static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more))\b)");
@@ -4160,7 +4166,8 @@ GaiaAgent::FareCheck GaiaAgent::checkFareGrid(const std::vector<CallSeen>& calls
     static const std::regex fresh(R"(\b(new|fresh|second|updated) (date grid|price calendar|fare grid)\b)",
                                   std::regex::icase);
     const bool needsFresh = request.size() <= 512 && std::regex_search(request, fresh);
-    if (!pending && !needsFresh) return {};
+    const bool viewOnly = gridViewOnly(request);
+    if (!pending && !needsFresh && !viewOnly) return {};
     FareCheck check{pending ? "GAIA could not compare the date grid because prices were still loading." : "", ""};
     bool opened = false, dated = false, shiftedDeparture = false, shiftedReturn = false;
     bool attempted = false, observed = false, uncertain = false;
@@ -4209,7 +4216,11 @@ GaiaAgent::FareCheck GaiaAgent::checkFareGrid(const std::vector<CallSeen>& calls
                        ", which GAIA could not verify.";
         listing += " Other dates remain unverified.";
     }
-    if (needsFresh && dated && !observed) {
+    if (viewOnly && !pending && !observed && !attempted && !uncertain && !listing.empty()) {
+        check.summary = "GAIA checked the listing but did not open the date grid.";
+        check.review = "No click occurred. Click the returned Date grid button once and inspect the result. "
+                       "If unavailable, report that the grid was not opened.";
+    } else if (needsFresh && dated && !observed) {
         if (!attempted && !uncertain && !listing.empty() && !observeDesktopControls(request))
             check.review = "Only the listing is verified. The previous grid belongs to another window. "
                            "For the requested new grid, use pc_app operation click on the returned Date grid "
@@ -7316,7 +7327,7 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
-    if (options_.scheduledDesktop) {
+    if (options_.scheduledDesktop || gridViewOnly(turnRequest())) {
         const auto check = checkFareGrid();
         if (!check.review.empty()) return check.review;
     }

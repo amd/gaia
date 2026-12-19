@@ -81,6 +81,8 @@ it('distinguishes live flight work and waiting from completed price comparisons'
     expect(desktopProgress([{ ...live, detail: 'operation: open, query: Google Flights' }], false)?.label)
         .toBe('Opening Google Flights');
     const detail = 'operation: controls, app: Managed Chrome, query: Date grid';
+    expect(stepsSummary([{ ...reads[0], detail, result: 'Result with keys: app, calendar, note' }]))
+        .toBe('Checked the date grid');
     expect(desktopProgress([{ ...live, detail }], false)?.label).toBe('Checking flights');
     for (const data of [{ calendar_status: 'loading' }, { status: 'loading', app: 'app:managedchrome' }]) {
         const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true, data } as StreamEvent);

@@ -3474,6 +3474,11 @@ TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
     const Call listing{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"dates_iso":["2027-01-22","2027-01-28"]}})"};
     const Call right{"pc_app", {}, R"({"confirmed":true,"axis":"departure","calendar_status":"loading"})"};
     const Call down{"pc_app", {}, R"({"confirmed":true,"axis":"return","calendar_status":"loading"})"};
+    const std::string view = "Show me the date grid in Google Flights in Chrome. Don't change my dates.";
+    EXPECT_NE(GaiaAgent::checkFareGrid({listing}, view).review.find("No click occurred"), std::string::npos);
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({listing}, view + " Don't click.").review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({listing, right}, view).review.empty());
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({listing, {"pc_app", {{"operation", "click"}}, "", false}}, view).review.empty());
     const auto stalled = GaiaAgent::checkFareGrid({open, listing, right, down});
     EXPECT_NE(stalled.summary.find("$58"), std::string::npos);
     const Call teaser{"pc_app", {}, R"({"flight_search":{"results_status":"loaded","lowest_listed_round_trip_usd":58,"cheapest_tab_from_usd":57,"dates_iso":["2027-01-22","2027-01-28"]}})"};

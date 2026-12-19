@@ -6683,6 +6683,29 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
 }
 
 #ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, ViewingTheGridKeepsDatesFixedAndRespectsExplicitNoClick) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const std::string request = "Can you show me the date grid in Google Flights in Chrome and tell me which fares are visible? "
+                                "Leave the grid open and don't change my dates or book anything.";
+    for (const bool noClick : {false, true}) {
+        const std::string id = noClick ? "grid-observe" : "grid-view";
+        mock().pushResponse(answerReply("Checked."));
+        Turn t(port_, queryBody(id, request + (noClick ? " Don't click." : ""),
+                                {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto body = modelRequests().back().dump();
+        EXPECT_EQ(body.find("View the Date grid only.") != std::string::npos, !noClick);
+        EXPECT_EQ(body.find("This turn is a lookup.") != std::string::npos, noClick);
+    }
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                                 {"control", "Departure next day arrow [abcdef012345]"}}));
+    mock().pushResponse(answerReply("Stopped."));
+    Turn denied(port_, queryBody("grid-denied", request,
+                                {{"session_id", "denied"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(denied.waitDone()) << denied.describe();
+    EXPECT_NE(modelRequests().back().dump().find("Preserve the current dates."), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork) {
     mock().pushResponse(answerReply("Found."));
     mock().pushResponse(answerReply("Done."));

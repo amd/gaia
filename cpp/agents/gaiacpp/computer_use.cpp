@@ -4,6 +4,7 @@
 #include "computer_use.h"
 
 #include <filesystem>
+#include <regex>
 
 #include <gaia/process.h>
 #include <gaia/utf8.h>
@@ -104,6 +105,60 @@ const char* computerUseNeedsLargerModel() {
     return "Computer use needs a larger model than the one this chat is using, so GAIA has no tools to change "
            "this PC's settings, windows or apps. When the user asks for that, say so. Switching to a larger "
            "model brings the tools back.";
+}
+
+bool gridButton(const std::string& ref) {
+    static const std::regex button(R"(Date grid \[[0-9a-f]{12}\])");
+    return std::regex_match(ref, button);
+}
+
+bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly) {
+    if (!result.is_object()) return false;
+    // A pending grid already had its bounded wait in the worker. The
+    // navigation controls are irrelevant when the view must stay put.
+    if (gridOnly && args.value("app", "") == "app:managedchrome" &&
+        (result.value("calendar_status", "") == "loading" || result.value("status", "") == "loading")) {
+        result.erase("results");
+        result.erase("total");
+        result.erase("more");
+        result["note"] = "Grid open. No fares visible after waiting. Task complete. Answer now. No more tools.";
+        return true;
+    }
+    // flight_search is a summary, not a literal button. A successful
+    // summary may still carry the empty control search's diagnostic.
+    if (args.at("operation") == "controls" && args.value("query", "") == "flight_search" &&
+        result.contains("flight_search") && result.contains("results") && result.at("results").empty() &&
+        result.value("app", "") == "app:managedchrome" &&
+        result.value("note", "").find("Nothing of kind 'control' matches") == 0) {
+        result.erase("note");
+        result.erase("total");
+        result.erase("results");
+    }
+    if ((gridOnly || (args.at("operation") == "controls" && lookupOnly)) &&
+        result.contains("results") && result["results"].is_array()) {
+        // Retain visible names, but don't advertise actions or opaque handles.
+        bool offeredGrid = false;
+        for (auto& row : result["results"]) {
+            if (!row.is_object()) continue;
+            if (gridOnly && result.value("app", "") == "app:managedchrome" &&
+                args.at("operation") == "controls" && gridButton(row.value("address", "")) &&
+                row.contains("actions") && row.at("actions") == json::array({"click"})) {
+                offeredGrid = true;
+                continue;
+            }
+            if (!row.contains("name") && row.contains("address") && row["address"].is_string()) {
+                const auto ref = row["address"].get<std::string>();
+                row["name"] = ref.substr(0, ref.rfind(" ["));
+            }
+            row.erase("address");
+            row.erase("actions");
+        }
+        if (!gridOnly) result["lookup_only"] = true;
+        else if (offeredGrid && result.contains("flight_search"))
+            result["note"] = "Grid closed. This is the button, not the grid. Click its address once now.";
+        return true;
+    }
+    return false;
 }
 
 bool listedDesktopControl(const json& page, const std::string& control) {

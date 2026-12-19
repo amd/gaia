@@ -61,7 +61,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;
     if (step.desktopObservation === 'pending') return 'activity.flightPending';
     const result = step.result ?? '';
-    const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices';
+    const grid = step.desktopObservation === 'grid' || step.desktopObservation === 'prices'
+        || /^Result with keys: (?:\w+, )*calendar(?:, |$)/.test(result);
     // A narration can split the grid and Cancel into separate activity groups.
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result)
         || /^Result with keys: (?:\w+, )*flight_search(?:, |$)/.test(result);

@@ -54,6 +54,12 @@ const char* computerUseNeedsLargerModel();
 /// The system prompt's section while the tools are connected.
 const char* computerUsePrompt();
 
+/// True only for the managed comparison button with an issued reference format.
+bool gridButton(const std::string& ref);
+
+/// Limit the model's observations to requested actions. Returns true for a restricted result.
+bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly);
+
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);
 
