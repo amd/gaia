@@ -6846,6 +6846,16 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         ASSERT_TRUE(earlier.waitDone()) << earlier.describe();
         EXPECT_NE(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     }
+    const std::string flexible = "I'm flexible. Try the next few dates in this grid. If prices still don't load, "
+        "go back to the results and compare two nearby five-night trips instead. Which is cheaper? Don't book anything.";
+    ASSERT_GT(flexible.size(), 180u);
+    mock().pushResponse(answerReply("Compared."));
+    Turn compare(port_, queryBody("desktop-compare", flexible, chat));
+    ASSERT_TRUE(compare.waitDone()) << compare.describe();
+    const auto compact = modelRequests().back();
+    EXPECT_NE(compact.dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    EXPECT_EQ(compact.at("tools").size(), 3u);
+    EXPECT_EQ(compact.dump().find("This turn is a lookup."), std::string::npos);
     mock().pushResponse(answerReply("Read only."));
     Turn readOnly(port_, queryBody("desktop-readonly", "Check the departure dates. Don't move the grid or click.", chat));
     ASSERT_TRUE(readOnly.waitDone()) << readOnly.describe();
@@ -6854,11 +6864,19 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     Turn mixed(port_, queryBody("desktop-export", "Check the fare and save it to a file.", chat));
     ASSERT_TRUE(mixed.waitDone()) << mixed.describe();
     EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    mock().pushResponse(answerReply("Done."));
+    Turn exportTrips(port_, queryBody("desktop-export-trips", flexible + " Save it to a file.", chat));
+    ASSERT_TRUE(exportTrips.waitDone()) << exportTrips.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     chat["turns"].push_back(json::array({{{"role", "user"}, {"content", "Check the fare and save it to a file."}},
                                          {{"role", "assistant"}, {"content", "Done."}}}));
     mock().pushResponse(answerReply("Which dates?"));
     Turn unrelated(port_, queryBody("desktop-other", "Apply those dates and check the fare.", chat));
     ASSERT_TRUE(unrelated.waitDone()) << unrelated.describe();
+    EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
+    mock().pushResponse(answerReply("Which grid?"));
+    Turn stale(port_, queryBody("desktop-stale-grid", flexible, chat));
+    ASSERT_TRUE(stale.waitDone()) << stale.describe();
     EXPECT_EQ(modelRequests().back().dump().find("==== SKILL: computer-use ===="), std::string::npos);
 }
 

@@ -490,6 +490,16 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, FixedStayRequiresASingleExplicitDuration) {
+    EXPECT_EQ(requestedStayNights("Compare two nearby five-night trips. Don't book."), 5);
+    EXPECT_EQ(requestedStayNights("Which dates cost less for 7 nights?"), 7);
+    EXPECT_EQ(requestedStayNights("Compare 5-night stays. Do not book."), 5);
+    EXPECT_EQ(requestedStayNights("Find a ONE NIGHT stay."), 1);
+    for (auto request : {"four or five nights", "3-5 nights", "at least six nights", "compare 4 nights and 5 nights",
+                         "compare five days", "two round trips", "up to ten nights", "3 to 5 nights"})
+        EXPECT_EQ(requestedStayNights(request), 0) << request;
+}
+
 TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders) {
     const json query = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Date grid"}};
     const auto button = [](const char* ref) { return json{{"address", ref}, {"actions", json::array({"click"})}}; };

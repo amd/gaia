@@ -110,7 +110,12 @@ def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
     after = dict(before, lowest_listed_round_trip_usd=109)
     if outcome == "changed":
         after["dates_iso"] = ["2027-01-24", "2027-01-28"]
-    controls._com.side_effect = [((1,), before), ((1,), before), ((2,), after)]
+    controls._com.side_effect = [
+        ((1,), before),
+        ((1,), before),
+        ((2,), dict(after, dates_iso=None)),
+        ((2,), after),
+    ]
     clock = Mock()
     clock.monotonic.side_effect = [0, 0, 0, 8] if outcome == "stale" else [0] * 8
     monkeypatch.setattr(managed_site, "time", clock)
@@ -148,7 +153,11 @@ def test_refresh_keeps_applied_grid_dates_and_refuses_preview(monkeypatch, start
     )
     ui.walk.return_value = [(item, {}, None)]
     controls._com.side_effect = lambda fn, **kwargs: fn(ui)
-    search = dict(dates_iso=["2027-01-23", "2027-01-28"], results_status="loaded")
+    search = dict(
+        trip="Round trip",
+        dates_iso=["2027-01-23", "2027-01-28"],
+        results_status="loaded",
+    )
     monkeypatch.setattr(managed_site, "flight_search", lambda rows: search)
     if start == "Jan 24":
         with pytest.raises(Refused, match="selection"):
@@ -206,6 +215,43 @@ def test_click_builds_one_move_and_stationary_press_release(monkeypatch):
         (0, 0, 0, 2),
         (0, 0, 0, 4),
     ]
+
+
+def test_fixed_stay_grid_excludes_cheaper_wrong_lengths_and_keeps_ties():
+    from gaia.computer.providers.windows.managed_site import fixed_stay_grid
+
+    grid = calendar_prices(
+        [
+            "$58, Jan 22 to Jan 28",
+            "$58, Jan 24 to Jan 28, selected",
+            "$63, Jan 21 to Jan 28",
+            "$111, Jan 23 to Jan 28",
+            "$88, Jan 24 to Jan 29",
+            "$88, Jan 25 to Jan 30",
+        ]
+    )
+    result = fixed_stay_grid(grid, 5)
+    assert result["grid_priced_pairs"] == grid["visible_pairs"] == 6
+    assert result["visible_pairs"] == 3 and "selected" not in result
+    assert result["lowest_first"] == [
+        "$88, Jan 24 to Jan 29",
+        "$88, Jan 25 to Jan 30",
+        "$111, Jan 23 to Jan 28",
+    ]
+    assert fixed_stay_grid(grid, 4)["selected"] == "Jan 24 to Jan 28"
+    assert not fixed_stay_grid(grid, 8)["lowest_first"]
+    assert fixed_stay_grid(grid, None) is grid
+
+
+def test_fixed_stay_grid_rollover_and_uncertain_february():
+    from gaia.computer.providers.windows.managed_site import fixed_stay_grid
+
+    grid = calendar_prices(["$91, Dec 30 to Jan 4", "$83, Feb 26 to Mar 3"])
+    result = fixed_stay_grid(grid, 5)
+    assert result["unverified_stay_lengths"] == 1
+    assert result["lowest_first"] == ["$91, Dec 30 to Jan 4"]
+    assert fixed_stay_grid(dict(grid, year=2027), 5)["visible_pairs"] == 2
+    assert fixed_stay_grid(dict(grid, year=2028), 5)["visible_pairs"] == 1
 
 
 def test_loading_calendar_is_not_a_zero_fare():

@@ -886,6 +886,11 @@ void GaiaAgent::registerTools() {
                 // Per-request click suppression must expire on the next user turn.
                 // The model never supplies this private worker field.
                 auto params = args;
+                params.erase("_stay_nights");
+                if (args.value("app", "") == "app:managedchrome") {
+                    if (const int nights = requestedStayNights(turnRequest()))
+                        params["_stay_nights"] = nights;
+                }
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
@@ -2353,14 +2358,13 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
         return std::regex_search(std::regex_replace(text, fareTerms, " "), mixed);
     };
     // Spoken itineraries can include dates, a second search and constraints.
-    // Only expand the length allowance for an explicit Chrome flight task.
+    // Give an anchored follow-up the same allowance as a new flight request.
     if (std::regex_search(text, flights) && std::regex_search(text, chrome) &&
         std::regex_search(text, flightAction) && !mixedFlightTask())
         return true;
-    if (request.size() > 180) return false;
-    // A short continuation can refer to the grid without naming Chrome again.
+    // A continuation can refer to the grid without naming Chrome again.
     // Scope it to the immediately preceding exchange, never the whole session.
-    static const std::regex fareContext(R"(\b(date grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates)\b)");
+    static const std::regex fareContext(R"(\b((date|price|this|that|the) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
     if (std::regex_search(text, flightAction) &&
         std::regex_search(text, fareContext) &&
         !mixedFlightTask()) {
@@ -2377,6 +2381,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
             }
         }
     }
+    if (request.size() > 180) return false;
     if (std::regex_search(text, managed) && std::regex_search(text, starts) &&
         !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return true;
     // "Claude Code" names a desktop app, not a request to work on source code.

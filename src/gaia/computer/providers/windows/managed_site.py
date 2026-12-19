@@ -192,14 +192,20 @@ class ManagedSite:
                 or current == previous
                 or not after
                 or not after.get("results_status")
+                # Cards can paint before Chrome exposes the tracking dates
+                # or the trip selector. Wait for evidence, never resend F5.
+                or not after.get("dates_iso")
+                or not after.get("trip")
             ):
                 continue
             if (
                 not flight.matches_route(after)
-                or after.get("dates_iso") != before["dates_iso"]
+                or after["dates_iso"] != before["dates_iso"]
             ):
                 break
             watch()
+            if not owned() or win.foreground() != hwnd:
+                break
             return {
                 "confirmed": True,
                 "app": "app:managedchrome",
@@ -416,6 +422,52 @@ def calendar_prices(labels, *, headings=None):
             f"{currency}{amount}, {start} to {end}" for (start, end), amount in ranked
         ],
     }
+
+
+def fixed_stay_grid(grid, nights):
+    """Keep ranked fares only when the grid proves the requested stay length."""
+    if type(nights) is not int or not 1 <= nights <= 99:
+        return grid
+    matches = []
+    unknown = 0
+    for label in grid["lowest_first"]:
+        cell = _PRICE.fullmatch(label)
+        if not cell:
+            unknown += 1
+            continue
+        start, end = cell.group("start", "end")
+        month, day = start.split()
+        # When the year is absent, require agreement across leap and ordinary
+        # years. This also covers December to January without assuming a year.
+        years = (grid["year"],) if isinstance(grid.get("year"), int) else (2000, 2001)
+        possible = set()
+        for year in years:
+            try:
+                departure = date(year, _MONTHS.index(month) + 1, int(day))
+            except ValueError:
+                continue
+            possible.add(_short_date(departure + timedelta(days=nights)) == end)
+        if possible == {True}:
+            matches.append(label)
+        elif possible != {False}:
+            unknown += 1
+    result = dict(
+        grid,
+        nights=nights,
+        grid_priced_pairs=grid["visible_pairs"],
+        visible_pairs=len(matches),
+        lowest_first=matches,
+    )
+    if unknown:
+        result["unverified_stay_lengths"] = unknown
+    if not any(label.endswith(", " + grid.get("selected", "")) for label in matches):
+        result.pop("selected", None)
+    result["comparison"] = (
+        f"Only these {nights}-night prices match. Use this list, not earlier fares."
+        if matches
+        else f"No verified {nights}-night price here. Do not substitute other stays."
+    )
+    return result
 
 
 def grid_control(label):

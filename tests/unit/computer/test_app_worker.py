@@ -559,6 +559,16 @@ def test_flexible_grid_waits_for_listings_and_guides_only_confirmed_moves(
     controls.calendar = {"visible_pairs": 49}
     dispatch("controls", query="Scroll")
     assert not session.pending_shifts and not session.grid_retry
+    controls.calendar = {
+        "visible_pairs": 2,
+        "lowest_first": ["$58, Jan 24 to Jan 28", "$88, Jan 24 to Jan 29"],
+    }
+    scoped = dispatch("controls", query="Scroll", _stay_nights=5)
+    assert scoped["calendar"]["lowest_first"] == ["$88, Jan 24 to Jan 29"]
+    # The next unrestricted turn still sees the original snapshot.
+    assert (
+        dispatch("controls", query="Scroll", _turn=3)["calendar"]["visible_pairs"] == 2
+    )
 
 
 def test_pending_date_lookup_returns_real_arrows_without_polling(monkeypatch):

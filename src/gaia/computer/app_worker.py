@@ -178,6 +178,17 @@ class AppSession:
                 result["window_cleanup_error"] = str(exc)
 
     def dispatch(self, request, approval, *, settle_grid=False, fresh_window=False):
+        result = self._dispatch(
+            request, approval, settle_grid=settle_grid, fresh_window=fresh_window
+        )
+        nights = request.get("_stay_nights")
+        if nights and result.get("calendar"):
+            from gaia.computer.providers.windows.managed_site import fixed_stay_grid
+
+            result["calendar"] = fixed_stay_grid(result["calendar"], nights)
+        return result
+
+    def _dispatch(self, request, approval, *, settle_grid, fresh_window):
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]

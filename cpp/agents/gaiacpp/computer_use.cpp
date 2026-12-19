@@ -11,6 +11,7 @@
 #include <gaia/visible_text.h>
 
 #include "path_utils.h"
+#include "text_util.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -110,6 +111,24 @@ const char* computerUseNeedsLargerModel() {
 bool gridButton(const std::string& ref) {
     static const std::regex button(R"(Date grid \[[0-9a-f]{12}\])");
     return std::regex_match(ref, button);
+}
+
+int requestedStayNights(const std::string& request) {
+    if (request.size() > 1024) return 0;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex length(R"(\b([1-9][0-9]?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen)[ -]+nights?\b)");
+    static const std::regex flexible(R"(\b(at least|at most|up to|more than|less than|fewer than|minimum|maximum|about|around|roughly|not(?! book\b)|except|or|between|longer|shorter)\b|\d\s*(-|/|to|and)\s*\d+[ -]+nights?)");
+    std::smatch match;
+    if (!std::regex_search(text, match, length) || std::regex_search(text, flexible) ||
+        std::regex_search(match.suffix().str(), length)) return 0;
+    static const char* words[] = {"one", "two", "three", "four", "five", "six", "seven",
+                                  "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen"};
+    int n = 0;
+    for (auto word : words) {
+        ++n;
+        if (match[1] == word) return n;
+    }
+    return std::stoi(match[1]);
 }
 
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly) {

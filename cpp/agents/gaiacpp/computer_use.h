@@ -57,6 +57,9 @@ const char* computerUsePrompt();
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
 
+/// An explicit, single stay length in the current request, or zero for an unrestricted grid.
+int requestedStayNights(const std::string& request);
+
 /// Limit the model's observations to requested actions. Returns true for a restricted result.
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly);
 
