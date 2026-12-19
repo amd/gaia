@@ -736,6 +736,25 @@ class TestDocumentDrafts:
             }
         ]
 
+    def test_an_appending_draft_reaches_the_ui_marked_as_an_append(self):
+        [draft] = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "more lines",
+                "target": "/home/me/plan.md",
+                "append": True,
+            }
+        ).events
+
+        assert draft == {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "more lines",
+            "target": "/home/me/plan.md",
+            "append": True,
+        }
+
     def test_a_draft_with_no_file_yet_carries_no_target(self):
         [draft] = _relay(
             {"type": "draft", "tool": "file_write", "text": "# Plan"}
@@ -814,3 +833,50 @@ def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
     offline_summary = native_result_summary("web_search", offline_data)
     assert "web_search" not in offline_summary
     assert "didn't search the web" in offline_summary
+
+
+class TestStepList:
+    """gaiacpp sends a multi-step ask's step list on a status line (#10965)."""
+
+    def test_the_step_list_becomes_the_chats_plan(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [
+                        {"description": "Gather prices"},
+                        {"description": "Compare trends"},
+                        {"tool": "file_read", "args": {"path": "notes.txt"}},
+                    ],
+                    "current_step": 1,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["type"] == "plan"
+        assert plan["steps"][:2] == ["Gather prices", "Compare trends"]
+        assert len(plan["steps"]) == 3
+        assert "file_read" not in plan["steps"][2]
+        assert plan["step_narrations"] == plan["steps"]
+        assert plan["current_step"] == 1
+
+    def test_a_status_with_words_still_shows_them(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "Thinking",
+                "plan": {"steps": [{"description": "Read"}], "current_step": 0},
+            }
+        )
+
+        assert [e["type"] for e in handler.events] == ["plan", "status"]
+        assert handler.events[1]["message"] == "Thinking"
+
+    def test_a_plan_with_no_steps_shows_nothing(self):
+        handler = _relay(
+            {"type": "status", "message": "", "plan": {"steps": [], "current_step": 0}}
+        )
+
+        assert handler.events == []

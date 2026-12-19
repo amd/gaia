@@ -4,8 +4,10 @@
 """Cloud providers a user adds (``config.json``'s ``cloud_providers``)."""
 
 import json
+from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 from gaia import config as config_mod
 from gaia.config import GaiaConfig, GaiaConfigError
@@ -189,3 +191,363 @@ def test_the_spending_limit_names_an_added_provider(monkeypatch):
     refusal = spending.limit_refusal(None, "venice.qwen3-6-35b-a3b")
     assert "stopped before sending this to Venice." in refusal
     assert "Gateway" not in refusal
+
+
+@pytest.fixture(autouse=True)
+def _stub_keyring(monkeypatch):
+    monkeypatch.setattr("gaia.connectors.store.peek_secret", lambda _slot: None)
+
+
+def _mock_get(monkeypatch, responses):
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+        calls.append(
+            {
+                "url": url,
+                "headers": dict(headers or {}),
+                "timeout": timeout,
+                "allow_redirects": allow_redirects,
+            }
+        )
+        outcome = responses[min(len(calls) - 1, len(responses) - 1)]
+        if isinstance(outcome, Exception):
+            raise outcome
+        status_code, payload = outcome
+
+        class _Resp:
+            def __init__(self):
+                self.status_code = status_code
+
+            def json(self):
+                return payload
+
+        return _Resp()
+
+    monkeypatch.setattr("requests.get", fake_get)
+    return calls
+
+
+def test_vision_cache_reuses_result_and_invalidates_on_forget_save_and_url_change(
+    monkeypatch,
+):
+    cloud_providers.save(dict(VENICE))
+    payload = {
+        "data": [
+            {
+                "id": "abliteration-abliterated-model-large-flash-v2",
+                "model_spec": {"capabilities": {"supportsVision": True}},
+            },
+            {
+                "id": "qwen3-coder-480b",
+                "model_spec": {"capabilities": {"supportsVision": False}},
+            },
+        ]
+    }
+    calls = _mock_get(monkeypatch, [(200, payload)])
+
+    assert (
+        cloud_providers.model_supports_vision(
+            "venice.abliteration-abliterated-model-large-flash-v2"
+        )
+        is True
+    )
+    assert cloud_providers.model_supports_vision("venice.qwen3-coder-480b") is False
+    assert len(calls) == 1
+
+    # forget() + save() invalidates cached entry.
+    cloud_providers.forget("venice")
+    cloud_providers.save(dict(VENICE))
+    assert (
+        cloud_providers.model_supports_vision(
+            "venice.abliteration-abliterated-model-large-flash-v2"
+        )
+        is True
+    )
+    assert len(calls) == 2
+
+    # base_url change in config invalidates cached entry too.
+    updated = {**VENICE, "base_url": "https://mirror.venice.ai/api/v1"}
+    _write({"cloud_providers": [updated]})
+    assert (
+        cloud_providers.model_supports_vision(
+            "venice.abliteration-abliterated-model-large-flash-v2"
+        )
+        is True
+    )
+    assert len(calls) == 3
+    assert calls[2]["url"] == "https://mirror.venice.ai/api/v1/models"
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        (500, {"error": "server error"}),
+        requests.Timeout("timed out"),
+    ],
+)
+def test_vision_fetch_error_returns_none_falls_back_and_caches_error_ttl(
+    monkeypatch, failure
+):
+    from gaia.llm import lemonade_client as lc
+
+    cloud_providers.save(dict(VENICE))
+    now = [1000.0]
+    monkeypatch.setattr("time.monotonic", lambda: now[0])
+    calls = _mock_get(
+        monkeypatch,
+        [
+            failure,
+            (
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "vlm-model",
+                            "model_spec": {"capabilities": {"supportsVision": True}},
+                        }
+                    ]
+                },
+            ),
+        ],
+    )
+
+    assert cloud_providers.model_supports_vision("venice.vlm-model") is None
+    assert len(calls) == 1
+
+    # Repeated call within error TTL reuses cached None without hitting network.
+    now[0] += 10.0
+    assert cloud_providers.model_supports_vision("venice.vlm-model") is None
+    assert len(calls) == 1
+
+    # vision_reader falls back cleanly to local VLM on upstream failure.
+    monkeypatch.setattr(lc, "resolve_default_chat_model", lambda: lc.DEFAULT_MODEL_NAME)
+    monkeypatch.setattr(
+        "gaia.config.GaiaConfig.load",
+        classmethod(lambda cls: GaiaConfig(vision_model=None, last_model=None)),
+    )
+    client = MagicMock()
+    client.base_url = "http://127.0.0.1:59993/api/v1"
+    client.list_models.return_value = {
+        "data": [
+            {
+                "id": "venice.vlm-model",
+                "recipe": "cloud",
+                "labels": ["cloud"],
+                "downloaded": True,
+            },
+            {"id": lc.DEFAULT_MODEL_NAME, "downloaded": True},
+        ]
+    }
+    client.health_check.return_value = {"all_models_loaded": []}
+    model, reason = lc.vision_reader("venice.vlm-model", client)
+    assert model == lc.DEFAULT_MODEL_NAME
+    assert reason is None
+    assert len(calls) == 1
+
+    # Once error TTL expires, it fetches again and picks up the recovery.
+    now[0] += cloud_providers._VISION_ERROR_TTL_S + 1.0
+    assert cloud_providers.model_supports_vision("venice.vlm-model") is True
+    assert len(calls) == 2
+
+
+def test_vision_local_only_makes_zero_http_calls_and_does_not_poison_cache(
+    monkeypatch,
+):
+    cloud_providers.save(dict(VENICE))
+    blocked = [True]
+    monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: blocked[0])
+    calls = _mock_get(
+        monkeypatch,
+        [
+            (
+                200,
+                {
+                    "data": [
+                        {
+                            "id": "vlm-model",
+                            "model_spec": {"capabilities": {"supportsVision": True}},
+                        }
+                    ]
+                },
+            )
+        ],
+    )
+
+    assert cloud_providers.model_supports_vision("venice.vlm-model") is None
+    assert calls == []
+
+    blocked[0] = False
+    assert cloud_providers.model_supports_vision("venice.vlm-model") is True
+    assert len(calls) == 1
+
+
+def test_vision_fetch_sends_configured_auth_header_and_works_without_key(
+    monkeypatch,
+):
+    custom = {
+        "id": "acme",
+        "name": "Acme",
+        "base_url": "https://api.acme.example/v1",
+        "auth_header_name": "X-API-Key",
+        "auth_header_prefix": "Token ",
+    }
+    cloud_providers.save(custom)
+    secret = ["test-only-placeholder-token"]
+    monkeypatch.setattr("gaia.connectors.store.peek_secret", lambda _slot: secret[0])
+    calls = _mock_get(
+        monkeypatch,
+        [
+            (
+                200,
+                {"data": [{"id": "vision-1", "capabilities": {"vision": True}}]},
+            )
+        ],
+    )
+
+    assert cloud_providers.model_supports_vision("acme.vision-1") is True
+    assert len(calls) == 1
+    assert calls[0]["url"] == "https://api.acme.example/v1/models"
+    assert calls[0]["allow_redirects"] is False
+    assert calls[0]["headers"]["X-API-Key"] == "Token test-only-placeholder-token"
+    assert calls[0]["headers"]["Accept"] == "application/json"
+
+    # Without a stored key, still works without auth header.
+    cloud_providers.clear_vision_cache("acme")
+    secret[0] = None
+    assert cloud_providers.model_supports_vision("acme.vision-1") is True
+    assert len(calls) == 2
+    assert calls[1]["allow_redirects"] is False
+    assert calls[1]["headers"] == {"Accept": "application/json"}
+
+
+@pytest.mark.parametrize(
+    "bad_json",
+    [
+        ValueError("Expecting value"),
+        {"data": "not-a-list"},
+    ],
+)
+def test_vision_malformed_models_payloads_fail_gracefully(monkeypatch, bad_json):
+    cloud_providers.save(dict(VENICE))
+
+    class _Resp:
+        status_code = 200
+
+        def json(self):
+            if isinstance(bad_json, Exception):
+                raise bad_json
+            return bad_json
+
+    monkeypatch.setattr("requests.get", lambda *_a, **_k: _Resp())
+    assert cloud_providers.model_supports_vision("venice.vlm") is None
+
+
+def test_vision_ignores_non_dict_items_and_string_true_flags(monkeypatch):
+    cloud_providers.save(dict(VENICE))
+    _mock_get(
+        monkeypatch,
+        [
+            (
+                200,
+                {
+                    "data": [
+                        "not-a-dict",
+                        {"id": 123, "capabilities": {"vision": True}},
+                        {
+                            "id": "string-flag",
+                            "model_spec": {"capabilities": {"supportsVision": "true"}},
+                        },
+                        {
+                            "id": "real-vision",
+                            "architecture": {"modality": "text+image->text"},
+                        },
+                        {
+                            "id": "gen-only",
+                            "architecture": {"modality": "text->image"},
+                        },
+                    ]
+                },
+            )
+        ],
+    )
+
+    assert cloud_providers.model_supports_vision("venice.string-flag") is False
+    assert cloud_providers.model_supports_vision("venice.real-vision") is True
+    assert cloud_providers.model_supports_vision("venice.gen-only") is False
+
+
+def test_vision_mixed_case_id_empty_prefix_and_env_key_fallback(monkeypatch):
+    custom = {
+        "id": "acme",
+        "name": "Acme",
+        "base_url": "https://api.acme.example/v1",
+        "auth_header_name": "X-API-Key",
+        "auth_header_prefix": "",
+    }
+    cloud_providers.save(custom)
+    monkeypatch.setenv("LEMONADE_ACME_API_KEY", "env-only-placeholder")
+    calls = _mock_get(
+        monkeypatch,
+        [(200, {"data": [{"id": "Vision-Mix", "capabilities": {"vision": True}}]})],
+    )
+
+    assert cloud_providers.model_supports_vision("acme.vision-mix") is True
+    assert calls[0]["headers"]["X-API-Key"] == "env-only-placeholder"
+
+
+def test_vision_local_only_toggle_after_warm_cache_preserves_cache(monkeypatch):
+    cloud_providers.save(dict(VENICE))
+    blocked = [False]
+    monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: blocked[0])
+    calls = _mock_get(
+        monkeypatch,
+        [(200, {"data": [{"id": "vlm", "capabilities": {"vision": True}}]})],
+    )
+
+    assert cloud_providers.model_supports_vision("venice.vlm") is True
+    assert len(calls) == 1
+
+    blocked[0] = True
+    assert cloud_providers.model_supports_vision("venice.vlm") is None
+    assert len(calls) == 1
+
+    blocked[0] = False
+    assert cloud_providers.model_supports_vision("venice.vlm") is True
+    assert len(calls) == 1
+
+
+def test_vision_whitespace_upstream_id_makes_zero_http_calls(monkeypatch):
+    cloud_providers.save(dict(VENICE))
+    calls = _mock_get(monkeypatch, [(200, {"data": []})])
+
+    assert cloud_providers.model_supports_vision("venice.   ") is None
+    assert calls == []
+
+
+def test_vision_invalidation_during_inflight_fetch_discards_stale_cache(monkeypatch):
+    cloud_providers.save(dict(VENICE))
+    responses = [
+        {"data": [{"id": "stale", "capabilities": {"vision": True}}]},
+        {"data": [{"id": "fresh", "capabilities": {"vision": True}}]},
+    ]
+    calls = []
+
+    def fake_get(url, headers=None, timeout=None, allow_redirects=True):
+        idx = len(calls)
+        calls.append(url)
+        if idx == 0:
+            cloud_providers.clear_vision_cache("venice")
+
+        class _Resp:
+            status_code = 200
+
+            def json(self):
+                return responses[idx]
+
+        return _Resp()
+
+    monkeypatch.setattr("requests.get", fake_get)
+    assert cloud_providers.model_supports_vision("venice.stale") is True
+    assert cloud_providers.model_supports_vision("venice.fresh") is True
+    assert len(calls) == 2

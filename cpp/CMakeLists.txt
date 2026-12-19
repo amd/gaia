@@ -252,6 +252,20 @@ target_compile_options(gaia_sqlite3 PRIVATE
     $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
 )
 
+# stb — vendored image decode/encode (third_party/stb), an OBJECT library for
+# the same reasons as SQLite. See cpp/third_party/stb/README.md.
+add_library(gaia_stb OBJECT third_party/stb/stb_impl.c)
+set(GAIA_STB_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb)
+target_include_directories(gaia_stb PRIVATE ${GAIA_STB_INCLUDE_DIR})
+set_target_properties(gaia_stb PROPERTIES
+    POSITION_INDEPENDENT_CODE ON
+    C_STANDARD 99
+)
+target_compile_options(gaia_stb PRIVATE
+    $<$<C_COMPILER_ID:MSVC>:/W0>
+    $<$<NOT:$<C_COMPILER_ID:MSVC>>:-w>
+)
+
 # Google Test (unit tests and/or integration tests)
 if(GAIA_BUILD_TESTS OR GAIA_BUILD_INTEGRATION_TESTS)
     find_package(GTest QUIET)
@@ -298,6 +312,7 @@ add_library(gaia_core
     src/mcp_registry.cpp
     src/security.cpp
     src/shell_private_fetch.cpp
+    src/gh_policy.cpp
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
@@ -337,8 +352,8 @@ add_library(gaia_core
 # $<TARGET_OBJECTS:> rather than target_link_libraries keeps gaia_sqlite3 out of
 # gaia_core's link interface, so install(EXPORT) has nothing extra to resolve —
 # the same approach this file already takes for the fetched httplib/json.
-target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3>)
-target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR})
+target_sources(gaia_core PRIVATE $<TARGET_OBJECTS:gaia_sqlite3> $<TARGET_OBJECTS:gaia_stb>)
+target_include_directories(gaia_core PRIVATE ${GAIA_SQLITE_INCLUDE_DIR} ${GAIA_STB_INCLUDE_DIR})
 target_compile_definitions(gaia_core PRIVATE ${GAIA_SQLITE_DEFINITIONS})
 
 # TUI sources (conditional on FTXUI availability)
@@ -741,6 +756,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_native_tool_calls.cpp
         tests/test_decision.cpp
         tests/test_security.cpp
+        tests/test_gh_policy.cpp
         tests/test_sse_parser.cpp
         tests/test_process.cpp
         tests/test_process_posix.cpp
@@ -823,6 +839,13 @@ if(GAIA_BUILD_TESTS)
     add_dependencies(tests_mock mcp_hostile_server)
     target_compile_definitions(tests_mock PRIVATE
         MCP_HOSTILE_SERVER_BIN="$<TARGET_FILE:mcp_hostile_server>")
+
+    # The repo's own MCP stdio server as a program, for the client round trip.
+    add_executable(mcp_roundtrip_server tests/support/mcp_roundtrip_server.cpp)
+    target_link_libraries(mcp_roundtrip_server PRIVATE gaia_core nlohmann_json::nlohmann_json)
+    add_dependencies(tests_mock mcp_roundtrip_server)
+    target_compile_definitions(tests_mock PRIVATE
+        MCP_ROUNDTRIP_SERVER_BIN="$<TARGET_FILE:mcp_roundtrip_server>")
 
     # A program that runs until killed, for the automation check runner's deadline.
     add_executable(check_sleeper tests/support/check_sleeper.cpp)

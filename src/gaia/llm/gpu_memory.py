@@ -482,8 +482,10 @@ def _total_ram_gb(info: Dict[str, Any], carve_out_gb: float) -> float:
 
 
 def _candidates():
+    """Models the panel weighs; an experimental one never earns a GPU raise."""
     from gaia.llm.lemonade_client import (
         DEFAULT_MODEL_LADDER,
+        EXPERIMENTAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
         OPTIONAL_CHAT_MODELS,
         find_model_requirement,
@@ -494,6 +496,8 @@ def _candidates():
         *OPTIONAL_CHAT_MODELS,
         FLASH_OPTION_MODEL_NAME,
     ):
+        if model_id in EXPERIMENTAL_CHAT_MODELS:
+            continue
         default = model_id in DEFAULT_MODEL_LADDER
         yield model_id, find_model_requirement(model_id), default
 

@@ -451,8 +451,7 @@ def resolve_init_chat_model(
 
 def _retired_default_upgrade(client, configured: str) -> Optional[ChatModelChoice]:
     """Qwen4 for a PC whose saved ``default_model`` is the retired Qwen3.6, where
-    the ladder picks Qwen4 now, on llama.cpp or Loom; else None, which keeps
-    Qwen3.6.
+    the ladder picks Qwen4 now; else None, which keeps Qwen3.6.
 
     GAIA records nothing about who set ``default_model``, and `gaia init` saved
     Qwen3.6 there on every PC it picked it for, so it reads as the hardware's
@@ -548,6 +547,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
         _model_ids_match,
         find_model_requirement,
         kv_cache_for,
+        listed_download_gb,
         runs_on_npu,
     )
     from gaia.llm.model_fit import (
@@ -566,10 +566,7 @@ def _refuse_if_it_does_not_fit(client, model_id: str) -> None:
             size = entry.get("size")
             break
     mr = find_model_requirement(model_id)
-    size = size or (mr.size_gb if mr else None)
-    if mr and mr.ram_gb:
-        # Lemonade lists what such a model loads; the pickers judge its download.
-        size = mr.size_gb
+    size = listed_download_gb(model_id, size) or (mr.size_gb if mr else None)
     if size:
         capacity = capacity_from_system_info(client.get_system_info(timeout=15))
         if runs_on_npu(model_id):
@@ -603,7 +600,11 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
     when neither Lemonade's catalog nor GAIA's registry knows its size.
 
     *full* gives a downloaded model's size instead of 0.0."""
-    from gaia.llm.lemonade_client import _model_ids_match, find_model_requirement
+    from gaia.llm.lemonade_client import (
+        _model_ids_match,
+        find_model_requirement,
+        listed_download_gb,
+    )
 
     catalog = client.list_models(show_all=True).get("data", [])
     sizes = {}
@@ -614,10 +615,9 @@ def pending_download_sizes(client, model_ids, full: bool = False) -> dict:
         if entry and entry.get("downloaded") and not full:
             sizes[model_id] = 0.0
             continue
-        size = entry.get("size") if entry else None
-        mr = find_model_requirement(model_id)
-        # Lemonade lists what a model loads, which is less than some download.
-        if not isinstance(size, (int, float)) or (mr and mr.ram_gb):
+        size = listed_download_gb(model_id, entry.get("size") if entry else None)
+        if not isinstance(size, (int, float)):
+            mr = find_model_requirement(model_id)
             size = mr.size_gb if mr else None
         sizes[model_id] = float(size) if isinstance(size, (int, float)) else None
     return sizes
@@ -1295,7 +1295,7 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
             str(e) if isinstance(e, LemonadeClientError) else f"{type(e).__name__}: {e}"
         )
         reason = _test_error(e)
-        if isinstance(reason, (CheckTimedOut, ServerRefused)):
+        if isinstance(reason, (CheckTimedOut, ServerRefused, MemoryShortfall)):
             return failed(type(reason)(said))
         return failed(said)
     return ModelLoad(model_id, role, size_gb, True)
@@ -1303,6 +1303,15 @@ def _load_model_once(client, model_id: str) -> "ModelLoad":
 
 class MemoryShortfall(str):
     """A verification failure from too little free memory, not a broken model."""
+
+    #: Why, more narrowly than the kind: the Test step words the remedy by it.
+    cause: Optional[str] = None
+
+
+class GraphicsMemoryShortfall(MemoryShortfall):
+    """The model server couldn't get graphics memory: another program may hold it."""
+
+    cause = "graphics_memory"
 
 
 class MemoryInUseShortfall(MemoryShortfall):
@@ -1327,6 +1336,14 @@ AGENT_KEPT_EXIT = 5
 
 class CheckTimedOut(str):
     """A verification that never finished, such as a server stuck reloading."""
+
+    cause: Optional[str] = None
+
+
+class ServerCrashed(CheckTimedOut):
+    """The model server died partway through the test: the file loaded, so it isn't broken."""
+
+    cause = "server_crashed"
 
 
 class WrongAnswer(str):
@@ -1362,6 +1379,21 @@ def kind_of_test_failure(error) -> Optional[str]:
     )
 
 
+#: A GPU allocation the driver refused: Windows' STATUS_GRAPHICS_NO_VIDEO_MEMORY,
+#: Vulkan's out-of-device-memory, ROCm's out-of-memory.
+_GRAPHICS_MEMORY_RE = re.compile(
+    r"0xC01E0100|STATUS_GRAPHICS_NO_VIDEO_MEMORY|ErrorOutOfDeviceMemory"
+    r"|VK_ERROR_OUT_OF_DEVICE_MEMORY|out of device memory|hipErrorOutOfMemory"
+    r"|Device memory allocation of size \d+ failed",
+    re.IGNORECASE,
+)
+
+#: Lemonade's watchdog reset a backend (loom-serve, llama-server) that died mid-request.
+_SERVER_CRASHED_RE = re.compile(
+    r"backend_watchdog_reset|backend connection failed during request"
+)
+
+
 def _test_error(e: Exception, limit: int = 200) -> str:
     """A failed test's reason; a server that stopped answering is not a broken model."""
     import requests
@@ -1389,7 +1421,16 @@ def _test_error(e: Exception, limit: int = 200) -> str:
             return CheckTimedOut(f"The model server didn't answer: {str(e)[:limit]}")
         cause = cause.__cause__ or cause.__context__
     text = str(e)
-    return text if len(text) <= limit else text[:limit] + "..."
+    short = text if len(text) <= limit else text[:limit] + "..."
+    # Only the file failing to load is worth a fresh download; these are the server.
+    if _GRAPHICS_MEMORY_RE.search(text):
+        return GraphicsMemoryShortfall(
+            "The model server couldn't get the graphics memory it needed. Another "
+            f"program may be using it: {short}"
+        )
+    if _SERVER_CRASHED_RE.search(text):
+        return ServerCrashed(f"The model server stopped during the test: {short}")
+    return short
 
 
 #: A model gets this long to load and answer, plus _TEST_S_PER_GB per GB of size.
@@ -1408,19 +1449,24 @@ def _test_limit_s(model_id: str) -> int:
     return max(_TEST_MIN_S, int(size_gb * _TEST_S_PER_GB))
 
 
-def _solid_red_png(size: int = 64) -> bytes:
-    """A PNG with one known answer, built here so the test needs no image library."""
+def _solid_red_png(width: int = 1264, height: int = 791) -> bytes:
+    """A PNG with one known answer, built here so the test needs no image library.
+
+    Its default size is just under the million pixels GAIA sends a picture at
+    (``MAX_MODEL_IMAGE_PIXELS``), so a model that can't take a real screenshot
+    fails this test instead of passing on a thumbnail.
+    """
 
     def chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
-    row = b"\x00" + b"\xdc\x14\x14" * size
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    row = b"\x00" + b"\xdc\x14\x14" * width
     return (
         b"\x89PNG\r\n\x1a\n"
         + chunk(b"IHDR", header)
-        + chunk(b"IDAT", zlib.compress(row * size))
+        + chunk(b"IDAT", zlib.compress(row * height))
         + chunk(b"IEND", b"")
     )
 
@@ -3126,6 +3172,62 @@ class InitCommand:
                 )
         return self._chat_choice.model_id
 
+    def _ready_chat_engine(self, client) -> bool:
+        """Install the engine the chat model runs on before downloading it.
+
+        When that fails on a model GAIA picked, setup says so and moves to the
+        next model on the ladder; on a model the user chose, setup stops.
+        False when setup should stop.
+        """
+        from dataclasses import replace
+
+        from gaia.llm.lemonade_client import (
+            EngineBackendError,
+            recommend_default_chat_model,
+        )
+
+        if self.profile not in HARDWARE_CHAT_PROFILES:
+            return True
+        choice = self._chat_model_choice(client)
+        if client.check_model_available(choice.model_id):
+            return True
+        try:
+            client.ensure_engine_backend(choice.model_id)
+            return True
+        except EngineBackendError as e:
+            failed, why = choice.model_id, str(e)
+        if choice.user_set:
+            message = (
+                f"{why} You chose {failed} as default_model; run "
+                f"`{self._rerun_command()}` again later, or choose another model "
+                "with `gaia init --use-model <id>`."
+            )
+            self._print_error(message)
+            self.events.emit("error", model=failed, message=message)
+            return False
+        # No ladder pick needs an engine install today (Loom is experimental,
+        # so only a user's choice); kept for an engine a future pick needs.
+        ruled_out = {failed: why}
+        model_id, skipped, capacity = recommend_default_chat_model(
+            client, ruled_out=ruled_out
+        )
+        capacity_pick = recommend_default_chat_model(
+            client, judge_free_memory=False, ruled_out=ruled_out
+        )[0]
+        self._chat_choice = replace(
+            choice,
+            model_id=model_id,
+            skipped=skipped,
+            capacity=capacity,
+            capacity_pick=capacity_pick,
+        )
+        self._print_warning(
+            f"{why} Using {model_id} instead, the next model that fits this PC. "
+            f"To try {failed} again later: `gaia init --use-model {failed}`."
+        )
+        self._print(f"   Chat model: {model_id} (in place of {failed})")
+        return True
+
     def _models_to_ensure(self, client) -> list:
         """The profile's models plus this PC's chat model, minus the user's skips."""
         profile_config = INIT_PROFILES[self.profile]
@@ -3319,6 +3421,8 @@ class InitCommand:
             client = LemonadeClient(verbose=self.verbose)
 
             profile_config = INIT_PROFILES[self.profile]
+            if not self.skip_chat_model and not self._ready_chat_engine(client):
+                return False
             model_ids = self._models_to_ensure(client)
             if not model_ids:
                 self.events.emit(
@@ -3842,6 +3946,8 @@ class InitCommand:
         if isinstance(error, MemoryInUseShortfall):
             extra["in_use_models"] = list(error.models)
             extra["in_use_chats"] = list(error.chats)
+        if getattr(error, "cause", None):
+            extra["cause"] = error.cause
         self.events.emit(
             "test",
             job=job,

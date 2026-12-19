@@ -47,6 +47,14 @@ static const std::string kModelsList = R"({"data":[{"id":"mock-model"}]})";
 // Load response
 static const std::string kLoadOk = R"({"status":"ok"})";
 
+// The agent's "is this multi-step?" check (cpp/src/agent.cpp), sent before a turn's first reply
+// when the agent can show a step list, and the reply that calls the request simple.
+inline bool isStageCheck(const std::string& requestBody) {
+    return requestBody.find("Decide if the user's request is a multi-step task") != std::string::npos;
+}
+static const std::string kSimpleStageCheck =
+    R"({"choices":[{"message":{"role":"assistant","content":"{\"stages\": null}"}}]})";
+
 class MockLlmServer {
 public:
     /// Start server on an OS-assigned port.
@@ -162,6 +170,10 @@ public:
     }
 
     int requestCount() const { return requestCount_.load(); }
+    /// Stage checks answered "simple" because no reply with "stages" was queued for them.
+    /// Those are neither recorded nor counted above, so a test that never thinks about the
+    /// agent's "is this multi-step?" check sees the requests it always did.
+    int stageCheckCount() const { return stageCheckCount_.load(); }
 
     /// Number of POSTs to /api/v1/load seen so far.
     int loadRequestCount() const { return loadCount_.load(); }
@@ -184,6 +196,9 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         modelsList_ = body;
     }
+
+    /// GET /api/v1/models answers after `ms`, as Lemonade takes about half a second to.
+    void setModelsDelayMs(int ms) { modelsDelayMs_ = ms; }
 
     /// Body every later POST /api/v1/pull answers with, as an event stream (one
     /// `complete` event by default).
@@ -306,12 +321,26 @@ private:
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             ++modelsCount_;
+            if (const int ms = modelsDelayMs_.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
                       [this](const httplib::Request& req, httplib::Response& res) {
+                          if (isStageCheck(req.body)) {
+                              bool queued = false;
+                              {
+                                  std::lock_guard<std::mutex> lk(mu_);
+                                  queued = !responseQueue_.empty() &&
+                                           responseQueue_.front().body.find("stages") != std::string::npos;
+                              }
+                              if (!queued) {
+                                  ++stageCheckCount_;
+                                  res.set_content(kSimpleStageCheck, "application/json");
+                                  return;
+                              }
+                          }
                           // Store the body BEFORE incrementing requestCount_ so
                           // that any observer polling requestCount() >= N is
                           // guaranteed to find the corresponding body already
@@ -522,6 +551,7 @@ private:
     int port_ = 0;
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
+    std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
@@ -538,6 +568,7 @@ private:
     std::vector<std::pair<std::string, httplib::Headers>> requestHeaders_;
     std::vector<std::string> receivedHealthAuth_;
     std::atomic<int> requestCount_{0};
+    std::atomic<int> stageCheckCount_{0};
     std::atomic<int> loadCount_{0};
     std::atomic<int> unloadCount_{0};
     std::atomic<int> slowCount_{0};

@@ -80,7 +80,7 @@ var runCmd = &cobra.Command{
 			return err
 		}
 		code, err := ui.RunAgent(args[0], runQuery, runModel, dev, runTimeout, ctrl,
-			fullAccessFlag, useClaude, claudeModelArg(), mockAgent, program, trace)
+			fullAccessFlag, useClaude, claudeModelArg(), mockAgent, program, trace, launchTime)
 		if err != nil {
 			return err
 		}

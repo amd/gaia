@@ -54,6 +54,10 @@ namespace gaia {
 /// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
+/// Drop tool-call markup a model wrote as text (<tool_call>, <function…>, <parameter…>, their closing
+/// tags and what they hold), keeping any prose around it. Text without such markup comes back unchanged.
+GAIA_API std::string stripToolCallMarkup(const std::string& text);
+
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
 /// and the end are kept) and no unbroken run of spaces, or of anything else, longer
 /// than `maxRun`. A backtracking pattern costs the square of such a run and may run
@@ -261,7 +265,8 @@ public:
     /// Request cancellation of the current processQuery() run.
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
-    /// The flag is automatically reset at the start of the next processQuery().
+    /// The flag is automatically reset at the start of the next processQuery(),
+    /// and counts only while a turn runs: requests made between turns are not cancelled.
     void requestCancel() {
         cancelled_.store(true);
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -573,6 +578,16 @@ protected:
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
 
+    /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
+    json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
+    /// One plain reply from the model with no tools offered and thinking off: a short side answer.
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
+
+    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
+    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
+    /// The base agent can't tell what its tools do, so it says yes.
+    virtual bool turnMayHaveChangedFiles() const { return true; }
+
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
     virtual void onTurnStart() {}
@@ -719,7 +734,8 @@ private:
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
     /// history budget, down to half of it. `turnStart` (where this turn's own
     /// messages begin) moves with them; the count removed is added to `removed`.
-    /// A failed summary drops turns only when they no longer fit, and says so.
+    /// A failed summary drops turns only when they no longer fit, and says so; a chat resent
+    /// unchanged keeps them dropped until the turns after them outgrow the room.
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
@@ -849,7 +865,9 @@ private:
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
-        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        // A stopped turn's flag stays set until the next turn starts; between turns it must not
+        // cancel a model-list or load request made outside one.
+        if ((cancelled_.load() && inFlight_.load()) || (cancelCheck_ && cancelCheck_())) return true;
         std::shared_ptr<const std::vector<AddedCancelCheck>> added;
         {
             std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);

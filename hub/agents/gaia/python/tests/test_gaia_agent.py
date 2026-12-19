@@ -254,6 +254,18 @@ def test_memory_contributes_exactly_the_memory_tools(core_tools, registered_tool
     assert set(registered_tools) - set(core_tools) == set(_MEMORY_TOOLS)
 
 
+def test_context7_schema_requires_library(monkeypatch):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    with isolated_registry():
+        monkeypatch.setattr(shutil, "which", lambda name: "npx")
+        monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+        GaiaAgent._register_external_tools_conditional(object())
+        params = _TOOL_REGISTRY["search_documentation"]["parameters"]
+        assert params["library"]["required"]
+        assert params["query"]["required"]
+
+
 def test_profile_is_full_not_doc():
     """Pin the profile: 'doc' looks right and silently costs 17 tools."""
     assert GaiaAgentConfig().prompt_profile == "full"

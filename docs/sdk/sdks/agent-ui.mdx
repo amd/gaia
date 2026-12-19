@@ -994,7 +994,7 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="DELETE /api/sessions/{session_id}">
-    Delete a session and all its messages (cascading delete), and its conversation turns and tool history in memory. Facts learned from it are kept. If a chat turn is running on the session, it is stopped and the request returns once that turn has finished. If the memory rows can't be removed, it returns **500** and the session is left in place, so the delete can be retried.
+    Delete a session and all its messages (cascading delete), and its conversation turns and tool history in memory. Facts learned from it are kept. If a chat turn is running on the session, it is stopped and the request returns once that turn has finished. If the memory rows can't be removed, it returns **500** and the session is left in place, so the delete can be retried. Once the row is gone it emits `session_deleted` on `/api/sessions/events`, so a window with the chat open leaves it.
   </Accordion>
 
   <Accordion title="GET /api/sessions/{session_id}/messages">
@@ -1026,8 +1026,11 @@ Every other path serves the Agent UI page, except paths under `/api`: an unknown
   </Accordion>
 
   <Accordion title="GET /api/sessions/events">
-    SSE stream of system-level session events (e.g. `set_active_session`) —
-    the frontend subscribes on mount.
+    SSE stream of system-level session events — the frontend subscribes on
+    mount. `set_active_session` asks the window to show a chat;
+    `session_deleted` says a chat is gone (deleted by any caller, or by
+    retention), and a window with it open moves to the chat with the latest
+    activity or to a new chat. Both carry `session_id`.
   </Accordion>
 
   <Accordion title="POST /api/sessions/{session_id}/activate">
@@ -1937,7 +1940,9 @@ agent at once, so they take effect on its next step.
   <Accordion title="GET /api/sessions/{session_id}/artifacts">
     The documents this chat wrote that the document pane can show: `.md`,
     `.markdown`, `.mdx` and `.txt` files from the chat's outputs that are still
-    on disk, newest first.
+    on disk, newest first. A document the routes below would refuse with
+    `symlink`, `outside` or `protected` is left out, so the pane never opens it
+    on its own.
 
     ```json
     {
@@ -1971,10 +1976,14 @@ agent at once, so they take effect on its next step.
 
     Refusals carry `detail.status`: `not_in_chat` or `gone` (**404**),
     `symlink` (**400**), `protected` or `outside` (**403**), `too_large`
-    (**413**, over 1 MB) and `not_text` (**415**). `outside` means the file is
-    neither under the document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a
-    folder this chat was given, so a document GAIA wrote on another drive the
-    chat may use still opens.
+    (**413**, over 1 MB) and `not_text` (**415**). A document the chat wrote
+    opens wherever it is, including outside its folders (Full access, or a write
+    allowed for this chat alone), and stays open after a folder is taken away
+    from the chat. A file counts once the chat changed it: a finished write, or
+    a turn that ended with the file changed. `outside` means the file is neither under the
+    document roots (home and `GAIA_DOCUMENT_ROOTS`) nor in a folder this chat
+    was given, and a folder on its path is a link or junction, which could now
+    point somewhere other than where the chat wrote.
   </Accordion>
 
   <Accordion title="PUT /api/sessions/{session_id}/artifacts/content">

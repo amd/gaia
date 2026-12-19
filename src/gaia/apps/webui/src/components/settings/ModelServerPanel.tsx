@@ -12,6 +12,7 @@ import { displayModelName } from '../../stores/modelStore';
 import { backendLabel, ctxLabel, loadedModelDetail, modelKindLabel, OWNER_LABELS, runsOn } from '../../utils/modelServer.core';
 import { ErrorNotice } from './ErrorNotice';
 import { ExperimentalBackendsSwitch } from '../ExperimentalBackendsSwitch';
+import { ExperimentalWarning } from '../ExperimentalTag';
 import { UntestedBackendTag } from '../UntestedBackendTag';
 import type { ModelServerInfo } from '../../types/api.gen';
 
@@ -154,6 +155,7 @@ export function ModelServerPanel() {
                     />
                 ))}
             </div>
+            <ExperimentalWarning show={!!chat?.experimental} className="settings-hint model-server-experimental" />
             {info.embedding_note && <p className="settings-hint"><bdi>{info.embedding_note}</bdi></p>}
             {info.system_info_error && <p className="settings-hint"><bdi>{info.system_info_error}</bdi></p>}
 

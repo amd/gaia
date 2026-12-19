@@ -1968,7 +1968,19 @@ def test_active_does_not_size_optional_models(client, lemonade):
 def test_local_models_list_verified_first_in_setups_order_and_say_so(client, lemonade):
     """Setup's order and Verified/Untested tags, not the alphabet: an untested
     model whose id sorts first must not lead the list."""
-    ladder = list(lemonade_client.DEFAULT_MODEL_LADDER)
+    # Experimental models follow the other verified defaults.
+    ladder = [
+        *(
+            m
+            for m in lemonade_client.DEFAULT_MODEL_LADDER
+            if m not in lemonade_client.EXPERIMENTAL_CHAT_MODELS
+        ),
+        *(
+            m
+            for m in lemonade_client.DEFAULT_MODEL_LADDER
+            if m in lemonade_client.EXPERIMENTAL_CHAT_MODELS
+        ),
+    ]
     lemonade.models = [
         {"id": "Aardvark-7B-GGUF", "downloaded": True, "labels": []},
         *_GPT_OSS,
@@ -2116,6 +2128,7 @@ _QWEN4_NPU_LISTED = {
 
 
 def test_a_big_npu_pc_is_offered_qwen4_npu_as_untested(client, lemonade):
+    _write_config({"experimental_backends": True})
     lemonade.models = [
         {"id": "Gemma-4-E4B-it-GGUF", "downloaded": True},
         _QWEN4_NPU_LISTED,
@@ -2126,7 +2139,8 @@ def test_a_big_npu_pc_is_offered_qwen4_npu_as_untested(client, lemonade):
     qwen = rows[_QWEN4_NPU]
     assert qwen["display_name"] == "Qwen4 35B A3B NPU"
     assert (qwen["recipe"], qwen["state"]) == ("flm", "not_downloaded")
-    assert qwen["support"] == "untested"
+    assert qwen["support"] == "untested" and qwen["backend_untested"]
+    assert not rows["gemma4-it-e4b-FLM"]["backend_untested"]
     assert qwen["size_gb"] == 45.0
     assert rows["gemma4-it-e4b-FLM"]["support"] == "verified"
     # Untested models sort after the verified ones, so it is never the first pick.
@@ -2134,8 +2148,36 @@ def test_a_big_npu_pc_is_offered_qwen4_npu_as_untested(client, lemonade):
     assert ids.index("gemma4-it-e4b-FLM") < ids.index(_QWEN4_NPU)
 
 
+@pytest.mark.parametrize("downloaded", [False, True])
+def test_qwen4_npu_waits_for_experimental_backends(client, lemonade, downloaded):
+    """Unproven: neither listed nor selectable until the user opts in."""
+    lemonade.models = [
+        {"id": "Gemma-4-E4B-it-GGUF", "downloaded": True},
+        {**_QWEN4_NPU_LISTED, "downloaded": downloaded},
+    ]
+    lemonade.answers[("GET", "system-info")] = (200, _BIG_NPU_SYSTEM_INFO)
+    ids = [m["id"] for m in client.get("/api/providers/local/models").json()["models"]]
+    assert _QWEN4_NPU not in ids
+    assert "gemma4-it-e4b-FLM" in ids
+    resp = client.post("/api/providers/select", json={"model": _QWEN4_NPU})
+    assert resp.status_code == 409, resp.text
+
+
+def test_a_saved_qwen4_npu_stays_listed_with_experimental_backends_off(
+    client, lemonade
+):
+    _write_config({"last_model": _QWEN4_NPU})
+    lemonade.models = [{**_QWEN4_NPU_LISTED, "downloaded": True}]
+    lemonade.answers[("GET", "system-info")] = (200, _BIG_NPU_SYSTEM_INFO)
+    rows = {
+        m["id"]: m for m in client.get("/api/providers/local/models").json()["models"]
+    }
+    assert rows[_QWEN4_NPU]["backend_untested"]
+
+
 def test_qwen4_npu_is_not_offered_until_lemonade_lists_it(client, lemonade):
     """Lemonade before 2026.51.5 has no such model: the download could only fail."""
+    _write_config({"experimental_backends": True})
     lemonade.models = [{"id": "Gemma-4-E4B-it-GGUF", "downloaded": True}]
     lemonade.answers[("GET", "system-info")] = (200, _BIG_NPU_SYSTEM_INFO)
     ids = [m["id"] for m in client.get("/api/providers/local/models").json()["models"]]
@@ -2146,6 +2188,7 @@ def test_qwen4_npu_is_not_offered_until_lemonade_lists_it(client, lemonade):
 @pytest.mark.parametrize("ram", ["16.00 GB", "32.00 GB", "48.00 GB"])
 def test_qwen4_npu_is_not_offered_below_a_64gb_pc(client, lemonade, ram):
     """It would download 45 GB and then fail to load."""
+    _write_config({"experimental_backends": True})
     lemonade.models = [_QWEN4_NPU_LISTED]
     lemonade.answers[("GET", "system-info")] = (
         200,

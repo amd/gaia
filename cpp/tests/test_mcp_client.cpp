@@ -9,7 +9,9 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -203,6 +205,117 @@ TEST(MCPClientTest, StdioTransportSkipsMessagesThatAreNotTheReply) {
     EXPECT_EQ(reply["result"]["which"], "mine");
     transport.disconnect();
 }
+
+#ifdef MCP_ROUNDTRIP_SERVER_BIN
+
+namespace {
+
+namespace fs = std::filesystem;
+
+constexpr bool kWindows = 
+#ifdef _WIN32
+    true;
+#else
+    false;
+#endif
+
+// The repo's own MCP stdio server as a program, plus a log of every line it read.
+std::string roundtripCommand() {
+    return StdioTransport::quoteArgument(MCP_ROUNDTRIP_SERVER_BIN, kWindows);
+}
+
+void setRoundtripLog(const std::string& path) {
+#ifdef _WIN32
+    _putenv_s("MCP_ROUNDTRIP_LOG", path.c_str());
+#else
+    setenv("MCP_ROUNDTRIP_LOG", path.c_str(), 1);
+#endif
+}
+
+void clearRoundtripLog() {
+#ifdef _WIN32
+    _putenv_s("MCP_ROUNDTRIP_LOG", "");
+#else
+    unsetenv("MCP_ROUNDTRIP_LOG");
+#endif
+}
+
+std::vector<json> readLog(const fs::path& path) {
+    std::ifstream in(path);
+    std::vector<json> lines;
+    for (std::string line; std::getline(in, line);) {
+        if (!line.empty()) lines.push_back(json::parse(line));
+    }
+    return lines;
+}
+
+/// The server's log for this test, removed with it.
+class RoundtripLog {
+public:
+    RoundtripLog()
+        : path_(fs::temp_directory_path() /
+                (testsupport::perProcess("gaia-mcp-roundtrip") + ".jsonl")) {
+        fs::remove(path_);
+        setRoundtripLog(path_.string());
+    }
+    ~RoundtripLog() {
+        clearRoundtripLog();
+        std::error_code ec;
+        fs::remove(path_, ec);
+    }
+    std::vector<json> lines() const { return readLog(path_); }
+
+private:
+    fs::path path_;
+};
+
+}  // namespace
+
+// The client sends the handshake in the order a strict server expects, and
+// takes whatever spec version the server answers (the repo's server says
+// 2024-11-05 while the client asks for its own version).
+TEST(MCPClientTest, HandshakeSendsInitializedAndAcceptsTheServersVersion) {
+    RoundtripLog log;
+    MCPClient client("roundtrip", std::make_unique<StdioTransport>(roundtripCommand(), 10, false));
+    // The repo's server answers 2024-11-05 while the client asks for its own
+    // version: a true connect means the answer was accepted as sent.
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    // A request round trip after connecting: the server logs a line before it
+    // answers it, so once tools/list has answered, initialize and
+    // notifications/initialized are in the log too, not still in the pipe
+    // when disconnect closes it.
+    client.listTools();
+    client.disconnect();
+
+    const std::vector<json> sent = log.lines();
+    ASSERT_GE(sent.size(), 2u);
+    EXPECT_EQ(sent[0]["method"], "initialize");
+    EXPECT_EQ(sent[0]["params"]["protocolVersion"], "2025-11-25") << "the client's own spec version";
+    EXPECT_EQ(sent[1]["method"], "notifications/initialized");
+    EXPECT_TRUE(sent[1].count("id") == 0) << "it is a notification, not a request";
+}
+
+// The C++ client and the repo's own C++ MCP server agree end to end: a tool
+// listed by the server can be called, and its answer comes back as text.
+TEST(MCPClientTest, TheClientAndTheReposOwnServerRoundTrip) {
+    RoundtripLog log;
+    MCPClient client("roundtrip", std::make_unique<StdioTransport>(roundtripCommand(), 10, false));
+    ASSERT_TRUE(client.connect()) << client.lastError();
+    const auto tools = client.listTools();
+    const auto echo = std::find_if(tools.begin(), tools.end(), [](const MCPToolSchema& t) { return t.name == "echo"; });
+    ASSERT_NE(echo, tools.end()) << "the server did not list its echo tool";
+    const json result = client.callTool("echo", {{"text", "hello from the round trip"}});
+    EXPECT_FALSE(result.value("isError", false)) << result.dump();
+    EXPECT_NE(result.dump().find("hello from the round trip"), std::string::npos) << result.dump();
+    client.disconnect();
+
+    const std::vector<json> sent = log.lines();
+    ASSERT_GE(sent.size(), 2u);
+    EXPECT_EQ(sent[0]["method"], "initialize");
+    EXPECT_EQ(sent[1]["method"], "notifications/initialized");
+}
+
+#endif  // MCP_ROUNDTRIP_SERVER_BIN
 
 TEST(MCPClientTest, StdioTransportIsUnusableAfterATimeout) {
 #ifdef _WIN32

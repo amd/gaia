@@ -152,6 +152,89 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
 }
 
+TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tool) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Needs " + tool + ".\nmetadata:\n  gaia:\n    tools_required:\n"
+              "      - " + tool + "\n---\n\nCall it.\n");
+    };
+    skill("image-gen", "generate_image");
+    skill("notes", "remember");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("generate_image", "Draw.", [](const json&) { return json{}; });
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+    EXPECT_NE(lib.renderPrompt().find("- image-gen:"), std::string::npos) << "offered tools keep the skill listed";
+
+    reg.withholdTools({"generate_image"});
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("image-gen"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- notes: Needs remember."), std::string::npos) << prompt;
+    const json listed = reg.executeTool("list_skills", json::object())["skills"];
+    ASSERT_EQ(listed.size(), 1u) << listed.dump();
+    EXPECT_EQ(listed[0]["name"], "notes");
+}
+
+// A compact model is never offered a skill that needs a tool its tier withholds, or one it can run none
+// of the tools for: it improvised one, calling create_automation to make a table. A memory-off chat
+// keeps skills that only save to memory as an extra, as the Python agent does.
+TEST(SkillLibraryTest, ASkillThisModelCannotRunIsNeitherListedNorLoaded) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::vector<std::string>& tools) {
+        std::string req;
+        for (const auto& tool : tools) req += "      - " + tool + "\n";
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: A skill.\nmetadata:\n  gaia:\n    tools_required:\n" + req +
+                  "---\n\nCall them.\n");
+    };
+    skill("data-explore", {"create_table", "query_data"});
+    skill("file-ops", {"file_read", "get_file_info"});
+    skill("notes", {"remember"});
+    skill("env-check", {"env_inspect"});
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("file_read", "Read.", [](const json&) { return json{}; });
+    reg.registerTool("remember", "Remember.", [](const json&) { return json{}; });
+    reg.registerTool("env_inspect", "Inspect.", [](const json&) { return json{}; });
+
+    const auto listedNames = [&] {
+        std::set<std::string> names;
+        const json listed = reg.executeTool("list_skills", json::object());
+        for (const auto& s : listed["skills"]) names.insert(s["name"].get<std::string>());
+        return names;
+    };
+    const std::set<std::string> all{"data-explore", "file-ops", "notes", "env-check"};
+    EXPECT_EQ(listedNames(), all) << "a full model reads which tools are missing";
+
+    // A private or memory-off chat switches remember off; the skill still loads and reports without it.
+    reg.setEnabled("remember", false);
+    EXPECT_EQ(listedNames(), all);
+    EXPECT_NE(lib.renderPrompt().find("- notes:"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "notes"}})["status"], "success");
+
+    lib.setCompact(true);
+    reg.setEnabled("env_inspect", false);
+    EXPECT_EQ(listedNames(), (std::set<std::string>{"file-ops", "notes"}))
+        << "it can still run file_read, and memory off is not the tier";
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("data-explore"), std::string::npos) << prompt;
+    EXPECT_EQ(prompt.find("env-check"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("file-ops"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- notes:"), std::string::npos) << prompt;
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "notes"}})["status"], "success");
+    const json tier = reg.executeTool("load_skill", json{{"name", "env-check"}});
+    EXPECT_EQ(tier["status"], "error") << tier.dump();
+    EXPECT_NE(tier.value("error", "").find("env_inspect"), std::string::npos) << tier.dump();
+    const json none = reg.executeTool("load_skill", json{{"name", "data-explore"}});
+    EXPECT_EQ(none["status"], "error") << none.dump();
+    EXPECT_NE(none.value("error", "").find("create_table, query_data"), std::string::npos) << none.dump();
+    EXPECT_NE(none.value("error", "").find("don't call another tool"), std::string::npos) << none.dump();
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "file-ops"}})["status"], "success");
+}
+
 TEST(SkillLibraryTest, NoSkillsMeansNoCatalog) {
     TempTree t;
     SkillLibrary lib({t.root("user", "missing-dir")});

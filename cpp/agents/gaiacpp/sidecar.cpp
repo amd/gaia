@@ -31,6 +31,7 @@
 #include <gaia/document_index.h>
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
+#include <gaia/json_event_handler.h>
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
 #include <gaia/model_registry.h>
@@ -259,11 +260,15 @@ public:
         if (reasoning && !piece.empty()) emit({{"type", "reasoning"}, {"delta", piece}});
     }
     void printGoal(const std::string&) override {}
-    void printPlan(const json&, int) override {}
+    void printPlan(const json& plan, int currentStep) override {
+        // -1 is a plan the model only sketched in its JSON reply; the checklist it keeps has a step.
+        if (currentStep < 0 || !plan.is_array() || plan.empty()) return;
+        emit({{"type", "status"}, {"message", ""}, {"plan", planOnWire(plan, currentStep)}});
+    }
     void printToolUsage(const std::string& toolName) override {
         std::lock_guard<std::mutex> lock(mu_);
         tool_ = toolName;
-        ++tools_;
+        if (toolName != kPlanTool) ++tools_;
     }
     void printToolComplete() override {}
     void prettyPrintJson(const json& data, const std::string& title) override {
@@ -272,6 +277,8 @@ public:
             std::lock_guard<std::mutex> lock(mu_);
             tool = tool_;
         }
+        // The checklist itself is the plan event; its bookkeeping call is not a step of the work.
+        if (tool == kPlanTool) return;
         if (title == "Tool Args") {
             emit({{"type", "tool_call"}, {"tool", tool}, {"args", data.is_object() ? data : json::object()}});
         } else if (title == "Tool Result") {
@@ -294,9 +301,12 @@ public:
         emit({{"type", "status"}, {"phase", "reasoning"}, {"words", words},
               {"message", "Reasoning - " + std::to_string(words) + (words == 1 ? " word so far" : " words so far")}});
     }
-    void printToolDraft(const std::string& tool, const std::string& text, const std::string& target) override {
+    void printToolDraft(const std::string& tool, const std::string& text, const std::string& target,
+                        bool append = false) override {
         json ev = {{"type", "draft"}, {"tool", tool}, {"text", text}};
         if (!target.empty()) ev["target"] = target;
+        // Only when true: older readers that ignore it still see the whole event.
+        if (append) ev["append"] = true;
         emit(ev);
     }
     void startProgress(const std::string&) override {}
@@ -321,6 +331,7 @@ public:
     }
 
 private:
+    static constexpr const char* kPlanTool = "update_plan";
     std::mutex mu_;
     std::shared_ptr<Run> run_;
     std::string tool_;
@@ -963,6 +974,7 @@ private:
         o.skills = !(s.noSkills || opts_.noSkills);
         o.learnedSkills = !opts_.noLearnedSkills;
         o.learning = opts_.learning;
+        o.stepList = true;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
         o.documentsOff = opts_.noDocuments;
@@ -1173,8 +1185,8 @@ private:
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
-        // Skipping approvals keeps the folders; a command GAIA can't check could leave them, so it still asks.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool) && unchecked.empty()) {
+        // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
+        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool)) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1659,10 +1671,7 @@ private:
             const std::string remedy =
                 path ? "Re-run with --full-access to grant paths outside the current folder for this run (it "
                        "also turns the shell guardrails off)."
-                : run.skipPermissions
-                    ? "GAIA can't check where that command reads or writes, so skipping approvals does not cover "
-                      "it. Re-run with --full-access to turn the shell guardrails off."
-                    : "Re-run with --dangerously-skip-permissions to let this run use gated tools without "
+                     : "Re-run with --dangerously-skip-permissions to let this run use gated tools without "
                       "asking, or --full-access to also turn the shell guardrails off.";
             answer = "I stopped before running '" + run.refusedAction +
                      "' because it needs your approval, and gaia -p has nobody to ask. " + remedy;
@@ -2116,7 +2125,7 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, undoRequested, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, hasTurns, turnsComplete, workdir]() mutable {
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2203,10 +2212,6 @@ private:
                         std::cerr << "learning: this turn will not be reviewed, memory could not be read: " << e.what()
                                   << std::endl;
                     }
-                }
-                if (undoRequested) {
-                    s->console->emit({{"type", "status"},
-                                      {"message", "Undo may not work for this turn: gaiacpp doesn't record file changes yet."}});
                 }
                 if (opts_.noVision) {
                     // The UI links a turn's attachments in its text; the chat model here can't take an image.
