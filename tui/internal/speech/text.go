@@ -39,6 +39,19 @@ var (
 	reDollarSuffix = regexp.MustCompile("(?i)^(?:[\\w$]|[.,]\\d|\\s+(?:million|billion|trillion|thousand|dollars?)\\b)")
 )
 
+// Keep weekday abbreviations outside dates intact. Mirror speechText.ts.
+var shortDate = regexp.MustCompile(`\b(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.? +(?:[12]\d|3[01]|[1-9])\b`)
+var weekdayNames = map[string]string{
+	"Mon": "Monday", "Tue": "Tuesday", "Wed": "Wednesday", "Thu": "Thursday",
+	"Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday",
+}
+
+func spokenDates(text string) string {
+	return shortDate.ReplaceAllStringFunc(text, func(date string) string {
+		return weekdayNames[date[:3]] + strings.TrimPrefix(date[3:], ".")
+	})
+}
+
 // Keep "$58" distinct from "a dollar fifty-eight". Mirror speechText.ts.
 func spokenDollars(text string) string {
 	var out strings.Builder
@@ -90,7 +103,7 @@ func SpeakableText(markdown string) string {
 	var lines []string
 	for _, line := range strings.Split(s, "\n") {
 		if line = strings.TrimSpace(line); line != "" {
-			lines = append(lines, spokenDollars(line))
+			lines = append(lines, spokenDollars(spokenDates(line)))
 		}
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
