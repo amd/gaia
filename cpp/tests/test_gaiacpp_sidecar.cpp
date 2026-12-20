@@ -1091,7 +1091,7 @@ TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnTh
         const auto names = toolNames(json::parse(tools->body));
         EXPECT_TRUE(names.count("file_read")) << tools->body.substr(0, 600);
         for (const char* off : {"remember", "recall", "update_memory", "forget", "web_fetch", "web_search",
-                                "list_skills", "load_skill", "delegate_task"}) {
+                                "list_skills", "load_skill", "unload_skill", "delegate_task"}) {
             EXPECT_FALSE(names.count(off)) << chat << " still has " << off;
         }
     }
@@ -1632,7 +1632,7 @@ TEST_F(GaiacppSidecar, AOneShotNamesTheToolsEveryLaunchFlagWithheld) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     ASSERT_TRUE(events.back().contains("withheld_tools")) << t.describe();
     const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
-    for (const char* off : {"web_fetch", "web_search", "list_skills", "load_skill", "remember", "recall",
+    for (const char* off : {"web_fetch", "web_search", "list_skills", "load_skill", "unload_skill", "remember", "recall",
                             "update_memory", "forget", "index_document", "query_documents", "analyze_image"}) {
         EXPECT_EQ(std::count(withheld.begin(), withheld.end(), std::string(off)), 1) << off << ": " << t.describe();
     }
@@ -3504,12 +3504,15 @@ TEST_F(GaiacppSidecar, ALoadedSkillsFolderIsReadWithoutACardButAWriteThereStillA
     if (gaia::BashTools::detectShell().empty()) GTEST_SKIP() << "the shell forms need bash";
     // Not under the temp folder: commands may always read system folders.
     struct Scratch {
+        std::unique_ptr<testsupport::ChildProcess>& child;
         fs::path dir = fs::canonical(fs::current_path()) / ("gaiacpp-sidecar-skill-" + std::to_string(std::random_device{}()));
         ~Scratch() {
+            child.reset();  // Close the memory database before removing its home on Windows.
             std::error_code ec;
             fs::remove_all(dir, ec);
+            EXPECT_FALSE(ec) << dir << ": " << ec.message();
         }
-    } scratch;
+    } scratch{child_};
     const fs::path home = scratch.dir / "home";
     const fs::path skill = home / "skills" / "deck-notes";
     fs::create_directories(skill / "references");

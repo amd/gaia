@@ -826,6 +826,26 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
         return out;
     };
     registry.registerTool(std::move(load));
+
+    ToolInfo unload;
+    unload.name = "unload_skill";
+    unload.description =
+        "Release access to a skill opened with load_skill. Earlier instructions remain in chat history. "
+        "Only the user can unload a skill pinned to this session or required by its role.";
+    unload.parameters = {{"name", ToolParamType::STRING, true, "Name of the skill you opened."}};
+    unload.policy = ToolPolicy::ALLOW;
+    unload.usesWorkingFolder = false;
+    unload.callback = [this](const json& args) -> json {
+        const std::string name = args.value("name", "");
+        std::lock_guard<std::mutex> lock(loadedMutex_);
+        if (loaded_.count(name))
+            return {{"status", "error"}, {"error", "The session or its role requires this skill."}};
+        const auto found = skills_.find(name);
+        if (found == skills_.end() || !opened_.erase(found->second.directory()))
+            return {{"status", "error"}, {"error", "This skill is not open."}};
+        return {{"status", "success"}, {"name", name}};
+    };
+    registry.registerTool(std::move(unload));
 }
 
 std::string SkillLibrary::userRoot() {
@@ -1045,7 +1065,10 @@ bool SkillLibrary::loadSkill(const std::string& name) {
 
 bool SkillLibrary::unloadSkill(const std::string& name) {
     std::lock_guard<std::mutex> lock(loadedMutex_);
-    return loaded_.erase(name) > 0;
+    // A prompt skill can also have been opened by the model. Drop both grants.
+    const auto found = skills_.find(name);
+    const bool opened = found != skills_.end() && opened_.erase(found->second.directory());
+    return loaded_.erase(name) > 0 || opened;
 }
 
 bool SkillLibrary::isLoaded(const std::string& name) const {

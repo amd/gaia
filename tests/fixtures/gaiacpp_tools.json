@@ -73,6 +73,7 @@
     "take_screenshot",
     "text_to_speech",
     "transcribe_audio",
+    "unload_skill",
     "update_memory",
     "update_plan",
     "wait_for_condition",

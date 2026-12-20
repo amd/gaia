@@ -1275,7 +1275,7 @@ void GaiaAgent::registerTools() {
     {
         static const std::set<std::string> kCritical = {
             "bash_execute", "file_read", "file_write", "file_edit", "file_search",
-            "search_tools", "call_tool", "list_skills", "load_skill",
+            "search_tools", "call_tool", "list_skills", "load_skill", "unload_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch",
             "index_document", "query_documents", "list_indexed_documents",
@@ -2413,7 +2413,7 @@ void GaiaAgent::onTurnStart() {
             skills_->registerTools(toolRegistry());
             skillToolsRegistered_ = true;
         }
-        for (const char* name : {"list_skills", "load_skill"}) {
+        for (const char* name : {"list_skills", "load_skill", "unload_skill"}) {
             if (toolRegistry().hasTool(name) && toolRegistry().isEnabled(name) != hasSkills) {
                 toolRegistry().setEnabled(name, hasSkills);
             }

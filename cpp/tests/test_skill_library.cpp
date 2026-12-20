@@ -317,6 +317,27 @@ TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, ClosingAnOpenedSkillRevokesAccessButCannotUnpinAPromptSkill) {
+    TempTree t;
+    t.skill("user", "coding", "Write and fix code.", "Always run the tests.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    const json args = {{"name", "coding"}};
+    ASSERT_EQ(tools.executeTool("load_skill", args)["status"], "success");
+    ASSERT_EQ(lib.loadedDirectories().size(), 1u);
+    EXPECT_EQ(tools.executeTool("unload_skill", args)["status"], "success");
+    EXPECT_TRUE(lib.loadedDirectories().empty());
+    EXPECT_EQ(tools.executeTool("unload_skill", args)["status"], "error");
+
+    ASSERT_TRUE(lib.loadSkill("coding"));
+    ASSERT_EQ(tools.executeTool("load_skill", args)["status"], "success");
+    EXPECT_EQ(tools.executeTool("unload_skill", args)["status"], "error");
+    EXPECT_TRUE(lib.isLoaded("coding"));
+    ASSERT_TRUE(lib.unloadSkill("coding"));
+    EXPECT_TRUE(lib.loadedDirectories().empty());
+}
+
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");

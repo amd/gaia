@@ -115,7 +115,10 @@ Names alone cannot verify parity. For example, native `file_search` handles
 both glob and content queries, and browser tools depend on a reachable pane.
 
 Use `load_skill(name)` or `unload_skill(name)` between turns. The engine
-acknowledges the change before the next query. `/skills` in the terminal
+acknowledges the change before the next query. Unloading also revokes the
+skill's folder access if the model opened it. The model can close a skill
+it opened itself, but it cannot unpin a session or role skill. Earlier
+instructions remain in the chat history. `/skills` in the terminal
 lists the skills reported by the current session. In a local terminal,
 `/skills add owner/repository` previews the library, permissions and audit results.
 To install that version, repeat the command with `confirm`. For skills with
