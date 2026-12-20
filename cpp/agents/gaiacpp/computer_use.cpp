@@ -936,6 +936,15 @@ static bool shortDepartureRange(const std::smatch& match) {
     return span >= 0 && span <= 6;
 }
 
+bool gridRangeComparison(const std::string& request) {
+    if (request.size() > 512) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex listing(R"(\b(listings?|next day|previous day|day arrows?)\b)");
+    std::smatch range;
+    return text.find("grid") != std::string::npos && !std::regex_search(text, listing) &&
+           requestedStayNights(request) && departureWindow(text, range) && shortDepartureRange(range);
+}
+
 // Calendar snapshots are useful while navigating, but replaying every
 // transient matrix teaches the next turn stale prices and stale controls.
 // Keep one historical observation per turn and every user-facing answer.
@@ -1018,7 +1027,11 @@ bool guideTripWindow(const json& args, json& page, const std::string& request, b
     // "What if we go later?" is a proposal, not a conditional action.
     // Keep any later "if" clause subject to the normal restriction.
     const auto instruction = text.rfind("what if ", 0) == 0 ? text.substr(8) : text;
-    if (!nights || text.find("grid") == std::string::npos || std::regex_search(instruction, restricted) ||
+    // A destination leaves the number of moves open. Match a standalone
+    // imperative so negatives and explicit step instructions still opt out.
+    static const std::regex destination(R"((^|[.?!] +)(?:please )?move (?:back )?to (?:those|these) dates(?=[.?!]| and |$))");
+    const auto constraints = std::regex_replace(instruction, destination, " ", std::regex_constants::format_first_only);
+    if (!nights || text.find("grid") == std::string::npos || std::regex_search(constraints, restricted) ||
         !departureWindow(text, range) || !shortDepartureRange(range)) return false;
     const int first = std::stoi(range[5]), last = std::stoi(range[7]);
     const auto month = range[4].str().substr(0, 3);
@@ -1450,6 +1463,27 @@ void settleTripWindow(json& result, const std::string& request, const std::funct
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;
+    // The listing's day arrows change the search itself. They are not
+    // substitutes for scrolling when the price matrix fails to load.
+    if (!gridOnly && !lookupOnly && result.value("app", "") == "app:managedchrome" &&
+        result.contains("flight_search") && result.at("flight_search").is_object() &&
+        gridRangeComparison(request)) {
+        const auto& search = result.at("flight_search");
+        if (search.contains("results_status") && search.at("results_status") == "error") {
+            result.erase("results");
+            result.erase("suggested_click");
+            result["note"] = "Search failed. Stop here. Report any missing dates. Do not change search dates.";
+            return true;
+        }
+        if (result.contains("results") && result.at("results").is_array()) {
+            auto& rows = result.at("results");
+            rows.erase(std::remove_if(rows.begin(), rows.end(), [](const json& row) {
+                if (!row.contains("address") || !row.at("address").is_string()) return false;
+                const auto& ref = row.at("address").get_ref<const std::string&>();
+                return listingDayArrow(ref.substr(0, ref.find(" [")));
+            }), rows.end());
+        }
+    }
     // Chrome aliases and implicit reads can resolve to the managed window.
     // Prefer the worker's actual window when supplied.
     if (result.contains("calendar") && (result.contains("app") ? result.at("app") == "app:managedchrome"

@@ -69,6 +69,7 @@ bool gridButton(const std::string& ref);
 bool needsGridObservation(const json& args, const std::string& request);
 
 /// Only the four day controls on a dated listing, without a reference.
+bool gridRangeComparison(const std::string& request);
 bool listingDayArrow(const std::string& direction);
 
 /// Check arithmetic in a two-fare draft. This does not establish a live price.

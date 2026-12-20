@@ -1274,6 +1274,46 @@ TEST(ComputerUseAgentTest, BareDateGridRequiresOneClickableButtonOnALoadedListin
     }
 }
 
+TEST(ComputerUseAgentTest, ComparingGridPricesCannotStepTheUnderlyingSearchDates) {
+    const std::string ask = "What if we go a little later? Use the Google Flights grid to show me all five "
+                            "prices for five-night trips leaving February 7 through 11. Don't book anything.";
+    const json row = {{"address", "Date grid [abcdef012345]"}, {"actions", {"click"}}};
+    const json day = {{"address", "Return next day arrow [0123456789ab]"}, {"actions", {"click"}}};
+    const json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "arrow"}};
+    json page = {{"app", "app:managedchrome"}, {"flight_search", {{"results_status", "loaded"}}},
+                 {"results", {day, row}}};
+    auto listing = page;
+    filterDesktopObservation(read, listing, false, false, ask + " Then compare the actual listings.");
+    EXPECT_EQ(listing.at("results"), page.at("results"));
+    filterDesktopObservation(read, page, false, false, ask);
+    EXPECT_EQ(page.at("results"), json::array({row}));
+    page["flight_search"]["results_status"] = "error";
+    page["suggested_click"] = day;
+    EXPECT_TRUE(filterDesktopObservation(read, page, false, false, ask));
+    EXPECT_FALSE(page.contains("results"));
+    EXPECT_FALSE(page.contains("suggested_click"));
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    options.webTools = true;
+    GaiaAgent agent(rig.config(), options);
+    auto& tools = agent.toolRegistry();
+    auto app = *tools.findTool("pc_app");
+    ASSERT_TRUE(tools.removeTool("pc_app"));
+    int clicks = 0;
+    app.callback = [&](const json&) -> json { ++clicks; return {{"confirmed", true}}; };
+    tools.registerTool(std::move(app));
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    for (const auto* label : {"Departure previous day arrow", "Return next day arrow [0123456789ab]"})
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                                  {"control", label}}));
+    rig.mock.pushResponse(answer("No confirmed prices."));
+    agent.processQuery(ask);
+    EXPECT_EQ(clicks, 0);
+}
+
 TEST(ComputerUseAgentTest, BareCloseDialogRequiresTheConfirmedBaggagePopup) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");
@@ -1525,6 +1565,17 @@ TEST(ComputerUseAgentTest, TripWindowUsesBothWeeksAndStopsWhenAllRequestedStaysA
     EXPECT_EQ(page.at("suggested_click").at("control"), row.at("address"));
     EXPECT_EQ(page.at("calendar").at("lowest_first"), grid.at("lowest_first"));
     EXPECT_FALSE(page.contains("results"));
+    for (const std::string instruction : {"Move back to those dates and read all five prices again.",
+                                          "Please move to these dates.", "Move back one day.",
+                                          "Don't move back to those dates.", "Move back to those dates only once.",
+                                          "Move back to those dates and move left twice."}) {
+        auto edited = observation;
+        const auto request = ask + " " + instruction;
+        filterDesktopObservation(args, edited, false, false, request);
+        EXPECT_EQ(guideTripWindow(args, edited, request, false),
+                  instruction == "Move back to those dates and read all five prices again." ||
+                  instruction == "Please move to these dates.") << instruction;
+    }
     for (const std::string mode : {"complete", "denied", "duplicate", "middle", "wrong week", "other app",
                                    "read only", "explicit", "error", "month"}) {
         auto edited = observation;

@@ -7138,6 +7138,20 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsPriorGridPricesWithoutReplayingNavigati
         EXPECT_EQ(prompt.find("For a new Google Flights search"), std::string::npos);
         EXPECT_EQ(prompt.find("obsolete instruction") == std::string::npos, grid);
     }
+    for (bool live : {true, false}) {
+        const auto before = modelRequests().size();
+        mock().pushResponse(answerReply("I already have these prices. Feb 4 was $157."));
+        if (live) mock().pushResponse(answerReply("Can't verify the grid."));
+        Turn replay(port_, queryBody(live ? "live-grid" : "recall-grid",
+            live ? "Can we go a bit earlier? Show me all five prices for five-night trips leaving February 4 "
+                   "through 8, 2027, Seattle to Vegas. Use the Google Flights grid. Don't book anything."
+                 : "Use the previous Google Flights grid answer for five-night trips leaving February 4 through 8.",
+            chat));
+        ASSERT_TRUE(replay.waitDone()) << replay.describe();
+        const auto requests = modelRequests();
+        ASSERT_EQ(requests.size(), before + (live ? 2 : 1));
+        EXPECT_EQ(requests.back().dump().find("This request needs live fares") != std::string::npos, live);
+    }
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {

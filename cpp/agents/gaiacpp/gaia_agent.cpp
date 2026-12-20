@@ -1041,6 +1041,9 @@ void GaiaAgent::registerTools() {
                     if (dismiss) args["control"] = control;
                 }
             }
+            if (args.at("app") == "app:managedchrome" &&
+                listingDayArrow(control.substr(0, control.find(" ["))) && gridRangeComparison(turnRequest()))
+                throw std::invalid_argument("Day arrows change the search dates. Use the date grid or report missing prices.");
             if (closeGridKeepingDates(turnRequest())) {
                 static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
@@ -3140,6 +3143,14 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
 }
 
+bool continuingFlightGrid(const std::string& request, const std::vector<Message>& messages) {
+    static const std::regex newSearch(R"(\b(open|launch|new|start|from|instead|refresh|reload|[a-z]{3} to [a-z]{3})\b)");
+    return request.find("google flights") != std::string::npos &&
+        request.find("grid") != std::string::npos && requestedStayNights(request) &&
+        gridSearchDates(request).empty() && !std::regex_search(request, newSearch) &&
+        !gridViewOnly(request) && !observeDesktopControls(request) && previousManagedWindow(messages);
+}
+
 }  // namespace
 
 json GaiaAgent::nativeToolSchemas() const {
@@ -3148,11 +3159,7 @@ json GaiaAgent::nativeToolSchemas() const {
     const auto request = detail::lowerAscii(turnRequest());
     // The first step for a continuation is a fresh observation. Do not
     // advertise app discovery or launch until the model has seen the grid.
-    static const std::regex newSearch(R"(\b(open|launch|new|start|from|instead|refresh|reload|[a-z]{3} to [a-z]{3})\b)");
-    if (turnToolCalls().empty() && request.find("google flights") != std::string::npos &&
-        request.find("grid") != std::string::npos && requestedStayNights(request) &&
-        gridSearchDates(request).empty() && !std::regex_search(request, newSearch) &&
-        !gridViewOnly(request) && !observeDesktopControls(request) && previousManagedWindow(history())) {
+    if (turnToolCalls().empty() && continuingFlightGrid(request, history())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
@@ -8416,6 +8423,19 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         }
     }
     const auto lookup = detail::lowerAscii(turnRequest());
+    // A range seen earlier in this chat can have different live prices.
+    // An explicit request to use the grid needs a new observation even
+    // when the model acknowledges that it reused the previous answer.
+    if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
+        continuingFlightGrid(lookup, history())) {
+        static const std::regex live(R"(\b(use|check|read|look at|move back to|go back to)\b)");
+        static const std::regex memory(R"(\b(previous|earlier answer|remember|memory|already|without|don't check|do not check)\b)");
+        static const std::regex price(R"(\$\s*[0-9]|\b[0-9]+ (dollars|USD)\b)");
+        if (std::regex_search(lookup, live) && !std::regex_search(lookup, memory) &&
+            std::regex_search(answer, price))
+            return "This request needs live fares. Read pc_app controls in app:managedchrome with query Scroll. "
+                   "Follow current grid suggestions for the requested dates. Report only freshly verified prices.";
+    }
     const bool flexibleFlights = desktopLookup_ && lookup.find("google flights") != std::string::npos &&
         lookup.find("flexible") != std::string::npos;
     if (options_.scheduledDesktop || gridViewOnly(turnRequest()) || flexibleFlights) {
