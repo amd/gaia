@@ -798,7 +798,10 @@ describe('RunModeChip keyboard', () => {
         await waitFor(() => expect(option(dialog, /^Local/)).toHaveFocus());
 
         // Local's models open under it; the downloading row is skipped.
+        // ArrowUp on the first row goes back to the search box, and ArrowDown returns.
         await user.keyboard('{ArrowRight}{ArrowUp}');
+        expect(within(dialog).getByRole('searchbox', { name: 'Search models' })).toHaveFocus();
+        await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Local/)).toHaveFocus();
         await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Gemma-4-E4B-it-GGUF/)).toHaveFocus();
@@ -1090,13 +1093,16 @@ describe('RunModeChip search', () => {
         await user.type(search, '1214');
         expect(within(dialog).getByRole('button', { name: 'Show Cloud models' })).toBeDisabled();
 
+        // The menu opens with every mode expanded; ArrowLeft on Cloud must not close it unseen.
         await user.keyboard('{ArrowDown}');
         await user.keyboard('{ArrowUp}');
-        await user.keyboard('{ArrowRight}');
+        expect(within(dialog).getByRole('option', { name: /^Cloud/ })).toHaveFocus();
+        await user.keyboard('{ArrowLeft}');
         await user.keyboard('{ArrowUp}');
         expect(search).toHaveFocus();
 
         await user.clear(search);
-        expect(within(dialog).queryByRole('option', { name: /deepseek-v4-1-flash-1214/ })).not.toBeInTheDocument();
+        expect(within(dialog).getByRole('button', { name: 'Show Cloud models' })).toHaveAttribute('aria-expanded', 'true');
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
     });
 });
