@@ -1,6 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import { useState } from 'react';
 import { CheckCircle, Loader } from 'lucide-react';
 import type { IndexJob, IndexJobFile } from '../types';
 import { useT } from '../i18n/useT';
@@ -66,8 +67,14 @@ export function folderFileReason(t: Translate, file: IndexJobFile): string | nul
 const SETTLED = new Set(['done', 'failed', 'cancelled']);
 
 /** A folder being added: one line per file with its state, and a button to stop the rest. */
-export function FolderIndexProgress({ job, onCancel }: { job: IndexJob; onCancel: (jobId: string) => void }) {
+export function FolderIndexProgress({ job, onCancel }: { job: IndexJob; onCancel: (jobId: string) => Promise<boolean> }) {
     const t = useT();
+    // One Stop per job; it comes back only if the request failed.
+    const [stopping, setStopping] = useState<string | null>(null);
+    const stop = () => {
+        setStopping(job.job_id);
+        void onCancel(job.job_id).then((ok) => { if (!ok) setStopping(null); });
+    };
     const settled = job.files.filter((f) => SETTLED.has(f.state)).length;
     const running = job.state === 'running';
     return (
@@ -82,7 +89,7 @@ export function FolderIndexProgress({ job, onCancel }: { job: IndexJob; onCancel
                     })}
                 </span>
                 {running && (
-                    <button type="button" className="btn-secondary doc-folder-job-cancel" onClick={() => onCancel(job.job_id)}>
+                    <button type="button" className="btn-secondary doc-folder-job-cancel" onClick={stop} disabled={stopping === job.job_id}>
                         {t('docs.job.cancel')}
                     </button>
                 )}

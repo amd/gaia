@@ -514,9 +514,9 @@ export function DocumentLibrary() {
         };
     }, []);
 
-    const reportFolderError = useCallback((err: unknown, folder: string, folderName: string) => {
+    const reportFolderError = useCallback((err: unknown, folder: string, folderName: string, endsShownJob = true) => {
         log.doc.error(`Failed to index folder "${folder}"`, err);
-        setFolderJob(null);
+        if (endsShownJob) setFolderJob(null);
         const errMsg = err instanceof Error ? err.message : 'Folder indexing failed';
         const { httpStatus, reason } = (err ?? {}) as { httpStatus?: number; reason?: string | null };
         setUploadError({ filename: folderName, error: errMsg, status: httpStatus, kind: reason });
@@ -546,7 +546,8 @@ export function DocumentLibrary() {
         try {
             await Promise.race([started, finished]);
         } catch (err) {
-            reportFolderError(err, folder, folderName);
+            // Refused to start: a folder already shown (the one being added) stays on screen.
+            reportFolderError(err, folder, folderName, false);
             return false;
         } finally {
             setUploadStatus('');
@@ -581,8 +582,9 @@ export function DocumentLibrary() {
                 }
                 watchedFolderJobs.add(job.job_id);
                 followJob(job.job_id, (j) => { if (j.state === 'running') show(j); });
+                // Started elsewhere (another window, the MCP tool): nothing to attach to this chat.
                 api.watchIndexJob(job, reportFolderJob).then(
-                    (result) => finishFolderJob(result, name, recursive),
+                    (result) => finishFolderJob(result, name, recursive, false),
                     (err) => reportFolderError(err, job.folder, name),
                 ).finally(() => watchedFolderJobs.delete(job.job_id));
             } catch (err) {
@@ -593,12 +595,14 @@ export function DocumentLibrary() {
     }, [finishFolderJob, followJob, reportFolderError, showFolderJob]);
 
     /** Stop a folder job: the file it is on and the rest are left; what it added stays. */
-    const cancelFolderJob = useCallback(async (jobId: string) => {
+    const cancelFolderJob = useCallback(async (jobId: string): Promise<boolean> => {
         try {
             await api.cancelIndexJob(jobId);
+            return true;
         } catch (err) {
             log.doc.error(`Could not cancel folder job ${jobId}`, err);
             setActionError(t('docs.job.cancelFailed', { error: requestErrorParam(err) }));
+            return false;
         }
     }, [t]);
 

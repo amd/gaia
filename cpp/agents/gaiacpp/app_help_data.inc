@@ -1464,13 +1464,22 @@ constexpr SectionEntry kSections[] = {
          "While a large document indexes, its row in the library shows how far it has\n"
          "got: \"Reading page 37 of 229\" for a PDF, then \"Embedding 412 of 1,180\", each\n"
          "with a percent. Formats without a page count show a moving bar and the count\n"
-         "so far.",
+         "so far.\n"
+         "\n"
+         "When an answer names a document from your library, the name is a link that\n"
+         "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"
+         "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. In the\n"
+         "desktop app they open in your web browser.\n"
+         "When two documents share a name, each link shows the folder that tells them\n"
+         "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
+         "opening the wrong one.",
      "",
      ""},
     {"agent_ui",
      "Documents, files and history \342\200\272 Ask about a document \342\200\272 Adding a whole folder",
      "Type or paste a folder's path into the library's path box and GAIA adds the\n"
-         "documents directly inside it, one at a time, while you carry on. The dialog\n"
+         "documents directly inside it, or in its subfolders too when **Include\n"
+         "subfolders** is ticked, one at a time, while you carry on. The dialog\n"
          "lists every file in the folder with what it is doing: **Waiting**, **Reading**,\n"
          "**Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason\n"
          "beside it (\"looks damaged\", \"is empty\", \"needs a password to open\"). Each\n"
@@ -1486,13 +1495,10 @@ constexpr SectionEntry kSections[] = {
          "and a file that failed keeps a row in the library with its reason, to retry\n"
          "from.\n"
          "\n"
-         "When an answer names a document from your library, the name is a link that\n"
-         "opens the document. For a PDF, each page it cites (\"pages 175 and 205\",\n"
-         "\"\330\247\331\204\330\265\331\201\330\255\330\252\330\247\331\206 6\342\200\2237\") opens that page; other formats open at the start. In the\n"
-         "desktop app they open in your web browser.\n"
-         "When two documents share a name, each link shows the folder that tells them\n"
-         "apart (`2023/report.pdf`), and a bare shared name stays plain text rather than\n"
-         "opening the wrong one.",
+         "One folder is added at a time: adding another while one runs says so, and you\n"
+         "can add it once the first is done or stopped. Closing GAIA partway through\n"
+         "stops the folder there; the files it hadn't added show in the library marked\n"
+         "interrupted, each with **Retry**.",
      "",
      ""},
     {"agent_ui",

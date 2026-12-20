@@ -31,6 +31,15 @@ FINISHED_JOB_TTL_S = 600.0
 #: At most this many finished jobs are kept, whatever their age.
 MAX_FINISHED_JOBS = 20
 
+#: Starts every job id this server process makes, so an id from before a
+#: restart can be told from one that merely expired.
+_RUN = uuid.uuid4().hex[:6]
+
+
+def from_earlier_run(job_id: str) -> bool:
+    """Whether *job_id* was made by a server process that has since ended."""
+    return not job_id.startswith(f"{_RUN}-")
+
 
 @dataclass
 class JobFile:
@@ -86,7 +95,7 @@ class IndexJob:
     skipped_files: List[Dict[str, str]] = field(default_factory=list)
     skipped_files_truncated: bool = False
     skipped_images: int = 0
-    id: str = field(default_factory=lambda: uuid.uuid4().hex[:12])
+    id: str = field(default_factory=lambda: f"{_RUN}-{uuid.uuid4().hex[:12]}")
     #: ``running``, ``done`` or ``cancelled``.
     state: str = "running"
     documents: List[Dict[str, Any]] = field(default_factory=list)
@@ -95,6 +104,8 @@ class IndexJob:
     task: Optional["asyncio.Task[None]"] = None
     started_at: float = field(default_factory=time.monotonic)
     finished_at: Optional[float] = None
+    #: Set when the server is closing: the files left are marked interrupted, not dropped.
+    closing: bool = False
 
     def progress_key(self, index: int) -> str:
         return f"job:{self.id}:{index}"
@@ -110,13 +121,15 @@ class IndexJob:
             if item.state in ("queued", "running"):
                 item.state = "cancelled"
 
-    def cancel(self) -> bool:
+    def cancel(self, closing: bool = False) -> bool:
         """Stop the job: the file it is on and the rest are left; files already added stay.
 
-        Returns False when the job had already ended.
+        With *closing*, the files left keep library rows marked interrupted,
+        with Retry. Returns False when the job had already ended.
         """
         if not self.running:
             return False
+        self.closing = self.closing or closing
         if self.task is not None and not self.task.done():
             self.task.cancel()
         else:

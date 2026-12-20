@@ -264,6 +264,28 @@ class TestCancel:
         assert set(_library(client)) == {"a.txt"}
         assert gate.seen == ["a.txt", "b.txt"]
 
+    def test_a_second_folder_waits_for_the_first(self, home, client):
+        _files(home / "one", ["a.txt"])
+        _files(home / "two", ["b.txt"])
+        gate = _Gate()
+        gate.hold.set()
+
+        with patch("gaia.ui.server._index_document", gate):
+            first = _start(client, home / "one")["job_id"]
+            resp = client.post(
+                "/api/documents/index-folder",
+                json={"folder_path": str(home / "two"), "recursive": False},
+            )
+            assert resp.status_code == 409
+            detail = resp.json()["detail"]
+            assert detail["status"] == "folder_job_running"
+            assert detail["folder"].endswith("one")
+            assert "Stop adding" in detail["message"]
+            gate.released.add("a.txt")
+            _wait(client, first)
+            assert _start(client, home / "two")["state"] == "running"
+            gate.released.add("b.txt")
+
     def test_cancelling_a_finished_job_is_refused(self, home, client):
         folder = home / "reports"
         _files(folder, ["a.txt"])
@@ -336,3 +358,68 @@ class TestFailuresAreReported:
         assert library["b_broken.docx"]["error_kind"] == "corrupted"
         assert library["c_empty.txt"]["indexing_status"] == "failed"
         assert library["c_empty.txt"]["error_kind"] == "empty_file"
+
+
+class TestRestart:
+    def test_closing_gaia_mid_folder_leaves_the_rest_marked_interrupted(
+        self, home, tmp_path, monkeypatch
+    ):
+        from gaia.ui import index_jobs
+        from gaia.ui.restart_recovery import INTERRUPTED_INDEXING_ERROR
+        from gaia.ui.server import create_app
+
+        db_path = str(tmp_path / "chat.db")
+        folder = home / "reports"
+        _files(folder, ["a.txt", "b.txt", "c.txt"])
+        gate = _Gate()
+        gate.hold.set()
+
+        with patch("gaia.ui.server._index_document", gate):
+            with TestClient(create_app(db_path=db_path)) as client:
+                job_id = _start(client, folder)["job_id"]
+                gate.released.add("a.txt")
+                _wait(client, job_id, lambda j: _states(j)["b.txt"] == "extracting")
+            # Leaving the block shut the server down mid-folder.
+
+        monkeypatch.setattr(index_jobs, "_RUN", "later")
+        with TestClient(create_app(db_path=db_path)) as client:
+            library = _library(client)
+            assert library["a.txt"]["indexing_status"] == "complete"
+            for name in ("b.txt", "c.txt"):
+                assert library[name]["indexing_status"] == "failed"
+                assert library[name]["last_error"] == INTERRUPTED_INDEXING_ERROR
+
+            resp = client.get(f"/api/documents/index-jobs/{job_id}")
+            assert resp.status_code == 404
+            detail = resp.json()["detail"]
+            assert detail["status"] == "folder_job_interrupted"
+            assert "stopped partway" in detail["message"]
+
+    def test_an_unknown_job_from_this_run_has_ended(self, home, client):
+        from gaia.ui import index_jobs
+
+        resp = client.get(f"/api/documents/index-jobs/{index_jobs._RUN}-gone")
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["status"] == "folder_job_expired"
+
+    def test_re_adding_the_folder_clears_the_interrupted_rows(self, home, client):
+        from gaia.ui.restart_recovery import INTERRUPTED_INDEXING_ERROR
+        from gaia.ui.utils import compute_file_hash
+
+        folder = home / "reports"
+        _files(folder, ["b.txt"])
+        db = client.app.state.db
+        row = db.add_document(
+            filename="b.txt",
+            filepath=str(folder / "b.txt"),
+            file_hash=compute_file_hash(folder / "b.txt"),
+        )
+        db.update_document_status(
+            row["id"], "failed", last_error=INTERRUPTED_INDEXING_ERROR
+        )
+
+        with patch("gaia.ui.server._index_document", _Gate()):
+            _wait(client, _start(client, folder)["job_id"])
+
+        assert _library(client)["b.txt"]["indexing_status"] == "complete"
+        assert _library(client)["b.txt"]["chunk_count"] == 3

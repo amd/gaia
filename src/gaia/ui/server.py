@@ -716,10 +716,12 @@ def create_app(
         pending = dict(indexing_tasks)
         for task in pending.values():
             task.cancel()
-        # A folder job stops after the file it is on; what it added stays.
-        job_tasks = [job.task for job in index_jobs.running() if job.task is not None]
-        for task in job_tasks:
-            task.cancel()
+        # A folder job stops after the file it is on; what it added stays, and
+        # the files it hadn't finished are marked interrupted, with Retry.
+        running_jobs = index_jobs.running()
+        job_tasks = [job.task for job in running_jobs if job.task is not None]
+        for job in running_jobs:
+            job.cancel(closing=True)
         await asyncio.gather(*pending.values(), *job_tasks, return_exceptions=True)
         # Closing GAIA isn't the user's Cancel: keep the interrupted reason and Retry.
         for doc_id in pending:

@@ -37,7 +37,7 @@ from .._chat_helpers import (
 )
 from ..database import ChatDatabase
 from ..dependencies import get_db, get_index_jobs, get_indexing_tasks, get_upload_locks
-from ..index_jobs import IndexJob, IndexJobs, JobFile
+from ..index_jobs import IndexJob, IndexJobs, JobFile, from_earlier_run
 from ..models import (
     DocumentListResponse,
     DocumentResponse,
@@ -49,6 +49,7 @@ from ..models import (
     SkippedReason,
     WireModel,
 )
+from ..restart_recovery import INTERRUPTED_INDEXING_ERROR
 from ..security import refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
@@ -999,6 +1000,20 @@ async def index_folder(
     if not resolved.is_dir():
         raise HTTPException(status_code=400, detail="Path is not a directory")
 
+    # One folder at a time: they would only queue for the one embedder anyway.
+    busy = jobs.running()
+    if busy:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "status": "folder_job_running",
+                "message": f'A folder is already being added ("{busy[0].folder}"). '
+                "Wait for it to finish, or press Stop adding in Documents, then "
+                "add this one.",
+                "folder": busy[0].folder,
+            },
+        )
+
     # Collect all candidate files
     candidate_files: List[Path] = []
     skipped = 0
@@ -1068,23 +1083,49 @@ async def index_folder(
     return job.snapshot()
 
 
+async def _mark_unfinished_interrupted(job: IndexJob, db: ChatDatabase) -> None:
+    """Give each file a closing job never finished a failed row saying so, with Retry.
+
+    The same reason an upload cut off by closing GAIA gets.
+    """
+    loop = asyncio.get_running_loop()
+    for item in job.files:
+        if item.state not in ("queued", "running"):
+            continue
+        try:
+            file_hash = await loop.run_in_executor(None, compute_file_hash, item.path)
+            _record_failed_document(
+                db, item.path, file_hash, RuntimeError(INTERRUPTED_INDEXING_ERROR)
+            )
+        except Exception as e:  # pylint: disable=broad-except
+            # One file must not keep the rest from their rows while GAIA closes.
+            logger.error(
+                "Could not mark %s interrupted in the library: %s",
+                item.path,
+                e,
+                exc_info=True,
+            )
+
+
 async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
     """Index a job's files one at a time, recording each one's outcome on it.
 
-    Cancelling the task stops the file being indexed (its library row is
-    not written) and marks it and the queued ones ``cancelled``; files
-    already added stay. The embedder is loaded once for the whole folder.
+    Cancelling the task stops the file being indexed and marks it and the
+    queued ones ``cancelled``; files already added stay. When GAIA is closing,
+    the files left get failed rows marked interrupted, with Retry. The
+    embedder is loaded once for the whole folder.
     """
     from .._chat_helpers import one_embedder_load
 
     _index_document = _server_mod()._index_document
+    loop = asyncio.get_running_loop()
     try:
         with one_embedder_load():
             for index, item in enumerate(job.files):
                 item.state = "running"
                 file_hash = None
                 try:
-                    file_hash = await asyncio.get_running_loop().run_in_executor(
+                    file_hash = await loop.run_in_executor(
                         None, compute_file_hash, item.path
                     )
                     file_stat = item.path.stat()
@@ -1101,6 +1142,12 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                         chunk_count=chunk_count,
                         file_mtime=file_stat.st_mtime,
                     )
+                    # A row an earlier failure or interruption left says failed until now.
+                    if doc.get("indexing_status") != "complete":
+                        db.update_document_status(
+                            doc["id"], "complete", chunk_count=chunk_count
+                        )
+                        doc = db.get_document(doc["id"])
                     item.state = "done"
                     item.doc_id = doc["id"]
                     item.chunk_count = chunk_count
@@ -1130,10 +1177,13 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                             )
                             job.errors[-1] += f" (no library row: {record_err})"
     except asyncio.CancelledError:
+        if job.closing:
+            await _mark_unfinished_interrupted(job, db)
         job.finish("cancelled")
         logger.info(
-            "Folder job %s cancelled: %d indexed, %d failed",
+            "Folder job %s %s: %d indexed, %d failed",
             job.id,
+            "interrupted by shutdown" if job.closing else "cancelled",
             len(job.documents),
             len(job.errors),
         )
@@ -1159,10 +1209,23 @@ async def get_index_job(job_id: str, jobs: IndexJobs = Depends(get_index_jobs)):
     """How far a folder job has got, file by file."""
     job = jobs.get(job_id)
     if job is None:
+        if from_earlier_run(job_id):
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "status": "folder_job_interrupted",
+                    "message": "GAIA closed while this folder was being added, "
+                    "so it stopped partway. The files it hadn't added are in the "
+                    "library marked interrupted; click Retry on each to add it.",
+                },
+            )
         raise HTTPException(
             status_code=404,
-            detail="No such folder job. It may have finished more than ten "
-            "minutes ago; the library lists what it added.",
+            detail={
+                "status": "folder_job_expired",
+                "message": "This folder job ended more than ten minutes ago; "
+                "the library lists what it added.",
+            },
         )
     return job.snapshot()
 

@@ -170,6 +170,36 @@ describe('adding a folder from the library', () => {
         expect(stripIsolates(document.body.textContent ?? '')).toContain('Added 2 files from "reports"');
     });
 
+    it('does not attach a folder another window or the MCP tool added', async () => {
+        mockedApi.listIndexJobs.mockResolvedValue({ jobs: [RUNNING] });
+        mockedApi.watchIndexJob.mockResolvedValue(DONE);
+        render(<DocumentLibrary />);
+
+        await waitFor(() => expect(stripIsolates(document.body.textContent ?? '')).toContain('Added 2 files from "reports"'));
+        expect(useChatStore.getState().draftDocumentIds).toEqual([]);
+        expect(mockedApi.attachDocument).not.toHaveBeenCalled();
+    });
+
+    it('refuses a second folder while one is added, and keeps the first on screen', async () => {
+        mockedApi.indexFolder
+            .mockImplementationOnce((_folder, _recursive, onProgress) => {
+                onProgress?.(RUNNING);
+                return new Promise<IndexJob>(() => {});
+            })
+            .mockRejectedValueOnce(Object.assign(
+                new Error('A folder is already being added'), { httpStatus: 409, reason: 'folder_job_running' },
+            ));
+        render(<DocumentLibrary />);
+
+        submitPath('C:\\reports');
+        await screen.findByRole('button', { name: 'Stop adding' });
+        submitPath('C:\\minutes');
+
+        const toast = await screen.findByRole('alert');
+        expect(toast.textContent).toContain('Another folder is still being added');
+        expect(stripIsolates(screen.getByRole('status').textContent ?? '')).toContain('Adding 0 of 2 files from "reports"');
+    });
+
     it('shows a toast when the server refuses the folder', async () => {
         mockedApi.indexFolder.mockRejectedValue(
             Object.assign(new Error('Permission denied while scanning folder'), { httpStatus: 403 }),

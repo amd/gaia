@@ -116,10 +116,12 @@ def test_a_stop_kills_the_child_and_the_next_document_gets_a_fresh_one(
     doc = _csv(tmp_path / "big.csv", 2)
     stop = threading.Event()
     real_start = worker._start
+    children = []
 
     def start_then_stop_once_sent():
         # A timer raced the child: a fast runner chunked the file first.
         real_start()
+        children.append(worker._proc)
         conn = worker._conn
         real_send = conn.send
 
@@ -133,13 +135,14 @@ def test_a_stop_kills_the_child_and_the_next_document_gets_a_fresh_one(
 
     with pytest.raises(IndexingStopped):
         worker.run(_config(tmp_path), str(doc), stop=stop)
-    killed_pid = worker.pid
-    assert killed_pid is None
+    assert worker.pid is None
+    assert not children[0].is_alive()
 
     small = _csv(tmp_path / "small.csv", 0.01)
     text, _, chunks = worker.run(_config(tmp_path), str(small))
     assert chunks and text
     assert worker.pid is not None
+    assert len(children) == 2 and children[1].pid != children[0].pid
 
 
 def test_an_idle_worker_stops_itself(tmp_path):

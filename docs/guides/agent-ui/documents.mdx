@@ -88,12 +88,21 @@ got: "Reading page 37 of 229" for a PDF, then "Embedding 412 of 1,180", each
 with a percent. Formats without a page count show a moving bar and the count
 so far.
 
+When an answer names a document from your library, the name is a link that
+opens the document. For a PDF, each page it cites ("pages 175 and 205",
+"الصفحتان 6–7") opens that page; other formats open at the start. In the
+desktop app they open in your web browser.
+When two documents share a name, each link shows the folder that tells them
+apart (`2023/report.pdf`), and a bare shared name stays plain text rather than
+opening the wrong one.
+
 </Accordion>
 
 <Accordion title="Adding a whole folder">
 
 Type or paste a folder's path into the library's path box and GAIA adds the
-documents directly inside it, one at a time, while you carry on. The dialog
+documents directly inside it, or in its subfolders too when **Include
+subfolders** is ticked, one at a time, while you carry on. The dialog
 lists every file in the folder with what it is doing: **Waiting**, **Reading**,
 **Embedding 412 of 1,180**, **Added**, or **Couldn't add** with the reason
 beside it ("looks damaged", "is empty", "needs a password to open"). Each
@@ -109,13 +118,10 @@ folder is done, a line sums up what was added, skipped and couldn't be read,
 and a file that failed keeps a row in the library with its reason, to retry
 from.
 
-When an answer names a document from your library, the name is a link that
-opens the document. For a PDF, each page it cites ("pages 175 and 205",
-"الصفحتان 6–7") opens that page; other formats open at the start. In the
-desktop app they open in your web browser.
-When two documents share a name, each link shows the folder that tells them
-apart (`2023/report.pdf`), and a bare shared name stays plain text rather than
-opening the wrong one.
+One folder is added at a time: adding another while one runs says so, and you
+can add it once the first is done or stopped. Closing GAIA partway through
+stops the folder there; the files it hadn't added show in the library marked
+interrupted, each with **Retry**.
 
 </Accordion>
 </AccordionGroup>
