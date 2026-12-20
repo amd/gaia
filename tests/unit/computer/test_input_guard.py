@@ -174,6 +174,7 @@ def test_orb_is_transparent_at_edges_and_warm_at_hotspot():
 @pytest.mark.parametrize("dpi", [96, 120, 144, 192])
 def test_click_presses_arrow_at_fixed_hotspot_and_recovers(dpi, monkeypatch):
     from PIL import ImageFont
+
     from gaia.computer.providers.windows import pointer
 
     # Use a portable font so rendering works on non-Windows test hosts too.

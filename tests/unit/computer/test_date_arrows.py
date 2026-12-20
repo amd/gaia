@@ -83,6 +83,7 @@ def test_day_change_needs_both_dates_and_same_route():
 
 def test_visual_click_rechecks_window_pixels_and_dates(monkeypatch):
     from unittest.mock import Mock
+
     from gaia.computer.errors import NotFound
     from gaia.computer.providers.windows import controls as c
     from gaia.computer.providers.windows.windows import WindowProvider
