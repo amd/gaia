@@ -637,3 +637,20 @@ it.each(['expand', 'collapse'])('summarizes a verified %s without revealing sect
     expect(stepsSummary([...rows, { ...check, detail: 'app: Clock, operation: controls' }])).not.toBe(headline);
     expect(stepsSummary(rows)).not.toContain('private');
 });
+
+it('counts a recovered image click once and retains the pre-input refusal in details', () => {
+    const find = { ...reads[0], detail: 'operation: find, query: Slack' };
+    const read = { ...reads[1], detail: 'app: Slack, operation: controls, query: Files' };
+    const click = { ...reads[2], detail: 'app: app:slack, operation: click' };
+    const refused = { ...click, success: false, latencyMs: 15,
+        result: 'error: This target came from app controls. The user requested the window image. Use controls…' };
+    const visual = { ...reads[3], detail: 'app: Slack, operation: controls, query: visual icon Files' };
+    const rows = [find, read, refused, visual, { ...click, id: 4 }];
+    expect(stepsSummary(rows)).toBe('Clicked in Slack');
+    const details = consolidateSteps(rows, false);
+    expect(details.some(row => row.success === false)).toBe(true);
+    expect(transcriptSummary(details)).toBe('Clicked in Slack');
+    expect(stepsSummary([find, read, refused, read, click])).not.toBe('Clicked in Slack');
+    expect(stepsSummary([find, read, refused, visual])).not.toBe('Clicked in Slack');
+    expect(stepsSummary([find, read, { ...refused, result: 'Click sent' }, visual, click])).not.toBe('Clicked in Slack');
+});

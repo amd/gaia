@@ -2248,6 +2248,25 @@ class ControlProvider(Provider):
                 window_region=self._window_region(rect, origin, frame.size),
             )
         found = visual.read(frame, origin, query)
+        if chromium and not found:
+            # A compact sidebar label can be below the OCR resolution of
+            # the full frame. Accessibility suggests a crop, never the text
+            # or the click point. Re-read the pixels even on revalidation.
+            def tab_region(reader):
+                matches = [
+                    item.rect
+                    for item, state, _ in reader.walk(info.hwnd, listing=True)
+                    if item.control_type == TABITEM
+                    and not item.is_password
+                    and item.name.casefold() == query.casefold()
+                    and state.get("offscreen") is False
+                ]
+                return matches[0] if len(matches) == 1 else None
+
+            region = tab_region(ui) if ui is not None else self._com(tab_region)
+            check_owner()
+            if region:
+                found = visual.read_small_label(frame, origin, region, query)
         if not found:
             return None
         peer = ()
@@ -2991,6 +3010,8 @@ class ControlProvider(Provider):
         if len(tabs) != 1:
             raise ComputerError("Multiple tabs cover the icon. Did not click.")
         item, state, el = tabs[0]
+        if icon.visual_peer and item.runtime_id != icon.visual_peer:
+            raise ComputerError("The tab changed before the click. Did not click.")
         label = item.name.strip().casefold()
         if not label or not re.search(
             r"(?<!\w)" + re.escape(label) + r"(?!\w)", icon.name.casefold()
@@ -3031,7 +3052,10 @@ class ControlProvider(Provider):
 
         before = icon_state() if ident.icon_pixels else None
 
-        has_tabs = before and any(row[0] == TABITEM for row in before.values())
+        check_tab = (
+            not ident.icon_pixels
+            and self.win.class_name(hwnd).startswith("Chrome_WidgetWin")
+        ) or (before and any(row[0] == TABITEM for row in before.values()))
         aimed = None
         sampled = False
 
@@ -3043,7 +3067,7 @@ class ControlProvider(Provider):
                     ui, hwnd, gen, n, ident, "click", expected
                 )
                 return fresh.centre(), (
-                    self._visual_tab(ui, hwnd, fresh) if has_tabs else None
+                    self._visual_tab(ui, hwnd, fresh) if check_tab else None
                 )
 
             point, tab = self._com(read)

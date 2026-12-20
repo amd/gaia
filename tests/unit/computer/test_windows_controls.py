@@ -1299,7 +1299,9 @@ def _window_ocr(monkeypatch):
     provider.focus_window = lambda hwnd, check: True
     provider.visible_to = lambda app: app == "app"
     provider._com = lambda fn: fn(
-        SimpleNamespace(cancel=SimpleNamespace(check=lambda: None))
+        SimpleNamespace(
+            cancel=SimpleNamespace(check=lambda: None), walk=lambda hwnd, listing: []
+        )
     )
     seen = []
 
@@ -1311,6 +1313,80 @@ def _window_ocr(monkeypatch):
     result = visual.Label("Timer", (40, 40, 60, 60), True)
     monkeypatch.setattr(visual, "read", lambda *a, **kw: result)
     return provider, result, seen
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["zoom", "full", "missing", "changed", "partial", "duplicate", "hidden", "outside"],
+)
+def test_small_tab_still_requires_image_evidence(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    provider._win.classes[10] = "Chrome_WidgetWin_1"
+    provider._win.click = Mock()
+    ui, el = Mock(), Mock()
+    provider._com = lambda fn: fn(ui)
+    ui.auto.ElementFromPoint.return_value = el
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(visual, "blank_content", lambda _: False)
+    frame = Image.new("RGB", (300, 200), "black")
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (-200, 10)))
+    rect = (-201, 20, -100, 100) if case == "outside" else (-180, 20, -100, 100)
+
+    def walk(hwnd, *, listing):
+        item = ident(
+            "Files",
+            c.TABITEM,
+            (c.SELECT,),
+            runtime_id=(2,) if provider._win.click.called else (1,),
+            automation_id="files",
+            rect=rect,
+        )
+        state = {
+            "enabled": True,
+            "selected": provider._win.click.called,
+            "offscreen": case == "hidden",
+        }
+        return [(item, state, el)] * (2 if case == "duplicate" else 1)
+
+    ui.walk.side_effect = walk
+    zooms = []
+
+    def read(image, origin, query, **kwargs):
+        if image is frame:
+            return (
+                visual.Label("Files", (-170, 30, -150, 40), True)
+                if case == "full"
+                else None
+            )
+        zooms.append(image.size)
+        assert image.size == (320, 320)
+        if case == "missing" or (case == "changed" and len(zooms) > 1):
+            return None
+        return visual.Label("Files", (41, 41, 119, 80), case != "partial")
+
+    monkeypatch.setattr(visual, "read", read)
+    results = provider.find("control", "app visual label Files")
+    if case in ("missing", "partial", "duplicate", "hidden", "outside"):
+        assert not results
+        assert bool(zooms) == (case in ("missing", "partial"))
+    elif case == "changed":
+        with pytest.raises(ComputerError):
+            provider.act(results[0].address, "click", {})
+    else:
+        result = provider.act(results[0].address, "click", {})
+        assert result["confirmed"] and result["now"] == "selected"
+        provider._win.click.assert_called_once()
+        assert provider._win.click.call_args.args == (-160, 35, 10)
+        assert len(zooms) == (0 if case == "full" else 2)
+        return
+    provider._win.click.assert_not_called()
 
 
 def test_visual_lookup_requires_app_grant_and_one_window(monkeypatch):

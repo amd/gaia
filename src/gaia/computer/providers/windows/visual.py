@@ -108,6 +108,42 @@ def read(image, origin, query, *, verify=False):
 BLANK_WINDOW = "The app window shows only a blank frame. Wait for its content to load before trying again."
 
 
+def read_small_label(frame, origin, rect, query):
+    """Magnify a small region of the same capture. Return only an exact OCR match."""
+    from PIL import ImageOps
+
+    left, top, right, bottom = rect
+    x, y = origin
+    width, height = right - left, bottom - top
+    if not (
+        0 < width <= 320
+        and 0 < height <= 200
+        and x <= left
+        and y <= top
+        and right <= x + frame.width
+        and bottom <= y + frame.height
+    ):
+        return None
+    crop = frame.crop((left - x, top - y, right - x, bottom - y))
+    high_contrast = ImageOps.autocontrast(crop.convert("L")).convert("RGB")
+    scale = 4
+    zoom = high_contrast.resize((width * scale, height * scale))
+    found = read(zoom, (0, 0), query)
+    if not found or not found.standalone:
+        return None
+    lft, tp, rgt, btm = found.rect
+    return Label(
+        found.text,
+        (
+            left + lft // scale,
+            top + tp // scale,
+            left + math.ceil(rgt / scale),
+            top + math.ceil(btm / scale),
+        ),
+        False,
+    )
+
+
 def blank_content(frame):
     """An Electron client can be solid even though Windows drew caption buttons."""
     w, h = frame.size

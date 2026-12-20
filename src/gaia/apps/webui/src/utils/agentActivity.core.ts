@@ -858,6 +858,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     let located = false;
     let performed: 'click' | 'dismiss' | undefined;
     let rejected: 'click' | 'dismiss' | undefined;
+    let imageRequired = false;
     let clicks = 0;
     let checked = false;
     let failures = 0;
@@ -872,6 +873,15 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         const name = knownApp(lookup ? args.query : args.app);
         if (!name || (app && app !== name)) return;
         app = name;
+        // The worker refuses a non-image target before dispatch, even though
+        // the round trip has latency. Only fold it after a fresh visual lookup.
+        if (!performed && !rejected && located && args.operation === 'click' && row.success === false
+            && (row.count ?? 1) === 1
+            && /^(?:error: )?This target came from app controls\. The user requested the window image\./.test(row.result ?? '')) {
+            imageRequired = true;
+            located = false;
+            continue;
+        }
         // Argument validation happens before dispatch. Keep the rejected call
         // in details without counting it as another physical action.
         if (!performed && (args.operation === 'dismiss' || args.operation === 'click')
@@ -889,7 +899,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             }
             if (!row.success) return;
             if (performed) checked = true;
-            else located = true;
+            else located = !imageRequired || visualLookup(args);
         } else if (lookup && !performed && row.success) {
             located = false;
         } else if ((args.operation === 'click' || args.operation === 'dismiss') && located
