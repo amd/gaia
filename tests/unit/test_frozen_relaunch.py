@@ -67,7 +67,13 @@ def test_a_module_exit_status_reaches_the_caller(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "module", ["gaia.data_service", "gaia.mail_service", "gaia.skill_service"]
+    "module",
+    [
+        "gaia.media_service",
+        "gaia.data_service",
+        "gaia.mail_service",
+        "gaia.skill_service",
+    ],
 )
 def test_core_dispatches_only_supported_native_services(monkeypatch, module):
     calls = []

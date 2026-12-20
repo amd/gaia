@@ -1,0 +1,121 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Decode one local recording for gaiacpp. No model, network or output files."""
+
+import base64
+import os
+import subprocess
+from pathlib import Path
+
+from gaia.native_service import run_service, serve_requests
+
+# Five minutes of mono 16 kHz PCM, well under the transport's line limit.
+_CHUNK = 300 * 16000 * 2
+_FORMATS = "wav,mp3,mov,ogg,flac,matroska,webm,avi,asf,aac,mpeg,mpegts,aiff"
+
+
+def _ffmpeg():
+    # Never consult the open project or search a relative PATH entry.
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    for entry in os.get_exec_path():
+        folder = Path(entry)
+        if not folder.is_absolute() or folder.resolve() == Path.cwd():
+            continue
+        program = folder / name
+        if program.is_file() and os.access(program, os.X_OK):
+            return str(program)
+    raise RuntimeError("Install FFmpeg on PATH to decode video or long recordings.")
+
+
+class Decoder:
+    def __init__(self):
+        self.process = None
+        self.source = None
+        self.initial = None
+
+    def _start(self, params):
+        path = Path(params["path"])
+        if not path.is_absolute() or not path.is_file() or path.is_symlink():
+            raise ValueError("Expected a local recording at an absolute path")
+        self.source = path
+        self.initial = path.stat()
+        if self.initial.st_size != params["bytes"]:
+            raise ValueError("Recording size changed before decoding")
+        # No playlists, external protocols, generated output paths or command
+        # fragments from the caller. Only the first audio stream is decoded.
+        self.process = subprocess.Popen(
+            [
+                _ffmpeg(),
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-xerror",
+                "-protocol_whitelist",
+                "file",
+                "-format_whitelist",
+                _FORMATS,
+                "-i",
+                str(path),
+                "-map",
+                "0:a:0",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+
+    def dispatch(self, method, params):
+        if method == "decode_audio" and self.source is None:
+            self._start(params)
+        elif method != "next_audio" or self.process is None:
+            raise ValueError(
+                "Expected one decode_audio followed by next_audio requests"
+            )
+        try:
+            data = self.process.stdout.read(_CHUNK)
+            current = self.source.stat()
+            if any(
+                getattr(current, field) != getattr(self.initial, field)
+                for field in ("st_size", "st_mtime_ns", "st_ino", "st_dev")
+            ):
+                raise RuntimeError("Recording changed during decoding")
+            done = len(data) < _CHUNK
+            if done:
+                code = self.process.wait(timeout=10)
+                if code or len(data) % 2:
+                    raise RuntimeError(
+                        f"FFmpeg could not decode this recording (exit {code}). Check the audio stream."
+                    )
+                self.close()
+            return {"pcm": base64.b64encode(data).decode("ascii"), "done": done}
+        except Exception:
+            self.close()
+            raise
+
+    def close(self):
+        if self.process is not None:
+            if self.process.poll() is None:
+                self.process.kill()
+            self.process.wait()
+            self.process.stdout.close()
+            self.process = None
+
+
+def serve(reader, writer):
+    decoder = Decoder()
+    try:
+        serve_requests(reader, writer, decoder.dispatch)
+    finally:
+        decoder.close()
+
+
+if __name__ == "__main__":
+    run_service(serve)

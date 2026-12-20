@@ -306,7 +306,7 @@ void registerTools(ToolRegistry& reg, std::shared_ptr<MediaToolsOptions> opts, T
         reg.registerTool(std::move(tool));
     };
     if (timed) add("transcribe_media", "Save a local recording as text with Whisper segment timings. Use before refining, analyzing or exporting.",
-                   {{"file_path", ToolParamType::STRING, true, "Audio file or audio in MP4/WebM, up to 100 MiB."},
+                   {{"file_path", ToolParamType::STRING, true, "Local audio or video. Long files and extra formats such as MKV and MOV need FFmpeg."},
                     {"language", ToolParamType::STRING, false, "Optional ISO language code."}});
     const ToolParameter path{"transcript_path", ToolParamType::STRING, true, "Transcript file with adjacent .timing.json."};
     if (opts->transcriptReply) {

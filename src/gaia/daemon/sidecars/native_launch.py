@@ -22,6 +22,7 @@ def helper_env() -> Dict[str, str]:
     host = frozen.core_executable if frozen.is_frozen() else sys.executable
     if host:
         env["GAIA_DATA_PYTHON"] = host
+        env["GAIA_MEDIA_PYTHON"] = host
         env["GAIA_MAIL_PYTHON"] = host
         env["GAIA_SKILL_PYTHON"] = host
     if sys.platform == "linux" and not frozen.is_frozen():

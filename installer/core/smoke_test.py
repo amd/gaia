@@ -461,6 +461,7 @@ def sample_value():
                 "analyze_data_file",
                 {"path": "sales.csv", "snapshot": table, "options": {}},
             ),
+            ("gaia.media_service", "next_audio", {}),
             ("gaia.mail_service", "unsupported_operation", {}),
             (
                 "gaia.skill_service",
@@ -499,6 +500,8 @@ def sample_value():
                 reply = json.loads(result.stdout)
                 if module == "gaia.data_service":
                     ok = reply["result"]["row_count"] == 1
+                elif module == "gaia.media_service":
+                    ok = "decode_audio" in reply["error"]["message"]
                 elif module == "gaia.skill_service":
                     ok = reply["result"] == {
                         "skill_tool": "sample-check/sample_value",

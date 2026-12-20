@@ -44,6 +44,7 @@
 #include "embedded_skills.h"
 #include "learning.h"
 #include "data_tool.h"
+#include "python_service.h"
 #include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
@@ -1324,6 +1325,21 @@ void GaiaAgent::registerTools() {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
         m.localTranscription = options_.localTranscription;
+        const auto decoder = getEnvVar("GAIA_MEDIA_PYTHON");
+        if (fs::u8path(decoder).is_absolute()) {
+            m.decodeAudio = [decoder](const std::string& path, uint64_t bytes) {
+                auto service = std::make_shared<PythonService>(decoder, "gaia.media_service");
+                return [service, path, bytes, first = true, done = false]() mutable -> std::string {
+                    if (done) return {};
+                    const json reply = first
+                        ? service->request("decode_audio", {{"path", path}, {"bytes", bytes}})
+                        : service->request("next_audio", json::object());
+                    first = false;
+                    done = reply.at("done").get<bool>();
+                    return MediaTools::base64Decode(reply.at("pcm").get<std::string>());
+                };
+            };
+        }
         m.enableImageTools = options_.imageTools;
         m.enableAudioGeneration = options_.audioGeneration;
         m.cancelled = [this] { return isCancelled(); };

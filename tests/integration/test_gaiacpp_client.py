@@ -39,6 +39,14 @@ _CALL_TIP = {
 
 _SCRIPT = [
     {
+        "when": "save the video transcript",
+        "tool_calls": [
+            {"name": "transcribe_media", "arguments": {"file_path": "clip.mkv"}}
+        ],
+        "then": "Transcribed.",
+        "echo_results": True,
+    },
+    {
         "when": "use installed sample",
         "tool_calls": [
             {"name": "load_skill", "arguments": {"name": "sample-ledger"}},
@@ -303,6 +311,8 @@ def model_server(tmp_path_factory):
                 "--model",
                 "kokoro-v1",
                 "--model",
+                "Whisper-Large-v3-Turbo",
+                "--model",
                 "fireworks.deepseek-v4p1-flash",
                 "--model",
                 MODEL,
@@ -509,6 +519,51 @@ def test_native_transcript_export_checks_approval_and_media_setting(pc, decision
             }
             & agent.get_tools_info().keys()
         )
+
+
+def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(
+    pc, service_python
+):
+    import shutil
+
+    work, common = pc
+    common["env"]["GAIA_MEDIA_PYTHON"] = service_python
+    common["args"].extend(["--transcribe-model", "Whisper-Large-v3-Turbo"])
+    ffmpeg = shutil.which("ffmpeg")
+    source = work / "clip.mkv"
+    if ffmpeg:
+        subprocess.run(
+            [
+                ffmpeg,
+                "-nostdin",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=400:sample_rate=16000:duration=302",
+                "-c:a",
+                "pcm_s16le",
+                str(source),
+            ],
+            timeout=30,
+            check=True,
+        )
+    else:
+        source.write_bytes(b"fixture")
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        turn = agent.ask("save the video transcript", timeout=120)
+    output = work / "clip.txt"
+    if ffmpeg:
+        assert output.is_file(), turn.answer
+        assert output.read_text().splitlines() == ["This is a test."] * 2
+        timing = json.loads((work / "clip.txt.timing.json").read_text())
+        assert timing["duration"] == pytest.approx(302, abs=0.01)
+        assert [s["start"] for s in timing["segments"]] == [0, 300]
+        assert timing["source"]["size"] == source.stat().st_size
+    else:
+        assert "Install FFmpeg" in turn.answer, turn.answer
+        assert not output.exists()
 
 
 def test_native_skill_tool_rechecks_installed_code_and_blocks_custom_media(

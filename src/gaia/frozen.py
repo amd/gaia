@@ -38,6 +38,7 @@ def dispatch(argv: Sequence[str]) -> Optional[int]:
     if len(argv) == 4 and tuple(argv[:3]) == ("-I", "-B", "-m"):
         if argv[3] not in {
             "gaia.data_service",
+            "gaia.media_service",
             "gaia.mail_service",
             "gaia.skill_service",
         }:

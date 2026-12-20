@@ -297,10 +297,21 @@ keep `talk.txt.timing.json` beside `talk.txt`.
 Refinement and analysis send the timed speech to the selected chat model
 in sections. This can include a cloud service. Check speaker labels and
 items that cross section boundaries. Export formats existing timings
-locally. The native recording tool accepts up to 100 MiB in formats
-supported by the speech endpoint. Download links and split longer files
-before transcription. Automatic voice separation is unavailable for new
-recordings. Existing speaker spans are used during refinement.
+locally. Automatic voice separation is unavailable for new recordings.
+Existing speaker spans are used during refinement.
+
+For WAV, MP3, M4A, MP4, Ogg, Opus, FLAC and WebM files up to 100 MiB,
+GAIA submits the recording directly to the configured speech endpoint.
+For larger recordings or containers such as MKV, MOV and AVI, install
+FFmpeg on PATH. GAIA decodes the first audio stream locally into five-minute
+chunks and submits them in sequence. Each timestamp includes the elapsed
+time of preceding chunks. Check words at the boundaries. A failed chunk
+stops the operation before GAIA saves the transcript.
+
+The SDK and desktop daemon pass the decoder interpreter automatically.
+For direct native launches, set `GAIA_MEDIA_PYTHON` to the absolute path
+of a Python interpreter with `amd-gaia` installed. Download online videos
+to the workspace first. The decoder accepts local recordings only.
 
 ### Reading connected mail
 

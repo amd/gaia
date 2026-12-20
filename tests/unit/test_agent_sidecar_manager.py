@@ -1197,6 +1197,7 @@ def _helper_environment():
         "GAIA_SKILL_PYTHON": sys.executable,
         "GAIA_MAIL_PYTHON": sys.executable,
         "GAIA_DATA_PYTHON": sys.executable,
+        "GAIA_MEDIA_PYTHON": sys.executable,
     }
     if sys.platform == "linux":
         env["GAIA_WORKSPACE_PYTHON"] = sys.executable

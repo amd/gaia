@@ -200,6 +200,37 @@ std::string audioMime(const std::string& ext) {
     return "";
 }
 
+// Normalize each Whisper window to the source clock. Silence is still elapsed audio.
+json transcribeChunks(const MediaToolsOptions& opts, const std::string& path, uint64_t bytes,
+                      const std::function<json(std::string)>& submit) {
+    auto next = opts.decodeAudio(path, bytes);
+    json segments = json::array();
+    uint64_t samples = 0;
+    for (;;) {
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcription cancelled");
+        const auto pcm = next();
+        if (pcm.empty()) break;
+        if (pcm.size() % 2 || pcm.size() > kMaxAudioBytes) throw std::runtime_error("Invalid decoded audio chunk");
+        const double offset = samples / 16000.0;
+        samples += pcm.size() / 2;
+        const double duration = samples / 16000.0 - offset;
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcription cancelled");
+        const json reply = submit(speech::wavHeader(static_cast<uint32_t>(pcm.size()), 16000) + pcm);
+        const auto& rows = reply.at("segments");
+        if (!rows.is_array()) throw std::runtime_error("Whisper returned no segment timings");
+        for (const auto& row : rows) {
+            const double start = row.at("start").get<double>(), end = row.at("end").get<double>();
+            if (start < 0 || end < start || start > duration || end > duration + 1)
+                throw std::runtime_error("Whisper returned invalid chunk timings");
+            json part = {{"start", offset + start}, {"end", offset + (std::min)(duration, end)},
+                         {"text", row.at("text")}};
+            if (row.contains("speaker")) part["speaker"] = row.at("speaker");
+            segments.push_back(std::move(part));
+        }
+    }
+    return {{"segments", std::move(segments)}, {"duration", samples / 16000.0}};
+}
+
 json mediaSettings(const fs::path& path) {
     std::error_code ec;
     if (path.empty() || !fs::is_regular_file(path, ec)) return json::object();
@@ -984,34 +1015,54 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
             }
             const auto refusal = credentialFileReason(path);
             if (!refusal.empty()) return {{"status", "error"}, {"error", refusal}};
-            const std::string mime = audioMime(lowerExt(path));
-            if (mime.empty()) {
-                return {{"status", "error"},
-                        {"error", "Not an audio file this tool reads (wav, mp3, m4a, ogg, flac, webm): " + path}};
+            const auto ext = lowerExt(path);
+            const std::string mime = audioMime(ext);
+            static const std::set<std::string> containers = {
+                ".mkv", ".mov", ".avi", ".wmv", ".wma", ".aac", ".mpeg", ".mpg", ".ts", ".aiff", ".aif", ".m4v"};
+            if (mime.empty() && (!segments || !containers.count(ext))) {
+                return {{"status", "error"}, {"error", "Not an audio file this tool reads: " + path}};
             }
             std::error_code ec;
-            const auto size = fs::file_size(fs::u8path(path), ec);
-            if (ec) return {{"status", "error"}, {"error", "Can't read " + path + ": " + ec.message()}};
-            if (size > kMaxAudioBytes) {
-                return {{"status", "error"}, {"error", path + " is over 100 MB; split it first."}};
+            const auto file = fs::canonical(fs::u8path(path), ec);
+            if (ec || !fs::is_regular_file(file, ec))
+                return {{"status", "error"}, {"error", "Can't read regular audio file: " + path}};
+            if (check && file != fs::u8path(path)) {
+                const auto denied = check(file.u8string());
+                if (!denied.empty()) return {{"status", "error"}, {"error", denied}};
             }
-            std::ifstream in(fs::u8path(path), std::ios::binary);
-            if (!in.is_open()) return {{"status", "error"}, {"error", "Can't open " + path + " for reading."}};
-            std::string data(static_cast<size_t>(size), '\0');
-            if (!in.read(data.data(), static_cast<std::streamsize>(size)) || in.peek() != std::ifstream::traits_type::eof())
-                return {{"status", "error"}, {"error", "Could not read a consistent audio snapshot"}};
-            std::vector<HttpMultipartPart> parts = {
-                {"file", std::move(data), fs::u8path(path).filename().u8string(), mime},
-                {"model", opts->transcribeModel, "", ""},
-                {"response_format", segments ? "verbose_json" : "json", "", ""}};
-            if (!a.value("language", "").empty()) parts.push_back({"language", a.value("language", ""), "", ""});
+            const auto denied = credentialFileReason(file.u8string());
+            if (!denied.empty()) return {{"status", "error"}, {"error", denied}};
+            const auto size = fs::file_size(file, ec);
+            if (ec) return {{"status", "error"}, {"error", "Can't read " + path + ": " + ec.message()}};
+            const bool decode = segments && (size > kMaxAudioBytes || mime.empty());
+            if (decode && !opts->decodeAudio)
+                return {{"status", "error"}, {"error", "Set GAIA_MEDIA_PYTHON to an installed GAIA interpreter and install FFmpeg for this recording."}};
+            if (!decode && size > kMaxAudioBytes)
+                return {{"status", "error"}, {"error", path + " is over 100 MB; use transcribe_media."}};
+            std::string data;
+            if (!decode) {
+                std::ifstream in(file, std::ios::binary);
+                if (!in.is_open()) return {{"status", "error"}, {"error", "Can't open " + path + " for reading."}};
+                data.resize(static_cast<size_t>(size));
+                if (!in.read(data.data(), static_cast<std::streamsize>(size)) || in.peek() != std::ifstream::traits_type::eof())
+                    return {{"status", "error"}, {"error", "Could not read a consistent audio snapshot"}};
+            }
             const MediaEndpoint ep = opts->audioEndpoint ? opts->audioEndpoint() : opts->chatEndpoint();
             try {
                 if (opts->localTranscription) requireSpeechModel(ep, opts->transcribeModel);
                 auto hold = opts->holdModel ? opts->holdModel(opts->transcribeModel) : nullptr;
                 if (opts->holdModel && !hold) throw std::runtime_error("Cancelled while waiting for transcription");
                 HttpClient http = clientFor(ep, 600);
-                const json r = parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
+                auto submit = [&](std::string bytes) {
+                    std::vector<HttpMultipartPart> parts = {
+                        {"file", std::move(bytes), decode ? "chunk.wav" : fs::u8path(path).filename().u8string(),
+                         decode ? "audio/wav" : mime},
+                        {"model", opts->transcribeModel, "", ""},
+                        {"response_format", segments ? "verbose_json" : "json", "", ""}};
+                    if (!a.value("language", "").empty()) parts.push_back({"language", a.value("language", ""), "", ""});
+                    return parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
+                };
+                const json r = decode ? transcribeChunks(*opts, file.u8string(), size, submit) : submit(std::move(data));
                 if (segments) return {{"status", "success"}, {"response", r}, {"bytes", size}};
                 return {{"status", "success"}, {"model", opts->transcribeModel},
                         {"text", r.at("text").get<std::string>()}};

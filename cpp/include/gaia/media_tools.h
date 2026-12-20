@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -57,6 +58,9 @@ struct GAIA_API MediaToolsOptions {
     std::function<std::string(const std::string&)> checkDocument;
     /// One plain chat-model reply, with tools disabled, for a listening script.
     std::function<std::string(const std::string&)> rewriteForListening;
+    /// Stream decoded 16 kHz mono signed 16-bit PCM. An empty chunk signals EOF.
+    using ReadAudio = std::function<std::string()>;
+    std::function<ReadAudio(const std::string&, uint64_t)> decodeAudio;
     /// System instructions and one untrusted transcript window. No tools.
     std::function<std::string(const std::string&, const std::string&)> transcriptReply;
 };

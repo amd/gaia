@@ -124,6 +124,68 @@ TEST(MediaToolsTest, MissingTranscriptIsNotReportedAsSuccess) {
     EXPECT_NE(result.dump().find("text"), std::string::npos);
 }
 
+TEST(MediaToolsTest, LongRecordingsUseDecodedWindowsAndPreserveSourceTimes) {
+    MediaServer server("", R"({"segments":[{"start":0.125,"end":0.75,"text":"Speech."}]})");
+    Dir d;
+    const auto source = d.path / "long.wav";
+    std::ofstream(source, std::ios::binary).put('a');
+    fs::resize_file(source, 101u * 1024 * 1024);
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int reads = 0;
+    opts.decodeAudio = [&](const std::string& path, uint64_t size) {
+        EXPECT_TRUE(fs::equivalent(fs::u8path(path), source));
+        EXPECT_EQ(size, fs::file_size(source));
+        return [&] { return ++reads <= 2 ? std::string(32000, '\0') : std::string(); };
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = reg.executeTool("transcribe_media", {{"file_path", source.u8string()}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(reads, 3);
+    EXPECT_EQ(server.lastFileSize, 32044u);
+    EXPECT_EQ(server.lastFileType, "audio/wav");
+    EXPECT_EQ(server.lastFileName, "chunk.wav");
+    std::ifstream timing(d.path / "long.txt.timing.json");
+    auto recorded = json::parse(timing);
+    EXPECT_EQ(recorded["duration"], 2);
+    EXPECT_EQ(recorded["segments"][1]["start"], 1.125);
+    EXPECT_EQ(recorded["segments"][1]["end"], 1.75);
+}
+
+TEST(MediaToolsTest, DecoderFailureAndWorkspaceRefusalDoNotPublishPartialTranscripts) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":0.75,"text":"Speech."}]})");
+    Dir d;
+    const auto source = d.path / "movie.mkv";
+    std::ofstream(source) << "recording";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int reads = 0;
+    bool denied = true;
+    opts.checkDocument = [&](const std::string&) { return denied ? "outside workspace" : ""; };
+    opts.decodeAudio = [&](const std::string&, uint64_t) {
+        return [&] {
+            if (++reads > 1) throw std::runtime_error("bad recording");
+            return std::string(32000, '\0');
+        };
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto run = [&] { return reg.executeTool("transcribe_media", {{"file_path", source.u8string()}}); };
+    EXPECT_EQ(run()["status"], "error");
+    EXPECT_EQ(reads, 0);
+    denied = false;
+    const auto failed = run();
+    EXPECT_NE(failed.dump().find("bad recording"), std::string::npos) << failed;
+    EXPECT_EQ(reads, 2);
+    EXPECT_FALSE(fs::exists(d.path / "movie.txt"));
+    EXPECT_FALSE(fs::exists(d.path / "movie.txt.timing.json"));
+}
+
 TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimestamps) {
     MediaServer server("", R"({"segments":[{"start":0.125,"end":2.5,"text":"First."},{"start":3601,"end":3603,"text":"Next."}]})");
     Dir d;
