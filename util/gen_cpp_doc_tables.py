@@ -155,6 +155,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "`0`",
         "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks",
     ),
+    "GAIA_BROWSER_PYTHON": EnvVar(
+        "-",
+        "Absolute interpreter with GAIA and Playwright for interactive chats without the desktop browser pane",
+    ),
     "GAIA_MEDIA_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA audio decoder for long recordings and videos",

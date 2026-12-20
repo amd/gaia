@@ -1193,12 +1193,16 @@ def _use_users_server(monkeypatch, url="http://10.0.0.5:13305", key="users-key")
 
 
 def _helper_environment():
+    from gaia.browser.driver import installed
+
     env = {
         "GAIA_SKILL_PYTHON": sys.executable,
         "GAIA_MAIL_PYTHON": sys.executable,
         "GAIA_DATA_PYTHON": sys.executable,
         "GAIA_MEDIA_PYTHON": sys.executable,
     }
+    if installed():
+        env["GAIA_BROWSER_PYTHON"] = sys.executable
     if sys.platform == "linux":
         env["GAIA_WORKSPACE_PYTHON"] = sys.executable
     return env

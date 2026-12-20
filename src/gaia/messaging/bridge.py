@@ -599,6 +599,7 @@ class AgentChannel:
                 "GAIA_AUTO_APPROVE_TOOLS",
                 "GAIA_HISTORY_FILE",
                 "GAIA_SESSION_KIND",
+                "GAIA_BROWSER_PYTHON",
                 "GAIA_SKILL_PYTHON",
                 "GAIA_MAIL_PYTHON",
                 "GAIA_ENGINEERING_PYTHON",

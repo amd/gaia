@@ -160,6 +160,56 @@ def test_clicking_a_ref_navigates(driver, page_url):
     assert after["url"].endswith("#arrived")
 
 
+@pytest.mark.parametrize(
+    "hint", ["password", "one-time-code", "current-password", "new-password"]
+)
+def test_credential_fields_require_human_input(driver, page_url, hint):
+    driver.goto(page_url)
+    driver._submit(
+        lambda: driver._page.evaluate(
+            """hint => {
+                const field = document.getElementById('nm');
+                if (hint === 'password') field.type = 'password';
+                else field.autocomplete = hint;
+            }""",
+            hint,
+        )
+    )
+    ref = next(
+        el["ref"] for el in driver.snapshot()["elements"] if el["name"] == "Full name"
+    )
+    with pytest.raises(BrowserError, match="browser_login"):
+        driver.type_text(ref, "must stay out")
+    assert driver._submit(lambda: driver._page.input_value("#nm")) == ""
+
+
+def test_native_browser_service_reads_and_closes_the_current_page(
+    page_url, monkeypatch
+):
+    from gaia import browser_service
+
+    # The fixture is a local file. Accept just this file in place of a public URL.
+    def fixture_site(url):
+        if url != page_url:
+            raise ValueError("Unexpected navigation outside the test page")
+        return "https://fixture.example"
+
+    monkeypatch.setattr(browser_service, "_validate", fixture_site)
+    host = browser_service.BrowserService()
+    try:
+        result = host.dispatch("browser_open", {"url": page_url})
+        assert "Full name" in result["page"]
+        assert "hunter2" not in str(result)
+        site = result["site"]
+        found = host.dispatch("browser_find", {"site": site, "text": "Full name"})
+        assert "Full name" in found["matches"]
+        assert "Full name" in host.dispatch("browser_snapshot", {"site": site})["page"]
+    finally:
+        host.close()
+    with pytest.raises(ValueError, match="browser_open"):
+        host.dispatch("browser_snapshot", {"site": site})
+
+
 def test_typing_fills_the_field(driver, page_url):
     snap = driver.goto(page_url)
     ref = _by_role(snap, "textbox")[0]["ref"]

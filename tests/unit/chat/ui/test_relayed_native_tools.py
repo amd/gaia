@@ -593,6 +593,9 @@ class TestEveryGaiacppToolHasWords:
             "git_show",
             "browser_open",
             "browser_snapshot",
+            "browser_find",
+            "browser_back",
+            "browser_sessions",
             "browser_wait_for_login",
         }
         unmarked = [

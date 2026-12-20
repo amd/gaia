@@ -119,6 +119,8 @@ var toolPhrases = map[string]toolPhrase{
 	"browser_click":                {Without: "Clicking in GAIA Browser"},
 	"browser_type":                 {Without: "Typing in GAIA Browser"},
 	"browser_upload":               {Without: "Uploading files in GAIA Browser"},
+	"browser_login":                {Without: "Waiting for you to sign in"},
+	"browser_sessions":             {Without: "Listing saved sign-ins"},
 	"browser_find":                 {With: "Searching the page for %s", Without: "Searching the page", Arg: "text"},
 	"browser_back":                 {Without: "Going back in GAIA Browser"},
 	"browser_tabs":                 {Without: "Checking GAIA Browser tabs"},

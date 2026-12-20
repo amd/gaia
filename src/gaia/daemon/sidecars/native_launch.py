@@ -25,6 +25,11 @@ def helper_env() -> Dict[str, str]:
         env["GAIA_MEDIA_PYTHON"] = host
         env["GAIA_MAIL_PYTHON"] = host
         env["GAIA_SKILL_PYTHON"] = host
+    if host and not frozen.is_frozen():
+        from gaia.browser.driver import installed
+
+        if installed():
+            env["GAIA_BROWSER_PYTHON"] = host
     if sys.platform == "linux" and not frozen.is_frozen():
         env["GAIA_WORKSPACE_PYTHON"] = sys.executable
     return env

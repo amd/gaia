@@ -198,6 +198,9 @@ public:
     void indexForUser(const std::string& path, bool watch);
 
     DocumentIndex* documents() { return docs_.get(); }
+    bool standaloneBrowserTool(const std::string& name) const {
+        return clearBrowser_ && name.rfind("browser_", 0) == 0;
+    }
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).
     bool browserPaneReachable() const;
@@ -320,6 +323,7 @@ public:
         if (clearImages_) clearImages_();
         if (clearScratchpad_) clearScratchpad_();
         if (clearEngineering_) clearEngineering_();
+        if (clearBrowser_) clearBrowser_();
         if (clearMail_) clearMail_();
         if (clearSkillPackages_) clearSkillPackages_();
     }
@@ -737,6 +741,7 @@ private:
     std::function<bool()> goalRunCheck_;
     std::function<void()> clearScratchpad_;
     std::function<void()> clearEngineering_;
+    std::function<void()> clearBrowser_;
     std::function<void()> clearMail_;
     std::function<void()> clearSkillPackages_;
     std::function<bool()> unattendedCheck_;

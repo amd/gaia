@@ -179,6 +179,23 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "list browser sign ins",
+        "tool_calls": [{"name": "browser_sessions", "arguments": {}}],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "open saved browser session",
+        "tool_calls": [
+            {
+                "name": "browser_open",
+                "arguments": {"url": "https://example.org/", "use_saved_login": True},
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "start cli browser sign in",
         "tool_calls": [
             {
@@ -811,6 +828,51 @@ def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
         after = agent.ask("inspect temporary tables", timeout=120)
         assert after.ok and "tables" in after.answer, after.answer
         assert "expenses" not in after.answer
+
+
+def test_native_browser_sessions_are_metadata_only_and_require_consent(
+    pc, service_python
+):
+    _, common = pc
+    common["args"] = ["--no-skills", "--full-access"]
+    common["env"]["GAIA_BROWSER_PYTHON"] = service_python
+    sessions = Path(common["env"]["HOME"]) / ".gaia" / "browser" / "sessions"
+    sessions.mkdir(parents=True)
+    (sessions / "fixture.json").write_text(
+        json.dumps(
+            {
+                "origin": "https://example.org",
+                "cookies": 2,
+                "saved_at": "2026-05-30T12:30:00+00:00",
+                "unknown": "never-return-this-field",
+            }
+        ),
+        encoding="utf8",
+    )
+    asked = []
+    decisions = iter(["deny", "allow", "deny"])
+
+    def confirm(event):
+        asked.append(event)
+        return next(decisions)
+
+    with Session(on_confirmation=confirm, **common) as agent:
+        assert (
+            "example.org" not in agent.ask("list browser sign ins", timeout=90).answer
+        )
+        agent.clear_history()
+        turn = agent.ask("list browser sign ins", timeout=90)
+        assert "https://example.org" in turn.answer, turn.answer
+        assert "never-return-this-field" not in str(turn.events)
+        agent.clear_history()
+        turn = agent.ask("open saved browser session", timeout=90)
+        assert len(asked) == 3, turn.events
+    assert [e["action"] for e in asked] == [
+        "browser_sessions",
+        "browser_sessions",
+        "browser_open",
+    ]
+    assert "saved sign-in" in asked[-1]["summary"]
 
 
 def test_cli_login_needs_a_person_even_in_full_access(pc):

@@ -373,6 +373,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "refine_transcript",
         "analyze_transcript",
         "export_transcript",
+        "browser_login",
         "browser_click",
         "browser_type",
         "browser_upload",

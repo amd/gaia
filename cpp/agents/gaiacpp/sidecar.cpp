@@ -426,6 +426,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"file_search", "file_search"}, {"list_files", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
         {"web_fetch", "browser"}, {"web_search", "browser"},
+        {"browser_login", "browser"}, {"browser_sessions", "browser"},
         {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
         {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
         {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
@@ -1321,7 +1322,9 @@ private:
         }
         // An MCP server chooses its tools' names: hidden characters are coded before a person reads one.
         const std::string shownTool = visible(tool, Shown::Name);
-        if (s.bypass.load() && !needsPersonToApprove(tool, args)) {
+        const bool standalone = s.agent && s.agent->standaloneBrowserTool(tool);
+        const bool personal = standalone || needsPersonToApprove(tool, args);
+        if (s.bypass.load() && !personal) {
             // As on the Python agent, the step says no one was asked; the UI words the action.
             if (run) {
                 run->push({{"type", "status"},
@@ -1345,7 +1348,7 @@ private:
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
         // The caller's yes covers a command GAIA can't check too; a folder outside is still asked for.
-        if (run->skipPermissions && tool != kPathAccessPrompt && !needsPersonToApprove(tool, args)) {
+        if (run->skipPermissions && tool != kPathAccessPrompt && !personal) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (run->unattended) {
@@ -1428,7 +1431,7 @@ private:
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || isDesktopTool(tool) ? approvalSummary(tool, args)
+                                    : pathAccess || standalone || isDesktopTool(tool) ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
@@ -1440,7 +1443,7 @@ private:
                    {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", args}};
-        if (needsPersonToApprove(tool, args)) ev["needs_person"] = true;
+        if (personal) ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
             ev["tool_label"] = shownTool;

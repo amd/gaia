@@ -152,6 +152,20 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
+    if (tool == "browser_login") return "Open " + one("url") + " for you to sign in and save the session encrypted?";
+    if (tool == "browser_sessions") return "Read sites and dates of saved browser sign-ins into this chat?";
+    if (tool == "browser_open" && args.contains("use_saved_login") && args["use_saved_login"] == true)
+        return "Open " + one("url") + " with your saved sign-in and read the page into this chat?";
+    if (tool == "browser_open") return "Open and read " + one("url") + "?";
+    if (tool.rfind("browser_", 0) == 0 && args.contains("site")) {
+        const auto site = one("site");
+        if (tool == "browser_type") return "Enter " + one("text") + " in " + one("ref") + " on " + site +
+            (args.contains("press_enter") && args["press_enter"] == true ? " and press Enter?" : "?");
+        if (tool == "browser_click") return "Click " + one("ref") + " on " + site + "?";
+        if (tool == "browser_find") return "Search " + site + " for " + one("text") + "?";
+        if (tool == "browser_back") return "Go back from " + site + " and read the previous page?";
+        return "Read the current page on " + site + "?";
+    }
     if (tool == "sign_in_cli")
         return "Sign in to GitHub CLI on this PC with repository and organization read access? "
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);

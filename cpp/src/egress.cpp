@@ -593,6 +593,7 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
         {"web_fetch", {FETCH, {"url"}}},
         {"download_file", {FETCH, {"url"}}},
         {"open_url", {FETCH, {"url"}}},
+        {"browser_login", {FETCH, {"url"}}},
         {"browser_open", {FETCH, {"url"}}},
         {"browser_type", {FORM, {"text"}}},
     };
@@ -617,6 +618,7 @@ std::string privateSource(const std::string& toolName) {
     static const std::map<std::string, std::string> sources = {
         {"analyze_data_file", "your spreadsheet"},
         {"run_skill_tool", "a skill tool"},
+        {"browser_sessions", "your saved sign-in sites"},
         {"bookmark", "your file bookmarks"},
         {"query_data", "your tables"},
         {"list_tables", "your table schemas"},

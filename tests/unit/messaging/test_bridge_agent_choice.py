@@ -83,6 +83,7 @@ def test_the_settings_the_daemon_passes_reach_the_bridges_gaiacpp(
     monkeypatch.setattr(
         native_launch, "external_key_env", lambda: {"LEMONADE_API_KEY": "k"}
     )
+    monkeypatch.setenv("GAIA_BROWSER_PYTHON", "/inherited")
     monkeypatch.setenv("GAIA_SKILL_PYTHON", "/inherited")
     monkeypatch.setattr(
         native_launch,
@@ -90,6 +91,7 @@ def test_the_settings_the_daemon_passes_reach_the_bridges_gaiacpp(
         lambda: {
             "GAIA_DATA_PYTHON": "/core",
             "GAIA_MEDIA_PYTHON": "/core",
+            "GAIA_BROWSER_PYTHON": "/private",
             "GAIA_SKILL_PYTHON": "/private",
             "GAIA_MAIL_PYTHON": "/private",
             "GAIA_ENGINEERING_PYTHON": "/private",
@@ -99,6 +101,7 @@ def test_the_settings_the_daemon_passes_reach_the_bridges_gaiacpp(
     argv, env, _ = started[0]
     assert env["GAIA_DATA_PYTHON"] == env["GAIA_MEDIA_PYTHON"] == "/core"
     assert not {
+        "GAIA_BROWSER_PYTHON",
         "GAIA_SKILL_PYTHON",
         "GAIA_MAIL_PYTHON",
         "GAIA_ENGINEERING_PYTHON",
