@@ -242,6 +242,9 @@ export function isPathAccessFollowUp(
 
 export function requiresFreshConsent(tool: string | undefined): boolean {
   return tool === 'read_clipboard'
+    || tool === 'capture_skill'
+    || tool === 'install_skill'
+    || tool === 'remove_skill'
     || tool === 'list_connected_mailboxes'
     || tool === 'check_mailbox_access'
     || tool === 'list_inbox'

@@ -311,6 +311,9 @@ def _kind_re() -> "re.Pattern":
 #: the Agent UI's ``requiresFreshConsent``, mirrored so no client can grant one.
 _FRESH_CONSENT_TOOLS = frozenset(
     {
+        "capture_skill",
+        "install_skill",
+        "remove_skill",
         "list_connected_mailboxes",
         "check_mailbox_access",
         "list_inbox",
@@ -329,7 +332,6 @@ _FRESH_CONSENT_TOOLS = frozenset(
         "start_gaia_fix",
         "open_engineering_app",
         "revoke_engineering_context",
-        "capture_skill",
         PATH_ACCESS_PROMPT_TOOL,
         PROJECT_TRUST_PROMPT_TOOL,
     }

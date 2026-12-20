@@ -254,6 +254,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_RESEND_REASONING` | gaiacpp | `1` under `-p` | `0` stops a `-p` run sending a reply's reasoning back within the turn |
 | `GAIA_SESSION_KIND` | gaiacpp | unset | Keeps a listing beside the history file so a host can show and reopen the `--stdio` session, when `--session-kind` is not passed |
 | `GAIA_SHELL_STATE` | library | - | Not a setting: a `ShellSession` never carries it from one command to the next |
+| `GAIA_SKILL_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA skill package service |
 | `GAIA_STEP_LOG` | gaiacpp | - | File that gets one JSON line per model call and tool call, as each finishes |
 | `GAIA_STREAMING` | library | off | `1` streams replies; the default for `AgentConfig::streaming` |
 | `GAIA_TAVILY_SEARCH_URL` | library | `https://api.tavily.com/search` | Endpoint `web_search` asks with `TAVILY_API_KEY` once DuckDuckGo turns a search away |

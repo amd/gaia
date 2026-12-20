@@ -46,6 +46,9 @@ logger = get_logger(__name__)
 ALWAYS_ASKED_TOOLS = frozenset(
     {
         # Fresh consent on every call: no grant or mode may answer it.
+        "capture_skill",
+        "install_skill",
+        "remove_skill",
         "list_connected_mailboxes",
         "check_mailbox_access",
         "list_inbox",

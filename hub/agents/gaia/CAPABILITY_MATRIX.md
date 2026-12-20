@@ -3,7 +3,7 @@
 
 ## Native tools
 
-The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **103** tools across configurations. **51** may request approval. The available set depends on the platform, model, permissions and integrations.
+The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **107** tools across configurations. **54** may request approval. The available set depends on the platform, model, permissions and integrations.
 
 Inspect the tools enabled in a fresh session with a local build.
 
@@ -13,13 +13,13 @@ python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /p
 
 The comparison below uses the full catalog. Shared names do not prove equivalent behavior. A missing name may reflect a renamed or combined tool.
 
-### Shared names (64)
+### Shared names (68)
 
-`analyze_data_file`, `analyze_image`, `app_help`, `browser_back`, `browser_click`, `browser_find`, `browser_open`, `browser_snapshot`, `browser_type`, `browser_upload`, `check_cli_setup`, `check_mailbox_access`, `clear_code_index`, `create_table`, `dictate_document`, `drop_table`, `forget`, `forget_everything`, `generate_image`, `generate_music`, `generate_sound_effect`, `get_generation_history`, `get_index_status`, `get_shell_state`, `get_system_info`, `get_thread`, `index_codebase`, `index_document`, `insert_data`, `install_cli`, `list_audio_generation_models`, `list_connected_mailboxes`, `list_files`, `list_inbox`, `list_indexed_documents`, `list_mail_folders`, `list_sd_models`, `list_skills`, `list_tables`, `list_waiting_on_you`, `list_windows`, `load_skill`, `notify_desktop`, `open_url`, `query_data`, `query_documents`, `read_clipboard`, `read_email`, `read_tool_output`, `recall`, `remember`, `reset_shell_session`, `search_email`, `search_past_conversations`, `search_tools`, `set_loop_state`, `skill_status`, `take_screenshot`, `text_to_speech`, `unload_skill`, `update_memory`, `update_plan`, `wait_for_condition`, `write_clipboard`
+`analyze_data_file`, `analyze_image`, `app_help`, `browser_back`, `browser_click`, `browser_find`, `browser_open`, `browser_snapshot`, `browser_type`, `browser_upload`, `capture_skill`, `check_cli_setup`, `check_mailbox_access`, `clear_code_index`, `create_table`, `dictate_document`, `drop_table`, `forget`, `forget_everything`, `generate_image`, `generate_music`, `generate_sound_effect`, `get_generation_history`, `get_index_status`, `get_shell_state`, `get_system_info`, `get_thread`, `index_codebase`, `index_document`, `insert_data`, `install_cli`, `install_skill`, `list_audio_generation_models`, `list_connected_mailboxes`, `list_files`, `list_inbox`, `list_indexed_documents`, `list_mail_folders`, `list_sd_models`, `list_skills`, `list_tables`, `list_waiting_on_you`, `list_windows`, `load_skill`, `notify_desktop`, `open_url`, `query_data`, `query_documents`, `read_clipboard`, `read_email`, `read_tool_output`, `recall`, `remember`, `remove_skill`, `reset_shell_session`, `search_email`, `search_past_conversations`, `search_skill_hub`, `search_tools`, `set_loop_state`, `skill_status`, `take_screenshot`, `text_to_speech`, `unload_skill`, `update_memory`, `update_plan`, `wait_for_condition`, `write_clipboard`
 
-### Python reference only (45)
+### Python reference only (41)
 
-`add_watch_directory`, `analyze_transcript`, `answer_question_about_image`, `bookmark`, `browse_directory`, `browser_login`, `browser_sessions`, `capture_skill`, `download_file`, `dump_document`, `edit_file`, `evaluate_retrieval`, `execute_python_file`, `export_transcript`, `fetch_page`, `fetch_webpage`, `file_info`, `find_files`, `get_file_info`, `index_directory`, `install_skill`, `list_recent_files`, `query_specific_file`, `rag_status`, `read_file`, `refine_transcript`, `remember_skill_lesson`, `remove_skill`, `request_user_input`, `run_python`, `run_shell_command`, `search_code_index`, `search_directory`, `search_documentation`, `search_file`, `search_file_content`, `search_indexed_chunks`, `search_skill_hub`, `search_web`, `sign_in_cli`, `sleep`, `summarize_document`, `transcribe_media`, `tree`, `write_file`
+`add_watch_directory`, `analyze_transcript`, `answer_question_about_image`, `bookmark`, `browse_directory`, `browser_login`, `browser_sessions`, `download_file`, `dump_document`, `edit_file`, `evaluate_retrieval`, `execute_python_file`, `export_transcript`, `fetch_page`, `fetch_webpage`, `file_info`, `find_files`, `get_file_info`, `index_directory`, `list_recent_files`, `query_specific_file`, `rag_status`, `read_file`, `refine_transcript`, `remember_skill_lesson`, `request_user_input`, `run_python`, `run_shell_command`, `search_code_index`, `search_directory`, `search_documentation`, `search_file`, `search_file_content`, `search_indexed_chunks`, `search_web`, `sign_in_cli`, `sleep`, `summarize_document`, `transcribe_media`, `tree`, `write_file`
 
 ### Native catalog only (39)
 

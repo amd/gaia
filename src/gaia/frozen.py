@@ -36,7 +36,11 @@ def dispatch(argv: Sequence[str]) -> Optional[int]:
     # Native PythonService uses isolated imports and disables bytecode.
     # PyInstaller already supplies a private, bundled module search path.
     if len(argv) == 4 and tuple(argv[:3]) == ("-I", "-B", "-m"):
-        if argv[3] not in {"gaia.data_service", "gaia.mail_service"}:
+        if argv[3] not in {
+            "gaia.data_service",
+            "gaia.mail_service",
+            "gaia.skill_service",
+        }:
             print("gaia: unsupported native service", file=sys.stderr)
             return 2
         argv = argv[2:]

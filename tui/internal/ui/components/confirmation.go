@@ -136,6 +136,7 @@ var confirmationRiskTiers = map[string]RiskTier{
 	"write_markdown_file": RiskWrite,
 	"replace_function":    RiskWrite,
 	"update_gaia_md":      RiskWrite,
+	"capture_skill":       RiskWrite,
 	"install_skill":       RiskWrite,
 	"remove_skill":        RiskWrite,
 	// Erases every memory and past conversation; nothing brings them back.
@@ -207,6 +208,7 @@ var actionTitles = map[string]string{
 	"edit_python_file":           "Edit this file?",
 	"replace_function":           "Edit this file?",
 	"update_gaia_md":             "Update GAIA.md?",
+	"capture_skill":              "Save this skill for future chats?",
 	"install_skill":              "Install this skill?",
 	"install_cli":                "Install this command line tool?",
 	"remove_skill":               "Remove this skill?",

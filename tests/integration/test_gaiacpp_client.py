@@ -21,7 +21,30 @@ from tests.integration.harness_contract.world import FAKE_SERVER, gaiacpp_binary
 MODEL = "Gemma-4-E4B-it-GGUF"
 NOTE = "client-note.txt"
 
+_SKILL = (
+    "---\nname: ledger-notes\ndescription: Summarize ledger notes.\n"
+    'version: "1.0.0"\n---\n\n# Notes\n\nReport each ledger entry.\n'
+)
+
 _SCRIPT = [
+    {
+        "when": "save the ledger procedure",
+        "tool_calls": [{"name": "capture_skill", "arguments": {"source": _SKILL}}],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "open the ledger procedure",
+        "tool_calls": [{"name": "load_skill", "arguments": {"name": "ledger-notes"}}],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "delete the ledger procedure",
+        "tool_calls": [{"name": "remove_skill", "arguments": {"name": "ledger-notes"}}],
+        "then": "Checked.",
+        "echo_results": True,
+    },
     {
         "when": "compute quarterly totals",
         "tool_calls": [
@@ -361,6 +384,50 @@ def test_a_session_reports_its_model_and_answers_two_turns(pc):
     assert first.ok and first.answer == "Hello from the scripted model."
     assert second.ok and second.answer == "Hello from the scripted model."
     assert first.events[-1]["type"] == "final"
+
+
+def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):
+    _, common = pc
+    common["env"]["GAIA_SKILL_PYTHON"] = service_python
+    common["args"] = ["--no-memory", "--no-web", "--full-access"]
+    saved = Path(common["env"]["GAIA_HOME"]) / "skills" / "ledger-notes" / "SKILL.md"
+    asked = []
+    decisions = iter(["deny", "allow", "deny", "allow"])
+
+    def approve(event):
+        asked.append(event)
+        return next(decisions)
+
+    with Session(on_confirmation=approve, **common) as agent:
+        tools = agent.get_tools_info()
+        assert not {"search_skill_hub", "install_skill"} & tools.keys()
+        assert tools["capture_skill"]["requires_confirmation"]
+        agent.ask("save the ledger procedure", timeout=120)
+        assert not saved.exists() and len(asked) == 1
+        assert "ledger-notes" in asked[0]["summary"]
+        agent.clear_history()
+        turn = agent.ask("save the ledger procedure", timeout=120)
+        assert saved.is_file(), turn.answer
+        agent.clear_history()
+        loaded = agent.ask("open the ledger procedure", timeout=120)
+        assert "Report each ledger entry" in loaded.answer, loaded.answer
+        agent.clear_history()
+        agent.ask("delete the ledger procedure", timeout=120)
+        assert saved.exists() and len(asked) == 3
+        agent.clear_history()
+        removed = agent.ask("delete the ledger procedure", timeout=120)
+        assert not saved.exists(), removed.answer
+        assert len(asked) == 4 and not any(e.get("always_scope") for e in asked)
+
+    common["args"] = ["--no-memory"]
+    with Session(**common) as agent:
+        assert {"search_skill_hub", "install_skill"} <= agent.get_tools_info().keys()
+    common["args"].append("--no-skills")
+    with Session(**common) as agent:
+        assert (
+            not {"capture_skill", "install_skill", "remove_skill", "search_skill_hub"}
+            & agent.get_tools_info().keys()
+        )
 
 
 def test_native_workbook_analysis_uses_selected_sheet_and_workspace(pc, service_python):

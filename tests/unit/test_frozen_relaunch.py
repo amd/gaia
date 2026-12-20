@@ -66,7 +66,9 @@ def test_a_module_exit_status_reaches_the_caller(monkeypatch):
     assert exc.value.code == 3
 
 
-@pytest.mark.parametrize("module", ["gaia.data_service", "gaia.mail_service"])
+@pytest.mark.parametrize(
+    "module", ["gaia.data_service", "gaia.mail_service", "gaia.skill_service"]
+)
 def test_core_dispatches_only_supported_native_services(monkeypatch, module):
     calls = []
     monkeypatch.setattr(sys, "argv", ["gaia"])
@@ -87,7 +89,9 @@ def test_only_core_bundle_advertises_native_service_host(monkeypatch):
     monkeypatch.setattr(frozen, "core_executable", None)
     assert "GAIA_DATA_PYTHON" not in helper_env()
     assert "GAIA_MAIL_PYTHON" not in helper_env()
+    assert "GAIA_SKILL_PYTHON" not in helper_env()
     monkeypatch.setattr(frozen, "core_executable", sys.executable)
     assert helper_env()["GAIA_DATA_PYTHON"] == sys.executable
     assert helper_env()["GAIA_MAIL_PYTHON"] == sys.executable
+    assert helper_env()["GAIA_SKILL_PYTHON"] == sys.executable
     assert "GAIA_WORKSPACE_PYTHON" not in helper_env()

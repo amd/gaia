@@ -441,6 +441,7 @@ class Smoke:
                 {"path": "sales.csv", "snapshot": table, "options": {}},
             ),
             ("gaia.mail_service", "unsupported_operation", {}),
+            ("gaia.skill_service", "unsupported_operation", {}),
         )
         for module, method, params in checks:
             request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
@@ -460,6 +461,11 @@ class Smoke:
                 reply = json.loads(result.stdout)
                 if module == "gaia.data_service":
                     ok = reply["result"]["row_count"] == 1
+                elif module == "gaia.skill_service":
+                    ok = (
+                        "Unsupported skill package operation"
+                        in reply["error"]["message"]
+                    )
                 else:
                     ok = "only supports reading mail" in reply["error"]["message"]
             except (ValueError, TypeError, KeyError):

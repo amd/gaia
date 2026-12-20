@@ -174,6 +174,13 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
         return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
     }
+    if (tool == "capture_skill")
+        return "Save a skill for future chats. Its instructions can influence later answers. Name: " +
+               one("name") + "\nSource:\n" + shownBlock(argOf(args, "source"));
+    if (tool == "install_skill")
+        return "Install this Hub skill for future chats: " + one("name") + " " + one("version");
+    if (tool == "remove_skill")
+        return "Permanently delete the installed skill and its files: " + one("name");
     if (tool == "open_url") return one("url");
     if (tool == "web_search") return one("query");
     if (tool.rfind("git_", 0) == 0) {
@@ -311,6 +318,10 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
+    if (tool == "search_skill_hub") return "Searching the skill catalog";
+    if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
+    if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
+    if (tool == "capture_skill") return "Saving a skill";
     if (tool == "skill_status") return "Checking which skills are active";
     if (tool == "unload_skill") return "Closing the " + argOf(args, "name") + " skill";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";

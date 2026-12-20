@@ -130,13 +130,27 @@ schema, permission check or result format.
 | Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Chat uses keyword search. Folder watches, retrieval evaluation and complete document exports need separate validation. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Check model availability and file support. Transcript refinement, analysis and export have no dedicated native tools. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session. Use `analyze_data_file` for workbook totals, spending and trends. |
-| Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Use the terminal or Agent UI for installation. Skill capture and lesson authoring have no dedicated native tools. |
+| Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills with approval. Direct lesson authoring still needs migration. |
 
 Browser login and session management, interactive questions, bookmarks,
 CLI sign-in and timers also need workflow tests before migrating scripts
 that depend on those Python tools.
 
 ### Managing skills
+
+Interactive chats can search the Hub with `search_skill_hub`. Ask to install
+a named Hub skill, save pasted SKILL.md text, capture a local folder, ZIP or
+URL, or remove a user-installed skill. Review each action carefully. Removal
+deletes the installed files. Unpin a session skill before removing it.
+
+The shared package service checks Hub downloads and audits captured skills.
+Check the result for warnings. The native agent can use instructions on the
+next turn. It does not register Python tools bundled with a skill. A skill of
+the same name shipped with the agent takes precedence.
+
+The desktop core and Python launchers supply the service. For direct launches
+set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
+Turning off web access disables Hub lookup, installation and URL capture.
 
 The model can call `skill_status` to see the estimated prompt cost of pinned
 skills and the catalog. Skills opened in chat appear separately because

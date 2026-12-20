@@ -429,7 +429,8 @@ std::string toolCategory(const ToolInfo& t) {
         {"list_audio_generation_models", "audio"}, {"text_to_speech", "audio"}, {"dictate_document", "audio"},
         {"generate_music", "audio"}, {"generate_sound_effect", "audio"},
         {"get_generation_history", "sd"}, {"transcribe_audio", "audio"},
-        {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"skill_status", "skills"}, {"load_skill", "skills"}, {"unload_skill", "skills"},
+        {"take_screenshot", "screenshot"}, {"search_skill_hub", "skills"}, {"install_skill", "skills"},
+        {"capture_skill", "skills"}, {"remove_skill", "skills"}, {"list_skills", "skills"}, {"skill_status", "skills"}, {"load_skill", "skills"}, {"unload_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
         {"pause_automation", "automations"}, {"resume_automation", "automations"},
         {"remove_automation", "automations"}};

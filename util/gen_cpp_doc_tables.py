@@ -159,6 +159,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Absolute Python interpreter with the installed GAIA tabular analysis service",
     ),
+    "GAIA_SKILL_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA skill package service",
+    ),
     "GAIA_MAIL_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA read-only mailbox service",

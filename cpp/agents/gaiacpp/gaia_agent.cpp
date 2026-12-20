@@ -817,6 +817,14 @@ void GaiaAgent::registerTools() {
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
+    if (skills_ && options_.skills && options_.desktop && !options_.unattended) {
+        clearSkillPackages_ = registerSkillPackages(toolRegistry(), *skills_, !options_.webOff, [this] {
+            if (unattendedCheck_ && unattendedCheck_())
+                throw std::runtime_error("Skill management requires an interactive chat");
+            const bool online = !options_.webOff && !(options_.internetOff && options_.internetOff->load());
+            return json{{"cwd", workingFolder()}, {"online", online}};
+        });
+    }
     registerDataTool(toolRegistry(), ws);
     clearScratchpad_ = registerScratchpadTools(toolRegistry());
     if (options_.desktop && !options_.unattended && !options_.webOff) {
@@ -887,6 +895,10 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
+            unattendedCheck_ && unattendedCheck_()) {
+            return json{{"status", "error"}, {"error", "Skill management requires an interactive chat"}};
+        }
         if (isMailRead(tool.name) && ((options_.internetOff && options_.internetOff->load()) ||
                                       (unattendedCheck_ && unattendedCheck_()))) {
             return json{{"status", "error"}, {"error", "Mailbox access is disabled for this turn"}};
@@ -1300,6 +1312,7 @@ void GaiaAgent::registerTools() {
     {
         static const std::set<std::string> kCritical = {
             "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
+            "search_skill_hub", "install_skill", "capture_skill", "remove_skill",
             "search_tools", "call_tool", "list_skills", "skill_status", "load_skill", "unload_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch",
