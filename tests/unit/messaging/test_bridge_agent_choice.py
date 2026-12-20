@@ -22,6 +22,9 @@ def gaiacpp_chosen(monkeypatch):
     monkeypatch.setattr(fetch, "verified_native_flagship", lambda: GAIACPP)
     monkeypatch.setattr(native_launch, "settings_flags", lambda binary: ([], ()))
     monkeypatch.setattr(native_launch, "external_key_env", lambda: {})
+    monkeypatch.setattr(
+        native_launch, "helper_env", lambda: {"GAIA_DATA_PYTHON": "/core"}
+    )
 
 
 @pytest.fixture
@@ -56,6 +59,7 @@ def test_gaiacpp_is_started_when_it_is_the_chosen_agent(gaiacpp_chosen, started)
     assert argv == [str(GAIACPP), "--stdio", "--model", "m1"]
     assert env == {
         "PATH": "/x",
+        "GAIA_DATA_PYTHON": "/core",
         "GAIA_AGENT_SURFACE": "messaging",
     }
     assert servers_before == 1, "gaiacpp does not start the model server itself"
@@ -79,8 +83,26 @@ def test_the_settings_the_daemon_passes_reach_the_bridges_gaiacpp(
     monkeypatch.setattr(
         native_launch, "external_key_env", lambda: {"LEMONADE_API_KEY": "k"}
     )
+    monkeypatch.setenv("GAIA_SKILL_PYTHON", "/inherited")
+    monkeypatch.setattr(
+        native_launch,
+        "helper_env",
+        lambda: {
+            "GAIA_DATA_PYTHON": "/core",
+            "GAIA_MEDIA_PYTHON": "/core",
+            "GAIA_SKILL_PYTHON": "/private",
+            "GAIA_MAIL_PYTHON": "/private",
+            "GAIA_ENGINEERING_PYTHON": "/private",
+        },
+    )
     _channel()._default_spawn()
     argv, env, _ = started[0]
+    assert env["GAIA_DATA_PYTHON"] == env["GAIA_MEDIA_PYTHON"] == "/core"
+    assert not {
+        "GAIA_SKILL_PYTHON",
+        "GAIA_MAIL_PYTHON",
+        "GAIA_ENGINEERING_PYTHON",
+    }.intersection(env)
     assert argv == [str(GAIACPP), "--stdio", "--no-web"]
     assert env["LEMONADE_API_KEY"] == "k"
 
@@ -117,7 +139,7 @@ def test_a_launcher_name_never_falls_back_to_path(name, gaiacpp_chosen, started)
     )._default_spawn()
     argv, env, _ = started[0]
     assert argv == [str(GAIACPP), "--stdio"]
-    assert env == {"GAIA_AGENT_SURFACE": "messaging"}
+    assert env == {"GAIA_AGENT_SURFACE": "messaging", "GAIA_DATA_PYTHON": "/core"}
 
 
 def test_a_command_of_the_users_own_is_run_as_given(gaiacpp_chosen, started):

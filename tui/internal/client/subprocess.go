@@ -97,9 +97,7 @@ func withoutModelServerEnv(inherited []string) []string {
 }
 
 // nativeEnv is the environment for gaiacpp: inherited, minus nativeEnvOwned,
-// plus the model server's address and its key when it has one. The Python
-// agent reads GAIA's saved choice and its own server's key by itself; gaiacpp
-// reads only its environment.
+// plus the model server's address and its key when it has one.
 func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
 	url := lemonade.ResolveBaseURL("")
 	key, err := lemonade.APIKeyFor(ctx, url)
@@ -420,8 +418,7 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 		group.close()
 		return turnState{}, err
 	}
-	// Resolve once for the child so provider setup and Python use the same
-	// endpoint.
+	// Resolve once so provider setup and the native engine use the same endpoint.
 	if directClaude {
 		cmd.Env = withoutModelServerEnv(os.Environ())
 	} else if s.native {
@@ -459,6 +456,11 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 	// 1MB buffer for large tool outputs
 	scanner.Buffer(make([]byte, 0, 1024*1024), 1024*1024)
 
+	if s.native {
+		if self, err := os.Executable(); err == nil {
+			cmd.Env = withBundledHelpers(cmd.Env, self)
+		}
+	}
 	if err := cmd.Start(); err != nil {
 		group.close()
 		return turnState{}, fmt.Errorf("failed to start agent %q: %w", s.path, err)

@@ -247,7 +247,21 @@ def _gaiacpp_env() -> Dict[str, str]:
     from gaia.llm.lemonade_choice import LemonadeChoiceError
 
     try:
-        return native_launch.external_key_env()
+        # Messaging has no desktop approvals. Only pass the workspace data,
+        # local decoder and workspace isolation helpers to this surface.
+        helpers = native_launch.helper_env()
+        return {
+            **{
+                k: helpers[k]
+                for k in (
+                    "GAIA_DATA_PYTHON",
+                    "GAIA_MEDIA_PYTHON",
+                    "GAIA_WORKSPACE_PYTHON",
+                )
+                if k in helpers
+            },
+            **native_launch.external_key_env(),
+        }
     except LemonadeChoiceError as e:
         raise AgentChannelError(f"The GAIA agent could not be started: {e}") from e
 
@@ -585,6 +599,9 @@ class AgentChannel:
                 "GAIA_AUTO_APPROVE_TOOLS",
                 "GAIA_HISTORY_FILE",
                 "GAIA_SESSION_KIND",
+                "GAIA_SKILL_PYTHON",
+                "GAIA_MAIL_PYTHON",
+                "GAIA_ENGINEERING_PYTHON",
             ):
                 env.pop(key, None)
             env.update(_gaiacpp_env())

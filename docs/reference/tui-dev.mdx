@@ -118,6 +118,14 @@ The terminal starts it as a child with canonical events enabled.
 The [TUI guide](/guides/tui) covers `/skills`, `/sessions` and model selection.
 Setup actions such as installing Lemonade still use the Python `gaia` CLI.
 
+The installed terminal passes the bundled core to `gaiacpp` for spreadsheet,
+mail, decoder and skill tools. On Windows the core sits beside `gaia-cli.exe`.
+On Linux and macOS it lives in `lib/gaia` under the install prefix. For a
+standalone development build, set `GAIA_DATA_PYTHON`, `GAIA_MAIL_PYTHON`,
+`GAIA_MEDIA_PYTHON` and `GAIA_SKILL_PYTHON` to the absolute path of a trusted
+interpreter with `amd-gaia` installed. Explicit settings take precedence.
+See [native tool requirements](/reference/harnesses).
+
 `gaia-cli chat --subprocess "gaiacpp --stdio …"` also reads the canonical
 events; without `--stdio` it is refused, because `gaiacpp` would open its own
 prompt on the pipe.
