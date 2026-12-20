@@ -73,6 +73,7 @@ TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
     MediaTools::registerAll(reg, MediaToolsOptions{});
     EXPECT_FALSE(reg.hasTool("transcribe_audio"));
     EXPECT_FALSE(reg.hasTool("generate_image"));
+    EXPECT_FALSE(reg.hasTool("get_generation_history"));
 }
 
 TEST(MediaToolsTest, TranscribeUploadsTheFileAsMultipart) {
@@ -305,7 +306,8 @@ TEST(MediaToolsTest, GenerateImageReadsConfigDefaultsSavesPngAndSupportsOverride
     MediaToolsOptions o;
     o.enableImageTools = true;
     o.chatEndpoint = [&s] { return MediaEndpoint{s.url(), "lemon-secret"}; };
-    MediaTools::registerAll(reg, o);
+    std::function<void()> clearImages;
+    MediaTools::registerAll(reg, o, clearImages);
     ASSERT_TRUE(reg.hasTool("generate_image"));
     ASSERT_TRUE(reg.hasTool("list_sd_models"));
 
@@ -338,6 +340,26 @@ TEST(MediaToolsTest, GenerateImageReadsConfigDefaultsSavesPngAndSupportsOverride
     EXPECT_EQ(s.lastRequest["size"], "768x768");
     EXPECT_EQ(s.lastRequest["steps"], 6);
     EXPECT_EQ(s.lastRequest["seed"], 42);
+
+    EXPECT_EQ(reg.executeTool("generate_image", json{{"prompt", ""}})["status"], "error");
+    const auto all = reg.executeTool("get_generation_history", json::object());
+    EXPECT_EQ(all.at("total_generations"), 2);
+    EXPECT_EQ(all.at("showing"), 2);
+    EXPECT_EQ(all.at("generations").at(0).at("image_path"), saved);
+    const auto last = reg.executeTool("get_generation_history", json{{"limit", 1}});
+    EXPECT_EQ(last.at("total_generations"), 2);
+    EXPECT_EQ(last.at("showing"), 1);
+    EXPECT_EQ(last.at("generations").at(0).at("seed"), 42);
+    EXPECT_TRUE(last.at("generations").at(0).contains("created_at"));
+    EXPECT_TRUE(reg.executeTool("get_generation_history", json{{"limit", -1}}).contains("error"));
+
+    ToolRegistry other;
+    MediaTools::registerAll(other, o);
+    EXPECT_EQ(other.executeTool("get_generation_history", json::object())["total_generations"], 0);
+    ASSERT_TRUE(clearImages);
+    clearImages();
+    EXPECT_EQ(reg.executeTool("get_generation_history", json::object())["total_generations"], 0);
+    EXPECT_TRUE(fs::is_regular_file(savedPath));
 }
 
 TEST(MediaToolsTest, GenerateImageFailsLoudlyOnMissingModelHttpErrorsBadBase64AndTraversal) {

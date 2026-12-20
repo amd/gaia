@@ -14,6 +14,7 @@
 #include <fstream>
 #include <iomanip>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <sstream>
@@ -124,7 +125,7 @@ std::string shortBytesHashHex(const std::string& data) {
     return os.str();
 }
 
-std::string timestampTag() {
+std::string timestampTag(bool iso = false) {
     const std::time_t now = std::time(nullptr);
     std::tm tmBuf{};
 #ifdef _WIN32
@@ -133,7 +134,7 @@ std::string timestampTag() {
     localtime_r(&now, &tmBuf);
 #endif
     char buf[32];
-    std::strftime(buf, sizeof(buf), "%Y%m%d_%H%M%S", &tmBuf);
+    std::strftime(buf, sizeof(buf), iso ? "%Y-%m-%dT%H:%M:%S" : "%Y%m%d_%H%M%S", &tmBuf);
     return buf;
 }
 
@@ -363,6 +364,12 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
 }
 
 void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) {
+    std::function<void()> clearImages;
+    registerAll(registry, std::move(options), clearImages);
+}
+
+void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, std::function<void()>& clearImages) {
+    clearImages = {};
     auto opts = std::make_shared<MediaToolsOptions>(std::move(options));
 
     if (!opts->transcribeModel.empty()) {
@@ -480,6 +487,33 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
         };
         registry.registerTool(std::move(listTool));
 
+        // Each registry owns its results. Never enumerate the shared image cache.
+        struct ImageHistory {
+            std::mutex mutex;
+            std::vector<json> records;
+        };
+        auto history = std::make_shared<ImageHistory>();
+        clearImages = [history] {
+            std::lock_guard<std::mutex> lock(history->mutex);
+            history->records.clear();
+        };
+        ToolInfo recent;
+        recent.name = "get_generation_history";
+        recent.description = "Get recent successful image generations in this session, oldest first.";
+        recent.parameters = {{"limit", ToolParamType::INTEGER, false, "Number of recent images (default 10)."}};
+        recent.policy = ToolPolicy::ALLOW;
+        recent.callback = [history](const json& a) -> json {
+            const json limit = a.contains("limit") ? a.at("limit") : json(10);
+            if (!limit.is_number_integer() || limit < 1)
+                return {{"status", "error"}, {"error", "limit must be a positive integer."}};
+            std::lock_guard<std::mutex> lock(history->mutex);
+            const auto& records = history->records;
+            const auto count = std::min(records.size(), limit.get<std::size_t>());
+            return {{"total_generations", records.size()}, {"showing", count},
+                    {"generations", std::vector<json>(records.end() - count, records.end())}};
+        };
+        registry.registerTool(std::move(recent));
+
         ToolInfo g;
         g.name = "generate_image";
         g.description =
@@ -506,7 +540,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
             return a.contains("output_path") && a["output_path"].is_string() &&
                    !trim(a["output_path"].get<std::string>()).empty();
         };
-        g.callback = [opts, readSavedSettings](const json& a) -> json {
+        g.callback = [opts, readSavedSettings, history](const json& a) -> json {
             const std::string prompt = trim(a.value("prompt", ""));
             if (prompt.empty()) {
                 return {{"status", "error"}, {"error", "prompt must not be empty."}};
@@ -751,6 +785,10 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) 
                 if (!size.empty()) result["size"] = size;
                 if (steps.has_value()) result["steps"] = *steps;
                 if (seed.has_value()) result["seed"] = *seed;
+                json record = result;
+                record["created_at"] = timestampTag(true);
+                std::lock_guard<std::mutex> lock(history->mutex);
+                history->records.push_back(std::move(record));
                 return result;
             } catch (const HttpError& e) {
                 return {{"status", "error"}, {"error", formatImageHttpError(model, ep, e, serverMessage(e))}};

@@ -1209,7 +1209,7 @@ void GaiaAgent::registerTools() {
             };
         }
         if (ws) m.checkPath = [ws](const std::string& p) { return ws->checkPath(p); };
-        MediaTools::registerAll(toolRegistry(), std::move(m));
+        MediaTools::registerAll(toolRegistry(), std::move(m), clearImages_);
         if (options_.screenshots) {
             toolRegistry().registerTool(MediaTools::screenshotTool(
                 ws ? std::function<std::string(const std::string&)>(
@@ -2380,7 +2380,8 @@ void GaiaAgent::onTurnStart() {
     gated.insert({"recall", "search_past_conversations", "remember", "update_memory", "forget", "forget_everything"});
     for (const auto& name : gated) {
         bool on = !(compact && std::find(withheld.begin(), withheld.end(), name) != withheld.end());
-        if ((name == "generate_image" || name == "list_sd_models") && !options_.imageModel.empty()) on = true;
+        if ((name == "generate_image" || name == "list_sd_models" || name == "get_generation_history") &&
+            !options_.imageModel.empty()) on = true;
         if (name == "recall" || name == "search_past_conversations") on = on && !memOff;
         if (name == "remember" || name == "update_memory" || name == "forget" || name == "forget_everything")
             on = on && !memOff && !memPrivate;

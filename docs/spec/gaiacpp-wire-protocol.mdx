@@ -99,7 +99,7 @@ One message per line on stdin, `
 | Line | Read as |
 |---|---|
 | `{"gaia_query": "text"}` | A query. Use this form for a multi-line question |
-| `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Writes nothing to stdout, except the two event controls, which answer with a `status` |
+| `{"gaia_control": "<verb>", …}` | A [control](#controls). Read on its own thread, so it acts while a turn runs. Event, skill and tool catalog controls answer with a `status` |
 | A line starting with `{` that isn't valid JSON, or nests more than 256 levels deep | Answered with an `error` event in turn order, never sent to the model or applied as a control |
 | Anything else | A query, taken as written |
 
@@ -112,7 +112,9 @@ One message per line on stdin, `
 | `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts, `install_cli` and shell commands GAIA can't check still ask |
 | `accept_edits` | `enabled` (boolean) | File writes and edits inside the working folder run without asking |
 | `workspace` | `enabled` (boolean) | The Python agent's workspace mode. gaiacpp doesn't have it yet: nothing changes and gated tools still ask; turning it on is logged. The TUI never sends it to gaiacpp |
-| `clear_history` | | Forgets the conversation and its "always" answers after the running turn. Emits nothing |
+| `list_tools` | | When startup advertises `tool_catalog`, replies in turn order with `tools_info` keyed by enabled tool name. Includes unlisted tools. The confirmation flag describes the static policy. Actual approval depends on the arguments and session |
+| `load_skill`, `unload_skill` | `name` | When startup advertises `skill_controls`, replies in turn order with `skill` and either `loaded` (boolean) or `skill_error` |
+| `clear_history` | | Forgets the conversation, image generation history and "always" answers after the running turn. Emits nothing |
 | `post_event` (experimental) | `source`, `payload` | Hands the agent an event from outside the conversation. Answered with one `status` whose `event_inbox` is `queued` or `refused` |
 | `load_skill`, `unload_skill` | `name` | Available when the opening status includes `skill_controls: true`. Serialized between turns. The reply is a status with `skill` and either `loaded` (boolean) or `skill_error`. |
 | `process_events` (experimental) | | Runs a turn on the waiting events, ending in one `final` or `error` like a query; or answers one `status` with `event_inbox` `empty` or `busy` and starts nothing |

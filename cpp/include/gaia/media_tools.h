@@ -32,7 +32,7 @@ struct GAIA_API ImageSettings {
 struct GAIA_API MediaToolsOptions {
     std::string transcribeModel;  // empty: no transcribe_audio
     std::string imageModel;       // explicit override (e.g. --image-model); also enables image tools
-    bool enableImageTools = false;  // register generate_image and list_sd_models
+    bool enableImageTools = false;  // register image generation, history and model discovery
     /// Read saved image settings fresh per call (default: GAIA's config.json).
     std::function<ImageSettings()> imageSettings;
     /// Default folder for generated images when output_path is omitted
@@ -50,6 +50,9 @@ struct GAIA_API MediaToolsOptions {
 class GAIA_API MediaTools {
 public:
     static void registerAll(ToolRegistry& registry, MediaToolsOptions options);
+
+    /// Return a host-only reset hook for sessions that support clearing conversation history.
+    static void registerAll(ToolRegistry& registry, MediaToolsOptions options, std::function<void()>& clearImages);
 
     /// Read image_model, image_size, image_steps from GAIA's config.json
     /// (GAIA_CONFIG_FILE -> GAIA_CONFIG_DIR -> GAIA_HOME -> ~/.gaia).

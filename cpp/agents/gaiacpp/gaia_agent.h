@@ -307,6 +307,11 @@ protected:
     UsageStats sideUsage() const override;
 
 public:
+    void clearSessionHistory() {
+        clearHistory();
+        if (clearImages_) clearImages_();
+    }
+
     /// Split a `/research` or `/research-report` turn into `{notes, topic}`,
     /// where `notes` are leading bracketed app notes (e.g. working folder).
     /// Returns nullopt for ordinary messages.
@@ -711,6 +716,7 @@ private:
     json runBrowserBrowse(const json& args);
     std::shared_ptr<Workspace> workspace_;  // null with full access
     std::string scratchDir_;                // private 0700 scratch dir in temp, when active and allowed
+    std::function<void()> clearImages_;
     std::shared_ptr<WebPageCache> webPages_ = std::make_shared<WebPageCache>();  // cleared each turn
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool(const std::string& path)> openGrantedPath_;

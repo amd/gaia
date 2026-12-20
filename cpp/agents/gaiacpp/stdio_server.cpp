@@ -807,7 +807,7 @@ json StdioServer::memoryDump() {
 
 // A fresh conversation starts with nothing pre-approved: the "always" answers went with the old one.
 void StdioServer::clearConversation() {
-    agent_.clearHistory();
+    agent_.clearSessionHistory();
     grants_->clearAll();
     if (transcript_) transcript_->clear();
     listing([](SessionIndex& index) { index.cleared(); });

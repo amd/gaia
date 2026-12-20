@@ -264,7 +264,7 @@ const std::vector<std::string>& compactWithheldTools() {
         // to be honoured, and forget + remember covers a correction.
         "update_memory",
         "env_inspect",                                    // the prompt names the shell and Python
-        "generate_image", "list_sd_models",               // mirrors Python COMPACT image_generation=False
+        "generate_image", "list_sd_models", "get_generation_history",  // mirrors Python COMPACT image_generation=False
     };
     return kWithheld;
 }
