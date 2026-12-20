@@ -59,7 +59,9 @@ class _Started(list):
 
     code = 0
 
-    def popen(self, argv):
+    def popen(self, argv, *, env):
+        for service in ("DATA", "MEDIA", "MAIL", "SKILL"):
+            assert env[f"GAIA_{service}_PYTHON"] == sys.executable
         self.append(argv)
         return _Proc(self.code)
 
@@ -554,7 +556,7 @@ def test_gaiacpp_path_naming_this_program_is_refused(
 
 
 def test_a_gaiacpp_that_cannot_start_says_why(monkeypatch, gaiacpp, capsys):
-    def _refuse(argv):
+    def _refuse(argv, *, env):
         raise PermissionError("Access is denied")
 
     monkeypatch.setattr(harness_cli.subprocess, "Popen", _refuse)

@@ -59,9 +59,17 @@ sys.exit(3)
     assert not smoke.check_stdio_handshake(Path(sys.executable), ["-c", code])
 
 
-def test_frozen_entry_rejects_claude_without_loading_the_python_server(tmp_path):
-    script = """import runpy, sys
+@pytest.mark.parametrize("http", [False, True])
+def test_frozen_entry_routes_claude_only_to_native_stdio(tmp_path, http):
+    script = """import os, runpy, sys
+from gaia import harness_cli
 sys.modules["gaiapy.server"] = None
+def launch(argv):
+    assert argv == ["gaiacpp-test", "--stdio", "--use-claude"]
+    raise SystemExit(41)
+harness_cli.resolve_gaiacpp = lambda: "gaiacpp-test"
+harness_cli.run_program = launch
+os.execve = lambda executable, argv, env: launch(argv)
 sys.argv = sys.argv[1:]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
@@ -70,12 +78,22 @@ runpy.run_path(sys.argv[0], run_name="__main__")
         [str(PACKAGING.parent), str(PACKAGING.parents[4] / "src")]
     )
     result = subprocess.run(
-        [sys.executable, "-c", script, str(PACKAGING / "server.py"), "--use-claude"],
+        [
+            sys.executable,
+            "-c",
+            script,
+            str(PACKAGING / "server.py"),
+            *(["--serve"] if http else []),
+            "--use-claude",
+        ],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         env=env,
         timeout=60,
     )
-    assert result.returncode == 2, result.stderr
-    assert "--use-claude" in result.stderr
+    if http:
+        assert result.returncode == 2, result.stderr
+        assert "--use-claude" in result.stderr
+    else:
+        assert result.returncode == 41, result.stderr

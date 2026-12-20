@@ -181,7 +181,10 @@ def test_the_daemon_starts_gaiacpp_when_it_is_chosen(fake_gaiacpp, monkeypatch):
     m = _flagship_manager()
     argv, kwargs = m.build_spawn_command(port=45123)
     assert argv == [str(fake_gaiacpp), "--host", m.host, "--port", "45123"]
-    assert kwargs == {}
+    from gaia.daemon.sidecars.native_launch import helper_env
+
+    assert kwargs == {"env": helper_env()}
+    assert kwargs["env"]["GAIA_MEDIA_PYTHON"] == sys.executable
     assert m.installed_binary_version == "0.1.0"
     # Its token goes by file, as for any installed binary, not the dev-source way.
     assert m.resolved_mode == "user"
