@@ -369,7 +369,9 @@ def test_a_load_or_unload_here_forgets_the_capacity():
             with (
                 patch.object(client, "cloud_model_provider", return_value=None),
                 patch.object(client, "_is_cloud_model", return_value=False),
-                patch.object(client, "_users_llamacpp_args", return_value=None),
+                patch.object(
+                    client, "_saved_llamacpp_options", return_value=(None, None)
+                ),
                 patch.object(
                     client, "_post_load_with_transient_retry", return_value={}
                 ),
