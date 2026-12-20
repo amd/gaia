@@ -50,6 +50,9 @@ files:
   tests/integration/computer/test_windows_system_live.py: Changes and restores real Windows settings, volume and media state; needs a real audio endpoint and display, which hosted runners lack, and GAIA_COMPUTER_LIVE=1.
   tests/integration/computer/test_windows_system_speed_live.py: Times real Windows settings reads and writes; timings mean nothing on a shared hosted runner, and it needs GAIA_COMPUTER_LIVE=1.
 
+  # Timing tests, run by hand.
+  tests/integration/test_backend_stays_responsive.py: Times real requests while a large CSV indexes, so a slow runner would fail it at random and must not gate a release; run it by hand. Its deterministic checks are in tests/unit/test_thread_switching.py.
+
 # Test files that skip WHOLESALE in some lane that collects them.
 #
 # Read by util/check_module_skips.py, which each listed lane runs after its
