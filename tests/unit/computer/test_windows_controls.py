@@ -2182,3 +2182,130 @@ def test_mouse_click_for_expandable_sidebar_buttons(patterns):
         ident("Query", c.COMBOBOX, patterns),
     ):
         assert "click" not in button.actions
+
+
+@pytest.mark.parametrize(
+    "case", ["pair", "other", "switch", "moved", "disabled", "secret", "invoke"]
+)
+def test_winui_shape_grid_lists_one_actionable_toggle(case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    provider, _ = _provider_with(ident())
+    ui = Mock(live={})
+    wrapper = ident(
+        "Oval", c.LISTITEM, (), class_name="GridViewItem", rect=(10, 20, 32, 42)
+    )
+    button = ident(
+        "Oval",
+        c.BUTTON,
+        (c.TOGGLE,),
+        class_name="ToggleButton",
+        runtime_id=(1,),
+        rect=(11, 21, 31, 41),
+        focusable=True,
+    )
+    if case == "other":
+        wrapper = replace(wrapper, name="Other")
+    if case == "switch":
+        button = replace(button, class_name="ToggleSwitch")
+    if case == "moved":
+        button = replace(button, rect=(33, 21, 53, 41))
+    if case == "secret":
+        button = replace(button, is_password=True)
+    if case == "invoke":
+        wrapper = replace(wrapper, patterns=frozenset({c.INVOKE}))
+    ui.walk.return_value = [
+        (wrapper, {}, Mock()),
+        (
+            button,
+            {"enabled": case != "disabled", "offscreen": False, "toggle": 0},
+            Mock(),
+        ),
+    ]
+    _, rows = provider._list(ui, c.WindowInfo(10, pid=5, app="test", class_name="Win"))
+    assert len(rows) == (1 if case == "pair" else 2)
+    if case == "pair":
+        assert rows[0][1].actions == ["toggle", "click", "focus"]
+    if case in ("switch", "secret"):
+        assert "click" not in button.actions
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "on",
+        "off",
+        "mixed",
+        "stale",
+        "transient",
+        "nochange",
+        "replaced",
+        "changed_type",
+    ],
+)
+def test_physical_toggle_needs_stable_button_state(monkeypatch, case):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    target = ident(
+        "Oval",
+        c.BUTTON,
+        (c.TOGGLE,),
+        class_name="ToggleButton",
+        runtime_id=(1,),
+        rect=(11, 21, 31, 41),
+    )
+    provider, _ = _provider_with(target)
+    win = provider._win = Mock()
+    win.foreground.return_value = 10
+    win.pid.return_value = 5
+    win.class_name.return_value = "Win"
+    provider._pointer = Mock()
+    provider.focus_window = Mock(return_value=True)
+    provider._require_visible = Mock()
+    provider._check_window = Mock()
+    ui, el = Mock(), Mock()
+    ui.auto.ElementFromPoint.return_value = el
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    provider._com = lambda fn: fn(ui)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    old = int(case == "off")
+
+    def fresh(*args):
+        state = 2 if case == "mixed" else old
+        if case == "stale" and provider._pointer.show.called:
+            state = 1
+        return el, target, {"enabled": True, "toggle": state}
+
+    provider._fresh_or_refuse = fresh
+
+    def walk(hwnd, listing):
+        live = target
+        if case == "replaced":
+            live = replace(target, runtime_id=(9,))
+        if case == "changed_type":
+            live = replace(target, patterns=frozenset({c.INVOKE}))
+        new = (
+            old
+            if case == "nochange" or (case == "transient" and ui.walk.call_count > 1)
+            else 1 - old
+        )
+        return [(live, {"enabled": True, "offscreen": False, "toggle": new}, el)]
+
+    ui.walk.side_effect = walk
+
+    def run():
+        return provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, lambda: None))
+
+    if case in ("stale", "mixed"):
+        with pytest.raises(ComputerError):
+            run()
+        win.click.assert_not_called()
+    else:
+        result = run()
+        win.click.assert_called_once_with(21, 31, 10, on_sent=provider._pointer.pulse)
+        assert result["confirmed"] is (case in ("on", "off"))
+        if result["confirmed"]:
+            assert result["now"] == case
+    ui.fingerprint.assert_not_called()

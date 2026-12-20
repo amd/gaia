@@ -1401,12 +1401,18 @@ class AppSession:
                 raise Refused(
                     "Already moved the grid. Read the updated dates before moving it again."
                 )
-            if op in {"toggle", "type"}:
+            toggle_click = op == "click" and "toggle" in previous[2]
+            if toggle_click and previous[4] not in ("on", "off"):
+                raise Refused("Button state is unknown. Read it again.")
+            if op in {"toggle", "type"} or toggle_click:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
             result = self.pc.act(
-                raw, op, args, expected_toggle=previous[4] if op == "toggle" else None
+                raw,
+                op,
+                args,
+                expected_toggle=previous[4] if op == "toggle" or toggle_click else None,
             )
             result["address"] = control
             if (

@@ -334,7 +334,8 @@ def test_successful_toggle_invalidates_every_old_alias(app):
     )
 
 
-def test_user_change_prevents_stale_toggle(monkeypatch):
+@pytest.mark.parametrize("operation", ["toggle", "click"])
+def test_user_change_prevents_stale_toggle(monkeypatch, operation):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     gate = Gate()
     proof = PersonApproval("test prompt")
@@ -342,13 +343,25 @@ def test_user_change_prevents_stale_toggle(monkeypatch):
     providers = sim_providers()
     session = AppSession(Computer(providers, gate=gate))
     session.dispatch({"operation": "open", "query": "Settings"}, proof)
+    if operation == "click":
+        # Simulate a control that supports both native and physical input.
+        provider, _ = session.pc._resolve("control:settings/night_light")
+        describe = provider.describe
+
+        def describe_button(address):
+            button = describe(address)
+            if "toggle" in button.actions:
+                button.actions.append("click")
+            return button
+
+        monkeypatch.setattr(provider, "describe", describe_button)
     row = session.dispatch(
         {"operation": "controls", "app": "Settings", "query": "night light"}, proof
     )["results"][0]
     providers[0].state["settings"]["night_light"] = "on"
     with pytest.raises(ComputerError, match="switch changed"):
         session.dispatch(
-            {"operation": "toggle", "app": "app:settings", "control": row["address"]},
+            {"operation": operation, "app": "app:settings", "control": row["address"]},
             proof,
         )
     assert providers[0].state["settings"]["night_light"] == "on"

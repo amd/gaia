@@ -277,6 +277,21 @@ class Identity:
         return role_of(self.control_type, self.patterns, self.class_name)
 
     @property
+    def pointer_toggle(self) -> bool:
+        # A toolbar ToggleButton (e.g. a Paint shape) has a directly
+        # observable on/off state. Do not include switches or checkboxes.
+        return bool(
+            self.control_type == BUTTON
+            and self.class_name == "ToggleButton"
+            and self.patterns == {TOGGLE}
+            and self.runtime_id
+            and self.name.strip()
+            and not self.is_password
+            and not looks_secret(self.name, self.automation_id)
+            and action_risk(self, "click") is Risk.REVERSIBLE
+        )
+
+    @property
     def actions(self) -> List[str]:
         if self.visual:
             return (
@@ -293,6 +308,8 @@ class Identity:
         actions = actions_for(
             self.patterns, read_only=self.read_only, focusable=self.focusable
         )
+        if self.pointer_toggle:
+            actions.insert(len(actions) - int(self.focusable), "click")
         if self.dismissible and self.control_type == COMBOBOX and not self.is_password:
             actions.append("dismiss")
         # Keep native actions first. Electron sidebar buttons may expose only
@@ -2518,6 +2535,24 @@ class ControlProvider(Provider):
         ):
             if not ident.name and ident.role not in ("field", "combo box", "slider"):
                 continue
+            # WinUI grids can list both an inert container and its toggle
+            # as clickable. Keep the actual button and its observable state.
+            if (
+                rows
+                and ident.pointer_toggle
+                and state.get("enabled") is True
+                and state.get("offscreen") is False
+            ):
+                parent, _, _ = rows[-1]
+                if (
+                    parent.control_type == LISTITEM
+                    and parent.class_name == "GridViewItem"
+                    and not parent.patterns
+                    and parent.name == ident.name
+                    and parent.centre() == ident.centre()
+                    and all(abs(a - b) <= 2 for a, b in zip(parent.rect, ident.rect))
+                ):
+                    rows.pop()
             rows.append((ident, state, el))
             if len(rows) >= MAX_CONTROLS_PER_WINDOW:
                 break
@@ -3197,7 +3232,7 @@ class ControlProvider(Provider):
             "detail": "Click sent. No verified transition. Inspect before continuing. Do not click again.",
         }
 
-    def _verify_navigation_click(self, hwnd, aimed):
+    def _verify_navigation_click(self, hwnd, aimed, toggle_to=None):
         # Selection is a stronger, cheaper signal than whole-window
         # fingerprints. An unrelated redraw must never confirm a click.
         previous = None
@@ -3206,7 +3241,7 @@ class ControlProvider(Provider):
             try:
                 if self.win.foreground() != hwnd:
                     break
-                observed = self._selected_navigation_id(hwnd, aimed)
+                observed = self._selected_navigation_id(hwnd, aimed, toggle_to)
             except NotFound:
                 previous = None
                 continue
@@ -3220,15 +3255,17 @@ class ControlProvider(Provider):
             if stable:
                 return {
                     "confirmed": True,
-                    "now": "selected",
-                    "detail": "Clicked once and verified selection. Do not click again.",
+                    "now": (
+                        "selected" if toggle_to is None else TOGGLE_STATES[toggle_to]
+                    ),
+                    "detail": "Clicked once and verified the state. Do not click again.",
                 }
         return {
             "confirmed": False,
             "detail": "Click sent. Selection not verified. Do not click again.",
         }
 
-    def _selected_navigation_id(self, hwnd, target):
+    def _selected_navigation_id(self, hwnd, target, toggle_to=None):
         """Read only. Electron may rebuild a tab in response to a click."""
 
         def sample(ui):
@@ -3247,7 +3284,11 @@ class ControlProvider(Provider):
                 item.rect != target.rect
                 or "click" not in item.actions
                 or state.get("enabled") is not True
-                or state.get("selected") is not True
+                or (toggle_to is None and state.get("selected") is not True)
+                or (
+                    toggle_to is not None
+                    and (not item.pointer_toggle or state.get("toggle") != toggle_to)
+                )
             ):
                 return None
             if item.runtime_id != target.runtime_id and (
@@ -3285,7 +3326,8 @@ class ControlProvider(Provider):
             return self._visual_click(hwnd, gen, n, ident, expected, guard)
         step = ident.date_step
         aimed = ident
-        navigation = ident.control_type in (TABITEM, TREEITEM)
+        toggle_to = None
+        navigation = ident.control_type in (TABITEM, TREEITEM) or ident.pointer_toggle
 
         def same_item(found):
             return (
@@ -3296,7 +3338,7 @@ class ControlProvider(Provider):
             )
 
         def aim(ui: _Uia):
-            nonlocal step, aimed
+            nonlocal step, aimed, toggle_to
             el, found, state = self._fresh_or_refuse(
                 ui, hwnd, gen, n, ident, "click", expected
             )
@@ -3307,7 +3349,18 @@ class ControlProvider(Provider):
             if navigation:
                 if not same_item(found) or state.get("enabled") is not True:
                     raise ComputerError("The navigation item changed. Did not click.")
-                if state.get("selected") is not False:
+                if ident.pointer_toggle:
+                    current = state.get("toggle")
+                    if (
+                        not found.pointer_toggle
+                        or current not in (0, 1)
+                        or (toggle_to is not None and current == toggle_to)
+                    ):
+                        raise ComputerError(
+                            "The button state changed or is unknown. Did not click."
+                        )
+                    toggle_to = 1 - current
+                elif state.get("selected") is not False:
                     raise ComputerError(
                         "The item is already selected or its state is unknown. Did not click."
                     )
@@ -3493,7 +3546,7 @@ class ControlProvider(Provider):
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
         if navigation:
-            return self._verify_navigation_click(hwnd, aimed)
+            return self._verify_navigation_click(hwnd, aimed, toggle_to)
         if calendar_action:
             if step:
                 return _observe_day_step(
