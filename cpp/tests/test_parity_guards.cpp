@@ -511,7 +511,7 @@ struct ShellRig {
         fs::create_directories(home.dir / ".gaia" / "documents");
         GaiaAgent::Options o = optionsFor(home.dir, fullAccess);
         o.unattended = unattended;
-        o.shell = std::make_shared<ShellSession>(work.u8string());
+        o.shell = BashTools::newSession(work.u8string());
         agent = std::make_unique<GaiaAgent>(cfgFor(mock), o);
         agent->toolRegistry().setConfirmCallback([this](const std::string&, const json&) {
             ++asked;
