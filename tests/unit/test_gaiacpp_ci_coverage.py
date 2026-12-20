@@ -26,6 +26,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
 CHAOS = REPO_ROOT / "cpp" / "tests" / "chaos" / "chaos_gaiacpp.py"
+WHEEL_JOURNEY = "tests/integration/test_chat_hub_wheel_journey.py"
 CONTRACT_SUITE = "tests/integration/test_harness_surface_contract.py"
 HARDWARE_SUITE = "tests/hardware/test_halo_harness_surfaces.py"
 STRESS_SUITE = "tests/hardware/test_halo_gaiacpp_stress.py"
@@ -167,6 +168,7 @@ def test_the_contract_suite_runs_on_the_gaiacpp_each_platform_built():
     index = _running(job, CONTRACT_SUITE)
     step = job["steps"][index]
     assert _running(job, "cmake --build cpp/build") < index
+    assert _running(job, WHEEL_JOURNEY) == index
     assert "python -m pytest" in step["run"]
     # The binary this leg built, not a download or a stand-in.
     assert FIND_BUILT_GAIACPP in step["run"]
@@ -180,6 +182,11 @@ def test_the_contract_suite_runs_on_the_gaiacpp_each_platform_built():
     for event in ("push", "pull_request"):
         paths = _triggers("build_agents.yml")[event]["paths"]
         assert CONTRACT_SUITE in paths and "cpp/**" in paths
+        assert {
+            WHEEL_JOURNEY,
+            "setup.py",
+            "hub/agents/gaia/python/pyproject.toml",
+        } <= set(paths)
 
 
 def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():

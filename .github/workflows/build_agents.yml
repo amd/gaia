@@ -35,10 +35,29 @@ on:
       - 'src/gaia/api/**'
       - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'setup.py'
+      - 'hub/agents/gaia/python/pyproject.toml'
+      - 'tests/integration/test_chat_hub_wheel_journey.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
       - 'src/gaia/messaging/**'
       - 'src/gaia/daemon/sidecars/native_launch.py'
+      - 'src/gaia/daemon/__init__.py'
+      - 'src/gaia/daemon/client.py'
+      - 'src/gaia/daemon/instance.py'
+      - 'src/gaia/cli.py'
+      - 'src/gaia/config.py'
+      - 'src/gaia/developer_mode.py'
+      - 'src/gaia/filesystem/index.py'
+      - 'src/gaia/hub/__init__.py'
+      - 'src/gaia/hub/installer.py'
+      - 'src/gaia/media_service.py'
+      - 'src/gaia/print_mode.py'
+      - 'src/gaia/scratchpad/service.py'
+      - 'src/gaia/skills/drift.py'
+      - 'tests/fixtures/__init__.py'
+      - 'tests/fixtures/toy_mcp_server.py'
+      - 'tests/fixtures/wheel_builder.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
@@ -61,10 +80,29 @@ on:
       - 'src/gaia/api/**'
       - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'setup.py'
+      - 'hub/agents/gaia/python/pyproject.toml'
+      - 'tests/integration/test_chat_hub_wheel_journey.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
       - 'src/gaia/messaging/**'
       - 'src/gaia/daemon/sidecars/native_launch.py'
+      - 'src/gaia/daemon/__init__.py'
+      - 'src/gaia/daemon/client.py'
+      - 'src/gaia/daemon/instance.py'
+      - 'src/gaia/cli.py'
+      - 'src/gaia/config.py'
+      - 'src/gaia/developer_mode.py'
+      - 'src/gaia/filesystem/index.py'
+      - 'src/gaia/hub/__init__.py'
+      - 'src/gaia/hub/installer.py'
+      - 'src/gaia/media_service.py'
+      - 'src/gaia/print_mode.py'
+      - 'src/gaia/scratchpad/service.py'
+      - 'src/gaia/skills/drift.py'
+      - 'tests/fixtures/__init__.py'
+      - 'tests/fixtures/toy_mcp_server.py'
+      - 'tests/fixtures/wheel_builder.py'
       - 'tests/integration/test_gaia_p_other_model_server.py'
       - 'tests/integration/test_gaiacpp_memory_contract.py'
       - 'tests/integration/harness_contract/**'
@@ -277,8 +315,8 @@ jobs:
 
       # The same bytes as an installed GAIA runs them: started by the real
       # daemon, behind the Agent UI backend, `gaia -p` and the terminal UI's
-      # stdio wire, next to the Python agent. Nothing gives either agent the
-      # model server's address: they find GAIA's own from ~/.gaia. Linux on a
+      # stdio wire, and through non-editable wheels. The discovery tests find the
+      # model server's address in ~/.gaia. Linux on a
       # pull request; every platform once the commit is on main. A release
       # build called from publish.yml skips it, so it never holds a release.
       # The memory contract adds a few seconds: memory across chats, on gaiacpp.
@@ -300,6 +338,7 @@ jobs:
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
             tests/integration/test_messaging_bridge_gaiacpp.py \
+            tests/integration/test_chat_hub_wheel_journey.py \
             tests/integration/test_gaiacpp_client.py \
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300

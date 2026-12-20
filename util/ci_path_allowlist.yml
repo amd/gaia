@@ -61,8 +61,6 @@ dependencies:
       more.
     pyproject.toml: >-
       Same reason as conftest.py.
-    setup.py: >-
-      Same reason as conftest.py.
     tests/conftest.py: >-
       Same reason as conftest.py.
     tests/integration/conftest.py: >-

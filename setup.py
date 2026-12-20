@@ -53,6 +53,7 @@ setup(
     package_dir={"": "src"},
     packages=[
         "gaia",
+        "gaia.gaiacpp_client",
         "gaia.llm",
         "gaia.llm.providers",
         "gaia.audio",
