@@ -286,6 +286,11 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
         and isinstance(data.get("summary"), str)
         and data["summary"].strip()
     ):
+        if data.get("indexed"):
+            if data.get("search_mode") == "keyword":
+                return data["summary"] + " (word search only)"
+            if data.get("search_mode") == "hybrid":
+                return data["summary"] + " (word and semantic search)"
         return data["summary"]
     if isinstance(data, dict) and data:
         return _summarize_tool_result(data)

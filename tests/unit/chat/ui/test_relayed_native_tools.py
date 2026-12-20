@@ -695,6 +695,25 @@ def test_relayed_index_documents_preserves_status_and_full_summary(
     assert result["summary"] == data["summary"]
 
 
+@pytest.mark.parametrize(
+    "mode, label",
+    [("keyword", "word search only"), ("hybrid", "word and semantic search")],
+)
+def test_index_documents_shows_search_mode_for_indexed_files(mode, label):
+    data = {
+        "status": "ok",
+        "indexed": [{"document": "memo.txt", "chunks": 1}],
+        "summary": "Indexed memo.txt (1 passage)",
+        "search_mode": mode,
+    }
+    event = {"type": "tool_result", "tool": "index_documents", "data": data}
+    result = _relay(event).events[-1]
+    assert result["summary"] == f"Indexed memo.txt (1 passage) ({label})"
+    assert result["data"]["search_mode"] == mode
+    data.update(status="error", indexed=[], summary="Could not read memo.txt")
+    assert _relay(event).events[-1]["summary"] == "Could not read memo.txt"
+
+
 def test_index_document_path_arg_is_mapped_to_file_path():
     assert as_flagship_call("index_document", {"path": "/docs/report.pdf"}) == (
         "index_document",
