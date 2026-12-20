@@ -1193,6 +1193,7 @@ const messages: Messages = {
     'activity.desktopClicksChecked': 'تم فحص {app} بعد النقرات وعددها {count}',
     'activity.desktopClickingIn': 'جارٍ النقر في {app}',
     'activity.desktopClickedIn': 'تم النقر في {app}',
+    'activity.desktopScreenClickChecked': 'تم النقر وفحص الشاشة',
     'activity.desktopClickedChecked': 'تم النقر في {app} وفحص النافذة',
     'activity.desktopTime': 'إجراء سطح المكتب · {duration}',
     'activity.desktopWait': 'انتظار الإذن · {duration}',

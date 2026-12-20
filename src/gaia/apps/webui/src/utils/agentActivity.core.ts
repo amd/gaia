@@ -859,6 +859,9 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     let performed: 'click' | 'dismiss' | undefined;
     let rejected: 'click' | 'dismiss' | undefined;
     let imageRequired = false;
+    let unnamed: string | undefined;
+    let visualTarget = false;
+    let screenChecked = false;
     let clicks = 0;
     let checked = false;
     let failures = 0;
@@ -870,9 +873,18 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         const reused = args.operation === 'open' && row.reusedWindow && !performed;
         const lookup = args.operation === 'find' || reused;
         if (args.operation === 'find' && !performed && row.success && args.query === 'running') continue;
-        const name = knownApp(lookup ? args.query : args.app);
-        if (!name || (app && app !== name)) return;
-        app = name;
+        const target = lookup ? args.query : args.app;
+        const name = knownApp(target);
+        if (!name) {
+            // Match a single app across saved and live calls. Never render this key.
+            if (app || typeof target !== 'string') return;
+            const key = target.toLowerCase().replace(/^app:/, '');
+            if (!/^[a-z0-9_.+-]{1,100}$/.test(key) || (unnamed && unnamed !== key)) return;
+            unnamed = key;
+        } else {
+            if (unnamed || (app && app !== name)) return;
+            app = name;
+        }
         // The worker refuses a non-image target before dispatch, even though
         // the round trip has latency. Only fold it after a fresh visual lookup.
         if (!performed && !rejected && located && args.operation === 'click' && row.success === false
@@ -898,8 +910,13 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
                 continue;
             }
             if (!row.success) return;
-            if (performed) checked = true;
-            else located = !imageRequired || visualLookup(args);
+            if (performed) {
+                checked = true;
+                if (visualLookup(args)) screenChecked = true;
+            } else {
+                visualTarget = visualLookup(args);
+                located = !imageRequired || visualTarget;
+            }
         } else if (lookup && !performed && row.success) {
             located = false;
         } else if ((args.operation === 'click' || args.operation === 'dismiss') && located
@@ -910,6 +927,9 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             checked = false;
         } else return;
     }
+    if (unnamed && visualTarget && clicks === 1 && screenChecked && !failures && !rejected
+        && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+        return t('activity.desktopScreenClickChecked');
     if (!app) return;
     if (!performed && located && !rejected && failures === 1) {
         return t('activity.desktopScreenFailed', { text: t('activity.desktopChecked', { app }) });

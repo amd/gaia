@@ -654,3 +654,19 @@ it('counts a recovered image click once and retains the pre-input refusal in det
     expect(stepsSummary([find, read, refused, visual])).not.toBe('Clicked in Slack');
     expect(stepsSummary([find, read, { ...refused, result: 'Click sent' }, visual, click])).not.toBe('Clicked in Slack');
 });
+
+it('summarizes a visual click and screen check in an unfamiliar app without exposing its name', () => {
+    const find = { ...reads[0], detail: 'operation: find, query: PrivateEditor' };
+    const icon = { ...reads[1], detail: 'app: privateeditor, operation: controls, query: visual icon play' };
+    const click = { ...reads[2], detail: 'app: app:privateeditor, operation: click' };
+    const check = { ...reads[3], detail: JSON.stringify({
+        app: 'privateeditor', operation: 'controls', query: 'visual label secret',
+    }) };
+    const summary = 'Clicked and checked the screen';
+    expect(transcriptSummary(consolidateSteps([find, icon, click, check], false))).toBe(summary);
+    expect(stepsSummary([icon, click])).not.toBe(summary);
+    expect(stepsSummary([icon, click, { ...check, success: false }])).not.toBe(summary);
+    expect(stepsSummary([icon, click, { ...check, detail: check.detail.replace('privateeditor', 'another') }])).not.toBe(summary);
+    expect(stepsSummary([icon, { ...click, success: false, desktopObservation: 'unconfirmed' }, check])).not.toBe(summary);
+    expect(stepsSummary([icon, click, check, click, check])).not.toBe(summary);
+});

@@ -999,6 +999,7 @@ const messages: Messages = {
     'activity.desktopClicksChecked': '{app} nach {count} Klicks geprüft',
     'activity.desktopClickingIn': 'Klicke in {app}',
     'activity.desktopClickedIn': 'In {app} geklickt',
+    'activity.desktopScreenClickChecked': 'Geklickt und den Bildschirm geprüft',
     'activity.desktopClickedChecked': 'In {app} geklickt und das Fenster geprüft',
     'activity.desktopTime': 'Desktopaktion · {duration}',
     'activity.desktopWait': 'Warten auf Erlaubnis · {duration}',
