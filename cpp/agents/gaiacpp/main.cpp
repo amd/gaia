@@ -157,6 +157,7 @@ struct Cli {
     std::string featureTier;
     std::string cwd;
     std::string mcpConfig;
+    size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
     size_t chunkSize = 500;
     size_t maxIndexedFiles = 0;
     size_t maxTotalChunks = 0;
@@ -315,6 +316,7 @@ void printUsage() {
         "                            what the model serves (its slot count up to 4 locally,\n"
         "                            8 on a cloud model). 0 turns the tool off\n"
         "                            (env GAIA_MAX_HELPERS)\n"
+        "  --mcp-tool-limit N        Disable MCP servers together if they exceed N tools\n"
         "  --mcp-config FILE         Connect the MCP servers in FILE (mcp.json) instead\n"
         "                            of the ones connected in GAIA\n"
         "  --vision-model ID         Model analyze_image uses (default: the main model)\n"
@@ -655,6 +657,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-steps") cli.maxSteps = toStepLimit(a, need(i, a));
         else if (a == "--max-helpers") cli.maxHelpers = toHelperCount(a, need(i, a));
         else if (a == "--cwd") cli.cwd = need(i, a);
+        else if (a == "--mcp-tool-limit") cli.mcpToolLimit = toPositiveInt(a, need(i, a));
         else if (a == "--mcp-config") cli.mcpConfig = need(i, a);
         else if (a == "--embedding-model") cli.embeddingModel = need(i, a);
         else if (a == "--vision-model") cli.visionModel = need(i, a);
@@ -1499,6 +1502,7 @@ std::string readAll(std::istream& in) {
 // The working directory first (relative paths resolve there), then --allow-dir.
 gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
     gaia::GaiaAgent::Options o;
+    o.mcpToolLimit = cli.mcpToolLimit;
     o.chunkSize = cli.chunkSize;
     o.maxIndexedFiles = cli.maxIndexedFiles;
     o.maxTotalChunks = cli.maxTotalChunks;
@@ -2541,6 +2545,7 @@ int main(int argc, char** argv) {
             if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::McpIdleSeconds]); !idle.empty()) {
                 so.mcpIdleSeconds = toPositiveInt("GAIA_MCP_IDLE_SECONDS", idle);
             }
+            so.mcpToolLimit = cli.mcpToolLimit;
             so.chunkSize = cli.chunkSize;
             so.maxChunks = cli.maxChunks;
             so.noDocuments = cli.noDocuments;

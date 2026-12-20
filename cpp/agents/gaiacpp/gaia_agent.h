@@ -66,6 +66,7 @@ public:
         bool uncheckedNeedsFullAccess = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
+        size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
         size_t chunkSize = 500;
         size_t maxIndexedFiles = 0;
         size_t maxTotalChunks = 0;
@@ -663,6 +664,7 @@ private:
     bool featureAvailable(const std::string& name) const;
     bool memoryPrivate() const { return options_.memoryPrivate && options_.memoryPrivate->load(); }
 
+    void enforceMcpToolLimit();
     Options options_;
     mutable std::mutex turnListingMu_;
     std::string turnFolderNote_;              // what the working folder holds, when the chat doesn't say so yet

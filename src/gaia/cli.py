@@ -1631,9 +1631,8 @@ def build_parser():
     )
     chat_parser.add_argument(
         "--mcp-tool-limit",
-        type=int,
-        default=50,
-        help="Maximum MCP tools to register (default: 50). "
+        type=_positive_int,
+        help="Disable MCP servers together if they exceed this number of tools. "
         "Larger tool sets bloat the system prompt and degrade small-model "
         "tool-calling accuracy — keep this as low as your workflow allows. "
         "Workflows with >50 tools warrant a fresh eval run on the target model.",
@@ -5340,6 +5339,8 @@ def main(argv=None):
     if args.action == "chat" and getattr(args, "ui", False):
         if args.show_stats or args.trace or args.show_prompts:
             parser.error("--stats, --trace and --show-prompts require terminal chat.")
+        if args.mcp_tool_limit is not None:
+            parser.error("--mcp-tool-limit requires terminal chat. Drop --ui.")
         if args.max_indexed_files is not None or args.max_total_chunks is not None:
             parser.error("Document capacity limits require terminal chat. Drop --ui.")
         if args.chunk_size != 500 or args.max_chunks is not None:
@@ -6844,19 +6845,18 @@ def kill_process_by_port(port, lemonade_only=False):
 
 def _run_flagship_chat(kwargs: dict, parser=None) -> int:
     """Run the same native chat for the command line and the run_cli API."""
-    from gaia.harness_cli import run_chat, unsupported_chat_flags
+    from gaia.harness_cli import run_chat
 
     parser = parser or build_parser()
     args = parser.parse_args(["chat"])
-    defaults = vars(args).copy()
+    default_claude_model = args.claude_model
     vars(args).update(kwargs)
     if args.list_tools and (args.show_stats or args.trace or args.show_prompts):
         parser.error(
             "--stats, --trace and --show-prompts require a turn. Drop --list-tools."
         )
-    unsupported = unsupported_chat_flags(args, defaults)
-    if unsupported:
-        parser.error(f"{', '.join(unsupported)}: gaiacpp has no such option. Drop it.")
+    if not args.use_claude and args.claude_model != default_claude_model:
+        parser.error("--claude-model requires --use-claude.")
     if args.device == "cpu":
         check_cpu_device_offered()
     if not args.model and (args.agent or "").endswith("-lite"):

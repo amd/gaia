@@ -44,6 +44,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--image-model": True,
     "--index": True,
     "--chunk-size": True,
+    "--mcp-tool-limit": True,
     "--max-chunks": True,
     "--max-indexed-files": True,
     "--max-total-chunks": True,
@@ -540,29 +541,6 @@ def run_interactive(args, harness: str) -> int:
         return 1
 
 
-#: The ``gaia chat`` flags gaiacpp has no equivalent for, by their parsed name.
-_PYTHON_CHAT_FLAGS: Dict[str, str] = {
-    "claude_model": "--claude-model",
-    "mcp_tool_limit": "--mcp-tool-limit",
-}
-
-
-def _changed_flags(args, defaults: Dict[str, object], flags: Dict[str, str]):
-    return [
-        flag
-        for dest, flag in flags.items()
-        if getattr(args, dest, None) != defaults.get(dest)
-    ]
-
-
-def unsupported_chat_flags(args, defaults: Dict[str, object]):
-    """Reject chat flags gaiacpp cannot honor."""
-    flags = _changed_flags(args, defaults, _PYTHON_CHAT_FLAGS)
-    if args.use_claude and "--claude-model" in flags:
-        flags.remove("--claude-model")
-    return flags
-
-
 def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     """``gaiacpp`` for ``gaia chat``: an interactive session, or ``-p`` for ``--query``."""
     argv = [str(binary)]
@@ -588,6 +566,7 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         ("--max-chunks", args.max_chunks),
         ("--max-indexed-files", args.max_indexed_files),
         ("--max-total-chunks", args.max_total_chunks),
+        ("--mcp-tool-limit", args.mcp_tool_limit),
         ("--max-steps", args.max_steps),
     ):
         if value is not None:

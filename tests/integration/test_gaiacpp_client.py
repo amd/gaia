@@ -1088,6 +1088,53 @@ def test_native_document_summary_requires_live_consent(pc, decision):
         assert "summarize_document" not in agent.get_tools_info()
 
 
+@pytest.mark.parametrize("limit", [1, 2])
+def test_native_mcp_tool_limit_through_gaiapy(pc, monkeypatch, limit):
+    import gaiapy
+
+    from tests.fixtures import toy_mcp_server as mcp
+
+    work, common = pc
+    handle = mcp.StrictSession.handle
+
+    def two_tools(session, message):
+        replies = handle(session, message)
+        if message["method"] == "tools/list":
+            replies[-1]["result"]["tools"].append(dict(mcp.TOOL, name="second"))
+        return replies
+
+    monkeypatch.setattr(mcp.StrictSession, "handle", two_tools)
+    with mcp.make_http_server() as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/mcp"
+            config = work / "mcp.json"
+            config.write_text(
+                json.dumps({"mcpServers": {"toy": {"type": "http", "url": url}}})
+            )
+            with gaiapy.GaiaAgent(
+                binary=common["binary"],
+                model_id=MODEL,
+                working_directory=work,
+                env=common["env"],
+                mcp_config=config,
+                mcp_tool_limit=limit,
+                enable_memory=False,
+                enable_skills=False,
+                enable_web=False,
+            ) as agent:
+                tools = agent.get_tools_info()
+                assert "file_read" in tools
+                expected = {"mcp_toy_echo", "mcp_toy_second"} if limit == 2 else set()
+                assert {
+                    name for name in tools if name.startswith("mcp_toy_")
+                } == expected
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
 def test_native_documentation_uses_the_explicit_mcp_server(pc, monkeypatch):
     from tests.fixtures import toy_mcp_server as mcp
 

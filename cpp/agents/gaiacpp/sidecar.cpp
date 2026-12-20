@@ -1064,6 +1064,7 @@ private:
         o.stepList = true;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
+        o.mcpToolLimit = opts_.mcpToolLimit;
         o.chunkSize = opts_.chunkSize;
         o.maxChunks = opts_.maxChunks;
         o.embeddingModel = server.embeddingModel;

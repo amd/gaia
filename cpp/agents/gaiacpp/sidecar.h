@@ -26,6 +26,7 @@ struct SidecarOptions {
     bool noWeb = false;
     bool noSkills = false;
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
+    size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
     size_t chunkSize = 500;
     size_t maxChunks = 0;  // No additional ceiling on document retrieval.
     std::string embeddingModel;  // optional override for local document search

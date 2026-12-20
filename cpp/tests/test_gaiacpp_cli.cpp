@@ -510,6 +510,29 @@ TEST_F(GaiacppCli, AllowedToolsAreTheOnlyOnesOfferedOrRunAndATypoStopsTheRun) {
 }
 
 // An MCP server's tools are covered like the built-ins: only the listed ones are offered or run.
+TEST_F(GaiacppCli, McpToolLimitAppliesAcrossServersAfterLaunchPolicy) {
+    bench::MockMcpToolsServer one({"alpha", "beta"});
+    bench::MockMcpToolsServer two({"gamma"});
+    const fs::path config = dir_ / "mcp.json";
+    std::ofstream(config) << json{{"mcpServers", {{"one", one.config()}, {"two", two.config()}}}}.dump();
+    const auto flags = " --no-final-check --mcp-tool-limit 2 --mcp-config \"" + config.string() + "\"";
+    for (const bool narrow : {false, true}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+        const auto r = run(mock, "", flags + (narrow ? " --allowed-tools \"mcp_one_*\"" : ""));
+        ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+        const auto body = mock.receivedBodies().at(0);
+        const auto tools = offeredTools(body);
+        if (narrow) {
+            EXPECT_EQ(tools, (std::set<std::string>{"mcp_one_alpha", "mcp_one_beta"}));
+        } else {
+            EXPECT_FALSE(tools.empty());
+            EXPECT_EQ(tools.count("mcp_one_alpha") + tools.count("mcp_one_beta") + tools.count("mcp_two_gamma"), 0u);
+            EXPECT_NE(r.stderr_output.find("3 tools, over the limit of 2"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppCli, AllowedToolsLeaveOutAnMcpServersOtherTools) {
     bench::MockMcpToolsServer tools({"get_issue", "get_repo", "delete_repo"});
     const fs::path config = dir_ / "mcp.json";

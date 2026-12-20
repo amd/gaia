@@ -1136,6 +1136,7 @@ The previous Python chat flags for chunk sizes and limits, MCP tool limits, trac
 | `--max-chunks` | integer | automatic | Upper bound on passages returned by each document query, including literal matches. Terminal chat only. |
 | `--max-indexed-files` | integer | unset | Retain up to this many documents in terminal chat. At capacity, the least recently used file leaves the index first. |
 | `--max-total-chunks` | integer | unset | Cap passages across documents in terminal chat. The index evicts whole files and refuses a single file larger than the limit. |
+| `--mcp-tool-limit` | integer | unset | Count the MCP tools remaining after launch restrictions. If the total exceeds this limit, the agent warns and continues without MCP servers. |
 | `--show-prompts` | flag | false | Display model messages, including system instructions and tool results. They can contain private data. |
 | `--stats`, `--show-stats` | flag | false | Show elapsed time and the model server’s reported input and output token counts for each call. |
 | `--trace` | flag | false | Save step timings, counts and tool names to a JSONL file under `GAIA_HOME/traces`. An explicit `GAIA_STEP_LOG` takes precedence and can include tool arguments and errors. |

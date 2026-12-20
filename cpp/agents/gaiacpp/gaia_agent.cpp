@@ -199,6 +199,7 @@ std::vector<std::string> GaiaAgent::applyLaunchConfig(const std::vector<std::str
         withhold(cfg.disallowedTools, true, fromConfig);
     }
     withhold(flagDisallowed, true, "--disallowed-tools");
+    enforceMcpToolLimit();
     // Fails closed, but says so: lists that share no tool leave the agent nothing to call.
     const bool listed = !cfg.allowedTools.empty() || !flagAllowed.empty() || !cfg.disallowedTools.empty() ||
                         !flagDisallowed.empty();
@@ -679,6 +680,42 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
         mcpNoticeParams_ = {{"namesSuffix", suffix}, {"error", e.what()}};
     }
     return mcpNotice_;
+}
+
+// Count the tools left after launch policy. As in the reference agent, an
+// over-budget set is refused together, independent of server discovery order.
+void GaiaAgent::enforceMcpToolLimit() {
+    if (!options_.mcpToolLimit) return;
+    std::map<std::string, size_t> counts;
+    size_t total = 0;
+    for (const auto& [name, tool] : toolRegistry().allTools()) {
+        if (!tool.mcpServer || !tool.enabled) continue;
+        ++counts[*tool.mcpServer];
+        ++total;
+    }
+    if (total <= options_.mcpToolLimit) return;
+    std::vector<std::string> servers;
+    for (const auto& [server, count] : counts) servers.push_back(server + " (" + std::to_string(count) + ")");
+    const auto names = joinNames(servers);
+    const std::string notice = "MCP servers not loaded: " + names + ". Together they add " +
+                               std::to_string(total) + " tools, over the limit of " +
+                               std::to_string(options_.mcpToolLimit) + ". Disable some servers or raise --mcp-tool-limit.";
+    if (mcpNotice_.empty()) {
+        mcpNotice_ = notice;
+        mcpNoticeKey_ = "chat.mcpOverLimit";
+        mcpNoticeParams_ = {{"servers", names}, {"total", total}, {"limit", options_.mcpToolLimit}};
+    } else {
+        mcpNotice_ += " " + notice;
+        mcpNoticeKey_.clear();
+        mcpNoticeParams_ = json::object();
+    }
+    disconnectAllMcp();
+    // Generic resource, prompt and Context7 adapters have no server tag.
+    for (const char* name : {"list_mcp_resources", "read_mcp_resource", "list_mcp_prompts",
+                             "get_mcp_prompt", "search_documentation"}) {
+        toolRegistry().removeTool(name);
+    }
+    rebuildSystemPrompt();
 }
 
 bool GaiaAgent::mcpSettingsChanged() const {
