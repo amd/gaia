@@ -24,6 +24,7 @@ import math
 import os
 import re as _re
 import sqlite3
+import sys
 import threading
 import time as _time
 import unicodedata
@@ -2156,7 +2157,8 @@ def _index_rag_with_progress(
             }
         )
         try:
-            result = agent.rag.index_document(fpath)
+            with fast_thread_switching():
+                result = agent.rag.index_document(fpath)
             n_chunks = result.get("num_chunks", 0)
             error = result.get("error")
             if error:
@@ -5473,7 +5475,8 @@ async def _get_chat_response(
                         break
                     doc_name = Path(fpath).name
                     try:
-                        result_idx = agent.rag.index_document(fpath)
+                        with fast_thread_switching():
+                            result_idx = agent.rag.index_document(fpath)
                         if result_idx.get("success"):
                             _forget_evicted(
                                 agent.indexed_files, result_idx.get("evicted", [])
@@ -7589,6 +7592,37 @@ _INDEX_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
 _INDEX_SMALL_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
     max_workers=_INDEX_MAX_PARALLEL, thread_name_prefix="gaia-index-small"
 )
+# Indexing is CPU-bound Python. At the interpreter's default 5 ms thread switch,
+# a request thread waits up to 5 ms every time it gets the GIL back, and a
+# request that touches disk or SQLite a few hundred times then takes seconds.
+INDEXING_SWITCH_INTERVAL_S = 0.0005
+_switch_lock = threading.Lock()
+_switch_state: Dict[str, Any] = {"running": 0, "saved": None}
+
+
+@contextmanager
+def fast_thread_switching():
+    """Switch threads every ``INDEXING_SWITCH_INTERVAL_S`` while any index runs.
+
+    The interval is process-wide; the one in force before the first index
+    started comes back when the last one ends.
+    """
+    with _switch_lock:
+        if _switch_state["running"] == 0:
+            saved = sys.getswitchinterval()
+            _switch_state["saved"] = saved
+            sys.setswitchinterval(min(saved, INDEXING_SWITCH_INTERVAL_S))
+        _switch_state["running"] += 1
+    try:
+        yield
+    finally:
+        with _switch_lock:
+            _switch_state["running"] -= 1
+            if _switch_state["running"] == 0:
+                sys.setswitchinterval(_switch_state["saved"])
+                _switch_state["saved"] = None
+
+
 _INDEX_TIMEOUT_ENV = "GAIA_INDEX_TIMEOUT"
 _INDEX_TIMEOUT_DEFAULT_S = 600.0
 
@@ -7886,7 +7920,12 @@ async def _index_document(
     except OSError:
         small = False
     pool = _INDEX_SMALL_EXECUTOR if small else _INDEX_EXECUTOR
-    future = asyncio.get_running_loop().run_in_executor(pool, _do_index)
+
+    def _do_index_responsively():
+        with fast_thread_switching():
+            return _do_index()
+
+    future = asyncio.get_running_loop().run_in_executor(pool, _do_index_responsively)
     future.add_done_callback(_settled_quietly)
     if progress_key is not None:
         future.add_done_callback(lambda _f: INDEX_PROGRESS.pop(progress_key, None))
