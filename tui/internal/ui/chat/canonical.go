@@ -179,7 +179,7 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 			Content:  toolNarration(e.Tool, e.Args, e.Narration),
 			Call:     describeCall(e.Tool, e.Args, e.Narration),
 			Goal:     m.takeGoal(),
-			At:       m.now(),
+			At:       m.workTime(m.now()),
 			RetryKey: retryKey(e.Tool, e.Args),
 			Sources:  callSources(e.Tool, e.Args),
 		})
@@ -666,7 +666,7 @@ func (m *ChatModel) setToolOutputAt(at int, e event.CanonicalToolResultEvent) {
 		return
 	}
 	item := &m.activity[at]
-	item.End = m.now()
+	item.End = m.workTime(m.now())
 	item.OutLines = outputLines(e.Data)
 	item.Sources = append(item.Sources, resultSources(item.Tool, e.Data)...)
 	if c := item.Call.Change; c != nil && !c.Created && item.Success != nil && *item.Success {

@@ -122,7 +122,7 @@ type ActivityItem struct {
 	// Goal is the agent's announced goal standing when the call was made — the
 	// headline when the call carries no description of its own.
 	Goal string
-	// At and End bracket the call, for the elapsed time on its row.
+	// At and End bracket the call on the turn clock, excluding user waits.
 	At, End time.Time
 	// OutLines is how many lines of output the call produced, 0 when unknown.
 	OutLines int

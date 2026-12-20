@@ -2415,7 +2415,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 			Content: e.Tool,
 			Call:    describeCall(e.Tool, nil, ""),
 			Goal:    m.takeGoal(),
-			At:      m.now(),
+			At:      m.workTime(m.now()),
 		})
 
 	case event.ToolArgsEvent:
@@ -2461,7 +2461,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 			if last.Kind == "tool" {
 				last.Done = true
 				last.Success = &e.Success
-				last.End = m.now()
+				last.End = m.workTime(m.now())
 				m.planToolFinished(last.Tool, e.Success)
 				if summary != "" {
 					last.Content += " → " + summary
@@ -2479,7 +2479,7 @@ func (m ChatModel) handleEvent(evt interface{}) (tea.Model, tea.Cmd) {
 			if last.Kind == "tool" && !last.Done {
 				last.Done = true
 				last.Success = &e.Success
-				last.End = m.now()
+				last.End = m.workTime(m.now())
 			}
 		}
 
@@ -3057,11 +3057,16 @@ func (m ChatModel) queuedStallCheck(now time.Time) (stalled bool, recheck time.D
 
 // turnElapsed is the turn's wall clock minus the time spent waiting on the user.
 func (m ChatModel) turnElapsed(now time.Time) time.Duration {
-	d := now.Sub(m.queryStart) - m.userWait
+	return m.workTime(now).Sub(m.queryStart)
+}
+
+// workTime freezes the tool and turn timers together during a prompt.
+// Only use these timestamps for elapsed time within the same turn.
+func (m ChatModel) workTime(now time.Time) time.Time {
 	if !m.userWaitStart.IsZero() {
-		d -= now.Sub(m.userWaitStart)
+		now = m.userWaitStart
 	}
-	return d
+	return now.Add(-m.userWait)
 }
 
 // answerStats is the full breakdown under a finished answer, shown with Ctrl+O

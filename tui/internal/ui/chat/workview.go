@@ -349,7 +349,7 @@ func entryText(e workEntry) string {
 	return e.text
 }
 
-// entryElapsed is wall time from the first call's start to the last one's end.
+// entryElapsed is active time from the first call's start to the last one's end.
 func entryElapsed(e workEntry) time.Duration {
 	if len(e.items) == 0 {
 		return 0
