@@ -1281,8 +1281,13 @@ def extract_page_from_chunk(
     return _page_before(chunk_index, all_chunks, chunk_to_file)
 
 
-# Markers the extractor writes inside a page, not at its start.
-_IN_PAGE_SECTION = re.compile(r"\s*(?:\*\*Content Extracted|### |\*\*Speaker Notes)")
+# Markers the extractor writes inside a page, not at its start. Only its exact
+# labels: a page whose own text opens with a "### " heading still starts there.
+_IN_PAGE_SECTION = re.compile(
+    r"\s*(?:\*\*Content Extracted from Images:\*\*"
+    r"|### \U0001F5BC\uFE0F? IMAGE \d"
+    r"|\*\*Speaker Notes:\*\*)"
+)
 
 
 # Text one default-size chunk (~500 tokens) costs the prompt.
