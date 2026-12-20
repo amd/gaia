@@ -205,6 +205,18 @@ model recipe before uploading audio. The transcript becomes part of the
 chat model's context. A remote server requires an explicit transcription
 model. Disabling media also turns off transcription.
 
+### Temporary tables
+
+Ask GAIA to collect rows from several documents and calculate a total. The
+agent can create a temporary SQLite table, insert rows, list tables, query
+them with a single read-only SELECT, and drop a table. For example, a table
+created as `expenses` is queried as `SELECT SUM(amount) FROM scratch_expenses`.
+
+Each live conversation has its own in-memory database. Clearing history or
+closing the agent discards these tables. Resuming a transcript does not
+restore them. An existing Python `scratchpad.db` stays untouched. Tool calls,
+data and results may still appear in chat history or be sent to the chat model.
+
 ### Developer mode
 
 Start an interactive session with `GAIA_DEVELOPER_MODE=1` or turn on Developer

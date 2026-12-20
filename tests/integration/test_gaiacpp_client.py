@@ -23,6 +23,39 @@ NOTE = "client-note.txt"
 
 _SCRIPT = [
     {
+        "when": "scratchpad totals",
+        "tool_calls": [
+            {
+                "name": "create_table",
+                "arguments": {
+                    "table_name": "expenses",
+                    "columns": "item TEXT, amount REAL",
+                },
+            },
+            {
+                "name": "insert_data",
+                "arguments": {
+                    "table_name": "expenses",
+                    "data": '[[ "paper", 20.25 ],[ "pens", 12.50 ]]',
+                },
+            },
+            {
+                "name": "query_data",
+                "arguments": {
+                    "sql": "SELECT SUM(amount) AS total FROM scratch_expenses"
+                },
+            },
+        ],
+        "then": "Calculated.",
+        "echo_results": True,
+    },
+    {
+        "when": "inspect temporary tables",
+        "tool_calls": [{"name": "list_tables", "arguments": {}}],
+        "then": "Inspected.",
+        "echo_results": True,
+    },
+    {
         "when": "share a test snapshot",
         "tool_calls": [
             {
@@ -297,6 +330,17 @@ def test_a_session_reports_its_model_and_answers_two_turns(pc):
     assert first.ok and first.answer == "Hello from the scripted model."
     assert second.ok and second.answer == "Hello from the scripted model."
     assert first.events[-1]["type"] == "final"
+
+
+def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
+    _, common = pc
+    with Session(**common) as agent:
+        result = agent.ask("scratchpad totals", timeout=120)
+        assert result.ok and "32.75" in result.answer, result.answer
+        agent.clear_history()
+        after = agent.ask("inspect temporary tables", timeout=120)
+        assert after.ok and "tables" in after.answer, after.answer
+        assert "expenses" not in after.answer
 
 
 def test_recent_reports_use_native_search(pc):

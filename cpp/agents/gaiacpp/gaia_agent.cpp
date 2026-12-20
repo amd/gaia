@@ -27,6 +27,7 @@
 #include <gaia/planted_instructions.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
+#include <gaia/scratchpad_tools.h>
 #include <gaia/shell_guard.h>
 #include <gaia/utf8.h>
 #include <gaia/web_tools.h>
@@ -815,6 +816,7 @@ void GaiaAgent::registerTools() {
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
+    clearScratchpad_ = registerScratchpadTools(toolRegistry());
     if (!options_.unattended && !options_.webOff) {
         registerEngineeringTools(toolRegistry(), [this]() -> std::string {
             if (unattendedCheck_ && unattendedCheck_()) return {};

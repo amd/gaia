@@ -318,6 +318,7 @@ public:
     void clearSessionHistory() {
         clearHistory();
         if (clearImages_) clearImages_();
+        if (clearScratchpad_) clearScratchpad_();
     }
 
     /// Split a `/research` or `/research-report` turn into `{notes, topic}`,
@@ -731,6 +732,7 @@ private:
     std::function<bool(const std::string& path)> askPathAccess_;
     std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
+    std::function<void()> clearScratchpad_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }

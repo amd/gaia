@@ -2200,6 +2200,11 @@ int runInteractive(const Cli& cli) {
     applyLaunchConfig(agent, cli, settings);
     indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);
+    repl.addCommand("/clear", "Clear conversation history and temporary tables",
+                    [&agent](const std::string&, gaia::Agent&) {
+                        agent.clearSessionHistory();
+                        std::cout << "Conversation history cleared.\n";
+                    });
     if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) {
         auto store = std::make_shared<gaia::SessionStore>();
         if (cli.resumeGiven || cli.continueLast) {

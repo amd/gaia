@@ -332,6 +332,7 @@ add_library(gaia_core
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
+    src/scratchpad_tools.cpp
     src/api_server.cpp
     src/egress.cpp
     src/browser_pane.cpp
@@ -690,6 +691,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_types.cpp
         tests/test_image.cpp
         tests/test_tool_registry.cpp
+        tests/test_scratchpad_tools.cpp
         tests/test_tool_approval.cpp
         tests/test_tool_draft.cpp
         tests/test_json_utils.cpp
