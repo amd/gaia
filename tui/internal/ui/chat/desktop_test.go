@@ -26,6 +26,8 @@ func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"controls","app":"app:mspaint","query":"visual icon private"}`:                   "Check the window image in Paint",
 		`{"operation":"reorder","app":"app:notepad","control":"private","value":"after confidential"}`: "Arrange tabs in Notepad",
+		`{"operation":"scroll","app":"app:notepad","value":"down"}`:                                    "Scroll down in Notepad",
+		`{"operation":"scroll","app":"app:notepad","value":"private"}`:                                 "Scroll in Notepad",
 		`{"operation":"drag","app":"app:mspaint","control":"private","value":"10,10 30,30"}`:           "Draw a shape in Paint",
 		`{"operation":"dismiss","app":"app:slack","control":"private [012345abcdef]"}`:                 "Dismiss dropdown in Slack",
 		`{"operation":"controls","app":"Clock","query":"visual icon private"}`:                         "Check the window image in Clock",
@@ -39,6 +41,9 @@ func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 
 func TestDesktopSectionAndWindowReceipts(t *testing.T) {
 	for raw, want := range map[string]string{
+		`{"action":"scroll","confirmed":true,"moved":true,"direction":"up"}`:                                    "Scrolled up",
+		`{"action":"scroll","confirmed":true,"moved":false,"edge":"bottom"}`:                                    "Already at the bottom",
+		`{"action":"scroll","confirmed":true,"moved":true,"direction":"private"}`:                               "",
 		`{"action":"expand","now":"expanded","confirmed":true}`:                                                 "Section expanded",
 		`{"action":"collapse","now":"collapsed","confirmed":true}`:                                              "Section collapsed",
 		`{"action":"collapse","now":"expanded","confirmed":true}`:                                               "",

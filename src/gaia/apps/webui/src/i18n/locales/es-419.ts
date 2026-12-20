@@ -1144,6 +1144,8 @@ const messages: Messages = {
     'activity.desktopTabCovered': 'Pestaña cubierta · nada se movió',
     'activity.desktopTabsSeparate': 'Pestañas en ventanas distintas',
     'activity.desktopTransferred': 'Pestaña movida entre ventanas',
+    'activity.desktop_scroll.active': 'Desplazando',
+    'activity.desktop_scroll.done': 'Posición de desplazamiento verificada',
     'activity.desktop_reorder.active': 'Ordenando pestañas',
     'activity.desktop_reorder.done': 'Orden de pestañas verificado',
     'activity.desktopPointerDrag.active': 'Arrastrando',

@@ -1179,6 +1179,8 @@ const messages: Messages = {
     'activity.desktopTabCovered': 'علامة التبويب محجوبة ولم يتم نقلها',
     'activity.desktopTabsSeparate': 'علامات التبويب في نوافذ مختلفة',
     'activity.desktopTransferred': 'تم نقل علامة التبويب بين النافذتين',
+    'activity.desktop_scroll.active': 'جارٍ التمرير',
+    'activity.desktop_scroll.done': 'تم التحقق من موضع التمرير',
     'activity.desktop_reorder.active': 'جارٍ ترتيب علامات التبويب',
     'activity.desktop_reorder.done': 'تم التحقق من ترتيب علامات التبويب',
     'activity.desktopPointerDrag.active': 'جارٍ السحب',

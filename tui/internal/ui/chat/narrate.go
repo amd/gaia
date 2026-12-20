@@ -334,6 +334,15 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["action"] == "scroll" {
+				if direction := stringOf(data["direction"]); data["moved"] == true && (direction == "up" || direction == "down") {
+					return "Scrolled " + direction
+				}
+				if edge := stringOf(data["edge"]); data["moved"] == false && (edge == "top" || edge == "bottom") {
+					return "Already at the " + edge
+				}
+				return ""
+			}
 			if data["action"] == "reorder" {
 				if data["transferred"] == true {
 					return "Moved tab between windows"

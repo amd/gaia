@@ -272,9 +272,12 @@ class Identity:
     visual_peer: tuple[int, ...] = ()
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
+    scroll_position: Optional[float] = None
 
     @property
     def role(self) -> str:
+        if self.scroll_position is not None:
+            return "scroll area"
         if self.visual:
             return "visual icon" if self.icon_pixels else "visible text"
         return role_of(self.control_type, self.patterns, self.class_name)
@@ -296,6 +299,8 @@ class Identity:
 
     @property
     def actions(self) -> List[str]:
+        if self.scroll_position is not None:
+            return ["scroll"]
         if self.canvas:
             return ["drag"]
         if self.visual:
@@ -484,6 +489,8 @@ def control_properties(
     """What the model sees about a control. Never includes a secret's value."""
     role = ident.role
     props: Dict[str, Any] = {"role": role}
+    if ident.scroll_position is not None:
+        props["vertical_percent"] = ident.scroll_position
     if ident.visual:
         props["source"] = "window image"
         if ident.menu_open is not None:
@@ -658,6 +665,8 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
+    if ident.scroll_position is not None:
+        return ("scroll", ident.runtime_id, ident.scroll_position)
     if ident.visual:
         return (
             "visual",
@@ -2162,6 +2171,15 @@ class ControlProvider(Provider):
                 open_ = frames
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
+        if list(plan.words) == ["scroll", "area"]:
+            if len(open_) != 1 or open_[0].app == "managedchrome":
+                raise Refused("Choose one desktop window to scroll.")
+            from . import scroll
+
+            info = open_[0]
+            self._check_window(info.hwnd)
+            ident = self._com(lambda ui: scroll.locate(ui, info.hwnd)[1])
+            return self._visual_resource(info, ident)
         for info in open_:
             if visual and info.app != "managedchrome":
                 out += self._visual_list(info, plan.words[2:], icon=icon, menu=menu)
@@ -2477,6 +2495,9 @@ class ControlProvider(Provider):
         ident = self._visual_match(info, " ".join(words), icon=icon, menu=menu)
         if not ident:
             return []
+        return self._visual_resource(info, ident)
+
+    def _visual_resource(self, info, ident):
         gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
         return [
             Resource(
@@ -2791,6 +2812,13 @@ class ControlProvider(Provider):
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.scroll_position is not None:
+            from . import scroll
+
+            el, live, state = scroll.locate(ui, hwnd)
+            if _semantic_key(live) != _semantic_key(ident):
+                raise Refused("The scroll area changed.")
+            return el, live, state
         if ident.canvas:
             from gaia.computer.providers.windows import paint
 
@@ -2989,6 +3017,10 @@ class ControlProvider(Provider):
                     )
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
+        if action == "scroll":
+            from . import scroll
+
+            return scroll.perform(self, address, ident, args.get("value"), guard)
         if action == "reorder":
             from gaia.computer.providers.windows import tabs
 

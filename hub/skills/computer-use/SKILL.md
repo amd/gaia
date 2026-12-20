@@ -22,6 +22,8 @@ On every follow-up that needs a control, call controls first. Never use referenc
 
 When the user names a specific document window, use controls with query "window <distinct title text> | <control label>" (for example "window Budget.txt | Edit"). This selects that window for the rest of this turn, even after focus changes. If ambiguous or missing, stop and ask which visible window. For moves between windows, use the unfiltered tabs lookup instead.
 
+For vertical scrolling, use controls with query "scroll area". Use scroll with the listed reference and value "up" or "down" for one physical wheel notch. Inspect again before further movement. Stop at a boundary or after unverified movement. Never claim to have found content from scroll position alone.
+
 For a tab move use controls with app name and query "tabs" first. Results are left to right within a window. Use reorder on the tab to move, value "before " or "after " followed by the full other tab reference including its label and brackets. Both must offer reorder. Never type or edit the document. Stop after confirmation.
 
 To draw a Rectangle or Oval in Paint, inspect the shape by name, click only if off, then use controls query "canvas". Confirm the listed canvas names the right tool. Use drag once on that canvas reference with value "25,25 75,75" (start and end percentages of visible canvas, adjust to request). Report only pixel-verified success. Never retry an uncertain drag.

@@ -155,6 +155,14 @@ it('names only recognized Notepad menus after a confirmed action', () => {
     }
 });
 
+it('reports a checked scroll position without assuming movement at a boundary', () => {
+    const check = { ...reads[1], detail: 'app: Notepad, operation: controls' };
+    const action = { ...reads[2], detail: JSON.stringify({ app: 'app:notepad', operation: 'scroll', value: 'down' }) };
+    expect(stepsSummary([check, action])).toBe('Checked scroll position');
+    expect(stepsSummary([check, { ...action, success: false }])).not.toBe('Checked scroll position');
+    expect(stepsSummary([check, { ...action, desktopObservation: 'unconfirmed' }])).not.toBe('Checked scroll position');
+});
+
 it('explains a missing or ambiguous menu once', () => {
     const row = { ...reads[0], detail: 'app: Notepad, operation: controls', success: false,
         result: 'error: No unique visible menu matches that label.' };

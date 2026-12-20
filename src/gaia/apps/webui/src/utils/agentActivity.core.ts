@@ -46,7 +46,7 @@ function visualLookup(args: Record<string, unknown>): boolean {
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'drag', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'drag', 'scroll', 'reorder', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
         ? '_' + op : '';
 }
 
@@ -932,6 +932,10 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             if (unnamed || (app && app !== name)) return;
             app = name;
         }
+        if (args.operation === 'scroll' && row === rows[rows.length - 1]
+            && located && !performed && !rejected && !failures && !dragRejected
+            && row.success === true && (row.count ?? 1) === 1 && row.desktopObservation !== 'unconfirmed')
+            return t('activity.desktop_scroll.done');
         if (args.operation === 'reorder' && row === rows[rows.length - 1]
             && located && !performed && !rejected && !failures && !dragRejected
             && row.success === true && (row.count ?? 1) === 1) {

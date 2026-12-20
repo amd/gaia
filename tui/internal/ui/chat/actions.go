@@ -167,6 +167,14 @@ func desktopCall(args json.RawMessage) callInfo {
 		if app == "Settings" && strings.EqualFold(desktopRef.ReplaceAllString(argValue(args, "control"), ""), "Volume") {
 			info.Derived = "Adjust volume in Settings"
 		}
+	case "scroll":
+		info.Derived = "Scroll"
+		if direction := argValue(args, "value"); direction == "up" || direction == "down" {
+			info.Derived += " " + direction
+		}
+		if app != "" {
+			info.Derived += " in " + app
+		}
 	case "reorder":
 		info.Derived = "Arrange tabs"
 		if app != "" {
