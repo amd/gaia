@@ -76,19 +76,25 @@ def run(
     argv += common_argv(model, base_url, cwd, args)
     # After `--`, so a prompt that starts with a dash stays the prompt.
     argv += ["--", prompt]
+    return run_record(argv, env=env, timeout=timeout)
+
+
+def run_record(argv, *, prompt=None, env=None, timeout=None) -> RunResult:
+    """Read one native JSON record. Large combined prompts travel over stdin."""
+    data = prompt.encode("utf-8") if prompt is not None else None
     try:
         proc = subprocess.Popen(  # pylint: disable=consider-using-with
             argv,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if data is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             env=child_env(env),
             **own_group_kwargs(),
         )
     except OSError as e:
-        raise GaiacppError(f"could not start {exe}: {e}") from e
+        raise GaiacppError(f"could not start {argv[0]}: {e}") from e
     try:
-        out, err = proc.communicate(timeout=timeout)
+        out, err = proc.communicate(input=data, timeout=timeout)
     except subprocess.TimeoutExpired as e:
         # A command gaiacpp started can hold the pipes open past gaiacpp itself.
         kill_tree(proc)

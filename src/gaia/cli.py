@@ -1236,7 +1236,7 @@ def build_parser():
         "--verbose",
         dest="print_verbose",
         action="store_true",
-        help=argparse.SUPPRESS,
+        help="With -p --output-format json: include conversation and tool messages",
     )
     parser.add_argument(
         "--max-steps",
@@ -1261,14 +1261,14 @@ def build_parser():
         type=_positive_int,
         default=None,
         metavar="N",
-        help=argparse.SUPPRESS,
+        help="With -p: run independent drafts in copies of this folder, then combine them",
     )
     parser.add_argument(
         "--dangerously-skip-permissions",
         dest="print_skip_permissions",
         action="store_true",
         help="With -p: run confirmation-gated tools without asking. This is "
-        "already the default except with the legacy --harness gaiapy spelling.",
+        "the default except for hybrid, --attempts and the legacy gaiapy spelling.",
     )
     parser.add_argument(
         "--full-access",
@@ -5235,7 +5235,6 @@ def main(argv=None):
             native_only_print_flags,
             run_print,
             saved_hybrid_setting,
-            unsupported_print_flags,
         )
 
         if args.print_harness == "gaiapy":
@@ -5248,17 +5247,16 @@ def main(argv=None):
         args.print_other_server = names_other_model_server(args)
         if args.base_url:
             os.environ["LEMONADE_BASE_URL"] = args.base_url
-        if harness == CLI_DEFAULT_HARNESS:
-            unsupported = unsupported_print_flags(args)
-            if unsupported:
+        from gaia.llm.hybrid import is_hybrid_model
+
+        args.print_hybrid = is_hybrid_model(
+            args.print_model or os.environ.get("GAIA_MODEL_ID")
+        ) or bool(saved_hybrid_setting(args))
+        if args.print_attempts or args.print_hybrid:
+            incompatible = native_only_print_flags(args)
+            if incompatible:
                 parser.error(
-                    f"{', '.join(unsupported)}: gaiacpp has no such option. Drop it."
-                )
-            hybrid_setting = saved_hybrid_setting(args)
-            if hybrid_setting:
-                parser.error(
-                    f"the saved model ({hybrid_setting}) is hybrid, and gaiacpp "
-                    "can't route turns. Pass --model <id>."
+                    f"--attempts and hybrid routing cannot forward {', '.join(incompatible)}."
                 )
         sys.exit(run_print(args, harness))
 

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 """``gaia -p --attempts N``: independent attempts at one task, then one that combines them.
 
-Each attempt runs as its own ``gaia -p`` in a private workspace, so no attempt
+Each attempt runs as its own ``gaiacpp -p`` in a private workspace, so no attempt
 sees another's changes and the real folder is untouched until the final turn.
 In a git repository the workspace is a clone that borrows the repository's
 objects and copies its branches, tags and remotes, holding the folder's current
@@ -32,6 +32,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import psutil
 
+from gaia import gaiacpp_client
+from gaia.env import child_env
 from gaia.logger import get_logger
 from gaia.utils.process_tree import launch
 
@@ -132,7 +134,7 @@ def clean_env(**extra: str) -> Dict[str, str]:
     """This process's environment without git's per-repository variables."""
     env = {
         k: v
-        for k, v in os.environ.items()
+        for k, v in child_env().items()
         if k not in _GIT_LOCAL_ENV
         and not k.startswith("GIT_CONFIG_KEY_")
         and not k.startswith("GIT_CONFIG_VALUE_")
@@ -652,21 +654,14 @@ def _force_remove(func, target, _exc) -> None:
     func(target)
 
 
-#: ``python -m`` would put the workspace first on sys.path, so a project's own
-#: ``json.py`` or ``argparse.py`` would replace the standard module.
-_CHILD_MAIN = "import sys; del sys.path[0]; from gaia.cli import main; sys.exit(main())"
-
-
 def _child_argv(flags: Sequence[str]) -> List[str]:
+    """Launch the verified engine directly, including from a frozen CLI."""
     return [
-        sys.executable,
-        "-c",
-        _CHILD_MAIN,
+        str(gaiacpp_client.find_gaiacpp()),
         "-p",
-        "--harness",
-        "gaiapy",
         "--output-format",
         "json",
+        "--no-session-persistence",
         *flags,
     ]
 
@@ -683,8 +678,7 @@ def _run_attempt(
             _child_argv(flags),
             input=prompt + ATTEMPT_INSTRUCTIONS,
             cwd=workdir,
-            # The prompt is written as UTF-8; Windows would read it as cp1252.
-            env=clean_env(PYTHONIOENCODING="utf-8"),
+            env=clean_env(),
             timeout=ATTEMPT_TIMEOUT_S,
             stop=stop,
             kill_leftovers=True,

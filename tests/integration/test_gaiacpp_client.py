@@ -124,6 +124,48 @@ def test_run_returns_the_real_result_record(pc):
     assert result.answer == "Hello from the scripted model."
     assert result.model == MODEL and result.exit_code == 0
     assert result.record["num_llm_calls"] >= 1
+    assert "conversation" not in result.record
+
+
+def test_verbose_history_is_only_in_stdout(pc):
+    work, common = pc
+    log = work / "turns.jsonl"
+    common["env"]["GAIA_TURN_LOG"] = str(log)
+    common["args"].append("--verbose")
+    result = run("please say hello", timeout=120, **common)
+    assert result.ok, result.record
+    messages = result.record["conversation"]
+    assert messages[-1]["content"] == result.answer
+    assert any(m["role"] == "user" and "say hello" in m["content"] for m in messages)
+    assert "conversation" not in json.loads(log.read_text(encoding="utf-8"))
+
+
+def test_independent_drafts_and_merge_run_native(pc, monkeypatch, capsys, model_server):
+    from gaia import print_mode
+
+    work, common = pc
+    monkeypatch.chdir(work)
+    for name, value in common["env"].items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(common["binary"]))
+    monkeypatch.setattr(print_mode, "_model_on_disk", lambda model, *a, **kw: model)
+    monkeypatch.setattr(print_mode, "_start_server", lambda *a, **kw: model_server)
+    code = print_mode.run(
+        "please say hello",
+        model=MODEL,
+        attempts=2,
+        output_format="json",
+        verbose=True,
+        no_web=True,
+        no_skills=True,
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured
+    result = json.loads(captured.out)
+    assert result["result"] == "Hello from the scripted model."
+    assert [a["status"] for a in result["attempts"]] == ["success", "success"]
+    assert result["conversation"][-1]["content"] == result["result"]
+    assert result["num_steps"] >= 3
 
 
 def test_run_refuses_a_gated_tool_when_nobody_can_be_asked(pc):

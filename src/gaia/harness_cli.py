@@ -64,6 +64,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
 GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
+    "--api-request": "structured input for --stdio only",
     "--dev": "goes with --stdio",
     "--history-file": "goes with --stdio",
     "--session-kind": "goes with --stdio",
@@ -216,18 +217,6 @@ def names_other_model_server(args) -> bool:
     return False
 
 
-def unsupported_print_flags(args) -> List[str]:
-    """The ``gaia -p`` flags gaiacpp has no equivalent for, as typed."""
-    from gaia.llm.hybrid import is_hybrid_model
-
-    given = (
-        ("--attempts", args.print_attempts is not None),
-        ("--verbose", args.print_verbose),
-        ("--model hybrid", is_hybrid_model(args.print_model)),
-    )
-    return [flag for flag, used in given if used]
-
-
 def native_only_print_flags(args) -> List[str]:
     """The ``gaia -p`` flags only gaiacpp takes, as typed."""
     given = (
@@ -345,6 +334,8 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv += ["--max-turn-tokens", str(args.print_max_turn_tokens)]
     if args.print_output_format:
         argv += ["--output-format", args.print_output_format]
+    if args.print_verbose:
+        argv.append("--verbose")
     if args.print_max_steps is not None:
         argv += ["--max-steps", str(args.print_max_steps)]
     if args.print_yes:
@@ -482,6 +473,26 @@ def run_print(args, harness: str) -> int:
             read_prompt(args.print_prompt)
         require_cli_harness(harness)
         binary = resolve_gaiacpp()
+        if args.print_attempts or args.print_hybrid:
+            from gaia.print_mode import run
+
+            return run(
+                args.print_prompt,
+                model="hybrid" if args.print_hybrid else args.print_model,
+                output_format=output_format,
+                verbose=args.print_verbose,
+                max_steps=args.print_max_steps,
+                skip_permissions=args.print_skip_permissions,
+                full_access=args.print_full_access,
+                base_url=args.base_url,
+                attempts=args.print_attempts or 1,
+                time_limit=args.print_time_limit,
+                disallowed_tools=args.print_disallowed_tools or (),
+                no_web=args.print_no_web,
+                no_skills=args.print_no_skills,
+                yes=args.print_yes,
+                binary=binary,
+            )
         # gaiacpp only reaches the model server; gaia -p starts GAIA's own.
         vision: List[str] = []
         if not getattr(args, "print_other_server", False):

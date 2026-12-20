@@ -185,6 +185,7 @@ struct Cli {
     bool fullAccess = false;
     bool acceptEdits = false;
     bool denyGated = false;
+    bool verbose = false;
     std::vector<std::string> indexPaths;
     std::vector<std::string> watchDirs;
     std::vector<std::string> allowDirs;
@@ -279,6 +280,7 @@ void printUsage() {
         "                            file, or the schema itself): returned as\n"
         "                            structured_result, else the run fails\n"
         "  --no-session-persistence  Don't save this run's session (no session_id)\n"
+        "  --verbose                 Include conversation in -p --output-format json\n"
         "  --output-format FMT       text (default) or json\n"
         "  -y, --yes                 Download the model without asking when it is not\n"
         "                            on disk (otherwise asked; refused with no terminal)\n"
@@ -563,6 +565,7 @@ Cli parseArgs(int argc, char** argv) {
         }
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
+        else if (a == "--verbose") cli.verbose = true;
         else if (a == "--deny-gated") cli.denyGated = true;
         else if (a == "--accept-edits") cli.acceptEdits = true;
         else if (a == "--api-request") cli.apiRequest = true;
@@ -716,6 +719,9 @@ Cli parseArgs(int argc, char** argv) {
     }
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
+    }
+    if (cli.verbose && (cli.mode != Cli::Mode::Print || cli.outputFormat != "json")) {
+        usageError("--verbose requires -p --output-format json");
     }
     if (cli.denyGated && cli.mode != Cli::Mode::Print) usageError("--deny-gated goes with -p");
     if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
@@ -2030,6 +2036,11 @@ int runPrint(const Cli& cli) {
         line["llm_calls"] = result["telemetry"]["llm_calls"];
         line["tool_calls"] = result["telemetry"]["tool_calls"];
         turnLog << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+    }
+    // History may contain sensitive tool inputs and outputs. Keep it out of telemetry.
+    if (cli.verbose) {
+        out["conversation"] = gaia::json::array();
+        for (const auto& message : agent.history()) out["conversation"].push_back(message.toJson());
     }
     if (!refusal.empty()) {
         std::cerr << refusal << "\n";

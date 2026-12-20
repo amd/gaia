@@ -256,23 +256,25 @@ def test_an_empty_prompt_is_refused_before_gaiacpp_starts(
     assert started == []
 
 
-@pytest.mark.parametrize(
-    "flags, named",
-    [
-        (["--attempts", "2"], "--attempts"),
-        (["--output-format", "json", "--verbose"], "--verbose"),
-        (["--model", "hybrid"], "--model hybrid"),
-    ],
-)
-def test_a_flag_gaiacpp_cannot_honor_is_a_usage_error(
-    monkeypatch, gaiacpp, started, python_run, capsys, flags, named
+@pytest.mark.parametrize("flags", [["--attempts", "2"], ["--model", "hybrid"]])
+def test_routed_print_runs_native_and_preserves_restrictions(
+    monkeypatch, gaiacpp, started, python_run, flags
 ):
-    assert _main(monkeypatch, ["-p", "hi", *flags]) == 2
-    err = capsys.readouterr().err
-    assert named in err
-    assert "gaia -p --harness gaiapy" not in err
+    assert _main(monkeypatch, ["-p", "hi", "--no-web", "--max-steps", "4", *flags]) == 0
+    options = python_run.call_args.kwargs
+    assert options["binary"] == gaiacpp
+    assert options["attempts"] == (2 if "--attempts" in flags else 1)
+    assert options["model"] == ("hybrid" if "--model" in flags else None)
+    assert options["no_web"] and options["max_steps"] == 4
+    assert not options["full_access"] and not options["skip_permissions"]
     assert started == []
-    python_run.assert_not_called()
+
+
+def test_verbose_goes_to_native_json(monkeypatch, gaiacpp, started):
+    assert _main(monkeypatch, ["-p", "hi", "--output-format", "json", "--verbose"]) == 0
+    assert started == [
+        [str(gaiacpp), "-p", "--output-format", "json", "--verbose", "--", "hi"]
+    ]
 
 
 _GAIACPP_ONLY = [
@@ -473,16 +475,14 @@ def test_native_tools_takes_only_the_modes_gaiacpp_has(monkeypatch, started, cap
 
 
 @pytest.mark.parametrize("setting", ["last_model", "default_model"])
-def test_a_saved_hybrid_model_is_refused_like_model_hybrid(
-    monkeypatch, home, gaiacpp, started, python_run, capsys, setting
+def test_saved_hybrid_is_routed_before_the_native_turn(
+    monkeypatch, home, gaiacpp, started, python_run, setting
 ):
     (home / "config.json").write_text(json.dumps({setting: "hybrid"}), "utf-8")
-    assert _main(monkeypatch, ["-p", "hi"]) == 2
-    err = capsys.readouterr().err
-    assert f"({setting}) is hybrid" in err
-    assert "Pass --model" in err
+    assert _main(monkeypatch, ["-p", "hi"]) == 0
+    assert python_run.call_args.kwargs["model"] == "hybrid"
+    assert python_run.call_args.kwargs["binary"] == gaiacpp
     assert started == []
-    python_run.assert_not_called()
 
 
 def test_model_flag_overrides_a_saved_hybrid_model(monkeypatch, home, gaiacpp, started):

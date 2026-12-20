@@ -128,7 +128,11 @@ The permission defaults depend on the command.
 | `gaia chat -q` | Refuses gated tools. |
 | `gaia --cli` or `gaia chat` | Interactive session. You can answer approval requests. |
 
-`--attempts`, `--verbose` and `--model hybrid` are unavailable in print mode and exit with code 2.
+Use `--verbose --output-format json` to include the conversation, which may contain sensitive tool inputs and results.
+With `--model hybrid`, GAIA selects one model before starting the task.
+With `--attempts N`, GAIA runs independent drafts in temporary copies of the current folder and combines them in the original folder.
+Hybrid and multi-attempt runs refuse gated tools by default. Use `--dangerously-skip-permissions` only for trusted tasks.
+These modes reject native-only switches. Multiple drafts cannot be combined with `--time-limit`.
 Options marked `gaiacpp` only below need `gaia -p` without the legacy spelling.
 If the binary is missing, launch fails. Use `gaia agent-program download` to install it,
 or set `GAIA_GAIACPP_PATH` to a local build.

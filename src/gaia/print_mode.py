@@ -13,7 +13,6 @@ from __future__ import annotations
 import json
 import os
 import sys
-import threading
 import time
 from fnmatch import fnmatchcase
 from typing import Any, Dict, List, Optional, Sequence
@@ -312,6 +311,7 @@ def run(
     no_web: bool = False,
     no_skills: bool = False,
     yes: bool = False,
+    binary=None,
 ) -> int:
     """Run one headless turn and print its result. Returns the exit code.
 
@@ -331,8 +331,6 @@ def run(
         )
     route = settings = None
     try:
-        if not _agent_in_process():
-            _require_native_service()
         text = read_prompt(prompt)
         model, route, settings = _route(text, model, base_url, yes)
         if route is not None:
@@ -340,6 +338,7 @@ def run(
                 model, base_url, setting=_routed_setting(settings, model), yes=yes
             )
         turn = dict(
+            binary=binary,
             model=model,
             verbose=verbose,
             max_steps=max_steps,
@@ -410,16 +409,22 @@ def _run_with_attempts(text: str, attempts: int, **turn: Any) -> Dict[str, Any]:
 
     model = _model_on_disk(turn["model"], turn["base_url"], yes=turn["yes"])
     # Start the server once here, so parallel attempts don't race to start it.
-    _start_server(model, turn["base_url"])
+    reached = _start_server(model, turn["base_url"])
+    turn["model"] = model
+    turn["base_url"] = turn["base_url"] or reached
     flags: List[str] = []
     if model:
         flags += ["--model", model]
     if turn["max_steps"]:
         flags += ["--max-steps", str(turn["max_steps"])]
     if turn["full_access"]:
-        flags.append("--full-access")
+        flags += ["--full-access", "--dangerously-skip-permissions"]
     elif turn["skip_permissions"]:
         flags.append("--dangerously-skip-permissions")
+        if not os.getenv("GAIA_ALLOWED_PATHS"):
+            flags += ["--allow-dir", "."]
+    else:
+        flags.append("--deny-gated")
     if turn["base_url"]:
         flags += ["--base-url", turn["base_url"]]
     if turn["disallowed_tools"]:
@@ -779,30 +784,6 @@ def _server_down_message(base_url: Optional[str]) -> str:
     )
 
 
-def _agent_in_process() -> bool:
-    """Whether the Python agent can run here, rather than through the service."""
-    import importlib.util
-
-    if "gaiapy.agent" in sys.modules:
-        return sys.modules["gaiapy.agent"] is not None
-    try:
-        return importlib.util.find_spec("gaiapy.agent") is not None
-    except ImportError:
-        return False
-
-
-def _require_native_service() -> None:
-    """Refuse to relay a one-shot request to an unsupported service."""
-    from gaia.daemon.sidecars.fetch import NATIVE_FLAGSHIP, saved_flagship
-
-    flagship = saved_flagship()
-    if flagship != NATIVE_FLAGSHIP:
-        raise PrintModeError(
-            f"GAIA's background service is set to run {flagship}. "
-            f"Run `gaia config set flagship_agent {NATIVE_FLAGSHIP}` and restart the service."
-        )
-
-
 def _run_turn(
     text: str,
     *,
@@ -812,6 +793,7 @@ def _run_turn(
     skip_permissions: bool,
     full_access: bool,
     base_url: Optional[str],
+    binary=None,
     extra_paths: Optional[List[str]] = None,
     time_limit: Optional[int] = None,
     disallowed_tools: Sequence[str] = (),
@@ -819,89 +801,50 @@ def _run_turn(
     no_skills: bool = False,
     yes: bool = False,
 ) -> Dict[str, Any]:
-    from gaia.llm.lemonade_client import resolve_lemonade_base_url
-    from gaia.logger import configure
+    from gaia.gaiacpp_client import find_gaiacpp
+    from gaia.gaiacpp_client.oneshot import run_record
 
-    log_manager = configure()
-    log_manager.configure_agent_console(debug=False)
-
+    binary = find_gaiacpp(binary)
     model = _model_on_disk(model, base_url, yes=yes)
-    try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-    except ImportError:
-        # The agent ships as its own binary here, as the apps do: run the turn
-        # on it through the daemon, which brings up the model server for it.
-        return _relay_turn(
-            text,
-            model=model,
-            verbose=verbose,
-            max_steps=max_steps,
-            skip_permissions=skip_permissions,
-            full_access=full_access,
-            base_url=base_url,
-            extra_paths=extra_paths,
-            time_limit=time_limit,
-            disallowed_tools=disallowed_tools,
-            no_web=no_web,
-            no_skills=no_skills,
-        )
-    detected_base_url = _start_server(model, base_url)
-
-    agent = GaiaAgent(
-        GaiaAgentConfig(
-            base_url=base_url or detected_base_url or resolve_lemonade_base_url(),
-            model_id=model,
-            max_steps=max_steps,
-            silent_mode=True,
-            # A long reply sent in one piece can fail at the gateway; a stream does not.
-            streaming=True,
-            allowed_paths=[os.getcwd(), *(extra_paths or [])],
-            **(
-                {"skill_discovery": False, "skill_suggestions": False}
-                if no_skills
-                else {}
-            ),
-        )
-    )
-    withheld = restrict_tools(
-        agent, disallowed_tools, no_web=no_web, no_skills=no_skills
-    )
-    configure_console(agent.console, skip_permissions, full_access)
-    agent.no_one_to_ask = True  # one shot: a question would go unanswered
+    reached = _start_server(model, base_url)
+    argv = [str(binary), "-p", "--output-format", "json", "--model", model]
+    if base_url or reached:
+        argv += ["--base-url", base_url or reached]
+    if max_steps:
+        argv += ["--max-steps", str(max_steps)]
+    if time_limit:
+        argv += ["--time-limit", str(time_limit)]
+    if disallowed_tools:
+        argv += ["--disallowed-tools", ",".join(disallowed_tools)]
+    if no_web:
+        argv.append("--no-web")
+    if no_skills:
+        argv.append("--no-skills")
+    if verbose:
+        argv.append("--verbose")
     if full_access:
         _warn_full_access()
-    agent._ensure_tool_loader_reset()  # pylint: disable=protected-access
-
-    timer = _arm_time_limit(agent, time_limit) if time_limit else None
-    started = time.time()
-    abandoned = False
-    try:
-        query = (
-            text
-            + (NO_WEB_NOTE if no_web else "")
-            + (NO_SKILLS_NOTE if no_skills else "")
-        )
-        if time_limit:
-            result, abandoned = _query_within_limit(agent, query, time_limit)
-        else:
-            result = agent.process_query(query) or {}
-    finally:
-        if timer is not None:
-            timer.cancel()
-        # An abandoned turn still holds the model; its memory pass would wait on it.
-        if not abandoned:
-            from gaia.agents.base.memory import drain_memory_extraction
-
-            drain_memory_extraction(agent)
-            # Stop MCP servers now: at interpreter exit __del__ can't start the
-            # thread that stops them, and logs a traceback instead.
-            agent.close()
-    result = with_unattended_refusal(result, agent.console)
-    record = summarize(
-        result, agent.model_id or model, time.time() - started, verbose=verbose
+        argv += ["--full-access", "--dangerously-skip-permissions"]
+    elif skip_permissions:
+        argv.append("--dangerously-skip-permissions")
+        if not os.getenv("GAIA_ALLOWED_PATHS"):
+            argv += ["--allow-dir", "."]
+    else:
+        argv.append("--deny-gated")
+    for path in extra_paths or ():
+        argv += ["--allow-dir", path]
+    result = run_record(
+        argv,
+        prompt=text,
+        timeout=time_limit + HARD_STOP_GRACE_S if time_limit else None,
     )
-    if withheld:
-        record["withheld_tools"] = withheld
+    record = result.record
+    record.setdefault("is_error", result.exit_code != 0)
+    record.setdefault("result", result.answer)
+    if record["is_error"] and not record.get("error"):
+        record["error"] = (
+            result.answer or f"the turn ended with status '{result.status}'"
+        )
     return record
 
 
@@ -944,158 +887,3 @@ def restrict_tools(
     withheld = agent.deny_tools(list(dict.fromkeys(patterns))) if patterns else []
     agent.rebuild_system_prompt()
     return withheld
-
-
-def _query_within_limit(
-    agent: Any, text: str, seconds: int
-) -> "tuple[Dict[str, Any], bool]":
-    """``(result, abandoned)`` for a turn given *seconds*.
-
-    A turn still running :data:`HARD_STOP_GRACE_S` past the limit is left to
-    end with the process, and its result is built from what it had so far.
-    """
-    outcome: Dict[str, Any] = {}
-
-    def _turn() -> None:
-        try:
-            outcome["result"] = agent.process_query(text) or {}
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the caller's thread
-            outcome["error"] = exc
-
-    worker = threading.Thread(target=_turn, name="gaia-p-turn", daemon=True)
-    worker.start()
-    worker.join(seconds + HARD_STOP_GRACE_S)
-    if worker.is_alive():
-        log.warning("Abandoning the turn %ss past its time limit", HARD_STOP_GRACE_S)
-        return (
-            agent.time_limit_abandoned_result(
-                f"Stopped at the {seconds}-second time limit (--time-limit) "
-                "while a model call was still running."
-            ),
-            True,
-        )
-    if "error" in outcome:
-        raise outcome["error"]
-    return outcome["result"], False
-
-
-def _arm_time_limit(agent: Any, seconds: int) -> threading.Timer:
-    """Give the turn *seconds*: the agent wraps up before, a stop enforces it.
-
-    The agent warns the model and stops its loop short of the limit so the
-    requested files and the answer still get written. A turn still busy at the
-    limit is stopped: a shell or Python run ends there and the turn ends at
-    its next step. A model call already sent is not waited for past a short
-    grace (:func:`_query_within_limit`).
-    """
-    from gaia.agents.base.agent import TurnCancel
-
-    agent.time_limit_s = seconds
-    cancel = TurnCancel()
-    agent._cancel_event = cancel  # pylint: disable=protected-access
-    timer = threading.Timer(
-        seconds,
-        cancel.cancel,
-        args=[
-            f"Stopped at the {seconds}-second time limit (--time-limit) before "
-            "the turn finished."
-        ],
-    )
-    timer.daemon = True
-    timer.start()
-    return timer
-
-
-def _relay_turn(
-    text: str,
-    *,
-    model: Optional[str],
-    verbose: bool,
-    max_steps: Optional[int],
-    skip_permissions: bool,
-    full_access: bool,
-    base_url: Optional[str],
-    extra_paths: Optional[List[str]] = None,
-    time_limit: Optional[int] = None,
-    disallowed_tools: Sequence[str] = (),
-    no_web: bool = False,
-    no_skills: bool = False,
-) -> Dict[str, Any]:
-    """Run the turn on the GAIA agent's own binary, through the daemon.
-
-    The agent applies this run's flags to this run alone: it is a one-shot,
-    so no chat on the same service inherits a permission override.
-    """
-    import io
-
-    from gaia.daemon.agent_query import ConsoleRenderer, run_query
-
-    _require_native_service()
-    if base_url:
-        raise PrintModeError(
-            "--base-url needs the GAIA agent in this process, and here it runs as "
-            "its own program through GAIA's background service, which always uses "
-            "the model server GAIA is set up with. Run without --base-url, or "
-            "point GAIA itself at that server with `gaia lemonade connect <its "
-            "address>`."
-        )
-    if full_access:
-        _warn_full_access()
-
-    cwd = os.getcwd()
-    renderer = ConsoleRenderer(out=io.StringIO(), err=io.StringIO())
-    started = time.time()
-    outcome = run_query(
-        "gaia",
-        text,
-        model=model,
-        max_steps=max_steps,
-        renderer=renderer,
-        working_directory=cwd,
-        allowed_paths=[cwd, *(extra_paths or [])],
-        # Its refusals name the -p flags; nobody is there to answer a question.
-        surface="cli",
-        can_answer_questions=False,
-        time_limit=time_limit,
-        disallowed_tools=list(disallowed_tools),
-        no_web=no_web,
-        no_skills=no_skills,
-        skip_permissions=skip_permissions,
-        full_access=full_access,
-        # Sent, even empty, it makes the final carry the turn's model messages.
-        **({"turns": []} if verbose else {}),
-    )
-    succeeded = outcome.terminal_type == "final" and not outcome.failed
-    usage = outcome.usage or {}
-    result: Dict[str, Any] = {
-        "status": "success" if succeeded else "error",
-        "result": outcome.final_answer or "",
-        "steps_taken": usage.get("steps"),
-        "input_tokens": usage.get("input_tokens"),
-        "output_tokens": usage.get("tokens"),
-        "conversation": outcome.model_messages or [],
-    }
-    if succeeded and outcome.time_limit_reached:
-        # As in-process: an answer cut short by the limit is not a success.
-        result["status"] = "incomplete"
-        result["time_limit_reached"] = True
-    elif not succeeded:
-        result["error"] = (
-            outcome.error_detail
-            or (outcome.final_answer if outcome.failed else "")
-            or "the GAIA agent's reply ended without an answer"
-        )
-    record = summarize(result, model, time.time() - started, verbose=verbose)
-    if outcome.withheld_tools:
-        record["withheld_tools"] = list(outcome.withheld_tools)
-    skipped = getattr(outcome, "skipped_tools", None)
-    if skipped:
-        record["skipped_tools"] = list(skipped)
-    # Prefer the agent's own counts; a final without them keeps the conversation's.
-    for src, dst in (
-        ("tools_used", "num_tool_calls"),
-        ("cached_tokens", "cached_tokens"),
-    ):
-        if src in usage:
-            record[dst] = int(usage[src] or 0)
-    return record
