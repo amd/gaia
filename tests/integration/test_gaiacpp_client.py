@@ -644,6 +644,36 @@ def test_native_recording_download_needs_fresh_approval_even_with_full_access(pc
     assert len(asked) == 1
 
 
+def test_parallel_native_sessions_keep_shared_scratch_until_last_exit(pc):
+    work, common = pc
+    temp = work.parent / "temporary"
+    temp.mkdir()
+    common["env"].update({key: str(temp) for key in ("TEMP", "TMP", "TMPDIR")})
+    with Session(**common) as first:
+        (scratch,) = [p for p in temp.glob("gaia-scratch-*") if p.is_dir()]
+        draft = scratch / "draft.txt"
+        draft.write_text("in progress")
+        old = time.time() - 48 * 3600
+        for path in (draft, scratch):
+            os.utime(path, (old, old))
+        other = work.parent / "other"
+        other.mkdir()
+        with Session(**{**common, "cwd": other}):
+            assert draft.read_text() == "in progress"
+        with Session(**common):
+            assert draft.read_text() == "in progress"
+        assert draft.read_text() == "in progress"
+        # A temp cleaner removes the directory. A second process recreates
+        # it before the original chat starts its next turn.
+        draft.unlink()
+        scratch.rmdir()
+        with Session(**common):
+            first.ask("please say hello", timeout=60)
+            draft.write_text("continued")
+        assert draft.read_text() == "continued"
+    assert not scratch.exists()
+
+
 @pytest.mark.parametrize("mode", ["--full-access", "--accept-edits"])
 def test_document_export_requires_fresh_approval(pc, export_source, mode):
     work, common = pc
