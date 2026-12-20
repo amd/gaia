@@ -708,6 +708,8 @@ const messages: Messages = {
     // قائمة النماذج
     'runMode.local': "محلي",
     'runMode.gateway': "AMD LLM Gateway",
+    'runMode.endpoint': 'نقطة اتصال',
+    'modelStatus.endpoint': 'يُرسل سجل المحادثة إلى {name}. لا يمكن لـ GAIA التحقق من مكان تشغيله.',
     'runMode.cloud': "سحابي",
     'runMode.unknown': "الوضع",
     'runMode.noModel': "نموذج المحادثة",
@@ -1199,6 +1201,7 @@ const messages: Messages = {
     'activity.desktopReused': 'تم استخدام نافذة {app} الحالية',
     'activity.desktopExisting': 'تم استخدام نافذة موجودة',
     'activity.desktopScreenFailed': 'تعذرت قراءة الشاشة · {text}',
+    'activity.desktopClicks': 'استخدم {app} · {count} نقرات',
     'activity.desktopClicksChecked': 'تم فحص {app} بعد النقرات وعددها {count}',
     'activity.desktopClickingIn': 'جارٍ النقر في {app}',
     'activity.desktopClickedIn': 'تم النقر في {app}',

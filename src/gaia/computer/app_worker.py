@@ -677,6 +677,10 @@ class AppSession:
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
+            # References from another turn could point to a different keypad.
+            self.listed = {
+                k: v for k, v in self.listed.items() if v[1] != "calculatorapp"
+            }
             self.pending_drag = False
             self.grid_pending = False
             self.grid_baseline = None
@@ -944,6 +948,14 @@ class AppSession:
                     raise Refused(
                         "Include the target in the query, for example 'visual icon navigation menu' "
                         "or 'visual label World clock'."
+                    )
+                if (
+                    owner == "calculatorapp"
+                    and not simulated()
+                    and sys.platform == "win32"
+                ):
+                    self.pc._providers_for("control")[0].begin_calculator_turn(
+                        self.turn
                     )
                 if (
                     owner == "calculatorapp"

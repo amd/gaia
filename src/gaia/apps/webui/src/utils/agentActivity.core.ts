@@ -890,6 +890,15 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         if (row.type !== 'tool' || row.tool !== 'pc_app' || row.active || row.skipped || row.refused
             || row.timedOut || row.declined || row.autoDeclined || desktopPaused(row) || desktopUnconfirmed(row)) return;
         const args = desktopArgs(row.detail);
+        // Collapse a launch and a series of confirmed keypad clicks, but
+        // keep each inspection and individual button in the expanded view.
+        const keypad = args.operation === 'open' && !performed && !app && !unnamed
+            && knownApp(args.query) === 'Calculator' && row.success && (row.count ?? 1) === 1
+            && rows.some(r => r.type === 'tool' && desktopArgs(r.detail).operation === 'click');
+        if (keypad) {
+            app = 'Calculator';
+            continue;
+        }
         const reused = args.operation === 'open' && row.reusedWindow && !performed;
         const lookup = args.operation === 'find' || reused;
         if (args.operation === 'find' && !performed && row.success && args.query === 'running') continue;
@@ -977,6 +986,8 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     if (!performed && located && !rejected && failures === 1) {
         return t('activity.desktopScreenFailed', { text: t('activity.desktopChecked', { app }) });
     }
+    if (app === 'Calculator' && !checked && clicks > 1 && !failures && !rejected && !imageRequired)
+        return t('activity.desktopClicks', { app, count: clicks });
     if (!checked && clicks === 1 && !failures && !rejected && app !== 'Chrome' && app !== 'Settings'
         && !rows.some(row => row.desktopObservation === 'unconfirmed'))
         return t('activity.desktopClickedIn', { app });

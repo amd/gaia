@@ -29,6 +29,9 @@ bool desktopInputError(const json& error);
 // A plan is eligible only when the model's expression matches the user's
 // explicit arithmetic request. Each step uses the normal desktop worker.
 std::string calculatorExpression(const std::string& request);
+// A money question has a literal starting amount but needs the model to plan the operations.
+std::string calculatorAmount(const std::string& request);
+bool validCalculatorPlan(const std::string& expression);
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
                             const std::function<json(const json&)>& dispatch,
                             const json& priorClicks = nullptr);

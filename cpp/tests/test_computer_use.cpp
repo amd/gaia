@@ -658,6 +658,52 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsOnlyExplicitSimpleTasks) {
     EXPECT_TRUE(calculatorExpression("Calculate 58 times 16 in Calculator and email it").empty());
 }
 
+TEST(ComputerUseAgentTest, CalculatorMoneyPlansPreserveAmountsAndPrecedence) {
+    EXPECT_EQ(calculatorAmount("Open Calculator and use the mouse to work out how much each of four people owes on a $148 dinner including a 20% tip. Leave the answer on screen."), "148");
+    EXPECT_EQ(calculatorAmount("In Windows Calculator, split $67.50 between three friends"), "67.5");
+    for (const auto* text : {"Calculate $30 plus tax", "Don't open Calculator and split $45",
+             "Open Calculator and split $98 then email it", "In Calculator, split $1,400",
+             "Use Calculator to inspect a result", "In Calculator, split $24 and $75"})
+        EXPECT_TRUE(calculatorAmount(text).empty()) << text;
+    for (const auto* text : {"148*1.2/4", "50.45*0.85", "82/2+7", "10+2-3"})
+        EXPECT_TRUE(validCalculatorPlan(text)) << text;
+    for (const auto* text : {"148*1.20/4", "1/0", "12+1*3", "12=3", "2+3+4+5+6", "1e2/2",
+             "2.4/0.0", "23", "3++4", "45*1.2;open", "1/2/3/4/5"})
+        EXPECT_FALSE(validCalculatorPlan(text)) << text;
+}
+
+TEST(ComputerUseAgentTest, CalculatorChecksTheIntermediateAndFinalEquations) {
+    for (const std::string mode : {"ok", "wrong digit", "wrong subtotal", "other window", "missing"}) {
+        const std::vector<std::string> labels{"One","Four","Eight","Multiply by","One",
+            "Decimal separator","Two","Equals","Divide by","Four","Equals"};
+        const std::vector<std::string> states{"Display is 1", "Display is 14", "Display is 148",
+            "Expression is 148 ×", "Display is 1", "Display is 1 point", "Display is 1.2",
+            "Expression is 148 × 1.2=", "Expression is 177.6 ÷", "Display is 4", "Expression is 177.6 ÷ 4="};
+        size_t sent = 0;
+        const auto result = clickCalculatorButtons("148*1.2/4", false, false, [&](const json& args) -> json {
+            if (args.at("operation") == "controls") {
+                const auto name = args.at("query").get<std::string>();
+                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
+                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
+                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+            }
+            EXPECT_EQ(args.at("control"), labels.at(sent) + " [123456abcdef]");
+            auto changes = json::array({states.at(sent++)});
+            if (sent == 1 && mode == "wrong digit") changes = json::array({"Display is 7"});
+            if (sent == 8) changes.push_back(mode == "wrong subtotal" ? "Display is 17" : "Display is 177.6");
+            if (sent == 11) {
+                if (mode == "other window") changes = json::array({"Expression is 58="});
+                if (mode == "missing") changes.clear();
+                changes.push_back("Display is 44.4");
+            }
+            return {{"address", args.at("control")}, {"confirmed", true}, {"changed", changes}};
+        });
+        EXPECT_EQ(result.value("confirmed", false), mode == "ok") << result;
+        EXPECT_EQ(sent, mode == "wrong digit" ? 1u : mode == "wrong subtotal" ? 9u : 11u);
+        if (mode == "ok") EXPECT_EQ(result.at("display"), "44.4");
+    }
+}
+
 TEST(ComputerUseAgentTest, CalculatorAcceptsFreshUnchangedDisplayWithoutReplayingClicks) {
     for (bool conflict : {false, true}) {
         int clicks = 0;

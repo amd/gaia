@@ -1867,6 +1867,8 @@ class ControlProvider(Provider):
         self.input_guard = None
         self.step_check = None
         self.managed_site = None
+        self._calculator_turn = None
+        self._calculator_target = None
         self.calendar = None
         self.calendar_pending = False
         self.calendar_ranges = None
@@ -2101,7 +2103,10 @@ class ControlProvider(Provider):
                     "'notepad save' or 'settings night light'."
                 )
         else:
-            targets = plan.windows[:MAX_WINDOWS]
+            if plan.app == "calculatorapp" and plan.windows:
+                targets = self._calculator_windows(plan.windows)
+            else:
+                targets = plan.windows[:MAX_WINDOWS]
             if not targets:
                 raise ComputerError(
                     f"No visible, non-minimized window found for {plan.app!r}. "
@@ -2154,11 +2159,44 @@ class ControlProvider(Provider):
         )
         return out
 
+    def begin_calculator_turn(self, turn):
+        """Scope keypad lookups to one window, including subsequent display reads."""
+        if turn != self._calculator_turn:
+            self._calculator_turn = turn
+            self._calculator_target = None
+
+    def _calculator_windows(self, windows):
+        if self._calculator_turn is None:
+            return windows
+        if self._calculator_target is None:
+            # A process can own several independent keypads. Never use
+            # enumeration order to choose between them.
+            if len(windows) > 1:
+                front = self.win.foreground()
+                windows = [w for w in windows if w.hwnd == front]
+            if len(windows) != 1:
+                raise Refused("Bring the Calculator window you want to the front.")
+            w = windows[0]
+            self._calculator_target = (w.hwnd, w.pid, w.class_name)
+        matches = [
+            w
+            for w in windows
+            if (w.hwnd, w.pid, w.class_name) == self._calculator_target
+        ]
+        if len(matches) != 1:
+            raise Refused(
+                "The original Calculator window is unavailable. Check it before continuing."
+            )
+        return matches
+
     def calculator_state(self):
         """Read the non-interactive display without minting a click target."""
         windows = [
             h for h in self.win.top_windows() if self._window_app(h) == "calculatorapp"
         ]
+        if self._calculator_turn is not None:
+            selected = self._calculator_windows([self._window_info(h) for h in windows])
+            windows = [w.hwnd for w in selected]
         if len(windows) != 1:
             raise ComputerError("Choose a single Calculator window before continuing.")
         hwnd = windows[0]

@@ -162,6 +162,30 @@ describe('RunModeChip', () => {
         expect(chip.getAttribute('title')).toBe('Runs there, model Qwen3.');
     });
 
+    it.each(['local', 'localq'])('keeps compatible GGUF routes neutral for provider tab %s', (provider) => {
+        useModelStore.setState({ active: { ...CLOUD_ACTIVE, provider, provider_name: 'localq', model: 'localq.Qwen4.GGUF' } });
+        useChatStore.setState({ currentSessionId: null });
+        render(<RunModeChip />);
+        expect(screen.getByRole('button', { name: 'Endpoint' })).toHaveAttribute('title',
+            'Chat history goes to localq. GAIA can’t verify where it runs.');
+        expect(useModelStore.getState().active?.remote).toBe(true);
+    });
+
+    it('uses the open chat endpoint after a provider change in another window', () => {
+        useModelStore.setState({ active: CLOUD_ACTIVE });
+        useChatStore.setState({ sessions: [{ ...SESSION, effective_model: 'lab.Qwen4.gguf',
+            inference_remote: true, inference_provider: 'lab', inference_provider_name: 'Lab' }] });
+        render(<RunModeChip />);
+        expect(screen.getByRole('button', { name: 'Endpoint' }).title).toContain('goes to Lab');
+    });
+
+    it('keeps Fireworks marked Cloud even with a file suffix', () => {
+        useModelStore.setState({ active: { ...CLOUD_ACTIVE, model: 'fireworks.model.gguf' } });
+        useChatStore.setState({ currentSessionId: null });
+        render(<RunModeChip />);
+        expect(screen.getByRole('button', { name: 'Cloud' }).title).toContain('Fireworks AI');
+    });
+
     it('says Cloud for a cloud model, and names the model and provider on hover', () => {
         useModelStore.setState({ active: CLOUD_ACTIVE });
         useChatStore.setState({ currentSessionId: null });

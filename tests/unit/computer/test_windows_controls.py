@@ -2309,3 +2309,44 @@ def test_physical_toggle_needs_stable_button_state(monkeypatch, case):
         if result["confirmed"]:
             assert result["now"] == case
     ui.fingerprint.assert_not_called()
+
+
+def test_calculator_turn_keeps_the_same_keypad_across_focus_changes():
+    p = ControlProvider()
+    p._win = FakeWin(image="C:/x/CalculatorApp.exe")
+    p._win.pids[11] = 5
+    p._win.classes[11] = "Win"
+    p._win.text = lambda h: "Calculator"
+    p._win.top_windows = lambda: [10, 11]
+    p._win.foreground = lambda: 11
+    p.visible_to = lambda app: app == "calculatorapp"
+    p._com = lambda fn: fn(p)
+    p.fingerprint = lambda h: [(0, "", f"Display is {h}")]
+    p._find_in = lambda w, words: [w.hwnd]
+    p.begin_calculator_turn("first")
+    assert p.find("control", "calculatorapp Four") == [11]
+    assert p.calculator_state()["calculator_display"] == "Display is 11"
+    p._win.foreground = lambda: 10
+    p.begin_calculator_turn("first")
+    assert p.find("control", "calculatorapp Equals") == [11]
+    assert p.calculator_state()["calculator_display"] == "Display is 11"
+    p._win.top_windows = lambda: [10]
+    with pytest.raises(c.Refused, match="original Calculator"):
+        p.calculator_state()
+    p.begin_calculator_turn("next")
+    assert p.calculator_state()["calculator_display"] == "Display is 10"
+
+
+def test_calculator_turn_refuses_ambiguous_background_and_replaced_windows():
+    p = ControlProvider()
+    p._win = FakeWin()
+    p._win.foreground = lambda: 999
+    p.begin_calculator_turn(1)
+    a = WindowInfo(10, 5, "calculatorapp", "Calculator")
+    b = WindowInfo(11, 5, "calculatorapp", "Calculator")
+    with pytest.raises(c.Refused, match="front"):
+        p._calculator_windows([a, b])
+    assert p._calculator_windows([a]) == [a]
+    assert p._calculator_windows([b, a]) == [a]
+    with pytest.raises(c.Refused, match="original Calculator"):
+        p._calculator_windows([WindowInfo(10, 7, "calculatorapp", "Calculator")])

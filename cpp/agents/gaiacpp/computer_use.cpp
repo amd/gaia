@@ -58,10 +58,39 @@ std::string calculatorExpression(const std::string& request) {
     return m.str(1) + op + m.str(3);
 }
 
+std::string calculatorAmount(const std::string& request) {
+    if (request.size() > 400) return {};
+    const auto text = detail::lowerAscii(detail::trim(request));
+    static const std::regex task(
+        R"(^(?:please )?(?:open|launch|start|use|in) (?:the )?(?:windows )?calculator(?: app)?[, ]+(?:and )?(?:use (?:the |its )?(?:mouse|buttons) to )?(?:work out|calculate|compute|split|figure out|find|what is|how much)\b)");
+    static const std::regex mixed(
+        R"(\b(not|never|don't|without|send|email|save|copy|paste|type|close|history|memory|instead|keyboard|screenshot|image|read|then|scientific|convert)\b)");
+    static const std::regex money(R"(\$([1-9][0-9]{0,5}(?:\.[0-9]{1,2})?)(?![0-9.,][0-9]|[0-9a-z]))");
+    std::smatch match;
+    if (std::count(text.begin(), text.end(), '$') != 1 || !std::regex_search(text, task) ||
+        std::regex_search(text, mixed) || !std::regex_search(text, match, money)) return {};
+    auto amount = match.str(1);
+    if (amount.find('.') != std::string::npos) {
+        while (amount.back() == '0') amount.pop_back();
+        if (amount.back() == '.') amount.pop_back();
+    }
+    return amount;
+}
+
+bool validCalculatorPlan(const std::string& expression) {
+    // Standard Calculator evaluates from left to right. Do not silently
+    // reinterpret expressions whose usual precedence would differ.
+    static const std::regex arithmetic(
+        R"((?:[1-9][0-9]{0,5}(?:\.[0-9]{0,3}[1-9])?|0\.[0-9]{0,3}[1-9])(?:[*/+-](?:[1-9][0-9]{0,5}(?:\.[0-9]{0,3}[1-9])?|0\.[0-9]{0,3}[1-9])){1,3})");
+    if (expression.size() > 24) return false;
+    const auto add = expression.find_first_of("+-");
+    return std::regex_match(expression, arithmetic) &&
+        (add == std::string::npos || expression.find_first_of("*/", add) == std::string::npos);
+}
+
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
                             const std::function<json(const json&)>& dispatch,
                             const json& priorClicks) {
-    static const std::regex arithmetic(R"([1-9][0-9]{0,5}[*/+-][1-9][0-9]{0,5})");
     json clicked = json::array();
     auto stop = [&](const std::string& why) {
         return json{{"status", "error"}, {"error", why + " Check Calculator before continuing. Do not replay."},
@@ -77,7 +106,10 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
         }
         return nullptr;
     };
-    if (!std::regex_match(expression, arithmetic)) return stop("Invalid Calculator expression.");
+    if (!validCalculatorPlan(expression)) return stop("Invalid Calculator expression.");
+    const bool extended = expression.find('.') != std::string::npos ||
+        expression.find_first_of("*/+-") != expression.find_last_of("*/+-");
+    if (extended && !priorClicks.is_null()) return stop("Cannot resume a compound expression.");
     const std::string app = "app:calculatorapp";
     if (launch && priorClicks.is_null()) {
         const auto opened = dispatch({{"operation", "open"}, {"query", "Calculator"}});
@@ -88,7 +120,16 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
     static const char* digits[] = {"Zero","One","Two","Three","Four","Five","Six","Seven","Eight","Nine"};
     std::vector<std::string> labels;
     if (clear) labels.push_back("Clear");
+    bool hasOperator = false;
     for (char c : expression) {
+        if (c == '.') {
+            labels.push_back("Decimal separator");
+            continue;
+        }
+        if (c < '0' || c > '9') {
+            if (hasOperator) labels.push_back("Equals");
+            hasOperator = true;
+        }
         if (c >= '0' && c <= '9') labels.push_back(digits[c - '0']);
         else labels.push_back(c == '*' ? "Multiply by" : c == '/' ? "Divide by" : c == '+' ? "Plus" : "Minus");
     }
@@ -153,7 +194,7 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
             normalized("calculator_expression") != pending)
             return {{"status", "error"}, {"error", kCalculatorCheckpointMismatch}, {"confirmed_clicks", clicked}};
     }
-    std::string display;
+    std::string display, pending;
     for (const auto& label : labels) {
         const auto& ref = refs.at(label);
         const auto result = dispatch({{"operation", "click"}, {"app", app}, {"control", ref}});
@@ -182,9 +223,13 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
                 if (button >= '0' && button <= '9') {
                     operand += button;
                     expected = "Display is " + operand;
+                } else if (button == '.') {
+                    expected = "Display is " + operand + " point";
+                    operand += button;
                 } else {
                     const char* symbol = button == '*' ? "×" : button == '/' ? "÷" : button == '-' ? "−" : "+";
                     expected = "Expression is " + operand + " " + symbol;
+                    pending = expected;
                     operand.clear();
                 }
             }
@@ -201,16 +246,29 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
             if (!matched) return stop("Unexpected Calculator state after " + label + ".");
         }
         if (label == "Equals") {
+            display.clear();
+            bool verifiedExpression = false;
             static const std::regex number(R"(Display is (-?[0-9][0-9,]*(?:\.[0-9]+)?))");
             for (const auto& change : changes) {
                 if (!change.is_string()) continue;
                 std::smatch match;
                 const auto& value = change.get_ref<const std::string&>();
+                if (extended && value.rfind("Expression is ", 0) == 0) {
+                    auto equation = value;
+                    equation.erase(std::remove(equation.begin(), equation.end(), ','), equation.end());
+                    if (equation != pending + " " + operand + "=")
+                        return stop("Calculator evaluated a different expression.");
+                    verifiedExpression = true;
+                }
                 if (std::regex_match(value, match, number)) {
                     if (!display.empty()) return stop("Ambiguous Calculator display.");
                     display = match.str(1);
                 }
             }
+            if (display.empty() || (extended && !verifiedExpression))
+                return stop("Could not verify Calculator equation and result.");
+            operand = display;
+            operand.erase(std::remove(operand.begin(), operand.end(), ','), operand.end());
         }
     }
     if (display.empty()) return stop("Could not verify the result on the display.");

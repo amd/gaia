@@ -125,6 +125,18 @@ it('shows an unverified action once without claiming success or exposing the tar
     expect(screen.queryByText(/private/)).toBeNull();
 });
 
+it('folds a keypad sequence without claiming that the arithmetic was verified', () => {
+    const open = { ...reads[0], detail: 'operation: open, query: Calculator' };
+    const read = { ...reads[1], detail: 'app: Calculator, operation: controls, query: private' };
+    const click = { ...reads[2], detail: 'app: app:calculatorapp, operation: click' };
+    const rows = [open, read, click, read, click];
+    const summary = 'Used Calculator · 2 clicks';
+    expect(stepsSummary(rows)).toBe(summary);
+    expect(stepsSummary([...rows, { ...read, success: false }])).not.toBe(summary);
+    expect(stepsSummary([...rows, { ...read, detail: 'app: Clock, operation: controls' }])).not.toBe(summary);
+    expect(stepsSummary([...rows, { ...click, active: true }])).not.toBe(summary);
+});
+
 it('describes Calculator clicks without exposing the expression', () => {
     const row = { ...reads[0], detail: '{"operation":"calculate","value":"58*16"}' };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking Calculator buttons');

@@ -709,6 +709,8 @@ export const enMessages = {
     // Model menu
     'runMode.local': "Local",
     'runMode.gateway': "AMD LLM Gateway",
+    'runMode.endpoint': 'Endpoint',
+    'modelStatus.endpoint': 'Chat history goes to {name}. GAIA can’t verify where it runs.',
     'runMode.cloud': "Cloud",
     'runMode.unknown': "Mode",
     'runMode.noModel': "The chat model",
@@ -1201,6 +1203,7 @@ export const enMessages = {
     'activity.desktopReused': 'Used the existing {app} window',
     'activity.desktopExisting': 'Used an existing window',
     'activity.desktopScreenFailed': 'Screen read failed · {text}',
+    'activity.desktopClicks': 'Used {app} · {count} clicks',
     'activity.desktopClicksChecked': 'Checked {app} after {count} clicks',
     'activity.desktopClickingIn': 'Clicking in {app}',
     'activity.desktopClickedIn': 'Clicked in {app}',
