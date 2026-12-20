@@ -7102,6 +7102,30 @@ TEST_F(GaiacppSidecar, DesktopLookupNeverAcceptsAClickClaimForAReadOnlyTrace) {
     EXPECT_NE(requests[1].dump().find("available_action"), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDistinguishesMissedPhrasesFromSingleLabels) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:time","results":[],"total":0,"note":"No match"})"}
+    }));
+    int id = 0;
+    for (const auto& [query, hint] : std::vector<std::pair<std::string, bool>>{
+             {"visual label Ready now", true}, {"visual label Ready", false}, {"visual icon play button", false}}) {
+        const auto key = "image-phrase-" + std::to_string(++id);
+        const json opts = {{"surface", "agent_ui"}, {"session_id", key}, {"model", "Qwen4-35B-A3B-GGUF"}};
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Clock"}, {"query", query}}));
+        mock().pushResponse(answerReply("Unable to verify."));
+        Turn run(port_, queryBody(key, "Use the Clock window image to find the Ready label.", opts));
+        auto card = run.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << run.describe();
+        auto decision = decideFor(key, "allow", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+        ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+        const auto last = modelRequests().back().dump();
+        EXPECT_EQ(last.find("Keep quoted labels exact") != std::string::npos, hint) << query;
+        EXPECT_NE(last.find("No match"), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "image-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};

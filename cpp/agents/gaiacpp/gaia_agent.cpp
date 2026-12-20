@@ -17,6 +17,7 @@
 #include <regex>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include <gaia/file_tools.h>
 #include <gaia/history_summary.h>
@@ -2731,6 +2732,21 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // OCR is an exact lookup. A miss on a conversational phrase is not
+    // evidence that a shorter status label is absent. Never change the
+    // spelling or perform another action automatically.
+    if (name == "pc_app" && args.is_object() && args.value("operation", "") == "controls" &&
+        args.contains("query") && args.at("query").is_string() &&
+        result.contains("results") && result.at("results") == json::array() &&
+        result.contains("total") && result.at("total") == 0 &&
+        !result.contains("error") && !result.contains("status") && !result.contains("observation_error")) {
+        const auto query = detail::lowerAscii(detail::trim(args.at("query").get<std::string>()));
+        constexpr std::string_view prefix = "visual label ";
+        if (query.rfind(prefix, 0) == 0 && query.find(' ', prefix.size()) != std::string::npos) {
+            result["hint"] = "No exact text match. If the query included conversational words, try visual label "
+                             "once with just the status text. Keep quoted labels exact. An icon cannot verify text.";
+        }
+    }
     // Give small models the exact usable reference at the point of discovery.
     // This is evidence, not permission or an automatic action.
     if (name == "pc_app" && args.is_object() && args.value("operation", "") == "controls" &&
