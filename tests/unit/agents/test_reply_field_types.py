@@ -115,11 +115,63 @@ def test_text_fields_that_arrive_as_other_types_are_kept_as_their_text():
     assert parsed["answer"] == "ok"
 
 
-@pytest.mark.parametrize("reply", ['{"answer": 5}', '{"thought": "t", "answer": [1]}'])
-def test_a_non_text_answer_on_its_own_is_shown_as_written(reply):
+def test_a_thought_of_true_is_spelled_as_json():
+    assert (
+        _agent()._parse_llm_response('{"thought": true, "answer": "ok"}')["thought"]
+        == "true"
+    )
+
+
+@pytest.mark.parametrize("reply", ['{"answer": 5}', '{"answer": {"total": 3}}'])
+def test_a_bare_data_object_is_shown_as_written(reply):
     parsed = _agent()._parse_llm_response(reply)
 
     assert parsed["answer"] == reply
+
+
+@pytest.mark.parametrize(
+    "answer, shown",
+    [("42", "42"), ("1.5", "1.5"), ("true", "true"), ('["a", 1]', '["a", 1]')],
+)
+def test_a_non_text_answer_beside_a_thought_shows_only_the_answer(answer, shown):
+    model = ScriptedLLMClient()
+    model.push(say='{"thought": "Counting the open orders", "answer": ' + answer + "}")
+
+    result = _agent(model, host="conversation").process_query("How many?")
+
+    assert result["result"] == shown
+    assert model.call_count == 1
+
+
+def test_a_dropped_non_text_answer_is_logged(caplog):
+    with caplog.at_level("WARNING", logger="gaia.agents.base.agent"):
+        _agent()._parse_llm_response('{"thought": "t", ' + CALL + ', "answer": 5}')
+
+    assert "dropped a non-text answer (int)" in caplog.text
+
+
+@pytest.mark.parametrize("native", [True, False], ids=["native", "text"])
+@pytest.mark.parametrize("host", ["conversation", "workspace"])
+def test_text_tool_calls_without_an_id_run_and_answer(host, native):
+    model = ScriptedLLMClient()
+    model.push(
+        say='{"thought": "t", "tool_calls": [{"name": "get_order", '
+        '"tool_args": {"order_number": "1"}}, {"name": "get_order", '
+        '"tool_args": {"order_number": "2"}}]}'
+    )
+    model.push(say="Both shipped.")
+
+    result = _agent(model, native, host=host).process_query("Where are they?")
+
+    assert result["result"] == "Both shipped."
+    assert [call["name"] for call in result["tool_calls"]] == ["get_order"] * 2
+    replayed = [
+        m
+        for m in model.call_history[-1]["messages"]
+        if m.get("role") == "assistant" and m.get("tool_calls")
+    ]
+    ids = [call["id"] for call in replayed[-1]["tool_calls"]]
+    assert len(set(ids)) == 2 and all(ids)
 
 
 def test_a_non_text_answer_beside_a_tool_call_does_not_stop_the_call():
