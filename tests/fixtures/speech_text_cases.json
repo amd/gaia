@@ -2,6 +2,11 @@
  "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
  "cases": [
   {
+   "id": "read weekdays after flight dates in Qwen tables",
+   "markdown": "| Feb 5 (Fri) | Feb 10 (Wed) | $141 |\nFeb 6 (Sat.) → Feb 11 (Thu) for $111. Leave (Fri) unchanged.",
+   "speech": "Friday, February 5, Wednesday, February 10, 141 dollars\nSaturday, February 6 to Thursday, February 11 for 111 dollars. Leave (Fri) unchanged."
+  },
+  {
    "id": "read unparenthesized flight routes",
    "markdown": "Seattle SEA → Las Vegas LAS, five nights each. Press TAB → Settings.",
    "speech": "Seattle S E A to Las Vegas L A S, five nights each. Press TAB → Settings."

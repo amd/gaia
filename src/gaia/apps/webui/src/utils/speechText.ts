@@ -24,12 +24,15 @@ const months: Record<string, string> = {
 const dateLabel = String.raw`\b(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\.?,? +)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.? +(?:[12]\d|3[01]|[1-9])\b`;
 const dateRange = new RegExp(String.raw`(${dateLabel}(?:,? +\d{4})?) *[→–] *(${dateLabel})`, 'g');
 const spokenDate = new RegExp(dateLabel, 'g');
+const trailingWeekday = new RegExp('(' + dateLabel + ') +\\((Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\.?\\)', 'g');
 // Keep menu navigation arrows literal. Spell out the airport codes on named routes.
 const namedRoute = /\(([A-Z])([A-Z])([A-Z])\) *→ *([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)/g;
 const plainRoute = /\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b/g;
 function spokenDates(text: string): string {
     text = text.replace(plainRoute, '$1 $2 $3 $4 to $5 $6 $7 $8');
     text = text.replace(namedRoute, '($1 $2 $3) to $4 ($5 $6 $7)');
+    // Flight tables often put the weekday after the date, e.g. Feb 5 (Fri).
+    text = text.replace(trailingWeekday, '$2, $1');
     // "Right arrow" is meaningful in keyboard instructions, but not between two dates.
     return text.replace(dateRange, '$1 to $2').replace(spokenDate, date => {
         const day = weekdays[date.slice(0, 3)];

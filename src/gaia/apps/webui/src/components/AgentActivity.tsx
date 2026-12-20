@@ -1566,6 +1566,8 @@ function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean 
     if (allCallsFailed(rows)) return <AlertCircle size={13} className="flow-tool-icon is-error" />;
     if (rows.some(declinedCall)) return <Ban size={13} className="flow-steps-done" />;
     if (stopped) return <CircleStop size={13} className="flow-steps-done" />;
+    if (rows.some(row => row.tool === 'pc_app' && row.success === false))
+        return <AlertCircle size={13} className="flow-steps-partial" aria-hidden="true" />;
     // A successful inspection can still leave the user's question unanswered.
     // Use a static mark once the turn ends, never a running spinner.
     for (let i = rows.length - 1; i >= 0; i--) {

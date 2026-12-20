@@ -172,6 +172,21 @@ it('uses the latest flight observation for a successful group and preserves fail
         .toBe('Clicked control');
 });
 
+it('groups recovered calendar attempts without a success mark or losing the failure count', () => {
+    const read = { ...reads[0], desktopObservation: 'prices' as const,
+        detail: 'app: app:managedchrome\noperation: controls\nquery: Scroll' };
+    const missed = { ...reads[1], success: false, result: 'error: Find the controls again',
+        detail: 'app: app:managedchrome\ncontrol: Scroll right [6419601939cb]\noperation: click' };
+    const group = [read, missed, { ...read, id: 2 }, { ...missed, id: 3 }, { ...read, id: 4 }];
+    render(<AgentActivity isActive={false} steps={group} />);
+    const summary = screen.getByText('Checked the date grid (2 failed)').closest('button');
+    expect(summary?.querySelector('.flow-steps-partial')).toBeTruthy();
+    expect(summary?.querySelector('.flow-steps-done')).toBeNull();
+    expect(transcriptSummary([read, missed])).toContain('failed');
+    expect(transcriptSummary([read, missed])).not.toBe('Checked the date grid (1 failed)');
+    expect(transcriptSummary([read, { ...missed, declined: true }, read])).not.toContain('Checked the date grid');
+});
+
 it('distinguishes a real flight refresh from opening or reading a window', () => {
     const row = { ...reads[0], detail: 'operation: refresh\napp: app:managedchrome' };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Refreshing Google Flights');

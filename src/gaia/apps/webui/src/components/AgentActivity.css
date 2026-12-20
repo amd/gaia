@@ -365,6 +365,7 @@
     color: color-mix(in srgb, var(--danger) 70%, var(--text-muted));
 }
 /* Keep settled status marks aligned with the action label. */
+.flow-steps-partial,
 .flow-steps-pending,
 .flow-steps-done {
     flex-shrink: 0;

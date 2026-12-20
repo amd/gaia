@@ -654,6 +654,25 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    // A rejected scroll followed by a fresh read is still one grid check.
+    // Preserve the failure count and the individual attempts in the details.
+    const failed = rows.filter(r => r.type === 'tool' && r.success === false);
+    if (failed.length && rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
+        && !r.active && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined
+        && !desktopPaused(r) && r.success !== undefined))) {
+        let last: MessageKey | undefined;
+        let priced = false;
+        for (const row of rows) {
+            if (row.type !== 'tool') continue;
+            last = flightSummary(row, last);
+            if (!last || (row.success === false && last !== 'activity.flightGrid')) break;
+            priced = row.success === true && row.desktopObservation === 'prices';
+        }
+        if (last === 'activity.flightGrid' && priced)
+            return t.compose(say => say('activity.someFailed', {
+                text: say('activity.flightGrid'), n: failed.reduce((n, r) => n + (r.count ?? 1), 0),
+            }));
+    }
     // A single completed task gets one headline. Preserve the regular breakdown
     // if anything failed, was interrupted or came from an unrelated operation.
     if (rows.every(r => r.type === 'thinking' || (r.type === 'tool' && r.tool === 'pc_app'
