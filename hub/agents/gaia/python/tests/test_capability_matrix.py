@@ -335,3 +335,12 @@ def test_native_comparison_separates_names_from_coverage():
     assert "read_file" in report["historical_only"]
     assert "set_reasoning_effort" not in report["historical_only"]
     assert report["historical_count"] == len(report["historical_only"]) + 1
+
+
+def test_matrix_distinguishes_native_catalog_from_reference(matrix):
+    doc = capability_matrix.render_markdown(matrix)
+    native, baseline = doc.split("## Historical Python baseline")
+    assert "--compare-native" in native
+    assert "`file_read`" in native.split("### Native catalog only")[1]
+    assert "`read_file`" in native.split("### Python reference only")[1]
+    assert "**tools_count**" in baseline

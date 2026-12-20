@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: MIT
 """Code-derived capability matrix for the flagship GAIA agent.
 
-Several surfaces exist (#2013) — the registered agent-loop tool inventory, the
+The native registry fixture covers conditional tools across platforms.
+The checkout-only Python baseline has several surfaces (#2013) — the registered agent-loop tool inventory, the
 REST sidecar API, and the eval suites — and nothing else guarantees they describe the
 same agent. This module introspects each surface directly from source/config —
 never from memory, never re-typed by hand — and renders the result to a
@@ -81,14 +82,13 @@ _NO_EVAL_SENTINEL = "no quality eval (contract-tested only)"
 # Template, not a finished string — the surface counts are derived, so a
 # literal here silently drifts from what this file computes.
 TOOLS_COUNT_DEFINITION = (
-    "tools_count = the number of registered agent-loop tools for the default "
+    "tools_count = the historical Python tool count for the default "
     "construction (prompt_profile='full', memory available): FULL_CORE_TOOLS "
     "unioned with every FULL_BUNDLES member in gaiapy.tool_bundles "
-    "(which the flagship's registry must equal exactly, including the 8 "
+    "(which the reference registry must equal exactly, including the 8 "
     "skill-library tools and the 4 code-index tools), less "
     "set_reasoning_effort, which registers only on a model that grades its "
-    "reasoning (gpt-oss). This is the REGISTERED size — what the agent "
-    "can do. It is distinct from the REST surface's {rest_functional} "
+    "reasoning (gpt-oss). The reference REST surface has {rest_functional} "
     "functional verbs, a purpose-built streaming facade for external callers."
 )
 
@@ -545,18 +545,50 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
     )
     lines.append("# GAIA Flagship Agent Capability Matrix")
     lines.append("")
+    fixture = _REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    catalog = json.loads(fixture.read_text(encoding="utf-8"))
+    comparison = compare_native_tools(catalog["tools"])
+    lines.extend(
+        [
+            "## Native tools",
+            "",
+            "The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. "
+            f"The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names "
+            f"**{comparison['enabled_count']}** tools across configurations. "
+            f"**{len(catalog['gated'])}** may request approval. "
+            "The available set depends on the platform, model, permissions and integrations.",
+            "",
+            "Inspect the tools enabled in a fresh session with a local build.",
+            "",
+            "```sh",
+            "python hub/agents/gaia/python/packaging/capability_matrix.py "
+            "--compare-native /path/to/gaiacpp",
+            "```",
+            "",
+            "The comparison below uses the full catalog. Shared names do not prove "
+            "equivalent behavior. A missing name may reflect a renamed or combined tool.",
+            "",
+        ]
+    )
+    for label, key in (
+        ("Shared names", "same_name"),
+        ("Python reference only", "historical_only"),
+        ("Native catalog only", "native_only"),
+    ):
+        names = comparison[key]
+        lines.append(f"### {label} ({len(names)})")
+        lines.append("")
+        lines.append(", ".join(f"`{name}`" for name in names))
+        lines.append("")
+    lines.append("## Historical Python baseline")
+    lines.append("")
     lines.append(
-        "Code-derived surface inventory for the flagship `gaia` agent. "
-        "Regenerate with:"
+        "The following counts and REST operations describe the checkout reference "
+        "used for regression tests. Regenerate this document with "
+        "`python hub/agents/gaia/python/packaging/capability_matrix.py`."
     )
     lines.append("")
-    lines.append("```")
-    lines.append("python hub/agents/gaia/python/packaging/capability_matrix.py")
-    lines.append("```")
-    lines.append("")
 
-    lines.append("## Definitions")
-    lines.append("")
     definition_body = tools_count_definition(matrix.rest_functional_count).removeprefix(
         "tools_count = "
     )
@@ -567,7 +599,7 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
     )
     lines.append("")
 
-    lines.append("## Capability matrix")
+    lines.append("### Reference REST operations")
     lines.append("")
     lines.append(
         f"{matrix.rest_functional_count} exposed ops "
@@ -589,7 +621,7 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
     )
     lines.append("")
 
-    lines.append("## Surface totals")
+    lines.append("### Reference totals")
     lines.append("")
     lines.append(
         f"- Registered agent-loop tools: **{matrix.tools_total}** "
