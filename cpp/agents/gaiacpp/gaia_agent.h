@@ -548,14 +548,6 @@ public:
     /// whether a web lookup this turn succeeded, failed, or never ran.
     enum class LiveLookup { NotLive, Looked, Failed, None };
     static LiveLookup liveLookup(const std::string& request, const std::vector<CallSeen>& calls);
-    // A loaded listing alone cannot resolve a pending price calendar.
-    static bool pendingFareGrid(const std::vector<CallSeen>& calls);
-    struct FareCheck {
-        std::string summary;  // empty unless the comparison is still pending
-        std::string review;   // at most one check before accepting a closing answer
-    };
-    static FareCheck checkFareGrid(const std::vector<CallSeen>& calls, const std::string& request = {});
-    FareCheck checkFareGrid() const;
 
     /// A live answer that gives current figures nobody looked up: the reason, for the user's caveat.
     static std::optional<std::string> unlookedLiveFiguresNote(const std::string& request,
@@ -651,7 +643,6 @@ private:
     std::optional<int> stepReplyLimit(const AgentConfig& cfg) const override;
     std::set<std::string> selectedTools_;
     json nativeToolSchemas() const override;
-    void compactNativePrompt(json& messages) const override;
     const std::set<std::string>* nativeToolSelection() const override {
         return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
     }

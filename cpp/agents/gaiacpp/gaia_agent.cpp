@@ -668,116 +668,6 @@ CalculatorResume calculatorResume(const std::string& text, const std::vector<Mes
     return {};
 }
 
-bool previousManagedWindow(const std::vector<Message>& messages) {
-    const Message* result = nullptr;
-    for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
-        if (it->role == MessageRole::USER) break;
-        if (it->role == MessageRole::TOOL && !result) result = &*it;
-        if (it->toolCalls.empty()) continue;
-        const auto& call = it->toolCalls.back();
-        if (call.name != "pc_app") return false;
-        const auto args = json::parse(call.arguments, nullptr, false);
-        // A single-call fare lookup ends with open, without a later controls
-        // read. Bind follow-ups to the confirmed window in its paired result.
-        if (args.contains("operation") && args.at("operation") == "open") {
-            if (!result || call.id.empty() || result->toolCallId != call.id ||
-                !args.contains("query") || !args.at("query").is_string() ||
-                detail::lowerAscii(args.at("query").get<std::string>()) != "google flights") return false;
-            const auto page = json::parse(result->content, nullptr, false);
-            return page.contains("app") && page.at("app") == "app:managedchrome" &&
-                   page.contains("confirmed") && page.at("confirmed") == true && !page.contains("error");
-        }
-        if (args.contains("app")) return args.at("app") == "app:managedchrome";
-        // Native history keeps the original model arguments, even if the
-        // validator resolved a read against the session's managed window.
-        if (!args.contains("operation") || args.at("operation") != "controls" ||
-            !result || call.id.empty() || result->toolCallId != call.id) return false;
-        const auto page = json::parse(result->content, nullptr, false);
-        return page.contains("app") && page.at("app") == "app:managedchrome" && !page.contains("error");
-    }
-    return false;
-}
-
-// Viewing the comparison dialog leaves the itinerary intact. A request to
-// preserve travel dates still permits opening that dialog, never applying it.
-bool gridViewOnly(const std::string& request) {
-    if (request.empty() || request.size() > 1024) return false;
-    const auto text = detail::lowerAscii(request);
-    static const std::regex show(R"(\b(show|open|display|click|bring up) (me )?((the|my) )?(google flights )?date grid\b)");
-    static const std::regex keep(R"(\b((don't|dont|do not|never|without) +(chang(e|ing)|mov(e|ing)|shift(ing)?|select(ing)?) +(my |the |any |our |these )?(travel |flight )?dates|keep (my |the |our )?dates (unchanged|the same)|leave the (date )?grid open)\b)");
-    static const std::regex forbid(R"(\b((don't|dont|do not|never|without|no|not) +(click|press|open|show|display|activate|use|touch|interact)\w*|read[- ]only|lookup only)\b)");
-    static const std::regex preserveTrip(R"(\b(?:without changing|don't change|do not change|never change) (?:my |our |the |this )?(?:current |selected )?(?:trip|itinerary|dates)\b)");
-    return std::regex_search(text, show) &&
-           (std::regex_search(text, keep) || std::regex_search(text, preserveTrip)) &&
-           !std::regex_search(text, forbid);
-}
-
-bool datedListingRequest(const std::string& text) {
-    static const std::regex listings(R"(\b(actual|flight|airfare) listings?\b)");
-    static const std::regex travel(R"(\b(leave|depart|return|come back|fly|departing|returning|leaving)\b)");
-    return text.find("cheapest tab") != std::string::npos &&
-           std::regex_search(text, listings) && std::regex_search(text, travel);
-}
-
-// A follow-up may call the date grid a calendar. Require flight-specific
-// context before treating that word as a reference to the managed browser.
-bool flightListingFollowup(const std::string& text) {
-    static const std::regex calendar(R"(\bcalendar\b)");
-    static const std::regex listings(R"(\b(flight|airfare) listings?\b)");
-    return (std::regex_search(text, calendar) && std::regex_search(text, listings)) ||
-           keepCheaperTripOpen(text);
-}
-
-bool requestedFlightRefresh(const std::string& request) {
-    const auto text = detail::lowerAscii(request);
-    static const std::regex reload(R"(\b(refresh|reload)\b)");
-    static const std::regex negative(R"(\b(do not|don't|never|without|dont|no|not) +(refresh|reload)\w*\b|\bread[- ]only\b)");
-    return text.size() <= 1024 && std::regex_search(text, reload) && !std::regex_search(text, negative);
-}
-
-// A comparison in an already open grid needs a fresh observation, not
-// another navigation. Leave multi-action requests to the normal tool loop.
-bool existingGridPrices(const std::string& request) {
-    if (request.empty() || request.size() > 512) return false;
-    const auto text = detail::lowerAscii(request);
-    static const std::regex grid(R"(\b((already )?open (date )?grid|(date )?grid (that('s| is) |is )?(already )?open|(current|live|this|that) (google flights )?(date )?grid|(?:from|on|in) (?:the |this )?(?:google flights )?date grid)\b)");
-    static const std::regex prices(R"(\b(prices?|fares?|cheapest|cheaper|less expensive|lowest|costs? less|costs?)\b)");
-    static const std::regex action(R"(\b(refresh|reload|scroll|move|shift|later|earlier|next|previous|close|dismiss|cancel|click|select|preview|highlight|apply|instead|if (it|prices|the)|back to|results|listing|wait|retry)\b)");
-    static const std::regex noClick(R"(\b(?:do not|don't|never|without|dont) click(?:ing)?\b)");
-    return std::regex_search(text, grid) &&
-           (std::regex_search(text, prices) || (text.find("compare") != std::string::npos && requestedStayNights(text))) &&
-           !std::regex_search(std::regex_replace(text, noClick, " "), action);
-}
-
-// Closing the date grid with Cancel preserves the selected trip. A request
-// not to change dates still permits this specific dismissal.
-bool closeGridKeepingDates(const std::string& request) {
-    if (request.size() > 512) return false;
-    static const std::regex close(R"(^(?:please |can you |could you )?(?:close|dismiss) (?:the |this )?date grid\b)");
-    static const std::regex keep(R"(\b(without changing|(?:don't|do not|never|dont) change|keep (?:my |the )?dates unchanged)\b)");
-    static const std::regex forbid(R"(\b((?:don't|do not|never|dont|without|no) (?:click|press|close|dismiss|touch|interact)\w*|read[- ]only|leave (?:the |it )?grid open)\b)");
-    const auto text = detail::lowerAscii(detail::trim(request));
-    return std::regex_search(text, close) && std::regex_search(text, keep) && !std::regex_search(text, forbid);
-}
-
-// Panning the visible grid does not select a different itinerary. Keep
-// explicit no-click instructions and unrelated changes out of this exception.
-bool panGridKeepingDates(const std::string& request) {
-    if (request.empty() || request.size() > 512) return false;
-    const auto text = detail::lowerAscii(request);
-    static const std::regex pan(R"(\b(?:move|shift|scroll) (?:the )?(?:google flights )?date grid\b)");
-    static const std::regex preserve(R"(\b(?:(?:don't change|do not change|without changing) (?:the |my |our )?(?:selected |current )?(?:dates|trip|itinerary)|(?:leave|keep) (?:the |my |our )?(?:selected |current )?(?:dates|trip|itinerary) unchanged)\b)");
-    static const std::regex forbid(R"(\b(?:(?:don't|do not|never|without|dont|no|not) (?:click|press|move|shift|scroll|change|interact|touch)\w*|read[- ]only|lookup only|(?:only|just) (?:find|locate|verify|check|inspect|look|read|tell|show))\b)");
-    std::smatch movement;
-    if (!std::regex_search(text, movement, pan) || !std::regex_search(text, preserve)) return false;
-    // A trailing request for a concise range limits the answer. Keep
-    // "just tell me how to move" and explicit no-click requests read-only.
-    static const std::regex report(R"(\b(?:just|only) (?:tell|show) me (?:the )?(?:new |visible )?(?:departure (?:and return )?|return (?:and departure )?|date )?(?:ranges?|dates)\b)");
-    const auto instruction = movement.prefix().str() + movement.str() +
-                             std::regex_replace(movement.suffix().str(), report, " ");
-    return !std::regex_search(std::regex_replace(instruction, preserve, " "), forbid);
-}
-
 // A status question needs only app inventory. Keep mixed requests, services,
 // package checks and ambiguous references on the ordinary selection path.
 bool desktopInventoryRequest(const std::string& request) {
@@ -791,7 +681,7 @@ bool desktopInventoryRequest(const std::string& request) {
     const bool noLaunch = std::regex_search(text, negative);
     text = std::regex_replace(text, negative, " ");
     static const std::regex mixed(
-        R"([/\\:\n;]|\b(?:open|launch|start|install|download|update|uninstall|remove|quit|stop|close|restart|click|press|select|change|run|use|type|search|google flights|website|internet|web|file|folder|script|process|services?|server|versions?|drivers?|packages?|extensions?|plugins?|command|python|pip|npm|docker|git|save|write|send|read|then|if so|schedule|meeting|email|price|compare|repair|fix|why|how|permissions?|malware|vulnerable|safe)\b)");
+        R"([/\\:\n;]|\b(?:open|launch|start|install|download|update|uninstall|remove|quit|stop|close|restart|click|press|select|change|run|use|type|search|website|internet|web|file|folder|script|process|services?|server|versions?|drivers?|packages?|extensions?|plugins?|command|python|pip|npm|docker|git|save|write|send|read|then|if so|schedule|meeting|email|price|compare|repair|fix|why|how|permissions?|malware|vulnerable|safe)\b)");
     if (std::regex_search(text, mixed)) return false;
     static const std::regex status(
         R"(\b(?:installed|running)\b|\bdo i (?:already )?have .+ on (?:my|this|the) (?:pc|computer|desktop|machine)\b)");
@@ -805,7 +695,6 @@ bool desktopInventoryRequest(const std::string& request) {
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
     if (request.empty() || request.size() > 1024) return false;
-    if (closeGridKeepingDates(request) || panGridKeepingDates(request)) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex noAction(
         R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing)|mov(e|ing)|shift(ing)?|scroll(ing)?)\b)");
@@ -815,23 +704,7 @@ bool observeDesktopControls(const std::string& request) {
         R"(\b(find|locate|look for|where is)\b.*\b(button|checkbox|check box|menu item|text field|toolbar)\b)");
     static const std::regex change(
         R"(\b(click|press|select|activate|toggle|change|set|switch|type|fill|enter|choose|start|turn on|turn off|open it|open the menu)\b)");
-    // "Click Reload. Don't select a flight" still asks for a click.
     const auto positive = std::regex_replace(text, noAction, " ");
-    // Reading the tab's caption doesn't require navigating away from the
-    // listing. Leave date changes, comparisons and explicit tab actions alone.
-    if (asksForCheapestTab(text) && text.find("google flights") != std::string::npos) {
-        static const std::regex caption(R"(\bwhat (?:does )?(?:the )?cheapest tab (?:says?|shows?|reads?|advertises?)\b)");
-        static const std::regex navigate(R"(\b(open|switch|go to|visit|navigate|choose|compare|grid|calendar|flexible|later|earlier|shift|refresh|reload|scroll|close|verify|confirm|apply|then|if)\b)");
-        if (std::regex_search(text, caption) && !std::regex_search(positive, change) &&
-            !std::regex_search(positive, navigate)) return true;
-    }
-    // Moving the date window is distinct from selecting an itinerary.
-    static const std::regex gridMove(R"(\b(move|shift|scroll) (the )?((departure|return) dates|date grid|grid)\b)");
-    static const std::regex noMove(R"(\b(do not|don't|without|never|dont) +(click|press|move|shift|scroll|change)\w*\b)");
-    if (std::regex_search(text, gridMove)) {
-        if (std::regex_search(text, noMove) || std::regex_search(text, observe)) return true;
-        if (text.find("select") != std::string::npos) return false;
-    }
     return (positive != text || std::regex_search(text, observe) || std::regex_search(text, lookup)) &&
            !std::regex_search(positive, change);
 }
@@ -965,7 +838,7 @@ void GaiaAgent::registerTools() {
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
                           "listed for a returned control. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus, click, calculate (Calculator only) or refresh (Google Flights only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus, click, calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -1001,104 +874,37 @@ void GaiaAgent::registerTools() {
                 return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
             }
             if (op == "find") return args;
-            if (op == "click" && desktopLookup_ && !options_.scheduledDesktop && !turnToolCalls().empty() &&
-                (args.value("app", "").empty() || !args.contains("control"))) {
-                const auto& last = turnToolCalls().back();
-                if (last.succeeded && last.name == "pc_app")
-                    normalizeManagedClick(json::parse(last.output, nullptr, false), args);
-            }
             const std::string target = args.value("app", "");
             const std::string query = args.value("query", "");
-            if (op == "refresh") {
-                if (target != "app:managedchrome" || !requestedFlightRefresh(turnRequest()) ||
-                    !options_.webTools || !tools().isEnabled("web_fetch"))
-                    throw std::invalid_argument("Refresh only an explicitly requested Google Flights search in managed Chrome.");
-                return json{{"operation", "refresh"}, {"app", target}};
-            }
             const auto validName = [](const std::string& s) {
                 return !s.empty() && s.size() <= 100 && s.find_first_not_of(' ') != std::string::npos &&
                        visible(s, Shown::Name) == s;
             };
             if (op == "open" || (op == "launch" && target.empty())) {
-                // In a dated follow-up the model may repeat the managed window
-                // alongside its site. Keep the route and web checks below.
-                const bool flightWindow = detail::lowerAscii(query) == "google flights" &&
-                    (target == "Managed Chrome" || target == "app:managedchrome");
-                if (!query.empty() && !target.empty() && target != query && !flightWindow)
+                if (!query.empty() && !target.empty() && target != query)
                     throw std::invalid_argument("Specify one app name in query for open.");
                 const auto& name = query.empty() ? target : query;
                 if (!validName(name) || name.rfind("app:", 0) == 0 || name.find_first_of("*?") != std::string::npos)
                     throw std::invalid_argument("Open needs an exact app name. To list running apps use find with query running.");
-                if (detail::lowerAscii(name) == "google flights") {
-                    if (!options_.webTools || !tools().hasTool("web_fetch") || !tools().isEnabled("web_fetch"))
-                        throw std::invalid_argument("Opening Google Flights requires web access.");
-                    static const std::regex route(
-                        R"(([A-Za-z]{3}) [tT][oO] ([A-Za-z]{3})(?: (20\d\d-\d\d-\d\d) (20\d\d-\d\d-\d\d))?)");
-                    const auto value = args.value("value", "");
-                    std::smatch parts;
-                    if (!std::regex_match(value, parts, route) ||
-                        detail::lowerAscii(parts[1].str()) == detail::lowerAscii(parts[2].str()) ||
-                        (parts[3].matched && parts[3].str() > parts[4].str()))
-                        throw std::invalid_argument("Use JFK to LAX format with optional departure and return YYYY-MM-DD dates.");
-                }
+                if (!args.value("value", "").empty()) throw std::invalid_argument("Open takes only an app name.");
                 args["operation"] = "open";
                 args["query"] = name;
                 args.erase("app");
                 return args;
             }
-            // A date-grid read can only address the session's existing managed
-            // window. Never infer a target for a click or a personal Chrome tab.
-            if (op == "controls") {
-                // "Calendar" is also an app. Resolve the label only for a
-                // specific Date grid request in an existing flight search.
-                const auto label = detail::lowerAscii(query);
-                const auto request = detail::lowerAscii(turnRequest());
-                const bool alias = label == "calendar" && request.find("date grid") != std::string::npos;
-                const bool grid = label == "date grid" && request.find("grid") != std::string::npos;
-                const bool cancel = label == "cancel" && request.find("date grid") != std::string::npos &&
-                                    request.find("cancel") != std::string::npos;
-                const bool scroll = label == "scroll" && existingGridPrices(turnRequest());
-                const bool listing = target.empty() &&
-                    ((request.find("grid") != std::string::npos && request.find("flight") != std::string::npos) ||
-                     flightListingFollowup(request)) &&
-                    (label == "date" || label == "departure" || label == "return" || label == "arrow" ||
-                     label == "cancel" || label == "flight_search" || label == "scroll");
-                if (desktopLookup_ && (alias || grid || cancel || scroll || listing) &&
-                    (target.empty() || target == "Managed Chrome" || target == "app:managedchrome") &&
-                    options_.webTools && tools().isEnabled("web_fetch") && previousManagedWindow(history())) {
-                    if (!listing) args["query"] = scroll ? "Scroll" : cancel ? "Cancel" : "Date grid";
-                    args["app"] = "app:managedchrome";
-                    return args;
-                }
-                if (target == "Managed Chrome") {
-                    args["app"] = "app:managedchrome";
-                    return args;
-                }
-                if (validName(target) && target.rfind("app:", 0) != 0) return args;
-            }
-            // A follow-up may refer to a button observed on the preceding turn.
-            // Managed Chrome is a single reserved address in the session worker,
-            // which still requires the exact issued reference and a live hit test.
-            static const std::regex managedRef(R"(.{1,64} \[[0-9a-f]{12}\])");
-            if (op == "click" && detail::lowerAscii(target) == "managed chrome" &&
-                std::regex_match(args.value("control", ""), managedRef)) {
-                args["app"] = "app:managedchrome";
-            } else if (target.rfind("app:", 0) != 0 && validName(target) && op != "launch") {
+            if (op == "controls" && validName(target) && target.rfind("app:", 0) != 0) return args;
+            if (target.rfind("app:", 0) != 0 && validName(target) && op != "launch") {
                 // Bind a display name only to its own previously returned reference in this turn.
                 // The worker still checks ownership, the live window, the action and the reference.
                 for (const auto& call : turnToolCalls()) {
                     if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) continue;
                     const auto source = call.args.value("operation", "");
-                    if (source != "controls" && source != "click") continue;
+                    if (source != "controls") continue;
                     const auto name = detail::lowerAscii(target);
                     const auto origin = detail::lowerAscii(call.args.value("app", ""));
                     const auto page = json::parse(call.output, nullptr, false);
                     if (!listedDesktopControl(page, args.value("control", ""))) continue;
-                    // A confirmed click can return fresh navigation buttons from the same window.
-                    if (source == "click" && (!page.value("confirmed", false) ||
-                        page.at("app") != "app:managedchrome")) continue;
-                    if (origin == name || (name == "managed chrome" && origin == "app:managedchrome" &&
-                                           page.at("app") == "app:managedchrome")) {
+                    if (origin == name) {
                         args["app"] = page.at("app");
                         break;
                     }
@@ -1107,19 +913,6 @@ void GaiaAgent::registerTools() {
             if (!std::regex_match(args.value("app", ""), std::regex("app:[A-Za-z0-9_.+-]+")))
                 throw std::invalid_argument("Use the app: address from controls and the full control reference.");
             if (op == "launch" || op == "controls") return args;
-            // Resolve only the most recent observation. The worker still
-            // rechecks the live target and hit point before injecting input.
-            if (op == "click" && args.at("app") == "app:managedchrome" && !turnToolCalls().empty()) {
-                const auto label = args.value("control", "");
-                const auto& latest = turnToolCalls().back();
-                if ((label == "Date grid" || label.rfind("Scroll ", 0) == 0) &&
-                    latest.name == "pc_app" && latest.succeeded) {
-                    const auto page = json::parse(latest.output, nullptr, false);
-                    const auto ref = label == "Date grid" ? gridArrowReference(page, label)
-                                                          : suggestedWindowReference(page, label);
-                    if (!ref.empty()) args["control"] = ref;
-                }
-            }
             if (op == "click" && args.value("control", "").rfind("[", 0) == 0 && !turnToolCalls().empty()) {
                 const auto& latest = turnToolCalls().back();
                 if (latest.name == "pc_app" && latest.succeeded) {
@@ -1128,43 +921,7 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
-            const auto& calls = turnToolCalls();
-            auto control = args.value("control", "");
-            bool dismiss = false;
-            if (op == "click" && args.at("app") == "app:managedchrome" && !calls.empty() &&
-                (control == "Close dialog" || control.rfind("Close dialog [", 0) == 0)) {
-                const auto& last = calls.back();
-                const bool reread = last.args.is_object() && last.args.value("operation", "") == "controls";
-                if (last.name == "pc_app" && last.succeeded && (!reread || calls.size() >= 2)) {
-                    const auto& source = calls[calls.size() - (reread ? 2 : 1)];
-                    const auto page = json::parse(last.output, nullptr, false);
-                    if (control == "Close dialog" && page.contains("results") && page.at("results").is_array() &&
-                        page.at("results").size() == 1 && page.at("results")[0].contains("address") &&
-                        page.at("results")[0].at("address").is_string())
-                        control = page.at("results")[0].at("address").get<std::string>();
-                    dismiss = source.name == "pc_app" && source.succeeded &&
-                        baggageDismissal(json::parse(source.output, nullptr, false), page, control);
-                    if (dismiss) args["control"] = control;
-                }
-            }
-            if (args.at("app") == "app:managedchrome" &&
-                listingDayArrow(control.substr(0, control.find(" ["))) && gridRangeComparison(turnRequest()))
-                throw std::invalid_argument("Day arrows change the search dates. Use the date grid or report missing prices.");
-            if (closeGridKeepingDates(turnRequest())) {
-                static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
-                if (op != "click" || args.at("app") != "app:managedchrome" ||
-                    (!dismiss && !std::regex_match(args.value("control", ""), cancel)))
-                    throw std::invalid_argument("Use only the date grid's Cancel button. Preserve the current dates.");
-            } else if (gridViewOnly(turnRequest())) {
-                if (op != "click" || args.at("app") != "app:managedchrome" ||
-                    !gridButton(args.value("control", "")))
-                    throw std::invalid_argument("View the Date grid only. Preserve the current dates.");
-            } else if (panGridKeepingDates(turnRequest())) {
-                static const std::regex arrow(R"(Scroll (left|right|up|down) \[[a-f0-9]{12}\])");
-                if (op != "click" || args.at("app") != "app:managedchrome" ||
-                    !std::regex_match(args.value("control", ""), arrow))
-                    throw std::invalid_argument("Use only the grid scroll arrows. Preserve the selected dates.");
-            } else if (observeDesktopControls(turnRequest()))
+            if (observeDesktopControls(turnRequest()))
                 throw std::invalid_argument("Lookup only. Do not operate the control. Report what you found.");
             static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"};
             if (!actions.count(op) || args.value("control", "").empty())
@@ -1200,53 +957,7 @@ void GaiaAgent::registerTools() {
             }
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
-                // Per-request click suppression must expire on the next user turn.
-                // The model never supplies this private worker field.
                 auto params = args;
-                const bool gridOnly = gridViewOnly(turnRequest());
-                const bool lookupOnly = observeDesktopControls(turnRequest());
-                params.erase("_day_arrows");
-                if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && offerDayArrows(args, turnRequest()))
-                    params["_day_arrows"] = true;
-                params.erase("_grid_view");
-                if ((gridOnly && (args.at("operation") == "open" || args.at("operation") == "refresh")) ||
-                    (desktopLookup_ && args.at("operation") == "controls" && existingGridPrices(turnRequest())))
-                    params["_grid_view"] = true;
-                params.erase("_stay_nights");
-                params.erase("_compare_nights");
-                params.erase("_keep_cheaper");
-                params.erase("_check_cheapest");
-                const bool managed = args.value("app", "") == "app:managedchrome";
-                params.erase("_grid_pan");
-                const bool navigate = managed && !gridOnly && !lookupOnly && !options_.scheduledDesktop;
-                json priorWindow;
-                bool continuingWindow = false;
-                if (navigate && args.at("operation") == "click") {
-                    if (!turnToolCalls().empty() && args.value("control", "").rfind("Scroll ", 0) == 0) {
-                        const auto& prior = turnToolCalls().back();
-                        if (prior.succeeded && prior.name == "pc_app") {
-                            priorWindow = json::parse(prior.output, nullptr, false);
-                            continuingWindow = followsWindowArrow(priorWindow, args.value("control", ""));
-                        }
-                    }
-                    if (continuingWindow || panGridKeepingDates(turnRequest())) params["_grid_pan"] = true;
-                }
-                const bool flightOpen = args.at("operation") == "open" &&
-                    detail::lowerAscii(args.value("query", "")) == "google flights";
-                // A comparison also needs the verified grid button. Attach the
-                // observation without imposing the view-only response policy.
-                if (!lookupOnly && !options_.scheduledDesktop && needsGridObservation(args, turnRequest()))
-                    params["_grid_view"] = true;
-                if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
-                if (managed) {
-                    if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
-                        params["_keep_cheaper"] = true;
-                    const auto lengths = comparedStayNights(turnRequest());
-                    if (!lengths.empty())
-                        params["_compare_nights"] = lengths;
-                    else if (const int nights = requestedStayNights(turnRequest()))
-                        params["_stay_nights"] = nights;
-                }
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
@@ -1265,159 +976,7 @@ void GaiaAgent::registerTools() {
                             return pipe->sendRequest("app.dispatch", step).at("result");
                         }, resume.clicks);
                 }
-                // A model sometimes supplies just the visible direction. Do
-                // the missing read before any click, never retry a stale ID.
-                if (args.at("operation") == "click" && args.value("app", "") == "app:managedchrome" &&
-                    !options_.scheduledDesktop && !lookupOnly && !gridOnly) {
-                    const auto label = args.value("control", "");
-                    if (!label.empty() && label.front() == '$' && label.find('[') == std::string::npos) {
-                        std::string query;
-                        if (turnToolCalls().empty() && params.contains("_keep_cheaper")) {
-                            // A follow-up can quote the grid from the preceding turn.
-                            // Reobserve it before resolving the exact live button below.
-                            const json current = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                                  {"query", "Scroll"}, {"_turn", params.at("_turn")},
-                                                  {"_keep_cheaper", true}};
-                            query = gridFareQuery(pipe->sendRequest("app.dispatch", current).at("result"), label);
-                            if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before fare lookup."}};
-                        } else if (!turnToolCalls().empty()) {
-                            const auto& last = turnToolCalls().back();
-                            if (last.succeeded && last.name == "pc_app" && last.args.value("operation", "") == "controls")
-                                query = gridFareQuery(json::parse(last.output, nullptr, false), label);
-                        }
-                        if (query.empty())
-                            return {{"status", "error"}, {"error", "No click sent. Read the grid again and check the current selection."}};
-                        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                           {"query", query}, {"_turn", params.at("_turn")}};
-                        const auto ref = gridFareReference(pipe->sendRequest("app.dispatch", read).at("result"), label);
-                        if (ref.empty() || isCancelled())
-                            return {{"status", "error"}, {"error", "No click sent. The live fare could not be verified."}};
-                        params["control"] = ref;
-                    } else if (listingDayArrow(label) || label == "Cancel" || label == "Scroll left" || label == "Scroll right" ||
-                               label == "Scroll up" || label == "Scroll down") {
-                        json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                     {"query", listingDayArrow(label) ? "arrow" : label == "Cancel" ? "Cancel" : "Scroll"},
-                                     {"_turn", params.at("_turn")}};
-                        if (params.contains("_keep_cheaper")) read["_keep_cheaper"] = true;
-                        const auto page = pipe->sendRequest("app.dispatch", read).at("result");
-                        const auto ref = gridArrowReference(page, label);
-                        if (ref.empty() || isCancelled())
-                            return {{"status", "error"}, {"error", "No click sent. The requested date control could not be verified."}};
-                        params["control"] = ref;
-                    }
-                }
-                auto result = pipe->sendRequest("app.dispatch", params).at("result");
-                if (managed && args.at("operation") == "click" && closeGridKeepingDates(turnRequest()) &&
-                    result.value("confirmed", false) && observedListingAndTab(result)) {
-                    // The baggage popover sometimes disappears during the
-                    // worker's re-read. Only the final visible listing matters.
-                    result.erase("bags_dialog");
-                    result.erase("results");
-                    result["note"] = "Grid closed. Report the visible listing and tab status now. A pending label has no verified price.";
-                }
-                const bool filtered = continuingWindow
-                    ? finishTripPan(priorWindow, params, result, turnRequest(), [&](const json& next) -> json {
-                          try {
-                              return pipe->sendRequest("app.dispatch", next).at("result");
-                          } catch (const std::exception& e) {
-                              pipe.reset();
-                              return {{"status", "error"}, {"error", std::string("Desktop observation or action failed. "
-                                  "Check the app before continuing. Do not repeat the click. ") + e.what()}};
-                          }
-                      }, [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })
-                    : filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest()) ||
-                      (navigate && guideTripWindow(params, result, turnRequest(), false));
-                if (!filtered && navigate && continuingWindow && !isCancelled()) {
-                    const bool alreadyClosed = std::any_of(turnToolCalls().begin(), turnToolCalls().end(),
-                        [](const auto& call) {
-                            return call.name == "pc_app" && call.args.is_object() &&
-                                   call.args.value("operation", "") == "click" &&
-                                   call.args.value("control", "").rfind("Cancel", 0) == 0;
-                        });
-                    settleTripWindow(result, turnRequest(), [&](int nights) -> json {
-                        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                           {"query", "Scroll"}, {"_turn", params.at("_turn")},
-                                           {"_grid_view", true}, {"_stay_nights", nights}};
-                        try {
-                            return pipe->sendRequest("app.dispatch", read).at("result");
-                        } catch (const std::exception& e) {
-                            // The click was already confirmed. Do not replay it.
-                            pipe.reset();
-                            return {{"error", e.what()}};
-                        }
-                    }, alreadyClosed);
-                }
-                if (filtered && !continuingWindow && navigate && result.contains("window_axis") && result.contains("calendar") &&
-                    args.at("operation") == "click" && !isCancelled() &&
-                    result.at("suggested_click").at("control").get_ref<const std::string&>().find('[') == std::string::npos) {
-                    const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
-                                       {"query", "Scroll"}, {"_turn", params.at("_turn")},
-                                       {"_stay_nights", result.at("calendar").at("nights")}};
-                    try {
-                        const auto fresh = pipe->sendRequest("app.dispatch", read).at("result");
-                        attachWindowArrow(result, fresh);
-                    } catch (const std::exception& e) {
-                        // The first click already succeeded. A failed read is not
-                        // an unknown click outcome and must never trigger a replay.
-                        pipe.reset();
-                        attachWindowArrow(result, json::object());
-                        result["observation_error"] = e.what();
-                    }
-                }
-                if (!filtered && managed && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
-                    args.at("operation") == "click") {
-                    const int opens = static_cast<int>(std::count_if(turnToolCalls().begin(), turnToolCalls().end(),
-                        [](const auto& call) {
-                            return call.succeeded && call.name == "pc_app" && call.args.is_object() &&
-                                   call.args.value("operation", "") == "click" &&
-                                   gridButton(call.args.value("control", ""));
-                        }));
-                    guideGridComparison(args, result, turnRequest(), opens);
-                }
-                if (!filtered && !options_.scheduledDesktop && !gridOnly && !lookupOnly &&
-                    args.at("operation") == "controls" && result.contains("visible_date_ranges") &&
-                    !turnToolCalls().empty()) {
-                    const auto& prior = turnToolCalls().back();
-                    const auto previous = prior.succeeded && prior.name == "pc_app"
-                        ? json::parse(prior.output, nullptr, false) : json();
-                    if (previous.is_object() && !refreshGridSuggestion(previous, args, result) &&
-                        repeatedPendingGrid(prior.args, previous, args, result)) {
-                        const auto attempts = std::count_if(turnToolCalls().begin(), turnToolCalls().end(),
-                            [](const auto& call) {
-                                return call.name == "pc_app" && call.args.is_object() &&
-                                    call.args.value("operation", "") == "click" &&
-                                    call.args.value("control", "").rfind("Date grid [", 0) == 0;
-                            });
-                        result["note"] = attempts == 1
-                            ? "Same dates, still no fares. Changing the query cannot reveal prices. Stop polling. "
-                              "If the task allows, cancel and reopen the grid once on the same trip. "
-                              "Do not change dates to force a reload."
-                            : "The grid still has no prices. Stop polling. Report the limitation and any verified fares.";
-                    }
-                }
-                if (!filtered && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
-                    args.at("operation") == "controls" && args.value("query", "") == "Scroll" &&
-                    result.value("app", "") == "app:managedchrome" && result.contains("calendar") &&
-                    !result.contains("status") && !result.at("calendar").contains("partial") &&
-                    result.at("calendar").contains("lowest_first")) {
-                    result["dialog"] = "Prices loaded. Compare lowest_first directly. If asked to leave a different trip open, "
-                        "click its exact lowest_first string as control now, including $price and dates. No ID needed. "
-                        "Then use the returned OK to apply. Do not cancel or scroll for visible fares.";
-                }
-                if (!filtered && options_.scheduledDesktop && args.at("operation") == "controls" &&
-                           result.contains("app") && result.at("app") == "app:managedchrome" &&
-                           result.contains("flight_search") && result.contains("results") &&
-                           result.at("results").is_array()) {
-                    // A list of buttons is not a price comparison. Give the model
-                    // the next action while the control reference is still fresh.
-                    std::vector<CallSeen> seen;
-                    for (const auto& c : turnToolCalls())
-                        if (c.name == "pc_app") seen.push_back({c.name, c.args, c.output, c.succeeded});
-                    seen.push_back({"pc_app", args, result.dump()});
-                    const auto check = checkFareGrid(seen, turnRequest());
-                    if (!check.review.empty()) result["note"] = check.review;
-                }
-                return result;
+                return pipe->sendRequest("app.dispatch", params).at("result");
             } catch (const std::exception& e) {
                 pipe.reset();
                 return {{"status", "error"}, {"error", std::string("Desktop action outcome unknown. Check the app "
@@ -2406,42 +1965,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                 "expression in digits with one ASCII operator (+ - * /), no spaces or equals. This opens Calculator "
                 "if requested, clears if requested and clicks the real buttons. This is a new request even if "
                 "the expression appeared earlier. Report only this turn's display. On error stop this turn.";
-        const bool flights = request.find("google flights") != std::string::npos;
-        // A flexible follow-up ranks the grid around the current trip. Starting
-        // a new route or stepping a single date loses the comparison context.
-        static const std::regex nearby(R"(\b(around (these|those|the same) dates|nearby dates)\b)");
-        const auto gridDates = flights ? gridSearchDates(request) : std::string{};
-        // A new departure range can still belong to the open grid. Reopening
-        // without the original dates would request a different managed URL.
-        const bool continueGrid = flights && gridDates.empty() && requestedStayNights(request) &&
-            request.find("grid") != std::string::npos && !requestedFlightRefresh(turnRequest()) &&
-            !gridViewOnly(turnRequest()) && !observeDesktopControls(turnRequest()) &&
-            previousManagedWindow(history());
-        const bool rankNearby = std::regex_search(request, nearby) &&
-            (requestedStayNights(request) || !comparedStayNights(request).empty()) &&
-            !requestedFlightRefresh(turnRequest()) && !observeDesktopControls(turnRequest()) &&
-            !gridViewOnly(turnRequest()) && previousManagedWindow(history());
-        const bool followGrid = !flights &&
-            ((request.find("grid") != std::string::npos && request.find("listing") != std::string::npos) ||
-             flightListingFollowup(request)) &&
-            !requestedFlightRefresh(turnRequest()) && !gridViewOnly(turnRequest()) &&
-            previousManagedWindow(history());
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (resumeRequest(request) && desktopWasPaused(history()) ?
                 "\nResume the paused task. First inspect the current app with pc_app controls or find. Check which changes already happened. Use only fresh references. Never repeat a change whose outcome is uncertain." :
-                closeGridKeepingDates(turnRequest()) ?
-                "\nRead controls query Cancel in app:managedchrome. Click its full Cancel address once. If a baggage pop-up obscures the page, click the returned Close dialog address. Check the listing without changing dates." :
-                existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
-                "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
-                rankNearby ? "\nUse app:managedchrome. First read controls query Date grid. Verify the route. If closed, click the returned Date grid once. Compare the matching stays in calendar.lowest_first. Do not change the trip to calculate stay lengths." :
-                datedListingRequest(request) && previousManagedWindow(history()) ?
-                "\nContinue in app:managedchrome. Read controls query arrow. Verify the trip before changing only the requested dates. Report the Cheapest tab only from an explicit quote or cheapest_matches_listing on the final dates." :
-                followGrid ? "\nContinue in app:managedchrome. Include app in every pc_app call. Read controls with query Scroll once. For a requested comparison, use suggested_click as pc_app arguments to close a loading grid. Compare the live starting trip with the alternative using date arrows. Count relative days from this turn's first listing. Verify the route and dates. Do not launch Chrome again." :
-                continueGrid ? "\nFirst read the current grid with pc_app operation controls, app app:managedchrome, query Scroll. For the same route, stay in this window. Follow fresh suggested_click arguments for requested dates. Report only newly observed fares." :
-                flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION" + (gridDates.empty() ? std::string{} : " " + gridDates) + " using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
-               (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
-               (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
                 observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
     }
@@ -3148,12 +2675,6 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     flagPlantedInstructions(name, result);
 }
 
-void GaiaAgent::compactNativePrompt(json& messages) const {
-    if (desktopLookup_ && requestedStayNights(turnRequest()) &&
-        detail::lowerAscii(turnRequest()).find("grid") != std::string::npos)
-        compactGridHistory(messages, turnToolCalls().size());
-}
-
 void GaiaAgent::onTurnEnd() {
     if (browserPane_) browserPane_->releaseDialogsIfTouched();
     turnBrowserBrief_.clear();
@@ -3191,101 +2712,18 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 namespace {
 
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
-bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
+bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (!calculatorExpression(request).empty() || desktopInventoryRequest(request)) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
     static const std::regex mixed(
-        R"([/\\:\n]|\.\w|\b(gaia|file|folder|browser|web|website|page|url|code|script|skill|download|email|send|save|edit|delete|create|type|compare|research)\b)");
-    // Managed Chrome is an owned desktop window. Grid comparisons there use
-    // pc_app, without loading the embedded browser and web-research tools.
-    static const std::regex managed(R"(\bmanaged chrome\b)");
-    static const std::regex flights(R"(\bgoogle flights\b)");
-    static const std::regex chrome(R"(\bchrome\b)");
-    static const std::regex compare(R"(\bcompare\b)");
-    static const std::regex flightAction(R"(\b(apply|check|look(ing)? at|select|use|choose|open|find|compare|show|display|bring up|click|move|shift|scroll|refresh|reload|highlight|preview|close|dismiss)\b)");
-    // "Can I save money?" concerns the fare, including in the first request.
-    // Preserve any separate save/export instruction for the full workflow.
-    // A return to the flight results page stays in the same Chrome window.
-    static const std::regex fareTerms(R"(\b(compare|save +(anything|money|more|by +(staying|leaving|flying|returning))|results +page)\b)");
-    const auto mixedFlightTask = [&](const std::string& input) {
-        return std::regex_search(std::regex_replace(input, fareTerms, " "), mixed);
-    };
-    // Spoken itineraries can include dates, a second search and constraints.
-    // Give an anchored follow-up the same allowance as a new flight request.
-    static const std::regex otherSurface(R"(\b(edge|firefox|safari|brave|opera|embedded|pane|incognito|headless|without chrome|no chrome|(?:don't|do not|never|dont) (?:open|use|launch) chrome)\b)");
-    if (std::regex_search(text, otherSurface) &&
-        (std::regex_search(text, flights) || std::regex_search(text, managed))) return false;
-    const auto startsFlightSearch = [&](const std::string& input) {
-        // A fare question can name the route without an imperative verb.
-        static const std::regex question(R"(\b(what(?:'s| is| are)|how much|which|any)\b)");
-        if (input.size() > 512 || !std::regex_search(input, flights) ||
-            mixedFlightTask(input) || std::regex_search(input, otherSurface)) return false;
-        const bool action = std::regex_search(input, flightAction);
-        if (action && std::regex_search(input, chrome)) return true;
-        if (!action && !std::regex_search(input, question)) return false;
-        // A traveler can name the site and a route without knowing the app
-        // name. Require fare intent so general questions stay conversational.
-        static const std::regex route(R"(\b(?:(?!how |want |like |need |way |trying |flights? |trip |going |flying )[a-z]{2,} +to +[a-z]{2,}|to +[a-z]{2,}(?: +[a-z]{2,})? +from +[a-z]{2,})\b)");
-        static const std::regex fares(R"(\b(cheap|cheapest|prices?|fares?|flexible|round[ -]trips?|(?:date|price|fare) grid)\b)");
-        static const std::regex guidance(R"(\b(how (do|can|would|to)|explain|tutorial|instructions|teach|guide|without opening|don't open|do not open)\b)");
-        return webEnabled && !std::regex_search(input, guidance) && std::regex_search(input, fares) &&
-               std::regex_search(input, route) && managedFlightSearchAvailable();
-    };
-    if (startsFlightSearch(text)) return true;
-    // A continuation can refer to the grid without naming Chrome again.
-    // A ranking answered directly from the last grid can sit between its
-    // observation and a preview. Cross only one such tool-free exchange.
-    static const std::regex fareContext(R"(\b((date|price|this|that|the|google flights) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
-    if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
-        (std::regex_search(text, fareContext) || flightListingFollowup(text) || datedListingRequest(text)) &&
-        !mixedFlightTask(text) && !std::regex_search(text, otherSurface)) {
-        if (previousManagedWindow(history)) return true;
-        bool crossedRanking = false;
-        for (auto it = history.rbegin(); it != history.rend(); ++it) {
-            if (it->role == MessageRole::USER) {
-                const auto prior = detail::lowerAscii(it->content);
-                if (startsFlightSearch(prior)) return true;
-                // A conditional fallback to listings may never run when the
-                // open grid already has both fares. Keep that one tool-free
-                // comparison in context without crossing an unrelated turn.
-                static const std::regex conditionalGrid(R"(\bif (?:the |this |that )?(?:date )?grid\b)");
-                static const std::regex flightListings(R"(\b(?:flight|airfare) listings?\b)");
-                const bool conditionalComparison = std::regex_search(prior, conditionalGrid) &&
-                    std::regex_search(prior, flightListings) && std::regex_search(prior, compare);
-                if (!crossedRanking && (existingGridPrices(prior) || conditionalComparison) &&
-                    !std::regex_search(std::regex_replace(prior, fareTerms, " "), mixed)) {
-                    crossedRanking = true;
-                    continue;
-                }
-                break;
-            }
-            if (!it->toolCalls.empty()) {
-                const auto& call = it->toolCalls.back();
-                if (call.name != "pc_app") break;
-                const auto args = json::parse(call.arguments, nullptr, false);
-                if (args.contains("app") && args.at("app") == "app:managedchrome") return true;
-                if (args.contains("app")) break;
-            }
-        }
-    }
     if (request.size() > 180) return false;
-    if (std::regex_search(text, managed) && std::regex_search(text, starts) &&
-        !std::regex_search(std::regex_replace(text, compare, ""), mixed)) return true;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");
     return std::regex_search(text, starts) && std::regex_search(text, target) &&
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
-}
-
-bool continuingFlightGrid(const std::string& request, const std::vector<Message>& messages) {
-    static const std::regex newSearch(R"(\b(open|launch|new|start|from|instead|refresh|reload|[a-z]{3} to [a-z]{3})\b)");
-    return request.find("google flights") != std::string::npos &&
-        request.find("grid") != std::string::npos && requestedStayNights(request) &&
-        gridSearchDates(request).empty() && !std::regex_search(request, newSearch) &&
-        !gridViewOnly(request) && !observeDesktopControls(request) && previousManagedWindow(messages);
 }
 
 }  // namespace
@@ -3309,8 +2747,6 @@ json GaiaAgent::nativeToolSchemas() const {
         }
         return schemas;
     }
-    // The first step for a continuation is a fresh observation. Do not
-    // advertise app discovery or launch until the model has seen the grid.
     const bool calculation = resumeRequest(request) && !calculatorResume(request, history()).expression.empty();
     if (!calculation && turnToolCalls().empty() && resumeRequest(request) && desktopWasPaused(history())) {
         for (auto& schema : schemas) {
@@ -3318,21 +2754,6 @@ json GaiaAgent::nativeToolSchemas() const {
             if (fn.at("name") != "pc_app") continue;
             fn["description"] = "Inspect the current desktop before resuming. Use controls for a known app or find for running apps.";
             fn["parameters"]["properties"]["operation"] = {{"type", "string"}, {"enum", {"controls", "find"}}};
-        }
-        return schemas;
-    }
-    if (turnToolCalls().empty() && continuingFlightGrid(request, history())) {
-        for (auto& schema : schemas) {
-            auto& fn = schema.at("function");
-            if (fn.at("name") != "pc_app") continue;
-            fn["description"] = "Read the current Google Flights date grid before navigating. The search is already open.";
-            fn["parameters"] = {
-                {"type", "object"}, {"additionalProperties", false},
-                {"properties", {
-                    {"operation", {{"type", "string"}, {"enum", {"controls"}}}},
-                    {"app", {{"type", "string"}, {"enum", {"app:managedchrome"}}}},
-                    {"query", {{"type", "string"}, {"enum", {"Scroll"}}}}}},
-                {"required", {"operation", "app", "query"}}};
         }
         return schemas;
     }
@@ -3362,23 +2783,12 @@ bool GaiaAgent::readyToSummarize() const {
     // A failed sequence may have delivered part of the input already.
     if (call.name == "pc_app" && call.args.is_object() && call.args.value("operation", "") == "calculate")
         return true;
-    if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return false;
-    const auto page = json::parse(call.output, nullptr, false);
-    if (call.args.value("operation", "") == "click" && call.args.value("app", "") == "app:managedchrome" &&
-        closeGridKeepingDates(turnRequest()) && asksForCheapestTab(turnRequest()))
-        return page.contains("confirmed") && page.at("confirmed") == true && observedListingAndTab(page);
-    return turnToolCalls().size() == 1 && call.args.value("operation", "") == "open" &&
-           observeDesktopControls(turnRequest()) && completeFlightLookup(turnRequest(), page);
+    return false;
 }
 
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
-    if (error == "Google Flights could not load the date grid." &&
-        result.contains("app") && result.at("app") == "app:managedchrome" &&
-        result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
-        result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
-        return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
     if (options_.scheduledDesktop) return {};
     if (error == kCalculatorCheckpointMismatch)
         return "Paused. I couldn't verify where the calculation left off, so I didn't click anything. "
@@ -3401,56 +2811,7 @@ std::string GaiaAgent::completedToolAnswer() const {
             return "Calculator shows **" + result.at("display").get<std::string>() + "**.";
         return {};
     }
-    if (last.args.value("operation", "") == "controls") {
-        const auto result = json::parse(last.output, nullptr, false);
-        // A failed tab selection can also mean its control disappeared while
-        // Chrome navigated. Trust the subsequent live read in either case.
-        if (turnToolCalls().size() >= 2 && asksForCheapestTab(turnRequest()) &&
-            !requestedFlightRefresh(turnRequest())) {
-            const auto& previous = turnToolCalls()[turnToolCalls().size() - 2];
-            if (previous.name == "pc_app") {
-                const auto answer = failedFlightTabAnswer(previous.args, result);
-                if (!answer.empty()) return answer;
-            }
-        }
-        if (result.contains("calendar")) {
-            const auto answer = comparedListingAnswer(turnRequest(), result);
-            if (!answer.empty()) return answer;
-        }
-    }
-    if (!last.args.contains("app") && last.args.value("operation", "") == "controls" &&
-        turnToolCalls().size() == 1 && existingGridPrices(turnRequest())) {
-        // pendingGridAnswer checks the actual worker-reported window as well.
-        auto read = last.args;
-        read["app"] = "app:managedchrome";
-        return pendingGridAnswer(read, json::parse(last.output, nullptr, false), false);
-    }
-    // The worker resolves Chrome to the dedicated window during a managed
-    // search. Only its verified listing pair can complete the comparison.
-    const auto app = last.args.value("app", "");
-    if ((app == "app:managedchrome" || app == "app:chrome") && last.args.value("operation", "") == "click" &&
-        last.args.value("control", "").rfind("Departure ", 0) == 0)
-        return comparedListingAnswer(turnRequest(), json::parse(last.output, nullptr, false));
-    if (app != "app:managedchrome") return {};
-    if (last.args.value("operation", "") == "controls") {
-        if (turnToolCalls().size() != 1 || !existingGridPrices(turnRequest())) return {};
-    } else if (!gridViewOnly(turnRequest())) {
-        const auto page = json::parse(last.output, nullptr, false);
-        if (!page.is_object() || !page.value("grid_recovery_exhausted", false)) return {};
-        return pendingGridAnswer(last.args, page, false);
-    }
-    bool refreshed = false;
-    for (const auto& call : turnToolCalls()) {
-        if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return {};
-        if (call.args.value("operation", "") == "refresh") refreshed = true;
-    }
-    if (requestedFlightRefresh(turnRequest()) && !refreshed) return {};
-    const auto result = json::parse(last.output, nullptr, false);
-    if (!refreshed && gridViewOnly(turnRequest())) {
-        const auto answer = openedGridAnswer(turnRequest(), last.args, result);
-        if (!answer.empty()) return answer;
-    }
-    return pendingGridAnswer(last.args, result, refreshed);
+    return {};
 }
 
 std::optional<int> GaiaAgent::stepReplyLimit(const AgentConfig& cfg) const {
@@ -3593,18 +2954,13 @@ void GaiaAgent::onTurnStart() {
                      options_.skills && skills_ && tools().isEnabled("load_skill") &&
                      skills_->skills().count("computer-use") &&
                      skills_->skills().at("computer-use").root == "agent-bundled" &&
-                     turnResearchBrief_.empty() && (resume || desktopLookupRequest(turnRequest(), priorMessages,
-                         options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch"))) &&
+                     turnResearchBrief_.empty() && (resume || desktopLookupRequest(turnRequest())) &&
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {
         if (desktopLookup_ && !options_.scheduledDesktop &&
             (!calculatorExpression(turnRequest()).empty() || desktopInventoryRequest(turnRequest()))) {
             selectedTools_ = {"pc_app"};
-        } else if (desktopLookup_ && !options_.scheduledDesktop && existingGridPrices(turnRequest()) &&
-                   observeDesktopControls(turnRequest()) && previousManagedWindow(priorMessages)) {
-            // An explicit live-grid read cannot be answered by web search.
-            selectedTools_ = {"pc_app", "read_tool_output"};
         } else if (desktopLookup_) {
             selectedTools_ = {"pc_app", "search_tools", "read_tool_output"};
         } else {
@@ -5277,129 +4633,6 @@ std::optional<std::string> GaiaAgent::unwrittenOutputNote(const std::string& req
            "answer again.";
 }
 
-static bool observedFareGrid(const json& page) {
-    if (!page.is_object() || !page.contains("calendar") || page.contains("calendar_status")) return false;
-    const auto& grid = page.at("calendar");
-    return grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
-           !grid.at("lowest_first").empty() && grid.contains("visible_pairs") &&
-           grid.at("visible_pairs") == grid.at("lowest_first").size();
-}
-
-bool GaiaAgent::pendingFareGrid(const std::vector<CallSeen>& calls) {
-    for (auto it = calls.rbegin(); it != calls.rend(); ++it) {
-        if (!it->succeeded || it->name != "pc_app") continue;
-        const auto page = json::parse(it->output, nullptr, false);
-        if (!page.is_object()) continue;
-        if (observedFareGrid(page)) return false;
-        if ((page.contains("calendar_status") && page.at("calendar_status") == "loading") ||
-            (page.contains("status") && page.at("status") == "loading" &&
-             page.contains("app") && page.at("app") == "app:managedchrome")) return true;
-    }
-    return false;
-}
-
-GaiaAgent::FareCheck GaiaAgent::checkFareGrid(const std::vector<CallSeen>& calls, const std::string& request) {
-    if (calls.empty()) return {};
-    const bool pending = pendingFareGrid(calls);
-    static const std::regex fresh(R"(\b(new|fresh|second|updated) (date grid|price calendar|fare grid)\b)",
-                                  std::regex::icase);
-    const bool needsFresh = request.size() <= 512 && std::regex_search(request, fresh);
-    const bool viewOnly = gridViewOnly(request);
-    if (!pending && !needsFresh && !viewOnly) return {};
-    FareCheck check{pending ? "GAIA could not compare the date grid because prices were still loading." : "", ""};
-    bool opened = false, dated = false, shiftedDeparture = false, shiftedReturn = false;
-    bool attempted = false, observed = false, uncertain = false;
-    std::string listing, route, recoveryValue;
-    for (const auto& c : calls) {
-        if (c.name != "pc_app") continue;
-        // Never encourage a replay after a failed or uncertain action.
-        const auto page = json::parse(c.output, nullptr, false);
-        if (!c.succeeded || !page.is_object()) {
-            uncertain = true;
-            continue;
-        }
-        if (c.args.contains("operation") && c.args.at("operation") == "open") {
-            if (!page.contains("app") || page.at("app") != "app:managedchrome" ||
-                !page.contains("confirmed") || page.at("confirmed") != true) continue;
-            if (page.contains("reused") && page.at("reused") == true) continue;
-            dated = opened;
-            opened = true;
-            attempted = observed = false;
-            listing.clear();
-            recoveryValue.clear();
-            route.clear();
-            static const std::regex airports(R"([A-Z]{3} to [A-Z]{3})");
-            if (c.args.contains("value") && c.args.at("value").is_string() &&
-                std::regex_match(c.args.at("value").get_ref<const std::string&>(), airports))
-                route = c.args.at("value").get<std::string>();
-        }
-        if (c.args.contains("operation") && c.args.at("operation") == "click") {
-            attempted = true;
-            if (!page.contains("confirmed") || page.at("confirmed") != true) uncertain = true;
-        }
-        if (observedFareGrid(page)) observed = true;
-        if (page.contains("axis") && page.contains("confirmed") && page.at("confirmed") == true) {
-            shiftedDeparture |= page.at("axis") == "departure";
-            shiftedReturn |= page.at("axis") == "return";
-        }
-        if (!page.contains("flight_search")) continue;
-        const auto& search = page.at("flight_search");
-        // The previous listing is stale once a later search fails.
-        listing.clear();
-        recoveryValue.clear();
-        if (!search.contains("results_status") || search.at("results_status") != "loaded" ||
-            !search.contains("lowest_listed_round_trip_usd") || !search.at("lowest_listed_round_trip_usd").is_number_unsigned() ||
-            !search.contains("dates_iso")) continue;
-        const auto& dates = search.at("dates_iso");
-        if (!dates.is_array() || dates.size() != 2 || !dates[0].is_string() || !dates[1].is_string()) continue;
-        const auto& lowest = search.at("lowest_listed_round_trip_usd");
-        static const std::regex isoDate(R"(\d{4}-\d{2}-\d{2})");
-        if (!route.empty() && dates[0] < dates[1] &&
-            std::regex_match(dates[0].get_ref<const std::string&>(), isoDate) &&
-            std::regex_match(dates[1].get_ref<const std::string&>(), isoDate))
-            recoveryValue = route + " " + dates[0].get<std::string>() + " " + dates[1].get<std::string>();
-        listing = " The lowest visible round trip for " + dates[0].get<std::string>() + " to " +
-                  dates[1].get<std::string>() + " was $" + lowest.dump() + ".";
-        if (search.contains("cheapest_tab_from_usd") && search.at("cheapest_tab_from_usd").is_number_unsigned() &&
-            search.at("cheapest_tab_from_usd") < lowest)
-            listing += " The Cheapest tab advertised fares from $" + search.at("cheapest_tab_from_usd").dump() +
-                       ", which GAIA could not verify.";
-        listing += " Other dates remain unverified.";
-    }
-    if (viewOnly && !pending && !observed && !attempted && !uncertain && !listing.empty()) {
-        check.summary = "GAIA checked the listing but did not open the date grid.";
-        check.review = "No click occurred. Click the returned Date grid button once and inspect the result. "
-                       "If unavailable, report that the grid was not opened.";
-    } else if (needsFresh && dated && !observed) {
-        if (!attempted && !uncertain && !listing.empty() && !observeDesktopControls(request))
-            check.review = "Only the listing is verified. The previous grid belongs to another window. "
-                           "For the requested new grid, use pc_app operation click on the returned Date grid "
-                           "address once. If missing, first use controls query Date grid. Compare only prices "
-                           "returned from this window.";
-        if (!attempted || !pending) check.summary = "GAIA could not verify the new window's date grid.";
-    }
-    if (check.summary.empty()) return {};
-    check.summary += listing;
-    // The managed window can be upgraded from a route to a dated search
-    // once. An already dated search cannot be reopened for recovery.
-    if (!uncertain && opened && !dated && shiftedDeparture && shiftedReturn && !recoveryValue.empty() &&
-        !observeDesktopControls(request) && !viewOnly) {
-        check.review = "Both calendar shifts stalled. No fresh search ran. If the request permits a fresh search, "
-                       "use pc_app open Google Flights once with the same airport codes and original dates_iso, "
-                       "verify the listing and click Date grid in that new window. Otherwise report the limits.";
-        check.review += " Use value " + recoveryValue + ".";
-    }
-    return check;
-}
-
-GaiaAgent::FareCheck GaiaAgent::checkFareGrid() const {
-    std::vector<CallSeen> calls;
-    for (const auto& c : turnToolCalls()) {
-        if (c.name == "pc_app") calls.push_back({c.name, c.args, c.output, c.succeeded});
-    }
-    return checkFareGrid(calls, turnRequest());
-}
-
 GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const std::vector<CallSeen>& calls) {
     // Pasted material or a named file is the source, not the web.
     if (request.size() > 600 || asksForNoAction(request)) return LiveLookup::NotLive;
@@ -5429,27 +4662,6 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
     if (std::regex_search(text, notALookup, std::regex_constants::match_continuous) ||
         std::regex_search(text, localSource)) {
         return LiveLookup::NotLive;
-    }
-
-    // An observed fare grid is already a live price lookup. A click alone,
-    // loading placeholders and unrelated desktop results are not evidence.
-    static const std::regex fareRequest(R"(\b(?:flights?|fares?|date grid|round[- ]trip|calendar prices?|cheapest tab)\b)",
-                                         std::regex::icase);
-    if (std::regex_search(text, fareRequest) && !std::regex_search(text, alwaysLive)) {
-        for (const auto& call : calls) {
-            if (!call.succeeded || call.name != "pc_app") continue;
-            const auto page = json::parse(call.output, nullptr, false);
-            if (observedFareGrid(page)) return LiveLookup::Looked;
-            // Live listings are independent evidence for the tab label, never
-            // evidence for calendar cells still loading behind a dialog.
-            const bool managedPage = page.contains("app") ? page.at("app") == "app:managedchrome" :
-                call.args.contains("app") && call.args.at("app") == "app:managedchrome" &&
-                call.args.contains("operation") && call.args.at("operation") == "click" &&
-                page.contains("confirmed") && page.at("confirmed") == true &&
-                page.contains("address") && call.args.contains("control") && page.at("address") == call.args.at("control");
-            if (asksForCheapestTab(request) && managedPage && observedListingAndTab(page))
-                return LiveLookup::Looked;
-        }
     }
 
     static const std::regex fetchCommand(R"(https?://|\b(?:curl|wget|invoke-webrequest|invoke-restmethod)\b)",
@@ -5495,22 +4707,6 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
     if (reply.size() < 300 && reply.find('?') != std::string::npos &&
         reply.find_last_not_of(" \n\r\t") == reply.rfind('?')) {
         return std::nullopt;
-    }
-    // A web search cannot tell us whether prices painted in the user's
-    // open dialog. A loading observation supports a status, never a fare.
-    static const std::regex grid(R"(\b(date grid|fare grid|price calendar|google flights|departure dates|return dates)\b)",
-                                 std::regex::icase);
-    static const std::regex waiting(R"(\b(loading|pending|unavailable)\b)", std::regex::icase);
-    if (std::regex_search(request, grid) && !statesLiveFigure(reply) &&
-        std::regex_search(reply, waiting) && pendingFareGrid(calls)) return std::nullopt;
-    if (gridViewOnly(request)) {
-        if (!statesLiveFigure(reply)) return std::nullopt;
-        return "This grid did not return verified prices. Report what was visible without quoting a fare. "
-               "A web search cannot verify the contents of this window.";
-    }
-    if (closeGridKeepingDates(request) && asksForCheapestTab(request)) {
-        if (!statesLiveFigure(reply)) return std::nullopt;
-        return "The tab price wasn't verified in this window. Report the obstruction without quoting a fare. Do not search the web.";
     }
     if (canSearch && !lookupFailed) {
         return "The user asked for live information (weather, news, a price or a score), which you cannot know "
@@ -8540,82 +7736,6 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         !calculatorExpression(turnRequest()).empty())
         return "No Calculator action ran for this new request. Call pc_app calculate once for the current "
                "expression. Previous turns cannot confirm what is on the display now.";
-    const bool managed = !turnToolCalls().empty() && turnToolCalls().back().name == "pc_app" &&
-                         turnToolCalls().back().args.value("app", "") == "app:managedchrome";
-    if (managed) {
-        // The normal answer review runs at most once. Check a blank edge
-        // before giving a partial answer, never after a refusal or failed click.
-        const auto& last = turnToolCalls().back();
-        if (last.succeeded && !options_.scheduledDesktop && !isCancelled()) {
-            const auto page = json::parse(last.output, nullptr, false);
-            if (desktopLookup_ && page.is_object() && page.value("unpriced_edge", false) && !page.contains("observation_error") &&
-                !page.contains("error") && !page.contains("not_granted"))
-                return "A requested date is on an unpriced edge. Read pc_app controls in app:managedchrome "
-                       "with query Scroll once. If still offered, use the fresh suggested_click once. "
-                       "Keep the selected dates unchanged and report only verified prices.";
-            // A model can report missing fares before it has even brought
-            // the requested return dates into view. Only follow a verified
-            // pan from this turn's window planner, never a listing change.
-            if (page.contains("calendar") && page.at("calendar").is_object() &&
-                !page.contains("status") && !page.contains("applied") && !page.contains("more") &&
-                !page.contains("unpriced_edge") && requestedStayNights(turnRequest()) &&
-                !gridViewOnly(turnRequest()) && !observeDesktopControls(turnRequest())) {
-                for (const auto* direction : {"Scroll left", "Scroll right", "Scroll up", "Scroll down"}) {
-                    if (!suggestedWindowReference(page, direction).empty())
-                        return "Some requested dates are outside the visible grid. Use the latest pc_app "
-                               "suggested_click now. Follow fresh scroll suggestions while the dates advance. "
-                               "Keep the trip unchanged. Stop if the dates stall or the control fails.";
-                }
-            }
-        }
-    }
-    if (desktopLookup_ && managed) {
-        if (const auto note = fareComparisonReview(answer); !note.empty()) return note;
-        static const std::regex comparison(R"(\b(compare|versus|vs|both|cheaper|difference|save|more|less|than|or)\b)");
-        const auto request = detail::lowerAscii(turnRequest());
-        if (turnToolCalls().back().succeeded && datedListingRequest(request) &&
-            !std::regex_search(request, comparison)) {
-            const auto page = json::parse(turnToolCalls().back().output, nullptr, false);
-            if (const auto note = pendingQuoteReview(answer, page); !note.empty()) return note;
-        }
-    }
-    if (desktopLookup_ && turnToolCalls().empty() && existingGridPrices(turnRequest()) &&
-        previousManagedWindow(history())) {
-        // A previous loading indicator can disappear between two questions.
-        // Require the same fresh observation for a pending claim as for a fare.
-        static const std::regex pending(R"(\b(still (loading|pending)|(?:prices?|fares?|grid|calendar) (?:are |is )?(?:loading|pending|unavailable))\b)");
-        if (std::regex_search(detail::lowerAscii(answer), pending))
-            return "The earlier loading status may be stale. Read the open grid once with pc_app controls, "
-                   "app:managedchrome, query Scroll. Do not click. Report what is visible now.";
-        static const std::regex price(R"(\$\s*[0-9]|\b[0-9]+ (dollars|USD)\b)");
-        if (std::regex_search(answer, price)) {
-            if (comparedStayNights(turnRequest()).empty())
-                return "Earlier fares may be stale. Read the open grid once with pc_app controls, app:managedchrome, "
-                       "query Scroll. Do not click. Report only newly observed prices.";
-            return "Earlier results may omit one stay length. Read the open grid once with pc_app controls, "
-                   "app:managedchrome, query Scroll. Do not click. Compare only the returned rows.";
-        }
-    }
-    const auto lookup = detail::lowerAscii(turnRequest());
-    // A range seen earlier in this chat can have different live prices.
-    // An explicit request to use the grid needs a new observation even
-    // when the model acknowledges that it reused the previous answer.
-    if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
-        continuingFlightGrid(lookup, history())) {
-        static const std::regex live(R"(\b(use|check|read|look at|move back to|go back to)\b)");
-        static const std::regex memory(R"(\b(previous|earlier answer|remember|memory|already|without|don't check|do not check)\b)");
-        static const std::regex price(R"(\$\s*[0-9]|\b[0-9]+ (dollars|USD)\b)");
-        if (std::regex_search(lookup, live) && !std::regex_search(lookup, memory) &&
-            std::regex_search(answer, price))
-            return "This request needs live fares. Read pc_app controls in app:managedchrome with query Scroll. "
-                   "Follow current grid suggestions for the requested dates. Report only freshly verified prices.";
-    }
-    const bool flexibleFlights = desktopLookup_ && lookup.find("google flights") != std::string::npos &&
-        lookup.find("flexible") != std::string::npos;
-    if (options_.scheduledDesktop || gridViewOnly(turnRequest()) || flexibleFlights) {
-        const auto check = checkFareGrid();
-        if (!check.review.empty()) return check.review;
-    }
     return reviewAnswer(reviewedPart(answer), false);
 }
 

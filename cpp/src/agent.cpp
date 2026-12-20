@@ -1137,7 +1137,6 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         msgArray.push_back(msg.toJson());
     }
 
-    if (cfg.useNativeToolCalls() && !sideCallTimeoutSec_) compactNativePrompt(msgArray);
     requestBody["messages"] = msgArray;
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape

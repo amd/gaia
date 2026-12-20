@@ -2549,17 +2549,12 @@ private:
                     }
                     // Match the CLI exit status for unattended desktop tasks. A forced
                     // wrap-up can contain useful results without completing the task.
-                    const auto grid = s->scheduledDesktop ? s->agent->checkFareGrid() : GaiaAgent::FareCheck{};
-                    const bool pendingGrid = !grid.summary.empty();
                     if (s->scheduledDesktop && !terminal.value("failed", false) &&
-                        (pendingGrid || (r.value("status", "") == "incomplete" && !r.value("caveats_only", false)))) {
-                        const std::string why = pendingGrid
-                            ? grid.summary
-                            : r.value("stop_reason", "") == "step_limit"
+                        r.value("status", "") == "incomplete" && !r.value("caveats_only", false)) {
+                        const std::string why = r.value("stop_reason", "") == "step_limit"
                             ? "GAIA reached the step limit before completing this scheduled task."
                             : "GAIA could not finish this scheduled task.";
-                        // A model may claim a second search never seen in the trace.
-                        const auto partial = pendingGrid ? std::string() : terminal.value("answer", "");
+                        const auto partial = terminal.value("answer", "");
                         terminal["failed"] = true;
                         terminal["failure"] = why;
                         terminal["answer"] = partial.empty() ? why : why + "\n\n" + partial;
