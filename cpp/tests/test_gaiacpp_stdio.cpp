@@ -1741,9 +1741,28 @@ TEST_F(GaiacppStdio, AcceptEditsCoversEditsInTheFolderButNotHiddenOnes) {
     EXPECT_FALSE(fs::exists(work_ / "made"));
 }
 
-// Workspace mode is the Python agent's (its commands run in an OS sandbox).
-// gaiacpp knows the verb so the shared contract holds, but changes nothing.
-TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
+TEST_F(GaiacppStdio, WorkspaceAllowsAnOrdinaryEditAndRevokesItOnTheNextCall) {
+    auto file = work_ / "note.txt";
+    mock_.pushResponse(toolCall("file_write", {{"path", file.string()}, {"content", "ok"}}));
+    mock_.pushResponse(answer("Saved."));
+    mock_.pushResponse(toolCall("file_write", {{"path", (work_ / "other.txt").string()}, {"content", "no"}}));
+    mock_.pushResponse(answer("Denied."));
+    start();
+    control({{"gaia_control", "workspace"}, {"enabled", true}});
+    ask("write the note");
+    ASSERT_TRUE(waitTerminal(1).is_object());
+    EXPECT_EQ(count("needs_confirmation"), 0u);
+    EXPECT_TRUE(fs::exists(file));
+    control({{"gaia_control", "workspace"}, {"enabled", false}});
+    ask("write the other file");
+    const auto card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    decide("deny", card["confirm_id"]);
+    ASSERT_TRUE(waitTerminal(2).is_object());
+    EXPECT_FALSE(fs::exists(work_ / "other.txt"));
+}
+
+TEST_F(GaiacppStdio, WorkspaceCommandsStillAskWithoutAFence) {
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
     mock_.pushResponse(answer("Shell."));
     Start s;
@@ -1756,7 +1775,7 @@ TEST_F(GaiacppStdio, WorkspaceChangesNothingHereAndSaysSo) {
     decide("deny", shell["confirm_id"]);
     ASSERT_TRUE(waitTerminal(1).is_object());
     EXPECT_FALSE(fs::exists(work_ / "made"));
-    EXPECT_TRUE(logBuf_.contains("workspace mode is not available in gaiacpp"));
+    EXPECT_TRUE(logBuf_.contains("workspace enabled; commands still ask"));
     EXPECT_FALSE(logBuf_.contains("unknown control verb"));
 }
 

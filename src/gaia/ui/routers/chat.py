@@ -690,7 +690,9 @@ def _permissions_view(session_id: str) -> dict:
         from gaia.agents.base import workspace_sandbox
 
         view["workspace_folders"] = list(perms.workspace_roots)
-        view["commands_ask"] = workspace_sandbox.unavailable_code()
+        view["commands_ask"] = (
+            perms.workspace_commands_ask or workspace_sandbox.unavailable_code()
+        )
     return view
 
 
@@ -699,13 +701,14 @@ def _require_workspace_ready(db: ChatDatabase, session_id: str) -> List[str]:
 
     Raises:
         HTTPException: 409 for a chat with no folders, or one whose agent runs
-            as its own program and can't take the mode (too old, or the
-            native agent).
+            as its own program and cannot take the mode.
     """
     session = db.get_session(session_id) or {}
     if session_environment.relayed(session):
         try:
-            refusal = session_environment.workspace_refusal(session.get("agent_type"))
+            refusal = session_environment.workspace_refusal(
+                session.get("agent_type"), session_id=session_id
+            )
         except session_environment.EnvironmentChangeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if refusal is not None:

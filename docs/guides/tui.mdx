@@ -803,7 +803,7 @@ mouse at all with `Ctrl+Y`, `/copy` or `/copy all`. The status bar shows the
 | `/full-access off` | Turn full access off for this session |
 | `/full-access always` | Keep it on for every future session (writes `full_access` to `~/.gaia/config.json`) |
 | `/full-access never` | Stop it coming back on future launches |
-| `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: edits and commands in the folder you started GAIA in run without asking, the commands in a sandbox |
+| `/workspace` | Turn [workspace mode](#workspace-mode) on for this session: allow eligible edits in the folder you started GAIA in |
 | `/workspace off` | Turn it off for this session |
 | `/workspace always` | Trust this folder: every launch here starts in workspace mode (saved as `workspace_folders` in `~/.gaia/config.json`). Also turns it on now |
 | `/workspace never` | Stop trusting this folder. This session keeps the mode until `/workspace off` |
@@ -1009,7 +1009,7 @@ giving up on something you never saw.
 |---|---|
 | `ask` (default) | Every shell command except plain reads inside the allowed folders, every Python run and file write |
 | `accept edits` | Shell commands and Python still ask. File edits inside the folder you started GAIA in run without asking. Hidden files and folders (`.git/`, `.bashrc`, `.github/`), folders on your `PATH`, and a file that would stand in for a real program on Windows (`git.bat`) still ask. So do `.py` files and pytest config files while a loaded skill lets GAIA run `python` or `pytest` unasked, unless your message names the file. Started from your home folder or a drive root, nothing is auto-accepted |
-| `workspace` | Edits as in `accept edits`, and shell commands that start in that folder, run without asking, the commands in a sandbox — see [Workspace mode](#workspace-mode). Everything else asks as in `ask` |
+| `workspace` | Allow the same edits as `accept edits` and optionally remember the folder. See [Workspace mode](#workspace-mode) |
 | `full access` | Nothing — see below. Deletes run only here: in the other modes they are refused, not asked |
 
 Full access is never switched on by a stray keypress. The first time `Shift+Tab`
@@ -1028,53 +1028,25 @@ nothing. See [Full access](/reference/cli#full-access).
 
 #### Workspace mode
 
-Workspace mode is the terminal's "trust this folder". It covers the folder you
-started GAIA in:
+Start GAIA in a project folder and use `/workspace` or `Shift+Tab` to allow
+file writes and edits there for this session. The agent checks where each
+write lands after resolving links. Hidden paths such as `.git` and `.env`,
+folders on `PATH`, and files outside the project still need approval.
+A home folder or drive root cannot be a workspace.
 
-- **File edits** there run without asking, with the same exceptions as
-  `accept edits`.
-- **Shell commands** that start there run without asking, inside a sandbox the
-  operating system enforces, with no network: they can write only that folder,
-  the agent's scratch folder and a private `/tmp`, and in that folder nothing
-  that runs code on its own, the same files an edit asks about: hidden files
-  and folders (`.envrc`, `.vscode`, `.husky`, `.github`), what git runs
-  (`.git/hooks`, `.git/config`) and folders on your `PATH`. What a command
-  creates at such a path is moved into `~/.gaia/workspace-set-aside` once it
-  ends, and the agent is told to ask you instead. Caches tools rebuild
-  (`.pytest_cache`, `.next`) and `node_modules` stay writable. GAIA's own data
-  (`~/.gaia`), credential files and folders (`~/.ssh`, `~/.aws`, `~/.npmrc`,
-  browser profiles…) and the sockets that would start a program outside the
-  sandbox (`/run` is emptied, and the container and VM managers' sockets are
-  hidden) are hidden from them. A command that writes past the folder fails
-  there, and the agent is told where it may write.
-- **Everything else asks**, as in `ask`: a command that names a path outside
-  the folder, installs into the system, pushes to a remote or reaches your local
-  network, one that starts outside the folder, one that needs the internet
-  (`pip install`, `npm install`, `git fetch`, `curl`), Python runs, and every
-  other gated tool. Deletes stay refused. A prompt you decline, or one that times out,
-  isn't put to you again in that request, and the agent carries on with what it
-  may do.
+Shell commands keep their usual approval checks on every platform.
+The native agent currently has no sandbox for running commands unattended.
 
-`/workspace` (or `Shift+Tab`) turns it on for the session. `/workspace always`
-trusts the folder: every launch there starts in workspace mode, and the chat
-says so when it opens. `/workspace never` stops trusting it. Your home folder or a drive
-root is never a workspace, since it holds everything you own: `/workspace`
-refuses it and `Shift+Tab` steps past the mode there.
+Use `/workspace always` to remember the folder for future launches.
+`/workspace never` removes that preference. Use `/workspace off` to
+end the grant in this session.
 
-The sandbox needs [bubblewrap](https://github.com/containers/bubblewrap) on
-Linux (`sudo apt install bubblewrap`). Without it, and on Windows and macOS for
-now, edits still run without asking but commands ask as in `ask`, and turning
-the mode on says why. What workspace mode doesn't protect: a command can read
-files outside the folder (it has no network to send them anywhere), and it can
-change any other file in the folder, a build script, `node_modules` or a commit
-included, so look over what you later run or push from it yourself.
+Through the background service, the TUI checks for workspace support and
+sends the folder with the first message. The grant applies only to this
+chat. On that connection `Shift+Tab` cycles through ask, workspace and
+full access.
 
-When the TUI reaches the agent through the background service, workspace mode
-needs agent contract 2.35 (`gaia agent install gaia` updates an older one; the
-TUI says so). The folder goes with each message, so a reply's first command is
-already covered. That connection has no `accept edits` step, so `Shift+Tab`
-goes ask → workspace → full access. `gaiacpp`
-does not support workspace mode. For [direct Claude access](/reference/harnesses#direct-claude-sessions), launch the TUI with `--use-claude` and set `ANTHROPIC_API_KEY` in its environment.
+For [direct Claude access](/reference/harnesses#direct-claude-sessions), launch the TUI with `--use-claude` and set `ANTHROPIC_API_KEY` in its environment.
 
 ## What a session costs
 

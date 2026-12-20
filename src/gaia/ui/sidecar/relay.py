@@ -581,10 +581,15 @@ def _dispatch_one(
                 str(skipped.get("action", "")),
                 raw_args if isinstance(raw_args, dict) else {},
             )
-            status["message"] = unasked_notice(
-                "full_access", tool, args if isinstance(args, dict) else {}
+            mode = (
+                "workspace_access"
+                if skipped.get("mode") == "workspace_access"
+                else "full_access"
             )
-            status["auto_approved"] = {"action": tool, "mode": "full_access"}
+            status["message"] = unasked_notice(
+                mode, tool, args if isinstance(args, dict) else {}
+            )
+            status["auto_approved"] = {"action": tool, "mode": mode}
         elif unasked:
             # The Python engine sends only the line; the UI marks the call's step from it.
             status["auto_approved"] = {"mode": unasked}

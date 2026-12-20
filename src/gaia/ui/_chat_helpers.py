@@ -3939,9 +3939,17 @@ def _dispatch_sidecar_query(
 
     from gaia.ui.sidecar.profiles import workspace_supported
 
+    # A native peer advertises just this feature without claiming every
+    # intermediate version of the older sidecar's protocol.
     takes_workspace = bool(session_id) and workspace_supported(
         profile, handle.api_version
     )
+    if session_id and not takes_workspace and profile.agent_id == "gaia":
+        try:
+            takes_workspace = proxy.capabilities().get("workspace_folders") is True
+        except SidecarError as exc:
+            sse_handler._emit({"type": "agent_error", "content": plain_error(exc)})
+            return
     in_workspace = (
         bool(session_id)
         and session_permissions.for_session(session_id).mode

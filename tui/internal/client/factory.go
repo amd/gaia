@@ -144,7 +144,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			Logf:        opts.Logf,
 			Interactive: opts.Interactive,
 			Trace:       opts.Trace,
-			Workspace:   opts.Workspace && !opts.FullAccess && !agent.Native,
+			Workspace:   opts.Workspace && !opts.FullAccess,
 		}), nil
 
 	case catalog.TransportSubprocess:
@@ -170,7 +170,7 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		if opts.FullAccess {
 			args = append(append([]string{}, args...), FullAccessFlag)
 		}
-		if opts.Workspace && !opts.FullAccess && !agent.Native {
+		if opts.Workspace && !opts.FullAccess {
 			args = append(append([]string{}, args...), WorkspaceFlag)
 		}
 		if opts.UseClaude {

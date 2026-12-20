@@ -159,6 +159,23 @@ class TestApprovalCards:
 
 
 class TestActivityLines:
+    def test_workspace_edit_is_not_reported_as_full_access(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "level": "warning",
+                "message": "Workspace access is on.",
+                "auto_approved": {
+                    "mode": "workspace_access",
+                    "action": "file_write",
+                    "args": {"path": "note.txt"},
+                },
+            }
+        )
+        event = handler.events[0]
+        assert event["auto_approved"]["mode"] == "workspace_access"
+        assert "Workspace" in event["message"] and "Full access" not in event["message"]
+
     def test_an_edit_step_reads_like_the_python_agents(self):
         handler = _relay(
             {

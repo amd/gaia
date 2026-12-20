@@ -1886,9 +1886,6 @@ func (m *ChatModel) restoreToComposer(text string) {
 // sent to the agent as a literal question.
 func (m ChatModel) submit(query string) (tea.Model, tea.Cmd) {
 	query = normalizeCommand(query)
-	if why := m.nativeUnavailable(query); why != "" {
-		return m.refuseCommand(why)
-	}
 	if isQuitCommand(query) {
 		return m, tea.Quit
 	}

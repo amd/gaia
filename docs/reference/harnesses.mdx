@@ -144,6 +144,14 @@ The checkout keeps a regression baseline under
 distribution and frozen launcher. Historical tool-cost and retrieval tests
 use this baseline. The CLI runs task evaluations on the native binary.
 
+### Workspace edits
+
+Pass `workspace_access=True` when creating the Python agent or call
+`session.set_workspace(True)` on a running native session. Revoke the
+grant with `session.set_workspace(False)`. This covers eligible file edits
+in the working folder. Commands retain their usual approval checks.
+See [workspace mode](/guides/tui#workspace-mode) for folder restrictions.
+
 ### Migration limits
 
 A shared launcher does not establish feature parity. The native stdio path

@@ -102,7 +102,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 // a respawn, has to be one its parser accepts: it exits on anything else.
 func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 	accepted, refused := gaiacppFlags(t)
-	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, "--model", HistoryFileFlag, SessionKindFlag},
+	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, WorkspaceFlag, "--model", HistoryFileFlag, SessionKindFlag},
 		nativeAgent(t).DevArgs...) {
 		if !accepted[flag] {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)
@@ -116,6 +116,7 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 
 	for _, opts := range []ForAgentOptions{
 		{},
+		{Workspace: true},
 		{Dev: true},
 		{FullAccess: true},
 		{Model: "fireworks.deepseek-v4p1-flash"},
@@ -132,6 +133,9 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 			for _, fullAccess := range []bool{false, true} {
 				spawn := sub.spawnArgs(fullAccess)
 				assertGaiacppAccepts(t, spawn)
+				if slices.Contains(spawn, WorkspaceFlag) != (opts.Workspace && !fullAccess) {
+					t.Errorf("incorrect workspace flag for full access %t: %v", fullAccess, spawn)
+				}
 				if len(spawn) == 0 || spawn[0] != catalog.NativeStdioFlag {
 					t.Errorf("a respawn dropped %s: %v", catalog.NativeStdioFlag, spawn)
 				}

@@ -149,8 +149,24 @@ std::string workingFolderUtf8() {
     return fs::current_path(ec).u8string();
 }
 
+std::string workspaceGrantRoot(const std::string& folder) {
+    if (folder.empty() || folder.find('\0') != std::string::npos) return {};
+    const auto root = fs::u8path(folder);
+    if (!root.is_absolute()) return {};
+    std::error_code ec;
+    const auto real = fs::canonical(root, ec);
+    if (ec || !fs::is_directory(real, ec) || ec || tooBroad(real)) return {};
+    return real.u8string();
+}
+
+const char* workspaceCommandsAsk() {
+    // No platform has a native command sandbox yet.
+    return "unsupported_os";
+}
+
 bool editIsInside(const std::string& target, const std::vector<std::string>& roots) {
     // Judged where the write lands, past every link and junction, even one to a file not there yet.
+    if (target.find('\0') != std::string::npos) return false;
     const std::string landing = resolveWriteTarget(target);
     if (landing.empty()) return false;
     const fs::path resolved = fs::u8path(landing);
@@ -158,7 +174,8 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
     const std::string key = pathKey(resolved);
     for (const auto& r : roots) {
         const fs::path root = fs::u8path(r);
-        if (tooBroad(root)) continue;
+        // A replaced directory must not redirect a saved grant through a new symlink.
+        if (workspaceGrantRoot(r) != r) continue;
         const std::string rootKey = pathKey(root);
         if (key.size() <= rootKey.size() + 1 || key.compare(0, rootKey.size(), rootKey) != 0 ||
             key[rootKey.size()] != '/') {
@@ -216,8 +233,12 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
       options_(std::move(options)),
       grants_(std::make_shared<AllowedToolsStore>("")),
       fullAccess_(options_.fullAccess),
-      acceptEdits_(options_.acceptEdits) {
+      acceptEdits_(options_.acceptEdits),
+      workspace_(options_.workspace) {
     if (options_.editRoots.empty()) options_.editRoots.push_back(workingFolderUtf8());
+    for (auto& root : options_.editRoots) root = workspaceGrantRoot(root);
+    if (workspace_ && options_.editRoots.front().empty())
+        throw std::invalid_argument("--workspace needs a project folder, not a home folder or drive root");
     if (options_.confirmTimeout.count() <= 0) {
         throw std::invalid_argument("confirmTimeout must be above 0 ms, got " +
                                     std::to_string(options_.confirmTimeout.count()));
@@ -344,10 +365,8 @@ json StdioServer::statusEvent() {
                   {"skills", std::move(skillCommands)},
                   {"skill_controls", true},
                   {"tool_catalog", true},
-                  // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
-                  // commands_ask stays null because there are no sandboxed commands to explain.
-                  {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
-                  {"commands_ask", nullptr}};
+                  {"permission_modes", json::array({"ask", "accept_edits", "workspace", "full_access"})},
+                  {"commands_ask", workspaceCommandsAsk()}};
     if (provider == "claude") return event;  // No Lemonade health endpoint.
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
@@ -451,12 +470,8 @@ void StdioServer::applyControl(const json& message) {
         acceptEdits_ = controlFlag(message, "enabled");
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
     } else if (verb == "workspace") {
-        // The Python agent's mode (commands in an OS sandbox). gaiacpp has no
-        // sandbox, so it never offers the mode and keeps asking: a host that
-        // sends it anyway changes nothing here, and the log says so.
-        if (controlFlag(message, "enabled")) {
-            note("workspace mode is not available in gaiacpp yet: nothing changed, gated tools still ask");
-        }
+        workspace_ = controlFlag(message, "enabled");
+        note(workspace_ ? "workspace enabled; commands still ask" : "workspace disabled");
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),
@@ -617,7 +632,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
-        if (acceptEdits_ && acceptable) return ToolConfirmResult::ALLOW_ONCE;
+        if ((acceptEdits_ || workspace_) && acceptable) return ToolConfirmResult::ALLOW_ONCE;
         if (cancelled_ || inputClosed_ || hostGone_) {
             note("denied " + tool + ": " + (cancelled_ ? "the turn was cancelled" : "nobody is left to approve it"));
             return ToolConfirmResult::UNATTENDED;

@@ -140,7 +140,9 @@ def takes_folders(agent_type: Optional[str]) -> bool:
     return scope_supported(profile, handle.api_version)
 
 
-def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
+def workspace_refusal(
+    agent_type: Optional[str], *, session_id: Optional[str] = None
+) -> Optional[str]:
     """Why a relayed chat's agent can't take Workspace mode, or None when it can.
 
     Asked of the running sidecar's contract, as :func:`takes_folders` asks it.
@@ -162,17 +164,27 @@ def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
         )
     try:
         handle = daemon_client.acquire_handle(profile.agent_id)
+        if workspace_supported(profile, handle.api_version):
+            return None
+        if profile.agent_id == "gaia":
+            capabilities = handle.proxy().capabilities()
+            if capabilities.get("workspace_folders") is True:
+                if session_id:
+                    from . import permissions
+
+                    permissions.for_session(session_id).set_workspace_commands_ask(
+                        capabilities.get("workspace_commands_ask")
+                    )
+                return None
     except SidecarError as e:
         logger.error(
             "Could not start the %s agent to check Workspace: %s", agent_type, e
         )
         raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
-    if workspace_supported(profile, handle.api_version):
-        return None
     if profile.agent_id == "gaia":
         return (
-            "Workspace access isn't available for the native (C++) GAIA agent "
-            "yet. Use Ask or Full access."
+            "The installed native (C++) GAIA agent does not advertise Workspace access. "
+            "Update GAIA or use Ask."
         )
     return (
         "The installed GAIA agent is too old for Workspace access. Update GAIA "

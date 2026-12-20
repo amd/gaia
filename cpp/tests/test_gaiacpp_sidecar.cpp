@@ -471,6 +471,7 @@ TEST_F(GaiacppSidecar, EveryTokenRouteRefusesAMissingOrWrongToken) {
         {"POST", "/v1/gaia/query/auth-run/respond"},
         {"POST", "/v1/gaia/query/auth-run/followup"},
         {"POST", "/v1/gaia/sessions/s1/bypass"},
+        {"POST", "/v1/gaia/sessions/s1/workspace"},
         {"POST", "/v1/gaia/sessions/s1/internet"},
         {"GET", "/v1/gaia/sessions/s1/grants"},
         {"DELETE", "/v1/gaia/sessions/s1/grants"},
@@ -1953,6 +1954,62 @@ TEST_F(GaiacppSidecar, TheFinalEventTimesTheFirstWordOfAStreamedAnswer) {
     ASSERT_TRUE(step.contains("ttft_seconds")) << final.dump();
     EXPECT_GE(step["ttft_seconds"].get<double>(), 0.0);
     EXPECT_EQ(step["llm_calls"], 1);
+}
+
+TEST_F(GaiacppSidecar, WorkspaceChecksFoldersAndRequiresAnExistingChat) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string route = "/v1/gaia/sessions/no-chat/workspace";
+    for (const json& folders : {json::array(), json::array({"relative"}), json::array({false}),
+                                json::array({work_.root_path().string()}), json::array({(work_ / "missing").string()})}) {
+        auto r = send("POST", route, bearer(), json{{"enabled", true}, {"folders", folders}}.dump());
+        ASSERT_TRUE(r);
+        EXPECT_EQ(r->status, 422) << r->body;
+    }
+    auto missing = send("POST", route, bearer(), R"({"enabled":false})");
+    ASSERT_TRUE(missing);
+    EXPECT_EQ(missing->status, 404);
+    auto noChat = send("POST", "/v1/gaia/query", bearer(),
+                       queryBody("no-chat", "hi", {{"workspace_folders", json::array({work_.string()})}}).dump());
+    ASSERT_TRUE(noChat);
+    EXPECT_EQ(noChat->status, 422) << noChat->body;
+}
+
+TEST_F(GaiacppSidecar, WorkspaceGrantsAreScopedToTheChatAndRevocable) {
+    const auto first = work_ / "one.txt", hidden = work_ / ".vscode" / "tasks.json";
+    const auto other = work_ / "two.txt", revoked = work_ / "three.txt", last = work_ / "four.txt";
+    for (const auto& path : {first, hidden, other, revoked, last}) {
+        mock().pushResponse(toolReply("file_write", writeArgs(path, "text")));
+        mock().pushResponse(answerReply("Done."));
+    }
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    const std::string sid = "chat-ws", route = "/v1/gaia/sessions/chat-ws/workspace";
+    Turn t(port_, queryBody("ws1", "write", {{"session_id", sid}, {"allowed_paths", folders},
+                                            {"workspace_folders", folders}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1);
+    EXPECT_NE(indexOf(t.events(), "status", 0, [](const json& e) {
+        return e.contains("auto_approved") && e.at("auto_approved").value("mode", "") == "workspace_access";
+    }), -1);
+    EXPECT_EQ(readFile(first), "text");
+    EXPECT_TRUE(runTurn(*this, port_, "ws2", sid, folders, "deny"));
+    EXPECT_TRUE(runTurn(*this, port_, "ws3", "different", folders, "deny"));
+    auto off = send("POST", route, bearer(), R"({"enabled":false})");
+    ASSERT_TRUE(off);
+    ASSERT_EQ(off->status, 200) << off->body;
+    EXPECT_TRUE(runTurn(*this, port_, "ws4", sid, folders, "deny"));
+    auto on = send("POST", route, bearer(), json{{"enabled", true}, {"folders", folders}}.dump());
+    ASSERT_TRUE(on);
+    ASSERT_EQ(on->status, 200) << on->body;
+    EXPECT_TRUE(json::parse(on->body).at("commands_ask").is_string());
+    Turn cleared(port_, queryBody("ws5", "write", {{"session_id", sid}, {"allowed_paths", folders},
+                                                   {"workspace_folders", json::array()}}));
+    const auto card = cleared.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << cleared.describe();
+    auto decision = decideFor("ws5", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(cleared.waitDone());
+    for (const auto& path : {hidden, other, revoked, last}) EXPECT_FALSE(fs::exists(path));
 }
 
 TEST_F(GaiacppSidecar, AlwaysOnAFileWriteCoversChangesInThatFolderOnly) {
@@ -4189,6 +4246,8 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["ctx_size"], true) << path;
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
         EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
+        EXPECT_EQ(v["capabilities"]["workspace_folders"], true) << path;
+        EXPECT_TRUE(v["capabilities"]["workspace_commands_ask"].is_string());
     }
 }
 
@@ -7540,6 +7599,7 @@ TEST_F(GaiacppSidecar, ARequestWithoutTheTokenIsRefusedBeforeItsBodyArrives) {
     const std::vector<Call> calls = {{"POST", "/v1/gaia/query"},
                                      {"PUT", "/v1/gaia/memory/some-id"},
                                      {"POST", "/v1/gaia/sessions/s1/bypass"},
+        {"POST", "/v1/gaia/sessions/s1/workspace"},
                                      {"GET", "/v1/gaia/skills"}};
     std::vector<long long> spentMs(calls.size(), 0);
     std::vector<int> statuses(calls.size(), 0);

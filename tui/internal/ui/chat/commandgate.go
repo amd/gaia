@@ -45,28 +45,6 @@ func isQuitCommand(query string) bool {
 	return query == quitCommand || query == exitCommand
 }
 
-// nativeLacks is what gaiacpp does not do yet, by the command that needs it.
-// Each entry is checked against cpp/agents/gaiacpp/stdio_server.cpp.
-var nativeLacks = map[string]string{
-	"/workspace": "run commands in the workspace sandbox",
-}
-
-// nativeUnavailable is the refusal for a command gaiacpp cannot serve, or "".
-func (m ChatModel) nativeUnavailable(query string) string {
-	if !m.nativeAgent() {
-		return ""
-	}
-	word, ok := commandWord(query)
-	if !ok {
-		return ""
-	}
-	lack, ok := nativeLacks[word]
-	if !ok {
-		return ""
-	}
-	return fmt.Sprintf("%s is unavailable because gaiacpp does not %s yet.", word, lack)
-}
-
 // builtinCommandWord reports whether word is one of the TUI's own commands.
 func builtinCommandWord(word string) bool {
 	if word == "/bypass" || word == exitCommand || word == "/research-report" {

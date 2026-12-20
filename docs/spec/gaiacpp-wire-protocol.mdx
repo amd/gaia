@@ -111,7 +111,7 @@ One message per line on stdin, `
 | `cancel` | | Stops the running turn, which still ends with its one terminal event. Open approvals are answered `timeout`. A query read but not started ends at once with an empty `final` |
 | `full_access` | `enabled` (boolean) | Approval prompts off or on from the next tool call. Folder prompts, `install_cli` and shell commands GAIA can't check still ask |
 | `accept_edits` | `enabled` (boolean) | File writes and edits inside the working folder run without asking |
-| `workspace` | `enabled` (boolean) | The Python agent's workspace mode. gaiacpp doesn't have it yet: nothing changes and gated tools still ask; turning it on is logged. The TUI never sends it to gaiacpp |
+| `workspace` | `enabled` (boolean) | Allow eligible file writes and edits in the working folder. Check `permission_modes` for support and `commands_ask` for the command approval policy |
 | `list_tools` | | When startup advertises `tool_catalog`, replies in turn order with `tools_info` keyed by enabled tool name. Includes unlisted tools. The confirmation flag describes the static policy. Actual approval depends on the arguments and session |
 | `load_skill`, `unload_skill` | `name` | When startup advertises `skill_controls`, replies in turn order with `skill` and either `loaded` (boolean) or `skill_error` |
 | `clear_history` | | Forgets the conversation, image generation history and "always" answers after the running turn. Emits nothing |
@@ -223,6 +223,7 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `POST /v1/gaia/query/{run_id}/tool_decision` | `decision`, `confirm_id`: answers an approval. 404 no such run, 409 nothing waiting, 422 a bad decision or `allow`/`always` without `confirm_id` |
 | `POST /v1/gaia/query/{run_id}/followup` | `text`: a message added to the running turn at its next step |
 | `POST /v1/gaia/query/{run_id}/respond` | Always 404: gaiacpp asks no questions mid-turn |
+| `POST /v1/gaia/sessions/{id}/workspace` | Set `enabled` and `folders` for this chat. Enabling requires existing absolute project directories. Disabling revokes the grant |
 | `POST /v1/gaia/sessions/{id}/bypass` | `enabled`: full access for that chat |
 | `POST /v1/gaia/sessions/{id}/internet` | `internet_off`: the chat's internet switch |
 | `GET`, `DELETE /v1/gaia/sessions/{id}/grants` | The chat's "always" answers; `DELETE ?key=` removes one |
@@ -231,6 +232,12 @@ When the GAIA daemon starts `gaiacpp --host 127.0.0.1 --port <P>` with `GAIA_GAI
 | `GET`, `POST /v1/gaia/memory`; `PUT`, `DELETE /v1/gaia/memory/{id}` | The shared memory store. See [the memory routes](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
 | `GET /v1/gaia/skills` | Installed skills |
 | `POST /v1/gaia/events` | Experimental. `session_id`, `source`, `payload`: hands a chat's agent an event. 200 `{"session_id", "queued": true, "delivery"}`, where `delivery` is `running` (the running turn takes it at its next step) or `next_turn`; 404 for an unknown chat or one whose first turn hasn't built its agent, 409 with 64 waiting. Never starts a turn. Posting counts as using the chat: of the 256 idle chats kept, the ones with events waiting are forgotten last. See §5.7 of the flagship contract |
+
+When the version response advertises `capabilities.workspace_folders`, a query
+with a `session_id` can set `workspace_folders` before its first tool call.
+Omitting the field preserves the grant. An empty list revokes it. This grant
+covers eligible edits only. Read access and full access have separate controls.
+The `workspace_commands_ask` capability explains why commands still ask.
 
 **`POST /v1/gaia/query` body.** `query` and `run_id` (`[A-Za-z0-9_.:-]`, 1 to 128 characters) are required, with `context` (the earlier messages) or `turns`. Optional: `session_id`, `model`, `provider` (`lemonade` or `local`), `working_directory` (absolute, existing), `allowed_paths` and `documents` (absolute paths), `memory` (`on`, `private`, `off`), `internet_off`, `max_steps`, `reasoning`, `surface`, `can_answer_questions`, `changes_turn_id`, `turns_complete`. `turns_complete: true` says `turns` is the whole chat: with summaries on (`GAIA_HISTORY_COMPACTION`, else `history_compaction` in GAIA's `config.json`, on by default) the agent folds the oldest turns that no longer fit into a summary and keeps it with the chat's `session_id`, so the same turns sent again reuse it; without the flag the turns are taken as already fitted and old ones are only dropped. It needs `turns` and a `session_id` (422 otherwise). The summary lives in the sidecar's memory: after a restart the next turn writes it again. A request **without** `session_id` may also carry the one-shot fields `time_limit` (seconds), `disallowed_tools` (globs), `allowed_tools` (the only tools the run may use, globs), `no_web`, `no_skills`, `skip_permissions` and `full_access`; beside a `session_id` they are a 422. `skip_permissions` also approves a shell command GAIA can't check, which then runs with the user's access to the PC. `full_access` is a 422 while the agent's `GAIA_ALLOWED_PATHS` is set. A request's `disallowed_tools` adds to the settings file's [`disallowedTools`](/cpp/gaiacpp-reference#giving-the-agent-a-role), which every chat withholds; no request can bring back a tool the file withheld, and `final.withheld_tools` lists both. A request's `allowed_tools` narrows the file's `allowedTools` the same way. A reused `run_id`, or a chat already answering, is 409; more than 32 turns at once is 503.
 

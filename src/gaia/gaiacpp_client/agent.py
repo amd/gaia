@@ -40,6 +40,7 @@ class GaiaAgentConfig:
     rag_documents: List[PathLike] = field(default_factory=list)
     watch_directories: List[PathLike] = field(default_factory=list)
     history_file: Optional[PathLike] = None
+    workspace_access: bool = False
     enable_memory: bool = True
     enable_web: bool = True
     enable_media: bool = True
@@ -80,6 +81,7 @@ class GaiaAgentConfig:
             if value is not None:
                 args.extend([flag, str(value)])
         for flag, enabled in (
+            ("--workspace", self.workspace_access),
             ("--no-memory", not self.enable_memory),
             ("--no-web", not self.enable_web),
             ("--no-media", not self.enable_media),
@@ -171,6 +173,9 @@ class GaiaAgent:
         if trace:
             result["trace"] = events
         return result
+
+    def set_workspace(self, enabled: bool) -> None:
+        self._start().set_workspace(enabled)
 
     def get_tools_info(self) -> Dict[str, Dict[str, Any]]:
         """Return metadata for the current session's enabled native tools."""

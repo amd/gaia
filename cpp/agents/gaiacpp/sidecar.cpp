@@ -358,6 +358,9 @@ struct Session {
     std::mutex startMu;  // held to start a turn, and while an idle chat's MCP servers are stopped
     std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
+    std::mutex workspaceMu;
+    std::vector<std::string> workspaceFolders;  // trusted edits only, independent of readable roots
+
     std::shared_ptr<Run> current;
     std::mutex currentMu;
     // Survive an agent rebuild:
@@ -675,6 +678,8 @@ public:
         server_.set_exception_handler([](const httplib::Request&, httplib::Response& res, std::exception_ptr ep) {
             try {
                 std::rethrow_exception(ep);
+            } catch (const BadRequest& e) {
+                sendDetail(res, e.status, e.what());
             } catch (const json::exception& e) {
                 sendDetail(res, 422, std::string("Malformed request body: ") + e.what());
             } catch (const std::exception& e) {
@@ -1185,6 +1190,15 @@ private:
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if (!run) return ToolConfirmResult::UNATTENDED;
+        if (tool == "file_write" || tool == "file_edit") {
+            std::lock_guard<std::mutex> lock(s.workspaceMu);
+            if (!s.workspaceFolders.empty() && acceptsEdit(tool, args, s.workspaceFolders)) {
+                run->push({{"type", "status"}, {"level", "warning"},
+                           {"message", "Workspace access is on, so GAIA didn't ask first."},
+                           {"auto_approved", {{"mode", "workspace_access"}, {"action", shownTool}, {"args", args}}}});
+                return ToolConfirmResult::ALLOW_ONCE;
+            }
+        }
         const bool shell = isShellTool(tool);
         // The card's own risk line: this command was not checked, and can reach outside the chat's folders.
         const std::string unchecked = shell && s.agent ? s.agent->shellApprovalNote(args.value("command", "")) : "";
@@ -1612,6 +1626,25 @@ private:
             sendJson(res, 200,
                      {{"session_id", sid}, {"queued", true}, {"delivery", running ? "running" : "next_turn"}});
         });
+        server_.Post(R"(/v1/gaia/sessions/([^/]+)/workspace)", [this](const httplib::Request& req, httplib::Response& res) {
+            if (!admit(req, res, true)) return;
+            const std::string sid = req.matches[1];
+            if (!validSessionId(sid)) return sendDetail(res, 400, "Invalid session id");
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.is_object() || !body.contains("enabled") || !body["enabled"].is_boolean())
+                return sendDetail(res, 422, "enabled must be true or false");
+            const bool on = body["enabled"].get<bool>();
+            const auto folders = on ? grantFolders(body, "folders") : std::vector<std::string>{};
+            if (on && folders.empty()) return sendDetail(res, 422, "Workspace access needs at least one folder");
+            auto s = findSession(sid);
+            if (!s) return sendDetail(res, 404, "No session " + sid);
+            {
+                std::lock_guard<std::mutex> lock(s->workspaceMu);
+                s->workspaceFolders = folders;
+            }
+            sendJson(res, 200, {{"session_id", sid}, {"enabled", on}, {"folders", folders},
+                                {"commands_ask", on ? json(workspaceCommandsAsk()) : json(nullptr)}});
+        });
         server_.Post(R"(/v1/gaia/sessions/([^/]+)/bypass)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
             const std::string sid = req.matches[1];
@@ -1772,6 +1805,7 @@ private:
 
     static json capabilities() { return {{"one_shot_fields", kOneShotFields}, {"vision_model", true},
                                          {"reasoning_effort", true}, {"ctx_size", true},
+                                         {"workspace_folders", true}, {"workspace_commands_ask", workspaceCommandsAsk()},
                                          {"turns_complete", true}, {"end_session", true}}; }
 
     // What every chat's agent is built with, so a launcher can check its flags took.
@@ -1942,6 +1976,19 @@ private:
         return out;
     }
 
+    static std::vector<std::string> grantFolders(const json& body, const char* field) {
+        std::vector<std::string> out;
+        if (!body.contains(field) || !body[field].is_array())
+            throw BadRequest(422, std::string(field) + " must be a list of folders");
+        for (const auto& p : body[field]) {
+            const std::string root = p.is_string() ? workspaceGrantRoot(p.get<std::string>()) : "";
+            if (root.empty()) throw BadRequest(422, std::string(field) +
+                " needs absolute paths to existing folders, excluding home folders and drive roots");
+            if (std::find(out.begin(), out.end(), root) == out.end()) out.push_back(root);
+        }
+        return out;
+    }
+
     void query(const httplib::Request& req, httplib::Response& res) {
         json body = parseBoundedJsonOrDiscarded(req.body);
         if (!body.is_object()) throw BadRequest(422, "Body must be a JSON object");
@@ -1965,6 +2012,11 @@ private:
         const std::string sid = body.contains("session_id") && body["session_id"].is_string()
                                     ? body["session_id"].get<std::string>() : "";
         if (!sid.empty() && !validSessionId(sid)) throw BadRequest(400, "Invalid session_id");
+        std::optional<std::vector<std::string>> workspace;
+        if (body.contains("workspace_folders") && !body["workspace_folders"].is_null()) {
+            if (sid.empty()) throw BadRequest(422, "workspace_folders needs session_id");
+            workspace = grantFolders(body, "workspace_folders");
+        }
         const bool hasDocuments = body.contains("documents") && !body["documents"].is_null();
         const auto documents = absolutePaths(body, "documents");
         const bool hasAllowed = body.contains("allowed_paths") && !body["allowed_paths"].is_null();
@@ -2131,6 +2183,10 @@ private:
                 runs_.erase(runId);
             }
             throw BadRequest(409, "This session is already running a turn");
+        }
+        if (workspace) {
+            std::lock_guard<std::mutex> lock(s->workspaceMu);
+            s->workspaceFolders = std::move(*workspace);
         }
         s->temporary = sid.empty();
         if (s->temporary) {

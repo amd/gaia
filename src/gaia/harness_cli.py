@@ -69,6 +69,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--stdio": "another way to run gaiacpp",
     "--api-request": "structured input for --stdio only",
     "--dev": "goes with --stdio",
+    "--workspace": "goes with --stdio",
     "--history-file": "goes with --stdio",
     "--session-kind": "goes with --stdio",
     "--host": "goes with serve",

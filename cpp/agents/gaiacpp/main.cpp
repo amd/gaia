@@ -189,6 +189,7 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool workspace = false;
     bool denyGated = false;
     bool verbose = false;
     std::vector<std::string> indexPaths;
@@ -382,6 +383,7 @@ void printUsage() {
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
+        "  --workspace               Allow ordinary edits inside the start folder. Commands still ask.\n"
         "  --api-request             With --stdio, read one structured API request on stdin\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
@@ -576,6 +578,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--verbose") cli.verbose = true;
         else if (a == "--deny-gated") cli.denyGated = true;
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--workspace") cli.workspace = true;
         else if (a == "--api-request") cli.apiRequest = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude") cli.useClaude = true;
@@ -748,8 +751,9 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
         usageError("--accept-edits goes with --stdio or -p");
     }
+    if (cli.workspace && cli.mode != Cli::Mode::Stdio) usageError("--workspace goes with --stdio");
     if (cli.apiRequest && (cli.mode != Cli::Mode::Stdio || !cli.historyFile.empty() ||
-                           cli.fullAccess || cli.acceptEdits || cli.skipPermissions)) {
+                           cli.fullAccess || cli.acceptEdits || cli.workspace || cli.skipPermissions)) {
         usageError("--api-request needs --stdio without a history file or permission overrides");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
@@ -1637,6 +1641,9 @@ int runStdio(const Cli& cli) {
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
+        if (cli.workspace && (cli.fullAccess || cli.skipPermissions))
+            usageError("--workspace conflicts with full access or automatic approval of all tools");
+        so.workspace = cli.workspace;
         so.acceptEdits = cli.acceptEdits;
         so.preApproveTools = cli.preApproveTools;
         so.apiRequest = cli.apiRequest;

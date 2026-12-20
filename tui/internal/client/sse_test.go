@@ -455,7 +455,7 @@ func (f *fakeRelay) handle(w http.ResponseWriter, r *http.Request) {
 			dec.DisallowUnknownFields()
 			var derr error
 			switch {
-			case contractAtLeast(f.contractVersion, 2, 35):
+			case contractAtLeast(f.contractVersion, 2, 35) || strings.Contains(f.versionBody, `"workspace_folders":true`):
 				var strict struct {
 					Query              string    `json:"query"`
 					RunID              string    `json:"run_id"`

@@ -88,6 +88,7 @@ class SessionPermissions:
         self._lock = threading.Lock()
         self._mode = mode
         self._workspace_roots: Tuple[str, ...] = ()
+        self._workspace_commands_ask: Optional[str] = None
         self._grants: Dict[str, GrantScope] = {}
         self._relayed: Dict[str, str] = {}
         self._relayed_agent: Optional[str] = None
@@ -113,6 +114,15 @@ class SessionPermissions:
     def workspace_roots(self) -> Tuple[str, ...]:
         with self._lock:
             return self._workspace_roots
+
+    def set_workspace_commands_ask(self, reason: Optional[str]) -> None:
+        with self._lock:
+            self._workspace_commands_ask = reason
+
+    @property
+    def workspace_commands_ask(self) -> Optional[str]:
+        with self._lock:
+            return self._workspace_commands_ask
 
     def set_workspace_roots(self, folders: Iterable[str]) -> None:
         """The chat's folders: what workspace access covers, from the next step."""

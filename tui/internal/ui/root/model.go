@@ -757,7 +757,7 @@ func (m FlagshipModel) logf(format string, args ...any) {
 // that has the mode. A trust list that can't be read trusts nothing.
 func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
 	// Only the flagship has the mode; another agent never hears of it.
-	if m.fullAccess || agent.Native || agent.ID != catalog.FlagshipID {
+	if m.fullAccess || agent.ID != catalog.FlagshipID {
 		return false
 	}
 	folder, err := os.Getwd()

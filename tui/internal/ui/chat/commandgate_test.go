@@ -54,8 +54,7 @@ var worksOnGaiacpp = map[string]bool{
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
 	"/skills": true, "/context": true,
 	"/sessions": true, "/sessions all": true,
-	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).
-	"/workspace": false,
+	"/workspace": true,
 }
 
 func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
@@ -69,9 +68,6 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 		}
 
 		py := pythonChat(t)
-		if why := py.nativeUnavailable(c.Name); why != "" {
-			t.Errorf("%s is refused on the Python agent: %s", c.Name, why)
-		}
 		if !py.availableCommandSet()[c.Name] {
 			t.Errorf("%s is missing from the Python agent's palette and /help", c.Name)
 		}
@@ -79,9 +75,6 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 		cpp := gaiacppChat(t)
 		offered := cpp.availableCommandSet()[c.Name]
 		if works {
-			if why := cpp.nativeUnavailable(c.Name); why != "" {
-				t.Errorf("%s is refused on gaiacpp: %s", c.Name, why)
-			}
 			if !offered {
 				t.Errorf("%s works on gaiacpp but its palette and /help leave it out", c.Name)
 			}
@@ -112,12 +105,7 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 
 func TestTheNativeRefusalExplainsMissingFeatures(t *testing.T) {
 	m := gaiacppChat(t)
-	for _, served := range []string{"/sessions", "/sessions all", "/context", "/skills"} {
-		if got := m.nativeUnavailable(served); got != "" {
-			t.Errorf("unexpected refusal for %s: %s", served, got)
-		}
-	}
-	for _, line := range []string{"/skills add", "/Workspace"} {
+	for _, line := range []string{"/skills add"} {
 		updated, _ := m.submit(line)
 		next := updated.(ChatModel)
 		if next.streaming || !strings.Contains(gateError(next), "gaiacpp") {
@@ -269,15 +257,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 	for _, c := range filterPaletteCommands("/", m.availableCommandSet()) {
 		names = append(names, c.Name)
 	}
-	for _, hidden := range []string{"/workspace"} {
-		if slices.Contains(names, hidden) {
-			t.Errorf("gaiacpp's palette offers %s", hidden)
-		}
-		if slices.Contains(m.AvailableCommandNames(), hidden) {
-			t.Errorf("gaiacpp's /help lists %s", hidden)
-		}
-	}
-	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/sessions", "/sessions all", "/context", "/skills"} {
+	for _, shown := range []string{"/workspace", "/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/sessions", "/sessions all", "/context", "/skills"} {
 		if !slices.Contains(names, shown) {
 			t.Errorf("gaiacpp's palette is missing %s", shown)
 		}

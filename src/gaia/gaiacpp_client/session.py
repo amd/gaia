@@ -378,6 +378,14 @@ class Session:
         """Let file edits inside the working folder run without asking."""
         self._write({CONTROL_KEY: "accept_edits", "enabled": bool(enabled)})
 
+    def set_workspace(self, enabled: bool) -> None:
+        """Approve eligible edits in the session's working folder, or revoke that grant."""
+        if not isinstance(enabled, bool):
+            raise TypeError("enabled must be a boolean")
+        if "workspace" not in self.info.get("permission_modes", ()):
+            raise GaiacppError("update gaiacpp to use workspace mode")
+        self._write({CONTROL_KEY: "workspace", "enabled": enabled})
+
     # -- internals ------------------------------------------------------------
 
     _turn_ended_cleanly = False

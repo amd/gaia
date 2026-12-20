@@ -301,7 +301,7 @@ func (s *SubprocessClient) spawnArgs(fullAccess bool) []string {
 	if s.acceptEdits {
 		out = append(out, AcceptEditsFlag)
 	}
-	if s.workspace {
+	if s.workspace && !fullAccess {
 		out = append(out, WorkspaceFlag)
 	}
 	return out

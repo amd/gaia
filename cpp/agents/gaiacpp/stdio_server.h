@@ -42,6 +42,7 @@ class GaiaAgent;
 struct StdioOptions {
     bool apiRequest = false;  // one isolated structured request, no terminal commands
     bool fullAccess = false;   // approval prompts off
+    bool workspace = false;
     bool acceptEdits = false;  // file edits inside editRoots run without asking
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
     bool dev = false;          // step-by-step status lines
@@ -81,6 +82,10 @@ void applyStdioModel(AgentConfig& cfg, const std::string& modelId, NativeToolCal
 
 /// The working directory in UTF-8, the spelling editIsInside() reads.
 std::string workingFolderUtf8();
+
+/// Resolve a grant once. Empty means missing, relative or too broad for workspace access.
+std::string workspaceGrantRoot(const std::string& folder);
+const char* workspaceCommandsAsk();
 
 /// True when "accept edits" may write `target` without asking: inside one of
 /// `roots`, and not somewhere a write changes what runs (.git, a dotfile or
@@ -188,6 +193,7 @@ private:
     std::shared_ptr<AllowedToolsStore> grants_;
     bool fullAccess_;
     bool acceptEdits_;
+    bool workspace_;
     std::condition_variable doneCv_;
     bool inFlight_ = false;  // a query was taken off the queue and has no terminal event yet
     bool waitingOwed_ = false;  // events were left waiting while a query was in flight

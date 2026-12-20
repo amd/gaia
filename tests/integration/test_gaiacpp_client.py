@@ -559,3 +559,24 @@ def test_claude_requires_cloud_consent_and_its_own_key(pc, local_only):
     assert result.returncode != 0
     assert ("local-only mode" if local_only else "ANTHROPIC_API_KEY") in result.stderr
     assert "local-only-key" not in result.stderr and "test-only" not in result.stderr
+
+
+@pytest.mark.parametrize("at_launch", [True, False])
+def test_native_workspace_grants_and_revokes_edits(pc, at_launch):
+    work, common = pc
+    if at_launch:
+        common["args"].append("--workspace")
+    with Session(**common) as session:
+        assert "workspace" in session.info["permission_modes"]
+        assert session.info["commands_ask"] in {"unsupported_os", "blocked"}
+        if not at_launch:
+            session.set_workspace(True)
+        first = session.ask("write the note", timeout=60)
+        assert (work / NOTE).read_text() == "noted", first.events
+        assert not any(e["type"] == "needs_confirmation" for e in first.events)
+        session.set_workspace(False)
+        (work / NOTE).unlink()
+        session.clear_history()
+        second = session.ask("write the note", timeout=60)
+        assert any(e["type"] == "needs_confirmation" for e in second.events)
+        assert not (work / NOTE).exists()
