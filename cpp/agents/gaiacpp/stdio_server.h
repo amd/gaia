@@ -118,7 +118,7 @@ public:
 
 private:
     struct Item {
-        enum Kind { Query, Clear, Stop, Reject, Events, LoadSkill, UnloadSkill } kind;
+        enum Kind { Query, Clear, Stop, Reject, Events, LoadSkill, UnloadSkill, ListTools } kind;
         std::string text;
         bool cancelled = false;
     };

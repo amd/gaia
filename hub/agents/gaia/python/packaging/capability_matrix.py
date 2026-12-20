@@ -667,11 +667,49 @@ def check_artifact(path: Path = ARTIFACT_PATH) -> bool:
     return path.read_text(encoding="utf-8") == render_markdown(matrix)
 
 
+def compare_native_tools(names):
+    """Compare names only. Combined tools and conditional registration need review."""
+    core, bundles = derive_full_profile_tools()
+    legacy = core.union(*bundles.values()) - MODEL_ONLY_TOOLS
+    enabled = set(names)
+    return {
+        "historical_count": len(legacy),
+        "enabled_count": len(enabled),
+        "same_name": sorted(legacy & enabled),
+        "historical_only": sorted(legacy - enabled),
+        "native_only": sorted(enabled - legacy),
+    }
+
+
+def inspect_native(binary: Path):
+    """Start a fresh session without sending a model request."""
+    from tempfile import TemporaryDirectory
+
+    from gaia.gaiacpp_client import Session
+
+    with TemporaryDirectory() as home:
+        with Session(
+            binary=binary.resolve(strict=True),
+            model="Qwen3-30B-A3B-GGUF",
+            base_url="http://127.0.0.1:1/api/v1",
+            cwd=home,
+            env={"HOME": home, "USERPROFILE": home, "GAIA_HOME": home},
+        ) as session:
+            return compare_native_tools(session.get_tools_info())
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Generate or verify the flagship gaia agent capability matrix."
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--compare-native",
+        type=Path,
+        metavar="BINARY",
+        help="Print a JSON name comparison for a local gaiacpp executable.",
+    )
+    mode.add_argument(
         "--check",
         action="store_true",
         help="Exit non-zero if the committed artifact is stale (no write).",
@@ -683,6 +721,10 @@ def main(argv=None) -> int:
         help=f"Artifact path (default: {ARTIFACT_PATH}).",
     )
     args = parser.parse_args(argv)
+
+    if args.compare_native:
+        print(json.dumps(inspect_native(args.compare_native), indent=2))
+        return 0
 
     if args.check:
         if check_artifact(args.output):

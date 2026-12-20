@@ -287,6 +287,36 @@ class Session:
         """Forget the conversation and its "always" answers."""
         self._write({CONTROL_KEY: "clear_history"})
 
+    def get_tools_info(self) -> Dict[str, Dict[str, Any]]:
+        """Read native tool metadata between turns, without prompting the model.
+
+        Approval requirements describe static policy. Runtime checks still apply
+        to individual calls, including their arguments and target paths.
+        """
+        self._require_running()
+        if self._in_turn:
+            raise GaiacppError("inspect tools only between turns")
+        if self.info.get("tool_catalog") is not True:
+            raise GaiacppError("update gaiacpp to inspect session tools")
+        self._write({CONTROL_KEY: "list_tools"})
+        try:
+            event = self._next_event(time.monotonic() + self._start_timeout)
+        except BaseException:
+            self._kill("tool catalog request interrupted")
+            raise
+        catalog = event.get("tools_info")
+        if (
+            event["type"] != "status"
+            or not isinstance(catalog, dict)
+            or any(
+                not isinstance(info, dict) or info.get("name") != name
+                for name, info in catalog.items()
+            )
+        ):
+            self._kill("unexpected tool catalog response")
+            raise GaiacppProtocolError("unexpected response to list_tools")
+        return catalog
+
     def set_skill(self, name: str, enabled: bool) -> None:
         """Load or unload an installed skill between turns, awaiting acknowledgement."""
         self._require_running()

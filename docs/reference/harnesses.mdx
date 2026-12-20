@@ -70,6 +70,22 @@ with GaiaAgent(working_directory=".", enable_web=False) as agent:
     print(result["status"], result["result"])
 ```
 
+Call `agent.get_tools_info()` between turns to inspect the tools enabled in
+that native session. The result includes descriptions, parameter metadata
+and whether each tool appears in the initial prompt. Individual calls
+still go through the agent's permission checks.
+
+From a checkout with the Python SDK installed, compare a fresh session with
+the historical Hub manifest's full profile. This prints JSON without sending
+a prompt or updating the committed matrix.
+
+```sh
+python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /path/to/gaiacpp
+```
+
+Names alone cannot verify parity. For example, native `file_search` handles
+both glob and content queries, and browser tools depend on a reachable pane.
+
 Use `load_skill(name)` or `unload_skill(name)` between turns. The engine
 acknowledges the change before the next query. `/skills` in the terminal
 lists the skills reported by the current session. In a local terminal,

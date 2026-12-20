@@ -278,6 +278,9 @@ def test_public_sdk_and_registry_use_the_native_session(pc, monkeypatch):
         on_event=seen.append,
     ) as agent:
         assert isinstance(agent, gaiapy.GaiaAgent)
+        tools = agent.get_tools_info()
+        assert tools["file_read"]["parameters"]["path"]["required"]
+        assert "web_fetch" not in tools and "web_search" not in tools
         first = agent.process_query("please say hello", timeout=60, trace=True)
         assert first["status"] == "success"
         assert first["result"] == "Hello from the scripted model."

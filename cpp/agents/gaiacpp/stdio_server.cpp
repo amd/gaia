@@ -188,7 +188,7 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 }
 
 const std::vector<std::string>& StdioServer::hostVerbs() {
-    static const std::vector<std::string> verbs = {"post_event", "process_events", "load_skill", "unload_skill"};
+    static const std::vector<std::string> verbs = {"post_event", "process_events", "load_skill", "unload_skill", "list_tools"};
     return verbs;
 }
 
@@ -342,6 +342,7 @@ json StdioServer::statusEvent() {
                   {"gaia_version", options_.agentVersion},
                   {"skills", std::move(skillCommands)},
                   {"skill_controls", true},
+                  {"tool_catalog", true},
                   // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
                   // commands_ask stays null because there are no sandboxed commands to explain.
                   {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
@@ -466,6 +467,9 @@ void StdioServer::applyControl(const json& message) {
         } else {
             note("cancel with no turn running: nothing to stop");
         }
+    } else if (verb == "list_tools") {
+        queue_.push_back({Item::ListTools, ""});
+        queueCv_.notify_all();
     } else if (verb == "load_skill" || verb == "unload_skill") {
         queue_.push_back({verb == "load_skill" ? Item::LoadSkill : Item::UnloadSkill, controlString(message, "name")});
         queueCv_.notify_all();
@@ -1035,6 +1039,24 @@ int StdioServer::run() {
             if (item.kind == Item::Stop) break;
             if (item.kind == Item::Clear) {
                 clearConversation();
+                continue;
+            }
+            if (item.kind == Item::ListTools) {
+                // Read on the turn thread so skill and MCP changes are visible in queue order.
+                json catalog = json::object();
+                for (const auto& [name, info] : agent_.tools().allTools()) {
+                    if (!info.enabled || info.policy == ToolPolicy::DENY) continue;
+                    json parameters = json::object();
+                    for (const auto& p : info.parameters) {
+                        parameters[p.name] = {{"type", paramTypeToString(p.type)},
+                                              {"description", p.description}, {"required", p.required}};
+                        if (p.schema.is_object()) parameters[p.name]["schema"] = p.schema;
+                    }
+                    catalog[name] = {{"name", name}, {"description", info.description},
+                                     {"listed", info.listed}, {"parameters", std::move(parameters)},
+                                     {"requires_confirmation", info.policy == ToolPolicy::CONFIRM}};
+                }
+                write({{"type", "status"}, {"message", ""}, {"tools_info", std::move(catalog)}});
                 continue;
             }
             if (item.kind == Item::LoadSkill || item.kind == Item::UnloadSkill) {

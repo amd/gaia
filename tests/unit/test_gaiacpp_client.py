@@ -365,6 +365,8 @@ def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
     with gaiapy.GaiaAgent(binary=fake) as agent:
         with pytest.raises(GaiacppError, match="update gaiacpp"):
             agent.load_skill("unavailable")
+        with pytest.raises(GaiacppError, match="update gaiacpp"):
+            agent.get_tools_info()
         assert agent.process_query("hello")["status"] == "success"
         assert agent.process_query("again")["status"] == "success"
     with pytest.raises(GaiacppError, match="closed"):

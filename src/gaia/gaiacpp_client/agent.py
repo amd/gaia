@@ -147,6 +147,10 @@ class GaiaAgent:
             result["trace"] = events
         return result
 
+    def get_tools_info(self) -> Dict[str, Dict[str, Any]]:
+        """Return metadata for the current session's enabled native tools."""
+        return self._start().get_tools_info()
+
     def load_skill(self, name: str) -> bool:
         self._start().set_skill(name, True)
         return True

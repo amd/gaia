@@ -325,3 +325,13 @@ def test_a_route_hidden_from_the_schema_is_off_the_contract(tmp_path):
     )
     count, _, ops = capability_matrix._derive_rest(server)
     assert ops == ["memory"] and count == 1
+
+
+def test_native_comparison_separates_names_from_coverage():
+    report = capability_matrix.compare_native_tools(["file_read", "remember"])
+    assert report["same_name"] == ["remember"]
+    assert report["native_only"] == ["file_read"]
+    assert report["enabled_count"] == 2
+    assert "read_file" in report["historical_only"]
+    assert "set_reasoning_effort" not in report["historical_only"]
+    assert report["historical_count"] == len(report["historical_only"]) + 1

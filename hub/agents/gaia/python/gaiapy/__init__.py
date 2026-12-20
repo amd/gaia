@@ -94,8 +94,8 @@ def build_gaia():
         category="general",
         tags=["general", "chat", "rag", "memory", "skills"],
         icon="sparkles",
-        # Must equal the real registry size for the default construction, and
-        # the manifest's own tools_count. Drift-guarded by tests/test_gaia_agent.py.
+        # Historical full-profile count retained for the Hub manifest.
+        # Use GaiaAgent.get_tools_info() for the live native session.
         tools_count=109,
         # ChatAgent loads MCP servers dynamically, so the Settings "Active for"
         # panel must list this agent for MCP-server connectors.

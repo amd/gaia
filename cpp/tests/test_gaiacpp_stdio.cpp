@@ -619,6 +619,20 @@ TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
     EXPECT_EQ(mock_.requestCount(), 0);
 }
 
+TEST_F(GaiacppStdio, ToolCatalogIsReadWithoutConsumingAModelTurn) {
+    mock_.pushResponse(answer("Still here."));
+    start();
+    ASSERT_TRUE(waitFor("status").value("tool_catalog", false));
+    control({{"gaia_control", "list_tools"}});
+    const json tools = waitFor("status", 2).at("tools_info");
+    ASSERT_TRUE(tools.contains("file_read"));
+    EXPECT_EQ(tools.at("file_read").at("name"), "file_read");
+    EXPECT_TRUE(tools.at("file_read").at("parameters").contains("path"));
+    EXPECT_EQ(mock_.requestCount(), 0);
+    ask("hi");
+    EXPECT_EQ(waitTerminal(1).value("answer", ""), "Still here.");
+}
+
 TEST_F(GaiacppStdio, ARejectedSkillChangeDoesNotRunTheModelOrConsumeTheNextTurn) {
     mock_.pushResponse(answer("Still here."));
     start();
