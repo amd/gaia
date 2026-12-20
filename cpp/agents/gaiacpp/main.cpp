@@ -2451,6 +2451,7 @@ int main(int argc, char** argv) {
                 so.mcpIdleSeconds = toPositiveInt("GAIA_MCP_IDLE_SECONDS", idle);
             }
             so.noDocuments = cli.noDocuments;
+            if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;
             so.noVision = cli.noVision;
             so.noMedia = cli.noMedia;
             if (!cli.noMedia) {

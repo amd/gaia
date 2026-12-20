@@ -728,7 +728,6 @@ const messages: Messages = {
     'runMode.unavailable.npu': "متوقف ما دامت المحادثة تعمل على NPU",
     'runMode.unavailable.chat_model': "غير متاح مع نموذج المحادثة هذا",
     'runMode.unavailable.fast_agent': "غير متاح في «سريع وخفيف»",
-    'runMode.documents.keywordOnly': 'هذا الكمبيوتر · البحث بالكلمات في المحادثات (تستخدم مكتبة المستندات نموذج البحث)',
     'runMode.cloudWhy.not_offered': 'غير متوفر لدى {provider}.',
     'runMode.cloudWhy.not_tested': 'لم يُختبر مع {provider} بعد.',
     'runMode.settings.lede': 'اختيار مكان تشغيل GAIA.',
@@ -3326,7 +3325,7 @@ const messages: Messages = {
     'setup.ready.vision': 'قراءة الصور',
     'setup.ready.visionOff': 'متوقفة. أضف {name} من الإعدادات لقراءة الصور.',
     'setup.ready.documents': 'المستندات والذاكرة',
-    'setup.ready.documentsWordsNote': 'تبحث المحادثات بالكلمات. تستخدم مكتبة المستندات هذا النموذج.',
+    'setup.ready.documentsSearchNote': 'تبحث المحادثات بالكلمات وبالمعنى عند توفر هذا النموذج محليًا.',
     'setup.ready.notInstalled': 'غير مثبّت (أضفه لاحقًا من الإعدادات)',
     'setup.ready.gpu': 'ذاكرة GPU',
     'setup.ready.gpuNow': 'أصبحت ذاكرة GPU الآن {gb}.',
@@ -3444,7 +3443,7 @@ const messages: Messages = {
 
     // Settings: the other panes
     'settings.memory.lede': 'يتذكر GAIA الحقائق والتفضيلات والمحادثات السابقة عبر المحادثات، على هذا الجهاز فقط. لا تُحفظ المحادثات الخاصة (أيقونة العين في المحادثة) أبدًا.',
-    'settings.memory.fastAgentNotice': 'يبحث «سريع وخفيف» في الذاكرة بالكلمات لا بالمتجهات.',
+    'settings.memory.searchNotice': 'يبحث GAIA في ذاكرة المحادثات بالكلمات.',
     'settings.memory.remember': 'التذكر عبر المحادثات',
     'settings.memory.dashboard': 'فتح لوحة الذاكرة',
     'settings.memory.dashboardHint': 'ابحث فيما يتذكره GAIA وعدّله وانسه.',
@@ -3499,7 +3498,6 @@ const messages: Messages = {
     'features.part.memory.what': 'تذكّر معلومات عنك عبر المحادثات',
     'features.part.document_search.name': 'البحث في المستندات',
     'features.part.document_search.what': 'أضف مستندات إلى مكتبتك وابحث فيها حسب المعنى. عند الإيقاف: لا توجد مكتبة مستندات، ولا يستطيع GAIA البحث في المستندات التي أضفتها',
-    'features.part.document_search.whatWords': 'أضف مستندات إلى مكتبتك وابحث فيها بالكلمات. عند الإيقاف: لا توجد مكتبة مستندات، ولا يستطيع GAIA البحث في المستندات التي أضفتها',
     'features.part.document_search.frees': 'إيقافها يحرّر نموذج البحث:',
     'features.part.image_reading.name': 'قراءة الصور',
     'features.part.image_reading.what': 'السماح للنموذج بقراءة الصور والمستندات الممسوحة ضوئيًا. عند الإيقاف: يستخدم GAIA النسخة النصية فقط من نموذج المحادثة، بذاكرة أقل بنحو غيغابايت واحد',

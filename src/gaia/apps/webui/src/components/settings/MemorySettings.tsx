@@ -55,7 +55,7 @@ export function MemorySettings() {
             <p className="settings-pane-lede">{t('settings.memory.lede')}</p>
             {isFastAgent && (
                 <div className="settings-notice" role="status">
-                    <p>{t('settings.memory.fastAgentNotice')}</p>
+                    <p>{t('settings.memory.searchNotice')}</p>
                 </div>
             )}
             {offInFeatures && (

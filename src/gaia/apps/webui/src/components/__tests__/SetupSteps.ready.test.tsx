@@ -14,10 +14,10 @@ function documentsRow(): HTMLElement {
 }
 
 describe('ReadySummary documents row', () => {
-    it('distinguishes chat word search from document library search', () => {
+    it('explains when chat search can use the local model', () => {
         render(<ReadySummary plan={ready} chatModel={QWEN.id} gpu={null} />);
         expect(documentsRow()).toHaveTextContent(
-            'embeddinggemma-300m · Chats search by words. The document library uses this model.',
+            'embeddinggemma-300m · Chats search by words and, when this model is available locally, by meaning.',
         );
         expect(screen.getByText('embeddinggemma-300m').tagName).toBe('BDI');
     });

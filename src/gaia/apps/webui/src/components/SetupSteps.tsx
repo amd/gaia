@@ -166,7 +166,7 @@ export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
             {docs && (
                 <div>
                     <dt>{t('setup.ready.documents')}</dt>
-                    <dd><bdi>{docs.name}</bdi>{' · '}{t('setup.ready.documentsWordsNote')}</dd>
+                    <dd><bdi>{docs.name}</bdi>{' · '}{t('setup.ready.documentsSearchNote')}</dd>
                 </div>
             )}
             {skipped.length > 0 && (

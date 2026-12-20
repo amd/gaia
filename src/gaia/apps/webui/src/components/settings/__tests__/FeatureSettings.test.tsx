@@ -51,7 +51,7 @@ function harnessView(mode: HarnessModeId, overrides: Partial<HarnessParts> = {},
         applies_to: {
             memory: ['gaiapy', 'gaiacpp'], document_search: ['gaiapy', 'gaiacpp'], image_reading: ['gaiapy', 'gaiacpp'],
             web: ['gaiapy', 'gaiacpp'], skills: ['gaiapy', 'gaiacpp'],
-            media: ['gaiapy'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
+            media: ['gaiapy', 'gaiacpp'], helpers: ['gaiacpp'], full_model_server: ['gaiapy', 'gaiacpp'],
         },
         harness: 'gaiapy',
         saved_mb: saved[mode],
@@ -316,21 +316,14 @@ describe('FeatureSettings', () => {
         expect(mockedApi.getHarness).toHaveBeenCalledTimes(1);
     });
 
-    it('marks the parts that do nothing for the agent in use', async () => {
+    it('uses the search model for documents independently of native memory', async () => {
         mockedApi.getHarness.mockResolvedValue(harnessView('full', {}, { harness: 'gaiacpp' }));
         const { container } = render(<FeatureSettings />);
         await screen.findByRole('radio', { name: /^Full/ });
-        const noted = [...container.querySelectorAll('[data-part]')]
-            .filter((row) => row.textContent?.includes('Does nothing for Fast and light, the agent in use.'))
-            .map((row) => row.getAttribute('data-part'));
-        // Document search works on both agents.
-        expect(noted).toEqual(['media']);
-        // Only Full-featured uses the embedding search model; Fast and light searches by words.
         expect(container.querySelector('[data-part="memory"]')).not.toHaveTextContent('frees the search model');
         const docs = container.querySelector('[data-part="document_search"]');
-        expect(docs).toHaveTextContent('search them by words');
-        expect(docs).not.toHaveTextContent('by meaning');
-        expect(docs).not.toHaveTextContent('frees the search model');
+        expect(docs).toHaveTextContent('by meaning');
+        expect(docs).toHaveTextContent('frees the search model');
     });
 
     it('on Full-featured, Helper agents is the part that does nothing', async () => {

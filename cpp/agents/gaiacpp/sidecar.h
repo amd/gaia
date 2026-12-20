@@ -26,6 +26,7 @@ struct SidecarOptions {
     bool noWeb = false;
     bool noSkills = false;
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
+    std::string embeddingModel;  // optional override for local document search
     bool noDocuments = false;  // no document or code search, and no embedding model
     bool noMedia = false;
     std::string transcribeModel, imageModel;

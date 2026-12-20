@@ -285,7 +285,7 @@ describe('RunModeSettings', () => {
         expect(await card('Local')).toBeInTheDocument();
     });
 
-    it('shows local Whisper for native chats in either mode and keeps keyword document search', async () => {
+    it('shows local Whisper for native chats in either mode and names the local search model', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
         mockedApi.getRunModes.mockResolvedValue(view);
@@ -295,9 +295,8 @@ describe('RunModeSettings', () => {
         const cloud = await card('Cloud');
         for (const section of [local, cloud]) {
             expect(within(section).getByText('Whisper-Large-v3-Turbo').parentElement).toHaveTextContent('This PC · Whisper-Large-v3-Turbo');
-            expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
+            expect(within(section).getByText(/EmbeddingGemma/i).parentElement).toHaveTextContent('This PC');
             expect(within(section).queryByText('Not available on Fast and light')).not.toBeInTheDocument();
-            expect(within(section).getByText('This PC · Word search in chats (the search model serves the document library)')).toBeInTheDocument();
         }
     });
     it('offers image creation on Fast and light, which makes pictures too', async () => {
@@ -327,12 +326,7 @@ describe('RunModeSettings', () => {
                 const row = within(local)
                     .getByText(translate('en', `runMode.cap.${capability.id}`))
                     .closest('.run-mode-row') as HTMLElement;
-                if (agent === 'gaiacpp' && capability.id === 'documents') {
-                    // Fast and light searches by keyword, so it names no search model.
-                    expect(row).toHaveTextContent('Word search');
-                } else {
-                    expect(row).toHaveTextContent(capability.display_name as string);
-                }
+                expect(row).toHaveTextContent(capability.display_name as string);
             }
         },
     );

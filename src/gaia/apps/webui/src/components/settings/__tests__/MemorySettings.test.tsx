@@ -95,7 +95,7 @@ describe('MemorySettings', () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         render(<MemorySettings />);
         const notice = screen.getByRole('status');
-        expect(notice).toHaveTextContent('Fast and light searches memory by words rather than vectors.');
+        expect(notice).toHaveTextContent('GAIA searches chat memory by words.');
         expect(notice.textContent).not.toMatch(/separate memory/i);
         expect(mockedApi.getEmbedder).not.toHaveBeenCalled();
         expect(screen.queryByRole('region', { name: 'Embedding model' })).toBeNull();

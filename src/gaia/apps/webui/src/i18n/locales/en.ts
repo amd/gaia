@@ -729,7 +729,6 @@ export const enMessages = {
     'runMode.unavailable.npu': "Off while chat runs on the NPU",
     'runMode.unavailable.chat_model': "Not available with this chat model",
     'runMode.unavailable.fast_agent': "Not available on Fast and light",
-    'runMode.documents.keywordOnly': 'This PC · Word search in chats (the search model serves the document library)',
     'runMode.cloudWhy.not_offered': 'Not offered by {provider}.',
     'runMode.cloudWhy.not_tested': 'Not tested on {provider} yet.',
     'runMode.settings.lede': 'Choose where GAIA runs.',
@@ -3328,7 +3327,7 @@ export const enMessages = {
     'setup.ready.vision': 'Reading images',
     'setup.ready.visionOff': 'Off. Add {name} in Settings to read images.',
     'setup.ready.documents': 'Documents and memory',
-    'setup.ready.documentsWordsNote': 'Chats search by words. The document library uses this model.',
+    'setup.ready.documentsSearchNote': 'Chats search by words and, when this model is available locally, by meaning.',
     'setup.ready.notInstalled': 'Not installed (add later in Settings)',
     'setup.ready.gpu': 'GPU memory',
     'setup.ready.gpuNow': 'GPU memory is now {gb}.',
@@ -3446,7 +3445,7 @@ export const enMessages = {
 
     // Settings: the other panes
     'settings.memory.lede': 'GAIA remembers facts, preferences and past conversations across chats, on this PC only. Private chats (the eye icon in a chat) are never remembered.',
-    'settings.memory.fastAgentNotice': 'Fast and light searches memory by words rather than vectors.',
+    'settings.memory.searchNotice': 'GAIA searches chat memory by words.',
     'settings.memory.remember': 'Remember across chats',
     'settings.memory.dashboard': 'Open the memory dashboard',
     'settings.memory.dashboardHint': 'Search, edit and forget what GAIA remembers.',
@@ -3501,7 +3500,6 @@ export const enMessages = {
     'features.part.memory.what': 'Remember facts about you across chats',
     'features.part.document_search.name': 'Document search',
     'features.part.document_search.what': 'Add documents to your library and search them by meaning. Off: no document library, and GAIA can\'t search the documents you added',
-    'features.part.document_search.whatWords': 'Add documents to your library and search them by words. Off: no document library, and GAIA can\'t search the documents you added',
     'features.part.document_search.frees': 'Turning it off frees the search model:',
     'features.part.image_reading.name': 'Image reading',
     'features.part.image_reading.what': 'Let the model read pictures and scans. Off: GAIA uses the text-only build of your chat model, about 1 GB less memory',

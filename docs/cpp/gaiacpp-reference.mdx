@@ -110,7 +110,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--transcribe-model ID` | All | Adds `transcribe_audio` and `transcribe_media` with this model, such as `Whisper-Base` |
 | `--no-media` | All | Disable image and audio generation, model listings, image history and transcription. Image reading is controlled separately by `--no-vision`. |
 | `--image-model ID` | All | Configures `generate_image` with this model, such as `SDXL-Turbo` |
-| `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it) |
+| `--embedding-model ID` | All | Adds semantic ranking to keyword search. For attachments the sidecar automatically uses the saved GPU or NPU search model when installed locally. A sidecar override requires a downloaded local recipe on a loopback server. |
 
 ### Folders and approvals
 

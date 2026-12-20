@@ -36,7 +36,7 @@
 #include <gaia/json_event_handler.h>
 #include <gaia/json_utils.h>
 #include <gaia/lemonade_client.h>
-#include <gaia/model_registry.h>
+#include <gaia/local_only.h>
 #include <gaia/memory_store.h>
 #include <gaia/model_registry.h>
 #include <gaia/secrets.h>
@@ -567,8 +567,38 @@ struct ModelServer {
     std::string baseUrl;
     std::string apiKey;
     ServerOrigin origin;
+    std::string embeddingModel;
     bool usersServer = false;  // the user's own Lemonade (isUsersServer): its models are never reloaded
 };
+
+// Embedding sends every passage, even those never quoted in the chat. Only
+// use a downloaded, unambiguous local recipe on this machine. Never pull one.
+std::string documentEmbedder(LemonadeClient& client, const std::string& url, const std::string& requested) {
+    const std::string model = requested.empty() ? savedEmbeddingModel() : requested;
+    if (isLoopbackUrl(url)) {
+        const auto catalog = client.listModels();
+        const auto& entries = catalog.at("data");
+        if (!entries.is_array()) throw std::runtime_error("Invalid model list for document search.");
+        // Lemonade sometimes omits the user. prefix. Reject conflicting
+        // aliases and send the ID actually advertised by the server.
+        std::string selected;
+        for (const auto& entry : entries) {
+            const auto id = entry.value("id", "");
+            if (!modelIdsMatch(id, model)) continue;
+            const auto provider = entry.find("cloud_provider");
+            if (!entry.value("downloaded", true) || !isLocalRecipe(entry.value("recipe", "")) ||
+                (provider != entry.end() && !provider->is_null() && *provider != "")) {
+                selected.clear();
+                break;
+            }
+            if (selected.empty() || id == model) selected = id;
+        }
+        if (!selected.empty()) return selected;
+    }
+    if (!requested.empty())
+        throw std::runtime_error("Document search requires a downloaded local model on this PC: " + requested);
+    return {};
+}
 
 struct ServerDown : std::runtime_error {
     bool nothingAnswered;  // no connection at all, so starting the server is the remedy
@@ -927,6 +957,8 @@ private:
         const std::set<std::string> roots = s.effectiveRoots();
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
         if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+            (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
+            (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
             AgentConfig cfg = s.agent->config();
             cfg.baseUrl = server.baseUrl;
@@ -983,6 +1015,7 @@ private:
         o.stepList = true;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
+        o.embeddingModel = server.embeddingModel;
         o.documentsOff = opts_.noDocuments;
         o.desktop = !s.temporary;
         o.vision = !opts_.noVision;
@@ -2283,7 +2316,8 @@ private:
         std::vector<std::string> attachedFiles = documents;
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
-                     documents, hasDocuments, attachedFiles,
+                     documents = hasDocuments ? documents : std::vector<std::string>(s->docRoots.begin(), s->docRoots.end()),
+                     hasDocuments, attachedFiles,
                      reasoning, hasTurns, turnsComplete, workdir, changesId]() mutable {
             std::shared_ptr<TurnSnapshots> undo;
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
@@ -2312,6 +2346,9 @@ private:
                     bool nothing = false;
                     const std::string down = serverDownReason(probe, server.origin, surfaceOf(run->surface), &nothing);
                     if (!down.empty()) throw ServerDown(down, nothing);
+                    if (!opts_.noDocuments && (!documents.empty() || !opts_.embeddingModel.empty())) {
+                        server.embeddingModel = documentEmbedder(probe, server.baseUrl, opts_.embeddingModel);
+                    }
                 }
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 // Hold folderMu_ only for setup that reads or changes fs::current_path
@@ -2914,6 +2951,9 @@ private:
         }
         json data = {{"status", status}, {"indexed", indexed}, {"failed", failed},
                      {"summary", summary}, {"display_message", summary}};
+        const auto* docs = s.agent->documents();
+        data["search_mode"] = docs && docs->usesEmbeddings() ? "hybrid" : "keyword";
+        if (docs && docs->usesEmbeddings()) data["embedding_model"] = docs->embeddingModel();
         // Some files read fine, so the step is not a failure; the summary names the ones that were not.
         if (!failed.empty() && indexed.empty()) data["has_errors"] = true;
         s.console->emit({{"type", "tool_result"}, {"tool", "index_documents"}, {"data", data}});

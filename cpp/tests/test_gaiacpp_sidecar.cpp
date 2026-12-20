@@ -5336,6 +5336,74 @@ TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
     EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
 }
 
+TEST_F(GaiacppSidecar, IndexDocumentsUsesLocalEmbeddingsAndRebuildsOnDeviceChange) {
+    const auto file = work_ / "vehicles.txt";
+    std::ofstream(file) << "The automobile is blue.";
+    const std::string gpu = "embeddinggemma-300m-GGUF";  // catalog omits user.
+    const std::string npu = "embed-gemma-300m-FLM";
+    mock().setModelsList(json{{"data", json::array({json{{"id", gpu}, {"recipe", "llamacpp"}},
+                                                    json{{"id", npu}, {"recipe", "flm"}}})}}.dump());
+    mock().setEmbeddingResponse(R"({"data":[{"index":0,"embedding":[1.0,0.0]}]})");
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const auto& model : {gpu, npu}) {
+        if (model == npu) std::ofstream(root_ / "home" / "config.json") << R"({"embedding_device":"npu"})";
+        mock().pushResponse(toolReply("query_documents", {{"query", "car"}}));
+        mock().pushResponse(answerReply("Blue."));
+        json body = {{"session_id", "chat-embedding"}, {"allowed_paths", json::array({work_.string()})}};
+        // A follow-up can omit documents without detaching them.
+        if (model == gpu) body["documents"] = json::array({file.string()});
+        Turn t(port_, queryBody(model == gpu ? "run-gpu" : "run-npu", "Which color?", body));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int idx = indexOf(events, "tool_result");
+        ASSERT_GE(idx, 0) << t.describe();
+        EXPECT_EQ(events[idx]["data"].value("embedding_model", ""), model);
+        const auto result = std::find_if(events.begin(), events.end(), [](const json& e) {
+            return e.value("type", "") == "tool_result" && e.value("tool", "") == "query_documents";
+        });
+        ASSERT_NE(result, events.end()) << t.describe();
+        EXPECT_NE((*result)["data"].dump().find("automobile"), std::string::npos) << t.describe();
+        const auto requests = mock().embeddingRequests();
+        ASSERT_EQ(requests.size(), model == gpu ? 2u : 4u) << t.describe();
+        EXPECT_EQ(json::parse(requests.back()).at("model"), model);
+        EXPECT_NE(requests[requests.size() - 2].find("automobile"), std::string::npos);
+        EXPECT_NE(requests.back().find("car"), std::string::npos);
+    }
+}
+
+TEST_F(GaiacppSidecar, IndexDocumentsExplicitOverrideFailsWhenMissing) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({}, "", {"--embedding-model", "missing-model"}));
+    Turn t(port_, queryBody("run-missing", "check search", {{"session_id", "chat-missing"}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(t.events(), "error")) << t.describe();
+    EXPECT_NE(t.describe().find("missing-model"), std::string::npos);
+    EXPECT_TRUE(mock().embeddingRequests().empty());
+}
+
+TEST_F(GaiacppSidecar, IndexDocumentsRejectsCloudAndUndownloadedEmbedders) {
+    const auto file = work_ / "private.txt";
+    std::ofstream(file) << "A personal note.";
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    for (const std::string recipe : {"cloud", "llamacpp", "flm"}) {
+        const json entry = {{"id", "user.embeddinggemma-300m-GGUF"}, {"recipe", recipe},
+                            {"cloud_provider", recipe == "flm" ? "remote" : ""},
+                            {"downloaded", recipe != "llamacpp"}};
+        mock().setModelsList(json{{"data", json::array({entry})}}.dump());
+        mock().pushResponse(answerReply("Indexed."));
+        Turn t(port_, queryBody("run-" + recipe, "check file",
+                                {{"session_id", "chat-" + recipe}, {"documents", json::array({file.string()})},
+                                 {"allowed_paths", json::array({work_.string()})}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto events = t.events();
+        ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
+        const int idx = indexOf(events, "tool_result");
+        ASSERT_GE(idx, 0) << t.describe();
+        EXPECT_EQ(events[idx]["data"].value("search_mode", ""), "keyword");
+        EXPECT_TRUE(mock().embeddingRequests().empty());
+    }
+}
+
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
     fs::create_directories(root_ / "home" / "chat" / "uploads");
     const fs::path xls = root_ / "home" / "chat" / "uploads" / "legacy_budget.xls";

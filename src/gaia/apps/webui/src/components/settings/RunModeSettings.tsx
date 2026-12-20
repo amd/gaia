@@ -6,7 +6,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { Loader2, RotateCcw } from 'lucide-react';
 import * as api from '../../services/api';
 import { requestErrorText } from '../../utils/requestErrors';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
 import { cloudProviderName, displayModelName, syncModelAfterSettingChange, useModelStore } from '../../stores/modelStore';
 import { MODE_ICONS, sameListedModel } from '../modelMeta';
@@ -34,7 +33,6 @@ function usable(m: ProviderModel, remote: boolean): boolean {
  */
 export function RunModeSettings() {
     const t = useT();
-    const isFastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const openSettings = useChatStore((s) => s.openSettings);
     const jumpToSetting = useChatStore((s) => s.jumpToSetting);
     const turnRunning = useChatStore((s) => s.isStreaming);
@@ -236,16 +234,13 @@ export function RunModeSettings() {
                         </dd>
                     </div>
                     {mode.capabilities.map((c) => {
-                        const fastAgentKeywordDocs = isFastAgent && c.id === 'documents';
                         const unavailable = c.unavailable;
-                        const cloudNote = !fastAgentKeywordDocs ? c.cloud_note : null;
+                        const cloudNote = c.cloud_note;
                         return (
                             <div className="run-mode-row" key={c.id}>
                                 <dt>{t(`runMode.cap.${c.id}`)}</dt>
                                 <dd>
-                                    {fastAgentKeywordDocs ? (
-                                        <span className="run-mode-value">{t('runMode.documents.keywordOnly')}</span>
-                                    ) : unavailable || !c.model ? (
+                                    {unavailable || !c.model ? (
                                         <span className="run-mode-value is-off">{t(`runMode.unavailable.${unavailable ?? 'platform'}`)}</span>
                                     ) : (
                                         <span className="run-mode-value">

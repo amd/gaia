@@ -183,6 +183,16 @@ public:
     /// Number of GETs to /test/slow that have reached the server so far.
     int slowRequestCount() const { return slowCount_.load(); }
     /// Number of GETs to /api/v1/models (the whole catalog) seen so far.
+    std::vector<std::string> embeddingRequests() const {
+        std::lock_guard<std::mutex> lk(mu_);
+        return embeddingRequests_;
+    }
+
+    void setEmbeddingResponse(std::string body) {
+        std::lock_guard<std::mutex> lk(mu_);
+        embeddingResponse_ = std::move(body);
+    }
+
     int modelsRequestCount() const { return modelsCount_.load(); }
 
     /// Body GET /api/v1/health answers with from now on.
@@ -327,6 +337,12 @@ private:
             if (const int ms = modelsDelayMs_.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
+        });
+
+        server_->Post("/api/v1/embeddings", [this](const httplib::Request& req, httplib::Response& res) {
+            std::lock_guard<std::mutex> lk(mu_);
+            embeddingRequests_.push_back(req.body);
+            res.set_content(embeddingResponse_, "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
@@ -555,6 +571,8 @@ private:
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
     std::atomic<int> modelsDelayMs_{0};
+    std::vector<std::string> embeddingRequests_;
+    std::string embeddingResponse_;
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
