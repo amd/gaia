@@ -221,3 +221,49 @@ def test_version_check_runs_before_any_publish_step(name):
                 )
                 for n in needs
             ), (job_id, needs)
+
+
+@pytest.mark.parametrize("compatible", [True, False])
+def test_flagship_release_checks_the_minimum_core_wheel(tmp_path, compatible):
+    bash = shutil.which("bash")
+    if bash is None:
+        pytest.skip("bash not available")
+    (step,) = [
+        step
+        for _, step in _all_steps("release_agent_gaia.yml")
+        if step.get("name")
+        == "Verify the minimum published core contains the native Python client"
+    ]
+    manifest = tmp_path / "gaia-agent.yaml"
+    manifest.write_text('min_gaia_version: "1.2.3"\n', encoding="utf-8")
+    # Exercise the workflow without installing a package or contacting PyPI.
+    stub = tmp_path / "python"
+    stub.write_text(
+        """#!/bin/bash
+set -eu
+if [[ "$1" == "-c" ]]; then exec python3 "$@"; fi
+[[ "$*" == "-m pip install --no-deps --only-binary=:all: --target "* ]]
+[[ "$8" == "amd-gaia==1.2.3" ]]
+if [[ "$COMPATIBLE" == 1 ]]; then
+    mkdir -p "$7/gaia/gaiacpp_client"
+    touch "$7/gaia/gaiacpp_client/__init__.py"
+fi
+""",
+        encoding="utf-8",
+    )
+    stub.chmod(0o755)
+    result = subprocess.run(
+        [bash, "-c", step["run"]],
+        env={
+            **os.environ,
+            "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+            "TMPDIR": str(tmp_path),
+            "MANIFEST": str(manifest),
+            "COMPATIBLE": str(int(compatible)),
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if compatible else 1), result.stderr
+    assert ("lacks gaia.gaiacpp_client" in result.stdout) == (not compatible)

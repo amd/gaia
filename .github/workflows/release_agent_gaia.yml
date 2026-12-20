@@ -275,6 +275,18 @@ jobs:
         shell: bash
         run: python "${PACKAGING}/stamp_version.py" --check
 
+      - name: Verify the minimum published core contains the native Python client
+        shell: bash
+        run: |
+          set -euo pipefail
+          floor="$(python -c 'import os, yaml; print(yaml.safe_load(open(os.environ["MANIFEST"]))["min_gaia_version"])')"
+          target="$(mktemp -d)"
+          python -m pip install --no-deps --only-binary=:all: --target "$target" "amd-gaia==$floor"
+          if [[ ! -f "$target/gaia/gaiacpp_client/__init__.py" ]]; then
+            echo "::error::amd-gaia $floor lacks gaia.gaiacpp_client. Publish a compatible core and update the Hub and Python dependency floors before releasing gaiapy."
+            exit 1
+          fi
+
       # The TUI is not built here — it is the published `terminal-hub` component,
       # and binaries.lock.json is where the consumed version is pinned. Read the
       # pin from the lock (not from a workflow variable) so the release verifies
