@@ -253,10 +253,9 @@ class SkillLearningToolsMixin:
                     if " ".join(replaces.split()) == " ".join(corrected_text.split()):
                         return _failure(
                             "This puts back the words an earlier correction "
-                            "replaced, so nothing was stored. To go back to "
-                            "them, the user undoes that correction: "
-                            f"`gaia skill deltas {sanitized(skill)} --revert "
-                            f"{revised[0].id}`."
+                            "replaced, so nothing was stored. Going back to "
+                            "them means undoing that earlier correction "
+                            f"({revised[0].id}), not adding another."
                         )
 
             # Asked, never assumed. An agent that cannot answer reports

@@ -1343,7 +1343,8 @@ def test_a_revision_back_to_the_original_words_points_at_undo(store):
         reason="go back",
     )
     assert back["status"] == "error", back
-    assert f"--revert {first['delta_id']}" in back["message"]
+    assert first["delta_id"] in back["message"]
+    assert "undoing that earlier correction" in back["message"]
 
     live = store.search_deltas(base_name="github-triage", scope=SCOPE, status="active")
     assert [r["id"] for r in live] == [first["delta_id"]]
