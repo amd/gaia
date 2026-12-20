@@ -429,6 +429,47 @@ class Smoke:
             result.stderr[-1500:],
         )
 
+    def native_services(self) -> None:
+        """Exercise the exact private pipe used by gaiacpp without connecting to mail."""
+        import base64
+
+        table = base64.b64encode(b"Name,Amount\nPaper,42\n").decode()
+        checks = (
+            (
+                "gaia.data_service",
+                "analyze_data_file",
+                {"path": "sales.csv", "snapshot": table, "options": {}},
+            ),
+            ("gaia.mail_service", "unsupported_operation", {}),
+        )
+        for module, method, params in checks:
+            request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
+            result = subprocess.run(
+                [str(self.exe), "-I", "-B", "-m", module],
+                env=self.env,
+                cwd=str(self.home),
+                input=json.dumps(request) + "\n",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=120,
+                check=False,
+            )
+            try:
+                reply = json.loads(result.stdout)
+                if module == "gaia.data_service":
+                    ok = reply["result"]["row_count"] == 1
+                else:
+                    ok = "only supports reading mail" in reply["error"]["message"]
+            except (ValueError, TypeError, KeyError):
+                ok = False
+            self.check(
+                module,
+                result.returncode == 0 and ok,
+                (result.stdout + result.stderr)[-800:],
+            )
+
     def relaunch_forms(self) -> None:
         result = self.run("-m", "pip", "install", "x")
         self.check(
@@ -651,6 +692,7 @@ def main(argv=None) -> int:
         smoke.version()
         smoke.imports()
         smoke.relaunch_forms()
+        smoke.native_services()
         smoke.mcp_servers()
         smoke.talk_audio()
         smoke.init_check()

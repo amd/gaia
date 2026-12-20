@@ -12,9 +12,10 @@ if __name__ == "__main__":
 
     # The loader read the bundle path at exec; children need the user's.
     unfreeze_loader_paths(os.environ)
-    from gaia.frozen import dispatch
+    from gaia import frozen
 
-    status = dispatch(sys.argv[1:])
+    frozen.core_executable = sys.executable
+    status = frozen.dispatch(sys.argv[1:])
     if status is None:
         # The one-line installers link gaia-mcp to this executable too.
         if os.path.basename(sys.argv[0]).lower().startswith("gaia-mcp"):

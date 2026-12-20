@@ -16,13 +16,14 @@ from gaia.daemon.sidecars import fetch
 
 def helper_env() -> Dict[str, str]:
     """Pass explicit interpreter paths for trusted, installed GAIA services."""
-    from gaia import developer_mode
+    from gaia import developer_mode, frozen
 
     env = developer_mode.launch_env()
-    if not getattr(sys, "frozen", False):
-        env["GAIA_DATA_PYTHON"] = sys.executable
-        env["GAIA_MAIL_PYTHON"] = sys.executable
-    if sys.platform == "linux" and not getattr(sys, "frozen", False):
+    host = frozen.core_executable if frozen.is_frozen() else sys.executable
+    if host:
+        env["GAIA_DATA_PYTHON"] = host
+        env["GAIA_MAIL_PYTHON"] = host
+    if sys.platform == "linux" and not frozen.is_frozen():
         env["GAIA_WORKSPACE_PYTHON"] = sys.executable
     return env
 

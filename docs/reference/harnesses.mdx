@@ -244,7 +244,7 @@ The eight read tools cannot send, draft, forward or delete messages.
 Connect Gmail or Outlook in Settings and grant GAIA read access first. The
 service uses the existing connector grants and checks for suspicious messages.
 The SDK, CLI and daemon provide the interpreter from the installed core.
-For a direct terminal or frozen launch, set `GAIA_MAIL_PYTHON` to an absolute
+The desktop core supplies its bundled service. For a direct terminal launch, set `GAIA_MAIL_PYTHON` to an absolute
 path to a trusted Python interpreter with `amd-gaia` installed. The service
 starts only after approval. The tools are absent with `--no-web`, in unattended
 print mode and in the messaging bridge.
@@ -263,7 +263,7 @@ Python service. Results can include sample rows and reach the selected chat
 model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
 uncompressed workbook limit. Split tables over 100,000 rows or 1,000,000
 cells. Convert legacy XLS to XLSX first. The Python launcher supplies the
-interpreter. For a direct or frozen launch, set `GAIA_DATA_PYTHON` to an
+interpreter and the desktop core supplies its bundled service. For a direct launch, set `GAIA_DATA_PYTHON` to an
 absolute path to a trusted interpreter with `amd-gaia[ui]` installed.
 
 ### Temporary tables
