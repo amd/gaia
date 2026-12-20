@@ -1168,6 +1168,8 @@ const messages: Messages = {
     'activity.desktop_controls.done': 'فحص عناصر التحكم',
     'activity.desktop_select.active': 'تحديد العنصر',
     'activity.desktop_select.done': 'حدد العنصر',
+    'activity.desktop_calculate.active': 'النقر على أزرار الحاسبة',
+    'activity.desktop_calculate.done': 'تم التحقق من شاشة الحاسبة',
     'activity.desktop_click.active': 'النقر على عنصر التحكم',
     'activity.desktop_click.done': 'نقر على عنصر التحكم',
     'activity.desktop_press.active': 'الضغط على الزر',

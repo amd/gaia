@@ -536,6 +536,12 @@ protected:
     /// Native schema projection only. Null keeps every enabled tool. Never grants permission.
     virtual const std::set<std::string>* nativeToolSelection() const { return nullptr; }
 
+    /// Narrow the model-facing schema for a turn without changing registered
+    /// tools, argument validation or approval. Also used for context accounting.
+    virtual json nativeToolSchemas() const {
+        return tools_.buildOpenAiToolSchemas(nativeToolSelection());
+    }
+
     /// A complete, verified reply after a single successful native call. Return
     /// empty to continue reasoning. Never pass untrusted tool text through here.
     virtual std::string completedToolAnswer() const { return {}; }

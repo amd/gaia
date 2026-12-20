@@ -3007,6 +3007,29 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 
 }  // namespace
 
+json GaiaAgent::nativeToolSchemas() const {
+    auto schemas = Agent::nativeToolSchemas();
+    if (!desktopLookup_ || options_.scheduledDesktop || calculatorExpression(turnRequest()).empty())
+        return schemas;
+    // The generic action list led local models to plan each button separately.
+    // Keep the expression model-supplied. The dispatcher checks it against the
+    // request before approval and verifies each physical click independently.
+    for (auto& schema : schemas) {
+        auto& fn = schema.at("function");
+        if (fn.at("name") != "pc_app") continue;
+        fn["description"] = "Use Windows Calculator buttons for this calculation in one call. "
+                            "Opens and clears only when requested. Returns the observed display.";
+        auto& params = fn.at("parameters");
+        params["properties"] = {
+            {"operation", {{"type", "string"}, {"enum", {"calculate"}}}},
+            {"app", {{"type", "string"}, {"enum", {"Calculator"}}}},
+            {"value", {{"type", "string"}, {"description", "Requested expression, digits and one ASCII operator (+ - * /). No spaces or equals."}}}};
+        params["required"] = {"operation", "app", "value"};
+        params["additionalProperties"] = false;
+    }
+    return schemas;
+}
+
 bool GaiaAgent::readyToSummarize() const {
     if (!desktopLookup_ || options_.scheduledDesktop || turnToolCalls().empty()) return false;
     const auto& call = turnToolCalls().back();
@@ -3227,7 +3250,9 @@ void GaiaAgent::onTurnStart() {
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {
-        if (desktopLookup_) {
+        if (desktopLookup_ && !options_.scheduledDesktop && !calculatorExpression(turnRequest()).empty()) {
+            selectedTools_ = {"pc_app"};
+        } else if (desktopLookup_) {
             selectedTools_ = {"pc_app", "search_tools", "read_tool_output"};
         } else {
             selectedTools_ = selectTurnTools(tools(), turnRequest());

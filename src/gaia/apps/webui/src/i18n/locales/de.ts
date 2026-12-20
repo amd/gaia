@@ -974,6 +974,8 @@ const messages: Messages = {
     'activity.desktop_controls.done': 'Steuerelemente geprüft',
     'activity.desktop_select.active': 'Element wird ausgewählt',
     'activity.desktop_select.done': 'Element ausgewählt',
+    'activity.desktop_calculate.active': 'Tasten im Rechner werden angeklickt',
+    'activity.desktop_calculate.done': 'Rechneranzeige überprüft',
     'activity.desktop_click.active': 'Steuerelement wird angeklickt',
     'activity.desktop_click.done': 'Steuerelement angeklickt',
     'activity.desktop_press.active': 'Taste wird gedrückt',

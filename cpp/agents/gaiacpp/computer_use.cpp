@@ -102,6 +102,18 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
         if (!result.value("confirmed", false) || result.value("address", "") != ref || result.contains("error"))
             return stop("Unconfirmed " + label + " click.");
         clicked.push_back(label);
+        auto changes = result.value("changed", json::array());
+        // Clear on zero and Equals on an identity operation can leave the
+        // display unchanged. Only use the worker's fresh, same-window read.
+        if ((label == "Clear" || label == "Equals") && result.contains("calculator_display")) {
+            const auto& displayNow = result.at("calculator_display");
+            for (const auto& change : changes) {
+                if (change.is_string() && change.get_ref<const std::string&>().rfind("Display is ", 0) == 0 &&
+                    change != displayNow) return stop("Conflicting Calculator display.");
+            }
+            if (std::find(changes.begin(), changes.end(), displayNow) == changes.end())
+                changes.push_back(displayNow);
+        }
         if (label != "Equals") {
             std::string expected;
             if (label == "Clear") {
@@ -118,7 +130,7 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
                 }
             }
             bool matched = false;
-            for (const auto& change : result.value("changed", json::array())) {
+            for (const auto& change : changes) {
                 if (!change.is_string()) continue;
                 auto value = change.get<std::string>();
                 value.erase(std::remove(value.begin(), value.end(), ','), value.end());
@@ -131,7 +143,7 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
         }
         if (label == "Equals") {
             static const std::regex number(R"(Display is (-?[0-9][0-9,]*(?:\.[0-9]+)?))");
-            for (const auto& change : result.value("changed", json::array())) {
+            for (const auto& change : changes) {
                 if (!change.is_string()) continue;
                 std::smatch match;
                 const auto& value = change.get_ref<const std::string&>();

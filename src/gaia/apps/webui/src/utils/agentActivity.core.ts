@@ -32,7 +32,7 @@ export function desktopOperation(detail = ''): string {
         op = argRows(detail).find(row => row.key === 'operation')?.value;
     }
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'calculate'].includes(op)
         ? '_' + op : '';
 }
 

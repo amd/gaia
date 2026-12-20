@@ -732,6 +732,21 @@ def press_effect(
     return [_shorten(n) for n in names[:3]]
 
 
+def _calculator_display(rows, button):
+    """Read a unique numeric display when a click leaves its text unchanged."""
+    displays = [r[2] for r in rows if r[2].startswith("Display is ")]
+    if len(displays) != 1 or not re.fullmatch(
+        r"Display is -?[0-9][0-9,]*(?:\.[0-9]+)?", displays[0]
+    ):
+        return None
+    expressions = [r[2] for r in rows if r[2].startswith("Expression is ")]
+    if button == "Clear" and displays[0] == "Display is 0" and not expressions:
+        return displays[0]
+    if button == "Equals" and len(expressions) == 1 and expressions[0].endswith("="):
+        return displays[0]
+    return None
+
+
 def _judge(
     action: str, text: str, before: Dict[str, Any], now: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
@@ -2476,6 +2491,20 @@ class ControlProvider(Provider):
         while True:
             now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
             result = _judge(action, text, before, now)
+            if (
+                action == "click"
+                and ident.name in ("Clear", "Equals")
+                and now.get("fingerprint")
+                and not now.get("gone")
+                and self._window_app(hwnd) == "calculatorapp"
+            ):
+                display = _calculator_display(now["fingerprint"], ident.name)
+                if display and result is not None:
+                    result["calculator_display"] = display
+                elif display and ident.name == "Clear" and delay >= 0.12:
+                    # A second Clear can be a no-op. Confirm the requested
+                    # state, never infer an Equals click from a stale result.
+                    return {"confirmed": True, "calculator_display": display}
             if result is not None:
                 return result
             if time.monotonic() >= deadline:

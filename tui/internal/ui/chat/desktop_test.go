@@ -89,6 +89,9 @@ func TestDesktopWorkLog(t *testing.T) {
 	if item("refresh", "app:managedchrome").Content != "Refresh Google Flights" {
 		t.Fatal("missing flight refresh narration")
 	}
+	if item("calculate", "Calculator").Content != "Click Calculator buttons and check the display" {
+		t.Fatal("missing Calculator action narration")
+	}
 	if read.Content != "Read Chrome" || item("type", "app:unknown").Content != "Enter text" {
 		t.Fatal("desktop data leaked into the work log")
 	}

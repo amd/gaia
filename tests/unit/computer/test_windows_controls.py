@@ -420,6 +420,50 @@ def test_grid_cancel_observes_replacement_instead_of_probing_gone_button(
     provider._win.click.assert_called_once_with(30, 40, 10)
 
 
+def test_calculator_display_requires_unambiguous_settled_state():
+    def read(button, *labels):
+        return c._calculator_display([(0, "", label) for label in labels], button)
+
+    zero = "Display is 0"
+    assert read("Clear", zero) == zero
+    assert read("Clear", zero, "Expression is 1 +") is None
+    assert read("Clear", "Display is 8") is None
+    assert read("Clear", zero, zero) is None
+    assert read("Equals", "Display is 2", "Expression is 1 × 2=") == "Display is 2"
+    assert read("Equals", "Display is 2") is None
+    assert read("Equals", "Display is invalid", "Expression is 1 × 2=") is None
+
+
+@pytest.mark.parametrize(
+    "button, app, confirmed",
+    [
+        ("Clear", "calculatorapp", True),
+        ("Clear", "anotherapp", False),
+        ("Equals", "calculatorapp", False),
+    ],
+)
+def test_unchanged_zero_only_confirms_calculator_clear(
+    monkeypatch, button, app, confirmed
+):
+    from unittest.mock import Mock
+
+    provider = ControlProvider()
+    provider._window_app = Mock(return_value=app)
+    rows = [(1, "CalculatorResults", "Display is 0", None, None, None, False)]
+    provider._com = Mock(return_value={"fingerprint": rows, "windows": []})
+    clock = [0.0]
+    monkeypatch.setattr(c.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        c.time, "sleep", lambda interval: clock.__setitem__(0, clock[0] + interval)
+    )
+    before = {"windows": [], "baseline": (rows, rows)}
+    result = provider._confirm(10, 1, 1, ident(button), "click", "", before, "")
+    assert result["confirmed"] is confirmed
+    if confirmed:
+        assert result["calculator_display"] == "Display is 0"
+        assert provider._com.call_count >= 3
+
+
 def test_click_only_when_no_pattern_applies():
     assert actions_for(set()) == ["click"]
     for patterns in ({c.INVOKE}, {c.TOGGLE}, {c.SELECT}, {c.EXPAND}, {c.VALUE}):

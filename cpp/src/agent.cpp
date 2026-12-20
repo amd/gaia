@@ -1143,7 +1143,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
     // when this is off, so non-tool-calling models see a byte-identical body.
     const bool nativeTools = allowTools && cfg.useNativeToolCalls();
     if (cfg.useNativeToolCalls()) {
-        json toolSchemas = tools_.buildOpenAiToolSchemas(nativeToolSelection());
+        json toolSchemas = nativeToolSchemas();
         if (!toolSchemas.empty()) {
             requestBody["tools"] = std::move(toolSchemas);
             // A tool-free call still declares the tools: strict servers reject a
@@ -4258,7 +4258,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     size_t selectedCount = selection ? selection->size() : 0;
     const auto promptBytes = [&] {
         size_t bytes = composeSystemPromptFor(cfg).size();
-        if (cfg.useNativeToolCalls()) bytes += tools_.buildOpenAiToolSchemas(nativeToolSelection()).dump().size();
+        if (cfg.useNativeToolCalls()) bytes += nativeToolSchemas().dump().size();
         return bytes;
     };
     if (cfg.historyCompaction) {

@@ -1170,6 +1170,8 @@ export const enMessages = {
     'activity.desktop_controls.done': 'Inspected controls',
     'activity.desktop_select.active': 'Selecting item',
     'activity.desktop_select.done': 'Selected item',
+    'activity.desktop_calculate.active': 'Clicking Calculator buttons',
+    'activity.desktop_calculate.done': 'Checked the Calculator display',
     'activity.desktop_click.active': 'Clicking control',
     'activity.desktop_click.done': 'Clicked control',
     'activity.desktop_press.active': 'Pressing button',

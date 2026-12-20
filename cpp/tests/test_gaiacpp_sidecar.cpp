@@ -6933,6 +6933,41 @@ TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork
     EXPECT_NE(next.dump().find("==== SKILLS ===="), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json options = {{"session_id", "calc-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(answerReply("Checked."));
+    Turn calc(port_, queryBody("calc-schema-1",
+        "In Calculator, click Clear, then use the buttons to calculate 58 times 16. Leave the result visible.",
+        options));
+    ASSERT_TRUE(calc.waitDone()) << calc.describe();
+    const auto requests = modelRequests();
+    ASSERT_FALSE(requests.empty());
+    const auto& tools = requests.front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& fn = tools.front().at("function");
+    EXPECT_EQ(fn.at("name"), "pc_app");
+    const auto& params = fn.at("parameters");
+    const auto& props = params.at("properties");
+    EXPECT_EQ(props.size(), 3u);
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"calculate"}));
+    EXPECT_EQ(props.at("app").at("enum"), json::array({"Calculator"}));
+    EXPECT_FALSE(props.at("value").contains("enum"));
+    EXPECT_EQ(params.at("required"), json::array({"operation", "app", "value"}));
+    EXPECT_EQ(params.at("additionalProperties"), false);
+
+    mock().pushResponse(answerReply("Checked."));
+    Turn inspect(port_, queryBody("calc-schema-2", "Show me the Clear button in Windows Calculator.", options));
+    ASSERT_TRUE(inspect.waitDone()) << inspect.describe();
+    const auto next = modelRequests();
+    ASSERT_GT(next.size(), requests.size());
+    const auto& normal = next.back().at("tools");
+    EXPECT_TRUE(std::any_of(normal.begin(), normal.end(), [](const json& tool) {
+        const auto& f = tool.at("function");
+        return f.at("name") == "pc_app" && f.at("parameters").at("properties").contains("control");
+    }));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupKeepsManagedCalendarComparisonsInTheDesktop) {
     mock().pushResponse(answerReply("Found."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));

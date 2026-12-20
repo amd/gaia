@@ -1133,6 +1133,8 @@ const messages: Messages = {
     'activity.desktop_controls.done': 'Revisó controles',
     'activity.desktop_select.active': 'Seleccionando elemento',
     'activity.desktop_select.done': 'Seleccionó el elemento',
+    'activity.desktop_calculate.active': 'Haciendo clic en los botones de la Calculadora',
+    'activity.desktop_calculate.done': 'Se comprobó la pantalla de la Calculadora',
     'activity.desktop_click.active': 'Haciendo clic en el control',
     'activity.desktop_click.done': 'Hizo clic en el control',
     'activity.desktop_press.active': 'Presionando botón',

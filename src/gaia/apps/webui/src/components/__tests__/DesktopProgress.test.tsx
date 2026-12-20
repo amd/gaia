@@ -15,6 +15,12 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('describes Calculator clicks without exposing the expression', () => {
+    const row = { ...reads[0], detail: '{"operation":"calculate","value":"58*16"}' };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking Calculator buttons');
+    expect(desktopProgress([row], false)?.label).toBe('Checked the Calculator display');
+});
+
 it('keeps the verified fare headline after tool discovery and exposes failures', () => {
     const lookup = { ...reads[0], tool: 'search_tools' };
     const comparison = { ...reads[1],
