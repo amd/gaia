@@ -16,15 +16,14 @@ dialog (``apps/webui/services/computer-use.cjs``), and the terminal app after a
 typed ``/computer-use confirm`` (``tui/internal/computeruse``). The Agent UI's
 HTTP API only lowers it (``gaia.ui.routers.computer_use``).
 
-What is protected: it is not a file, so GAIA's file tools cannot write it, and
-``gaia config set`` has no key for it. The shell tool refuses a command line
-that names the credential or ``computer-use enable``, and ``run_python``
-refuses code that names the credential (:func:`touches_saved_level`).
+GAIA's file tools cannot write the credential directly, and
+``gaia config set`` has no key for it. The helper ``touches_saved_level``
+recognizes literal references only. It does not enforce a shell or Python
+execution restriction.
 
-What is not: any program running as this user can write its own credential
-store. Code the user lets run (``run_python`` or the shell under Full access, or
-anything outside GAIA) could write it under another spelling. Locking computer
-use off with ``GAIA_COMPUTER_USE=off`` holds whatever is saved.
+Programs running as this user can write the user's credential store, including
+code the user authorizes GAIA to run. Setting ``GAIA_COMPUTER_USE=off`` keeps
+computer use disabled regardless of the saved level.
 """
 
 from __future__ import annotations
@@ -57,7 +56,7 @@ def touches_saved_level(text: str) -> bool:
     return bool(_TOUCHES_LEVEL.search(str(text or "")))
 
 
-#: What the shell and run_python say when they refuse such a line.
+#: Suggested refusal for callers that check literal references.
 SAVED_LEVEL_REFUSAL = (
     "Refused: this would change whether GAIA may control this PC, which only the "
     "user decides. To ask, call request_computer_use."

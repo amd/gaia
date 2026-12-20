@@ -993,7 +993,11 @@ bool StdioTransport::connect() {
 #ifndef _WIN32
     // /bin/sh would split a program's path at its spaces. Any other command may carry its own arguments.
     std::error_code ec;
-    if (std::filesystem::is_regular_file(command_, ec)) cmdLine = quoteArg(command_);
+    if (std::filesystem::is_regular_file(command_, ec)) {
+        // dash keeps a shell parent for an external command. Replace it for an
+        // absolute executable so private workers can verify the launching PID.
+        cmdLine = (std::filesystem::path(command_).is_absolute() ? "exec " : "") + quoteArg(command_);
+    }
 #endif
     for (const auto& arg : args_) {
         cmdLine += " " + quoteArg(arg);

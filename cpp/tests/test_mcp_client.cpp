@@ -1363,13 +1363,14 @@ TEST(MCPClientTest, AServerProgramInAFolderWithASpaceStarts) {
     const tfs::path dir = tfs::temp_directory_path() / testsupport::perProcess("gaia mcp 'spaced' folder");
     tfs::create_directories(dir);
     const tfs::path server = dir / "server";
-    { std::ofstream(server) << "#!/bin/sh\nwhile read line; do echo '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"arg\":\"'\"$1\"'\"}}'; done\n"; }
+    { std::ofstream(server) << "#!/bin/sh\nwhile read line; do echo '{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"parent\":'$PPID',\"arg\":\"'\"$1\"'\"}}'; done\n"; }
     tfs::permissions(server, tfs::perms::owner_all);
     for (const bool withArgument : {false, true}) {
         StdioTransport transport(server.string(), withArgument ? std::vector<std::string>{"a b"} : std::vector<std::string>{},
                                  10, false);
         ASSERT_TRUE(transport.connect());
         const json r = transport.sendRequest("ping", json::object());
+        EXPECT_EQ(r["result"]["parent"], getpid()) << r.dump();
         EXPECT_EQ(r["result"]["arg"], withArgument ? "a b" : "") << r.dump();
     }
     std::error_code ec;
