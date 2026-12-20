@@ -70,6 +70,8 @@ const char* computerUsePrompt();
 
 /// Select the context only. The model chooses every read and change.
 bool desktopSettingsRequest(const std::string& request);
+/// Compact native app context for explicit Windows Settings requests.
+bool settingsAppRequest(const std::string& request);
 
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);

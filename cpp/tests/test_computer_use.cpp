@@ -201,6 +201,20 @@ TEST(ComputerUseAgentTest, WithTheFlagTheToolsAndThePromptBlockArriveBeforeTheFi
     EXPECT_EQ(agent.computerUseNotice(), "");
 }
 
+TEST(ComputerUsePromptTest, ExplicitSettingsAppUsesNativeContextOnlyForSimpleRequests) {
+    for (const auto* request : {"Open Settings and turn the volume down to 30 percent.", "Open Settings.",
+                                "Please launch Windows Settings, then check the brightness.",
+                                "Set the volume slider to 45% in the Settings app.", "Turn on Night Light in Settings",
+                                "Open Settings and switch off Do Not Disturb",
+                                "Check the volume in Settings. Do not change anything."})
+        EXPECT_TRUE(settingsAppRequest(request)) << request;
+    for (const auto* request : {"Set volume to 20%", "Open Slack settings", "Open Settings and launch Chrome",
+                                "Open Settings and change the volume tomorrow", "Open Settings and delete files",
+                                "Open Settings and email me my volume", "Open Settings.json", "Open Settings in GAIA",
+                                "Check the volume in Settings. Then email me."})
+        EXPECT_FALSE(settingsAppRequest(request)) << request;
+}
+
 TEST(ComputerUsePromptTest, SettingsContextExcludesOtherTasks) {
     for (const auto* request : {"Turn the speaker volume down to 40%.", "Turn on dark mode and set the volume to 25%, please.",
                                 "What is my volume?", "Can you check screen brightness?", "Mute my microphone",

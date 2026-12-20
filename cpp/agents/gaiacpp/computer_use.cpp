@@ -326,13 +326,36 @@ bool listedDesktopControl(const json& page, const std::string& control) {
     return false;
 }
 
+static bool simpleSettingsTask(const std::string& request, bool app);
+
+bool settingsAppRequest(const std::string& request) {
+    if (request.empty() || request.size() > 180) return false;
+    const auto text = detail::lowerAscii(detail::trim(request));
+    // An explicit app request should keep pc_app even when system tools are enabled.
+    // Validate the remaining task with the same vocabulary as a direct settings turn.
+    static const std::regex open(R"(^(?:please |can you |could you )?(?:open|launch|start) (?:the )?(?:windows )?settings(?: app)?(?:[.!?]?|(?:,? (?:and |then )?|,)(.+))$)");
+    std::smatch match;
+    if (std::regex_match(text, match, open))
+        return !match[1].matched || simpleSettingsTask(match[1].str(), true);
+    // Validate the entire task, including trailing constraints such as "don't change anything".
+    static const std::regex within(R"( in (?:the )?(?:windows )?settings(?: app)?\b)");
+    if (!std::regex_search(text, match, within)) return false;
+    return simpleSettingsTask(match.prefix().str() + match.suffix().str(), true);
+}
+
 bool desktopSettingsRequest(const std::string& request) {
+    return simpleSettingsTask(request, false);
+}
+
+static bool simpleSettingsTask(const std::string& request, bool app) {
     if (request.empty() || request.size() > 180) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     // Keep open-ended tasks, app-specific settings, files and schedules on the general path.
     static const std::regex setting(R"(\b(volume|dark mode|brightness|mute|unmute)\b)");
     static const std::regex intent(R"(^(?:please |can you |could you )?(?:set|turn|switch|raise|lower|increase|decrease|mute|unmute|enable|disable|check|what|is|if|wait)\b)");
-    if (!std::regex_search(text, setting) || !std::regex_search(text, intent)) return false;
+    static const std::regex appToggle(R"(\b(night light|do not disturb)\b)");
+    if (!std::regex_search(text, intent)) return false;
+    if (!std::regex_search(text, setting) && !(app && std::regex_search(text, appToggle))) return false;
     static const std::set<std::string> words{
         "please", "can", "could", "you", "set", "turn", "switch", "switches", "raise", "lower", "increase",
         "decrease", "mute", "unmute", "enable", "disable", "check", "what", "is", "if", "wait", "for", "up",
@@ -344,6 +367,7 @@ bool desktopSettingsRequest(const std::string& request) {
     std::istringstream input(text);
     for (std::string word; input >> word;) {
         if (word.find_last_not_of(",.?!") != std::string::npos) word.erase(word.find_last_not_of(",.?!") + 1);
+        if (app && (word == "night" || word == "light" || word == "disturb" || word == "slider")) continue;
         if (!words.count(word) && !std::regex_match(word, amount)) return false;
     }
     return true;

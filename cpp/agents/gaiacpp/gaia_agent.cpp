@@ -2780,7 +2780,7 @@ namespace {
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
 bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
-    if (!calculatorExpression(request).empty() || desktopInventoryHint(request)) return true;
+    if (!calculatorExpression(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request)) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
