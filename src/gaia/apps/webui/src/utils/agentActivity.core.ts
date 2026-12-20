@@ -804,8 +804,8 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
     return flags(a) === flags(b);
 }
 
-/** Summarize one visual click and its follow-up reads without exposing window text. */
-function visualClickSummary(rows: ActivityRow[], t: Translate): string | undefined {
+/** Summarize one desktop click and its follow-up reads without exposing window text. */
+function desktopClickSummary(rows: ActivityRow[], t: Translate): string | undefined {
     let app: string | undefined;
     let located = false;
     let clicked = false;
@@ -827,7 +827,7 @@ function visualClickSummary(rows: ActivityRow[], t: Translate): string | undefin
             }
             if (!row.success) return;
             if (clicked) checked = true;
-            else located = visualLookup(args);
+            else located = true;
         } else if (lookup && !clicked && row.success) {
             located = false;
         } else if (args.operation === 'click' && located && !clicked && row.success && (row.count ?? 1) === 1) {
@@ -849,8 +849,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
-    const visual = visualClickSummary(rows, t);
-    if (visual) return visual;
+    const desktopClick = desktopClickSummary(rows, t);
+    if (desktopClick) return desktopClick;
     // A rejected scroll followed by a fresh read is still one grid check.
     // Preserve the failure count and the individual attempts in the details.
     const failed = rows.filter(r => r.type === 'tool' && r.success === false);
