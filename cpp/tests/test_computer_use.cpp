@@ -988,6 +988,45 @@ TEST(ComputerUseAgentTest, UnpricedGridRecognizesEquivalentReadsButResetsOnProgr
     EXPECT_FALSE(repeatedPendingGrid(first, page, next, page));
 }
 
+TEST(ComputerUseAgentTest, CalculatorAcceptsOnlyExplicitSimpleTasks) {
+    EXPECT_EQ(calculatorExpression("In Calculator, click Clear, then use the buttons to calculate 58 times 16. Leave the result visible."), "58*16");
+    EXPECT_EQ(calculatorExpression("Open Windows Calculator and calculate 37 times 24 using its buttons. Leave the result visible."), "37*24");
+    EXPECT_EQ(calculatorExpression("Calculate 11 plus 15 in Calculator"), "11+15");
+    EXPECT_TRUE(calculatorExpression("Don't calculate 58 times 16 in Calculator").empty());
+    EXPECT_TRUE(calculatorExpression("Calculate 58 times 16").empty());
+    EXPECT_TRUE(calculatorExpression("Calculate 58 times 16 in Calculator and email it").empty());
+}
+
+TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput) {
+    for (const std::string mode : {"missing", "uncertain", "wrong digit", "verified", "minus", "no display"}) {
+        int clicks = 0;
+        const auto result = clickCalculatorButtons(mode == "minus" ? "31-12" : "31+12", false, false, [&](const json& args) -> json {
+            if (args.at("operation") == "controls") {
+                EXPECT_EQ(clicks, 0);
+                const auto label = args.at("query").get<std::string>();
+                json rows = json::array();
+                if (mode != "missing" || label != "Equals")
+                    rows.push_back({{"name", label}, {"address", label + " [123456abcdef]"},
+                                    {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}});
+                return {{"app", "app:calculatorapp"}, {"results", rows}};
+            }
+            ++clicks;
+            const std::vector<std::string> states{"Display is 3", "Display is 31", "Expression is 31 +",
+                                                  "Display is 1", "Display is 12", "Display is 43"};
+            auto changes = json::array({states.at(clicks - 1)});
+            if (mode == "minus" && clicks == 3) changes = json::array({"Expression is 31 Minus ("});
+            if (mode == "minus" && clicks == 6) changes = json::array({"Display is 19"});
+            if (mode == "wrong digit" && clicks == 2) changes = json::array({"Display is 39"});
+            if (mode == "no display" && clicks == 6) changes = json::array();
+            return {{"address", args.at("control")}, {"confirmed", mode != "uncertain" || clicks != 2},
+                    {"changed", changes}};
+        });
+        EXPECT_EQ(clicks, mode == "missing" ? 0 : (mode == "uncertain" || mode == "wrong digit") ? 2 : 6);
+        EXPECT_EQ(result.value("confirmed", false), mode == "verified" || mode == "minus");
+        if (mode == "verified") EXPECT_EQ(result.at("display"), "43");
+    }
+}
+
 TEST(ComputerUseAgentTest, FlexibleComparisonUsesCurrentGridButton) {
     const std::string request = "I'm flexible two days either way. Use the Google Flights date grid to compare five night trips.";
     const json open = {{"operation", "open"}, {"query", "Google Flights"}};

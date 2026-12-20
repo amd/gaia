@@ -852,7 +852,7 @@ void GaiaAgent::registerTools() {
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
                           "listed for a returned control. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus, click or refresh (Google Flights only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus, click, calculate (Calculator only) or refresh (Google Flights only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -866,6 +866,14 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (op == "calculate") {
+                const auto expression = calculatorExpression(turnRequest());
+                if (!desktopLookup_ || options_.scheduledDesktop || expression.empty() ||
+                    args.value("value", "") != expression || args.value("app", "Calculator") != "Calculator" ||
+                    !turnToolCalls().empty())
+                    throw std::invalid_argument("Use calculate once for the requested Windows Calculator expression.");
+                return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
+            }
             if (op == "find") return args;
             if (op == "click" && desktopLookup_ && !options_.scheduledDesktop && !turnToolCalls().empty() &&
                 (args.value("app", "").empty() || !args.contains("control"))) {
@@ -1072,6 +1080,17 @@ void GaiaAgent::registerTools() {
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
+                }
+                if (args.at("operation") == "calculate") {
+                    const auto request = detail::lowerAscii(turnRequest());
+                    static const std::regex launch(R"(\b(open|launch|start)\b)");
+                    return clickCalculatorButtons(args.at("value").get<std::string>(),
+                        std::regex_search(request, launch), request.find("click clear") != std::string::npos,
+                        [&](json step) -> json {
+                            if (isCancelled()) throw std::runtime_error("Stopped during Calculator input.");
+                            step["_turn"] = params.at("_turn");
+                            return pipe->sendRequest("app.dispatch", step).at("result");
+                        });
                 }
                 // A model sometimes supplies just the visible direction. Do
                 // the missing read before any click, never retry a stale ID.
@@ -2129,6 +2148,12 @@ std::string GaiaAgent::getSystemPrompt() const {
 )";
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
+        if (!calculatorExpression(request).empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                safety + "\nUse pc_app exactly once with operation calculate, app Calculator, and value the requested "
+                "expression in digits with one ASCII operator (+ - * /), no spaces or equals. This opens Calculator "
+                "if requested, clears if requested and clicks the real buttons. This is a new request even if "
+                "the expression appeared earlier. Report only this turn's display. On error stop this turn.";
         const bool flights = request.find("google flights") != std::string::npos;
         // A flexible follow-up ranks the grid around the current trip. Starting
         // a new route or stepping a single date loses the comparison context.
@@ -2893,6 +2918,7 @@ namespace {
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
 bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return false;
+    if (!calculatorExpression(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
@@ -2984,6 +3010,9 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 bool GaiaAgent::readyToSummarize() const {
     if (!desktopLookup_ || options_.scheduledDesktop || turnToolCalls().empty()) return false;
     const auto& call = turnToolCalls().back();
+    // A failed sequence may have delivered part of the input already.
+    if (call.name == "pc_app" && call.args.is_object() && call.args.value("operation", "") == "calculate")
+        return true;
     if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return false;
     const auto page = json::parse(call.output, nullptr, false);
     if (call.args.value("operation", "") == "click" && call.args.value("app", "") == "app:managedchrome" &&
@@ -2998,6 +3027,14 @@ std::string GaiaAgent::completedToolAnswer() const {
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    if (last.args.value("operation", "") == "calculate") {
+        const auto result = json::parse(last.output, nullptr, false);
+        if (result.is_object() && result.value("confirmed", false) &&
+            result.value("app", "") == "app:calculatorapp" && result.contains("display") &&
+            result.at("display").is_string() && result.value("expression", "") == calculatorExpression(turnRequest()))
+            return "Calculator shows **" + result.at("display").get<std::string>() + "**.";
+        return {};
+    }
     if (last.args.value("operation", "") == "controls") {
         const auto result = json::parse(last.output, nullptr, false);
         // A failed tab selection can also mean its control disappeared while
@@ -8117,6 +8154,10 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
+        !calculatorExpression(turnRequest()).empty())
+        return "No Calculator action ran for this new request. Call pc_app calculate once for the current "
+               "expression. Previous turns cannot confirm what is on the display now.";
     if (desktopLookup_ && !turnToolCalls().empty() && turnToolCalls().back().name == "pc_app" &&
         turnToolCalls().back().args.value("app", "") == "app:managedchrome") {
         if (const auto note = fareComparisonReview(answer); !note.empty()) return note;

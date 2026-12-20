@@ -18,6 +18,20 @@ from gaia.computer.providers.windows import windows as W
 # -- windows: text and bounds -------------------------------------------------
 
 
+def test_enumeration_never_queries_title_of_own_pointer_overlay(monkeypatch):
+    from unittest.mock import Mock
+
+    api = Mock()
+    api.enum_proc.side_effect = lambda callback: callback
+    api.EnumWindows.side_effect = lambda cb, _: [cb(h, 0) for h in (1, 2, 3)]
+    monkeypatch.setattr(W, "_api", lambda: api)
+    desktop = Mock()
+    desktop.pid_of.side_effect = [W.os.getpid(), 0, W.os.getpid() + 1]
+    desktop._listable.return_value = True
+    assert W._Desktop.handles(desktop) == [3]
+    desktop._listable.assert_called_once_with(3)
+
+
 def test_truncate_title_keeps_short_and_marks_cut():
     assert W.truncate_title("Notes") == "Notes"
     long = "x" * 80

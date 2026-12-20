@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <ctime>
 #include <filesystem>
+#include <map>
 #include <regex>
 
 #include <gaia/process.h>
@@ -31,6 +32,120 @@
 namespace gaia {
 
 namespace fs = std::filesystem;
+
+std::string calculatorExpression(const std::string& request) {
+    if (request.size() > 256) return {};
+    const auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("calculator") == std::string::npos) return {};
+    // Keep mixed requests and non-arithmetic uses on the ordinary tool path.
+    static const std::regex simple(
+        R"(^(?:please )?(?:(?:open|launch|start|use|in) (?:the )?(?:windows )?calculator(?: app)?[, ]+(?:and )?)?(?:click clear,? (?:then )?)?(?:use (?:the |its )?buttons to )?(?:calculate|compute|enter|work out) +([1-9][0-9]{0,5}) *(times|multiplied by|plus|minus|divided by|[*/+-]|×|÷) *([1-9][0-9]{0,5})(?: (?:in|using) (?:the |its )?(?:windows )?(?:calculator(?: app)?(?: buttons)?|buttons))?[.!]?(?: (?:leave|keep) the result visible[.!]?)?$)");
+    std::smatch m;
+    if (!std::regex_match(text, m, simple)) return {};
+    auto op = m.str(2);
+    if (op == "times" || op == "multiplied by" || op == "×") op = "*";
+    if (op == "divided by" || op == "÷") op = "/";
+    if (op == "plus") op = "+";
+    if (op == "minus") op = "-";
+    return m.str(1) + op + m.str(3);
+}
+
+json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
+                            const std::function<json(const json&)>& dispatch) {
+    static const std::regex arithmetic(R"([1-9][0-9]{0,5}[*/+-][1-9][0-9]{0,5})");
+    json clicked = json::array();
+    auto stop = [&](const std::string& why) {
+        return json{{"status", "error"}, {"error", why + " Check Calculator before continuing. Do not replay."},
+                    {"confirmed_clicks", clicked}};
+    };
+    if (!std::regex_match(expression, arithmetic)) return stop("Invalid Calculator expression.");
+    const std::string app = "app:calculatorapp";
+    if (launch) {
+        const auto opened = dispatch({{"operation", "open"}, {"query", "Calculator"}});
+        if (!opened.value("confirmed", false) || opened.value("address", "") != app)
+            return stop("Could not verify Windows Calculator launched.");
+    }
+    static const char* digits[] = {"Zero","One","Two","Three","Four","Five","Six","Seven","Eight","Nine"};
+    std::vector<std::string> labels;
+    if (clear) labels.push_back("Clear");
+    for (char c : expression) {
+        if (c >= '0' && c <= '9') labels.push_back(digits[c - '0']);
+        else labels.push_back(c == '*' ? "Multiply by" : c == '/' ? "Divide by" : c == '+' ? "Plus" : "Minus");
+    }
+    labels.push_back("Equals");
+    // Resolve every distinct button before the first click. The worker
+    // independently rechecks window identity, hit target and user input.
+    std::map<std::string, std::string> refs;
+    for (const auto& label : labels) {
+        if (refs.count(label)) continue;
+        const auto page = dispatch({{"operation", "controls"}, {"app", "Calculator"}, {"query", label}});
+        if (page.value("app", "") != app || page.contains("more") || page.contains("error") ||
+            !page.contains("results") || !page.at("results").is_array()) return stop("Cannot inspect " + label + ".");
+        for (const auto& row : page.at("results")) {
+            if (row.value("name", "") != label) continue;
+            const auto ref = row.value("address", "");
+            const auto properties = row.value("properties", json::object());
+            if (refs.count(label) || properties.value("role", "") != "button" ||
+                !properties.value("enabled", false) || !row.contains("actions") ||
+                std::find(row.at("actions").begin(), row.at("actions").end(), "click") == row.at("actions").end() ||
+                !std::regex_match(ref, std::regex(label + R"( \[[a-f0-9]{12}\])")))
+                return stop("No unique clickable " + label + " button.");
+            refs[label] = ref;
+        }
+        if (!refs.count(label)) return stop("Missing " + label + " button.");
+    }
+    std::string display, operand;
+    size_t key = 0;
+    for (const auto& label : labels) {
+        const auto& ref = refs.at(label);
+        const auto result = dispatch({{"operation", "click"}, {"app", app}, {"control", ref}});
+        if (!result.value("confirmed", false) || result.value("address", "") != ref || result.contains("error"))
+            return stop("Unconfirmed " + label + " click.");
+        clicked.push_back(label);
+        if (label != "Equals") {
+            std::string expected;
+            if (label == "Clear") {
+                expected = "Display is 0";
+            } else {
+                const char button = expression.at(key++);
+                if (button >= '0' && button <= '9') {
+                    operand += button;
+                    expected = "Display is " + operand;
+                } else {
+                    const char* symbol = button == '*' ? "×" : button == '/' ? "÷" : button == '-' ? "−" : "+";
+                    expected = "Expression is " + operand + " " + symbol;
+                    operand.clear();
+                }
+            }
+            bool matched = false;
+            for (const auto& change : result.value("changed", json::array())) {
+                if (!change.is_string()) continue;
+                auto value = change.get<std::string>();
+                value.erase(std::remove(value.begin(), value.end(), ','), value.end());
+                // Standard Calculator exposes this localized accessibility
+                // label for subtraction, even though the button shows −.
+                if (value == expected || (label == "Minus" && value == "Expression is " +
+                        expression.substr(0, key - 1) + " Minus (")) matched = true;
+            }
+            if (!matched) return stop("Unexpected Calculator state after " + label + ".");
+        }
+        if (label == "Equals") {
+            static const std::regex number(R"(Display is (-?[0-9][0-9,]*(?:\.[0-9]+)?))");
+            for (const auto& change : result.value("changed", json::array())) {
+                if (!change.is_string()) continue;
+                std::smatch match;
+                const auto& value = change.get_ref<const std::string&>();
+                if (std::regex_match(value, match, number)) {
+                    if (!display.empty()) return stop("Ambiguous Calculator display.");
+                    display = match.str(1);
+                }
+            }
+        }
+    }
+    if (display.empty()) return stop("Could not verify the result on the display.");
+    return {{"confirmed", true}, {"app", app}, {"expression", expression},
+            {"display", display}, {"confirmed_clicks", clicked}};
+}
 
 namespace {
 

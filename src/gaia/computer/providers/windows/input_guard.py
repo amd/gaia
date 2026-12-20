@@ -43,6 +43,19 @@ class InputGuard:
         self.sample = sample
         self.clock = clock
         self.sleep = sleep
+        self._own_click = None
+
+    def note_click(self, marker):
+        """Only a verified SendInput release may start a continuous gesture."""
+        self._own_click = (marker, self.clock()) if marker is not None else None
+
+    def _quiet(self, marker, idle):
+        if self._own_click:
+            own, started = self._own_click
+            if marker == own and 0 <= self.clock() - started < 1.5:
+                return True
+            self._own_click = None
+        return idle >= 1.5
 
     def begin(self) -> Callable[[], None]:
         deadline = self.clock() + 12
@@ -50,7 +63,7 @@ class InputGuard:
             if self.cancelled():
                 raise Cancelled()
             marker, idle = self.sample()
-            if idle >= 1.5:
+            if self._quiet(marker, idle):
                 break
             if self.clock() >= deadline:
                 raise Refused("The user is active. Pause until they ask to resume.")
@@ -64,7 +77,7 @@ class InputGuard:
 
     def checkpoint(self):
         marker, idle = self.sample()
-        if idle < 1.5:
+        if not self._quiet(marker, idle):
             raise Refused("The user resumed control. Recheck the target when idle.")
         return marker, self._check(marker)
 

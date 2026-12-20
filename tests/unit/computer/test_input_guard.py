@@ -53,6 +53,25 @@ def test_user_keeps_priority_and_check_rejects_stale_input():
         dispatch()
 
 
+def test_own_click_continues_immediately_but_any_new_input_pauses():
+    activity = Activity()
+    guard = activity.guard()
+    activity.advance(3)
+    activity.last = activity.now
+    guard.note_click(activity.last)
+    guard.begin()()
+    marker, check = guard.checkpoint()
+    assert marker == activity.now == 3
+    activity.advance(0.25)
+    activity.last = activity.now
+    with pytest.raises(Refused, match="interrupted"):
+        check()
+    with pytest.raises(Refused, match="resumed"):
+        guard.checkpoint()
+    guard.begin()()
+    assert activity.now == pytest.approx(4.75)
+
+
 def test_continuous_input_is_bounded_and_stop_is_prompt():
     activity = Activity()
     guard = activity.guard()

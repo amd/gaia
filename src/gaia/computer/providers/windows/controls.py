@@ -1104,7 +1104,7 @@ class _Win32:
         ):
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
-    def click(self, x: int, y: int, hwnd: int) -> None:
+    def click(self, x: int, y: int, hwnd: int) -> Optional[int]:
         """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
 
         Everything is prepared first; the check and the send are back to back,
@@ -1154,6 +1154,7 @@ class _Win32:
                 and last_input()[0] == marker
             ):
                 user32.SetCursorPos(old.x, old.y)
+                return marker
         if sent != 3:
             raise ComputerError(
                 f"Windows accepted {sent} of 3 pointer events (error "
@@ -2662,8 +2663,10 @@ class ControlProvider(Provider):
             )
             check()
         self.step_check = None
-        win.click(x, y, hwnd)
+        release = win.click(x, y, hwnd)
         if guard:
+            if type(release) is int:
+                self.input_guard.note_click(release)
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
             # SendInput itself advances the Windows input timestamp.

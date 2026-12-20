@@ -802,10 +802,11 @@ class _Desktop:
         own = os.getpid()
         out = []
         for h in raw:
-            if not self._listable(h):
-                continue
+            # GetWindowTextLengthW sends a synchronous message for windows
+            # in our process. A pointer overlay thread can be waiting for its
+            # next target instead of pumping messages between rapid clicks.
             pid = self.pid_of(h)
-            if pid == own:
+            if not pid or pid == own or not self._listable(h):
                 continue
             out.append(h)
         return out
