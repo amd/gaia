@@ -13,11 +13,9 @@ the user's PC: it stays on disk there and its contents are never logged.
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
@@ -387,90 +385,104 @@ def rank_matches(entries: Iterable[AppEntry], query: str) -> List[AppEntry]:
 
 # -- the index -----------------------------------------------------------------
 
-_LIST_SCRIPT = r"""
-$ErrorActionPreference = 'Stop'
-[Console]::OutputEncoding = [Text.Encoding]::UTF8
-$shell = New-Object -ComObject Shell.Application
-$rows = foreach ($it in $shell.NameSpace('shell:AppsFolder').Items()) {
-  [pscustomobject]@{
-    name = $it.Name
-    id = $it.Path
-    target = $it.ExtendedProperty('System.Link.TargetParsingPath')
-    package = $it.ExtendedProperty('System.AppUserModel.PackageInstallPath')
-  }
-}
-# A new or redirected LocalAppData can leave AppsFolder without Win32 apps.
-# Inspect shared Start entries only in that case. Never execute a shortcut.
-if (-not ($rows | Where-Object { $_.id -and $_.id -notlike '*!*' } | Select-Object -First 1)) {
-  $root = [Environment]::GetFolderPath('CommonPrograms')
-  if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
-    $extra = foreach ($file in Get-ChildItem -LiteralPath $root -File -Filter '*.lnk' -Recurse -Depth 3) {
-      if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-      $folder = $shell.NameSpace($file.DirectoryName)
-      if (-not $folder) { continue }
-      $link = $folder.ParseName($file.Name)
-      if (-not $link) { continue }
-      $id = $link.ExtendedProperty('System.AppUserModel.ID')
-      if (-not $id) { continue }
-      $target = $link.ExtendedProperty('System.Link.TargetParsingPath')
-      if ($target -notmatch '^[A-Za-z]:\\.+\.exe$' -or -not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
-      [pscustomobject]@{name=$link.Name; id=$id; target=$target; shared=$true}
-    }
-    $rows = @($rows) + @($extra)
-  }
-}
-@($rows) | ConvertTo-Json -Compress -Depth 2
-"""
-
-
 def index_path() -> Path:
     return gaia_home() / "computer" / "apps.json"
 
 
+def _shared_links(root, depth=3):
+    """Enumerate local Start shortcuts without descending into reparse points."""
+    import stat
+
+    with os.scandir(root) as entries:
+        for entry in entries:
+            attrs = entry.stat(follow_symlinks=False).st_file_attributes
+            if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                continue
+            if entry.is_dir(follow_symlinks=False):
+                if depth:
+                    yield from _shared_links(entry.path, depth - 1)
+            elif entry.name.lower().endswith(".lnk"):
+                yield Path(entry.path)
+
+
+def _shell_rows(shell):
+    def text(value):
+        # Shell property variants can include objects bound to this apartment.
+        return value if isinstance(value, str) else None
+
+    folder = shell.NameSpace("shell:AppsFolder")
+    if not folder:
+        raise ComputerError("Windows could not open the Start menu app list.")
+    items = folder.Items()
+    rows = []
+    for index in range(items.Count):
+        item = items.Item(index)
+        rows.append(
+            {
+                "name": text(item.Name),
+                "id": text(item.Path),
+                "target": text(item.ExtendedProperty("System.Link.TargetParsingPath")),
+                "package": text(
+                    item.ExtendedProperty("System.AppUserModel.PackageInstallPath")
+                ),
+            }
+        )
+    # A redirected LocalAppData can hide Win32 apps from AppsFolder.
+    if any(row["id"] and "!" not in row["id"] for row in rows):
+        return rows
+    shared = shell.NameSpace(23)  # CSIDL_COMMON_PROGRAMS
+    if not shared:
+        return rows
+    for path in _shared_links(shared.Self.Path):
+        directory = shell.NameSpace(str(path.parent))
+        if not directory:
+            continue
+        link = directory.ParseName(path.name)
+        if not link:
+            continue
+        app_id = text(link.ExtendedProperty("System.AppUserModel.ID"))
+        if not app_id:
+            continue
+        target = link.ExtendedProperty("System.Link.TargetParsingPath")
+        if (
+            isinstance(target, str)
+            and re.fullmatch(r"[A-Za-z]:\\[^:]*\.exe", target, re.I)
+            and Path(target).is_file()
+        ):
+            rows.append(
+                {
+                    "name": text(link.Name),
+                    "id": app_id,
+                    "target": target,
+                    "shared": True,
+                }
+            )
+    return rows
+
+
 def _read_start_apps() -> List[Dict[str, Any]]:
-    """The Start menu's app list, from the shell, out of process and time-limited."""
-    encoded = base64.b64encode(_LIST_SCRIPT.encode("utf-16-le")).decode("ascii")
+    """Read AppsFolder without a PowerShell process or a cross-thread COM proxy."""
+    from gaia.computer.providers.windows._com import ComThread
+
+    def read():
+        from comtypes.client import CreateObject
+
+        return _shell_rows(CreateObject("Shell.Application", dynamic=True))
+
+    # Shell extensions can stall. Keep a refresh off the UI Automation
+    # apartment and release its thread after the scan, including on failure.
+    shell = ComThread("gaia-start-menu")
     try:
-        proc = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-EncodedCommand",
-                encoded,
-            ],
-            capture_output=True,
-            timeout=INDEX_BUILD_TIMEOUT,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            check=False,
-        )
-    except FileNotFoundError as e:
+        return shell.call(read, timeout=INDEX_BUILD_TIMEOUT)
+    except ComputerError:
+        raise
+    except Exception as exc:
+        # Do not copy private shortcut paths or application names into logs.
         raise ComputerError(
-            "Windows PowerShell (powershell.exe) was not found, so GAIA cannot read the "
-            "list of installed apps. It ships with Windows; check that "
-            "C:\\Windows\\System32\\WindowsPowerShell\\v1.0 is on PATH."
-        ) from e
-    except subprocess.TimeoutExpired as e:
-        raise ComputerError(
-            f"Reading the installed apps took longer than {INDEX_BUILD_TIMEOUT:.0f} s. "
-            "Try again in a moment."
-        ) from e
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise ComputerError(
-            "Reading the installed apps from the Start menu failed "
-            f"(PowerShell exit {proc.returncode}: {err[-1] if err else 'no message'})."
-        )
-    text = proc.stdout.decode("utf-8-sig", "replace").strip()
-    try:
-        rows = json.loads(text) if text else []
-    except json.JSONDecodeError as e:
-        raise ComputerError(
-            f"The installed-app list from PowerShell was not valid JSON: {e}"
-        ) from e
-    return [rows] if isinstance(rows, dict) else list(rows)
+            f"Windows could not read the installed apps ({type(exc).__name__})."
+        ) from exc
+    finally:
+        shell.close()
 
 
 def build_rows(raw: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -785,19 +797,7 @@ class AppProvider(Provider):
         self._snap: Optional[tuple] = None
 
     def available(self) -> bool:
-        if sys.platform != "win32":
-            return False
-        if self.index.path.exists():
-            return True
-        system_root = os.environ.get("SystemRoot", r"C:\Windows")
-        ps = (
-            Path(system_root)
-            / "System32"
-            / "WindowsPowerShell"
-            / "v1.0"
-            / "powershell.exe"
-        )
-        return ps.exists()
+        return sys.platform == "win32"
 
     # -- state ---------------------------------------------------------------
 

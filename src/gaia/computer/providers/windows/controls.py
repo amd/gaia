@@ -1884,7 +1884,8 @@ class ControlProvider(Provider):
     level = Level.APPS
     app_bound = True
 
-    def __init__(self) -> None:
+    def __init__(self, *, defer_uia: bool = False) -> None:
+        self._defer_uia = defer_uia
         self._win: Optional[_Win32] = None
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
@@ -2010,7 +2011,8 @@ class ControlProvider(Provider):
         if sys.platform != "win32":
             return False
         self.win.ensure_dpi_aware()
-        self._com(lambda ui: True)
+        if not self._defer_uia:
+            self._com(lambda ui: True)
         return True
 
     def close(self) -> None:

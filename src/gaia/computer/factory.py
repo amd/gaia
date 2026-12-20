@@ -44,7 +44,12 @@ def build(
         cancelled: Returns True once the user has stopped the task.
         apps_only: Skip unrelated probes for the interactive app worker.
     """
-    providers = platform_providers(hint_fn)
+    if apps_only and sys.platform == "win32" and not simulated():
+        from gaia.computer.providers.windows import app_providers
+
+        providers = app_providers(hint_fn, defer_uia=True)
+    else:
+        providers = platform_providers(hint_fn)
     if apps_only:
         providers = [p for p in providers if {"app", "control"}.intersection(p.kinds)]
     before_change = None

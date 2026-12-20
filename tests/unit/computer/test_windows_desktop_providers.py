@@ -910,3 +910,58 @@ def test_categories_agree_with_the_gate_tiers():
     terminals, _ = A._CATEGORIES["terminal"]
     assert all(tier_of(b) == "view" for b in browsers)
     assert all(tier_of(t) == "click" for t in terminals)
+
+
+
+def test_shell_inventory_returns_only_text_and_skips_shared_rescan():
+    from unittest.mock import Mock
+
+    shell = Mock()
+    items = shell.NameSpace.return_value.Items.return_value
+    items.Count = 1
+    item = items.Item.return_value
+    item.Name = "Example"
+    item.Path = "example.app"
+    item.ExtendedProperty.side_effect = ["example.exe", object()]
+    assert A._shell_rows(shell) == [
+        {"name": "Example", "id": "example.app", "target": "example.exe", "package": None}
+    ]
+    shell.NameSpace.assert_called_once_with("shell:AppsFolder")
+
+
+def test_missing_shell_folder_is_not_an_empty_inventory():
+    from unittest.mock import Mock
+
+    shell = Mock()
+    shell.NameSpace.return_value = None
+    with pytest.raises(ComputerError, match="Start menu"):
+        A._shell_rows(shell)
+
+
+def test_stalled_shell_releases_worker_and_redacts_path(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import _com
+
+    shell = Mock()
+    shell.call.side_effect = TimeoutError("private-shortcut.lnk")
+    monkeypatch.setattr(_com, "ComThread", lambda name: shell)
+    with pytest.raises(ComputerError, match="TimeoutError") as exc:
+        A._read_start_apps()
+    assert "private" not in str(exc.value)
+    shell.close.assert_called_once()
+
+
+@pytest.mark.parametrize("defer", [True, False])
+def test_lazy_app_worker_keeps_dpi_setup(monkeypatch, defer):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import controls
+
+    provider = controls.ControlProvider(defer_uia=defer)
+    provider._win = Mock()
+    provider._com = Mock()
+    monkeypatch.setattr(controls, "sys", Mock(platform="win32"))
+    assert provider.available()
+    provider._win.ensure_dpi_aware.assert_called_once()
+    assert provider._com.call_count == int(not defer)

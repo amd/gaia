@@ -831,7 +831,19 @@ CalculatorResume calculatorResume(const std::string& text, const std::vector<Mes
 
 // A routing hint for loading the desktop guide and checking stale answers.
 // Never use this heuristic to grant or restrict operations.
+// Do not route service, job or mixed requests to a desktop-only lookup.
+std::string runningAppName(const std::string& request) {
+    if (request.size() > 120) return {};
+    static const std::regex question(
+        R"(^(?:please +)?(?:is +|(?:can you +)?check (?:if |whether )?(?:the )?)(?:the )?(notepad|calculator|clock|paint|slack|(?:microsoft )?teams|outlook|claude(?: code)?|(?:google )?chrome|microsoft edge|firefox|spotify|discord|visual studio code|blender|powerpoint|excel)(?: app)? (?:currently )?running(?: right now)?[?.!]?$)",
+        std::regex::icase);
+    std::smatch match;
+    const auto text = detail::trim(request);
+    return std::regex_match(text, match, question) ? match[1].str() : std::string{};
+}
+
 bool desktopInventoryHint(const std::string& request) {
+    if (!runningAppName(request).empty()) return true;
     if (request.empty() || request.size() > 180) return false;
     auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex question(
@@ -995,6 +1007,12 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (desktopLookup_ && !options_.scheduledDesktop) {
+                const auto name = runningAppName(turnRequest());
+                if (!name.empty() && (op != "find" || args.size() != 2 ||
+                    detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(name)))
+                    throw std::invalid_argument("Only check the requested app using find and its name.");
+            }
             if (!wheelApp_.empty()) {
                 if (op != "scroll" || args.contains("control") ||
                     detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(wheelApp_))
@@ -2293,6 +2311,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                        "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
                        ". It checks the live display and clicks only remaining buttons. Stop on error.";
         }
+        if (!runningAppName(request).empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app find once for the requested app. Report only verified running status. "
+                   "A missing or ambiguous match is inconclusive.";
         if (inspectDesktopOnly(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    (desktopWindowTitle(turnRequest()).empty() ? std::string{} :
@@ -3251,6 +3273,21 @@ json GaiaAgent::nativeToolSchemas() const {
                 "For find/open use the app name.";
         }
     }
+    if (const auto name = runningAppName(turnRequest());
+        desktopLookup_ && !options_.scheduledDesktop && !name.empty()) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Check current app status.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type", "string"}, {"enum", {"find"}}}},
+                {"query", {{"type", "string"}, {"enum", {name}}}}
+            };
+            params["required"] = {"operation", "query"};
+        }
+        return schemas;
+    }
     if (inspectDesktopOnly(turnRequest())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
@@ -3419,6 +3456,25 @@ std::string GaiaAgent::completedToolAnswer() const {
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
+    if (last.args.value("operation", "") == "find") {
+        const auto name = runningAppName(turnRequest());
+        if (name.empty()) return {};
+        auto page = json::parse(last.output, nullptr, false);
+        const auto unknown = "I couldn't verify whether " + name + " is running.";
+        if (!page.is_object() || page.contains("error") || page.contains("note") ||
+            page["total"] != 1 || !page["results"].is_array() || page["results"].size() != 1)
+            return unknown;
+        auto& row = page["results"][0];
+        if (!row.is_object() || row.contains("note") || !row["name"].is_string() ||
+            detail::lowerAscii(row["name"].get<std::string>()) != detail::lowerAscii(name) ||
+            !row["properties"].is_object() || !row["properties"]["running"].is_boolean())
+            return unknown;
+        const auto app = row["name"].get<std::string>();
+        if (row["properties"]["running"] == true && row["properties"]["windows"] == 0)
+            return "Yes, " + app + " is running, but I don't see an open window.";
+        return row["properties"]["running"] == true ? "Yes, " + app + " is running."
+                                                    : "No, " + app + " isn't running.";
+    }
     if (last.args.value("operation", "") == "scroll") {
         const auto& direction = wheelDirection_;
         const auto& pane = wheelPane_;
@@ -3625,7 +3681,8 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
-            (inspectDesktopOnly(turnRequest()) || !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
+            (!runningAppName(turnRequest()).empty() || inspectDesktopOnly(turnRequest()) ||
+             !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
              !calculatorAmount(turnRequest()).empty())) {
             selectedTools_ = {"pc_app"};

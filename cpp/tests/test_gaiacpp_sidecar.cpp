@@ -7180,6 +7180,56 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupRunningAppUsesOneRead) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"total":1,"results":[{"name":"Notepad","properties":{"running":true,"windows":0}}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "running"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "Notepad"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("running", "Is Notepad running?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("running", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "Yes, Notepad is running, but I don't see an open window.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"find"}));
+    EXPECT_EQ(props.at("query").at("enum"), json::array({"Notepad"}));
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupRunningAppRequiresExactMatch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"total":1,"results":[{"name":"Notepad++","properties":{"running":true}}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "running"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "find"}, {"query", "Notepad"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("running", "Is Notepad running?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("running", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I couldn't verify whether Notepad is running.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"find"}));
+    EXPECT_EQ(props.at("query").at("enum"), json::array({"Notepad"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupScrollStopsAtVerifiedMovement) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

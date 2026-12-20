@@ -15,6 +15,14 @@ from typing import Callable, List, Optional
 from gaia.computer.model import Provider
 
 
+def app_providers(hint_fn=None, *, defer_uia=False) -> List[Provider]:
+    """Inventory needs no audio, display, media, settings or UIA probe."""
+    from gaia.computer.providers.windows.apps import AppProvider
+    from gaia.computer.providers.windows.controls import ControlProvider
+
+    return [AppProvider(hint_fn=hint_fn), ControlProvider(defer_uia=defer_uia)]
+
+
 def windows_providers(
     hint_fn: Optional[Callable[[str], Optional[str]]] = None,
 ) -> List[Provider]:
@@ -23,9 +31,7 @@ def windows_providers(
     *hint_fn* maps an app key to a one-sentence note, e.g. that GAIA has a
     connector for that app and should use it first.
     """
-    from gaia.computer.providers.windows.apps import AppProvider
     from gaia.computer.providers.windows.audio import AudioProvider
-    from gaia.computer.providers.windows.controls import ControlProvider
     from gaia.computer.providers.windows.display import DisplayProvider
     from gaia.computer.providers.windows.media import MediaProvider
     from gaia.computer.providers.windows.session import SessionProvider
@@ -39,6 +45,5 @@ def windows_providers(
         MediaProvider(),
         SessionProvider(),
         WindowProvider(hint_fn=hint_fn),
-        AppProvider(hint_fn=hint_fn),
-        ControlProvider(),
+        *app_providers(hint_fn),
     ]
