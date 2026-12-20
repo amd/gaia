@@ -75,7 +75,7 @@ For maintainer and bot PRs, the review bot's verdict plus CI is the gate; veloci
 first, so don't re-review what the bot cleared. Outside contributors' PRs need a line-by-line
 security review first; report a vulnerability privately to the maintainer, never in a comment.
 
-- **The review approves** (`Approve` or `Approve with suggestions`, on any recent head), CI is
+- **The review approves** (`Approve` or `Approve with suggestions`, on any recent head),
   every red handled per "Bias to velocity" below, no conflicts: **merge**.
 - **Stale "Request changes":** a clean push often gets no fresh verdict. Confirm each requested
   item yourself, then add `review-override` (the verdict status otherwise stays red). If one
