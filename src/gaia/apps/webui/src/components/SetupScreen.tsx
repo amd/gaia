@@ -1724,7 +1724,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
                                         {t('setup.ready.start')}
                                     </button>
                                 </SetupFooter>
-                                {!cloud && finalPlan && <ReadySummary plan={finalPlan} chatModel={answering} gpu={gpu} />}
+                                {!cloud && finalPlan && <ReadySummary plan={finalPlan} chatModel={answering} gpu={gpu} agent={agentShown ?? null} />}
                                 {startError && <SetupAlert text={startError} />}
                                 {(fullRun?.tests ?? []).filter((r) => r.state === 'failed').map((r) => (
                                     <p key={`${r.job}:${r.subject ?? ''}`} className="setup-failed-extra" role="alert">
