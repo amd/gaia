@@ -592,9 +592,11 @@ bool cannotWrite(const std::vector<std::string>& argv) {
 }
 
 // True when a folder or file name in `word` starts with a dot, `.` itself aside.
-bool namesDotPath(const std::string& word) {
+// To bash a backslash is part of the word (grep "v1\.2"), not a folder break.
+bool namesDotPath(const std::string& word, bool posixShell) {
+    const char* breaks = posixShell ? "/" : "/\\";
     for (size_t from = 0; from < word.size();) {
-        const size_t stop = (std::min)(word.find_first_of("/\\", from), word.size());
+        const size_t stop = (std::min)(word.find_first_of(breaks, from), word.size());
         if (word[from] == '.' && stop - from > 1) return true;
         from = stop + 1;
     }
@@ -668,7 +670,7 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
             // No list keeps up with dot-files (.env.staging, .git-credentials), so naming one asks.
-            if (a[0] != '-' && namesDotPath(a)) return false;
+            if (a[0] != '-' && namesDotPath(a, posixShell)) return false;
             // hostname with a name sets it.
             if (program == "hostname" && a[0] != '-') return false;
             if (program != "find") continue;
