@@ -510,6 +510,9 @@ def test_batch_wait_gates_the_next_change(met):
     else:
         assert result["completed"] == 0 and result["stopped_at"] == 1
         assert "timed out" in result["results"][0]["error"]
+        assert "condition was not met" in result["note"]
+        assert "did not run" in result["note"]
+        assert "retry" not in result["note"]
 
 
 def test_batch_partial_restore_keeps_evidence_and_stops(monkeypatch):

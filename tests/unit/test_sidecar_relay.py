@@ -404,6 +404,12 @@ class TestCanonicalEventShapes:
         [
             ("pc_wait", {"met": False}, False, "Condition not met"),
             ("pc_wait", {"met": True}, True, "Condition met"),
+            (
+                "pc_batch",
+                {"of": 1, "completed": 0, "results": [{"do": "wait", "met": False}]},
+                False,
+                "Condition not met",
+            ),
             ("pc_restore", {"confirmed": False}, False, "Change not confirmed"),
             ("pc_set", {}, False, "Change not confirmed"),
             ("pc_act", {"confirmed": True}, True, "Change confirmed"),

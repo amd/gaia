@@ -64,6 +64,7 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
             if (step.result === 'Change not confirmed') return t('activity.desktopUnconfirmed');
             break;
         case 'mcp_gaia-computer_pc_batch': {
+            if (step.result === 'Condition not met') return t('activity.desktopCondition');
             if (step.result === 'Steps not confirmed') return t('activity.desktopStepsUnconfirmed');
             const stopped = /^Stopped after (\d+) of (\d+) steps$/.exec(step.result ?? '');
             if (stopped && Number(stopped[1]) < Number(stopped[2])) {

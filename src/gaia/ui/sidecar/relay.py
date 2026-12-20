@@ -330,6 +330,16 @@ def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
     ):
         return False, "Steps not confirmed"
     if done < total:
+        steps = receipt.get("results")
+        if (
+            total == 1
+            and isinstance(steps, list)
+            and len(steps) == 1
+            and isinstance(steps[0], dict)
+            and steps[0].get("do") == "wait"
+            and steps[0].get("met") is False
+        ):
+            return False, "Condition not met"
         return False, f"Stopped after {done} of {total} steps"
     # Older servers counted expired waits and partial restores as completed.
     if "results" in receipt:

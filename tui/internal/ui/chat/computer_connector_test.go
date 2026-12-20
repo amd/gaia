@@ -56,6 +56,7 @@ func TestComputerConnectorResults(t *testing.T) {
 		{"pc_batch", `{"completed":2,"of":2}`, "Completed 2 steps", true},
 		{"pc_batch", `{"completed":0,"of":2}`, "Stopped on step 1 of 2", false},
 		{"pc_wait", `{"met":false}`, "Condition not met", false},
+		{"pc_batch", `{"of":1,"completed":0,"results":[{"do":"wait","met":false}]}`, "Condition not met", false},
 		{"pc_wait", `{}`, "Condition not met", false},
 		{"pc_wait", `{"met":true}`, "Condition met", true},
 		{"pc_batch", `{"completed":2,"of":2,"results":[{"met":false},{"confirmed":true}]}`, "Some steps could not be verified", false},

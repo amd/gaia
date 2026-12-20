@@ -1026,22 +1026,26 @@ class Computer:
             # but stop before executing the next operation.
             if "error" not in out:
                 if verb == "wait" and out.get("met") is not True:
-                    out = {**out, "error": "The wait timed out before the condition was met."}
+                    out = {
+                        **out,
+                        "error": "The wait timed out before the condition was met.",
+                    }
                 elif verb == "restore" and out.get("confirmed") is not True:
                     out = {**out, "error": "The restore was not fully confirmed."}
             results.append({"step": number, "do": verb, **out})
             if "error" in out:
+                if verb == "wait" and out.get("met") is False:
+                    note = f"Step {number} timed out. The condition was not met."
+                else:
+                    note = f"Step {number} failed. Check its effect before retrying."
+                if number < len(steps):
+                    note += f" The remaining {len(steps) - number} step(s) did not run."
                 return {
                     "completed": number - 1,
                     "of": len(steps),
                     "stopped_at": number,
                     "results": results,
-                    "note": (
-                        f"Step {number} failed. Check its effect before retrying. "
-                        f"The remaining {len(steps) - number} step(s) did not run."
-                        if number < len(steps)
-                        else "The last step failed. Check its effect before retrying."
-                    ),
+                    "note": note,
                 }
             outputs.append(out)
         return {"completed": len(steps), "of": len(steps), "results": results}

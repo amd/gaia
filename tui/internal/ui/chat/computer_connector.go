@@ -116,6 +116,7 @@ func computerOutcome(verb string, raw json.RawMessage) (bool, string) {
 		Confirmed bool
 		Met       *bool
 		Results   []struct {
+			Do             string
 			Met, Confirmed *bool
 			Error          string
 		}
@@ -153,6 +154,12 @@ func computerOutcome(verb string, raw json.RawMessage) (bool, string) {
 			return false, "Steps not confirmed"
 		}
 		if *result.Completed < *result.Of {
+			if *result.Of == 1 && len(result.Results) == 1 {
+				step := result.Results[0]
+				if step.Do == "wait" && step.Met != nil && !*step.Met {
+					return false, "Condition not met"
+				}
+			}
 			return false, fmt.Sprintf("Stopped on step %d of %d", *result.Completed+1, *result.Of)
 		}
 		// Older servers counted timed-out waits as completed steps.

@@ -17,6 +17,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 it.each([
     ['pc_wait', 'Condition not met', 'Condition not met'],
+    ['pc_batch', 'Condition not met', 'Condition not met'],
     ['pc_batch', 'Stopped after 1 of 3 steps', 'Stopped on step 2 of 3'],
     ['pc_batch', 'Steps not confirmed', 'Couldn’t verify the desktop steps'],
     ['pc_restore', 'Change not confirmed', 'Couldn’t verify the change'],
