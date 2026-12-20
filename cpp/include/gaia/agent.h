@@ -550,6 +550,10 @@ protected:
     /// empty to continue reasoning. Never pass untrusted tool text through here.
     virtual std::string completedToolAnswer() const { return {}; }
 
+    /// A terminal pause after a failed native tool call. Return only a trusted
+    /// message, or empty for normal error recovery. Never implies tool success.
+    virtual std::string toolPauseAnswer(const std::string&, const json&) const { return {}; }
+
     /// Override the model's default thinking mode for a tool turn. An explicit
     /// reasoning effort and per-call overrides (e.g. a retry) take precedence.
     virtual std::optional<bool> turnThinking(const std::string&) const { return std::nullopt; }

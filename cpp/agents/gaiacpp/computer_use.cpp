@@ -1277,6 +1277,49 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
                          "grid_stay_matches counts verified stays of this length across the grid.";
 }
 
+void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read) {
+    if (!result.contains("confirmed") || result.at("confirmed") != true ||
+        !result.contains("app") || result.at("app") != "app:managedchrome" ||
+        result.contains("suggested_click") || result.contains("error") ||
+        result.contains("observation_error") || result.contains("not_granted") ||
+        !result.contains("calendar")) return;
+    const auto& grid = result.at("calendar");
+    if (!grid.contains("partial") || grid.at("partial") != true ||
+        !grid.contains("unpriced_requested_departures") || !grid.contains("returns") ||
+        !grid.contains("departures") || !grid.contains("nights")) return;
+    const int nights = requestedStayNights(request);
+    if (!nights || grid.at("nights") != nights) return;
+
+    // A fresh controls read invalidates earlier addresses. Never splice fares
+    // across snapshots, even when only one of the requested cells was missing.
+    result.erase("results");
+    result.erase("total");
+    result.erase("more");
+    auto fresh = read(nights);
+    if (!fresh.contains("app") || fresh.at("app") != "app:managedchrome" ||
+        fresh.contains("error") || fresh.contains("observation_error") ||
+        fresh.contains("not_granted") || !fresh.contains("calendar")) {
+        result["observation_error"] = "Could not verify the remaining grid prices. Only the earlier partial view is available.";
+        for (const auto* field : {"error", "observation_error"})
+            if (fresh.contains(field) && fresh.at(field).is_string()) {
+                result["observation_error"] = fresh.at(field);
+                break;
+            }
+        return;
+    }
+    auto& next = fresh.at("calendar");
+    for (const auto* key : {"nights", "departures", "returns", "selected", "year"}) {
+        if (next.contains(key) != grid.contains(key) || (next.contains(key) && next.at(key) != grid.at(key))) {
+            result["observation_error"] = "The grid changed during the price check. Read the current controls again.";
+            return;
+        }
+    }
+    filterDepartureWindow(next, request);
+    if (!next.contains("departure_window")) return;
+    result["calendar"] = std::move(next);
+    result["note"] = "All requested stays are priced in one fresh observation. Compare only lowest_first.";
+}
+
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;

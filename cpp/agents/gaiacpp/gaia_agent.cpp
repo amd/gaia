@@ -1192,6 +1192,20 @@ void GaiaAgent::registerTools() {
                                        guideTripWindow(params, result, turnRequest(), true)) ||
                     filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest()) ||
                     (navigate && guideTripWindow(params, result, turnRequest(), continuingWindow));
+                if (!filtered && navigate && continuingWindow && !isCancelled()) {
+                    settleTripWindow(result, turnRequest(), [&](int nights) -> json {
+                        const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                           {"query", "Scroll"}, {"_turn", params.at("_turn")},
+                                           {"_grid_view", true}, {"_stay_nights", nights}};
+                        try {
+                            return pipe->sendRequest("app.dispatch", read).at("result");
+                        } catch (const std::exception& e) {
+                            // The click was already confirmed. Do not replay it.
+                            pipe.reset();
+                            return {{"error", e.what()}};
+                        }
+                    });
+                }
                 if (filtered && navigate && result.contains("window_axis") && result.contains("calendar") &&
                     args.at("operation") == "click" && !isCancelled() &&
                     result.at("suggested_click").at("control").get_ref<const std::string&>().find('[') == std::string::npos) {
@@ -3135,6 +3149,17 @@ bool GaiaAgent::readyToSummarize() const {
         return page.contains("confirmed") && page.at("confirmed") == true && observedListingAndTab(page);
     return turnToolCalls().size() == 1 && call.args.value("operation", "") == "open" &&
            observeDesktopControls(turnRequest()) && completeFlightLookup(turnRequest(), page);
+}
+
+std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
+    if (name != "pc_app" || options_.scheduledDesktop || !result.contains("error")) return {};
+    const auto& error = result.at("error");
+    if (error == "The user is active. Pause until they ask to resume." ||
+        error == "The user resumed control. Recheck the target when idle." ||
+        error == "User input interrupted the action. Check the current app and result before continuing. "
+                 "Do not replay a previous action.")
+        return "Paused for your input. Say or type resume when you're ready.";
+    return {};
 }
 
 std::string GaiaAgent::completedToolAnswer() const {

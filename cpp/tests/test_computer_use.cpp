@@ -1204,6 +1204,54 @@ TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAn
     }
 }
 
+TEST(ComputerUseAgentTest, FinalPanRechecksOnlyAnIncompleteStableWeekAndNeverCombinesFares) {
+    const std::string ask = "Compare five-night trips leaving February 7 through 11 in the Google Flights grid.";
+    const json days = {"Feb 6", "Feb 7", "Feb 8", "Feb 9", "Feb 10", "Feb 11", "Feb 12"};
+    const json returns = {"Feb 11", "Feb 12", "Feb 13", "Feb 14", "Feb 15", "Feb 16", "Feb 17"};
+    const json grid = {{"departures", days}, {"returns", returns}, {"nights", 5}, {"visible_pairs", 1},
+                       {"partial", true}, {"lowest_first", {"$112, Feb 7 to Feb 12"}},
+                       {"unpriced_requested_departures", {"Feb 8", "Feb 9", "Feb 10", "Feb 11"}}};
+    const json snapshot = {{"app", "app:managedchrome"}, {"confirmed", true}, {"calendar", grid},
+                           {"results", {"expired"}}};
+    for (const std::string mode : {"ready", "shifted", "error", "partial", "other", "denied", "suggestion", "done"}) {
+        auto page = snapshot;
+        if (mode == "suggestion") page["suggested_click"] = json::object();
+        if (mode == "done") page["calendar"].erase("partial");
+        int reads = 0;
+        settleTripWindow(page, ask, [&](int nights) -> json {
+            EXPECT_EQ(nights, 5);
+            ++reads;
+            auto fresh = json{{"app", "app:managedchrome"}, {"calendar", {
+                {"departures", days}, {"returns", returns}, {"nights", 5}, {"visible_pairs", 5},
+                {"lowest_first", {"$113, Feb 7 to Feb 12", "$138, Feb 8 to Feb 13", "$157, Feb 9 to Feb 14",
+                                  "$168, Feb 11 to Feb 16", "$209, Feb 10 to Feb 15"}}}}};
+            if (mode == "shifted") fresh["calendar"]["returns"][0] = "Feb 10";
+            if (mode == "other") fresh["app"] = "app:chrome";
+            if (mode == "error") fresh["error"] = "failed";
+            if (mode == "denied") fresh["not_granted"] = true;
+            if (mode == "partial") {
+                fresh["calendar"]["lowest_first"].erase(0);
+                fresh["calendar"]["visible_pairs"] = 4;
+            }
+            return fresh;
+        });
+        if (mode == "suggestion" || mode == "done") {
+            EXPECT_EQ(reads, 0);
+            EXPECT_TRUE(page.contains("results"));
+            continue;
+        }
+        EXPECT_EQ(reads, 1);
+        EXPECT_FALSE(page.contains("results"));
+        if (mode == "error") EXPECT_EQ(page.at("observation_error"), "failed");
+        if (mode == "ready") {
+            EXPECT_EQ(page.at("calendar").at("lowest_first").at(0), "$113, Feb 7 to Feb 12");
+            EXPECT_TRUE(page.at("calendar").contains("departure_window"));
+        } else {
+            EXPECT_EQ(page.at("calendar"), grid);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, TripWindowUsesBothWeeksAndStopsWhenAllRequestedStaysArePriced) {
     const std::string ask = "Show me all five prices for five-night trips leaving February 4 through 8, "
                             "2027, Seattle to Vegas. Use the Google Flights grid. Don't book anything.";
@@ -1748,6 +1796,48 @@ TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
     agent.toolRegistry().executeTool("pc_app", {{"operation", "open"}, {"query", " "}});
     EXPECT_EQ(asks, 1);
     EXPECT_EQ(rig.starts(), "");
+}
+
+TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (bool paused : {true, false}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        auto& tools = agent.toolRegistry();
+        ASSERT_NE(tools.findTool("pc_app"), nullptr);
+        auto app = *tools.findTool("pc_app");
+        ASSERT_TRUE(tools.removeTool("pc_app"));
+        int calls = 0;
+        app.callback = [&](const json&) -> json {
+            ++calls;
+            return {{"status", "error"}, {"error", paused ? "The user is active. Pause until they ask to resume."
+                                                           : "Could not find the window."}};
+        };
+        tools.registerTool(std::move(app));
+        tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        auto response = json::parse(toolCall("pc_app", {{"operation", "open"}, {"query", "Notepad"}}));
+        auto& batch = response["choices"][0]["message"]["tool_calls"];
+        auto next = batch[0];
+        next["id"] = "c2";
+        next["function"]["arguments"] = R"({"operation":"find","query":"running"})";
+        batch.push_back(next);
+        rig.mock.pushResponse(response.dump());
+        rig.mock.pushResponse(answer("Window unavailable."));
+        const auto result = agent.processQuery("Open Notepad and list running apps.");
+        EXPECT_EQ(calls, paused ? 1 : 2);
+        EXPECT_EQ(rig.mock.receivedBodies().size(), paused ? 1u : 2u);
+        if (paused) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_TRUE(contains(result.at("result").get<std::string>(), "Paused"));
+            const auto history = agent.history();
+            ASSERT_GE(history.size(), 3u);
+            EXPECT_EQ(history[history.size() - 2].toolCallId, "c2");
+            EXPECT_TRUE(contains(history[history.size() - 2].content, "Not run."));
+        }
+    }
 }
 
 TEST(ComputerUseAgentTest, InspectionDoesNotOperateControlsAndResetsOnNextTurn) {

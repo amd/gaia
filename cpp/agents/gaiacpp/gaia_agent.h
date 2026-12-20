@@ -645,6 +645,7 @@ private:
     bool dynamicTools_ = true;
     std::atomic<bool> desktopLookup_{false};
     std::string completedToolAnswer() const override;
+    std::string toolPauseAnswer(const std::string& name, const json& result) const override;
     bool readyToSummarize() const override;
     std::optional<bool> turnThinking(const std::string& model) const override;
     std::optional<int> stepReplyLimit(const AgentConfig& cfg) const override;

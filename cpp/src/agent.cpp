@@ -5306,6 +5306,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
 
             bool loopDetected = false;
             bool batchHadRealToolSuccess = false;
+            std::string pauseAnswer;
             loopCycleCap = std::max(loopCycleCap, std::min(static_cast<int>(llmResult.toolCalls.size()),
                                                            kMaxBatchLoopPeriod));
             for (size_t i = 0; i < llmResult.toolCalls.size(); ++i) {
@@ -5384,6 +5385,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     executionState_ = AgentState::ERROR_RECOVERY;
                     lastToolFailed = true;
                     retireNote();  // it acted: the hand-back has served
+                    pauseAnswer = toolPauseAnswer(tc.name, toolResult);
+                    if (!pauseAnswer.empty()) break;
                 } else {
                     toolSucceeded(tc.name, sameCall);
                     if (tc.name == "update_plan") {
@@ -5401,7 +5404,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             // A loop stop is followed by a closing call, so every advertised call needs a reply.
-            for (size_t j = 0; loopDetected && j < llmResult.toolCalls.size(); ++j) {
+            for (size_t j = 0; (loopDetected || !pauseAnswer.empty()) && j < llmResult.toolCalls.size(); ++j) {
                 const auto& tc = llmResult.toolCalls[j];
                 const bool answered = std::any_of(
                     messages.begin(), messages.end(), [&tc](const Message& m) {
@@ -5418,18 +5421,20 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             }
 
             if (loopDetected) break;
-            if (!batchNote.empty()) {
+            if (!batchNote.empty() && pauseAnswer.empty()) {
                 Message note;
                 note.role = MessageRole::USER;
                 note.content = batchNote;
                 messages.push_back(note);
-            } else if (batchHadRealToolSuccess && llmResult.toolCalls.size() == 1 &&
+            } else if ((!pauseAnswer.empty() || (batchHadRealToolSuccess && llmResult.toolCalls.size() == 1)) &&
                        !stopRequested() && !messages.empty() && messages.back().role == MessageRole::TOOL) {
-                const auto answer = completedToolAnswer();
+                const auto answer = pauseAnswer.empty() ? completedToolAnswer() : pauseAnswer;
                 if (!answer.empty()) {
-                    if (auto pushback = reviewOnce(answer)) {
-                        messages.push_back(*pushback);
-                        continue;
+                    if (pauseAnswer.empty()) {
+                        if (auto pushback = reviewOnce(answer)) {
+                            messages.push_back(*pushback);
+                            continue;
+                        }
                     }
                     if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
                         firstReplyDone = false;
@@ -5440,7 +5445,8 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                         halt(true);
                         break;
                     }
-                    finalAnswer = withUnresolved(answer);
+                    if (!pauseAnswer.empty()) incomplete = true;
+                    finalAnswer = pauseAnswer.empty() ? withUnresolved(answer) : answer;
                     Message reply;
                     reply.role = MessageRole::ASSISTANT;
                     reply.content = finalAnswer;
