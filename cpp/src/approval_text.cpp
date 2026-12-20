@@ -152,6 +152,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (kind == "file") return "Allow GAIA to use the file " + one("path") + " for this session?";
         return "Allow GAIA to use " + one("path") + " for this session?";
     }
+    if (tool == "sign_in_cli")
+        return "Sign in to GitHub CLI on this PC with repository and organization read access? "
+               "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
         const auto append = args.is_object() ? args.find("append") : args.end();

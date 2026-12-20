@@ -138,12 +138,12 @@ def _stdio_mode(mode: str) -> int:
             sys.stdout.write("not json at all\n")
             sys.stdout.flush()
             time.sleep(60)
-        if mode == "confirm":
+        if mode in ("confirm", "device_login"):
             _out(
                 {
                     "type": "needs_confirmation",
                     "confirm_id": "c-1",
-                    "action": "file_write",
+                    "action": "sign_in_cli" if mode == "device_login" else "file_write",
                     "summary": "Write hello.txt",
                 }
             )
@@ -151,6 +151,14 @@ def _stdio_mode(mode: str) -> int:
                 while not decisions:
                     arrived.wait(0.1)
                 got = decisions.pop(0)
+            if mode == "device_login" and got["decision"] == "allow":
+                _out(
+                    {
+                        "type": "status",
+                        "phase": "device_login",
+                        "message": "Enter TEST-1234",
+                    }
+                )
             _out(
                 {
                     "type": "final",

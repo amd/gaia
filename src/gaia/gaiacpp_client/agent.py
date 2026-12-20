@@ -114,6 +114,7 @@ class GaiaAgentConfig:
             env=env,
             args=args,
             on_confirmation=self.on_confirmation,
+            on_device_login=self.on_event,
         )
 
 

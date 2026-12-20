@@ -907,6 +907,17 @@ void GaiaAgent::registerTools() {
     {
         CliSetupHost host = realCliSetupHost();
         host.request = [this] { return turnRequest(); };
+        if (options_.desktop && !options_.unattended && !options_.webOff) {
+            host.cancelled = [this] {
+                return isCancelled() || (unattendedCheck_ && unattendedCheck_()) ||
+                       (options_.internetOff && options_.internetOff->load());
+            };
+            host.showDeviceCode = [this](const std::string& code) {
+                console().printToolProgress("device_login", "Open https://github.com/login/device and enter " + code +
+                                                      " to authorize GitHub CLI. Never send the code in chat.");
+            };
+            toolRegistry().registerTool(signInCliTool(host));
+        }
         toolRegistry().registerTool(installCliTool(std::move(host)));
     }
     registerLoopControlTools();

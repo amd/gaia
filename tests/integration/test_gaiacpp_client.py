@@ -179,6 +179,20 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "start cli browser sign in",
+        "tool_calls": [
+            {
+                "name": "sign_in_cli",
+                "arguments": {
+                    "binary": "gh",
+                    "command": "gh auth login --web --hostname github.com --git-protocol https --scopes repo,read:org",
+                },
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "show my bookmarks",
         "tool_calls": [{"name": "bookmark", "arguments": {"action": "list"}}],
         "then": "Listed.",
@@ -797,6 +811,79 @@ def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
         after = agent.ask("inspect temporary tables", timeout=120)
         assert after.ok and "tables" in after.answer, after.answer
         assert "expenses" not in after.answer
+
+
+def test_cli_login_needs_a_person_even_in_full_access(pc):
+    _, common = pc
+    common["args"] = ["--no-skills", "--full-access"]
+    asked = []
+    with Session(
+        on_confirmation=lambda event: asked.append(event) or "deny",
+        on_device_login=lambda _: pytest.fail("no code before approval"),
+        **common,
+    ) as agent:
+        agent.ask("start cli browser sign in", timeout=60)
+    assert len(asked) == 1 and asked[0]["action"] == "sign_in_cli"
+    assert "gh auth login --web" in asked[0]["summary"]
+    with Session(
+        on_confirmation=lambda _: pytest.fail("no live display"), **common
+    ) as agent:
+        agent.ask("start cli browser sign in", timeout=60)
+
+
+@pytest.mark.skipif(
+    os.name != "posix", reason="The fake gh executable is a POSIX shell script"
+)
+def test_native_cli_login_displays_the_code_and_rechecks_the_account(pc):
+    work, common = pc
+    tools = work.parent / "test tools"
+    tools.mkdir()
+    cli = tools / "gh"
+    cli.write_text(
+        """#!/bin/sh
+set -eu
+case "$*" in
+  "auth status --json hosts")
+    if [ -f "$HOME/authorized" ]; then
+      echo '{"hosts":{"github.com":[{"state":"success","active":true,"login":"fixture-user","tokenSource":"keyring","scopes":"repo,read:org"}]}}'
+    else
+      echo '{"hosts":{}}'
+    fi
+    ;;
+  "auth login --web --hostname github.com --git-protocol https --scopes repo,read:org")
+    echo 'First copy your one-time code: TEST-1234' >&2
+    echo 'private-cli-output' >&2
+    for i in 1 2 3 4 5; do
+      if [ -f "$HOME/authorized" ]; then exit 0; fi
+      /bin/sleep 1
+    done
+    exit 1
+    ;;
+  *) exit 2 ;;
+esac
+""",
+        encoding="utf8",
+    )
+    cli.chmod(0o700)
+    common["args"] = ["--no-skills", "--full-access"]
+    common["env"]["PATH"] = str(tools)
+    shown = []
+
+    def display(event):
+        shown.append(event["message"])
+        (Path(common["env"]["HOME"]) / "authorized").touch()
+
+    def approve(event):
+        assert event["action"] == "sign_in_cli"
+        assert "gh auth login --web" in event["summary"]
+        return "allow"
+
+    with Session(on_confirmation=approve, on_device_login=display, **common) as agent:
+        turn = agent.ask("start cli browser sign in", timeout=60)
+    assert len(shown) == 1 and "TEST-1234" in shown[0]
+    assert "fixture-user" in turn.answer, turn.answer
+    assert "TEST-1234" not in str(turn.events)
+    assert "private-cli-output" not in str(turn.events)
 
 
 def test_bookmark_interoperates_with_python_index_and_requires_consent(pc):

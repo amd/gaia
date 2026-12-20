@@ -318,6 +318,7 @@ _FRESH_CONSENT_TOOLS = frozenset(
     {
         "create_table",
         "insert_data",
+        "sign_in_cli",
         "bookmark",
         "query_data",
         "list_tables",

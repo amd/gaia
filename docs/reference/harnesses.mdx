@@ -144,8 +144,20 @@ chat model, so keep passwords and credentials out of it. A question cannot
 grant tool approval. An expired question has no answer, even if the model
 suggested a default. Scheduled jobs and time-limited runs cannot ask.
 
+For GitHub CLI, run `check_cli_setup` first. Interactive desktop clients with
+web access can use `sign_in_cli` when the CLI needs authorization. Review
+the exact command and scopes, including repository write access, before
+approving. Enter the displayed device code only on GitHub. GAIA checks
+the active github.com account and its scopes again after the CLI exits.
+An environment token must be managed separately.
+
+For Python, supply `Session(on_confirmation=..., on_device_login=...)`.
+The second callback receives a live status event. Display its message to
+the user without logging it. The `GaiaAgent` wrapper uses `on_event` for
+this. The code stays out of turn events and saved traces.
+
 Browser login and session management, interactive questions outside Agent UI,
-CLI sign-in and timers also need workflow tests before migrating scripts
+and timers also need workflow tests before migrating scripts
 that depend on those Python tools.
 
 ### Managing skills

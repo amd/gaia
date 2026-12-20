@@ -352,6 +352,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "download_file",
         "install_skill",
         "install_cli",
+        "sign_in_cli",
         "remove_skill",
         "run_skill_tool",
         "capture_skill",

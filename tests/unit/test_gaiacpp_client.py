@@ -165,6 +165,22 @@ def test_an_error_event_ends_the_turn_as_not_ok(fake):
         assert not agent.ask("again").ok
 
 
+def test_login_code_is_live_only_and_needs_a_display(fake):
+    shown = []
+    with _session(fake, "device_login", on_confirmation=lambda _: "allow") as agent:
+        assert agent.ask("login").answer == "deny:c-1"
+    with _session(
+        fake,
+        "device_login",
+        on_confirmation=lambda _: "allow",
+        on_device_login=shown.append,
+    ) as agent:
+        turn = agent.ask("login")
+        assert turn.answer == "allow:c-1"
+        assert [event["message"] for event in shown] == ["Enter TEST-1234"]
+        assert "TEST-1234" not in str(turn.events)
+
+
 def test_an_approval_nobody_handles_is_denied(fake):
     with _session(fake, "confirm") as agent:
         assert agent.ask("write it").answer == "deny:c-1"

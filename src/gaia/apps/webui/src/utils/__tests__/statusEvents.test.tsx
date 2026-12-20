@@ -247,3 +247,11 @@ it('renders a saved structured warning from its key, not its English label', () 
     }]} />);
     expect(screen.getByText(/الذاكرة غير متاحة في هذه الجلسة/)).toBeVisible();
 });
+
+it('shows a device code only on the live line', () => {
+    const message = 'Enter TEST-1234 on GitHub';
+    applyStatusEvent({ type: 'status', status: 'working', message, phase: 'device_login' }, { current: 0 });
+    const state = useChatStore.getState();
+    expect(selectToolStatus(state)).toBe(message);
+    expect(state.agentSteps).toHaveLength(0);
+});

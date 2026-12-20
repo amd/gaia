@@ -89,6 +89,7 @@ class Session:
         args: Sequence[str] = (),
         env: Optional[Dict[str, str]] = None,
         on_confirmation: Optional[ConfirmationHandler] = None,
+        on_device_login: Optional[Callable[[Dict[str, Any]], None]] = None,
         binary: Optional[PathLike] = None,
         start_timeout: float = START_TIMEOUT_S,
     ) -> None:
@@ -96,6 +97,7 @@ class Session:
         self._argv_tail = common_argv(model, base_url, cwd, args)
         self._env = env
         self._on_confirmation = on_confirmation
+        self._on_device_login = on_device_login
         self._start_timeout = start_timeout
         self._proc: Optional[subprocess.Popen] = None
         self._events: "queue.Queue[Any]" = queue.Queue()
@@ -250,6 +252,17 @@ class Session:
                     continue
                 if event.get("type") == "status" and event.get("model_id"):
                     self.info = dict(event)
+                if (
+                    event.get("type") == "status"
+                    and event.get("phase") == "device_login"
+                ):
+                    # The code belongs only on the live display, never in Turn.events or a trace.
+                    if self._on_device_login is None:
+                        raise GaiacppError(
+                            "CLI sign-in needs a live on_device_login callback"
+                        )
+                    self._on_device_login(event)
+                    continue
                 if event.get("type") == "needs_confirmation":
                     self._answer(event)
                 yield event
@@ -393,6 +406,9 @@ class Session:
     def _answer(self, event: Dict[str, Any]) -> None:
         decision = DECISION_DENY
         confirm_id = str(event.get("confirm_id") or "")
+        if event.get("action") == "sign_in_cli" and self._on_device_login is None:
+            self.decide(confirm_id, DECISION_DENY)
+            return
         if self._on_confirmation is not None:
             try:
                 decision = self._on_confirmation(event)

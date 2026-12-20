@@ -228,6 +228,7 @@ var actionTitles = map[string]string{
 	"run_skill_tool":             "Run this installed skill's Python code with your account permissions?",
 	"capture_skill":              "Save this skill for future chats?",
 	"install_skill":              "Install this skill?",
+	"sign_in_cli":                "Sign in to GitHub CLI on this computer?",
 	"install_cli":                "Install this command line tool?",
 	"remove_skill":               "Remove this skill?",
 	"forget_everything":          "Erase all of GAIA's memory?",
