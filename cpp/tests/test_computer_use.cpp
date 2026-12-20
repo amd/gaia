@@ -847,6 +847,38 @@ TEST(ComputerUseAgentTest, NoSuccessOrRetryWhenClickOnlyReturnsAListing) {
     }
 }
 
+TEST(ComputerUseAgentTest, UncertainClickStopsInteractiveAndScheduledRequestsBeforeRetry) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:clock","results":[{"address":"Stopwatch [abcdef123456]","actions":["click"]}]})");
+    for (bool scheduled : {false, true}) {
+        for (bool disconnect : {false, true}) {
+            SCOPED_TRACE(::testing::Message() << "scheduled=" << scheduled << " disconnect=" << disconnect);
+            Rig rig(disconnect ? "disconnect-after-click" : "");
+            auto options = rig.options(false);
+            options.interactiveApps = true;
+            options.scheduledDesktop = scheduled;
+            GaiaAgent agent(rig.config(), options);
+            agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+                return ToolConfirmResult::ALLOW_ONCE;
+            });
+            const auto click = toolCall("pc_app", {{"operation", "click"}, {"app", "app:clock"},
+                                                   {"control", "Stopwatch [abcdef123456]"}});
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "app:clock"}}));
+            rig.mock.pushResponse(click);
+            rig.mock.pushResponse(click);
+            rig.mock.pushResponse(answer("Done."));
+            const auto result = agent.processQuery("Click the Stopwatch button in Clock once.");
+            const auto log = rig.starts();
+            EXPECT_EQ(rig.mock.receivedBodies().size(), 2u);
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_TRUE(contains(result.at("result").get<std::string>(), "without trying again"));
+            EXPECT_TRUE(contains(log, "\"operation\":\"click\""));
+            EXPECT_EQ(std::count(log.begin(), log.end(), '\n'), 3) << log;
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

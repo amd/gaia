@@ -2763,6 +2763,29 @@ TEST_F(GaiacppSidecar, AChatThatSaysItCantAnswerIsRefusedInServiceWords) {
     EXPECT_FALSE(fs::exists(target));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopLostClickReceiptFailsTheRunWithoutRepeatingIt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_COMPUTER", "disconnect-after-click"},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:clock","results":[{"address":"Stopwatch [abcdef123456]","actions":["click"]}]})"}
+    }));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    const auto click = nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:clock"},
+                                                  {"control", "Stopwatch [abcdef123456]"}});
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:clock"}}));
+    mock().pushResponse(click);
+    mock().pushResponse(click);
+    mock().pushResponse(answerReply("Done."));
+    Turn run(port_, queryBody("lost-desktop-receipt", "Click the Stopwatch button in Clock once.", flags));
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_TRUE(result->value("failed", false)) << run.describe();
+    EXPECT_NE(result->value("answer", "").find("without trying again"), std::string::npos) << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopKeepsPartialResultsButFailsAtTheStepLimit) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
                                          {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));

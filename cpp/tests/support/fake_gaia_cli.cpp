@@ -70,6 +70,9 @@ int main(int argc, char** argv) {
             }
             if (const auto log = env("FAKE_GAIA_LOG"); !log.empty())
                 std::ofstream(log, std::ios::app) << method << " " << message.at("params").dump() << "\n";
+            // The worker received the action but died before sending its receipt.
+            if (env("FAKE_GAIA_COMPUTER") == "disconnect-after-click" &&
+                message.at("params").value("operation", "") == "click") return 1;
             emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", page}});
             continue;
         }

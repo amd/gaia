@@ -983,8 +983,14 @@ void GaiaAgent::registerTools() {
                 return pipe->sendRequest("app.dispatch", params).at("result");
             } catch (const std::exception& e) {
                 pipe.reset();
-                return {{"status", "error"}, {"error", std::string("Desktop action outcome unknown. Check the app "
-                        "before continuing. Do not replay the action. ") + e.what()}};
+                // Losing the reply cannot tell us whether Windows received the input.
+                // Don't let error recovery start a new worker and issue it again.
+                const auto operation = args.value("operation", "");
+                const bool read = operation == "find" || operation == "controls";
+                return {{"status", "error"}, {"unconfirmed_change", !read},
+                        {"error", std::string(read ? "Desktop observation unavailable. " :
+                            "Desktop action outcome unknown. Check the app before continuing. Do not replay the action. ") +
+                            e.what()}};
             }
         };
         toolRegistry().registerTool(std::move(app));
@@ -2779,9 +2785,12 @@ bool GaiaAgent::readyToSummarize() const {
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
-    if (options_.scheduledDesktop) return {};
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true)
         return "I couldn't verify the change. I stopped without trying again. Check the app before continuing.";
+    if (options_.scheduledDesktop) {
+        if (desktopInputError(error)) return "I stopped because someone took control of the desktop.";
+        return {};
+    }
     if (error == kCalculatorCheckpointMismatch)
         return "Paused. I couldn't verify where the calculation left off, so I didn't click anything. "
                "Ask me to start the calculation over if you'd like to clear the display.";
