@@ -363,6 +363,14 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
         }
         const op = operationKey(args);
+        if (op === '_controls') {
+            const app = knownApp(args.app);
+            // Chrome and Settings have dedicated task summaries.
+            if (app && app !== 'Chrome' && app !== 'Settings') return {
+                label: ref('activity.desktopChecked', { app }),
+                activeLabel: ref('activity.desktop_controls.active'),
+            };
+        }
         if (op === '_find') {
             const app = knownApp(args.query);
             if (app) return {

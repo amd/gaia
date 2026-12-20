@@ -66,7 +66,7 @@ describe('desktop app activity', () => {
     it('describes actions and keeps private arguments out of the timeline', () => {
         expect(toolRowText({ ...step, active: true, narration: 'Running pc app' })).toBe('Inspecting controls');
         expect(stepsSummary([step, { ...step, id: 2, detail: 'operation: select, control: Timer [123abc]' }]))
-            .toBe('Inspected controls, selected item');
+            .toBe('Checked Clock, selected item');
         expect(toolRowText({ ...step, detail: '{"operation":"type","value":"personal"}' })).toBe('Used desktop apps');
         expect(toolRowText({ ...step, detail: '{' })).toBe('Used desktop apps');
     });

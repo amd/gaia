@@ -15,6 +15,17 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('summarizes a single read by app without repeating the private query', () => {
+    const row = { ...reads[0], detail: 'app: app:time, operation: controls, query: sensitive text' };
+    expect(stepsSummary([row])).toBe('Checked Clock');
+    render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Checked Clock')).toBeTruthy();
+    expect(screen.queryByText(/sensitive text/)).toBeNull();
+    expect(stepsSummary([{ ...row, success: false }])).not.toBe('Checked Clock');
+    expect(stepsSummary([{ ...row, detail: row.detail.replace('app:time', 'unknown') }]))
+        .toBe('Inspected controls');
+});
+
 it('names known app searches without claiming a match or echoing arbitrary queries', () => {
     const lookup = { ...reads[0], detail: 'operation: find, query: Notepad' };
     expect(desktopProgress([{ ...lookup, active: true }], false)?.label).toBe('Looking for Notepad');

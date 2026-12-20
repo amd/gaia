@@ -2958,8 +2958,10 @@ class ControlProvider(Provider):
                         "confirmed": True,
                         "changed": changed or [],
                         "detail": (
-                            "Clicked once. Check the changed controls against the request. "
-                            "If unclear, inspect controls once without a query. Do not click again."
+                            "Clicked once. Do not click again. To verify a named item, "
+                            "use controls with that exact label as query. Otherwise check "
+                            "the changed controls and inspect the window if unclear. "
+                            "Report only the requested outcome and any uncertainty."
                         ),
                     }
                 return {

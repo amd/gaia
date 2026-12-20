@@ -1451,7 +1451,8 @@ def test_icon_click_requires_a_stable_interactive_change(
     assert outcome["confirmed"] is confirmed
     if confirmed:
         assert outcome["changed"] == ["Menu"]
-        assert "without a query" in outcome["detail"]
+        assert "exact label as query" in outcome["detail"]
+        assert "Do not click again" in outcome["detail"]
     else:
         assert "changed" not in outcome
     provider._win.click.assert_called_once()
