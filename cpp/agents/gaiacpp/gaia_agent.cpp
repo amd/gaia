@@ -702,7 +702,7 @@ bool panGridKeepingDates(const std::string& request) {
     if (!std::regex_search(text, movement, pan) || !std::regex_search(text, preserve)) return false;
     // A trailing request for a concise range limits the answer. Keep
     // "just tell me how to move" and explicit no-click requests read-only.
-    static const std::regex report(R"(\b(?:just|only) (?:tell|show) me (?:the )?(?:new |visible )?(?:departure |return |date )?(?:range|dates)\b)");
+    static const std::regex report(R"(\b(?:just|only) (?:tell|show) me (?:the )?(?:new |visible )?(?:departure (?:and return )?|return (?:and departure )?|date )?(?:ranges?|dates)\b)");
     const auto instruction = movement.prefix().str() + movement.str() +
                              std::regex_replace(movement.suffix().str(), report, " ");
     return !std::regex_search(std::regex_replace(instruction, preserve, " "), forbid);
