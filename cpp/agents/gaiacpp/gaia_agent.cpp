@@ -2719,6 +2719,7 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
     static const std::regex mixed(
+        R"([/\\:\n]|\.\w|\b(gaia|file|folder|browser|web|website|page|url|code|script|skill|download|email|send|save|edit|delete|create|type|compare|research)\b)");
     if (request.size() > 180) return false;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");
