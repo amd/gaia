@@ -11,7 +11,9 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -418,7 +420,31 @@ def export_source(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
-def model_server(tmp_path_factory, export_source):
+def download_server():
+    hits = []
+    payload = b"GAIA\x00\xff\r\n"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/source.bin", hits, payload
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@pytest.fixture(scope="module")
+def model_server(tmp_path_factory, export_source, download_server):
     folder = tmp_path_factory.mktemp("model-server")
     script, port_file = folder / "script.json", folder / "port.txt"
     export = {
@@ -432,7 +458,18 @@ def model_server(tmp_path_factory, export_source):
         "then": "Export checked.",
         "echo_results": True,
     }
-    script.write_text(json.dumps([*_SCRIPT, export]), encoding="utf-8")
+    download = {
+        "when": "download the sample binary",
+        "tool_calls": [
+            {
+                "name": "download_file",
+                "arguments": {"url": download_server[0], "path": "sample.bin"},
+            },
+        ],
+        "then": "Download checked.",
+        "echo_results": True,
+    }
+    script.write_text(json.dumps([*_SCRIPT, export, download]), encoding="utf-8")
     with open(folder / "stderr.txt", "wb") as stderr:
         proc = subprocess.Popen(
             [
@@ -656,6 +693,39 @@ def test_native_transcript_export_checks_approval_and_media_setting(pc, decision
             }
             & agent.get_tools_info().keys()
         )
+
+
+@pytest.mark.parametrize("decision", ["deny", "allow"])
+def test_native_file_download_checks_approval_before_network(
+    pc, download_server, decision
+):
+    work, common = pc
+    url, hits, payload = download_server
+    initial = len(hits)
+    out = work / "sample.bin"
+    with Session(**common) as agent:
+        assert "download_file" not in agent.get_tools_info()
+
+    common["env"]["GAIA_WEB_ALLOWED_HOSTS"] = "127.0.0.1"
+    common["args"] = ["--full-access", "--no-memory", "--no-skills"]
+    asked = []
+
+    def approve(event):
+        asked.append(event)
+        return decision
+
+    with Session(on_confirmation=approve, **common) as agent:
+        assert "download_file" in agent.get_tools_info()
+        turn = agent.ask("download the sample binary", timeout=60)
+    assert len(asked) == 1, turn.answer
+    assert asked[0]["action"] == "download_file"
+    assert url in asked[0]["summary"] and "sample.bin" in asked[0]["summary"]
+    if decision == "deny":
+        assert len(hits) == initial
+        assert not out.exists()
+    else:
+        assert hits[initial:] == ["/source.bin"], turn.answer
+        assert out.read_bytes() == payload
 
 
 def test_native_recording_download_needs_fresh_approval_even_with_full_access(pc):

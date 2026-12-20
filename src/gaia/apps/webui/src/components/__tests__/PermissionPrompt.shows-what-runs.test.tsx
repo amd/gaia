@@ -50,6 +50,17 @@ afterEach(() => {
 });
 
 describe('a permission card shows what will run', () => {
+    it('shows the download URL and the exact destination together', () => {
+        const card = show({
+            tool: 'download_file',
+            toolArgs: { url: 'https://example.org/report.csv', path: '/reports/new\u200B.csv' },
+        });
+        const detail = card.querySelector('.perm-card-detail code');
+        expect(detail).toHaveTextContent('https://example.org/report.csv');
+        expect(detail).toHaveTextContent('/reports/new[U+200B].csv');
+        expect(screen.getByTestId('perm-hidden-note')).toBeInTheDocument();
+    });
+
     it('names the source and replacement when exporting an indexed document', () => {
         const card = show({
             tool: 'write_file',

@@ -170,6 +170,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return "Sign in to GitHub CLI on this PC with repository and organization read access? "
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
+    if (tool == "download_file")
+        return "Download " + one("url") + " to a new file at " + one("path") +
+               "? Only save files from sources you trust.";
     if (tool == "file_write") {
         if (args.contains("from_document")) {
             return "Save all indexed text from " + one("from_document") + " to " + one("path") +
@@ -370,6 +373,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
     if (tool == "get_shell_state") return "Checking the shell session";
     if (tool == "reset_shell_session") return "Resetting the shell session";
+    if (tool == "download_file") return "Downloading " + argOf(args, "url");
     if (tool == "web_fetch") return "Reading " + argOf(args, "url");
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";

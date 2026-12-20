@@ -126,12 +126,21 @@ schema, permission check or result format.
 | Browse folders and find files or matching text | `list_files`, `file_search` | Use `recent_days` for recent files. Use `details` for direct file sizes and extension counts. For trees, use `tree`, `max_depth` (1–32, default 3), `dirs_only`, `show_sizes` and filename globs `include_pattern` or `exclude_pattern`. Trees skip hidden entries, common generated folders and links. Narrow the folder if the scan exceeds 4,096 entries. |
 | Inspect files | `file_read` | Set `metadata` for timestamps, size, MIME type and a text preview where available. CSV and TSV counts exclude the header. Above 8 MiB, inspection samples the first 8,192 bytes and omits full counts. Read normally before editing. |
 | Run shell commands or Python scripts | `bash_execute` | The host needs the requested interpreter. Shell approval and workspace restrictions apply. |
-| Search the web or read a page | `web_search`, `web_fetch` | Reading a page does not save a binary download. |
+| Search the web or read a page | `web_search`, `web_fetch` | Use `download_file` to save the original bytes in an interactive chat. |
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
 | Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Use the CLI option `--watch DIR` or SDK `watch_directories` to refresh folders before each turn. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or short section replacement for approval. The complete edit must fit on the review card. |
+
+For a direct HTTP or HTTPS download, pass `url` and a new local `path` to
+`download_file`. You can also use `save_to` (default `~/Downloads`) and an
+optional `filename`. GAIA derives an omitted name from the original URL
+before asking for approval. A redirect or server-provided filename cannot
+change the approved destination. Each download needs fresh approval and
+web access. GAIA accepts complete responses up to 100 MiB, checks every
+redirect and refuses to overwrite files. The destination filesystem needs
+hard-link support to publish the new file safely.
 
 To index only the files directly inside a folder, pass `recursive=false`
 to `index_document`. The default includes subfolders. This controls which

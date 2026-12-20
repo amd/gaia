@@ -132,6 +132,52 @@ json fetch(const std::string& url) {
 
 // ---- URL case -------------------------------------------------------------
 
+TEST(WebDownload, PreservesBytesAndChecksEveryRedirectAndFinalDestination) {
+    namespace fs = std::filesystem;
+    AllowPrivateFetch allow;
+    LocalServer page;
+    const std::string data("A\0B\xff", 4);
+    page.srv.Get("/data", [&](const httplib::Request&, httplib::Response& res) {
+        res.set_header("Content-Disposition", "attachment; filename=other.exe");
+        res.set_content(data, "application/octet-stream");
+    });
+    page.srv.Get("/start", [](const httplib::Request&, httplib::Response& res) { res.set_redirect("/data"); });
+    page.srv.Get("/blocked", [](const httplib::Request&, httplib::Response& res) {
+        res.set_redirect("http://127.0.0.1:22/data");
+    });
+    page.srv.Get("/partial", [](const httplib::Request&, httplib::Response& res) {
+        res.status = 206;
+        res.set_content("partial", "text/plain");
+    });
+    page.start();
+    const auto dir = fs::canonical(fs::temp_directory_path()) / ("gaia-download-" + std::to_string(page.port));
+    const auto target = dir / "file.bin";
+    ASSERT_TRUE(fs::create_directory(dir));
+    ToolRegistry reg;
+    int checks = 0;
+    reg.registerTool(WebTools::downloadFile([&](const std::string&) {
+        ++checks;
+        return std::string();
+    }));
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto get = [&](const std::string& route) {
+        return reg.executeTool("download_file", {{"url", "http" + page.at(route)}, {"path", target.u8string()}});
+    };
+    EXPECT_TRUE(get("/blocked").contains("error"));
+    EXPECT_TRUE(get("/partial").contains("error"));
+    EXPECT_FALSE(fs::exists(target));
+    checks = 0;
+    const auto result = get("/start");
+    EXPECT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(checks, 2);
+    std::ifstream in(target, std::ios::binary);
+    EXPECT_EQ(std::string(std::istreambuf_iterator<char>(in), {}), data);
+    in.close();
+    EXPECT_FALSE(fs::exists(dir / "other.exe"));
+    EXPECT_EQ(std::distance(fs::directory_iterator(dir), fs::directory_iterator()), 1);
+    fs::remove_all(dir);
+}
+
 TEST(WebFetchUrlCase, ALowerCaseSchemeIsFetched) {
     LocalServer page;
     page.srv.Get("/p", [](const httplib::Request&, httplib::Response& res) { res.set_content("hello page", "text/plain"); });

@@ -924,6 +924,16 @@ void GaiaAgent::registerTools() {
     installEgressGate(ws ? std::make_shared<const Workspace>(ws->roots()) : nullptr);
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
+    if (options_.desktop && options_.webTools && !options_.webOff && !options_.unattended) {
+        toolRegistry().registerTool(WebTools::downloadFile([this, ws](const std::string& path) -> std::string {
+            if ((unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()) ||
+                toolRegistry().isWithheld("download_file") || !toolRegistry().isEnabled("download_file"))
+                return "Downloads require an interactive chat with web access enabled.";
+            if (!ws) return {};
+            if (const auto why = ws->checkPath(path); !why.empty()) return why;
+            return ws->sharedFileRefusal(path);
+        }));
+    }
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
     if (browserPaneReachable()) {
         browserPane_ = std::make_shared<BrowserPaneSession>(
@@ -1119,7 +1129,7 @@ void GaiaAgent::registerTools() {
                                  "result another way."}};
         }
         // Refused before any card, in every mode: no approval lifts these.
-        if ((tool.name == "file_write" || tool.name == "file_edit") && args.is_object() && args.contains("path") &&
+        if ((tool.name == "file_write" || tool.name == "file_edit" || tool.name == "download_file") && args.is_object() && args.contains("path") &&
             args["path"].is_string()) {
             const std::string blocked = protectedWriteReason(args["path"].get<std::string>());
             if (!blocked.empty()) return json{{"status", "error"}, {"error", blocked}, {"executed", false}};
@@ -1395,7 +1405,7 @@ void GaiaAgent::registerTools() {
                           beside + ".";
                 }
             }
-            if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit")) {
+            if (why.empty() && (tool.name == "file_write" || tool.name == "file_edit" || tool.name == "download_file")) {
                 why = ws->sharedFileRefusal(args["path"].get<std::string>());
             }
             // Whole words: a folder named locked_config is not the user acknowledging a lock.
@@ -1556,7 +1566,7 @@ void GaiaAgent::registerTools() {
             "search_skill_hub", "install_skill", "capture_skill", "remove_skill", "run_skill_tool",
             "search_tools", "call_tool", "list_skills", "skill_status", "load_skill", "unload_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
-            "get_current_time", "web_search", "web_fetch",
+            "get_current_time", "web_search", "web_fetch", "download_file",
             "index_document", "query_documents", "list_indexed_documents",
             "index_codebase", "search_code", "get_index_status", "clear_code_index", "analyze_image",
             "env_inspect", "get_shell_state", "reset_shell_session", "wait_for_condition",
@@ -1902,7 +1912,10 @@ Answer any question about your provider, model, or whether you are local or clou
 1. Look before you answer. If the request names files or a folder, list and read them first. Never say a file or fact does not exist without checking.)" + fileToolsOverShell +
            (tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")
                 ? std::string(" If the request gives a web link, open it with web_fetch first: don't search for it on "
-                              "disk or fetch it with curl or another shell command.")
+                              "disk or fetch it with curl or another shell command.") +
+                  (tools().hasTool("download_file") && tools().isEnabled("download_file")
+                       ? " For a request to save a direct file link, use download_file instead of web_fetch."
+                       : "")
                 : std::string()) +
            R"(
 2. Use tools to do the work, not to describe it. A request to create, fix, convert or save a file is done only when the file exists on disk; write it with file_write or a program, then confirm it is there. Writing for the user to read (a story, poem, essay, letter or explanation) goes in your reply, not in a file, unless they ask for a file or name a place to save it.
@@ -2028,6 +2041,9 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     };
+    if (tool.name == "download_file" && (options_.webOff || (unattendedCheck_ && unattendedCheck_()) ||
+        (options_.internetOff && options_.internetOff->load())))
+        return refuse("Downloads require an interactive chat with web access enabled.");
     if (tool.name == "transcribe_media" && needsPersonToApprove(tool.name, args) &&
         (!options_.desktop || options_.unattended || options_.webOff ||
          (unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load())))
@@ -4485,7 +4501,7 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
     static const std::regex fetchCommand(R"(https?://|\b(?:curl|wget|invoke-webrequest|invoke-restmethod)\b)",
                                          std::regex::icase);
     auto isLookup = [](const CallSeen& c) {
-        if (c.name == "web_search" || c.name == "web_fetch" || c.name == "open_url" ||
+        if (c.name == "web_search" || c.name == "web_fetch" || c.name == "download_file" || c.name == "open_url" ||
             c.name.rfind("browser", 0) == 0 || c.name.find("mcp") != std::string::npos ||
             c.name.find("__") != std::string::npos) {
             return true;

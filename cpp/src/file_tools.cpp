@@ -33,6 +33,7 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "gaia/secure_random.h"
 #include "text_util.h"
 #include "utf8_encode.h"
 
@@ -627,6 +628,34 @@ FileChangeScope::FileChangeScope(Capture capture) : capture_(std::move(capture))
 }
 
 FileChangeScope::~FileChangeScope() { t_capture = previous_; }
+
+void FileChangeScope::saveDownload(const std::string& path, const std::string& bytes) {
+    const auto target = fs::u8path(path);
+    fs::create_directories(target.parent_path());
+    const auto temp = target.parent_path() / (".gaia-download-" + secureRandomHex(32));
+#ifdef _WIN32
+    auto* out = _wfopen(temp.c_str(), L"wbx");
+#else
+    auto* out = std::fopen(temp.c_str(), "wbx");
+#endif
+    if (!out) throw std::runtime_error("Cannot create a temporary download beside " + path);
+    const auto n = std::fwrite(bytes.data(), 1, bytes.size(), out);
+    const auto closed = std::fclose(out);
+    Rollback rollback;
+    try {
+        if (n != bytes.size() || closed != 0) throw std::runtime_error("Cannot finish writing the download");
+        if (t_capture) rollback = (*t_capture)(path, bytes, "download_file");
+        // A destination created while the transfer was running wins, including a dangling symlink.
+        fs::create_hard_link(temp, target);
+    } catch (...) {
+        std::error_code ec;
+        fs::remove(temp, ec);
+        if (rollback) rollback();
+        throw;
+    }
+    fs::remove(temp);
+}
+
 
 WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
     : release_(std::move(release)), previous_(t_folderRelease) {

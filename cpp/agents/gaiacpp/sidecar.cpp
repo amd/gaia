@@ -426,7 +426,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"analyze_data_file", "file_io"}, {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"list_files", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
-        {"web_fetch", "browser"}, {"web_search", "browser"},
+        {"download_file", "browser"}, {"web_fetch", "browser"}, {"web_search", "browser"},
         {"browser_login", "browser"}, {"browser_sessions", "browser"},
         {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
         {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
@@ -1400,7 +1400,7 @@ private:
         }
         const bool exportText = tool == "file_write" && args.contains("from_document");
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || standalone || isDesktopTool(tool) || exportText
+                                    : pathAccess || standalone || isDesktopTool(tool) || exportText || tool == "download_file"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
@@ -1428,7 +1428,7 @@ private:
         const std::string runsIn = s.shell && !s.shell->cwd().empty() ? s.shell->cwd() : s.workingDirectory;
         if (!runsIn.empty()) ev["prompt_context"] = {{"working_directory", runsIn}};
         if (!unchecked.empty()) ev["prompt_context"]["risk_note"] = visible(unchecked, Shown::Line);
-        if (tool == "web_fetch") {
+        if (tool == "web_fetch" || tool == "download_file") {
             const std::string note = forwardingNote(args.value("url", ""));
             if (!note.empty()) ev["prompt_context"]["risk_note"] = note;
         }
@@ -1864,6 +1864,7 @@ private:
         if (action == "file_edit") return "Editing file";
         if (action == "bash_execute") return "Running a shell command";
         if (action == "wait_for_condition") return "Waiting for a condition";
+        if (action == "download_file") return "Downloading file";
         if (action == "web_fetch") return "Reading web page";
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
@@ -2435,7 +2436,7 @@ private:
                     ensureAgent(*s, server, run->canAsk);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
-                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});
+                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file"});
                         if ((s->noSkills || opts_.noSkills) &&
                             (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                             withheld.insert(withheld.end(), {"list_skills", "skill_status", "load_skill", "unload_skill"});

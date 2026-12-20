@@ -199,6 +199,8 @@ public:
     // Discard the proposed change if the filesystem rejects the write.
     using Rollback = std::function<void()>;
     using Capture = std::function<Rollback(const std::string&, const std::string&, const char*)>;
+    /// Publish a complete download without replacing any existing file. Records undo if enabled.
+    static void saveDownload(const std::string& path, const std::string& bytes);
     explicit FileChangeScope(Capture capture);
     ~FileChangeScope();
     FileChangeScope(const FileChangeScope&) = delete;

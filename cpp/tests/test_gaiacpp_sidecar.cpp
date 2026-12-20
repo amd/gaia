@@ -1999,6 +1999,28 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
     }
 }
 
+TEST_F(GaiacppSidecar, DownloadFileCardBindsSourceAndDestinationAndDenialWritesNothing) {
+    const auto dest = work_ / "order.csv";
+    const std::string url = "https://example.org/exports/sales.csv";
+    mock().pushResponse(toolReply("download_file", {{"url", url}, {"path", dest.u8string()}}));
+    mock().pushResponse(answerReply("Cancelled."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    Turn turn(port_, queryBody("fetch1", "download the sales file",
+                               {{"session_id", "chat-fetch"}, {"allowed_paths", folders}, {"workspace_folders", folders}}));
+    auto card = turn.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << turn.describe();
+    EXPECT_EQ(card->value("action", ""), "download_file");
+    EXPECT_TRUE(card->value("needs_person", false));
+    EXPECT_FALSE(card->contains("always_scope"));
+    EXPECT_NE(card->value("summary", "").find(url), std::string::npos);
+    EXPECT_NE(card->value("summary", "").find("order.csv"), std::string::npos);
+    auto deny = decide("fetch1", "deny", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(deny && deny->status == 200);
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    EXPECT_FALSE(fs::exists(dest));
+}
+
 TEST_F(GaiacppSidecar, AttachedDocumentExportNamesBothPathsDespiteWorkspaceAccess) {
     const auto source = work_ / "ledger.txt", dest = work_ / "export.md";
     std::ofstream(source) << "PRIVATE_REPORT_TEXT";

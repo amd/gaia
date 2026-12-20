@@ -4036,6 +4036,52 @@ struct AllowPrivateFetch {
 };
 }  // namespace
 
+TEST(GaiaAgentTest, DownloadFileRequiresApprovalAndRespectsWorkspaceAndInternet) {
+    Workdir w;
+    Workdir outside;
+    bench::MockLlmServer mock;
+    LongPageServer page;
+    AllowPrivateFetch allow;
+    auto o = optionsFor(w);
+    o.webTools = o.desktop = true;
+    o.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), o);
+    auto& reg = agent.toolRegistry();
+    ASSERT_TRUE(reg.hasTool("download_file"));
+    const auto target = w.path / "out" / "rfc9110.txt";
+    const json args = {{"url", page.url() + "?id=42"}, {"save_to", (w.path / "out").u8string()}};
+    int asked = 0;
+    reg.setConfirmCallback([&](const std::string& name, const json& card) {
+        EXPECT_EQ(name, "download_file");
+        EXPECT_EQ(card["path"], target.u8string());
+        EXPECT_EQ(card["url"], args["url"]);
+        ++asked;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    auto download = [&](const json& data) { return reg.executeTool("download_file", data); };
+    EXPECT_TRUE(download({{"url", page.url()}, {"path", (outside.path / "x.txt").u8string()}}).contains("error"));
+    EXPECT_TRUE(download({{"url", page.url()}, {"path", (w.path / ".env").u8string()}}).contains("error"));
+    EXPECT_TRUE(download({{"url", page.url()}, {"filename", "../other"}}).contains("error"));
+    EXPECT_TRUE(download({{"url", page.url()}, {"path", target.u8string()}, {"filename", "other"}}).contains("error"));
+    o.internetOff->store(true);
+    EXPECT_TRUE(download(args).contains("error"));
+    o.internetOff->store(false);
+    agent.setUnattendedCheck([] { return true; });
+    EXPECT_TRUE(download(args).contains("error"));
+    agent.setUnattendedCheck([] { return false; });
+    EXPECT_EQ(asked, 0);
+    EXPECT_EQ(page.hits.load(), 0);
+    const auto saved = download(args);
+    ASSERT_EQ(saved.value("status", ""), "success") << saved.dump();
+    EXPECT_EQ(saved["size"], page.body.size());
+    EXPECT_EQ(asked, 1);
+    EXPECT_EQ(page.hits.load(), 1);
+    EXPECT_EQ(fs::file_size(target), page.body.size());
+    EXPECT_TRUE(download(args).contains("error"));
+    EXPECT_EQ(page.hits.load(), 1);
+    EXPECT_EQ(asked, 1);
+}
+
 TEST(GaiaAgentTest, AnyPartOfALongPageIsReachableWithoutFetchingItAgain) {
     Workdir w;
     bench::MockLlmServer mock;

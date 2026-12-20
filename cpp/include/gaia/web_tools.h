@@ -85,6 +85,9 @@ public:
     /// The agent refuses it beforehand when the internet is off.
     static ToolInfo webFetch(std::shared_ptr<WebPageCache> cache = nullptr);
 
+    /// Save a direct HTTP(S) response to a new local file after approval.
+    static ToolInfo downloadFile(std::function<std::string(const std::string&)> checkDestination);
+
     /// The address of another site that `url` passes on in its path or query, as
     /// a reader, proxy or metadata service takes one: a URL with any scheme, a
     /// scheme-relative `//host`, an IP literal, a host with a port or user name,
