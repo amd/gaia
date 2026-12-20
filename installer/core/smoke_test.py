@@ -99,6 +99,53 @@ if not sys.platform.startswith("linux"):
     assert kokoro_tts.sd is not None, kokoro_tts._SD_IMPORT_ERROR
 """
 
+#: Drive the same dispatch code as the private gaiacpp pipe. Bind only
+#: in-memory providers, even if the surrounding build has real app access.
+COMPUTER_DISPATCH_CHECK = """
+import os
+os.environ["GAIA_COMPUTER_BACKEND"] = "sim"
+from gaia.computer.app_worker import AppSession
+from gaia.computer.engine import Computer
+from gaia.computer.errors import Refused
+from gaia.computer.gate import Gate, PersonApproval
+from gaia.computer.model import Level
+from gaia.computer.providers.sim import sim_providers
+
+approval = PersonApproval("isolated installer check")
+gate = Gate()
+gate.set_level(Level.APPS, approval, keep=False)
+pc = Computer(sim_providers(), gate=gate)
+session = AppSession(pc)
+
+def call(operation, **args):
+    try:
+        return session.dispatch(
+            dict(operation=operation, app="app:settings", **args), approval
+        )
+    finally:
+        assert not gate.granted(), "desktop grant survived dispatch"
+
+try:
+    found = call("find", query="settings")
+    assert found["results"][0]["address"] == "app:settings"
+    launched = call("launch")
+    assert launched["confirmed"]
+    first = call("controls", query="night light")["results"][0]
+    assert first["properties"]["value"] == "off"
+    changed = call("toggle", control=first["address"])
+    assert changed["confirmed"]
+    try:
+        call("toggle", control=first["address"])
+    except Refused as exc:
+        assert "Find the app's controls again" in str(exc), exc
+    else:
+        raise AssertionError("desktop worker accepted a stale toggle")
+    fresh = call("controls", query="night light")["results"][0]
+    assert fresh["properties"]["value"] == "on"
+finally:
+    pc.close()
+"""
+
 #: Run by the frozen gaia on Windows: computer use's UI Automation wrappers load
 #: from the bundle, since a frozen app cannot generate them.
 COMPUTER_COM_CHECK = """
@@ -107,6 +154,12 @@ from gaia.computer.app_worker import AppSession
 from gaia.computer.factory import build
 from gaia.computer.gate import Gate
 from gaia.computer.providers.windows.controls import ControlProvider
+from gaia.computer.providers.windows.pointer import _pointer_image
+import win32api, win32con, win32gui
+idle = _pointer_image(144, 624, None)
+click = _pointer_image(144, 624, 0.5)
+assert idle.getbbox() and click.size == idle.size
+assert idle.tobytes() != click.tobytes(), "missing desktop click animation"
 module = comtypes.client.GetModule("UIAutomationCore.dll")
 assert module.__name__ == "comtypes.gen.UIAutomationClient", module.__name__
 accessibility = comtypes.client.GetModule("oleacc.dll")
@@ -461,12 +514,20 @@ class Smoke:
             result.stderr[-1500:],
         )
 
+    def computer_dispatch(self) -> None:
+        result = self.run("-c", COMPUTER_DISPATCH_CHECK)
+        self.check(
+            "desktop app discovery, action and verification on the simulated PC",
+            result.returncode == 0,
+            result.stderr[-1500:],
+        )
+
     def computer_com(self) -> None:
         if sys.platform != "win32":
             return
         result = self.run("-c", COMPUTER_COM_CHECK)
         self.check(
-            "computer use's UI Automation wrappers are bundled",
+            "computer use's UI Automation wrappers and pointer are bundled",
             result.returncode == 0,
             result.stderr[-1500:],
         )
@@ -661,6 +722,7 @@ def main(argv=None) -> int:
         smoke.relaunch_forms()
         smoke.mcp_servers()
         smoke.talk_audio()
+        smoke.computer_dispatch()
         smoke.computer_com()
         smoke.init_check()
         # The backend starts a daemon, which the daemon checks then stop.

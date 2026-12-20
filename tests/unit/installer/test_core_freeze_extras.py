@@ -405,3 +405,15 @@ def test_smoke_checks_computer_use_without_changing_the_saved_level():
         assert "gaia.computer.app_worker" in smoke.BUNDLED_MODULES
         assert "gaia.computer.providers.windows.managed_site" in smoke.BUNDLED_MODULES
         assert "gaia.computer.providers.windows" in smoke.BUNDLED_MODULES
+
+
+def test_desktop_smoke_uses_only_a_simulated_pc(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "windows")
+    monkeypatch.setenv("GAIA_COMPUTER_SIM_STATE", str(tmp_path / "state.json"))
+    check = smoke.Smoke(Path(sys.executable), tmp_path)
+    check.env["PYTHONPATH"] = str(REPO / "src")
+    assert "GAIA_COMPUTER_SIM_STATE" not in check.env
+    check.computer_dispatch()
+    assert not check.failures
+    assert not (tmp_path / "state.json").exists()
+    assert os.environ["GAIA_COMPUTER_BACKEND"] == "windows"
