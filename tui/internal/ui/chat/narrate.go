@@ -319,6 +319,18 @@ func derivePhrase(tool string) toolPhrase {
 // much of it, and how long it took. One line, always — the transcript's render
 // card is where a full result goes.
 func toolResultDetail(e event.CanonicalToolResultEvent) string {
+	// Native skill and discovery previews can include entire instructions,
+	// local installation paths and tool schemas. Keep those in the trace.
+	if (e.Tool == "load_skill" || e.Tool == "search_tools") && toolResultSucceeded(e.Data) {
+		data := decodeObject(e.Data)
+		if (e.Tool == "load_skill" && data["instructions"] != nil) ||
+			(e.Tool == "search_tools" && data["docs"] != nil) {
+			if tier := clean(stringOf(data["security_tier"])); tier != "" {
+				return tier + " tier"
+			}
+			return ""
+		}
+	}
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["confirmed"] == true && data["applied"] == false && data["selected"] != nil {

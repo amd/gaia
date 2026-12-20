@@ -26,6 +26,8 @@ func computerApp(id string) string {
 	switch strings.TrimPrefix(strings.ToLower(strings.TrimSpace(id)), "app:") {
 	case "chrome", "managedchrome", "managed chrome":
 		return "Chrome"
+	case "settings", "systemsettings":
+		return "Settings"
 	case "notepad":
 		return "Notepad"
 	case "calculator":

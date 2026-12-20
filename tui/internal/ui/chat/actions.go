@@ -142,7 +142,9 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Click Calculator buttons and check the display"
 	case "open", "launch":
 		info.Derived = "Open desktop app"
-		if argValue(args, "query") == "Google Flights" {
+		if name := computerApp(argValue(args, "query")); name != "" {
+			info.Derived = "Open " + name
+		} else if argValue(args, "query") == "Google Flights" {
 			info.Derived = "Open Google Flights"
 		}
 	case "type":

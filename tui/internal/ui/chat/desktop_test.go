@@ -58,6 +58,29 @@ func TestDesktopFlightProgress(t *testing.T) {
 	}
 }
 
+func TestDesktopPreparationDetails(t *testing.T) {
+	for tool, payload := range map[string]string{
+		"load_skill":   `{"instructions":"private","directory":"private"}`,
+		"search_tools": `{"docs":"private"}`,
+	} {
+		e := event.CanonicalToolResultEvent{Tool: tool, Data: json.RawMessage(payload), Preview: "private"}
+		if got := toolResultDetail(e); got != "" {
+			t.Errorf("%s exposed %q", tool, got)
+		}
+		e.Data = json.RawMessage(`{"success":false,"error":"missing"}`)
+		e.Preview = "missing"
+		if !strings.Contains(toolResultDetail(e), "missing") {
+			t.Errorf("%s lost error", tool)
+		}
+	}
+	for query, want := range map[string]string{"Settings": "Open Settings", "private": "Open desktop app"} {
+		args, _ := json.Marshal(map[string]string{"operation": "open", "query": query})
+		if got := desktopCall(args).Derived; got != want {
+			t.Errorf("got %s, want %s", got, want)
+		}
+	}
+}
+
 func TestDesktopWorkLog(t *testing.T) {
 	item := func(op, app string) ActivityItem {
 		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "control": "private [1234]", "value": "private", "description": "private"})
@@ -67,6 +90,10 @@ func TestDesktopWorkLog(t *testing.T) {
 			t.Fatalf("inconsistent narration: %q vs %q", content, call.Derived)
 		}
 		return ActivityItem{Kind: "tool", Tool: "pc_app", Content: content, Call: call, Done: true}
+	}
+	settings := []ActivityItem{item("controls", "Settings"), item("controls", "app:settings"), item("toggle", "Settings"), item("controls", "Settings")}
+	if entries := buildEntries(settings, false, true); len(entries) != 3 || len(entries[0].items) != 2 || entries[0].text != "Read Settings" || entries[1].text != "Toggle control in Settings" {
+		t.Fatalf("Settings reads should group around the change: %+v", entries)
 	}
 	read := item("controls", "app:managedchrome")
 	listing := read
