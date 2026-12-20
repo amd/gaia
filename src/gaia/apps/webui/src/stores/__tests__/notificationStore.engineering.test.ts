@@ -8,7 +8,7 @@ import type { GaiaNotification } from '../../types/agent';
 
 vi.mock('../../services/api');
 
-const tools = ['create_table', 'insert_data', 'query_data', 'list_tables', 'drop_table', 'capture_skill', 'install_skill', 'remove_skill', 'share_engineering_context', 'append_engineering_context', 'approve_engineering_code', 'start_gaia_fix', 'open_engineering_app', 'revoke_engineering_context', 'list_connected_mailboxes', 'check_mailbox_access', 'list_inbox', 'search_email', 'read_email', 'get_thread', 'list_mail_folders', 'list_waiting_on_you', 'read_clipboard', 'write_clipboard', 'list_windows', 'notify_desktop'];
+const tools = ['run_skill_tool', 'create_table', 'insert_data', 'query_data', 'list_tables', 'drop_table', 'capture_skill', 'install_skill', 'remove_skill', 'share_engineering_context', 'append_engineering_context', 'approve_engineering_code', 'start_gaia_fix', 'open_engineering_app', 'revoke_engineering_context', 'list_connected_mailboxes', 'check_mailbox_access', 'list_inbox', 'search_email', 'read_email', 'get_thread', 'list_mail_folders', 'list_waiting_on_you', 'read_clipboard', 'write_clipboard', 'list_windows', 'notify_desktop'];
 function notification(tool: string, sessionId?: string): GaiaNotification {
     return { id: 'decision', type: 'permission_request', agentId: 'session-1', sessionId, agentName: 'GAIA', title: 'Approve?', message: 'Selected scope', timestamp: 1, read: false, dismissed: false, priority: 'high', tool, confirmId: 'c-1', alwaysScope: tool };
 }

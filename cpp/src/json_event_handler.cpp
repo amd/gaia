@@ -594,6 +594,24 @@ void JsonEventOutputHandler::prettyPrintJson(const json& data,
             json shown = data;
             const std::string dumped = dumps(data);
             if (dumped.size() > kMaxEventData) shown = {{"truncated", true}, {"text", clip(dumped, kMaxEventData)}};
+            // Only the same data-only skill cards as the Agent UI's render map.
+            // Never let an arbitrary package nominate a media file to open.
+            if (currentTool_ == "run_skill_tool" && shown.is_object() && shown.value("status", "") == "success") {
+                const auto name = shown.value("skill_tool", "");
+                const bool calculator = name == "calculators/show_tip_calculator" ||
+                                        name == "calculators/show_loan_calculator";
+                const bool guide = name == "guides/show_recipe" || name == "guides/show_workout" ||
+                                   name == "guides/show_how_to" || name == "guides/show_checklist" ||
+                                   name == "guides/show_itinerary";
+                const auto& result = shown["result"];
+                if ((calculator || guide) && result.is_object() && result.contains("ok") && result["ok"] == true &&
+                    result.contains("data") && result["data"].is_object() && result["data"].contains("kind") &&
+                    result["data"]["kind"] == (calculator ? "calculator" : "guide")) {
+                    emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", result["data"]},
+                          {"render", result["data"]["kind"]}, {"preview", toolResultPreview(currentTool_, data)}});
+                    return;
+                }
+            }
             emit({{"type", "tool_result"}, {"tool", currentTool_}, {"data", shown},
                   {"preview", toolResultPreview(currentTool_, data)}});
         }

@@ -247,6 +247,7 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
     || tool === 'query_data'
     || tool === 'list_tables'
     || tool === 'drop_table'
+    || tool === 'run_skill_tool'
     || tool === 'capture_skill'
     || tool === 'install_skill'
     || tool === 'remove_skill'

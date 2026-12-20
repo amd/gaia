@@ -728,6 +728,19 @@ def test_index_document_path_arg_is_mapped_to_file_path():
     )
 
 
+@pytest.mark.parametrize("kind", ["calculator", "guide"])
+def test_skill_tool_result_reaches_the_chat_as_a_card(kind):
+    data = {"kind": kind, "title": "Sample"}
+    handler = _relay(
+        {"type": "tool_call", "tool": "run_skill_tool", "args": {}},
+        {"type": "tool_result", "tool": "run_skill_tool", "render": kind, "data": data},
+    )
+    result = handler.events[-1]
+    assert result["tool"] == "run_skill_tool"
+    assert result["render"] == kind
+    assert result["data"] == data
+
+
 def test_relayed_generate_image_produces_inline_media_card_and_output(
     tmp_path, monkeypatch
 ):

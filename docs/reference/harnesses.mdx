@@ -130,7 +130,7 @@ schema, permission check or result format.
 | Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Folder watches, retrieval evaluation and complete document exports need separate validation. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
-| Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills with approval. Direct lesson authoring still needs migration. |
+| Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. Direct lesson authoring still needs migration. |
 
 Browser login and session management, interactive questions, bookmarks,
 CLI sign-in and timers also need workflow tests before migrating scripts
@@ -145,12 +145,35 @@ deletes the installed files. Unpin a session skill before removing it.
 
 The shared package service checks Hub downloads and audits captured skills.
 Check the result for warnings. The native agent can use instructions on the
-next turn. It does not register Python tools bundled with a skill. A skill of
-the same name shipped with the agent takes precedence.
+next turn. A skill shipped with the agent takes precedence over an installed
+skill with the same name.
 
 The desktop core and Python launchers supply the service. For direct launches
 set `GAIA_SKILL_PYTHON` to an absolute path to an interpreter with GAIA installed.
-Turning off web access disables Hub lookup, installation and URL capture.
+Turning off web access disables Hub lookup, installation, URL capture and
+Python skill calls.
+
+### Python tools supplied by skills
+
+After `load_skill`, the native agent can call a declared tool with
+`run_skill_tool`. For example, with the calculators skill open, a call can
+use these arguments.
+
+```json
+{"skill":"calculators","tool":"show_tip_calculator","arguments":{"bill":42,"people":2}}
+```
+
+Review the skill name, tool and arguments before approving each call. Python
+runs in a separate process with your account's permissions. It can access
+files and the network. Only approve code you trust. Results can go to a
+cloud chat model.
+
+For built-in skills the executable supplies the original bytes. For installed
+skills, GAIA checks the skill lock and imports a private copy whose contents
+match the recorded digest. Captured code needs `gaia skill promote` after
+review. GAIA refuses changed packages, imported project skills and tools that
+require a connector the helper cannot provide. Closing the skill removes
+access to its tools. Unattended runs cannot call them.
 
 The model can call `skill_status` to see the estimated prompt cost of pinned
 skills and the catalog. Skills opened in chat appear separately because

@@ -661,15 +661,20 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
         }
     }
     std::string notice = skill.missingToolsNotice();
+    if (!skill.isInstructionOnly() && (skill.root == "user" || skill.root == "agent-bundled") && !skill.readOnly &&
+        registry_ && registry_->isEnabled("run_skill_tool")) {
+        notice = "For this skill's Python tools call run_skill_tool with skill=" + skill.name +
+                 ", tool=<bare name>, arguments=<object>. Each call needs verified code and user approval. "
+                 "If refused, do not run tools.py yourself. Declared tools:";
+        for (const auto& tool : skill.gaia.tools) notice += "\n" + tool.toJson().dump();
+    }
     if (names.empty()) return notice;
     if (!notice.empty()) notice += "\n\n";
     return notice + "IMPORTANT: these instructions name tools that do not exist in this agent: " + names +
            ". If one of your own tools does the same job, use it. Otherwise that step can't run: don't look "
            "on this computer for the tool or for another program to stand in for it, and don't install one. "
            "Do the part you can. If the request itself needs a missing tool, stop there and say in a "
-           "sentence or two what you can't do here, and that GAIA's Full-featured agent may be able to: they "
-           "can switch to it from the agent menu under the message box in the app, or with /agent in the "
-           "terminal app.";
+           "sentence or two which tool is missing.";
 }
 
 std::string SkillLibrary::cannotOffer(const Skill& skill) const {

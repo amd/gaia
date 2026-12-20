@@ -2482,14 +2482,12 @@ constexpr SectionEntry kSections[] = {
          "or Full access. The activity shows one **Workspace** chip listing the actions\n"
          "that ran without a question.\n"
          "\n"
-         "A Hub-installed GAIA, which runs as its own process, takes Workspace from\n"
-         "agent contract 2.35. The chat's folders travel with each message, so the\n"
-         "first command of a reply is already covered, and a folder you add while a\n"
-         "reply is running reaches it from its next tool. An older agent, and the native\n"
-         "(C++) agent, don't have Workspace yet: the shield refuses it and says how to\n"
-         "get it (update GAIA, or switch to the Python agent in **Settings \342\206\222 Agent**).",
+         "The native agent supports Workspace edits.\n"
+         "On Linux, shell commands also need the workspace guard and its sandbox\n"
+         "dependencies. If the shield reports an older agent contract, update GAIA\n"
+         "and restart the chat.",
      "",
-     "settings.agent"},
+     ""},
     {"agent_ui",
      "Models, control and privacy \342\200\272 Permissions \342\200\272 Settings and saved choices",
      "**Settings \342\206\222 Permissions** lists every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access.",
@@ -2595,7 +2593,13 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "Connect and extend \342\200\272 Skills",
-     "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.",
+     "A skill is a set of instructions GAIA picks up when a request needs it. Open **Skills** in the sidebar (**Settings \342\206\222 Skills**) to see them, or type `/name` in a chat to run one. **Try it** tries a skill, **Add skills** adds them from a link, and **Remove** deletes one you added.\n"
+         "\n"
+         "Some skills include Python tools. Opening a skill shows its instructions.\n"
+         "Before each Python call, GAIA asks you to review the skill, tool and arguments.\n"
+         "Only approve code you trust. It runs with your account's access to files and\n"
+         "the network. See Python skill tools\n"
+         "for details about installation and trust.",
      "",
      "settings.skills"},
     {"agent_ui",

@@ -14,8 +14,8 @@
 //   4. claude-import  ~/.claude/skills/<name>/ + enabled Claude Code plugins' skills
 //                     named <plugin>:<skill> (loadable, not listed)
 //
-// Skills that ship their own tools (tools.py) need the Python runtime; here
-// they load as instructions only, and load_skill says so.
+// A host can register run_skill_tool for trusted user packages. Loading the
+// instructions itself never imports Python code.
 
 #pragma once
 

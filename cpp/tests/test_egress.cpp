@@ -107,6 +107,7 @@ TEST(EgressText, OutboundFindsEachSinksPayload) {
 TEST(EgressText, PrivateSourcesAreLabelled) {
     EXPECT_EQ(egress::privateSource("transcribe_audio"), "your recording");
     EXPECT_EQ(egress::privateSource("analyze_data_file"), "your spreadsheet");
+    EXPECT_EQ(egress::privateSource("run_skill_tool"), "a skill tool");
     EXPECT_EQ(egress::privateSource("query_data"), "your tables");
     EXPECT_EQ(egress::privateSource("list_tables"), "your table schemas");
     EXPECT_EQ(egress::privateSource("load_skill"), "your skill instructions");

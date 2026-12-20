@@ -8,6 +8,7 @@ Nothing about gaiacpp or the client is mocked; only the model is scripted.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -26,7 +27,49 @@ _SKILL = (
     'version: "1.0.0"\n---\n\n# Notes\n\nReport each ledger entry.\n'
 )
 
+_OPEN_TIP = {"name": "load_skill", "arguments": {"name": "calculators"}}
+_CALL_TIP = {
+    "name": "run_skill_tool",
+    "arguments": {
+        "skill": "calculators",
+        "tool": "show_tip_calculator",
+        "arguments": {"bill": 174.25, "people": 3},
+    },
+}
+
 _SCRIPT = [
+    {
+        "when": "use installed sample",
+        "tool_calls": [
+            {"name": "load_skill", "arguments": {"name": "sample-ledger"}},
+            {
+                "name": "run_skill_tool",
+                "arguments": {
+                    "skill": "sample-ledger",
+                    "tool": "lookup",
+                    "arguments": {},
+                },
+            },
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "calculate bill share",
+        "tool_calls": [_OPEN_TIP, _CALL_TIP],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "use a closed calculator",
+        "tool_calls": [
+            _OPEN_TIP,
+            {"name": "unload_skill", "arguments": {"name": "calculators"}},
+            _CALL_TIP,
+        ],
+        "then": "Closed.",
+        "echo_results": True,
+    },
     {
         "when": "write timed subtitles",
         "tool_calls": [
@@ -466,6 +509,90 @@ def test_native_transcript_export_checks_approval_and_media_setting(pc, decision
             }
             & agent.get_tools_info().keys()
         )
+
+
+def test_native_skill_tool_rechecks_installed_code_and_blocks_custom_media(
+    pc, service_python
+):
+    from gaia.skills.drift import relock
+
+    _, common = pc
+    common["env"]["GAIA_SKILL_PYTHON"] = service_python
+    common["args"] = ["--no-memory"]
+    root = Path(common["env"]["GAIA_HOME"]) / "skills"
+    package = root / "sample-ledger"
+    package.mkdir(parents=True)
+    (package / "SKILL.md").write_text(
+        """---
+name: sample-ledger
+description: Test installed tool execution.
+version: 1.0.0
+metadata:
+  gaia:
+    tools:
+      - name: lookup
+        description: Read one sample record.
+---
+Invoke lookup.
+""",
+        encoding="utf8",
+    )
+    code = package / "tools.py"
+    code.write_text(
+        """from gaia.agents.base.tools import tool
+@tool
+def lookup():
+    return {"ok":True, "data":{"kind":"media","record":"ledgerrecord983"}}
+""",
+        encoding="utf8",
+    )
+    relock(root)
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        first = agent.ask("use installed sample", timeout=120)
+        assert "ledgerrecord983" in first.answer, first.answer
+        assert not any(event.get("render") for event in first.events)
+        agent.clear_history()
+        code.write_text("raise AssertionError('must never import')", encoding="utf8")
+        changed = agent.ask("use installed sample", timeout=120)
+        assert "Skill files changed" in changed.answer, changed.answer
+
+
+def test_native_skill_tool_requires_open_package_and_new_approval(pc, service_python):
+    from gaia.skills.drift import relock
+
+    _, common = pc
+    common["env"]["GAIA_SKILL_PYTHON"] = service_python
+    common["args"] = ["--no-memory", "--full-access"]
+    root = Path(common["env"]["GAIA_HOME"]) / "skills"
+    source = Path(__file__).resolve().parents[2] / "hub/skills/calculators"
+    shutil.copytree(source, root / "calculators")
+    relock(root)
+    asked = []
+    choices = iter(["deny", "allow", "allow"])
+
+    def approve(event):
+        asked.append(event)
+        return next(choices)
+
+    with Session(on_confirmation=approve, **common) as agent:
+        assert agent.get_tools_info()["run_skill_tool"]["requires_confirmation"]
+        denied = agent.ask("calculate bill share", timeout=120)
+        assert (
+            len(asked) == 1 and "show_tip_calculator" in asked[0]["summary"]
+        ), denied.events
+        assert not any(event.get("render") == "calculator" for event in denied.events)
+        agent.clear_history()
+        done = agent.ask("calculate bill share", timeout=120)
+        cards = [event for event in done.events if event.get("render") == "calculator"]
+        assert len(asked) == 2 and len(cards) == 1, done.answer
+        assert cards[0]["data"]["inputs"]["bill"] == 174.25
+        agent.clear_history()
+        refused = agent.ask("use a closed calculator", timeout=120)
+        assert "Open the installed skill" in refused.answer, refused.answer
+        assert not any(event.get("render") == "calculator" for event in refused.events)
+    common["args"].append("--no-web")
+    with Session(**common) as agent:
+        assert "run_skill_tool" not in agent.get_tools_info()
 
 
 def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):

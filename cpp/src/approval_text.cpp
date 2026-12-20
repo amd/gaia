@@ -186,6 +186,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
                    " on this PC? Results go to the chat model, which may run in the cloud." +
                    (tool == "query_data" ? "\n" + one("sql") : "");
     }
+    if (tool == "run_skill_tool")
+        return "Run Python code from installed skill " + one("skill") + " for tool " + one("tool") +
+               "? It runs with your account's access to files and the network. Results go to the chat model.\n" +
+               shownBlock(args.contains("arguments") ? dumps(args["arguments"]) : "{}");
     if (tool == "capture_skill")
         return "Save a skill for future chats. Its instructions can influence later answers. Name: " +
                one("name") + "\nSource:\n" + shownBlock(argOf(args, "source"));
@@ -342,6 +346,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "search_skill_hub") return "Searching the skill catalog";
     if (tool == "install_skill") return "Installing the " + argOf(args, "name") + " skill";
     if (tool == "remove_skill") return "Removing the " + argOf(args, "name") + " skill";
+    if (tool == "run_skill_tool") return "Running " + argOf(args, "tool") + " from " + argOf(args, "skill");
     if (tool == "capture_skill") return "Saving a skill";
     if (tool == "skill_status") return "Checking which skills are active";
     if (tool == "unload_skill") return "Closing the " + argOf(args, "name") + " skill";

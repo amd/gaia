@@ -584,12 +584,10 @@ you later run or push from them yourself. Workspace is set per chat; new chats s
 or Full access. The activity shows one **Workspace** chip listing the actions
 that ran without a question.
 
-A Hub-installed GAIA, which runs as its own process, takes Workspace from
-agent contract 2.35. The chat's folders travel with each message, so the
-first command of a reply is already covered, and a folder you add while a
-reply is running reaches it from its next tool. An older agent, and the native
-(C++) agent, don't have Workspace yet: the shield refuses it and says how to
-get it (update GAIA, or switch to the Python agent in **Settings → Agent**).
+The native agent supports [Workspace edits](/reference/harnesses#workspace-edits).
+On Linux, shell commands also need the workspace guard and its sandbox
+dependencies. If the shield reports an older agent contract, update GAIA
+and restart the chat.
 
 </Accordion>
 

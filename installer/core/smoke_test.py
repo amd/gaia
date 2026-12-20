@@ -434,6 +434,27 @@ class Smoke:
         import base64
 
         table = base64.b64encode(b"Name,Amount\nPaper,42\n").decode()
+        # Exercise the frozen loader and @tool registration as a real
+        # built-in skill would, without an installed package or a model.
+        starter = {
+            "SKILL.md": b"""---
+name: sample-check
+description: Check the frozen skill host
+version: 1.0.0
+metadata:
+  gaia:
+    tools:
+      - name: sample_value
+        description: Return a sample value
+---
+Use sample_value.
+""",
+            "tools.py": b"""from gaia.agents.base.tools import tool
+@tool
+def sample_value():
+    return 42
+""",
+        }
         checks = (
             (
                 "gaia.data_service",
@@ -441,7 +462,24 @@ class Smoke:
                 {"path": "sales.csv", "snapshot": table, "options": {}},
             ),
             ("gaia.mail_service", "unsupported_operation", {}),
-            ("gaia.skill_service", "unsupported_operation", {}),
+            (
+                "gaia.skill_service",
+                "run_skill_tool",
+                {
+                    "online": True,
+                    "cwd": str(self.home),
+                    "roots": [str(self.home)],
+                    "args": {
+                        "skill": "sample-check",
+                        "tool": "sample_value",
+                        "arguments": {},
+                    },
+                    "starter": {
+                        key: base64.b64encode(value).decode()
+                        for key, value in starter.items()
+                    },
+                },
+            ),
         )
         for module, method, params in checks:
             request = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
@@ -462,10 +500,11 @@ class Smoke:
                 if module == "gaia.data_service":
                     ok = reply["result"]["row_count"] == 1
                 elif module == "gaia.skill_service":
-                    ok = (
-                        "Unsupported skill package operation"
-                        in reply["error"]["message"]
-                    )
+                    ok = reply["result"] == {
+                        "skill_tool": "sample-check/sample_value",
+                        "status": "success",
+                        "result": 42,
+                    }
                 else:
                     ok = "only supports reading mail" in reply["error"]["message"]
             except (ValueError, TypeError, KeyError):

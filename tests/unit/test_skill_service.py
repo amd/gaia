@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Native package helper delegates only audited operations."""
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -61,3 +62,98 @@ def test_catalog_offline_warning_and_install_verification(packages, monkeypatch)
     assert failed["status"] == "error"
     assert "invalid checksum" in failed["error"]
     assert "example" in packages._skills_failed_verification[1]
+
+
+@pytest.fixture
+def installed_tool(packages, tmp_path):
+    from gaia.skills.drift import relock
+
+    root = packages.skill_manager.user_root
+    directory = root / "test-ledger"
+    directory.mkdir(parents=True)
+    (directory / "SKILL.md").write_text(
+        """---
+name: test-ledger
+description: Read a ledger
+version: 1.0.0
+metadata:
+  gaia:
+    tools:
+      - name: check_ledger
+        description: Check a ledger
+        parameters:
+          file_path:
+            type: string
+            required: true
+---
+Check a ledger.
+""",
+        encoding="utf8",
+    )
+    (directory / "tools.py").write_text(
+        """from pathlib import Path
+from gaia.agents.base.tools import tool
+from gaia.skills.context import check_read
+Path("imported").write_text("yes")
+@tool
+def check_ledger(file_path: str):
+    return {"value": check_read(file_path).read_text()}
+""",
+        encoding="utf8",
+    )
+    relock(root)
+    work = tmp_path / "work"
+    (work / "ledger").write_text("confirmed")
+    return {
+        "args": {
+            "skill": "test-ledger",
+            "tool": "check_ledger",
+            "arguments": {"file_path": "ledger"},
+        },
+        "online": True,
+        "cwd": str(work),
+        "directory": str(directory),
+        "roots": [str(work)],
+    }
+
+
+def test_skill_tool_uses_bound_workspace_and_audited_bytes(packages, installed_tool):
+    response = packages.dispatch("run_skill_tool", installed_tool)
+    assert response == {
+        "status": "success",
+        "skill_tool": "test-ledger/check_ledger",
+        "result": {"value": "confirmed"},
+    }
+    assert Path("imported").exists()
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    ["outside", "changed", "untracked", "deferred", "other", "undeclared", "offline"],
+)
+def test_skill_tool_refuses_before_import(packages, installed_tool, refusal, tmp_path):
+    from gaia.skills.lock import SkillLock
+
+    directory = Path(installed_tool["directory"])
+    if refusal == "outside":
+        installed_tool["args"]["arguments"]["file_path"] = str(tmp_path / "secret.txt")
+    elif refusal == "changed":
+        (directory / "new_file.py").write_text("changed")
+    elif refusal in {"untracked", "deferred"}:
+        lock = SkillLock.load(directory.parent)
+        if refusal == "untracked":
+            lock.forget("test-ledger")
+        else:
+            entry = lock.get("test-ledger")
+            entry.captured = True
+            entry.code_trusted = False
+        lock.save()
+    elif refusal == "other":
+        installed_tool["directory"] = str(tmp_path)
+    elif refusal == "undeclared":
+        installed_tool["args"]["tool"] = "another_tool"
+    elif refusal == "offline":
+        installed_tool["online"] = False
+    with pytest.raises((PermissionError, ValueError)):
+        packages.dispatch("run_skill_tool", installed_tool)
+    assert not Path("imported").exists()

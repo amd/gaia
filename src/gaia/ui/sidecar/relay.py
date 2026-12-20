@@ -321,6 +321,7 @@ _FRESH_CONSENT_TOOLS = frozenset(
         "query_data",
         "list_tables",
         "drop_table",
+        "run_skill_tool",
         "capture_skill",
         "install_skill",
         "remove_skill",
