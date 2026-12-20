@@ -90,6 +90,17 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "index only direct reports",
+        "tool_calls": [
+            {
+                "name": "index_document",
+                "arguments": {"path": "reports", "recursive": False},
+            },
+        ],
+        "then": "Indexed.",
+        "echo_results": True,
+    },
+    {
         "when": "write timed subtitles",
         "tool_calls": [
             {
@@ -602,6 +613,18 @@ def test_native_recording_download_needs_fresh_approval_even_with_full_access(pc
         reply = agent.ask("transcribe this podcast link", timeout=60)
     assert "web access" in reply.answer, reply.answer
     assert len(asked) == 1
+
+
+def test_native_index_respects_folder_depth(pc):
+    work, common = pc
+    reports = work / "reports"
+    (reports / "archive").mkdir(parents=True)
+    (reports / "current.txt").write_text("Current quarter")
+    (reports / "archive" / "previous.txt").write_text("Previous quarter")
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        turn = agent.ask("index only direct reports", timeout=60)
+    assert "current.txt" in turn.answer, turn.answer
+    assert "previous.txt" not in turn.answer
 
 
 @pytest.mark.parametrize("resume", [False, True])

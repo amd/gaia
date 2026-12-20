@@ -132,6 +132,13 @@ schema, permission check or result format.
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or short section replacement for approval. The complete edit must fit on the review card. |
 
+To index only the files directly inside a folder, pass `recursive=false`
+to `index_document`. The default includes subfolders. This controls which
+files are added and leaves previously indexed files in place. To search a
+single document, copy its full path from `list_indexed_documents` into
+`query_documents.exact_file`. The older `file` parameter matches part of a
+path and can return results from several files. Choose one filter per call.
+
 To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
 `remove` in an interactive desktop chat with memory enabled. Bookmarks share
 `file_index.db` across chats. Each call needs approval. Listing shows up to

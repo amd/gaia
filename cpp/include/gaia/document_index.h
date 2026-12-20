@@ -99,8 +99,9 @@ public:
                           DirectoryIndexReport* report = nullptr);
 
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
+    /// With exactFile, match the full indexed name verbatim.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
-                                   const std::string& fileFilter = "") const;
+                                   const std::string& fileFilter = "", bool exactFile = false) const;
 
     /// What bringing watched folders up to date changed.
     struct WatchChange {

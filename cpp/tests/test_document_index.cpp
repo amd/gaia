@@ -285,6 +285,41 @@ TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     EXPECT_NE(hits[0].chunk.text.find("alpha"), std::string::npos);
 }
 
+TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
+    TempDir d;
+    d.write("report.txt", "Quarterly revenue from books.");
+    fs::create_directories(d.path / "archive");
+    d.write("archive/report.txt", "Quarterly revenue from music.");
+    d.write("archive/report.txt.bak.txt", "Quarterly revenue from shows.");
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    json args = {{"path", d.path.string()}, {"recursive", false}};
+    const auto top = reg.executeTool("index_document", args);
+    ASSERT_EQ(top["indexed"].size(), 1u) << top;
+    EXPECT_EQ(top["indexed"][0]["file"], (d.path / "report.txt").string());
+    args.erase("recursive");
+    const auto all = reg.executeTool("index_document", args);
+    ASSERT_EQ(all["indexed"].size(), 3u) << all;
+
+    json query = {{"query", "revenue"}, {"file", "report.txt"}};
+    const auto partial = reg.executeTool("query_documents", query);
+    ASSERT_EQ(partial["results"].size(), 3u) << partial;
+    query["exact_file"] = (d.path / "archive" / "report.txt").string();
+    const auto ambiguous = reg.executeTool("query_documents", query);
+    EXPECT_EQ(ambiguous["status"], "error");
+    query.erase("file");
+    const auto one = reg.executeTool("query_documents", query);
+    ASSERT_EQ(one["results"].size(), 1u) << one;
+    EXPECT_EQ(one["results"][0]["file"], query["exact_file"]);
+    query["exact_file"] = "report.txt";
+    const auto missing = reg.executeTool("query_documents", query);
+    EXPECT_EQ(missing["results"], json::array()) << missing;
+    query["exact_file"] = "";
+    const auto empty = reg.executeTool("query_documents", query);
+    EXPECT_EQ(empty["status"], "error");
+}
+
 TEST(DocumentIndexTest, FolderToolSkipsDependencyAndIgnoredFolders) {
     TempDir d;
     d.write("policy.txt", "Remote work requires manager approval.");

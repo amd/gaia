@@ -1393,7 +1393,7 @@ bool walkInto(const fs::directory_entry& entry, const fs::path& rootReal) {
 // Files worth indexing under root: skips VCS/build folders, ignored paths, unreadable folders and
 // folder links.
 std::vector<std::string> indexableFiles(const std::string& root, bool withDocuments,
-                                        SkippedFiles* skipped = nullptr) {
+                                        SkippedFiles* skipped = nullptr, bool recursive = true) {
     static const std::set<std::string> skipDirs = {
         ".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", "build", "dist",
         "target", ".tox", ".mypy_cache", ".pytest_cache", ".next", ".gradle", "out"};
@@ -1407,7 +1407,7 @@ std::vector<std::string> indexableFiles(const std::string& root, bool withDocume
     for (; it != end && !ec; it.increment(ec)) {
         const fs::path& p = it->path();
         const bool dir = it->is_directory(ec);
-        if (dir && !walkInto(*it, rootReal)) {
+        if (dir && (!recursive || !walkInto(*it, rootReal))) {
             it.disable_recursion_pending();
             continue;
         }
@@ -1852,13 +1852,14 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 }
 
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
-                                              const std::string& fileFilter) const {
+                                              const std::string& fileFilter, bool exactFile) const {
     std::vector<float> qvec;
     if (embed_) qvec = embed_({q}).at(0);  // outside the lock: a network call
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
     auto allowed = [&](size_t i) {
+        if (exactFile) return chunks_[i].file == fileFilter;
         return fileFilter.empty() || chunks_[i].file.find(fileFilter) != std::string::npos;
     };
 
@@ -2011,7 +2012,10 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         "Index a document (PDF, Word .docx, Excel .xlsx, PowerPoint .pptx, text, Markdown, code) "
         "or every supported file in a folder so query_documents can find passages in it, with page "
         "numbers for PDFs and slide numbers for PowerPoint.";
-    index.parameters = {{"path", ToolParamType::STRING, true, "File or folder to index."}};
+    index.parameters = {
+        {"path", ToolParamType::STRING, true, "File or folder to index."},
+        {"recursive", ToolParamType::BOOLEAN, false, "Include subfolders (default true)."},
+    };
     index.policy = ToolPolicy::ALLOW;
     index.callback = [this, checkPath, mode](const json& args) -> json {
         const std::string path = paths::expandUser(args.value("path", ""));
@@ -2023,7 +2027,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         std::vector<std::string> targets;
         SkippedFiles skipped;
         if (fs::is_directory(path, ec)) {
-            targets = indexableFiles(path, true, &skipped);
+            targets = indexableFiles(path, true, &skipped, args.value("recursive", true));
         } else {
             targets.push_back(path);
         }
@@ -2081,6 +2085,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         {"query", ToolParamType::STRING, true, "The question or key terms."},
         {"top_k", ToolParamType::INTEGER, false, "Passages to return (default 5, max 20)."},
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
+        {"exact_file", ToolParamType::STRING, false,
+         "Search one exact path from list_indexed_documents. Use instead of file."},
     };
     query.policy = ToolPolicy::ALLOW;
     query.usesWorkingFolder = false;
@@ -2097,7 +2103,12 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         const size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
         std::vector<DocumentHit> hits;
         try {
-            hits = this->query(args.value("query", ""), k, args.value("file", ""));
+            const bool exact = args.contains("exact_file");
+            const auto filter = args.value(exact ? "exact_file" : "file", "");
+            if (exact && (filter.empty() || args.contains("file"))) {
+                return {{"status", "error"}, {"error", "Supply a nonempty exact_file without file."}};
+            }
+            hits = this->query(args.value("query", ""), k, filter, exact);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }
