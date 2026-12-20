@@ -671,6 +671,14 @@ void JsonEventOutputHandler::printToolProgress(const std::string& phase, const s
     emit({{"type", "status"}, {"message", message}, {"phase", phase}});
 }
 
+void JsonEventOutputHandler::printStructuredProgress(const std::string& phase, const std::string& message,
+                                                     const json& fields) {
+    if (!stdio()) return printToolProgress(phase, message);
+    json event = fields;
+    event.update(json{{"type", "status"}, {"message", message}, {"phase", phase}});
+    emit(event);
+}
+
 void JsonEventOutputHandler::printToolOutput(const std::vector<std::string>& lines) {
     if (!stdio() || lines.empty()) return;
     emit({{"type", "status"}, {"phase", "command_output"}, {"message", lines.back()}, {"lines", lines}});

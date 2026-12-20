@@ -1011,3 +1011,46 @@ class TestStepList:
         )
 
         assert handler.events == []
+
+
+def test_recording_progress_and_findings_survive_the_native_relay():
+    stage = {
+        "type": "status",
+        "phase": "recording",
+        "message": "Reading speech",
+        "stage": 5,
+        "state": 0,
+        "percent": 50,
+    }
+    found = {
+        "type": "status",
+        "phase": "recording_found",
+        "message": "Section 1 of 2",
+        "section": 1,
+        "sections": 2,
+        "start": "00:00",
+        "end": "04:32",
+        "items": [{"title": "Action", "start": "00:20", "seconds": 20}],
+    }
+    event = dict(
+        found, transcript="private", items=[dict(found["items"][0], text="private")]
+    )
+    assert _relay(stage, event).events == [stage, found]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"phase": "recording", "state": 0, "stage": 6},
+        {"phase": "recording", "state": 0, "stage": 1, "percent": 110},
+        {
+            "phase": "recording_found",
+            "section": 1,
+            "sections": 1,
+            "items": [{"title": None}],
+        },
+    ],
+)
+def test_malformed_recording_progress_is_refused(bad):
+    with pytest.raises(TypeError):
+        _relay(dict(bad, type="status", message="Progress"))

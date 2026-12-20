@@ -1027,7 +1027,10 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 const auto ext = lowerExt(path);
                 mime = audioMime(ext);
                 static const std::set<std::string> containers = {
-                    ".mkv", ".mov", ".avi", ".wmv", ".wma", ".aac", ".mpeg", ".mpg", ".ts", ".aiff", ".aif", ".m4v"};
+                    ".3g2", ".3gp", ".asf", ".avi", ".divx", ".f4v", ".flv", ".m2ts", ".m2v", ".m4v",
+                    ".mkv", ".mov", ".mpeg", ".mpg", ".mts", ".mxf", ".ogv", ".rm", ".rmvb", ".ts", ".vob", ".wmv",
+                    ".aac", ".ac3", ".aif", ".aiff", ".amr", ".ape", ".au", ".caf", ".dts", ".eac3", ".m4b",
+                    ".mka", ".mp2", ".oga", ".spx", ".wma", ".wv"};
                 if (mime.empty() && (!segments || !containers.count(ext))) {
                     return {{"status", "error"}, {"error", "Not an audio file this tool reads: " + path}};
                 }
@@ -1046,6 +1049,10 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
             }
             const bool required = segments && (remote || size > kMaxAudioBytes || mime.empty());
             const int count = segments ? a.value("speakers", 0) : 1;
+            using transcript::progress;
+            using transcript::Stage;
+            using transcript::State;
+            if (remote) progress(*opts, Stage::Download, State::Running, "Downloading recording");
             MediaToolsOptions::AudioStream stream;
             if (opts->decodeAudio && (required || count != 1))
                 stream = opts->decodeAudio(remote ? path : file.u8string(), size, count, required);
@@ -1059,6 +1066,8 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 return {{"status", "error"}, {"error", "Set GAIA_MEDIA_PYTHON to an installed GAIA interpreter and install FFmpeg for this recording."}};
             if (!decode && size > kMaxAudioBytes)
                 return {{"status", "error"}, {"error", path + " is over 100 MB; use transcribe_media."}};
+            if (remote) progress(*opts, Stage::Download, State::Done, "Recording downloaded");
+            if (segments) progress(*opts, Stage::Decode, State::Running, "Reading audio");
             std::string data;
             if (!decode) {
                 std::ifstream in(file, std::ios::binary);
@@ -1073,7 +1082,13 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 auto hold = opts->holdModel ? opts->holdModel(opts->transcribeModel) : nullptr;
                 if (opts->holdModel && !hold) throw std::runtime_error("Cancelled while waiting for transcription");
                 HttpClient http = clientFor(ep, 600);
+                size_t part = 0;
                 auto submit = [&](std::string bytes) {
+                    if (segments) {
+                        if (!part) progress(*opts, Stage::Decode, State::Done, "Audio ready");
+                        progress(*opts, Stage::Transcribe, State::Running,
+                                 "Transcribing audio, part " + std::to_string(++part));
+                    }
                     std::vector<HttpMultipartPart> parts = {
                         {"file", std::move(bytes), decode ? "chunk.wav" : fs::u8path(path).filename().u8string(),
                          decode ? "audio/wav" : mime},
@@ -1084,9 +1099,16 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 };
                 json r = decode ? transcribeChunks(*opts, stream, submit) : submit(std::move(data));
                 hold.reset();
+                if (segments) progress(*opts, Stage::Transcribe, State::Done, "Speech transcribed");
                 if (stream.speakerSpans) {
+                    progress(*opts, Stage::Voices, State::Running, "Separating voices");
                     r["speakers"] = stream.speakerSpans();
                     if (r["speakers"].empty()) stream.notice = "No voices were identified in the recording.";
+                }
+                if (segments) {
+                    const bool separated = r.contains("speakers") && !r.at("speakers").empty();
+                    progress(*opts, Stage::Voices, separated ? State::Done : State::Skipped,
+                             separated ? "Voices separated" : "Voice separation skipped");
                 }
                 if (!stream.notice.empty() && (!r.contains("speakers") || r.at("speakers").empty()))
                     r["speaker_notice"] = stream.notice;

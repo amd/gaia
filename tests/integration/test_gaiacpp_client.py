@@ -587,6 +587,13 @@ def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(
     output = work / "clip.txt"
     if ffmpeg:
         assert output.is_file(), turn.answer
+        stages = [
+            (e["stage"], e["state"])
+            for e in turn.events
+            if e.get("phase") == "recording"
+        ]
+        assert stages[:5] == [(1, 0), (1, 1), (2, 0), (2, 0), (2, 1)]
+        assert stages[-1] == (3, 2)
         assert output.read_text().splitlines() == ["This is a test."] * 2
         timing = json.loads((work / "clip.txt.timing.json").read_text())
         assert timing["duration"] == pytest.approx(302, abs=0.01)

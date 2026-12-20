@@ -58,6 +58,8 @@ struct GAIA_API MediaToolsOptions {
     std::function<std::string(const std::string&)> checkDocument;
     /// One plain chat-model reply, with tools disabled, for a listening script.
     std::function<std::string(const std::string&)> rewriteForListening;
+    /// Recording stages and findings use the same event fields as the Agent UI.
+    std::function<void(const std::string&, const std::string&, const json&)> recordingProgress;
     /// Stream decoded 16 kHz mono signed 16-bit PCM. An empty chunk signals EOF.
     struct AudioStream {
         std::function<std::string()> read;

@@ -1369,6 +1369,9 @@ void GaiaAgent::registerTools() {
             if (modelGate()) return modelGate()(model, [this] { return isCancelled(); });
             return std::make_shared<int>(0);
         };
+        m.recordingProgress = [this](const std::string& phase, const std::string& message, const json& fields) {
+            console().printStructuredProgress(phase, message, fields);
+        };
         m.speechProgress = [this](const std::string& message) {
             console().printToolProgress("dictation", message);
         };

@@ -5,6 +5,7 @@ import { render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RecordingProgress, STAGE_DONE, STAGE_RUNNING, STAGE_SKIPPED, foundSoFar, timeLeft } from '../RecordingProgress';
 import { translator } from '../../i18n/useT';
+import { applyStatusEvent } from '../../utils/statusEvents';
 import { useChatStore } from '../../stores/chatStore';
 
 vi.mock('../../services/api');
@@ -79,6 +80,21 @@ function section(n: number, total: number, items: [string, string, number][], su
 }
 
 describe('found so far', () => {
+    it('renders native status events with timed findings while analysis runs', () => {
+        const clock = { current: 0 };
+        applyStatusEvent({
+            type: 'status', phase: 'recording', message: 'Section 1 of 2',
+            stage: ANALYZE, state: STAGE_RUNNING, percent: 50,
+        }, clock);
+        applyStatusEvent({
+            type: 'status', phase: 'recording_found', section: 1, sections: 2,
+            start: '00:00', end: '04:32', items: [{ title: 'Action', start: '00:20', seconds: 20 }],
+        }, clock);
+        render(<RecordingProgress />);
+        expect(screen.getByText('50%')).toBeInTheDocument();
+        expect(screen.getByRole('region', { name: 'Found so far' })).toHaveTextContent('00:20Action');
+    });
+
     it('lists each section read so far, with its times, summary and items', () => {
         report(ANALYZE, STAGE_RUNNING, 50);
         useChatStore.getState().addRecordingSection(section(1, 3, [['Lunges', '00:20', 20]]));

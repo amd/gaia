@@ -12,7 +12,12 @@ from gaia.native_service import run_service, serve_requests
 
 # Five minutes of mono 16 kHz PCM, well under the transport's line limit.
 _CHUNK = 300 * 16000 * 2
-_FORMATS = "wav,mp3,mov,ogg,flac,matroska,webm,avi,asf,aac,mpeg,mpegts,aiff"
+# Match the media containers offered by the Agent UI. Deliberately exclude
+# playlist and concatenation demuxers that could open secondary inputs.
+_FORMATS = (
+    "wav,mp3,mov,ogg,flac,matroska,webm,avi,asf,aac,mpeg,mpegts,aiff,flv,"
+    "mpegvideo,mxf,rm,ac3,amr,ape,au,caf,dts,eac3,wv"
+)
 
 
 def _ffmpeg():

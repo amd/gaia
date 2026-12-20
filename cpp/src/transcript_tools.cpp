@@ -145,22 +145,33 @@ void processWindows(const MediaToolsOptions& opts, json& segments, const json& a
                 : "Find every match for the request. Return {\"items\":[{\"first\":0,\"last\":0,\"title\":\"...\","
                   "\"fields\":{\"name\":\"value\"}}]}. first and last are inclusive zero-based indexes in this "
                   "window. Include only supported details. Return an empty array for no matches.");
+    // Precompute boundaries to report the true total even when long text
+    // fills a window before its segment limit.
+    std::vector<size_t> ends;
     for (size_t pos = 0; pos < segments.size();) {
         if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcript processing cancelled");
-        if (opts.speechProgress) opts.speechProgress("Processing segment " + std::to_string(pos + 1) + " of " +
-                                                     std::to_string(segments.size()));
-        const size_t begin = pos;
-        json window = json::array();
-        size_t bytes = 0;
-        while (pos < segments.size() && window.size() < 32) {
+        size_t begin = pos, bytes = 0;
+        while (pos < segments.size() && pos - begin < 32) {
             auto entry = segments[pos];
             entry["index"] = pos - begin;
             const size_t size = entry.dump().size();
             require(size <= 6000, "One segment exceeds the transcript window. Split the recording first.");
             if (bytes + size > 6000) break;
             bytes += size;
-            window.push_back(std::move(entry));
             ++pos;
+        }
+        ends.push_back(pos);
+    }
+    for (size_t n = 0; n < ends.size(); ++n) {
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcript processing cancelled");
+        const size_t begin = n ? ends[n - 1] : 0, pos = ends[n];
+        const std::string label = "Section " + std::to_string(n + 1) + " of " + std::to_string(ends.size());
+        progress(opts, refine ? Stage::Prepare : Stage::Analyze, State::Running, label,
+                 static_cast<int>(100 * n / ends.size()));
+        json window = json::array();
+        for (size_t i = begin; i < pos; ++i) {
+            window.push_back(segments[i]);
+            window.back()["index"] = i - begin;
         }
         json request = {{"segments", std::move(window)}};
         if (!refine) {
@@ -182,6 +193,7 @@ void processWindows(const MediaToolsOptions& opts, json& segments, const json& a
                 if (segment.value("speaker", "").empty()) segment["speaker"] = rows[i].value("speaker", "");
             }
         } else {
+            json found = json::array();
             for (const auto& item : rows) {
                 require(item.at("first").is_number_integer() && item.at("last").is_number_integer(),
                         "Expected whole segment indexes");
@@ -189,6 +201,8 @@ void processWindows(const MediaToolsOptions& opts, json& segments, const json& a
                 require(first <= last && last < pos - begin, "Model referenced missing transcript segments");
                 const auto title = trim(item.at("title").get<std::string>());
                 require(!title.empty(), "Missing transcript item title");
+                const double seconds = segments[begin + first].at("start");
+                found.push_back({{"title", title}, {"start", clockText(seconds)}, {"seconds", seconds}});
                 report << ++items << ". **" << title << "** (" << clockText(segments[begin + first].at("start"))
                        << " - " << clockText(segments[begin + last].at("end")) << ")\n";
                 if (item.contains("fields")) {
@@ -197,6 +211,12 @@ void processWindows(const MediaToolsOptions& opts, json& segments, const json& a
                         report << "   - **" << name << ":** " << (value.is_string() ? value.get<std::string>() : value.dump()) << '\n';
                 }
                 report << '\n';
+            }
+            if (opts.recordingProgress) {
+                opts.recordingProgress("recording_found", label,
+                    {{"section", n + 1}, {"sections", ends.size()}, {"items", std::move(found)},
+                     {"start", clockText(segments[begin].at("start"))},
+                     {"end", clockText(segments[pos - 1].at("end"))}});
             }
         }
     }
@@ -287,6 +307,8 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
     const auto text = body.str();
     if (!raw && !refine) timing = nullptr;
     saveNew(dest.u8string(), text, timing);
+    if (refine || analyze)
+        progress(opts, refine ? Stage::Prepare : Stage::Analyze, State::Done, "Saved " + dest.filename().u8string(), 100);
     if (raw || analyze) {
         size_t n = std::min<size_t>(1200, text.size());
         while (n < text.size() && n && (static_cast<unsigned char>(text[n]) & 0xc0) == 0x80) --n;

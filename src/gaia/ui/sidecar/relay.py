@@ -425,6 +425,61 @@ def _with_relayed_failure_record(
     return f"{content}\n\n{note}" if content else note
 
 
+def _recording_fields(event: Dict[str, Any]) -> Dict[str, Any]:
+    """Only forward the recording card's fields, never the raw transcript."""
+    if event.get("phase") == "recording":
+        stage, state = event.get("stage"), event.get("state")
+        if (
+            type(stage) is not int
+            or stage not in range(6)
+            or type(state) is not int
+            or state not in range(3)
+        ):
+            raise TypeError("Expected a recording stage and its state")
+        result = {"stage": stage, "state": state}
+        for key in ("percent", "eta_seconds"):
+            if key in event:
+                value = event[key]
+                if (
+                    type(value) is not int
+                    or value < 0
+                    or (key == "percent" and value > 100)
+                ):
+                    raise TypeError(f"Invalid recording {key}")
+                result[key] = value
+        return result
+    section, sections = event.get("section"), event.get("sections")
+    if (
+        type(section) is not int
+        or type(sections) is not int
+        or not 1 <= section <= sections
+    ):
+        raise TypeError("Invalid recording section number")
+    items = event.get("items")
+    if not isinstance(items, list):
+        raise TypeError("Expected a list of recording findings")
+    findings = []
+    for item in items:
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("title"), str)
+            or not isinstance(item.get("start"), str)
+            or type(item.get("seconds")) not in (float, int)
+        ):
+            raise TypeError("Expected a recording finding with a title and timestamp")
+        findings.append({key: item[key] for key in ("title", "start", "seconds")})
+    return {
+        "section": section,
+        "sections": sections,
+        "items": findings,
+        **{
+            key: event[key]
+            for key in ("start", "end", "summary")
+            if isinstance(event.get(key), str)
+        },
+    }
+
+
 def _dispatch_one(
     handler: Any,
     event: Dict[str, Any],
@@ -651,6 +706,8 @@ def _dispatch_one(
         ):
             # gaiacpp words its count its own way; both engines say it the same.
             status["message"] = reasoning_progress_message(words)
+        if event.get("phase") in ("recording", "recording_found"):
+            status.update(_recording_fields(event))
         if event.get("phase") == COMMAND_OUTPUT_PHASE:
             lines = event.get("lines")
             if not isinstance(lines, list) or not all(

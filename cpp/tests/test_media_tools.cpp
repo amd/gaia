@@ -283,6 +283,11 @@ TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimesta
     MediaToolsOptions opts;
     opts.transcribeModel = "Whisper-Base";
     opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    std::vector<json> progress;
+    opts.recordingProgress = [&](const std::string& phase, const std::string&, const json& fields) {
+        progress.push_back(fields);
+        progress.back()["phase"] = phase;
+    };
     opts.transcriptReply = [](const std::string&, const std::string& input) {
         const auto request = json::parse(input);
         EXPECT_EQ(request["segments"].size(), 2u);
@@ -329,6 +334,17 @@ TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimesta
     EXPECT_NE(read("speech.analysis.md").find("01:00:01 - 01:00:03"), std::string::npos);
     EXPECT_NE(read("speech.analysis.md").find("**owner:** Jo"), std::string::npos);
     EXPECT_EQ(confirmations, 6);
+    ASSERT_GE(progress.size(), 5u);
+    const auto& found = progress.at(progress.size() - 2);
+    EXPECT_EQ(found.at("phase"), "recording_found");
+    EXPECT_EQ(found.at("section"), 1);
+    EXPECT_EQ(found.at("sections"), 1);
+    EXPECT_EQ(found.at("items")[0]["title"], "Next step");
+    EXPECT_EQ(found.at("items")[0]["seconds"], 3601);
+    EXPECT_EQ(found.at("items")[0]["start"], "01:00:01");
+    EXPECT_EQ(progress.back()["stage"], 5);
+    EXPECT_EQ(progress.back()["percent"], 100);
+    EXPECT_EQ(progress.back()["state"], 1);
 }
 
 TEST(MediaToolsTest, TimedTranscriptRejectsBadTimingsAndChecksInputSidecarAndDestination) {
