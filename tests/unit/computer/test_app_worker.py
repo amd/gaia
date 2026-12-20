@@ -498,6 +498,9 @@ def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
         "delayed",
         "read_late",
         "read_loading",
+        "quick_partial",
+        "quick_changing",
+        "quick_blank",
         "unconfirmed",
         "error",
         "preview",
@@ -537,13 +540,13 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
     }
     sleep = Mock()
     monkeypatch.setattr(app_worker.time, "sleep", sleep)
-    if state in {"partial", "changing", "stale"}:
+    if state in {"partial", "changing", "stale", "quick_partial", "quick_changing"}:
         session.controls.calendar_pending = True
         session.controls.calendar = {"partial": True, "visible_pairs": 41}
         pc.act.return_value.update(
             axis="departure", visible_dates=[f"Mar {day}" for day in range(6, 13)]
         )
-        if state == "changing":
+        if state in {"changing", "quick_changing"}:
 
             def repaint(delay):
                 session.controls.calendar = {
@@ -586,6 +589,19 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         }
     session.apps.add(address)
     session.listed["grid"] = (address, "managedchrome", ["click"], "button", None)
+    if state.startswith("quick_"):
+        session.controls.calendar_pending = True
+        result = session.dispatch(
+            dict(operation="controls", app=address, query="Scroll"),
+            PersonApproval("test"),
+        )
+        pc.act.assert_not_called()
+        assert pc.find.call_count == (1 if state == "quick_blank" else 2)
+        if state == "quick_partial":
+            assert result["calendar"] == {"partial": True, "visible_pairs": 41}
+        else:
+            assert "calendar" not in result
+        return
     if state in {"read_late", "read_loading"}:
         session.controls.calendar_pending = True
         result = session.dispatch(

@@ -486,6 +486,10 @@ def calendar_prices(labels, *, headings=None, pending=False):
             # alongside the new headings. Never mix two date ranges.
             if pending and not priced.issubset(week):
                 return None
+            # A visible heading can have no price buttons yet. Preserve the
+            # full verified week separately from the set of priced cells.
+            if week and priced.issubset(week):
+                scope[key] = list(week)
             missing = [day for day in week if day not in priced]
             if missing:
                 scope["unpriced_" + key] = missing
@@ -499,7 +503,7 @@ def calendar_prices(labels, *, headings=None, pending=False):
             axis = list(dict.fromkeys(pair[i] for pair in pairs))
             ordered = [day for day in known if day in axis]
             # Use the order in the price matrix. Both axes may contain the same date.
-            if len(ordered) == len(axis):
+            if key not in scope and len(ordered) == len(axis):
                 scope[key] = list(_ordered_week(axis)) or axis
         scope["year"] = "Not verified. Omit year."
         if len(tracked) == 1:

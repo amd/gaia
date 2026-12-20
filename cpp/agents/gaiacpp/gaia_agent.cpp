@@ -670,11 +670,13 @@ bool requestedFlightRefresh(const std::string& request) {
 bool existingGridPrices(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(request);
-    static const std::regex grid(R"(\b((already )?open (date )?grid|(date )?grid (that('s| is) |is )?(already )?open|(current|this|that) (date )?grid|(?:from|on|in) (?:the |this )?(?:google flights )?date grid)\b)");
+    static const std::regex grid(R"(\b((already )?open (date )?grid|(date )?grid (that('s| is) |is )?(already )?open|(current|live|this|that) (google flights )?(date )?grid|(?:from|on|in) (?:the |this )?(?:google flights )?date grid)\b)");
     static const std::regex prices(R"(\b(prices?|fares?|cheapest|cheaper|less expensive|lowest|costs? less|costs?)\b)");
     static const std::regex action(R"(\b(refresh|reload|scroll|move|shift|later|earlier|next|previous|close|dismiss|cancel|click|select|preview|highlight|apply|instead|if (it|prices|the)|back to|results|listing|wait|retry)\b)");
-    return std::regex_search(text, grid) && std::regex_search(text, prices) &&
-           !std::regex_search(text, action);
+    static const std::regex noClick(R"(\b(?:do not|don't|never|without|dont) click(?:ing)?\b)");
+    return std::regex_search(text, grid) &&
+           (std::regex_search(text, prices) || (text.find("compare") != std::string::npos && requestedStayNights(text))) &&
+           !std::regex_search(std::regex_replace(text, noClick, " "), action);
 }
 
 // Closing the date grid with Cancel preserves the selected trip. A request
@@ -2997,7 +2999,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     // A continuation can refer to the grid without naming Chrome again.
     // A ranking answered directly from the last grid can sit between its
     // observation and a preview. Cross only one such tool-free exchange.
-    static const std::regex fareContext(R"(\b((date|price|this|that|the) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
+    static const std::regex fareContext(R"(\b((date|price|this|that|the|google flights) grid|departures?|return (flight|date|one day|a day)|fares?|those dates|these dates|nearby dates)\b)");
     if ((std::regex_search(text, flightAction) || existingGridPrices(text)) &&
         (std::regex_search(text, fareContext) || flightListingFollowup(text) || datedListingRequest(text)) &&
         !mixedFlightTask(text) && !std::regex_search(text, otherSurface)) {
@@ -3290,6 +3292,10 @@ void GaiaAgent::onTurnStart() {
     if (nativeToolSelection()) {
         if (desktopLookup_ && !options_.scheduledDesktop && !calculatorExpression(turnRequest()).empty()) {
             selectedTools_ = {"pc_app"};
+        } else if (desktopLookup_ && !options_.scheduledDesktop && existingGridPrices(turnRequest()) &&
+                   observeDesktopControls(turnRequest()) && previousManagedWindow(priorMessages)) {
+            // An explicit live-grid read cannot be answered by web search.
+            selectedTools_ = {"pc_app", "read_tool_output"};
         } else if (desktopLookup_) {
             selectedTools_ = {"pc_app", "search_tools", "read_tool_output"};
         } else {

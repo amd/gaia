@@ -919,6 +919,9 @@ def test_shifted_grid_reports_missing_column_without_loading_groups():
     loading = calendar_prices(fares, headings=headings, pending=True)
     assert loading["partial"] and loading["visible_pairs"] == 41
     assert loading["unpriced_departures"] == ["Jan 27"]
+    assert loading["departures"] == [f"Jan {d}" for d in range(21, 28)]
+    assert loading["returns"] == returns
+    assert partial["departures"] == loading["departures"]
     assert calendar_prices(fares, headings=headings[:-1], pending=True) is None
     for stale in ("$1, Jan 20 to Jan 28", "$1, Jan 24 to Feb 1"):
         assert calendar_prices([*fares, stale], headings=headings, pending=True) is None

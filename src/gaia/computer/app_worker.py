@@ -963,6 +963,18 @@ class AppSession:
                             # Keep the requested dates in view while the last
                             # prices paint. Never repeat the physical click.
                             delay = next(grid_delays, None)
+                            # Quick reads normally return navigation immediately.
+                            # A mixed grid needs one corroborating snapshot too,
+                            # otherwise every quick read hides all priced cells.
+                            if (
+                                not settle
+                                and pending_grid is None
+                                and isinstance(self.controls.calendar, dict)
+                                and self.controls.calendar.get("partial")
+                                and self.controls.calendar_ranges
+                                and "not_granted" not in page
+                            ):
+                                delay = 0.15
                             if delay and time.monotonic() + delay < deadline:
                                 pending_grid = self.controls.calendar
                                 time.sleep(delay)

@@ -1112,6 +1112,49 @@ TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
     }
 }
 
+TEST(ComputerUseAgentTest, LoadingGridAvoidsPushingFirstRequestedDepartureOffScreen) {
+    const std::string ask = "Compare five-night trips leaving February 6 through February 10 in the date grid.";
+    const std::string button = "Date grid [0123456789ab]", left = "Scroll left [0123456789ac]";
+    const json args = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", button}};
+    const json pending = {{"address", button}, {"confirmed", true}, {"app", "app:managedchrome"},
+        {"calendar_status", "loading"}, {"results", json::array({{{"address", left}, {"actions", {"click"}}}})},
+        {"visible_date_ranges", {{"departures", "Feb 6 to Feb 12"}, {"returns", "Feb 11 to Feb 17"}}}};
+    auto page = pending;
+    ASSERT_TRUE(filterDesktopObservation(args, page, false, false, ask));
+    EXPECT_EQ(page.at("suggested_click").at("control"), left);
+    EXPECT_FALSE(page.contains("results"));
+    auto shift = page.at("suggested_click");
+    page = pending;
+    page["address"] = left;
+    page["axis"] = "departure";
+    page["visible_dates"] = {"Feb 5", "Feb 6", "Feb 7", "Feb 8", "Feb 9", "Feb 10", "Feb 11"};
+    page["visible_date_ranges"]["departures"] = "Feb 5 to Feb 11";
+    ASSERT_TRUE(filterDesktopObservation(shift, page, false, false, ask));
+    EXPECT_NE(pendingGridAnswer(shift, page, false).find("Feb 5 to Feb 11"), std::string::npos);
+    auto stale = page;
+    stale["address"] = button;
+    EXPECT_TRUE(pendingGridAnswer(shift, stale, false).empty());
+    EXPECT_FALSE(page.contains("results"));
+    EXPECT_FALSE(page.contains("suggested_click"));
+    for (const std::string mode : {"stale", "scroll", "read", "failed", "other week"}) {
+        page = pending;
+        if (mode == "stale") page["address"] = left;
+        if (mode == "failed") page["confirmed"] = false;
+        if (mode == "other week") page["visible_date_ranges"]["departures"] = "Feb 7 to Feb 13";
+        filterDesktopObservation(args, page, false, mode == "read", ask + (mode == "scroll" ? " Scroll right." : ""));
+        EXPECT_FALSE(page.contains("suggested_click")) << mode;
+    }
+    page = pending;
+    filterDesktopObservation(args, page, false, false, "Five-night fares leaving Feb 6 through 12.");
+    EXPECT_FALSE(page.contains("suggested_click"));
+    EXPECT_FALSE(page.contains("results"));
+    page = {{"calendar", {{"departures", {"Feb 7","Feb 8","Feb 9","Feb 10","Feb 11","Feb 12","Feb 13"}},
+                          {"nights", 5}, {"visible_pairs", 1}, {"lowest_first", {"$112, Feb 7 to Feb 12"}}}}};
+    filterDesktopObservation(args, page, false, false, ask);
+    EXPECT_EQ(page.at("calendar").at("offscreen_departure"), "feb 6");
+    EXPECT_FALSE(page.at("calendar").contains("unpriced_requested_departures"));
+}
+
 TEST(ComputerUseAgentTest, ReadOnlyGridKeepsWindowStayAndWholeGridCountsDistinct) {
     const std::string ask = "Read the current grid without clicking. Five-night prices leaving February 13 through February 17?";
     const json grid = {{"nights", 5}, {"visible_pairs", 7}, {"grid_priced_pairs", 48},

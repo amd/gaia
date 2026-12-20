@@ -7328,6 +7328,20 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
             ASSERT_EQ(recent.size(), checked.size() + 2);
             EXPECT_NE(recent.back().dump().find("First read the open grid"), std::string::npos);
             EXPECT_NE(recent.back().dump().find("Earlier fares may be stale"), std::string::npos);
+            for (const std::string request : {
+                     "Without clicking, compare five-night round trips leaving February 6 through February 10 using only what you can see in the current Google Flights date grid.",
+                     "Please re-read the live Google Flights grid without clicking. List the five-night prices leaving February 6 through February 10 that you can verify right now."}) {
+                const auto n = modelRequests().size();
+                mock().pushResponse(answerReply("Feb 7 costs $112."));
+                mock().pushResponse(answerReply("No prices verified."));
+                Turn live(port_, queryBody("grid-live-" + std::to_string(n), request, prior));
+                ASSERT_TRUE(live.waitDone()) << live.describe();
+                const auto reads = modelRequests();
+                ASSERT_EQ(reads.size(), n + 2) << request;
+                EXPECT_NE(reads[n].dump().find("First read the open grid"), std::string::npos);
+                EXPECT_EQ(reads[n].at("tools").dump().find("search_tools"), std::string::npos);
+                EXPECT_NE(reads.back().dump().find("Earlier fares may be stale"), std::string::npos);
+            }
         }
     }
     for (const auto* prompt : {"Can you highlight the $58 option in the date grid so I can see it? Leave the grid open and don't apply the dates or book anything.",

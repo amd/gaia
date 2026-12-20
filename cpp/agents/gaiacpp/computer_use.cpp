@@ -673,10 +673,12 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
     const bool read = operation == "controls" && !refreshed &&
         args.value("app", "") == "app:managedchrome" && result.value("app", "") == "app:managedchrome" &&
         result.value("status", "") == "loading";
+    const bool centered = result.value("axis", "") == "departure" &&
+        args.value("control", "").rfind("Scroll left [", 0) == 0;
     const bool exhausted = result.value("grid_recovery_exhausted", false) &&
         args.value("app", "") == "app:managedchrome" && result.value("app", "") == "app:managedchrome" &&
-        result.value("axis", "") == "return" && args.value("control", "") == result.value("address", "") &&
-        args.value("control", "").rfind("Scroll down [", 0) == 0;
+        args.value("control", "") == result.value("address", "") &&
+        (centered || (result.value("axis", "") == "return" && args.value("control", "").rfind("Scroll down [", 0) == 0));
     if (!read && (operation != "click" || !result.value("confirmed", false) ||
         result.value("calendar_status", "") != "loading" || (!exhausted && !gridButton(args.value("control", ""))))) return {};
     const auto& ranges = result.at("visible_date_ranges");
@@ -688,6 +690,10 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
         if (!ranges.contains(key) || !ranges.at(key).is_string() ||
             !std::regex_match(ranges.at(key).get_ref<const std::string&>(), range)) return {};
     }
+    if (exhausted && centered)
+        return "Google Flights shows departures from " + ranges.at("departures").get<std::string>() +
+               " and returns from " + ranges.at("returns").get<std::string>() +
+               ". Prices are still loading, so I couldn't compare fares. I left the grid open.";
     if (exhausted) return "Google Flights still hasn't shown prices after I reopened and scrolled the date grid. "
                           "I couldn't verify the cheapest trip. I left the grid open and the trip dates unchanged.";
     if (read) return "Calendar prices are still loading. I couldn't verify any priced trips yet. I left the grid open.";
@@ -906,6 +912,69 @@ static bool departureWindow(const std::string& text, std::smatch& match) {
            !std::regex_search(match.suffix().str(), window);
 }
 
+static bool shortDepartureRange(const std::smatch& match) {
+    if (match[1].matched || (match[6].matched && match[4].str().substr(0, 3) != match[6].str().substr(0, 3)))
+        return false;
+    const int span = std::stoi(match[7]) - std::stoi(match[5]);
+    return span >= 0 && span <= 6;
+}
+
+// The worker normally suggests scrolling right on a loading grid. If the
+// requested range starts at the left edge, that would hide its first day.
+// Keep explicit navigation requests and read-only turns on their own paths.
+static bool preserveGridEdge(const json& args, json& result, const std::string& request) {
+    if (!result.contains("visible_date_ranges") || request.size() > 512 || args.value("app", "") != "app:managedchrome" ||
+        result.value("app", "") != "app:managedchrome" || result.contains("calendar") ||
+        result.contains("error") || result.contains("observation_error") || result.contains("not_granted") ||
+        !result.at("visible_date_ranges").is_object() || !requestedStayNights(request)) return false;
+    const auto op = args.value("operation", "");
+    const auto control = args.value("control", "");
+    const bool shifted = control.rfind("Scroll left [", 0) == 0 && result.value("axis", "") == "departure";
+    if (op == "click") {
+        if (!result.value("confirmed", false) || result.value("calendar_status", "") != "loading" ||
+            result.value("address", "") != control || (!shifted && !gridButton(control))) return false;
+    } else if (op != "controls" || args.value("query", "") != "Scroll" ||
+               result.value("status", "") != "loading") return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex navigate(R"(\b(scroll|pan|shift|move|listing|listings|fallback|instead|stay put|only|just|without|do not click|don't click|leave the grid)\b)");
+    std::smatch match;
+    if (std::regex_search(text, navigate) || !departureWindow(text, match) || !shortDepartureRange(match)) return false;
+    const auto& ranges = result.at("visible_date_ranges");
+    if (!ranges.contains("departures") || !ranges.at("departures").is_string()) return false;
+    const auto first = match[4].str().substr(0, 3) + " " + match[5].str();
+    if (shifted && op == "click" && result.contains("visible_dates")) {
+        const auto& days = result.at("visible_dates");
+        if (!days.is_array() || days.size() != 7 || !days[1].is_string() ||
+            detail::lowerAscii(days[1].get<std::string>()) != first) return false;
+        result.erase("results");
+        result.erase("total");
+        result.erase("more");
+        // A grid comparison does not authorize changing the trip to force a reload.
+        if (text.find("date grid") != std::string::npos && text.find("compare") != std::string::npos &&
+            text.find("if ") == std::string::npos && text.find("then ") == std::string::npos)
+            result["grid_recovery_exhausted"] = true;
+        result["note"] = "Departure window centered. Prices still loading. Report visible ranges. Do not reverse the scroll.";
+        return true;
+    }
+    if (shifted || detail::lowerAscii(ranges.at("departures").get<std::string>()).rfind(first + " to ", 0) != 0)
+        return false;
+    // A one-day move left keeps up to six requested dates in view.
+    auto page = result;
+    page["status"] = "loading";
+    const auto left = gridArrowReference(page, "Scroll left");
+    result.erase("results");
+    result.erase("total");
+    result.erase("more");
+    if (op == "click" && !left.empty() && std::stoi(match[7]) - std::stoi(match[5]) < 6) {
+        result["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", left}};
+        result["note"] = "Use suggested_click once to center the requested departures. Right would hide the first day.";
+        return true;
+    }
+    result["note"] = "The first requested departure is at the left edge. Scrolling right would hide it. "
+                     "Leave the grid in place. Report the visible ranges and that fares are still loading.";
+    return true;
+}
+
 // Supply dates for a new grid search, never for a follow-up or a booking.
 // The model still selects the route and action. No system clock or inferred year.
 std::string gridSearchDates(const std::string& request) {
@@ -971,7 +1040,17 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
         first = indexOf(4, 5);
         last = indexOf(match[6].matched ? 6 : 4, 7);
     }
-    if (first < 0 || first > last || last >= 7) return;
+    if (first < 0 || last < 0 || last >= 7) {
+        if (shortDepartureRange(match) && (first >= 0 || last >= 0)) {
+            grid["offscreen_departure"] = first < 0
+                ? match[4].str().substr(0, 3) + " " + match[5].str()
+                : match[4].str().substr(0, 3) + " " + match[7].str();
+            grid["comparison"] = "A requested departure is outside the visible week. Do not call it pending "
+                                 "or claim a cheapest trip across the whole request. Report only matching fares.";
+        }
+        return;
+    }
+    if (first > last) return;
     std::map<std::string, bool> wanted;
     for (int i = first; i <= last; ++i) wanted[days[i].get<std::string>()] = false;
     json rows = json::array();
@@ -1016,6 +1095,7 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
                                                              : args.value("app", "") == "app:managedchrome") &&
         !result.contains("not_granted") && !result.contains("error") && !result.contains("observation_error"))
         filterDepartureWindow(result.at("calendar"), request);
+    if (!gridOnly && !lookupOnly && preserveGridEdge(args, result, request)) return true;
     // The listing is already visible. A conditional request to compare listings
     // need not reopen a calendar which may still be waiting for prices.
     if (!gridOnly && !lookupOnly && args.value("operation", "") == "controls" &&
@@ -1120,7 +1200,9 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         if (grid.contains("nights") && grid.contains("visible_pairs") &&
             grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
             grid.at("visible_pairs") == grid.at("lowest_first").size()) {
-            result["reply"] = grid.contains("departure_window")
+            result["reply"] = grid.contains("offscreen_departure")
+                ? "Report the missing departure as off screen. Compare only visible requested dates. Omit grid totals."
+                : grid.contains("departure_window")
                 ? "Report requested dates and prices from lowest_first. Include ties. Omit counts unless asked. "
                   "Do not extrapolate from this departure window to the whole grid."
                 : "Use only this live list. visible_pairs counts verified stays of this length before any further "
