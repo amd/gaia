@@ -121,3 +121,57 @@ def test_partial_click_releases_only_after_accepted_press(mouse, count):
     assert send.call_count == (2 if count == 2 else 1)
     if count == 2:
         assert send.call_args.args[1]._obj.u.mi.dwFlags == g.UP
+
+
+@pytest.mark.parametrize("oval", [False, True])
+@pytest.mark.parametrize(
+    "case", ["correct", "unchanged", "wrong", "moved", "partial", "unrelated"]
+)
+def test_confirm_paint_outline_pixels(oval, case):
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows.paint import endpoints, verified
+
+    a, b = endpoints("20,20 80,80", (-300, 50, 100, 350))
+    assert (a, b) == ((80, 60), (320, 240))
+    before = Image.new("RGB", (400, 300), "white")
+    after = before.copy()
+    draw = ImageDraw.Draw(after)
+    if case == "partial":
+        draw.line((a, b), fill="black", width=3)
+    elif case != "unchanged":
+        shape = draw.ellipse if oval != (case == "wrong") else draw.rectangle
+        shape((a, b), outline="black", width=3)
+        if case == "unrelated":
+            draw.point((5, 5), fill="black")
+        if case == "moved":
+            after = after.resize((350, 250))
+    assert verified(before, after, b, a, oval) == (case == "correct")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [None, "12,40", "80,20 110,20", "10,10 10,30", "0,20 70,90", "5,6 20,90 extra"],
+)
+def test_reject_invalid_canvas_drag(value):
+    from gaia.computer.providers.windows.paint import endpoints
+
+    with pytest.raises(Refused):
+        endpoints(value, (0, 0, 500, 400))
+
+
+def test_paint_rotation_handle_and_oval_selection_box():
+    from PIL import Image, ImageDraw
+
+    from gaia.computer.providers.windows.paint import verified
+
+    before = Image.new("RGB", (400, 300), "white")
+    a, b = (80, 60), (320, 240)
+    after = before.copy()
+    draw = ImageDraw.Draw(after)
+    draw.rectangle((a, b), outline="black", width=3)
+    draw.ellipse((187, 24, 213, 50), outline="black", width=2)
+    assert verified(before, after, a, b, False)
+    draw.ellipse((a, b), outline="black", width=3)
+    assert not verified(before, after, a, b, False)
+    assert verified(before, after, a, b, True)

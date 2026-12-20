@@ -46,7 +46,7 @@ function visualLookup(args: Record<string, unknown>): boolean {
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'drag', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
         ? '_' + op : '';
 }
 
@@ -864,6 +864,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     let visualTarget = false;
     let screenChecked = false;
     let clicks = 0;
+    let dragRejected = false;
     let checked = false;
     let failures = 0;
     for (const row of rows) {
@@ -885,6 +886,22 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         } else {
             if (unnamed || (app && app !== name)) return;
             app = name;
+        }
+        // A rejected, missing reference sent no mouse input. Fold it only
+        // after another inspection and a confirmed drag in the same app.
+        if (args.operation === 'drag' && app === 'Paint' && row.success === false
+            && row.latencyMs === 0 && !dragRejected
+            && /^(?:error: )?Argument validation failed: Use the app: address from controls and the full control reference\.$/.test(row.result ?? '')) {
+            dragRejected = true;
+            located = false;
+            continue;
+        }
+        if (dragRejected && args.operation !== 'controls' && args.operation !== 'drag') return;
+        if (dragRejected && args.operation === 'controls' && row.success) located = true;
+        if (args.operation === 'drag' && row === rows[rows.length - 1] && app === 'Paint'
+            && located && !rejected && !failures && row.success === true
+            && (!performed || (performed === 'click' && clicks === 1 && checked))) {
+            return t('activity.desktop_drag.done');
         }
         // The worker refuses a non-image target before dispatch, even though
         // the round trip has latency. Only fold it after a fresh visual lookup.
@@ -928,6 +945,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             checked = false;
         } else return;
     }
+    if (dragRejected) return;
     if (unnamed && visualTarget && clicks === 1 && screenChecked && !failures && !rejected
         && !rows.some(row => row.desktopObservation === 'unconfirmed'))
         return t('activity.desktopScreenClickChecked');

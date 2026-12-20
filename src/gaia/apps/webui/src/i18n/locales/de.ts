@@ -980,6 +980,8 @@ const messages: Messages = {
     'activity.desktopDismissedIn': 'Dropdown in {app} geschlossen',
     'activity.desktop_dismiss.active': 'Dropdown wird geschlossen',
     'activity.desktop_dismiss.done': 'Dropdown geschlossen',
+    'activity.desktop_drag.active': 'In Paint zeichnen',
+    'activity.desktop_drag.done': 'Form in Paint gezeichnet',
     'activity.desktop_click.active': 'Steuerelement wird angeklickt',
     'activity.desktop_click.done': 'Steuerelement angeklickt',
     'activity.desktop_press.active': 'Taste wird gedrückt',

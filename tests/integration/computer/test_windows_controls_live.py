@@ -587,3 +587,73 @@ def test_pointer_click_fallback(provider, calculator):
             provider.win.bring_to_front(before)
     assert result["confirmed"]
     assert any("5" in c for c in result.get("changed", []))
+
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_canvas_drag_releases_on_real_desktop(cancel):
+    """Record native pointer events on a disposable surface, never a user document."""
+    import tkinter as tk
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from gaia.computer.errors import Cancelled
+    from gaia.computer.providers.windows.controls import _Win32
+    from gaia.computer.providers.windows.gestures import drag
+    from gaia.computer.providers.windows.input_guard import InputGuard
+
+    win = _Win32()
+    assert win.ensure_dpi_aware()
+    root = tk.Tk()
+    root.title("GAIA pointer test")
+    root.geometry("590x350+170+170")
+    canvas = tk.Canvas(root, bg="#102032", highlightthickness=0)
+    canvas.pack(fill="both", expand=True)
+    pressed, released, moves = [], [], []
+    stop = Event()
+
+    def move(event):
+        moves.append((event.x, event.y))
+        if cancel and len(moves) == 4:
+            stop.set()
+
+    canvas.bind("<ButtonPress-1>", lambda e: pressed.append((e.x, e.y)))
+    canvas.bind("<ButtonRelease-1>", lambda e: released.append((e.x, e.y)))
+    canvas.bind("<B1-Motion>", move)
+    try:
+        root.update()
+        hwnd = win.root(canvas.winfo_id())
+        x, y = canvas.winfo_rootx(), canvas.winfo_rooty()
+        bounds = x, y, x + canvas.winfo_width(), y + canvas.winfo_height()
+        guard = InputGuard(stop.is_set)
+
+        def run():
+            guard.begin()()
+            assert win.bring_to_front(hwnd)
+            drag(win, hwnd, lambda: bounds, (60, 90), (510, 290), guard)
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            job = executor.submit(run)
+            deadline = time.monotonic() + 20
+            while not job.done() and time.monotonic() < deadline:
+                root.update()
+                time.sleep(0.005)
+            if not job.done():
+                stop.set()
+                pytest.fail("Pointer gesture did not terminate")
+            for _ in range(10):
+                root.update()
+                time.sleep(0.01)
+            if cancel:
+                with pytest.raises(Cancelled):
+                    job.result()
+            else:
+                job.result()
+        assert pressed == [(60, 90)]
+        assert len(released) == 1
+        assert len(moves) >= 4
+        assert (released[0] == (510, 290)) is not cancel
+        assert not win.user32.GetAsyncKeyState(1) & 0x8000
+    finally:
+        stop.set()
+        root.destroy()

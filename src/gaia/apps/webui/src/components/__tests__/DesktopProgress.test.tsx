@@ -15,6 +15,21 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('shows the drawing once and preserves a failed attempt', () => {
+    const inspect = { ...reads[0], detail: 'operation: controls, app: Paint, query: canvas' };
+    const drag = { ...reads[1], detail: 'operation: drag, app: app:mspaint, control: private' };
+    expect(desktopProgress([{ ...drag, active: true }], false)?.label).toBe('Drawing in Paint');
+    expect(stepsSummary([inspect, drag])).toBe('Drew a shape in Paint');
+    const rejected = { ...drag, success: false, latencyMs: 0,
+        result: 'Argument validation failed: Use the app: address from controls and the full control reference.' };
+    const click = { ...reads[3], detail: 'operation: click, app: Paint, control: private' };
+    expect(stepsSummary([inspect, click, rejected, inspect, drag])).toBe('Drew a shape in Paint');
+    expect(stepsSummary([inspect, click, rejected, drag])).not.toBe('Drew a shape in Paint');
+    expect(stepsSummary([inspect, click, { ...rejected, latencyMs: 30 }, inspect, drag]))
+        .not.toBe('Drew a shape in Paint');
+    expect(stepsSummary([inspect, { ...drag, success: false }])).not.toBe('Drew a shape in Paint');
+});
+
 it('folds Paint selection and verification into one private summary', () => {
     const find = { ...reads[0], detail: 'operation: find, query: Paint' };
     const controls = { ...reads[1], detail: 'operation: controls, app: Microsoft Paint, query: private' };

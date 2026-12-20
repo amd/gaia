@@ -1139,6 +1139,8 @@ const messages: Messages = {
     'activity.desktopDismissedIn': 'Se cerró la lista desplegable en {app}',
     'activity.desktop_dismiss.active': 'Cerrando la lista desplegable',
     'activity.desktop_dismiss.done': 'Se cerró la lista desplegable',
+    'activity.desktop_drag.active': 'Dibujando en Paint',
+    'activity.desktop_drag.done': 'Se dibujó una forma en Paint',
     'activity.desktop_click.active': 'Haciendo clic en el control',
     'activity.desktop_click.done': 'Hizo clic en el control',
     'activity.desktop_press.active': 'Presionando botón',

@@ -93,6 +93,34 @@ def test_visual_query_needs_a_target(app, query):
         app("controls", query=query)
 
 
+def test_uncertain_drag_stops_retries_even_with_new_points(app, monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import NotConfirmed
+
+    app("open", query="Settings")
+    original = Computer.find
+
+    def find(pc, *args, **kwargs):
+        result = original(pc, *args, **kwargs)
+        result["results"][0]["actions"] = ["drag"]
+        return result
+
+    monkeypatch.setattr(Computer, "find", find)
+    monkeypatch.setattr(Computer, "needs_person", lambda *args: False)
+    act = Mock(side_effect=NotConfirmed("canvas", "drag", "rectangle", "unknown"))
+    monkeypatch.setattr(Computer, "act", act)
+    for points in ("20,20 80,80", "25,25 75,75"):
+        ref = app("controls", _turn=1)["results"][0]["address"]
+        result = app("drag", control=ref, value=points, _turn=1)
+        assert result["unconfirmed_change"] is True
+    act.assert_called_once()
+    act.side_effect = None
+    act.return_value = {"confirmed": True}
+    fresh = app("controls", _turn=2)["results"][0]["address"]
+    assert app("drag", control=fresh, value="25,25 75,75", _turn=2)["confirmed"]
+
+
 def test_slider_readback_and_expired_reference(app):
     app("open", query="Settings")
     row = app("controls", query="volume")["results"][0]

@@ -1176,6 +1176,8 @@ export const enMessages = {
     'activity.desktopDismissedIn': 'Dismissed the dropdown in {app}',
     'activity.desktop_dismiss.active': 'Dismissing dropdown',
     'activity.desktop_dismiss.done': 'Dismissed dropdown',
+    'activity.desktop_drag.active': 'Drawing in Paint',
+    'activity.desktop_drag.done': 'Drew a shape in Paint',
     'activity.desktop_click.active': 'Clicking control',
     'activity.desktop_click.done': 'Clicked control',
     'activity.desktop_press.active': 'Pressing button',

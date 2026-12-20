@@ -376,6 +376,7 @@ def test_click_builds_one_move_and_stationary_press_release(monkeypatch):
     monkeypatch.setattr(input_guard, "last_input", lambda: (1, 0))
     win = _Win32.__new__(_Win32)
     win.ctypes, win.wt, win.user32 = ctypes, wintypes, Mock()
+    win.user32.GetAsyncKeyState.return_value = 0
     win.user32.GetSystemMetrics.side_effect = [0, 0, 101, 101]
     win.user32.GetAncestor.return_value = 77
     win.user32.SendInput.return_value = 3
@@ -386,7 +387,7 @@ def test_click_builds_one_move_and_stationary_press_release(monkeypatch):
     count, buffer, size = win.user32.SendInput.call_args.args
     assert count == 3 and size == ctypes.sizeof(win._input_type())
     assert [(e.type, e.u.mi.dx, e.u.mi.dy, e.u.mi.dwFlags) for e in buffer._obj] == [
-        (0, 32768, 65535, 0xC001),
+        (0, 32768, 65211, 0xC001),
         (0, 0, 0, 2),
         (0, 0, 0, 4),
     ]

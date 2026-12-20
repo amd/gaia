@@ -1174,6 +1174,8 @@ const messages: Messages = {
     'activity.desktopDismissedIn': 'تم إغلاق القائمة المنسدلة في {app}',
     'activity.desktop_dismiss.active': 'جارٍ إغلاق القائمة المنسدلة',
     'activity.desktop_dismiss.done': 'تم إغلاق القائمة المنسدلة',
+    'activity.desktop_drag.active': 'جارٍ الرسم في الرسام',
+    'activity.desktop_drag.done': 'تم رسم شكل في الرسام',
     'activity.desktop_click.active': 'النقر على عنصر التحكم',
     'activity.desktop_click.done': 'نقر على عنصر التحكم',
     'activity.desktop_press.active': 'الضغط على الزر',
