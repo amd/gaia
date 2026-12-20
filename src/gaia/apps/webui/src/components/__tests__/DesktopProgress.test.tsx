@@ -515,3 +515,20 @@ it('summarizes a single visual click with follow-up checks but preserves failed 
     expect(stepsSummary([icon, click, click, check])).not.toContain(label);
     expect(stepsSummary([icon, { ...click, success: false }, check])).not.toContain(label);
 });
+
+it('labels dropdown dismissal without showing the query or claiming an uncertain result', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'dismiss', app: 'Slack', control: 'private' }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Dismissing dropdown');
+    expect(stepsSummary([row])).toBe('Dismissed dropdown');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
+it('counts one real dismissal after rejecting an old reference before dispatch', () => {
+    const check = { ...reads[0], detail: 'app: app:slack, operation: controls' };
+    const close = { ...reads[1], detail: 'app: app:slack, operation: dismiss' };
+    const rejected = { ...close, success: false, latencyMs: 0,
+        result: 'error: Argument validation failed: Inspect this app with controls first. Use a control from this turn.' };
+    expect(stepsSummary([rejected, check, close, check])).toBe('Dismissed the dropdown in Slack');
+    expect(stepsSummary([{ ...rejected, latencyMs: 500 }, check, close, check])).toContain('failed');
+    expect(stepsSummary([rejected, check])).toMatch(/failed/i);
+});

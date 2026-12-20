@@ -124,6 +124,10 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Category = "desktop"
 		}
 		info.Derived = "Read " + app
+		query := strings.ToLower(argValue(args, "query"))
+		if strings.HasPrefix(query, "visual icon ") || strings.HasPrefix(query, "visual label ") {
+			info.Derived = "Check the window image in " + app
+		}
 		if target == "managedchrome" || target == "managed chrome" {
 			switch argValue(args, "query") {
 			case "Date grid", "Scroll", "Scroll right", "Scroll left", "Scroll up", "Scroll down":
@@ -151,6 +155,11 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Enter text"
 		if app == "Settings" && strings.EqualFold(desktopRef.ReplaceAllString(argValue(args, "control"), ""), "Volume") {
 			info.Derived = "Adjust volume in Settings"
+		}
+	case "dismiss":
+		info.Derived = "Dismiss dropdown"
+		if app != "" {
+			info.Derived += " in " + app
 		}
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
 		info.Derived = strings.ToUpper(op[:1]) + op[1:] + " control"

@@ -2083,3 +2083,26 @@ def test_compare_only_verified_listings_with_matching_stay_length():
     assert first["lowest_listed_round_trip_usd"] == 111
     assert second["cheapest_pending"] is True
     assert "cheapest_tab_from_usd" not in second
+
+
+def test_sent_but_unconfirmed_change_stops_turn_without_leaking_text(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.errors import NotConfirmed
+
+    session = AppSession(Computer(sim_providers(), gate=Gate()))
+    try:
+        session.listed["stale"] = {}
+        dispatch = Mock(
+            side_effect=NotConfirmed("control", "type", "private", "unknown")
+        )
+        monkeypatch.setattr(session, "_dispatch", dispatch)
+        result = session.dispatch({"operation": "type"}, PersonApproval("test"))
+        assert result["unconfirmed_change"] is True
+        assert result["confirmed"] is False
+        assert result["status"] == "error"
+        assert "private" not in str(result)
+        assert not session.listed
+        dispatch.assert_called_once()
+    finally:
+        session.pc.close()

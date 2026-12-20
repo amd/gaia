@@ -46,7 +46,7 @@ function visualLookup(args: Record<string, unknown>): boolean {
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'calculate'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'dismiss', 'calculate'].includes(op)
         ? '_' + op : '';
 }
 
@@ -804,11 +804,12 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
     return flags(a) === flags(b);
 }
 
-/** Summarize one desktop click and its follow-up reads without exposing window text. */
-function desktopClickSummary(rows: ActivityRow[], t: Translate): string | undefined {
+/** Summarize one desktop action and its follow-up reads without exposing window text. */
+function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
     let app: string | undefined;
     let located = false;
-    let clicked = false;
+    let performed: 'click' | 'dismiss' | undefined;
+    let rejected: 'click' | 'dismiss' | undefined;
     let checked = false;
     let failures = 0;
     for (const row of rows) {
@@ -821,22 +822,34 @@ function desktopClickSummary(rows: ActivityRow[], t: Translate): string | undefi
         const name = knownApp(lookup ? args.query : args.app);
         if (!name || (app && app !== name)) return;
         app = name;
+        // Argument validation happens before dispatch. Keep the rejected call
+        // in details without counting it as another physical action.
+        if (!performed && (args.operation === 'dismiss' || args.operation === 'click')
+            && row.success === false && row.latencyMs === 0
+            && /^(?:error: )?Argument validation failed: Inspect this app with controls first\. Use a control from this turn\.$/.test(row.result ?? '')) {
+            if (rejected && rejected !== args.operation) return;
+            rejected = args.operation;
+            located = false;
+            continue;
+        }
         if (args.operation === 'controls') {
-            if (row.success === false && !clicked && visualLookup(args)) {
+            if (row.success === false && !performed && visualLookup(args)) {
                 failures += row.count ?? 1;
                 continue;
             }
             if (!row.success) return;
-            if (clicked) checked = true;
+            if (performed) checked = true;
             else located = true;
-        } else if (lookup && !clicked && row.success) {
+        } else if (lookup && !performed && row.success) {
             located = false;
-        } else if (args.operation === 'click' && located && !clicked && row.success && (row.count ?? 1) === 1) {
-            clicked = true;
+        } else if ((args.operation === 'click' || args.operation === 'dismiss') && located && !performed
+            && (!rejected || rejected === args.operation) && row.success && (row.count ?? 1) === 1) {
+            performed = args.operation;
         } else return;
     }
     if (!checked || !app) return;
-    const text = t('activity.desktopClickedChecked', { app });
+    const text = performed === 'dismiss'
+        ? t('activity.desktopDismissedIn', { app }) : t('activity.desktopClickedChecked', { app });
     return failures ? t('activity.someFailed', { text, n: failures }) : text;
 }
 
@@ -850,8 +863,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
-    const desktopClick = desktopClickSummary(rows, t);
-    if (desktopClick) return desktopClick;
+    const desktopAction = desktopActionSummary(rows, t);
+    if (desktopAction) return desktopAction;
     // A rejected scroll followed by a fresh read is still one grid check.
     // Preserve the failure count and the individual attempts in the details.
     const failed = rows.filter(r => r.type === 'tool' && r.success === false);

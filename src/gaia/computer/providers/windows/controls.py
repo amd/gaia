@@ -37,7 +37,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import (
     Any,
     Callable,
@@ -52,7 +52,9 @@ from typing import (
 
 from gaia.computer.errors import (
     AppNotGranted,
+    Cancelled,
     ComputerError,
+    NotConfirmed,
     NotFound,
     NotSupported,
     Refused,
@@ -262,6 +264,7 @@ class Identity:
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
+    dismissible: bool = False
 
     @property
     def role(self) -> str:
@@ -283,15 +286,18 @@ class Identity:
         actions = actions_for(
             self.patterns, read_only=self.read_only, focusable=self.focusable
         )
-        # Keep Invoke preferred, but let users explicitly request a mouse click.
+        if self.dismissible and self.control_type == COMBOBOX and not self.is_password:
+            actions.append("dismiss")
+        # Keep native actions first. Electron sidebar buttons may expose only
+        # ExpandCollapse, even though the same button accepts physical clicks.
         if (
             self.control_type == BUTTON
-            and self.patterns == {INVOKE}
+            and self.patterns in ({INVOKE}, {EXPAND}, {INVOKE, EXPAND})
             and self.name.strip()
             and not self.is_password
             and action_risk(self, "click") is Risk.REVERSIBLE
         ):
-            actions.insert(1, "click")
+            actions.insert(len(actions) - int(self.focusable), "click")
         # Date pickers and similar edit controls open on a real mouse click.
         # Preserve the normal type/focus actions and their existing risk checks.
         if (
@@ -794,6 +800,8 @@ def _judge(
         return {"confirmed": True, "now": TOGGLE_STATES.get(state["toggle"])}
     if action == "expand" and EXPANDED.get(state.get("expanded")) is True:
         return {"confirmed": True, "now": "expanded"}
+    if action == "dismiss" and (now.get("gone") or state.get("expanded") == 0):
+        return {"confirmed": True, "now": "dismissed"}
     if action == "collapse" and state.get("expanded") == 0:
         return {"confirmed": True, "now": "collapsed"}
     if action == "focus" and state.get("focused"):
@@ -1129,25 +1137,34 @@ class _Win32:
 
     def reload_flights(self, hwnd, check):
         """One F5 down/up pair. Never accept model-supplied keys."""
+        self._send_pair(hwnd, check, 0x74)
+
+    def dismiss(self, hwnd, check):
+        """One Escape down/up pair for a verified focused dropdown."""
+        self._send_pair(hwnd, check, 0x1B)
+
+    def _send_pair(self, hwnd, check, key):
         Input = self._input_type()
         events = (Input * 2)()
         for i, flags in enumerate((0, 2)):
             events[i].type = 1
-            events[i].u.ki.wVk = 0x74
+            events[i].u.ki.wVk = key
             events[i].u.ki.dwFlags = flags
         check()
         if any(
-            self.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, 91, 92, 0x74)
+            self.user32.GetAsyncKeyState(k) & 0x8000 for k in (16, 17, 18, 91, 92, key)
         ):
-            raise Refused("A keyboard key is held. No refresh sent.")
+            raise Refused("A keyboard key is held. No key sent.")
         if self.foreground() != hwnd:
-            raise Refused("Chrome lost focus. No refresh sent.")
+            raise Refused("The app lost focus. No key sent.")
         if (
             self.user32.SendInput(
                 2, self.ctypes.byref(events), self.ctypes.sizeof(Input)
             )
             != 2
         ):
+            if key == 0x1B:
+                raise NotConfirmed("control", "dismiss", "Escape", "incomplete input")
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
     def click(
@@ -1248,6 +1265,7 @@ def _pointer_intent(action, target):
         "type": "Adjust slider" if target.control_type == SLIDER else "Fill field",
         "expand": "Expand",
         "collapse": "Collapse",
+        "dismiss": "Dismiss",
         "toggle": "Toggle",
         "focus": "Focus",
     }.get(action, "GAIA")
@@ -1646,6 +1664,15 @@ class _Uia:
             state["expanded"] = cached(
                 U.UIA_ExpandCollapseExpandCollapseStatePropertyId
             )
+        if (
+            ident.control_type == COMBOBOX
+            and state["focused"]
+            and state["enabled"]
+            and not state["offscreen"]
+            and EXPANDED.get(state.get("expanded"))
+            and not ident.is_password
+        ):
+            ident = replace(ident, dismissible=True)
         if RANGE in patterns:
             state["range"] = cached(U.UIA_RangeValueValuePropertyId)
             if ident.control_type == SLIDER:
@@ -2109,13 +2136,25 @@ class ControlProvider(Provider):
             raise ComputerError("Specify a short, exact label to read from the window.")
         if self._require_visible(info.hwnd) != info.app:
             raise ComputerError("The target app changed.")
-        self._check_window(info.hwnd)
-        frame, origin = visual.capture(info.hwnd)
-        if (
-            self.win.pid(info.hwnd) != info.pid
-            or self._require_visible(info.hwnd) != info.app
-        ):
-            raise ComputerError("The window changed during the visual check.")
+
+        def check_owner():
+            if (
+                self.win.pid(info.hwnd) != info.pid
+                or self._require_visible(info.hwnd) != info.app
+            ):
+                raise ComputerError("The window changed during the visual check.")
+
+        chromium = info.class_name.startswith("Chrome_WidgetWin")
+        for attempt in range(2):
+            self._check_window(info.hwnd)
+            check_owner()
+            frame, origin = visual.capture(info.hwnd)
+            check_owner()
+            if not chromium or not visual.blank_content(frame):
+                break
+            if attempt:
+                raise ComputerError(visual.BLANK_WINDOW)
+            time.sleep(0.25)
         if icon:
             from gaia.computer.providers.windows import icons
 
@@ -2608,9 +2647,14 @@ class ControlProvider(Provider):
             ),
             _ACT_TIMEOUT,
         )
-        result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        # Escape generates a Windows input event. Keep the original guard
+        # through dispatch, then watch for new input while verifying the result.
+        verify = None
         if guard:
-            guard[1]()
+            verify = self.input_guard.watch() if action == "dismiss" else guard[1]
+        result = self._confirm(hwnd, gen, n, ident, action, text, before, detail)
+        if verify:
+            verify()
         return result
 
     def _baseline(
@@ -2688,6 +2732,7 @@ class ControlProvider(Provider):
                     raise ComputerError(
                         "The target moved during the preview. No action taken."
                     )
+                found = refreshed
             check()
         ui.cancel.check()
         try:
@@ -2701,6 +2746,18 @@ class ControlProvider(Provider):
                 ui.pattern(el, EXPAND).Expand()
             elif action == "collapse":
                 ui.pattern(el, EXPAND).Collapse()
+            elif action == "dismiss":
+                # Recheck the live focused element after any pointer preview.
+                if (
+                    "dismiss" not in found.actions
+                    or not state.get("focused")
+                    or not EXPANDED.get(state.get("expanded"))
+                    or not ui.auto.CompareElements(el, ui.auto.GetFocusedElement())
+                ):
+                    raise Refused(
+                        "The dropdown is no longer open and focused. No key sent."
+                    )
+                self.win.dismiss(hwnd, guard[1] if guard else ui.cancel.check)
             elif action == "type":
                 if ident.control_type == SLIDER and RANGE in ident.patterns:
                     if (
@@ -2728,7 +2785,14 @@ class ControlProvider(Provider):
             if _hresult(e) == _HRESULT_TIMEOUT and action == "press":
                 return "the app is still handling the press"
             raise
-        if previewed and action in {"press", "select", "toggle", "expand", "collapse"}:
+        if previewed and action in {
+            "press",
+            "select",
+            "toggle",
+            "expand",
+            "collapse",
+            "dismiss",
+        }:
             self._pointer.pulse(marker)
         return ""
 
@@ -2737,6 +2801,8 @@ class ControlProvider(Provider):
     ):
         if not self.win.is_window(hwnd):
             return {"closed": True}
+        if self._table.owner(hwnd) != (self.win.pid(hwnd), self.win.class_name(hwnd)):
+            raise ComputerError("The target window changed during verification.")
         out: Dict[str, Any] = {"windows": self._pid_windows(hwnd)}
         if action in ("press", "select", "click"):
             out["fingerprint"] = ui.fingerprint(hwnd)
@@ -2760,7 +2826,27 @@ class ControlProvider(Provider):
         deadline = time.monotonic() + CONFIRM_SECONDS
         delay = 0.03
         while True:
-            now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
+            try:
+                now = self._com(lambda ui: self._probe(ui, hwnd, gen, n, ident, action))
+            except (Cancelled, Refused):
+                raise
+            except ComputerError as exc:
+                # Electron can replace the accessibility tree as a menu opens.
+                # Retry only observation, never the input that was already sent.
+                if (
+                    isinstance(exc, NotFound)
+                    and time.monotonic() + delay < deadline
+                    and self.win.is_window(hwnd)
+                    and self._table.owner(hwnd)
+                    == (self.win.pid(hwnd), self.win.class_name(hwnd))
+                ):
+                    time.sleep(delay)
+                    delay = min(delay * 2, 0.25)
+                    continue
+                return {
+                    "confirmed": False,
+                    "detail": f"{action} sent. Could not verify the result: {exc}",
+                }
             result = _judge(action, text, before, now)
             if (
                 action == "click"
@@ -2789,6 +2875,7 @@ class ControlProvider(Provider):
             "select": "the item does not read as selected",
             "expand": "it does not read as expanded",
             "collapse": "it does not read as collapsed",
+            "dismiss": "the dropdown still appears open",
             "focus": "it does not have the keyboard focus",
             "type": "the field does not hold the text",
         }[action]
@@ -2853,6 +2940,10 @@ class ControlProvider(Provider):
                     effect = after if before and after and before != after else None
                 else:
                     frame, origin = visual.capture(hwnd)
+                    if self.win.class_name(hwnd).startswith(
+                        "Chrome_WidgetWin"
+                    ) and visual.blank_content(frame):
+                        break
                     found = visual.read(frame, origin, ident.name, verify=True)
                     effect = True if found is None else None
                 if effect is None or previous != effect:

@@ -22,6 +22,18 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 	}
 }
 
+func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"operation":"dismiss","app":"app:slack","control":"private [012345abcdef]"}`: "Dismiss dropdown in Slack",
+		`{"operation":"controls","app":"Clock","query":"visual icon private"}`:         "Check the window image in Clock",
+		`{"operation":"controls","app":"unknown","query":"visual label private"}`:      "Check the window image in the app",
+	} {
+		if got := toolNarration("pc_app", json.RawMessage(raw), "private"); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
 func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                        "Check the date grid",

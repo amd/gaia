@@ -13,6 +13,7 @@ from datetime import date
 from gaia.computer.errors import (
     Cancelled,
     ComputerError,
+    NotConfirmed,
     NotFound,
     Refused,
     UserInterrupted,
@@ -21,7 +22,17 @@ from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
 
-_ACTIONS = {"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"}
+_ACTIONS = {
+    "press",
+    "toggle",
+    "select",
+    "expand",
+    "collapse",
+    "dismiss",
+    "type",
+    "focus",
+    "click",
+}
 _GRID_DIRECTIONS = (
     "Scroll up/down for earlier/later returns; left/right for earlier/later departures."
 )
@@ -556,6 +567,16 @@ class AppSession:
             result = self._dispatch(
                 request, approval, grid_click=grid_click, fresh_window=fresh_window
             )
+        except NotConfirmed:
+            # The operation was delivered. A fresh lookup must not make it
+            # retryable in the same turn or expose typed values in the error.
+            self.listed.clear()
+            return {
+                "status": "error",
+                "confirmed": False,
+                "unconfirmed_change": True,
+                "error": "Desktop change not confirmed. Check the app before continuing.",
+            }
         except UserInterrupted:
             # Handles issued before the user took over cannot be replayed
             # after resume. The app itself stays open for a fresh inspection.

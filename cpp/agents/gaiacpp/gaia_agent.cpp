@@ -882,7 +882,7 @@ void GaiaAgent::registerTools() {
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
                           "listed for a returned control. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, type, focus, click, calculate (Calculator only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
@@ -977,7 +977,7 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
-            static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"};
+            static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus", "click"};
             if (!actions.count(op) || args.value("control", "").empty())
                 throw std::invalid_argument("Use a listed operation and the full control reference.");
             // An app address alone is not evidence of a control. Validate before
@@ -2716,7 +2716,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     }
     if (name == "pc_app" && args.is_object() && !result.contains("error")) {
         static const std::set<std::string> changes{
-            "click", "press", "toggle", "select", "expand", "collapse", "type", "focus"};
+            "click", "press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus"};
         if (changes.count(args.value("operation", "")) &&
             (!result.contains("confirmed") || result.at("confirmed") != true)) {
             // A listing or an unsettled observation cannot prove an action.
@@ -2988,6 +2988,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     const auto& error = result.at("error");
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
+    if (error == kBlankAppWindow) return kBlankAppWindow;
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true)

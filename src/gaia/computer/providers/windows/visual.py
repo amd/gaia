@@ -105,6 +105,21 @@ def read(image, origin, query, *, verify=False):
     return match(lines, query, origin, image.size, scaled)
 
 
+BLANK_WINDOW = "The app window shows only a blank frame. Wait for its content to load before trying again."
+
+
+def blank_content(frame):
+    """An Electron client can be solid even though Windows drew caption buttons."""
+    w, h = frame.size
+    if w < 400 or h < 160:
+        return False
+    # Ignore the resizable border and the top-right caption buttons only.
+    # Keep the rest of the toolbar and the full width of the content area.
+    regions = ((10, 8, w - 160, 48), (10, 48, w - 10, h - 10))
+    top, body = (frame.crop(rect).getextrema() for rect in regions)
+    return top == body and all(low == high for low, high in body)
+
+
 def capture(hwnd):
     from gaia.computer.providers.windows.windows import WindowProvider
 

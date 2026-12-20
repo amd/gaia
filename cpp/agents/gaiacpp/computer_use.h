@@ -18,6 +18,8 @@ namespace gaia {
 
 using json = nlohmann::json;
 
+inline constexpr char kBlankAppWindow[] =
+    "The app window shows only a blank frame. Wait for its content to load before trying again.";
 inline constexpr char kWindowsPromptBlocked[] =
     "A Windows prompt needs your attention. Dismiss it first.";
 inline constexpr char kCalculatorCheckpointMismatch[] =

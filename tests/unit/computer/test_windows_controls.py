@@ -1368,3 +1368,212 @@ def test_icon_output_contract(monkeypatch, dedicated):
         assert box["minItems"] == box["maxItems"] == 4
     else:
         assert "response_format" not in payload
+
+
+def test_caption_buttons_do_not_make_a_blank_electron_window_readable():
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    frame = Image.new("RGB", (1015, 807), (26, 29, 33))
+    frame.paste("white", (975, 12, 988, 28))
+    assert visual.blank_content(frame)
+    for point in ((20, 15), (500, 30), (994, 80), (600, 300)):
+        ready = frame.copy()
+        ready.putpixel(point, (120, 120, 120))
+        assert not visual.blank_content(ready)
+    assert not visual.blank_content(frame.crop((0, 0, 180, 100)))
+
+
+@pytest.mark.parametrize("loads", [True, False])
+def test_blank_electron_surface_rechecks_once_before_ocr(monkeypatch, loads):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, label, _ = _window_ocr(monkeypatch)
+    info = provider._window_info(10)
+    info = c.WindowInfo(10, pid=info.pid, app=info.app, class_name="Chrome_WidgetWin_1")
+    frame = Image.new("RGB", (640, 480), "black")
+    later = frame.copy()
+    if loads:
+        later.paste("white", label.rect)
+    capture = Mock(side_effect=[(frame, (0, 0)), (later, (0, 0))])
+    read = Mock(return_value=label)
+    monkeypatch.setattr(visual, "capture", capture)
+    monkeypatch.setattr(visual, "read", read)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    if loads:
+        assert provider._visual_match(info, "Timer").rect == label.rect
+        read.assert_called_once()
+    else:
+        with pytest.raises(ComputerError, match="blank frame"):
+            provider._visual_match(info, "Timer")
+        read.assert_not_called()
+    assert capture.call_count == 2
+
+
+def test_electron_blank_frame_after_click_is_not_success(monkeypatch):
+    from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import visual
+
+    provider, label, _ = _window_ocr(monkeypatch)
+    provider._win.class_name = lambda hwnd: "Chrome_WidgetWin_1"
+    provider._win.click = Mock()
+    active = Image.new("RGB", (640, 480), "black")
+    active.paste("white", label.rect)
+    blank = Image.new("RGB", active.size, "black")
+    blank.paste("white", (600, 12, 612, 22))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        visual,
+        "capture",
+        lambda hwnd: (blank if provider._win.click.called else active, (0, 0)),
+    )
+    monkeypatch.setattr(
+        visual, "read", lambda *args, verify=False: None if verify else label
+    )
+    (target,) = provider.find("control", "app visual label Timer")
+    outcome = provider.act(target.address, "click", {})
+    provider._win.click.assert_called_once()
+    assert not outcome["confirmed"]
+
+
+@pytest.mark.parametrize(
+    "condition", ["transient", "persistent", "replaced", "timeout"]
+)
+def test_verification_retries_only_stale_reads_for_same_window(monkeypatch, condition):
+    from unittest.mock import Mock
+
+    provider, _ = _provider_with(ident())
+    clock = [0.0]
+    monkeypatch.setattr(c.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(c.time, "sleep", lambda d: clock.__setitem__(0, clock[0] + d))
+    owner = (provider.win.pid(10), provider.win.class_name(10))
+    monkeypatch.setattr(
+        provider._table, "owner", lambda h: None if condition == "replaced" else owner
+    )
+    unavailable = c.NotFound("control", "gone")
+    provider._com = Mock(side_effect=unavailable)
+    if condition == "transient":
+        provider._com.side_effect = [unavailable, {"gone": True}]
+    if condition == "timeout":
+        provider._com.side_effect = ComputerError("timeout")
+    provider._win.click = Mock()
+    result = provider._confirm(10, 1, 1, ident(), "click", "", {}, "")
+    assert result["confirmed"] is (condition == "transient")
+    if condition == "persistent":
+        assert 1 < provider._com.call_count < 20
+    else:
+        assert provider._com.call_count == (2 if condition == "transient" else 1)
+    provider._win.click.assert_not_called()
+
+
+@pytest.mark.parametrize("case", ["ready", "password", "moved", "closed", "blurred"])
+def test_dismiss_requires_the_same_focused_dropdown(case):
+    from unittest.mock import Mock
+
+    ui, provider = Mock(), Mock()
+    ui.COMError = OSError
+    target = ident(
+        "Query",
+        c.COMBOBOX,
+        (c.EXPAND,),
+        dismissible=True,
+        is_password=case == "password",
+    )
+    state = {"expanded": 0 if case == "closed" else 1, "focused": case != "blurred"}
+    ui.auto.CompareElements.return_value = case != "moved"
+    provider._fresh_or_refuse.return_value = (object(), target, state)
+
+    def send():
+        ControlProvider._perform(
+            provider, ui, 10, 1, 1, target, "dismiss", "", Risk.REVERSIBLE
+        )
+
+    if case == "ready":
+        send()
+        provider.win.dismiss.assert_called_once_with(10, ui.cancel.check)
+    else:
+        with pytest.raises(Refused):
+            send()
+        provider.win.dismiss.assert_not_called()
+
+
+def test_dismiss_confirmation_requires_closed_or_gone():
+    assert c._judge("dismiss", "", {}, {"state": {"expanded": 0}})["confirmed"]
+    assert c._judge("dismiss", "", {}, {"gone": True})["confirmed"]
+    assert c._judge("dismiss", "", {}, {"state": {"expanded": 1}}) is None
+    assert "dismiss" not in ident("Query", c.COMBOBOX, (c.EXPAND,)).actions
+    assert "dismiss" not in ident("Query", c.EDIT, (c.VALUE,), dismissible=True).actions
+
+
+@pytest.mark.parametrize("case", ["ready", "modifier", "background", "partial"])
+def test_dismiss_sends_only_escape_to_the_foreground_window(case):
+    import ctypes
+    from ctypes import wintypes
+    from unittest.mock import Mock
+
+    win = object.__new__(c._Win32)
+    win.ctypes, win.wt = ctypes, wintypes
+    win.foreground = lambda: 20 if case == "background" else 10
+    win.user32 = Mock()
+    win.user32.GetAsyncKeyState.return_value = 0x8000 if case == "modifier" else 0
+    win.user32.SendInput.return_value = 1 if case == "partial" else 2
+    if case in ("background", "modifier"):
+        with pytest.raises(Refused):
+            win.dismiss(10, lambda: None)
+        win.user32.SendInput.assert_not_called()
+        return
+    if case == "partial":
+        with pytest.raises(c.NotConfirmed):
+            win.dismiss(10, lambda: None)
+    else:
+        win.dismiss(10, lambda: None)
+    win.user32.SendInput.assert_called_once()
+    count, buf, _ = win.user32.SendInput.call_args.args
+    assert count == 2
+    assert [(e.type, e.u.ki.wVk, e.u.ki.dwFlags) for e in buf._obj] == [
+        (1, 27, 0),
+        (1, 27, 2),
+    ]
+
+
+def test_dismiss_watches_for_user_input_after_gaia_key():
+    from unittest.mock import Mock
+
+    provider, address = _provider_with(
+        ident("Query", c.COMBOBOX, (c.EXPAND,), dismissible=True)
+    )
+    provider.visible_to = lambda app: True
+    provider._check_window = Mock()
+    provider._win.foreground = lambda: 0
+    provider.input_guard = Mock()
+    old = Mock()
+    provider.input_guard.checkpoint.return_value = (100, old)
+    provider._baseline = Mock(return_value={})
+    provider._com = Mock(return_value="")
+    provider._confirm = Mock(return_value={"confirmed": True})
+    assert provider.act(address, "dismiss", {})["confirmed"]
+    old.assert_not_called()
+    provider.input_guard.watch.return_value.assert_called_once()
+
+
+@pytest.mark.parametrize("patterns", [(c.EXPAND,), (c.EXPAND, c.INVOKE)])
+def test_mouse_click_for_expandable_sidebar_buttons(patterns):
+    target = ident("Hide sidebar", patterns=patterns, focusable=True)
+    assert target.actions[-2:] == ["click", "focus"]
+    assert {"expand", "collapse"}.issubset(target.actions)
+    for button in (
+        ident("Close", patterns=patterns),
+        ident("", patterns=patterns),
+        ident("Delete", patterns=patterns),
+        ident("Show sidebar", patterns=patterns, is_password=True),
+        ident("Query", c.COMBOBOX, patterns),
+    ):
+        assert "click" not in button.actions

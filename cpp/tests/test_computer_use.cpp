@@ -1119,6 +1119,47 @@ TEST(ComputerUseAgentTest, UncertainClickStopsInteractiveAndScheduledRequestsBef
     }
 }
 
+TEST(ComputerUseAgentTest, DismissRequiresAFreshControlAndConfirmation) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:slack","results":[{"address":"Query [abcdef123456]","actions":["dismiss"]}]})");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "app:slack"}, {"query", "Query"}}));
+    const auto dismiss = toolCall("pc_app", {{"operation", "dismiss"}, {"app", "app:slack"},
+                                             {"control", "Query [abcdef123456]"}});
+    rig.mock.pushResponse(dismiss);
+    rig.mock.pushResponse(dismiss);
+    const auto result = agent.processQuery("Dismiss the search dropdown in Slack.");
+    EXPECT_EQ(result.at("status"), "incomplete");
+    EXPECT_TRUE(contains(result.at("result").get<std::string>(), "verify"));
+    EXPECT_EQ(rig.mock.receivedBodies().size(), 2u);
+}
+
+TEST(ComputerUseAgentTest, BlankWindowStopsBeforeMoreLookups) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    GaiaAgent agent(rig.config(), options);
+    observation.set(json{{"status", "error"}, {"error", kBlankAppWindow}}.dump());
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Slack"}, {"query", "Search"}}));
+    rig.mock.pushResponse(answer("Search is missing."));
+    const auto result = agent.processQuery("Find Search in Slack.");
+    EXPECT_EQ(result.at("status"), "incomplete");
+    EXPECT_EQ(result.at("result"), kBlankAppWindow);
+    EXPECT_EQ(rig.mock.receivedBodies().size(), 1u);
+}
+
 TEST(ComputerUseAgentTest, WindowsPromptStopsRecoveryBeforeAnyOtherToolCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
