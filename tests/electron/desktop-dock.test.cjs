@@ -17,7 +17,9 @@ test.each(["stale", "restored", "redocked"])("preload checks the viewport once a
   });
   const dock = viewport.gaiaAPI.computerUse.dock;
   await dock(true);
-  await dock(false);
+  expect(invoke).toHaveBeenCalledWith("computer-use:dock", true, undefined);
+  await dock(false, true);
+  expect(invoke).toHaveBeenCalledWith("computer-use:dock", false, true);
   if (state === "restored") Object.assign(viewport, { innerWidth: 1400, innerHeight: 900 });
   if (state === "redocked") await dock(true);
   expect(later).toHaveBeenCalledTimes(1);

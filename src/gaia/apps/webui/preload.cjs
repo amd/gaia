@@ -21,7 +21,7 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 let dockGeneration = 0;
-async function setDesktopDock(active, beside = false) {
+async function setDesktopDock(active, beside) {
   const generation = ++dockGeneration;
   const result = await ipcRenderer.invoke("computer-use:dock", active, beside);
   // Windows can restore the frame but leave Chromium painting a 360x128
