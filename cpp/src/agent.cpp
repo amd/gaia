@@ -2831,7 +2831,11 @@ json withinTimeLimit(const std::string& tool, const json& args,
 }  // namespace
 
 std::string Agent::askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt) {
-    return callLlm(messages, systemPrompt, config(), /*allowTools=*/false, /*thinkingOverride=*/false).content;
+    // Internal replies (for example a document's listening script) are tool inputs.
+    // Streaming them would expose private document text as the user's chat answer.
+    auto cfg = config();
+    cfg.streaming = false;
+    return callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false).content;
 }
 
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {

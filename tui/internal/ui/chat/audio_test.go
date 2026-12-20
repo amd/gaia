@@ -14,6 +14,8 @@ func TestAudioToolNarration(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, args, narration, want string
 	}{
+		{"speech stays private", "text_to_speech", `{"text":"private passage"}`, "", "Recording speech"},
+		{"document", "dictate_document", `{"file_path":"report.pdf"}`, "", "Reading a document aloud"},
 		{"music with length and prompt", "generate_music", `{"duration":12,"prompt":"lo-fi piano"}`, "", "Composing 12 s of music: lo-fi piano"},
 		{"fractional length", "generate_music", `{"duration":2.5}`, "", "Composing 2.5 s of music"},
 		{"no length", "generate_music", `{"prompt":"jazz"}`, "", "Composing music: jazz"},

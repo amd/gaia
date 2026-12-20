@@ -311,6 +311,7 @@ protected:
     std::string wav = std::string("RIFF") + std::string(4, '\0') + "WAVE" + std::string(40, '\0');
     std::string contentType = "audio/wav";
     json sent;
+    std::string passage;
     bool voiceInstalled = true;
     bool changeRate = false;
     int speechStatus = 200;
@@ -366,6 +367,10 @@ protected:
             return fs::u8path(p).parent_path() == home.path ? "" : "Outside allowed folders";
         };
         opts.holdModel = [this](const std::string&) { return cancel ? nullptr : slot; };
+        opts.rewriteForListening = [this](const std::string& text) {
+            passage = text;
+            return "The total is 42.";
+        };
         MediaTools::registerAll(tools, opts);
     }
 
@@ -380,6 +385,58 @@ protected:
 };
 
 #if defined(_WIN32) || defined(__linux__)
+TEST_F(AudioGenerationTest, DictatesAsWrittenOnlyAfterApprovalAndRejectsBadSelections) {
+    const auto source = home.path / "report.txt";
+    std::ofstream(source) << "The total is 42.";
+    json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}};
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "denied");
+    EXPECT_EQ(requests, 0);
+    tools.forgetDeclinedCalls();
+    approve();
+    auto result = tools.executeTool("dictate_document", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["form"], "as_written");
+    EXPECT_EQ(result["size_bytes"], 48044);
+    EXPECT_EQ(sent["input"], "The total is 42.");
+    EXPECT_TRUE(passage.empty());
+    args["pages"] = "2-4";
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    args.erase("pages");
+    args["file_path"] = (home.path.parent_path() / "private.txt").u8string();
+    EXPECT_NE(tools.executeTool("dictate_document", args).value("error", "").find("Outside"), std::string::npos);
+    args["file_path"] = source.u8string();
+    std::ofstream(source) << std::string(120001, 'a');
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    EXPECT_EQ(requests, 1);
+}
+
+TEST_F(AudioGenerationTest, DictationRewritesTablesAndReportsOmittedFigures) {
+    approve();
+    const auto source = home.path / "report.md";
+    const auto script = home.path / "report.script.md";
+    std::ofstream(source) << "|Year|Total|\n|2025|42|";
+    json args = {{"file_path", source.u8string()}, {"audio_format", "wav"}, {"output_path", home.path.u8string()}};
+    voiceInstalled = false;
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    EXPECT_TRUE(passage.empty());
+    voiceInstalled = true;
+    auto result = tools.executeTool("dictate_document", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["form"], "listening");
+    EXPECT_NE(passage.find("2025"), std::string::npos);
+    EXPECT_EQ(sent["input"], "The total is 42.");
+    EXPECT_EQ(result["saved_to"], (home.path / "report.wav").u8string());
+    EXPECT_EQ(result["script_path"], script.u8string());
+    EXPECT_NE(result.value("figures_left_out", "").find("2025"), std::string::npos);
+    EXPECT_EQ(result.value("figures_left_out", "").find("42"), std::string::npos);
+    std::ifstream input(script);
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(input)), {}), "The total is 42.");
+    args["output_path"] = (home.path / "report.mp3").u8string();
+    EXPECT_EQ(tools.executeTool("dictate_document", args)["status"], "error");
+    EXPECT_EQ(requests, 1);
+}
+
 TEST_F(AudioGenerationTest, SpeechJoinsUtf8ChunksWithSavedSettingsInOnePlayableWave) {
     std::ofstream(home.path / "config.json") << R"({"read_aloud_voice":"bf_emma","read_aloud_speed":125})";
     const auto first = std::string(1799, 'a') + "\xe2\x82\xac";

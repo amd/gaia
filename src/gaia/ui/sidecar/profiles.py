@@ -366,6 +366,7 @@ _GAIA_MUTATING_TOOLS = frozenset(
         "generate_image",
         "generate_music",
         "text_to_speech",
+        "dictate_document",
         "browser_click",
         "browser_type",
         "browser_upload",

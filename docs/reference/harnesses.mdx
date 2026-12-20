@@ -153,6 +153,16 @@ a different voice or a speed between 0.5 and 2.0. Long passages are joined
 into a single recording in GAIA's audio cache. To keep another copy, specify
 an absolute path to a new WAV or MP3 file. An existing file is never replaced.
 
+For a whole document, use `dictate_document` with a `file_path` and optional
+PDF page range such as `2-4`. The default recording is MP3. Set `audio_format`
+to `wav` for an uncompressed file. The tool asks for approval before reading.
+
+Choose `as_written` to speak the extracted text directly. In `listening` mode
+the configured chat model rewrites the document, which may send the selected
+text to a cloud provider. The default `auto` mode requests that rewrite for
+content such as tables or links. GAIA saves the script next to the audio and
+flags figures it could not find in the script. Review it for missing details.
+
 Use `--no-media` or set `enable_media=False` in the SDK to disable speech.
 
 ### Workspace edits

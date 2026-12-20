@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Media tools over OpenAI-compatible endpoints, which Lemonade serves:
-//   text_to_speech   POST /audio/speech (local Kokoro)
+//   text_to_speech / dictate_document POST /audio/speech (local Kokoro)
 //   transcribe_audio  POST /audio/transcriptions (Whisper)
 //   generate_music / generate_sound_effect  POST /audio/generations (Lemonade WAV)
 //   generate_image    POST /images/generations   (Stable Diffusion / TheNoise)
@@ -51,6 +51,11 @@ struct GAIA_API MediaToolsOptions {
     bool enableAudioGeneration = false;
     std::function<std::shared_ptr<void>(const std::string&)> holdModel;
     std::function<bool()> cancelled;
+    std::function<void(const std::string&)> speechProgress;
+    /// Read-only attachments may be outside the writable workspace.
+    std::function<std::string(const std::string&)> checkDocument;
+    /// One plain chat-model reply, with tools disabled, for a listening script.
+    std::function<std::string(const std::string&)> rewriteForListening;
 };
 
 class GAIA_API MediaTools {

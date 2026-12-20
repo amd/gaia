@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/media_tools.h"
+#include "gaia/document_index.h"
 #include "gaia/json_utils.h"
 
 #include <algorithm>
@@ -20,6 +21,7 @@
 #include <random>
 #include <regex>
 #include <sstream>
+#include <set>
 #include <stdexcept>
 #include <vector>
 
@@ -294,10 +296,17 @@ public:
         }
         finish(path, rate == 0);
     }
-    void finish(const fs::path& publishTo = {}, bool mp3 = false) {
+    void finishScript() {
+        closeChecked();
+        complete_ = true;
+    }
+    void closeChecked() {
         const int closed = std::fclose(file_);
         file_ = nullptr;
         if (closed != 0 || failed_) throw std::runtime_error("Could not write the audio file");
+    }
+    void finish(const fs::path& publishTo = {}, bool mp3 = false) {
+        closeChecked();
         if (!mp3 && (size_ < 44 || (header_.substr(0, 4) != "RIFF" && header_.substr(0, 4) != "RF64") ||
             header_.substr(8) != "WAVE")) throw std::runtime_error("Lemonade returned invalid WAV data");
         if (!publishTo.empty()) {
@@ -445,7 +454,7 @@ double pcmSeconds(const std::string& type, const std::string& bytes, int& rate) 
     return static_cast<double>(bytes.size()) / (2 * hz);
 }
 
-json recordSpeech(const MediaToolsOptions& opts, const json& args) {
+json recordSpeech(const MediaToolsOptions& opts, const json& args, const std::string& prefix = "speech") {
     const auto pieces = speech::split(trim(args.at("text").get<std::string>()));
     if (pieces.empty()) throw std::runtime_error("Text to speak must not be empty");
     const auto cfg = mediaSettings(gaiaConfigFilePath());
@@ -461,15 +470,18 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args) {
         "bm_george", "bm_lewis"};
     if (std::find(voices.begin(), voices.end(), voice) == voices.end())
         throw std::runtime_error("Unknown Kokoro voice. Omit voice to use the saved voice");
+    if (args.contains("speed") && !args["speed"].is_null() && !args["speed"].is_number())
+        throw std::runtime_error("Speech speed must be a number");
     const double speed = args.contains("speed") && !args["speed"].is_null()
         ? args.at("speed").get<double>() : cfg.value("read_aloud_speed", 100.0) / 100;
     if (!(speed >= 0.5 && speed <= 2.0)) throw std::runtime_error("Speech speed must be between 0.5 and 2");
 
     const auto output = trim(args.value("output_path", ""));
-    const auto ext = output.empty() ? ".wav" : lowerExt(output);
+    const std::string defaultExt = prefix == "speech" ? ".wav" : "." + args.value("audio_format", "mp3");
+    const auto ext = output.empty() ? defaultExt : lowerExt(output);
     if (ext != ".wav" && ext != ".mp3") throw std::runtime_error("Use a new .wav or .mp3 file");
     const bool mp3 = ext == ".mp3";
-    const auto name = "speech_" + timestampTag() + "_" + std::to_string(std::random_device{}()) + ext;
+    const auto name = prefix + "_" + timestampTag() + "_" + std::to_string(std::random_device{}()) + ext;
     json copy = json::object();
     if (!output.empty()) {
         copy["save_to"] = output;
@@ -490,19 +502,27 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args) {
     double duration = 0;
     auto http = clientFor(ep, 120);
     http.setCancelCheck(opts.cancelled);
+    size_t index = 0;
     for (const auto& piece : pieces) {
+        if (opts.speechProgress)
+            opts.speechProgress("Recording audio: part " + std::to_string(++index) + " of " + std::to_string(pieces.size()));
         if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Speech cancelled");
         const json body = {{"model", kSpeechModel}, {"input", piece}, {"voice", voice},
                            {"speed", speed}, {"response_format", mp3 ? "mp3" : "pcm"}};
         auto data = std::make_shared<std::string>();
+        auto tooLarge = std::make_shared<bool>(false);
         const auto reply = http.postStreaming("/audio/speech", body.dump(),
-            [data, hold](const char* p, size_t n) {
+            [data, hold, tooLarge](const char* p, size_t n) {
                 (void)hold;
-                if (n > kMaxAudioBytes - data->size()) return false;
+                if (n > kMaxAudioBytes - data->size()) {
+                    *tooLarge = true;
+                    return false;
+                }
                 data->append(p, n);
                 return true;
             });
         if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Speech cancelled");
+        if (*tooLarge || reply.truncated) throw std::runtime_error("Speech response too large");
         const auto type = detail::lowerAscii(reply.header("Content-Type"));
         if (mp3 && trim(type.substr(0, type.find(';'))) != "audio/mpeg")
             throw std::runtime_error("Expected MPEG speech");
@@ -529,6 +549,164 @@ json recordSpeech(const MediaToolsOptions& opts, const json& args) {
     return result;
 }
 
+// The same three reading modes as gaia.audio.dictation. Page selection
+// precedes both the size limit and the optional model call.
+std::string documentPassage(const fs::path& source, const std::string& pages, json& result) {
+    int first = 0, last = INT_MAX;
+    if (!pages.empty()) {
+        static const std::regex range(R"(([1-9][0-9]{0,7})(?:\s*-\s*([1-9][0-9]{0,7}))?)");
+        std::smatch m;
+        if (lowerExt(source.u8string()) != ".pdf" || !std::regex_match(pages, m, range))
+            throw std::runtime_error("Use a PDF page number or range such as 2-4");
+        first = std::stoi(m[1].str());
+        last = m[2].matched ? std::stoi(m[2].str()) : first;
+        if (last < first) throw std::runtime_error("Page range is reversed");
+    }
+    std::string text;
+    size_t chars = 0;
+    int from = 0, to = 0;
+    for (const auto& [page, body] : DocumentIndex::extractPages(source.u8string())) {
+        if (page < first || page > last || trim(body).empty()) continue;
+        if (!text.empty()) text += "\n\n";
+        for (unsigned char c : body) {
+            if ((c & 0xc0) != 0x80 && ++chars > 120000)
+                throw std::runtime_error("Dictation exceeds 120000 characters. Select fewer pages or a shorter file");
+        }
+        text += body;
+        if (page && lowerExt(source.u8string()) == ".pdf") {
+            if (!from) from = page;
+            to = page;
+        }
+    }
+    if (text.empty()) throw std::runtime_error("No text in the selected document or pages");
+    if (from) result["pages"] = std::to_string(from) + "-" + std::to_string(to);
+    return text;
+}
+
+std::string listeningReason(const std::string& text) {
+    static const std::regex markers(
+        R"(https?://|www\.|[a-z0-9]@[a-z0-9]|\b(?:fig(?:ure)?|chart|table)\.?\s{0,4}[0-9]|\[\^?[0-9]{1,3}\]|\b[A-Z]{1,20}-[0-9]{3})",
+        std::regex::icase);
+    if (std::regex_search(text, markers)) return "links, notes, figures or reference codes";
+    std::istringstream lines(text);
+    int rows = 0;
+    for (std::string line; std::getline(lines, line);) {
+        if ((std::count(line.begin(), line.end(), '|') >= 2 || line.find('\t') != std::string::npos ||
+             line.find("    ", line.find_first_not_of(' ')) != std::string::npos) && ++rows >= 2)
+            return "tables";
+    }
+    return "";
+}
+
+std::set<std::string> documentFigures(const std::string& text) {
+    static const std::regex number(R"(\b[0-9]{1,18}(?:\.[0-9]{1,8})?\b)");
+    std::set<std::string> figures;
+    for (std::sregex_iterator i(text.begin(), text.end(), number), end; i != end; ++i)
+        figures.insert(i->str());
+    return figures;
+}
+
+json dictateDocument(const MediaToolsOptions& opts, const json& args) {
+    const auto raw = trim(args.at("file_path").get<std::string>());
+    if (raw.empty() || raw.find('\0') != std::string::npos) throw std::runtime_error("Invalid document path");
+    const auto source = fs::absolute(fs::u8path(paths::expandUser(raw))).lexically_normal();
+    const auto check = opts.checkDocument ? opts.checkDocument : opts.checkPath;
+    if (check) {
+        const auto why = check(source.u8string());
+        if (!why.empty()) throw std::runtime_error(why);
+    }
+    const auto form = args.value("form", "auto");
+    if (form != "auto" && form != "listening" && form != "as_written")
+        throw std::runtime_error("Use auto, listening or as_written");
+    const auto format = args.value("audio_format", "mp3");
+    if (format != "wav" && format != "mp3") throw std::runtime_error("Use wav or mp3");
+    const auto output = trim(args.value("output_path", ""));
+    fs::path destination;
+    if (!output.empty()) {
+        if (output.find('\0') != std::string::npos) throw std::runtime_error("Invalid destination");
+        destination = fs::absolute(fs::u8path(paths::expandUser(output))).lexically_normal();
+        if (fs::is_directory(destination) || !destination.has_extension())
+            destination /= source.stem().u8string() + "." + format;
+        const auto ext = lowerExt(destination.u8string());
+        if (ext != ".wav" && ext != ".mp3") throw std::runtime_error("Use a WAV or MP3 destination");
+        audioTarget(opts, {{"save_to", destination.u8string()}}, destination.filename().u8string());
+    }
+    json result = {{"document", source.filename().u8string()}};
+    if (opts.speechProgress) opts.speechProgress("Reading the document");
+    auto text = documentPassage(source, trim(args.value("pages", "")), result);
+    const std::string reason = form == "auto" ? listeningReason(text) : "";
+    const bool listening = form == "listening" || !reason.empty();
+    result["form"] = listening ? "listening" : "as_written";
+    result["form_reason"] = !reason.empty() ? "Rewritten for listening because of " + reason :
+        (listening ? "Listening script requested" : "Read as written");
+    fs::path userScript;
+    if (listening) {
+        if (!opts.rewriteForListening) throw std::runtime_error("Listening mode needs a chat model");
+        if (!destination.empty()) {
+            userScript = destination;
+            userScript.replace_extension(".script.md");
+            audioTarget(opts, {{"save_to", userScript.u8string()}}, userScript.filename().u8string());
+        }
+        requireSpeechModel(opts.chatEndpoint());
+        std::string script;
+        const auto passages = speech::split(text);
+        size_t index = 0;
+        for (const auto& part : passages) {
+            if (opts.speechProgress)
+                opts.speechProgress("Writing the listening script: part " + std::to_string(++index) +
+                                    " of " + std::to_string(passages.size()));
+            if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Dictation cancelled");
+            const std::string reply = trim(opts.rewriteForListening(part));
+            if (reply.empty()) throw std::runtime_error("The chat model returned an empty listening script");
+            if (!script.empty()) script += "\n\n";
+            script += reply;
+            if (script.size() > 1024 * 1024) throw std::runtime_error("Listening script is too long");
+        }
+        const auto spoken = documentFigures(script);
+        std::string missing;
+        for (const auto& figure : documentFigures(text)) {
+            if (spoken.count(figure)) continue;
+            if (!missing.empty()) missing += ", ";
+            missing += figure;
+            if (missing.size() > 120) break;
+        }
+        if (!missing.empty()) result["figures_left_out"] = "Check these figures against the script: " + missing;
+        text = std::move(script);
+    }
+    json request = args;
+    request["output_path"] = destination.u8string();
+    request["text"] = text;
+    result.update(recordSpeech(opts, request, "dictation"));
+    const auto audio = fs::u8path(result.at("audio_path").get<std::string>());
+    result["size_bytes"] = fs::file_size(audio);
+    if (listening) {
+        auto script = audio;
+        script.replace_extension(".script.md");
+        auto save = [&text](const fs::path& target) {
+            AudioFile out(target);
+            out.writeSpeech(text);
+            out.finishScript();
+        };
+        try {
+            save(script);
+            result["script_path"] = script.u8string();
+            if (!userScript.empty() && result.contains("saved_to")) {
+                audioTarget(opts, {{"save_to", userScript.u8string()}}, userScript.filename().u8string());
+                save(userScript);
+                result["script_path"] = userScript.u8string();
+            }
+        } catch (const std::exception& e) {
+            result["script_not_copied"] = e.what();
+            if (!result.contains("script_path")) {
+                result["status"] = "error";
+                result["error"] = "Could not save the listening script";
+                result["kept_at"] = audio.u8string();
+            }
+        }
+    }
+    return result;
+}
+
 void registerSpeech(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts) {
     ToolInfo tool;
     tool.name = "text_to_speech";
@@ -540,9 +718,9 @@ void registerSpeech(ToolRegistry& registry, const std::shared_ptr<MediaToolsOpti
     tool.policy = ToolPolicy::CONFIRM;
     tool.allowAlways = false;
     tool.needsConfirm = [](const json& a) { return a.contains("output_path") && a["output_path"] != ""; };
-    tool.callback = [opts](const json& args) -> json {
+    auto speak = [opts](const json& args, bool document) -> json {
         try {
-            return recordSpeech(*opts, args);
+            return document ? dictateDocument(*opts, args) : recordSpeech(*opts, args);
         } catch (const HttpError& e) {
             return {{"status", "error"}, {"error", "Local speech request failed (HTTP " + std::to_string(e.status()) +
                 (e.status() == 401 || e.status() == 403 ? "). Check LEMONADE_API_KEY." : "). Check Lemonade.")}};
@@ -550,7 +728,22 @@ void registerSpeech(ToolRegistry& registry, const std::shared_ptr<MediaToolsOpti
             return {{"status", "error"}, {"error", std::string("Speech failed: ") + e.what()}};
         }
     };
+    tool.callback = [speak](const json& args) { return speak(args, false); };
     registry.registerTool(std::move(tool));
+    ToolInfo doc;
+    doc.name = "dictate_document";
+    doc.description = "Read a document aloud with Kokoro. Reads PDF, Office or text itself. Returns audio and any listening script.";
+    doc.parameters = {{"file_path", ToolParamType::STRING, true, "Document path."},
+                      {"form", ToolParamType::STRING, false, "auto, as_written or listening (rewrite with chat model)."},
+                      {"pages", ToolParamType::STRING, false, "PDF page number or range, e.g. 2-4."},
+                      {"output_path", ToolParamType::STRING, false, "Optional folder or new WAV or MP3 file."},
+                      {"audio_format", ToolParamType::STRING, false, "mp3 (default) or wav."},
+                      {"voice", ToolParamType::STRING, false, "Kokoro voice."},
+                      {"speed", ToolParamType::NUMBER, false, "Speech speed from 0.5 to 2."}};
+    doc.policy = ToolPolicy::CONFIRM;
+    doc.allowAlways = false;
+    doc.callback = [speak](const json& args) { return speak(args, true); };
+    registry.registerTool(std::move(doc));
 }
 #endif
 

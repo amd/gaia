@@ -30,6 +30,18 @@ _SCRIPT = [
         "then": "Recorded.",
         "echo_results": True,
     },
+    {
+        "when": "read my report aloud",
+        "tool_calls": [
+            {
+                "name": "dictate_document",
+                "arguments": {"file_path": "report.txt", "audio_format": "wav"},
+            }
+        ],
+        "then": "Recorded the document.",
+        "echo_results": True,
+    },
+    {"when": "RevenueTable", "then": "Private narration for 2026."},
     {"when": "say hello", "then": "Hello from the scripted model."},
     {
         "when": "write the note",
@@ -455,27 +467,47 @@ def test_sdk_scopes_native_media_and_helpers(pc):
         } <= tools.keys()
 
 
-def test_native_speech_writes_playable_audio_from_sdk(pc):
+@pytest.mark.parametrize(
+    "query,prefix",
+    [("narrate a greeting", "speech"), ("read my report aloud", "dictation")],
+)
+def test_native_speech_writes_playable_audio_from_sdk(pc, query, prefix):
     import wave
 
     import gaiapy
 
     work, common = pc
     home = Path(common["env"]["GAIA_HOME"])
+    (work / "report.txt").write_text(
+        "| RevenueTable | Year |\n| Profit | 2026 |", encoding="utf8"
+    )
     with gaiapy.GaiaAgent(
         binary=common["binary"],
         model_id=MODEL,
         working_directory=work,
         env=common["env"],
         enable_memory=False,
+        on_confirmation=lambda event: "allow",
     ) as agent:
         if sys.platform not in ("win32", "linux"):
             assert "text_to_speech" not in agent.get_tools_info()
+            assert "dictate_document" not in agent.get_tools_info()
             return
-        answer = agent.process_query("narrate a greeting", timeout=60, trace=True)
+        answer = agent.process_query(query, timeout=60, trace=True)
         assert answer["status"] == "success"
-        files = list((home / "cache/audio/generations").glob("speech_*.wav"))
+        files = list((home / "cache/audio/generations").glob(f"{prefix}_*.wav"))
         assert len(files) == 1, answer
+        progress = [
+            event["message"]
+            for event in answer["trace"]
+            if event.get("phase") == "dictation"
+        ]
+        assert "Recording audio: part 1 of 1" in progress
+        if prefix == "dictation":
+            assert "Writing the listening script: part 1 of 1" in progress
+            script = files[0].with_suffix(".script.md")
+            assert script.read_text(encoding="utf8") == "Private narration for 2026."
+            assert "Private narration" not in json.dumps(answer["trace"])
         with wave.open(str(files[0]), "rb") as audio:
             assert audio.getnchannels() == 1
             assert audio.getsampwidth() == 2
@@ -501,6 +533,7 @@ def test_sdk_media_off_also_blocks_explicit_model_overrides(pc):
         assert "analyze_image" in tools
         assert not {
             "text_to_speech",
+            "dictate_document",
             "generate_music",
             "generate_sound_effect",
             "list_audio_generation_models",

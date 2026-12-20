@@ -425,7 +425,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
-        {"list_audio_generation_models", "audio"}, {"text_to_speech", "audio"},
+        {"list_audio_generation_models", "audio"}, {"text_to_speech", "audio"}, {"dictate_document", "audio"},
         {"generate_music", "audio"}, {"generate_sound_effect", "audio"},
         {"get_generation_history", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
@@ -1734,6 +1734,7 @@ private:
         if (action == "web_fetch") return "Reading web page";
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
+        if (action == "dictate_document") return "Dictating";
         if (action == "text_to_speech") return "Speaking";
         if (action == "generate_music") return "Generating music";
         if (action == "generate_sound_effect") return "Generating sound effect";
