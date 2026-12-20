@@ -46,3 +46,42 @@ def test_every_os_runs_the_whole_suite_under_race(test_job):
     assert "go test ./..." in cmd and "-race" in cmd
     assert "runner.os" not in cmd, "the test command branches per OS"
     assert "grep -v" not in cmd, "a package is filtered out of the run"
+
+
+def test_platform_installer_checks_share_only_the_binaries_and_version():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    binaries = jobs["installer-binaries"]
+    assert binaries["with"]["installers"] is False
+    assert "test" in binaries["needs"]
+    for name, platforms in (
+        ("installers", {"darwin-arm64", "linux-x64"}),
+        ("installers-intel", {"darwin-x64"}),
+    ):
+        job = jobs[name]
+        assert (
+            job["uses"] == binaries["uses"] == "./.github/workflows/tui_installers.yml"
+        )
+        assert set(job["with"]["platforms"].split()) == platforms
+        assert job["with"]["build_binaries"] is False
+        assert set(job["needs"]) == {"installer-binaries", "installer-version"}
+
+    windows = jobs["windows-setup"]
+    assert set(windows["needs"]) == {"installer-binaries", "installer-version"}
+    assert "needs.installer-binaries.outputs.binaries_ok" in windows["if"]
+
+
+def test_full_tui_gate_requires_both_installer_smoke_results():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    gate = jobs["tui-result"]
+    assert gate["if"] == "always()"
+    assert {
+        "installer-binaries",
+        "installers",
+        "installers-intel",
+        "windows-setup",
+    } <= set(gate["needs"])
+    script = gate["steps"][0]["run"]
+    check = script.split('if [ "$FULL" = true ]; then', 1)[1]
+    assert "for job in installers installers-intel" in check
+    assert '.[$j].outputs.installers_ok == "true"' in check
+    assert check.index("failed=1") < check.index('exit "$failed"')
