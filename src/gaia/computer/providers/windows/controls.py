@@ -304,6 +304,18 @@ class Identity:
             and action_risk(self, "click") is Risk.REVERSIBLE
         ):
             actions.insert(len(actions) - int(self.focusable), "click")
+        # A native selection does not deliver pointer events. Offer a real
+        # click for navigation items whose only interaction is selection.
+        if (
+            self.control_type in (TABITEM, TREEITEM)
+            and self.patterns == {SELECT}
+            and self.runtime_id
+            and self.name.strip()
+            and not self.is_password
+            and not looks_secret(self.name, self.automation_id)
+            and action_risk(self, "click") is Risk.REVERSIBLE
+        ):
+            actions.insert(len(actions) - int(self.focusable), "click")
         # Date pickers and similar edit controls open on a real mouse click.
         # Preserve the normal type/focus actions and their existing risk checks.
         if (
@@ -1679,6 +1691,10 @@ class _Uia:
             state["expanded"] = cached(
                 U.UIA_ExpandCollapseExpandCollapseStatePropertyId
             )
+            # Electron advertises ExpandCollapse on leaf items too. A leaf
+            # cannot be expanded, and a branch click may toggle disclosure.
+            if ident.control_type == TREEITEM and state["expanded"] == 3:
+                ident = replace(ident, patterns=patterns - {EXPAND})
         if (
             ident.control_type == COMBOBOX
             and state["focused"]
@@ -3064,6 +3080,44 @@ class ControlProvider(Provider):
             "detail": "Click sent. No verified transition. Inspect before continuing. Do not click again.",
         }
 
+    def _selected_navigation_id(self, hwnd, target):
+        """Read only. Electron may rebuild a tab in response to a click."""
+
+        def sample(ui):
+            matches = [
+                (item, state)
+                for item, state, _ in ui.walk(hwnd, listing=True)
+                if item.control_type == target.control_type
+                and item.name == target.name
+                and item.automation_id == target.automation_id
+                and state.get("offscreen") is False
+            ]
+            if len(matches) != 1:
+                return None
+            item, state = matches[0]
+            if (
+                item.rect != target.rect
+                or "click" not in item.actions
+                or state.get("enabled") is not True
+                or state.get("selected") is not True
+            ):
+                return None
+            if item.runtime_id != target.runtime_id and (
+                target.control_type != TABITEM or not target.automation_id
+            ):
+                return None
+            return item.runtime_id
+
+        self._require_visible(hwnd)
+        self._check_window(hwnd)
+        result = self._com(sample)
+        if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+            self.win.pid(hwnd),
+            self.win.class_name(hwnd),
+        ):
+            return None
+        return result
+
     def _click(
         self, hwnd: int, gen: int, n: int, ident: Identity, expected: Risk, guard=None
     ) -> Dict[str, Any]:
@@ -3082,9 +3136,19 @@ class ControlProvider(Provider):
         if ident.visual:
             return self._visual_click(hwnd, gen, n, ident, expected, guard)
         step = ident.date_step
+        aimed = ident
+        navigation = ident.control_type in (TABITEM, TREEITEM)
+
+        def same_item(found):
+            return (
+                found.control_type == ident.control_type
+                and found.runtime_id == ident.runtime_id
+                and found.name == ident.name
+                and "click" in found.actions
+            )
 
         def aim(ui: _Uia):
-            nonlocal step
+            nonlocal step, aimed
             el, found, state = self._fresh_or_refuse(
                 ui, hwnd, gen, n, ident, "click", expected
             )
@@ -3092,6 +3156,19 @@ class ControlProvider(Provider):
                 raise ComputerError(
                     "The control is scrolled out of view; scroll it into view first."
                 )
+            if navigation:
+                if not same_item(found) or state.get("enabled") is not True:
+                    raise ComputerError("The navigation item changed. Did not click.")
+                if state.get("selected") is not False:
+                    raise ComputerError(
+                        "The item is already selected or its state is unknown. Did not click."
+                    )
+                aimed = found
+                left, top, right, bottom = found.rect
+                if right <= left or bottom <= top:
+                    raise ComputerError(
+                        "The item has no visible bounds. Did not click."
+                    )
             x, y = found.centre()
             if found.date_step:
                 step = found.date_step
@@ -3129,6 +3206,10 @@ class ControlProvider(Provider):
                     break
                 if ui.auto.CompareElements(hit, el):
                     return x, y, state
+                # Never click an embedded button (e.g. close tab) on the
+                # strength of its parent's identity.
+                if navigation and hit.CurrentControlType in INTERACTIVE_TYPES:
+                    break
                 hit = walker.GetParentElement(hit)
             raise ComputerError(
                 "Something covers that control, so a click would land elsewhere. "
@@ -3230,7 +3311,7 @@ class ControlProvider(Provider):
                 state=state, windows=self._pid_windows(hwnd), baseline=(fp1, fp2)
             )
 
-        if not guard and not calendar_action:
+        if not guard and not calendar_action and not navigation:
             capture_baseline()
         if guard:
             marker, check = guard
@@ -3247,7 +3328,9 @@ class ControlProvider(Provider):
                 # Ordinary targets already passed aim() above. Always recheck
                 # after the preview. Preserve the calendar's separate reads.
                 initial=(x, y) if step or not calendar_action else None,
-                during_preview=None if calendar_action else capture_baseline,
+                during_preview=(
+                    None if calendar_action or navigation else capture_baseline
+                ),
             )
             check()
         self.step_check = None
@@ -3261,6 +3344,36 @@ class ControlProvider(Provider):
                 self.input_guard.note_click(release)
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
+        if navigation:
+            # Selection is a stronger, cheaper signal than whole-window
+            # fingerprints. An unrelated redraw must never confirm a click.
+            previous = None
+            for delay in (0.06, 0.10, 0.18, 0.28, 0.4):
+                time.sleep(delay)
+                try:
+                    if win.foreground() != hwnd:
+                        break
+                    observed = self._selected_navigation_id(hwnd, aimed)
+                except NotFound:
+                    previous = None
+                    continue
+                except ComputerError as exc:
+                    return {
+                        "confirmed": False,
+                        "detail": f"Click sent. Could not verify selection: {exc}",
+                    }
+                stable = observed and observed == previous
+                previous = observed
+                if stable:
+                    return {
+                        "confirmed": True,
+                        "now": "selected",
+                        "detail": "Clicked once and verified selection. Do not click again.",
+                    }
+            return {
+                "confirmed": False,
+                "detail": "Click sent. Selection not verified. Do not click again.",
+            }
         if calendar_action:
             if step:
                 return _observe_day_step(

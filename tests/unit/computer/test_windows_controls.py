@@ -402,6 +402,151 @@ def test_legacy_hit_test_requires_same_button_window_and_physical_bounds():
         assert not c._msaa_button_matches(target, role, name, location, root, 10)
 
 
+def test_mouse_selection_requires_unambiguous_navigation_item():
+    for role in (c.TABITEM, c.TREEITEM):
+        assert ident(
+            "Files", role, (c.SELECT,), runtime_id=(1,), focusable=True
+        ).actions == ["select", "click", "focus"]
+        for item in (
+            ident("Files", role, (c.SELECT,)),
+            ident("Files", role, (c.SELECT, c.EXPAND), runtime_id=(1,)),
+            ident("Send", role, (c.SELECT,), runtime_id=(1,)),
+            ident("Files", role, (c.SELECT,), runtime_id=(1,), is_password=True),
+            ident("", role, (c.SELECT,), runtime_id=(1,)),
+            ident("Files", c.LISTITEM, (c.SELECT,), runtime_id=(1,)),
+        ):
+            assert "click" not in item.actions
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "selected",
+        "late",
+        "transient",
+        "unrelated",
+        "covered",
+        "disabled",
+        "moved",
+        "already",
+        "replaced",
+        "duplicate",
+        "moved_after",
+        "unstable",
+        "changed_owner",
+        "other_id",
+        "empty",
+        "switched",
+        "interrupted",
+        "decorative",
+        "renamed",
+        "stale",
+    ],
+)
+def test_navigation_pointer_checks_live_target_and_verifies_selection(
+    monkeypatch, case
+):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    target = ident(
+        "Files",
+        c.TABITEM,
+        (c.SELECT,),
+        runtime_id=(1,),
+        automation_id="files",
+        rect=(10, 20, 50, 60),
+    )
+    provider = ControlProvider()
+    win = provider._win = Mock()
+    win.foreground.return_value = 10
+    provider._pointer = Mock()
+    provider.focus_window = Mock(return_value=True)
+    ui, el = Mock(), Mock()
+    provider._com = lambda fn: fn(ui)
+    provider._require_visible = Mock()
+    provider._check_window = Mock()
+    provider._table = Mock()
+    provider._table.owner.return_value = (win.pid(10), win.class_name(10))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    hit = Mock(CurrentControlType=c.BUTTON if case == "covered" else c.TEXT)
+    ui.auto.ElementFromPoint.return_value = (
+        hit if case in ("covered", "decorative") else el
+    )
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ControlViewWalker.GetParentElement.return_value = el
+    calls = []
+
+    def fresh(*args):
+        calls.append(1)
+        found = target
+        if len(calls) > 1:
+            if case == "renamed":
+                found = replace(target, name="Other")
+            if case == "stale":
+                found = replace(target, runtime_id=(9,))
+            if case == "moved":
+                found = replace(target, rect=(11, 20, 51, 60))
+        if case == "empty":
+            found = replace(target, rect=(0, 0, 0, 0))
+        return el, found, {"enabled": case != "disabled", "selected": case == "already"}
+
+    provider._fresh_or_refuse = fresh
+
+    def check():
+        if case == "interrupted" and provider._pointer.show.called:
+            raise ComputerError("interrupted")
+
+    def read(*args, **kwargs):
+        index = ui.walk.call_count
+        live = replace(target, runtime_id=(2,)) if case == "replaced" else target
+        if case == "switched":
+            win.foreground.return_value = 11
+        selected = (
+            case != "unrelated"
+            and (case != "late" or index >= 3)
+            and (case != "transient" or index == 1)
+        )
+        if case == "unstable":
+            live = replace(target, runtime_id=(index + 1,))
+        if case == "moved_after":
+            live = replace(target, runtime_id=(2,), rect=(11, 20, 51, 60))
+        if case == "other_id":
+            live = replace(target, runtime_id=(2,), automation_id="other")
+        if case == "changed_owner":
+            win.pid.return_value = 99
+        rows = [(live, {"selected": selected, "enabled": True, "offscreen": False}, el)]
+        return rows * 2 if case == "duplicate" else rows
+
+    ui.walk.side_effect = read
+
+    def click():
+        return provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, check))
+
+    if case in (
+        "covered",
+        "disabled",
+        "moved",
+        "already",
+        "empty",
+        "interrupted",
+        "renamed",
+        "stale",
+    ):
+        with pytest.raises(ComputerError):
+            click()
+        win.click.assert_not_called()
+    else:
+        result = click()
+        win.click.assert_called_once_with(30, 40, 10, on_sent=provider._pointer.pulse)
+        assert result["confirmed"] is (
+            case in ("selected", "late", "decorative", "replaced")
+        )
+        if result["confirmed"]:
+            assert result["now"] == "selected"
+    ui.fingerprint.assert_not_called()
+
+
 def test_optional_mouse_click_for_named_invoke_buttons():
     assert ident("Next", focusable=True).actions == ["press", "click", "focus"]
     for button in (
