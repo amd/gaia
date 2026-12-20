@@ -59,7 +59,9 @@ test.afterEach(async ({ page }) => {
     await expectNoFixtureGap(page);
 });
 
-async function open(page: Page, hash = '', locale = 'ar', before?: (page: Page) => Promise<void>, theme: 'light' | 'dark' = 'light'): Promise<void> {
+type BeforeOpen = (page: Page) => Promise<void> | ReturnType<Page['route']>;
+
+async function open(page: Page, hash = '', locale = 'ar', before?: BeforeOpen, theme: 'light' | 'dark' = 'light'): Promise<void> {
     await page.clock.setFixedTime(NOW);
     unhandled = await mockApi(page);
     await before?.(page);
@@ -11008,7 +11010,7 @@ for (const locale of ['ar', 'en']) {
 
 /** Text where an object arrives crashes the screen that renders it, so each placement's fallback shows. */
 const BROKEN = { not: 'text' };
-const CRASHES: Record<'main' | 'sidebar' | 'window', { hash: string; before: (page: Page) => Promise<void> }> = {
+const CRASHES: Record<'main' | 'sidebar' | 'window', { hash: string; before: BeforeOpen }> = {
     main: {
         hash: `#${ANSWER_SESSION}`,
         before: (page) => page.route((url) => url.pathname === `/api/sessions/${ANSWER_SESSION}/messages`, (route) =>

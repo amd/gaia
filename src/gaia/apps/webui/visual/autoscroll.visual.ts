@@ -149,6 +149,7 @@ for (const locale of ['en', 'ar']) {
         // A point on the list's own scrollbar that nothing else (a resize handle) covers.
         const grip = await list(page).evaluate((el) => {
             const box = el.getBoundingClientRect();
+            if (!(el instanceof HTMLElement)) throw new Error("Expected a message scroll container");
             const gutter = el.offsetWidth - el.clientWidth;
             const rtl = getComputedStyle(el).direction === 'rtl';
             const y = box.bottom - 30;

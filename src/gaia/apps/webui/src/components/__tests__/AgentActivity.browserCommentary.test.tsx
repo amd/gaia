@@ -36,8 +36,8 @@ function toolCall(id: number, tool: string, narration: string): AgentStep {
 
 describe('browser pre-tool commentary', () => {
     it.each([
-        ['browser_open', 'Opening page: example.com', /^Opened page$/, 'Opening page: example.com'],
-        ['browser_browse', 'Browsing pages: example.com', /^Browsed pages$/, 'Browsing pages: example.com'],
+        ['browser_open', 'Opening page: example.com', /^Opened 1 page$/, 'Opened page: example.com'],
+        ['browser_browse', 'Browsing pages: example.com', /^Browsed pages$/, 'Browsed pages: example.com'],
         ['browser_wait_for_login', 'Waiting for sign-in in browser', /^Paused for sign-in$/, 'Paused for sign-in'],
         ['browser-pane/browser_screenshot', 'Taking screenshot', /^Used browser screenshot$/, 'Taking screenshot'],
     ])('folds commentary before %s out of top-level notes and hides it when collapsed', (tool, narration, summaryPattern, rowText) => {
@@ -64,7 +64,7 @@ describe('browser pre-tool commentary', () => {
         fireEvent.click(summary);
         expect(summary).toHaveAttribute('aria-expanded', 'true');
         expect(container.querySelector('.flow-note')).toBeNull();
-        const drawer = container.querySelector('.flow-steps-rows') as HTMLElement;
+        const drawer = document.getElementById(summary.getAttribute('aria-controls')!) as HTMLElement;
         expect(drawer).not.toBeNull();
         expect(within(drawer).getByText(text)).toBeInTheDocument();
         expect(within(drawer).getByText(rowText)).toBeInTheDocument();
@@ -89,20 +89,22 @@ describe('browser pre-tool commentary', () => {
         expect(screen.queryByText('Checking current tab first.')).toBeNull();
     });
 
-    it('keeps non-browser commentary before web_search and read_file as top-level notes', () => {
+    it.each(['file_read', 'read_file'])('keeps non-browser commentary before web_search and %s as top-level notes', (readTool) => {
         const webNote = 'Searching the web for release notes.';
         const fileNote = 'Checking the local config file next.';
         const rows: ActivityRow[] = [
             commentary(1, webNote),
             toolCall(2, 'web_search', 'Searching web: release notes'),
             commentary(3, fileNote),
-            toolCall(4, 'read_file', 'Reading file: config.yaml'),
+            toolCall(4, readTool, 'Reading file: config.yaml'),
         ];
 
         const timeline = toTimeline(rows);
         expect(timeline.map((item) => item.kind)).toEqual(['note', 'steps', 'note', 'steps']);
 
         const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        // Finished turns fold the top-level notes and steps together.
+        fireEvent.click(screen.getByRole('button', { expanded: false }));
         const notes = [...container.querySelectorAll('.flow-note')].map((el) => el.textContent);
         expect(notes).toEqual([webNote, fileNote]);
     });
@@ -125,10 +127,11 @@ describe('browser pre-tool commentary', () => {
         }
 
         const { container } = render(<AgentActivity steps={rows} isActive={false} />);
+        fireEvent.click(screen.getByRole('button', { expanded: false }));
         expect([...container.querySelectorAll('.flow-note')].map((el) => el.textContent)).toEqual([fileNote]);
         expect(screen.queryByText(browserNote)).toBeNull();
 
-        fireEvent.click(screen.getByRole('button', { name: /^Read file, opened page, browsed pages$/ }));
+        fireEvent.click(screen.getByRole('button', { expanded: false }));
         expect(screen.getByText(browserNote)).toBeInTheDocument();
     });
 
@@ -154,7 +157,7 @@ describe('browser pre-tool commentary', () => {
         ];
 
         const { container } = render(<AgentActivity steps={rows} isActive={false} />);
-        fireEvent.click(screen.getByRole('button', { name: /^Opened page$/ }));
+        fireEvent.click(screen.getByRole('button', { name: /^Opened 1 page$/ }));
         expect(container.querySelector('script')).toBeNull();
         for (const anchor of container.querySelectorAll('a')) {
             expect(anchor.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);

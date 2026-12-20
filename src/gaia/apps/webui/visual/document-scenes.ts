@@ -112,7 +112,7 @@ export async function withDocument(page: Page, scene: DocumentScene = {}): Promi
     });
     // The watcher is an EventSource the test drives by hand.
     await page.addInitScript(() => {
-        const sources: Array<{ url: string; onmessage: ((e: MessageEvent) => void) | null }> = [];
+        const sources: Watched[] = [];
         const Real = window.EventSource;
         class Watched {
             url: string;
