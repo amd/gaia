@@ -95,9 +95,6 @@ func RunFlagship(dev bool, mockAgent string, agentChoice AgentChoice, ctrl *cont
 		return fmt.Errorf("the catalog has no %q entry, so there is nothing to launch. "+
 			"Report this with GAIA diagnostics", catalog.FlagshipID)
 	}
-	if err := checkClaudeSupported(*agent, useClaude); err != nil {
-		return err
-	}
 	fullAccess, notice, err := launchFullAccess(*agent, fullAccess, fullAccessSaved)
 	if err != nil {
 		return err
@@ -169,16 +166,6 @@ func joinNotices(notices ...string) string {
 		}
 	}
 	return strings.Join(out, "\n")
-}
-
-// checkClaudeSupported refuses --use-claude for the native agent before any
-// screen opens: it would exit on the flag, and nothing else may be run in its
-// place without the user asking.
-func checkClaudeSupported(agent catalog.Agent, useClaude bool) error {
-	if !useClaude || !agent.Native {
-		return nil
-	}
-	return fmt.Errorf("--use-claude cannot be used here. %s See %s", client.NativeClaudeUnavailable, catalog.AgentChoiceDocsURL)
 }
 
 // RunChat launches the chat TUI directly with a subprocess agent (standalone mode).
@@ -420,9 +407,6 @@ func RunAgent(agentID, query, model string, dev bool, timeout time.Duration, ctr
 	model = explicitModel(model, useClaude)
 
 	if err := client.CheckFullAccessSupported(*agent, fullAccess); err != nil {
-		return 1, err
-	}
-	if err := checkClaudeSupported(*agent, useClaude); err != nil {
 		return 1, err
 	}
 

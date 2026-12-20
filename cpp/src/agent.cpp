@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include <gaia/claude_compat.h>
 #include "gaia/agent.h"
 #include "gaia/context_eviction.h"
 #include "gaia/context_load.h"
@@ -274,14 +275,17 @@ Agent::Agent(const AgentConfig& config)
             std::cerr << "[GAIA] GAIA_CPP_BASE_URL is deprecated; use GAIA_BASE_URL instead\n";
         }
     }
-    if (!envUrl.empty()) {
+    // Direct Claude sessions already have a fixed credential destination.
+    // This applies during construction as well as to delegated agents.
+    const bool directClaude = config.baseUrl == kClaudeEndpoint;
+    if (!envUrl.empty() && !directClaude) {
         config_.baseUrl = envUrl;
         lemonade_.setBaseUrl(config_.baseUrl);
     }
 
     // GAIA_MODEL_ID
     std::string envModel = gaia::setting(gaia::Setting::ModelId);
-    if (!envModel.empty()) {
+    if (!envModel.empty() && !directClaude) {
         config_.modelId = envModel;
         lemonade_.setModel(config_.modelId);
     }
@@ -3880,6 +3884,7 @@ int Agent::hostedContextWindow(const AgentConfig& cfg) {
 }
 
 std::string Agent::resolveCloudProvider(const AgentConfig& cfg) {
+    if (cfg.baseUrl == kClaudeEndpoint) return "claude";
     if (cfg.modelId.rfind("fireworks.", 0) == 0) return "fireworks";
     if (cfg.modelId.rfind("amd.", 0) == 0) return "amd";
     std::string prefix;

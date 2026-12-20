@@ -29,6 +29,8 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--allow-dir": True,
     "--api-key-header": True,
     "--bare": False,
+    "--claude-model": True,
+    "--use-claude": False,
     "--ctx-size": True,
     "--debug": False,
     "--deny-gated": False,
@@ -75,8 +77,6 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--allow-origin": "goes with serve",
     "--expose-tool-routes": "goes with serve",
     "--learning": "for the copy GAIA's background service runs",
-    "--use-claude": "gaiacpp names it only to refuse it",
-    "--claude-model": "gaiacpp names it only to refuse it",
     "--max-minutes": "for benchmark harnesses; gaia -p takes --time-limit",
 }
 
@@ -204,6 +204,8 @@ def names_other_model_server(args) -> bool:
     the ``--config`` settings file. Call it before ``LEMONADE_BASE_URL`` is set
     from ``--base-url``, which would make every address look like another's.
     """
+    if "--use-claude" in passed_switch_names(args):
+        return True
     if args.base_url:
         from gaia.llm.lemonade_launcher import gaia_runs_lemonade
 
@@ -525,7 +527,6 @@ def run_interactive(args, harness: str) -> int:
 
 #: The ``gaia chat`` flags gaiacpp has no equivalent for, by their parsed name.
 _PYTHON_CHAT_FLAGS: Dict[str, str] = {
-    "use_claude": "--use-claude",
     "claude_model": "--claude-model",
     "show_stats": "--stats",
     "show_prompts": "--show-prompts",
@@ -548,13 +549,18 @@ def _changed_flags(args, defaults: Dict[str, object], flags: Dict[str, str]):
 
 def unsupported_chat_flags(args, defaults: Dict[str, object]):
     """Reject chat flags gaiacpp cannot honor."""
-    return _changed_flags(args, defaults, _PYTHON_CHAT_FLAGS)
+    flags = _changed_flags(args, defaults, _PYTHON_CHAT_FLAGS)
+    if args.use_claude and "--claude-model" in flags:
+        flags.remove("--claude-model")
+    return flags
 
 
 def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     """``gaiacpp`` for ``gaia chat``: an interactive session, or ``-p`` for ``--query``."""
     argv = [str(binary)]
-    if args.model:
+    if args.use_claude:
+        argv += ["--use-claude", "--claude-model", args.claude_model]
+    elif args.model:
         argv += ["--model", args.model]
     argv += list(vision)
     if args.base_url:
@@ -589,7 +595,7 @@ def run_chat(args) -> int:
         vision: List[str] = []
         # gaiacpp only reaches the model server; gaia chat starts GAIA's own.
         own_server = args.base_url or not os.environ.get("GAIA_BASE_URL", "").strip()
-        if own_server and not args.no_lemonade_check:
+        if not args.use_claude and own_server and not args.no_lemonade_check:
             reached = _start_server(args.model, args.base_url, preload=False)
             vision = _vision_flags(args.model, reached or args.base_url)
         argv = chat_argv(binary, args, vision)

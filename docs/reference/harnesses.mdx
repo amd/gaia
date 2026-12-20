@@ -43,6 +43,22 @@ recognize `--deny-gated` rejects the restricted launch. For HTTP, the daemon
 passes `GAIA_GAIA_SIDECAR_TOKEN_FILE`. A manual launch needs that variable or
 `GAIA_GAIA_SIDECAR_TOKEN`. The OpenAI-compatible `gaiacpp serve` is a different API.
 
+### Direct Claude sessions
+
+With a TLS-enabled build and `ANTHROPIC_API_KEY` in the environment, run
+`gaia chat --use-claude`, `gaia -p "task" --use-claude`, or start the terminal
+app with `--use-claude`. The SDK equivalent is
+`GaiaAgent(use_claude=True, claude_model="claude-haiku-4-5")`. The optional
+`--claude-model` defaults to `claude-sonnet-5`.
+
+This sends chat, tool descriptions and tool results to Anthropic through its
+[OpenAI compatibility API](https://platform.claude.com/docs/en/api/openai-sdk).
+Local-only policy blocks the launch. GAIA ignores saved local server addresses
+and uses the Anthropic key only for the fixed Anthropic endpoint. The session
+does not run Lemonade generation, transcription or embedding models. Start
+a new session to change providers. In a Claude TUI session, use
+`/model claude-haiku-4-5` to change models on the same provider. The daemon cannot use this launch flag.
+
 ## What the two share
 
 ```python
@@ -131,7 +147,7 @@ use this baseline. The CLI runs task evaluations on the native binary.
 ### Migration limits
 
 A shared launcher does not establish feature parity. The native stdio path
-does not implement direct Claude access, Python developer mode or workspace
+does not implement Python developer mode or workspace
 sandboxing. Python-only skill tools and some media and connector
 operations still need native equivalents or a tool host. Unsupported switches
 fail before a turn starts. Track feature coverage, model evaluation and

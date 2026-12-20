@@ -494,3 +494,68 @@ def test_chat_lists_native_tools_without_running_a_query(pc, monkeypatch, capsys
     assert "file_read" in out and "file_write [may ask for approval]" in out
     assert "path (string, required)" in out
     assert not (work / NOTE).exists()
+
+
+def test_claude_session_pins_provider_without_contacting_local_server(pc):
+    import gaiapy
+
+    work, common = pc
+    env = dict(
+        common["env"],
+        ANTHROPIC_API_KEY="test-only",
+        GAIA_BASE_URL=common["env"]["LEMONADE_BASE_URL"],
+    )
+    with Session(
+        binary=common["binary"],
+        env=env,
+        cwd=work,
+        args=["--use-claude", *common["args"]],
+    ) as session:
+        assert session.info["model_backend"] == "claude"
+        assert session.info["model_remote"] is True
+        assert session.info["model_id"] == "claude-sonnet-5"
+        assert session.info["lemonade_base_url"] == "https://api.anthropic.com/v1"
+        assert "test-only" not in str(session.info)
+        changed = session.ask("/model claude-haiku-4-5", timeout=10)
+        assert changed.ok and "claude-haiku-4-5" in changed.answer
+        assert session.info["model_id"] == "claude-haiku-4-5"
+        assert not session.ask("/model local", timeout=10).ok
+        assert session.info["model_backend"] == "claude"
+        assert "claude-haiku-4-5" in session.ask("/model", timeout=10).answer
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        env=env,
+        working_directory=work,
+        use_claude=True,
+        claude_model="claude-haiku-4-5",
+        enable_memory=False,
+        enable_web=False,
+        enable_skills=False,
+    ) as agent:
+        tools = agent.get_tools_info()
+        assert "file_read" in tools and "generate_music" not in tools
+
+
+@pytest.mark.parametrize("local_only", [True, False])
+def test_claude_requires_cloud_consent_and_its_own_key(pc, local_only):
+    work, common = pc
+    env = dict(os.environ, **common["env"])
+    env.pop("ANTHROPIC_API_KEY", None)
+    env["GAIA_API_KEY"] = "local-only-key"
+    policy = work / "policy.json"
+    env["GAIA_POLICY_FILE"] = str(policy)
+    if local_only:
+        policy.write_text('{"network_policy":"local_only"}', encoding="utf-8")
+        env["ANTHROPIC_API_KEY"] = "test-only"
+    result = subprocess.run(
+        [common["binary"], "--stdio", "--use-claude", *common["args"]],
+        input="",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env=env,
+        cwd=work,
+    )
+    assert result.returncode != 0
+    assert ("local-only mode" if local_only else "ANTHROPIC_API_KEY") in result.stderr
+    assert "local-only-key" not in result.stderr and "test-only" not in result.stderr

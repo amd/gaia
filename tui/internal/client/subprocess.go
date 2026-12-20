@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,16 +80,7 @@ func detectLemonadeURL() string {
 // it was not meant for.
 var nativeEnvOwned = []string{"LEMONADE_BASE_URL", "LEMONADE_API_KEY", "GAIA_LEMONADE_EMBEDDED", "GAIA_BASE_URL", "GAIA_API_KEY"}
 
-// nativeEnv is the environment for gaiacpp: inherited, minus nativeEnvOwned,
-// plus the model server's address and its key when it has one. The Python
-// agent reads GAIA's saved choice and its own server's key by itself; gaiacpp
-// reads only its environment.
-func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
-	url := lemonade.ResolveBaseURL("")
-	key, err := lemonade.APIKeyFor(ctx, url)
-	if err != nil {
-		return nil, err
-	}
+func withoutModelServerEnv(inherited []string) []string {
 	env := make([]string, 0, len(inherited)+2)
 	for _, kv := range inherited {
 		name, _, _ := strings.Cut(kv, "=")
@@ -101,6 +93,20 @@ func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
 			env = append(env, kv)
 		}
 	}
+	return env
+}
+
+// nativeEnv is the environment for gaiacpp: inherited, minus nativeEnvOwned,
+// plus the model server's address and its key when it has one. The Python
+// agent reads GAIA's saved choice and its own server's key by itself; gaiacpp
+// reads only its environment.
+func nativeEnv(ctx context.Context, inherited []string) ([]string, error) {
+	url := lemonade.ResolveBaseURL("")
+	key, err := lemonade.APIKeyFor(ctx, url)
+	if err != nil {
+		return nil, err
+	}
+	env := withoutModelServerEnv(inherited)
 	env = append(env, "LEMONADE_BASE_URL="+url)
 	if key != "" {
 		env = append(env, "LEMONADE_API_KEY="+key)
@@ -217,7 +223,7 @@ type SubprocessClient struct {
 	// canonical selects the event dialect read off the pipe: the frozen legacy
 	// vocabulary (false) or the canonical one (true).
 	canonical bool
-	// native marks the C++ agent, which has no Claude provider and reads the
+	// native marks the C++ agent, which reads the
 	// model server's address and key from its environment only.
 	native bool
 	// trace records every event line this client reads, verbatim. Nil means
@@ -408,13 +414,16 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 	}
 	group.prepare(cmd)
 
-	if err := lemonade.ChoiceError(); err != nil {
+	directClaude := s.native && slices.Contains(s.args, UseClaudeFlag)
+	if err := lemonade.ChoiceError(); !directClaude && err != nil {
 		group.close()
 		return turnState{}, err
 	}
 	// Resolve once for the child so provider setup and Python use the same
 	// endpoint.
-	if s.native {
+	if directClaude {
+		cmd.Env = withoutModelServerEnv(os.Environ())
+	} else if s.native {
 		env, err := nativeEnv(context.Background(), os.Environ())
 		if err != nil {
 			group.close()
@@ -1156,7 +1165,7 @@ func (s *SubprocessClient) SetModelBeforeStart(model string) bool {
 func (s *SubprocessClient) RecordModelSwitch(model string, claude bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.canonical || strings.TrimSpace(model) == "" || (claude && s.native) {
+	if !s.canonical || strings.TrimSpace(model) == "" || (s.native && claude != slices.Contains(s.args, UseClaudeFlag)) {
 		return false
 	}
 	if claude {

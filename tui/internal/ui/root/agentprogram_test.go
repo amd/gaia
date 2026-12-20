@@ -251,9 +251,8 @@ func TestAgentProgramPinnedSessionSavesButDoesNotSwitch(t *testing.T) {
 	}
 }
 
-func TestAgentProgramRefusesNativeInClaudeModeAndAReopenedSessionOnAnOlderGaiacpp(t *testing.T) {
+func TestAgentProgramRefusesAReopenedSessionOnAnOlderGaiacpp(t *testing.T) {
 	cases := map[string]func(FlagshipModel) FlagshipModel{
-		"--use-claude": func(m FlagshipModel) FlagshipModel { return m.WithClaude(true, "") },
 		"--resume": func(m FlagshipModel) FlagshipModel {
 			t.Cleanup(client.StubGaiacppWithoutSessionsForTest())
 			m.reopened = true

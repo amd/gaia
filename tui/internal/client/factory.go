@@ -100,12 +100,8 @@ const UseClaudeFlag = "--use-claude"
 // UseClaudeFlag, followed by the model id as its own argv entry.
 const ClaudeModelFlag = "--claude-model"
 
-// NativeClaudeUnavailable is what a user is told when Claude is asked of the
-// native agent, which has no Claude provider. One text for the launch flag and
-// for /model, so the two cannot disagree.
-const NativeClaudeUnavailable = "Claude models are not available with the native GAIA agent (gaiacpp). " +
-	"Choose a model your Lemonade server offers instead — one on this PC, or a cloud " +
-	"provider such as Fireworks AI or the AMD LLM Gateway — with /provider."
+// NativeClaudeUnavailable applies to an in-session change of provider.
+const NativeClaudeUnavailable = "To switch providers, restart GAIA with --use-claude --claude-model ID for Anthropic or without --use-claude for Lemonade."
 
 // ForAgent builds the transport a catalog entry declares.
 //
@@ -177,9 +173,6 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 		if opts.Workspace && !opts.FullAccess && !agent.Native {
 			args = append(append([]string{}, args...), WorkspaceFlag)
 		}
-		if opts.UseClaude && agent.Native {
-			return nil, errors.New(NativeClaudeUnavailable)
-		}
 		if opts.UseClaude {
 			extra := []string{UseClaudeFlag}
 			if opts.ClaudeModel != "" {
@@ -188,7 +181,9 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 			args = append(append([]string{}, args...), extra...)
 		}
 		model := opts.Model
-		if model == "" && agent.Native && agent.ID == catalog.FlagshipID {
+		if agent.Native && opts.UseClaude {
+			model = ""
+		} else if model == "" && agent.Native && agent.ID == catalog.FlagshipID {
 			// gaiacpp reads no GAIA config: name GAIA's local chat model, which
 			// on a small PC is not the Gemma it would otherwise start on.
 			model = lemonade.LocalChatModel()

@@ -20,6 +20,8 @@ class GaiaAgentConfig:
 
     model_id: Optional[str] = None
     base_url: Optional[str] = None
+    use_claude: bool = False
+    claude_model: Optional[str] = None
     working_directory: Optional[PathLike] = None
     project_root: Optional[PathLike] = None
     max_steps: Optional[int] = None
@@ -51,7 +53,16 @@ class GaiaAgentConfig:
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
         args = []
+        if self.claude_model is not None and not self.use_claude:
+            raise ValueError("claude_model requires use_claude=True")
+        if self.use_claude:
+            if self.base_url:
+                raise ValueError(
+                    "use_claude uses Anthropic directly and cannot override base_url"
+                )
+            args.append("--use-claude")
         for flag, value in (
+            ("--claude-model", self.claude_model),
             ("--max-steps", self.max_steps),
             ("--max-tokens", self.max_output_tokens),
             ("--ctx-size", self.min_context_size),

@@ -5240,9 +5240,10 @@ def main(argv=None):
             os.environ["LEMONADE_BASE_URL"] = args.base_url
         from gaia.llm.hybrid import is_hybrid_model
 
-        args.print_hybrid = is_hybrid_model(
-            args.print_model or os.environ.get("GAIA_MODEL_ID")
-        ) or bool(saved_hybrid_setting(args))
+        args.print_hybrid = "--use-claude" not in passed_switch_names(args) and (
+            is_hybrid_model(args.print_model or os.environ.get("GAIA_MODEL_ID"))
+            or bool(saved_hybrid_setting(args))
+        )
         if args.print_attempts or args.print_hybrid:
             incompatible = native_only_print_flags(args)
             if incompatible:

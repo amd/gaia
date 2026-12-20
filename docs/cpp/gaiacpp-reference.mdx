@@ -141,7 +141,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 |---|---|
 | `-v`, `--version` | Prints `gaiacpp <version>` and exits 0 |
 | `-h`, `--help` | Prints the usage and exits 0 |
-| `--use-claude`, `--claude-model` | Refused with exit code 2: gaiacpp has no Claude provider |
+| `--use-claude`, `--claude-model` | Interactive, print and stdio sessions can use [direct Claude access](/reference/harnesses#direct-claude-sessions) with `ANTHROPIC_API_KEY` and TLS |
 
 A mistake on the command line (an unknown flag, a missing value, a number out of range, two modes) exits 2 with the reason on stderr.
 

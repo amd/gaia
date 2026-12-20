@@ -176,14 +176,10 @@ func (m FlagshipModel) switchProgram(choice string) (tea.Model, tea.Cmd) {
 }
 
 // nativeRefusal is why this session cannot move to gaiacpp, or "". The same
-// two cases refuse a gaiacpp launch on the command line.
+// session checks apply when launching on the command line.
 func (m FlagshipModel) nativeRefusal(native bool, next catalog.Agent) string {
 	if !native {
 		return ""
-	}
-	if m.useClaude {
-		return "Cannot switch to " + preflight.FlagshipAgentNative + ": this session was started with --use-claude. " +
-			client.NativeClaudeUnavailable
 	}
 	// A gaiacpp not on this PC yet is downloaded current, so it keeps sessions.
 	if m.reopened && next.BinaryPath != "" {

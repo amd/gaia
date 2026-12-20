@@ -5,6 +5,7 @@
 // a pipe that stays open, canonical events out, one terminal event per query.
 // Event and control names are checked against tests/fixtures/stdio/gaia_stdio_wire.json.
 
+#include <gaia/claude_compat.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -3561,13 +3562,42 @@ TEST_F(GaiacppStdioBinary, StartsAndAnswersSentinelsWithNoModelServer) {
     EXPECT_EQ(events[1]["answer"], "conversation_cleared");
 }
 
+TEST_F(GaiacppStdio, ClaudeConstructorKeepsCredentialsOnTheSelectedEndpoint) {
+    testsupport::EnvGuard server("GAIA_BASE_URL"), model("GAIA_MODEL_ID");
+    server.set(mock_.baseUrl());
+    model.set("local-model");
+    AgentConfig config;
+    config.baseUrl = gaia::kClaudeEndpoint;
+    config.modelId = gaia::kDefaultClaudeModel;
+    config.apiKey = "test-only";
+    GaiaAgent::Options options;
+    options.skills = options.memory = options.documents = options.webTools = false;
+    options.workspaceRoots = {work_.string()};
+    GaiaAgent agent(config, options);
+    EXPECT_EQ(agent.config().baseUrl, gaia::kClaudeEndpoint);
+    EXPECT_EQ(agent.config().modelId, gaia::kDefaultClaudeModel);
+    EXPECT_EQ(agent.lemonade().baseUrl(), gaia::kClaudeEndpoint);
+    EXPECT_TRUE(mock_.receivedBodies().empty());
+}
+
+TEST(ClaudeCompatibility, PreservesToolCallsWithoutLocalSamplingSettings) {
+    const json request = {{"model", "claude-sonnet-5"}, {"temperature", 0.2}, {"top_p", 0.7},
+                          {"max_tokens", 800}, {"tools", json::array({{{"type", "function"}}})},
+                          {"messages", json::array({{{"role", "tool"}, {"tool_call_id", "abc"}, {"content", "ok"}}})}};
+    auto body = gaia::claudeRequest(request);
+    EXPECT_FALSE(body.contains("temperature"));
+    EXPECT_FALSE(body.contains("top_p"));
+    for (const auto* key : {"model", "max_tokens", "tools", "messages"}) EXPECT_EQ(body.at(key), request.at(key));
+}
+
 TEST_F(GaiacppStdioBinary, ClaudeFlagsAndUnknownFlagsFailLoudly) {
     bench::MockLlmServer mock;
-    for (const std::string flag : {"--use-claude", "--claude-model claude-sonnet-5"}) {
+    for (const std::string flag : {"--use-claude --base-url http://localhost", "--claude-model claude-sonnet-5",
+                                   "--use-claude --claude-model local", "--use-claude --provider fireworks",
+                                   "--use-claude --api-key-env LOCAL_KEY", "--use-claude --temperature 0.4"}) {
         const ProcessResult r = run(mock.baseUrl(), std::string(kQuietFlags) + " " + flag, {});
         EXPECT_EQ(r.exitCode, 2) << flag;
-        EXPECT_NE(r.stderr_output.find("no Claude provider"), std::string::npos) << r.stderr_output;
-        EXPECT_NE(r.stderr_output.find("--model"), std::string::npos) << "says what to do instead";
+        EXPECT_NE(r.stderr_output.find("claude"), std::string::npos) << r.stderr_output;
         EXPECT_TRUE(r.stdout_output.empty()) << r.stdout_output;
     }
     const ProcessResult r = run(mock.baseUrl(), std::string(kQuietFlags) + " --bypass-permissions", {});

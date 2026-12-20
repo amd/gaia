@@ -89,7 +89,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 	t.Helper()
 	accepted, _ := gaiacppFlags(t)
 	for i, a := range args {
-		if i > 0 && slices.Contains([]string{"--model", "--max-helpers", HistoryFileFlag, SessionKindFlag}, args[i-1]) {
+		if i > 0 && slices.Contains([]string{"--model", ClaudeModelFlag, "--max-helpers", HistoryFileFlag, SessionKindFlag}, args[i-1]) {
 			continue
 		}
 		if !accepted[a] {
@@ -108,11 +108,9 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)
 		}
 	}
-	// The reason Claude is refused before launch: gaiacpp names these to exit.
 	for _, flag := range []string{UseClaudeFlag, ClaudeModelFlag} {
-		if !refused[flag] || accepted[flag] {
-			t.Errorf("%s is no longer refused by %s; if gaiacpp gained a Claude provider, "+
-				"the terminal UI's refusal (NativeClaudeUnavailable) is out of date", flag, gaiacppParser)
+		if !accepted[flag] || refused[flag] {
+			t.Errorf("%s must be accepted by %s", flag, gaiacppParser)
 		}
 	}
 
@@ -211,38 +209,35 @@ func TestThePythonAgentKeepsItsLaunchAndItsClaudeFlags(t *testing.T) {
 	}
 }
 
-// gaiacpp exits 2 on --use-claude. Asked for, it is refused in words before
-// anything is spawned, and no client is handed back to crash on every message.
-func TestClaudeIsRefusedForTheNativeAgentBeforeAnythingIsSpawned(t *testing.T) {
-	for _, opts := range []ForAgentOptions{
-		{UseClaude: true},
-		{UseClaude: true, ClaudeModel: "claude-sonnet-5"},
-	} {
-		c, err := ForAgent(nativeAgent(t), opts)
-		if err == nil {
-			c.Close()
-			t.Fatalf("Claude was accepted for the native agent: %+v", opts)
+func TestNativeClaudeLaunchAndRespawn(t *testing.T) {
+	for _, id := range []string{"", "claude-sonnet-5"} {
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{UseClaude: true, ClaudeModel: id, Model: "local"})
+		if err != nil {
+			t.Fatal(err)
 		}
-		if err.Error() != NativeClaudeUnavailable {
-			t.Errorf("the refusal is not the shared message: %q", err)
+		sub := c.(*SubprocessClient)
+		if !sub.Native() || !sub.ClaudeAtLaunch() || sub.ClaudeModelAtLaunch() != id || sub.ModelAtLaunch() != "" {
+			t.Errorf("unexpected launch: %v", sub.args)
 		}
-	}
-	for _, want := range []string{"Claude", "native", "gaiacpp", "/provider", "Lemonade"} {
-		if !strings.Contains(NativeClaudeUnavailable, want) {
-			t.Errorf("the message does not say %q: %s", want, NativeClaudeUnavailable)
+		if !sub.RecordModelSwitch("claude-haiku-4-5", true) || sub.ClaudeModelAtLaunch() != "claude-haiku-4-5" {
+			t.Errorf("lost Claude model change: %v", sub.args)
 		}
-	}
-	// The remedy is something to do in the app, never a command to type.
-	for _, banned := range []string{"gaia init", "pip ", "`"} {
-		if strings.Contains(NativeClaudeUnavailable, banned) {
-			t.Errorf("the message tells the user to run a command (%q): %s", banned, NativeClaudeUnavailable)
+		if sub.RecordModelSwitch("local", false) {
+			t.Error("changed provider without a new launch")
 		}
+		for _, full := range []bool{false, true} {
+			argv := sub.spawnArgs(full)
+			assertGaiacppAccepts(t, argv)
+			if !strings.Contains(strings.Join(argv, " "), UseClaudeFlag) {
+				t.Errorf("lost provider: %v", argv)
+			}
+		}
+		c.Close()
 	}
 }
 
-// A Claude switch recorded on a native client would put --use-claude in the
-// next child's argv, and every respawn would then exit at once.
-func TestANativeClientNeverRecordsAClaudeSwitch(t *testing.T) {
+// Changes to a remote provider require an explicit launch.
+func TestNativeLemonadeClientCannotSwitchProviders(t *testing.T) {
 	c := NewNativeSubprocessClient("unused", []string{"--stdio", "--model", "Gemma-4-E4B-it-GGUF"}, false)
 	if c.RecordModelSwitch("claude-sonnet-5", true) {
 		t.Fatal("a Claude switch was recorded for gaiacpp")
@@ -559,5 +554,12 @@ func TestHelpFlagsAreReadWholeAndNotFromInsideWords(t *testing.T) {
 	}
 	if known["--b"] {
 		t.Errorf("a flag was read from inside a word: %v", known)
+	}
+}
+
+func TestDirectClaudeDropsLocalCredentials(t *testing.T) {
+	env := withoutModelServerEnv([]string{"GAIA_BASE_URL=other", "GAIA_API_KEY=local", "lemonade_api_key=local", "ANTHROPIC_API_KEY=direct", "HOME=test"})
+	if !reflect.DeepEqual(env, []string{"ANTHROPIC_API_KEY=direct", "HOME=test"}) {
+		t.Fatalf("wrong provider environment: %v", env)
 	}
 }

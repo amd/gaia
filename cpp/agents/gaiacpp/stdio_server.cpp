@@ -1,6 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+#include <gaia/claude_compat.h>
 #include "stdio_server.h"
 
 #include "learning.h"
@@ -323,7 +324,7 @@ void StdioServer::watchHost() {
 
 json StdioServer::statusEvent() {
     const AgentConfig cfg = agent_.config();
-    const std::string provider = cloudProviderOf(cfg.modelId);
+    const std::string provider = cfg.baseUrl == kClaudeEndpoint ? "claude" : cloudProviderOf(cfg.modelId);
     const LemonadeClient lc(LemonadeClientConfig{cfg.baseUrl});
     const std::string base = lc.displayUrl();
     json skillCommands = json::array();
@@ -347,6 +348,7 @@ json StdioServer::statusEvent() {
                   // commands_ask stays null because there are no sandboxed commands to explain.
                   {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
                   {"commands_ask", nullptr}};
+    if (provider == "claude") return event;  // No Lemonade health endpoint.
     // Its own short-lived client: a server that doesn't answer must not hold up the first line.
     try {
         HttpClientConfig hc;
@@ -675,6 +677,19 @@ json StdioServer::switchableModels() {
 
 json StdioServer::runModelCommand(const std::string& arg) {
     const AgentConfig current = agent_.config();
+    if (current.baseUrl == kClaudeEndpoint) {
+        if (arg.empty() || arg == current.modelId)
+            return {{"type", "final"}, {"answer", "Currently running on Anthropic: " + current.modelId}};
+        if (!isClaudeModelId(arg)) {
+            return {{"type", "error"}, {"detail", "Choose a Claude model id or restart without --use-claude for Lemonade."}};
+        }
+        AgentConfig next = current;
+        next.modelId = arg;
+        agent_.setConfig(next);
+        agent_.rebuildSystemPrompt();
+        write(statusEvent());
+        return {{"type", "final"}, {"answer", "Selected **" + arg + "** on Anthropic. Availability is checked on the next request."}};
+    }
     json models;
     std::string listError;
     try {

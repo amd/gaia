@@ -104,7 +104,7 @@ class Session:
         self._in_turn = False
         self._broken: Optional[str] = None
         self._closed = False
-        #: gaiacpp's first status event: model, versions, whether the model server answers.
+        #: Latest model status, including a confirmed /model change.
         self.info: Dict[str, Any] = {}
 
     # -- lifecycle ------------------------------------------------------------
@@ -248,6 +248,8 @@ class Session:
                     self.cancel()
                     deadline = time.monotonic() + CANCEL_GRACE_S
                     continue
+                if event.get("type") == "status" and event.get("model_id"):
+                    self.info = dict(event)
                 if event.get("type") == "needs_confirmation":
                     self._answer(event)
                 yield event

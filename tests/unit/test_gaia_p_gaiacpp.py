@@ -1111,3 +1111,17 @@ def test_another_model_server_gets_no_reader_from_gaias_server(
     assert _main(monkeypatch, argv) == 0
     assert "--vision-model" not in started[0]
     assert reader.asked == []
+
+
+def test_claude_launches_native_without_starting_lemonade(
+    monkeypatch, gaiacpp, started
+):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Claude mode must not start Lemonade")
+
+    monkeypatch.setattr("gaia.print_mode._start_server", unexpected)
+    flags = ["--use-claude", "--claude-model", "claude-haiku-4-5"]
+    assert _main(monkeypatch, ["chat", *flags]) == 0
+    assert started.pop() == [str(gaiacpp), *flags]
+    assert _main(monkeypatch, ["-p", "hi", *flags]) == 0
+    assert started.pop() == [str(gaiacpp), "-p", *flags, "--", "hi"]

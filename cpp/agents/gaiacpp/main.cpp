@@ -35,6 +35,8 @@
 #include <gaia/json_utils.h>
 #include <gaia/api_server.h>
 #include <gaia/clean_console.h>
+#include <gaia/claude_compat.h>
+#include <gaia/local_only.h>
 #include <gaia/console.h>
 #include <gaia/history_summary.h>
 #include <gaia/http_client.h>
@@ -144,6 +146,8 @@ struct Cli {
     std::string model;
     std::string baseUrl;
     std::string provider;
+    bool useClaude = false;
+    std::string claudeModel;
     std::string apiKeyEnv;
     std::optional<std::string> apiKeyHeader;  // "" resets a settings-file apiKeyHeader to Bearer
     std::string nativeTools;
@@ -224,6 +228,8 @@ void printUsage() {
         "                            Fireworks with the key saved in GAIA)\n"
         "  --base-url URL            OpenAI-compatible endpoint (env GAIA_BASE_URL,\n"
         "                            LEMONADE_BASE_URL; default GAIA's own model server)\n"
+        "  --use-claude              Send chat directly to Anthropic using ANTHROPIC_API_KEY\n"
+        "  --claude-model ID         Claude model for --use-claude (default claude-sonnet-5)\n"
         "  --provider NAME           lemonade (default) or fireworks (key from\n"
         "                            FIREWORKS_API_KEY, else the one saved in GAIA)\n"
         "  --api-key-env VAR         Variable holding the endpoint key (default\n"
@@ -572,11 +578,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--accept-edits") cli.acceptEdits = true;
         else if (a == "--api-request") cli.apiRequest = true;
         else if (a == "--dev") cli.dev = true;
-        else if (a == "--use-claude" || a == "--claude-model") {
-            usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
-                           "Lemonade only. Drop the flag and pick a model with --model, or use the "
-                           "Python agent (gaia-agent) for Claude.");
-        }
+        else if (a == "--use-claude") cli.useClaude = true;
+        else if (a == "--claude-model") cli.claudeModel = need(i, a);
         else if (a == "--prompt-file") { setMode(Cli::Mode::Print, a); cli.promptFile = need(i, a); }
         else if (a == "--append-system-prompt") {
             if (cli.appendSystemPrompt) usageError("--append-system-prompt is given twice; pass it once");
@@ -716,6 +719,21 @@ Cli parseArgs(int argc, char** argv) {
             usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
                        cli.resume + "'");
         }
+    }
+    if (!cli.claudeModel.empty() && !cli.useClaude) usageError("--claude-model requires --use-claude");
+    if (cli.useClaude) {
+        if (cli.mode == Cli::Mode::Mcp || cli.mode == Cli::Mode::Serve)
+            usageError("--use-claude requires interactive chat, --stdio or -p");
+        if (!cli.baseUrl.empty() || !cli.provider.empty() || cli.apiKeyHeader || !cli.apiKeyEnv.empty())
+            usageError("--use-claude fixes the server and key. Drop --base-url, --provider and API key overrides.");
+        if (cli.claudeModel.empty()) cli.claudeModel = gaia::kDefaultClaudeModel;
+        if (!gaia::isClaudeModelId(cli.claudeModel))
+            usageError("--claude-model needs a Claude model id such as claude-sonnet-5");
+        if (cli.temperature || !cli.effort.empty() || cli.reasoningBudget >= 0)
+            usageError("--use-claude does not support sampling or reasoning overrides");
+        if (!cli.imageModel.empty() || !cli.transcribeModel.empty() || !cli.embeddingModel.empty())
+            usageError("--use-claude cannot run Lemonade media or embedding models");
+        cli.noMedia = true;
     }
     if (cli.apiKeyHeader && !cli.apiKeyHeader->empty() && !gaia::validApiKeyHeader(*cli.apiKeyHeader)) {
         usageError("--api-key-header must be an HTTP header name such as api-key");
@@ -1151,10 +1169,28 @@ Settings buildSettings(const Cli& cli) {
     if (!cli.transcribeModel.empty()) merged["transcribeModel"] = cli.transcribeModel;
     if (!cli.imageModel.empty()) merged["imageModel"] = cli.imageModel;
 
+    if (cli.useClaude) {
+        if (gaia::localOnly()) throw std::runtime_error("--use-claude is unavailable in local-only mode");
+        // Select endpoint, credential and model together, after settings and
+        // environment resolution. Never reuse a local server's key or URL.
+        provider = "claude";
+        server = {gaia::ServerSource::Provider, "--use-claude"};
+        merged["baseUrl"] = gaia::kClaudeEndpoint;
+        merged["modelId"] = cli.claudeModel;
+        merged.erase("apiKey");
+        merged["apiKeyEnv"] = "ANTHROPIC_API_KEY";
+        merged["apiKeyHeader"] = "";
+        merged["nativeToolCalls"] = cli.nativeTools.empty() ? "always" : cli.nativeTools;
+        merged.erase("embeddingModel");
+        merged.erase("audioBaseUrl");
+        if (cli.ctxSize <= 0) merged["contextSize"] = 200000;
+        if (cli.maxTokens <= 0) merged["maxTokens"] = 8192;
+    }
+
     // --mcp contacts no model, so it reads nothing of GAIA's.
     const bool reachesModel = cli.mode != Cli::Mode::Mcp;
     const bool explicitTarget = merged.contains("modelId") && merged.contains("baseUrl");
-    const bool windowGiven = fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
+    const bool windowGiven = cli.useClaude || fileSetsWindow || !startupEnv()[gaia::Setting::ContextSize].empty() || cli.ctxSize > 0;
     // The apps' --stdio child starts on the saved default and switches models per turn through Lemonade.
     const bool appChild = cli.mode == Cli::Mode::Stdio;
     const gaia::ModelOrder order = appChild ? gaia::ModelOrder::SavedDefaultFirst : gaia::ModelOrder::LastPickFirst;
@@ -1468,6 +1504,7 @@ std::atomic<int> g_signals{0};
 
 // The server answers and the model is on disk, before a person waits on a load.
 void checkModelOnDisk(const Cli& cli, const Settings& settings) {
+    if (cli.useClaude) return;  // Direct chat has no local model to provision.
     gaia::LemonadeClient client(gaia::LemonadeClientConfig{settings.cfg.baseUrl});
     client.setApiKey(gaia::resolveApiKey(settings.cfg), settings.cfg.apiKeyHeader);
     client.setAbortCheck([] { return g_signals.load() > 0; });  // the first Ctrl+C ends a download
@@ -2345,6 +2382,7 @@ int main(int argc, char** argv) {
         // The GAIA daemon starts its "gaia" sidecar as `<binary> --host H --port P`.
         if (cli.mode == Cli::Mode::Interactive &&
             (!startupEnv()[gaia::Setting::SidecarTokenFile].empty() || !gaia::setting(gaia::Setting::SidecarToken).empty())) {
+            if (cli.useClaude) usageError("--use-claude is not a daemon setting");
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");

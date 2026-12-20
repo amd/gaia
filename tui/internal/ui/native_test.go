@@ -11,28 +11,6 @@ import (
 	"github.com/amd/gaia/tui/internal/client"
 )
 
-// --use-claude with the native agent is refused as a command-line error, before
-// a screen opens, and says both ways forward.
-func TestUseClaudeIsRefusedForTheNativeAgentAtLaunch(t *testing.T) {
-	native := catalog.Agent{ID: catalog.FlagshipID, Native: true}
-	err := checkClaudeSupported(native, true)
-	if err == nil {
-		t.Fatal("--use-claude was accepted for gaiacpp, which exits on it")
-	}
-	for _, want := range []string{"--use-claude", client.NativeClaudeUnavailable, catalog.AgentChoiceDocsURL} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("the refusal does not say %q:\n%s", want, err)
-		}
-	}
-
-	if err := checkClaudeSupported(native, false); err != nil {
-		t.Errorf("a local launch of the native agent was refused: %v", err)
-	}
-	if err := checkClaudeSupported(catalog.Agent{ID: catalog.FlagshipID}, true); err != nil {
-		t.Errorf("--use-claude was refused for the Python agent: %v", err)
-	}
-}
-
 func TestANamedAgentThatIsMissingStopsTheLaunch(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	home := t.TempDir()
@@ -119,8 +97,8 @@ func TestDefaultAgentRefusesUnsupportedLaunchFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := *cat.Get(catalog.FlagshipID)
-	if !agent.Native || checkClaudeSupported(agent, true) == nil {
-		t.Fatalf("default should refuse Claude on gaiacpp: %+v", agent)
+	if !agent.Native {
+		t.Fatalf("default should use gaiacpp: %+v", agent)
 	}
 	t.Cleanup(client.StubGaiacppWithoutSessionsForTest())
 	if _, err := resumeTarget(agent, Resume{Pick: true}); err == nil {
@@ -130,7 +108,7 @@ func TestDefaultAgentRefusesUnsupportedLaunchFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkClaudeSupported(*chosen.Get(catalog.FlagshipID), true); err == nil {
-		t.Error("--use-claude was accepted for a chosen gaiacpp, which exits on it")
+	if !chosen.Get(catalog.FlagshipID).Native {
+		t.Error("explicit gaiacpp selection lost its native launch")
 	}
 }
