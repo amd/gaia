@@ -121,16 +121,56 @@ def bounds(reply, size, origin):
     return (x + l, y + t, x + r, y + b)
 
 
-def fingerprint(image, origin, rect):
+def fingerprint(image, origin, rect, *, observing=False):
     x, y = origin
     l, t, r, b = rect
     if not (0 <= l - x < r - x <= image.width and 0 <= t - y < b - y <= image.height):
         raise ComputerError("The window moved. Inspect it again.")
     crop = image.crop((l - x, t - y, r - x, b - y)).convert("L")
     low, high = crop.getextrema()
-    if high - low < 24:
+    if high - low < 24 and not observing:
         raise ComputerError("No distinct icon at the predicted location.")
     return crop.resize((24, 24)).tobytes()
+
+
+def changed_glyph(before: bytes, after: bytes) -> bool:
+    """Require a replacement shape, not a hover tint or focus ring.
+
+    The 24x24 thumbnails come from the same physical rectangle. Count
+    changes in both directions inside the border. A blank crop, simple
+    highlight or contrast inversion is insufficient evidence.
+    """
+    if len(before) != 576 or len(after) != 576:
+        return False
+
+    def mask(pixels):
+        low, high = min(pixels), max(pixels)
+        if high - low < 32:
+            return set()
+        return {
+            i
+            for i, value in enumerate(pixels)
+            if 2 <= i % 24 < 22 and 2 <= i // 24 < 22 and 2 * value > high + low
+        }
+
+    first, second = mask(before), mask(after)
+    if not first or not second:
+        return False
+    lost, gained = len(first - second), len(second - first)
+    if min(lost, gained) < 16 or not 56 <= lost + gained <= 280:
+        return False
+    # Some toolbars shift their artwork on hover. Look for the original
+    # silhouette within two thumbnail pixels, ignoring the clipped edges.
+    for dy in range(-2, 3):
+        for dx in range(-2, 3):
+            shifted = {
+                i + 24 * dy + dx
+                for i in first
+                if 2 <= i % 24 + dx < 22 and 2 <= i // 24 + dy < 22
+            }
+            if len(shifted ^ second) < 28:
+                return False
+    return True
 
 
 def locate(image, origin, description):

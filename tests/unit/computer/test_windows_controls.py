@@ -1782,6 +1782,100 @@ def test_icon_click_verifies_the_tab_under_the_image_point(monkeypatch, case):
     ui.fingerprint.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "changed",
+        "delayed",
+        "static",
+        "hover",
+        "ring",
+        "negative",
+        "blank",
+        "moved",
+        "resized",
+        "transient",
+        "unrelated",
+        "switched",
+        "caption",
+        "shift",
+        "stale",
+    ],
+)
+def test_canvas_click_observes_only_stable_shape_replacement(monkeypatch, case):
+    from types import SimpleNamespace
+
+    from PIL import Image, ImageDraw, ImageOps
+
+    from gaia.computer.providers.windows import icons, visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    start = Image.new("RGB", (300, 200), "black")
+    ImageDraw.Draw(start).polygon([(85, 80), (85, 120), (118, 100)], fill="white")
+    end = Image.new("RGB", start.size, "black")
+    end.paste("white", (85, 80, 94, 121))
+    end.paste("white", (106, 80, 115, 121))
+    if case in ("static", "unrelated", "ring"):
+        end = start.copy()
+        if case == "unrelated":
+            end.paste("white", (180, 90, 210, 100))
+        if case == "ring":
+            ImageDraw.Draw(end).rectangle((70, 70, 129, 129), outline="white", width=3)
+    elif case == "negative":
+        end = ImageOps.invert(start)
+    elif case == "hover":
+        end = start.point(lambda v: 50 + v // 2)
+    elif case == "blank":
+        end.paste("black", (0, 0, 300, 200))
+    elif case == "shift":
+        end.paste("black", (0, 0, 300, 200))
+        end.paste(start, (5, 0))
+    elif case == "resized":
+        end = end.crop((0, 0, 290, 200))
+    monkeypatch.setattr(icons, "locate", lambda *a: (70, 70, 130, 130))
+    live = []
+    sent = []
+
+    def capture(hwnd):
+        if not sent:
+            return start, (1, 0) if case == "stale" and listed else (0, 0)
+        live.append(1)
+        if case == "switched" and len(live) == 2:
+            provider._win.foreground = lambda: 11
+        if (case == "transient" and len(live) > 1) or (
+            case == "delayed" and len(live) == 1
+        ):
+            return start, (0, 0)
+        return end, (1, 0) if case == "moved" else (0, 0)
+
+    monkeypatch.setattr(visual, "capture", capture)
+    provider._win.click = lambda x, y, h, **kw: sent.append((x, y, h))
+    provider._com = lambda fn: fn(
+        SimpleNamespace(
+            cancel=SimpleNamespace(check=lambda: None),
+            fingerprint=lambda h: (
+                [row(c.BUTTON, "close", "Close")] if case == "caption" else []
+            ),
+        )
+    )
+    listed = False
+    (target,) = provider.find("control", "app visual icon play")
+    listed = True
+    if case == "stale":
+        with pytest.raises(ComputerError):
+            provider.act(target.address, "click", {})
+        assert not sent
+        return
+    outcome = provider.act(target.address, "click", {})
+    assert sent == [(100, 100, 10)]
+    assert outcome["confirmed"] is (case in ("changed", "delayed", "caption"))
+    if outcome["confirmed"]:
+        assert len(live) >= 2
+        assert "visual label" in outcome["detail"]
+        assert "now" not in outcome
+
+
 def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
     provider, row, frame, locate = _icon_window(monkeypatch)
     frame.paste((255, 255, 255), (30, 30, 35, 35))

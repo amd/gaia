@@ -264,6 +264,7 @@ class Identity:
     visual: bool = False
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
+    icon_frame: tuple[int, ...] = ()
     dismissible: bool = False
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
@@ -635,6 +636,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.rect,
             ident.standalone,
             ident.icon_pixels,
+            ident.icon_frame,
             ident.visual_peer,
         )
     return ("sem", ident.control_type, ident.automation_id, ident.name)
@@ -2245,6 +2247,7 @@ class ControlProvider(Provider):
                 visual=True,
                 standalone=True,
                 icon_pixels=icons.fingerprint(frame, origin, rect),
+                icon_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
             )
         found = visual.read(frame, origin, query)
@@ -2569,7 +2572,9 @@ class ControlProvider(Provider):
             self._require_visible(hwnd)
             self._check_window(hwnd)
             frame, origin = visual.capture(hwnd)
-            if icons.fingerprint(frame, origin, ident.rect) != ident.icon_pixels:
+            if (*origin, *frame.size) != ident.icon_frame or icons.fingerprint(
+                frame, origin, ident.rect
+            ) != ident.icon_pixels:
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
             return None, ident, {"enabled": True}
         if ident.visual:
@@ -3120,6 +3125,19 @@ class ControlProvider(Provider):
                 elif ident.icon_pixels:
                     after = icon_state()
                     effect = after if before and after and before != after else None
+                    if effect is None and after == before and ident.icon_frame:
+                        # Owner-drawn surfaces may expose only caption buttons.
+                        # Observe the exact icon, never the whole window delta.
+                        from gaia.computer.providers.windows import icons
+
+                        frame, origin = visual.capture(hwnd)
+                        if (*origin, *frame.size) != ident.icon_frame:
+                            break
+                        pixels = icons.fingerprint(
+                            frame, origin, ident.rect, observing=True
+                        )
+                        if icons.changed_glyph(ident.icon_pixels, pixels):
+                            effect = pixels
                 else:
                     frame, origin = visual.capture(hwnd)
                     if self.win.class_name(hwnd).startswith(
@@ -3135,6 +3153,20 @@ class ControlProvider(Provider):
                     return {
                         "confirmed": True,
                         "detail": "Clicked once. The same item now reads as selected. Do not click again.",
+                    }
+                if isinstance(effect, bytes):
+                    if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                        self.win.pid(hwnd),
+                        self.win.class_name(hwnd),
+                    ):
+                        break
+                    return {
+                        "confirmed": True,
+                        "detail": (
+                            "Clicked once. Only the icon shape changed. Do not click again. "
+                            "Verify the requested state with controls query 'visual label <exact words>' "
+                            "before claiming success. If unavailable, report uncertainty."
+                        ),
                     }
                 if ident.icon_pixels:
                     # Use the ordinary press receipt so the planner can check a
