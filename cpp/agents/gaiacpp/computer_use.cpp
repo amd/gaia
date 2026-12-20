@@ -811,8 +811,15 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
     const auto ref = args.value("control", "");
     if (ref.empty() || result.value("address", "") != ref) return false;
     static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
-    if (previousOpens == 1 && std::regex_match(ref, cancel) && !result.contains("bags_dialog") &&
-        (result.value("grid_closed", false) || result.contains("flight_search"))) {
+    // Cancel may uncover a baggage popup. Closing it returns listing arrows
+    // too, but changing dates would abandon the requested grid comparison.
+    static const std::regex popup(R"(Close dialog \[[a-f0-9]{12}\])");
+    const bool closed = std::regex_match(ref, cancel) &&
+                        (result.value("grid_closed", false) || result.contains("flight_search"));
+    const bool uncovered = std::regex_match(ref, popup) && result.contains("flight_search") &&
+                           result.at("flight_search").is_object() &&
+                           result.at("flight_search").value("results_status", "") == "loaded";
+    if (previousOpens == 1 && (closed || uncovered) && !result.contains("bags_dialog")) {
         result.erase("results");
         result.erase("total");
         result["note"] = "Grid closed. Read controls query Date grid in app:managedchrome. Verify the same "

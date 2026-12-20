@@ -1125,6 +1125,18 @@ TEST(ComputerUseAgentTest, FlexibleGridSuggestsOneLivePanPerConfirmedAxis) {
     EXPECT_TRUE(guideGridComparison(close, closed, ask, 1));
     EXPECT_FALSE(closed.contains("results"));
     EXPECT_NE(closed.at("note").get<std::string>().find("reopen"), std::string::npos);
+    const std::string popup = "Close dialog [0123456789aa]";
+    close["control"] = popup;
+    json uncovered = {{"confirmed", true}, {"address", popup}, {"results", rows},
+                      {"flight_search", {{"results_status", "loaded"}}}};
+    EXPECT_FALSE(guideGridComparison(close, uncovered, ask, 0));
+    EXPECT_FALSE(guideGridComparison(close, uncovered, ask + " Use listings.", 1));
+    uncovered["bags_dialog"] = true;
+    EXPECT_FALSE(guideGridComparison(close, uncovered, ask, 1));
+    uncovered.erase("bags_dialog");
+    EXPECT_TRUE(guideGridComparison(close, uncovered, ask, 1));
+    EXPECT_FALSE(uncovered.contains("results"));
+    EXPECT_NE(uncovered.at("note").get<std::string>().find("reopen"), std::string::npos);
     page = pending;
     EXPECT_TRUE(guideGridComparison(args, page, ask, 1));
     EXPECT_EQ(page.at("suggested_click").at("control"), right);
