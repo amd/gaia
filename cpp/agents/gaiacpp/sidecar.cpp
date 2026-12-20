@@ -410,7 +410,7 @@ std::string toolCategory(const ToolInfo& t) {
     if (t.name.find('/') != std::string::npos) return "skill";
     static const std::map<std::string, std::string> known = {
         {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
-        {"file_search", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
+        {"file_search", "file_search"}, {"list_files", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
         {"web_fetch", "browser"}, {"web_search", "browser"},
         {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},

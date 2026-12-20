@@ -615,6 +615,8 @@ std::optional<Outbound> outbound(const std::string& toolName, const json& args) 
 
 std::string privateSource(const std::string& toolName) {
     static const std::map<std::string, std::string> sources = {
+        {"list_files", "your file names"},
+        {"get_generation_history", "your generated images"},
         {"list_inbox", "your mail"},
         {"read_email", "your mail"},
         {"search_email", "your mail"},

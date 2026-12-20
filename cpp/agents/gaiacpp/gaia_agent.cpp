@@ -738,6 +738,36 @@ void GaiaAgent::registerTools() {
         reg.registerTool(BashTools::getShellState(options_.shell));
         reg.registerTool(BashTools::resetShellSession(options_.shell));
     }
+    ToolInfo list;
+    list.name = "list_files";
+    list.description = "List one folder's immediate files, directories and other entries, including hidden names.";
+    list.parameters = {{"path", ToolParamType::STRING, false, "Directory (default: working folder)."}};
+    list.policy = ToolPolicy::ALLOW;
+    list.callback = [this, ws](const json& args) -> json {
+        const std::string path = paths::expandUser(args.value("path", workingFolder()));
+        if (path.empty() || path.find('\0') != std::string::npos)
+            return {{"status", "error"}, {"error", "Expected a directory path."}};
+        if (ws) {
+            const std::string why = ws->forReading()->checkPath(path);
+            if (!why.empty()) return {{"status", "error"}, {"error", why}};
+        }
+        std::vector<std::string> files, folders, other;
+        std::error_code ec;
+        size_t total = 0;
+        for (fs::directory_iterator it(fs::u8path(path), ec), end; !ec && it != end; it.increment(ec)) {
+            if (++total > 4096)
+                return {{"status", "error"}, {"error", "More than 4096 entries. Use file_search with a pattern."}};
+            const auto status = it->symlink_status(ec);
+            if (ec) break;
+            auto& entries = fs::is_regular_file(status) ? files : fs::is_directory(status) ? folders : other;
+            entries.push_back(it->path().filename().u8string());
+        }
+        if (ec) return {{"status", "error"}, {"error", "Cannot list " + path + ": " + ec.message()}};
+        for (auto* entries : {&files, &folders, &other}) std::sort(entries->begin(), entries->end());
+        return {{"status", "success"}, {"path", path}, {"files", files}, {"directories", folders},
+                {"other", other}, {"total", total}};
+    };
+    toolRegistry().registerTool(std::move(list));
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
@@ -1125,7 +1155,7 @@ void GaiaAgent::registerTools() {
         } else if (searchScope.absolutePattern) {
             why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
         } else if (args.contains("path") && args["path"].is_string()) {
-            const bool reads = tool.name == "file_read" || tool.name == "file_search";
+            const bool reads = tool.name == "file_read" || tool.name == "file_search" || tool.name == "list_files";
             why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());
@@ -3961,7 +3991,7 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
                                                          const std::vector<CallSeen>& calls) {
     if (asksForNoAction(request)) return std::nullopt;
     static const std::set<std::string> lookupTools = {
-        "file_search", "file_read", "bash_execute", "list_skills", "query_documents",
+        "file_search", "list_files", "file_read", "bash_execute", "list_skills", "query_documents",
         "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "web_search", "recall",
     };
     if (std::any_of(calls.begin(), calls.end(),

@@ -57,7 +57,7 @@ double closingReserveSec(int limitSec) {
 // documents, web research) has no change to check, so its answer is not sent back.
 bool onlyReads(const ToolInfo* tool, const std::string& name, const json& args) {
     static const std::set<std::string> kReading = {
-        "analyze_image", "app_help", "check_cli_setup", "env_inspect", "file_read", "file_search",
+        "analyze_image", "app_help", "check_cli_setup", "env_inspect", "file_read", "file_search", "list_files",
         "get_index_status", "get_mcp_prompt", "get_shell_state", "get_system_info", "git_diff",
         "git_log", "git_show", "git_status", "index_codebase", "index_document", "list_automations",
         "list_indexed_documents", "list_mcp_prompts", "list_mcp_resources", "list_skills",
@@ -3569,7 +3569,7 @@ std::string budgetNotice(int level, int used, int total, int left) {
 // onlyReads(): that also counts calls that make things (an image, a memory) as reads.
 bool repeatableRead(const ToolInfo* tool, const std::string& name, const json& args) {
     static const std::set<std::string> kStable = {
-        "analyze_image", "check_cli_setup", "env_inspect", "file_read", "file_search", "get_mcp_prompt",
+        "analyze_image", "check_cli_setup", "env_inspect", "file_read", "file_search", "list_files", "get_mcp_prompt",
         "git_diff", "git_log", "git_show", "git_status", "list_automations", "list_indexed_documents",
         "list_mcp_prompts", "list_mcp_resources", "list_skills", "query_documents", "read_mcp_resource",
         "read_tool_output", "recall", "search_code", "search_past_conversations", "search_tools",
@@ -4616,7 +4616,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // nothing a check could run, and a small model answers it with a recital of the check.
         const auto plainCall = [](const ToolCallRecord& c) {
             static const std::set<std::string> kPlain = {
-                "file_read",         "file_search",       "list_directory",   "remember",
+                "file_read",         "file_search",       "list_directory",   "list_files",   "remember",
                 "recall",            "update_memory",     "forget",           "create_automation",
                 "edit_automation",   "list_automations",  "pause_automation", "resume_automation",
                 "remove_automation", "update_plan"};

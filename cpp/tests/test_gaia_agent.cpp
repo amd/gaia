@@ -436,6 +436,28 @@ TEST(GaiaAgentTest, AStoryIsAnsweredInChatWithoutAFile) {
     EXPECT_NE(system.find("with no tool, not even to check your answer"), std::string::npos);
 }
 
+TEST(GaiaAgentTest, ListFilesStaysInScopeAndIncludesEmptyDirectories) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto root = w.path / "folder";
+    fs::create_directories(root / "empty");
+    std::ofstream(root / "z.txt") << "private";
+    std::ofstream(root / ".hidden") << "secret";
+    auto list = [&](const fs::path& dir) {
+        return agent.toolRegistry().executeTool("list_files", {{"path", dir.u8string()}});
+    };
+    const json result = list(root);
+    ASSERT_EQ(result["status"], "success") << result.dump();
+    EXPECT_EQ(result.at("total"), 3);
+    EXPECT_EQ(result.at("directories"), json::array({"empty"}));
+    EXPECT_EQ(result.at("files"), json::array({".hidden", "z.txt"}));
+    EXPECT_EQ(list(root / "empty").at("total"), 0);
+    EXPECT_EQ(list(root / "z.txt").at("status"), "error");
+    EXPECT_EQ(list(elsewhere.path).at("status"), "error");
+}
+
 TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
     Workdir w;
     bench::MockLlmServer mock;
