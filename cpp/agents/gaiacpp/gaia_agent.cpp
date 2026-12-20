@@ -8322,19 +8322,36 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         !calculatorExpression(turnRequest()).empty())
         return "No Calculator action ran for this new request. Call pc_app calculate once for the current "
                "expression. Previous turns cannot confirm what is on the display now.";
-    if (desktopLookup_ && !turnToolCalls().empty() && turnToolCalls().back().name == "pc_app" &&
-        turnToolCalls().back().args.value("app", "") == "app:managedchrome") {
+    const bool managed = !turnToolCalls().empty() && turnToolCalls().back().name == "pc_app" &&
+                         turnToolCalls().back().args.value("app", "") == "app:managedchrome";
+    if (managed) {
         // The normal answer review runs at most once. Check a blank edge
         // before giving a partial answer, never after a refusal or failed click.
         const auto& last = turnToolCalls().back();
         if (last.succeeded && !options_.scheduledDesktop && !isCancelled()) {
             const auto page = json::parse(last.output, nullptr, false);
-            if (page.is_object() && page.value("unpriced_edge", false) && !page.contains("observation_error") &&
+            if (desktopLookup_ && page.is_object() && page.value("unpriced_edge", false) && !page.contains("observation_error") &&
                 !page.contains("error") && !page.contains("not_granted"))
                 return "A requested date is on an unpriced edge. Read pc_app controls in app:managedchrome "
                        "with query Scroll once. If still offered, use the fresh suggested_click once. "
                        "Keep the selected dates unchanged and report only verified prices.";
+            // A model can report missing fares before it has even brought
+            // the requested return dates into view. Only follow a verified
+            // pan from this turn's window planner, never a listing change.
+            if (page.contains("calendar") && page.at("calendar").is_object() &&
+                !page.contains("status") && !page.contains("applied") && !page.contains("more") &&
+                !page.contains("unpriced_edge") && requestedStayNights(turnRequest()) &&
+                !gridViewOnly(turnRequest()) && !observeDesktopControls(turnRequest())) {
+                for (const auto* direction : {"Scroll left", "Scroll right", "Scroll up", "Scroll down"}) {
+                    if (!suggestedWindowReference(page, direction).empty())
+                        return "Some requested dates are outside the visible grid. Use the latest pc_app "
+                               "suggested_click now. Follow fresh scroll suggestions while the dates advance. "
+                               "Keep the trip unchanged. Stop if the dates stall or the control fails.";
+                }
+            }
         }
+    }
+    if (desktopLookup_ && managed) {
         if (const auto note = fareComparisonReview(answer); !note.empty()) return note;
         static const std::regex comparison(R"(\b(compare|versus|vs|both|cheaper|difference|save|more|less|than|or)\b)");
         const auto request = detail::lowerAscii(turnRequest());

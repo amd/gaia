@@ -1274,6 +1274,46 @@ TEST(ComputerUseAgentTest, BareDateGridRequiresOneClickableButtonOnALoadedListin
     }
 }
 
+TEST(ComputerUseAgentTest, EarlyPartialAnswerGetsOneChanceToRevealTheLastReturnDate) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (bool ready : {false, true}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        options.webTools = true;
+        auto config = rig.config();
+        config.nativeToolCalls = NativeToolCalls::Always;
+        config.maxSteps = 8;
+        GaiaAgent agent(config, options);
+        auto& tools = agent.toolRegistry();
+        ASSERT_NE(tools.findTool("pc_app"), nullptr);
+        auto app = *tools.findTool("pc_app");
+        ASSERT_TRUE(tools.removeTool("pc_app"));
+        int calls = 0;
+        app.callback = [&](const json&) -> json {
+            ++calls;
+            json page = {{"app", "app:managedchrome"}, {"window_axis", "return"},
+                         {"calendar", {{"nights", 5}, {"partial", true}}},
+                         {"suggested_click", {{"app", "app:managedchrome"}, {"operation", "click"},
+                                              {"control", "Scroll down [123456abcdef]"}}}};
+            if (!ready) page["observation_error"] = "window moved";
+            return page;
+        };
+        tools.registerTool(std::move(app));
+        tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                                  {"query", "Scroll"}}));
+        rig.mock.pushResponse(answer("Three fares are missing."));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                                  {"control", "Scroll down"}}));
+        rig.mock.pushResponse(answer("Three fares are still missing."));
+        agent.processQuery("Use the Google Flights grid to show me all five prices for five-night trips "
+                           "leaving February 7 through 11. Don't book anything.");
+        EXPECT_EQ(calls, ready ? 2 : 1);
+    }
+}
+
 TEST(ComputerUseAgentTest, OnlyReuseTheMatchingUnconsumedPanSuggestion) {
     const std::string ref = "Scroll down [123456abcdef]";
     json prior = {{"window_axis", "return"}, {"suggested_click", {
