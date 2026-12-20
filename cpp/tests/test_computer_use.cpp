@@ -1164,6 +1164,25 @@ TEST(ComputerUseAgentTest, FlexibleGridSuggestsOneLivePanPerConfirmedAxis) {
     auto priced = page;
     priced["calendar"] = json::object();
     EXPECT_FALSE(guideGridComparison(shift, priced, ask, 1));
+    const std::string up = "Scroll up [0123456789aa]";
+    auto both = page;
+    both["results"].push_back({{"address", up}, {"actions", {"click"}}});
+    ASSERT_TRUE(guideGridComparison(shift, both, ask, 1));
+    EXPECT_EQ(both.at("suggested_click").at("control"), up);
+    auto vertical = both.at("suggested_click");
+    auto afterUp = pending;
+    afterUp["address"] = up;
+    afterUp["axis"] = "departure";
+    EXPECT_FALSE(guideGridComparison(vertical, afterUp, ask, 1));
+    afterUp["axis"] = "return";
+    EXPECT_FALSE(guideGridComparison(vertical, afterUp, ask, 2));
+    EXPECT_FALSE(guideGridComparison(vertical, afterUp, ask + " Don't scroll.", 1));
+    afterUp["calendar"] = json::object();
+    EXPECT_FALSE(guideGridComparison(vertical, afterUp, ask, 1));
+    afterUp.erase("calendar");
+    ASSERT_TRUE(guideGridComparison(vertical, afterUp, ask, 1));
+    EXPECT_EQ(afterUp.at("suggested_click").at("control"), cancel);
+    // No live up arrow. Reopen directly as before.
     ASSERT_TRUE(guideGridComparison(shift, page, ask, 1));
     EXPECT_EQ(page.at("suggested_click").at("control"), cancel);
     auto close = page.at("suggested_click");

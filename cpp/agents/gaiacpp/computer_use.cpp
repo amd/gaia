@@ -644,7 +644,7 @@ bool refreshGridSuggestion(const json& previous, const json& args, json& current
     if (!action.is_object() || action.value("operation", "") != "click" ||
         action.value("app", "") != "app:managedchrome" || !action.contains("control") ||
         !action.at("control").is_string()) return false;
-    static const std::regex button(R"((Scroll left|Scroll right|Scroll down|Cancel) \[[0-9a-f]{12}\])");
+    static const std::regex button(R"((Scroll left|Scroll right|Scroll up|Scroll down|Cancel) \[[0-9a-f]{12}\])");
     std::smatch match;
     if (!std::regex_match(action.at("control").get_ref<const std::string&>(), match, button)) return false;
     const auto fresh = gridArrowReference(current, match[1]);
@@ -858,12 +858,17 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
     // all five dates visible. Use only controls from the just-confirmed click.
     static const std::regex right(R"(Scroll right \[[a-f0-9]{12}\])");
     static const std::regex down(R"(Scroll down \[[a-f0-9]{12}\])");
+    auto page = result;
+    page["status"] = "loading";
     std::string direction;
-    // Try a one-column shift before dismissing the dialog. This keeps the
-    // comparison visible and avoids another launch/read cycle when it fills.
+    // A horizontal shift alone can leave the return rows unpopulated.
+    // Try the other axis before discarding the current grid.
+    static const std::regex up(R"(Scroll up \[[a-f0-9]{12}\])");
     static const std::regex left(R"(Scroll left \[[a-f0-9]{12}\])");
     if (gridButton(ref) && previousOpens == 0) direction = "Scroll left";
     else if (previousOpens == 1 && std::regex_match(ref, left) && result.value("axis", "") == "departure")
+        direction = gridArrowReference(page, "Scroll up").empty() ? "Cancel" : "Scroll up";
+    else if (previousOpens == 1 && std::regex_match(ref, up) && result.value("axis", "") == "return")
         direction = "Cancel";
     else if (gridButton(ref) && previousOpens == 1) direction = "Scroll right";
     else if (previousOpens == 2 && std::regex_match(ref, right) && result.value("axis", "") == "departure")
@@ -876,8 +881,6 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
                          "Do not change dates or quote listings as grid prices.";
         return true;
     } else return false;
-    auto page = result;
-    page["status"] = "loading";
     const auto arrow = gridArrowReference(page, direction);
     if (arrow.empty()) return false;
     result["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", arrow}};
