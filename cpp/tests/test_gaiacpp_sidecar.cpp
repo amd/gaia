@@ -4810,6 +4810,34 @@ TEST_F(GaiacppSidecar, SkipPermissionsNeverChangesGaiasFolderUnasked) {
 }
 #endif
 
+TEST_F(GaiacppSidecar, SavedScratchpadFollowsMemorySwitchesAndAsksBeforeWriting) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const auto file = root_ / "home" / "scratchpad.db";
+    const json create = {{"scope", "saved"}, {"table_name", "sales"}, {"columns", "amount REAL"}};
+    for (const std::string mode : {"off", "private", "on"}) {
+        mock().pushResponse(toolReply("create_table", create));
+        mock().pushResponse(answerReply("Checked."));
+        const auto run = "run-tables-" + mode;
+        Turn t(port_, queryBody(run, "save a table", {{"session_id", "chat-tables"},
+                                                       {"surface", "agent_ui"}, {"memory", mode}}));
+        if (mode == "on") {
+            const auto card = t.waitType("needs_confirmation");
+            ASSERT_TRUE(card) << t.describe();
+            EXPECT_TRUE(card->value("needs_person", false));
+            EXPECT_FALSE(card->contains("always_scope"));
+            EXPECT_FALSE(fs::exists(file));
+            const auto r = decide(run, "allow", card->at("confirm_id").get<std::string>());
+            ASSERT_TRUE(r && r->status == 200);
+        }
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        if (mode != "on") {
+            EXPECT_EQ(indexOf(t.events(), "needs_confirmation"), -1);
+            EXPECT_NE(t.raw().find("Saved tables require"), std::string::npos) << t.describe();
+        }
+        EXPECT_EQ(fs::exists(file), mode == "on") << t.describe();
+    }
+}
+
 TEST_F(GaiacppSidecar, APersonalApprovalCannotBeAnsweredByAutoMode) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);

@@ -826,7 +826,18 @@ void GaiaAgent::registerTools() {
         });
     }
     registerDataTool(toolRegistry(), ws);
-    clearScratchpad_ = registerScratchpadTools(toolRegistry());
+    std::function<std::string()> savedTables;
+    if (options_.desktop && options_.memory && !options_.unattended) {
+        const auto home = paths::gaiaHome();
+        savedTables = [this, home] {
+            if (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))
+                throw std::runtime_error("Saved tables require an interactive chat with memory enabled");
+            if (home.empty() || !fs::u8path(home).is_absolute())
+                throw std::runtime_error("Saved tables require an absolute GAIA home");
+            return (fs::u8path(home) / "scratchpad.db").u8string();
+        };
+    }
+    clearScratchpad_ = registerScratchpadTools(toolRegistry(), std::move(savedTables));
     if (options_.desktop && !options_.unattended && !options_.webOff) {
         const auto available = [this] {
             return !(unattendedCheck_ && unattendedCheck_()) &&
@@ -898,6 +909,10 @@ void GaiaAgent::registerTools() {
         if ((modifiesSkillLibrary(tool.name) || tool.name == "search_skill_hub") &&
             unattendedCheck_ && unattendedCheck_()) {
             return json{{"status", "error"}, {"error", "Skill management requires an interactive chat"}};
+        }
+        if (isScratchpadTool(tool.name) && args.is_object() && args.value("scope", "") == "saved" &&
+            (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))) {
+            return json{{"status", "error"}, {"error", "Saved tables require an interactive chat with memory enabled"}};
         }
         if (isMailRead(tool.name) && ((options_.internetOff && options_.internetOff->load()) ||
                                       (unattendedCheck_ && unattendedCheck_()))) {

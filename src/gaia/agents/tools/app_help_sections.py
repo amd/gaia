@@ -343,7 +343,7 @@ SECTIONS = (
     (
         "agent_ui",
         "What you can do › Work with your files › Compare rows from several documents",
-        "GAIA can collect structured rows in temporary tables, then group and total\nthem. Clearing or closing the conversation discards the tables.\n\n**Try** *“Collect the amounts from these invoices and total them by vendor.”*\n\nHow temporary tables work",
+        "GAIA can collect structured rows in temporary tables, then group and total\nthem. Clearing or closing the conversation discards temporary tables.\n\nTo reuse the rows in another chat, ask GAIA to save the table for future\nchats. With memory enabled, GAIA asks before each read or change to a saved\ntable. Clearing the chat leaves saved tables in place. To remove one, ask\nGAIA to delete the saved table by name.\n\n**Try** *“Collect the amounts from these invoices and total them by vendor.”*\n\nHow temporary and saved tables work",
     ),
     (
         "agent_ui",

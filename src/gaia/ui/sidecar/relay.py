@@ -316,6 +316,11 @@ def _kind_re() -> "re.Pattern":
 #: the Agent UI's ``requiresFreshConsent``, mirrored so no client can grant one.
 _FRESH_CONSENT_TOOLS = frozenset(
     {
+        "create_table",
+        "insert_data",
+        "query_data",
+        "list_tables",
+        "drop_table",
         "capture_skill",
         "install_skill",
         "remove_skill",

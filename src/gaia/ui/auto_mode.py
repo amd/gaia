@@ -46,6 +46,11 @@ logger = get_logger(__name__)
 ALWAYS_ASKED_TOOLS = frozenset(
     {
         # Fresh consent on every call: no grant or mode may answer it.
+        "create_table",
+        "insert_data",
+        "query_data",
+        "list_tables",
+        "drop_table",
         "capture_skill",
         "install_skill",
         "remove_skill",

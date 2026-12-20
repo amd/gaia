@@ -4,6 +4,10 @@
 #include <gtest/gtest.h>
 
 #include <gaia/scratchpad_tools.h>
+#include <gaia/database.h>
+#include <gaia/approval_text.h>
+#include "support/unique_temp.h"
+#include <filesystem>
 
 namespace gaia {
 namespace {
@@ -22,6 +26,82 @@ protected:
         return tools.executeTool("query_data", {{"sql", sql}});
     }
 };
+
+class SavedScratchpadTest : public testing::Test {
+protected:
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() /
+                                      testsupport::perProcess("gaia_saved_tables_test");
+    const std::string path = (dir / "scratchpad.db").u8string();
+    ToolRegistry tools;
+    int asked = 0;
+    void SetUp() override {
+        std::filesystem::create_directories(dir);
+        registerScratchpadTools(tools, [this] { return path; });
+        tools.setConfirmCallback([this](const std::string&, const json&) {
+            ++asked;
+            return ToolConfirmResult::ALWAYS_ALLOW;
+        });
+    }
+    void TearDown() override { std::filesystem::remove_all(dir); }
+};
+
+TEST_F(SavedScratchpadTest, ReopensAcrossSessionsAndNeverGrantsStandingConsent) {
+    const json create = {{"scope", "saved"}, {"table_name", "sales"}, {"columns", "item TEXT UNIQUE"}};
+    tools.preApprove("create_table");
+    auto result = tools.executeTool("create_table", create);
+    ASSERT_EQ(result["status"], "success") << result.dump();
+    const json insert = {{"scope", "saved"}, {"table_name", "sales"}, {"data", R"([["pens"]])"}};
+    ASSERT_EQ(tools.executeTool("insert_data", insert)["status"], "success");
+    EXPECT_EQ(tools.executeTool("insert_data", insert)["status"], "error");
+    EXPECT_EQ(asked, 3);
+    EXPECT_TRUE(tools.executeTool("list_tables", json::object())["tables"].empty());
+    EXPECT_EQ(asked, 3);
+    ToolRegistry later;
+    auto clear = registerScratchpadTools(later, [this] { return path; });
+    const json saved = {{"scope", "saved"}};
+    EXPECT_EQ(later.executeTool("list_tables", saved)["status"], "error");
+    later.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    clear();
+    EXPECT_EQ(later.executeTool("list_tables", saved)["tables"][0]["rows"], 1);
+    const json query = {{"scope", "saved"}, {"sql", "SELECT item FROM scratch_sales"}};
+    EXPECT_EQ(later.executeTool("query_data", query)["rows"][0][0], "pens");
+    const json drop = {{"scope", "saved"}, {"table_name", "sales"}};
+    EXPECT_NE(approvalSummary("drop_table", drop, "").find("Permanently delete saved table sales"), std::string::npos);
+    EXPECT_EQ(later.executeTool("drop_table", drop)["status"], "success");
+    EXPECT_TRUE(tools.executeTool("list_tables", saved)["tables"].empty());
+}
+
+TEST_F(SavedScratchpadTest, ExistingTablesReportPriorRowsAndRefuseSchemaChanges) {
+    Database db(path);
+    db.execute("CREATE TABLE scratch_sales(item TEXT UNIQUE); INSERT INTO scratch_sales VALUES('pens')");
+    json args = {{"scope", "saved"}, {"table_name", "sales"}, {"columns", "item TEXT UNIQUE"}};
+    auto result = tools.executeTool("create_table", args);
+    EXPECT_EQ(result["already_exists"], true) << result.dump();
+    EXPECT_EQ(result["rows"], 1);
+    args["columns"] = "item TEXT";
+    EXPECT_EQ(tools.executeTool("create_table", args)["status"], "error");
+    args["columns"] = "item INTEGER UNIQUE";
+    EXPECT_EQ(tools.executeTool("create_table", args)["status"], "error");
+}
+
+TEST_F(SavedScratchpadTest, RefusesUnexpectedSchemaAndPreservesExistingRows) {
+    Database db(path);
+    db.execute("CREATE TABLE scratch_sales(item TEXT); INSERT INTO scratch_sales VALUES('pens');"
+               "CREATE TRIGGER erase AFTER INSERT ON scratch_sales BEGIN DELETE FROM scratch_sales; END");
+    const json insert = {{"scope", "saved"}, {"table_name", "sales"}, {"data", R"([["paper"]])"}};
+    EXPECT_EQ(tools.executeTool("insert_data", insert)["status"], "error");
+    auto rows = db.prepare("SELECT item FROM scratch_sales");
+    ASSERT_TRUE(rows.step());
+    EXPECT_EQ(rows.columnText(0), "pens");
+    EXPECT_FALSE(rows.step());
+}
+
+TEST_F(SavedScratchpadTest, DenialDoesNotCreateFileOrUseChatTables) {
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_NE(tools.executeTool("list_tables", {{"scope", "saved"}})["status"], "success");
+    EXPECT_EQ(tools.executeTool("list_tables", {{"scope", "unknown"}})["status"], "error");
+    EXPECT_FALSE(std::filesystem::exists(path));
+}
 
 TEST_F(ScratchpadTest, MixedBatchesKeepTypesAndSupportAggregation) {
     ASSERT_EQ(create()["status"], "success");

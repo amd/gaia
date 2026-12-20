@@ -684,11 +684,16 @@ constexpr SectionEntry kSections[] = {
     {"agent_ui",
      "What you can do \342\200\272 Work with your files \342\200\272 Compare rows from several documents",
      "GAIA can collect structured rows in temporary tables, then group and total\n"
-         "them. Clearing or closing the conversation discards the tables.\n"
+         "them. Clearing or closing the conversation discards temporary tables.\n"
+         "\n"
+         "To reuse the rows in another chat, ask GAIA to save the table for future\n"
+         "chats. With memory enabled, GAIA asks before each read or change to a saved\n"
+         "table. Clearing the chat leaves saved tables in place. To remove one, ask\n"
+         "GAIA to delete the saved table by name.\n"
          "\n"
          "**Try** *\342\200\234Collect the amounts from these invoices and total them by vendor.\342\200\235*\n"
          "\n"
-         "How temporary tables work",
+         "How temporary and saved tables work",
      "",
      ""},
     {"agent_ui",

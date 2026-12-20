@@ -129,7 +129,7 @@ schema, permission check or result format.
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
 | Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Folder watches, retrieval evaluation and complete document exports need separate validation. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
-| Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session. Use `analyze_data_file` for workbook totals, spending and trends. |
+| Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills with approval. Direct lesson authoring still needs migration. |
 
 Browser login and session management, interactive questions, bookmarks,
@@ -314,10 +314,30 @@ agent can create a temporary SQLite table, insert rows, list tables, query
 them with a single read-only SELECT, and drop a table. For example, a table
 created as `expenses` is queried as `SELECT SUM(amount) FROM scratch_expenses`.
 
-Each live conversation has its own in-memory database. Clearing history or
-closing the agent discards these tables. Resuming a transcript does not
-restore them. An existing Python `scratchpad.db` stays untouched. Tool calls,
-data and results may still appear in chat history or be sent to the chat model.
+The five tools default to `scope="chat"`. Clearing history or closing the agent
+discards those tables. Resuming a transcript does not restore them.
+
+### Saved tables
+
+To keep rows across chats, ask GAIA to **save the table for future chats**.
+For example, ask it to save your invoice amounts in a table called
+`expenses`. In another chat, ask for the total from the saved `expenses` table.
+
+In interactive sessions with memory enabled, use `scope="saved"` on
+`create_table`, `insert_data`, `list_tables`, `query_data` and `drop_table` to
+access the same `GAIA_HOME/scratchpad.db` used by the Python agent. Each
+operation requires approval, including reads. Private chats, unattended
+runs and sessions with memory off cannot access these tables.
+
+Clearing chat history leaves saved tables in place. To delete one, ask to
+drop that saved table and check the name before approving. This permanently
+removes its rows. The database stays on this PC. Tool arguments and results
+may appear in chat history or go to the chat model, including a cloud provider.
+
+The native tools support ordinary scratchpad tables. They reject databases
+with triggers, views or foreign keys. Back up older databases before making
+changes. Limits are 100 tables, one million rows per table and 100 MiB
+for the database.
 
 ### Developer mode
 

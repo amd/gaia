@@ -5,11 +5,13 @@
 
 #include "gaia/database.h"
 #include "gaia/json_utils.h"
+#include "gaia/security.h"
 #include "sqlite3.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <limits>
 #include <mutex>
 #include <set>
@@ -79,6 +81,22 @@ int count(Database& db, const std::string& table) {
     return stmt.columnInt(0);
 }
 
+// Compare what SQLite actually created, so Python's unquoted column names
+// and the native writer's quoted ones describe the same saved table.
+json tableShape(Database& db, const std::string& table) {
+    auto fields = db.prepare("PRAGMA table_info(" + table + ")");
+    json shape = json::array();
+    while (fields.step()) {
+        shape.push_back({fields.columnText(1), fields.columnText(2), fields.columnInt(3),
+                         fields.isNull(4) ? json(nullptr) : json(fields.columnText(4)), fields.columnInt(5)});
+    }
+    auto unique = db.prepare("SELECT l.seq, i.name FROM pragma_index_list(?) l "
+                             "JOIN pragma_index_info(l.name) i WHERE l.origin='u' ORDER BY l.seq, i.seqno");
+    unique.bindText(1, table);
+    while (unique.step()) shape.push_back({unique.columnInt(0), unique.columnText(1)});
+    return shape;
+}
+
 json insertRows(Database& db, const std::string& table, const std::string& data) {
     if (data.size() > 10 * 1024 * 1024) throw std::invalid_argument("Split the input into batches of at most 10 MiB");
     const auto rows = parseBoundedJson(data);
@@ -90,7 +108,6 @@ json insertRows(Database& db, const std::string& table, const std::string& data)
     const int n = schema.columnCount();
     std::string slots;
     for (int i = 0; i < n; ++i) slots += i ? ",?" : "?";
-    Transaction batch(db);
     auto insert = db.prepare("INSERT INTO " + table + " VALUES (" + slots + ")");
     for (const auto& row : rows) {
         if (!(row.is_object() || row.is_array()) || row.size() != static_cast<size_t>(n))
@@ -100,7 +117,6 @@ json insertRows(Database& db, const std::string& table, const std::string& data)
         insert.execute();
         insert.reset();
     }
-    batch.commit();
     return {{"status", "success"}, {"inserted", rows.size()}, {"total_rows", before + rows.size()}};
 }
 
@@ -187,17 +203,73 @@ struct ChatScratchpad {
     std::mutex mutex;
     std::unique_ptr<Database> connection;
 
+    std::function<std::string()> savedPath;
+
+    static std::unique_ptr<Database> open(const std::string& path) {
+        // Do not change the journal mode of an existing Python scratchpad.
+        Database::Options options;
+        options.walMode = false;
+        auto db = std::make_unique<Database>(path, options);
+        db->execute("PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY");
+        sqlite3_limit(db->handle(), SQLITE_LIMIT_LENGTH, 1024 * 1024);
+        sqlite3_limit(db->handle(), SQLITE_LIMIT_COLUMN, 128);
+        sqlite3_limit(db->handle(), SQLITE_LIMIT_COMPOUND_SELECT, 16);
+        auto page = db->prepare("PRAGMA page_size");
+        if (!page.step() || page.columnInt(0) <= 0) throw std::runtime_error("Cannot read scratchpad page size");
+        const int pages = 100 * 1024 * 1024 / page.columnInt(0);
+        db->execute("PRAGMA max_page_count=" + std::to_string(pages));
+        return db;
+    }
+
+    static void checkSchema(Database& db) {
+        // Older Python tables have ordinary columns and sometimes autoindexes.
+        // A trigger, view or cascading foreign key could affect a different table.
+        auto schema = db.prepare("SELECT type, name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'");
+        while (schema.step()) {
+            const auto table = schema.columnText(1);
+            if (schema.columnText(0) != "table" || table.rfind("scratch_", 0) != 0)
+                throw std::runtime_error("Unexpected schema in scratchpad.db. Only scratch_ tables are supported.");
+            identifier(table.substr(8));
+            auto keys = db.prepare("PRAGMA foreign_key_list(" + table + ")");
+            if (keys.step()) throw std::runtime_error("Saved scratchpad tables cannot have foreign keys");
+        }
+        auto special = db.prepare("SELECT 1 FROM pragma_table_list WHERE schema='main' AND type!='table'");
+        if (special.step()) throw std::runtime_error("Saved scratchpad tables must be ordinary SQLite tables");
+    }
+
     json run(const std::string& tool, const json& args) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!connection) {
-            auto created = std::make_unique<Database>(":memory:");
-            created->execute("PRAGMA page_size=4096; PRAGMA max_page_count=25600; PRAGMA temp_store=MEMORY");
-            sqlite3_limit(created->handle(), SQLITE_LIMIT_LENGTH, 1024 * 1024);
-            sqlite3_limit(created->handle(), SQLITE_LIMIT_COLUMN, 128);
-            sqlite3_limit(created->handle(), SQLITE_LIMIT_COMPOUND_SELECT, 16);
-            connection = std::move(created);
+        const auto scope = args.value("scope", "chat");
+        std::unique_ptr<Database> saved;
+        if (scope == "saved") {
+            if (!savedPath) throw std::runtime_error("Saved tables require an interactive chat with memory enabled");
+            const auto path = savedPath();
+            const auto file = std::filesystem::u8path(path);
+            if (!file.is_absolute() || std::filesystem::is_symlink(file) ||
+                (std::filesystem::exists(file) && (!std::filesystem::is_regular_file(file) ||
+                                                  std::filesystem::hard_link_count(file) != 1)))
+                throw std::runtime_error("Saved tables require a regular, unlinked scratchpad.db file");
+            if (!std::filesystem::exists(file.parent_path())) makePrivateDir(file.parent_path().u8string());
+            makePrivateFile(path);
+            saved = open(path);
+        } else if (scope == "chat") {
+            if (!connection) connection = open(":memory:");
+        } else {
+            throw std::invalid_argument("Use scope chat or saved");
         }
-        auto& db = *connection;
+        auto& db = saved ? *saved : *connection;
+        // Check schema and count limits in the same snapshot as the operation,
+        // even when other sessions have the saved database open.
+        const bool read = tool == "query_data" || tool == "list_tables";
+        Transaction tx(db, read ? Transaction::Behavior::Deferred : Transaction::Behavior::Immediate);
+        if (saved) checkSchema(db);
+        auto result = execute(db, tool, args);
+        tx.commit();
+        if (saved) result["scope"] = "saved";
+        return result;
+    }
+
+    static json execute(Database& db, const std::string& tool, const json& args) {
         if (tool == "query_data") return query(db.handle(), args.at("sql").get<std::string>());
         if (tool == "list_tables") {
             auto tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name GLOB 'scratch_*' ORDER BY name");
@@ -214,8 +286,19 @@ struct ChatScratchpad {
         }
         const auto table = "scratch_" + identifier(args.at("table_name").get<std::string>());
         if (tool == "create_table") {
-            if (count(db, "sqlite_schema WHERE type='table'") >= 100) throw std::runtime_error("Limit of 100 scratchpad tables");
-            db.execute("CREATE TABLE " + table + " (" + columns(args.at("columns").get<std::string>()) + ")");
+            const auto definition = columns(args.at("columns").get<std::string>());
+            const auto shape = tableShape(db, table);
+            if (!shape.empty()) {
+                Database expected(":memory:");
+                expected.execute("CREATE TABLE expected (" + definition + ")");
+                if (shape != tableShape(expected, "expected"))
+                    throw std::invalid_argument(table + " already exists with different columns. Use list_tables to inspect it.");
+                return {{"status", "success"}, {"table", table}, {"already_exists", true}, {"rows", count(db, table)},
+                        {"message", "Table already exists. Inserts append to its existing rows."}};
+            }
+            if (count(db, "sqlite_schema WHERE type='table' AND name GLOB 'scratch_*'") >= 100)
+                throw std::runtime_error("Limit of 100 scratchpad tables");
+            db.execute("CREATE TABLE " + table + " (" + definition + ")");
         } else if (tool == "insert_data") {
             return insertRows(db, table, args.at("data").get<std::string>());
         } else if (tool == "drop_table") {
@@ -227,12 +310,21 @@ struct ChatScratchpad {
     }
 };
 
-std::function<void()> registerScratchpadTools(ToolRegistry& registry) {
+std::function<void()> registerScratchpadTools(ToolRegistry& registry, std::function<std::string()> savedPath) {
     auto pad = std::make_shared<ChatScratchpad>();
+    pad->savedPath = std::move(savedPath);
     auto add = [&](const std::string& name, const std::string& description, std::vector<ToolParameter> parameters) {
         ToolInfo tool;
         tool.name = name;
         tool.description = description;
+        if (pad->savedPath) {
+            parameters.push_back({"scope", ToolParamType::STRING, false,
+                "chat (default, cleared with history) or saved (shared across chats on this PC, requires approval each call)."});
+            tool.description += " Use scope saved only for the user's saved tables.";
+            tool.policy = ToolPolicy::CONFIRM;
+            tool.allowAlways = false;
+            tool.needsConfirm = [](const json& args) { return args.value("scope", "chat") == "saved"; };
+        }
         tool.parameters = std::move(parameters);
         tool.atomic = true;
         tool.callback = [pad, name](const json& args) { return pad->run(name, args); };
@@ -240,14 +332,14 @@ std::function<void()> registerScratchpadTools(ToolRegistry& registry) {
     };
     const auto text = ToolParamType::STRING;
     const ToolParameter table{"table_name", text, true, "Table name without the scratch_ prefix."};
-    add("create_table", "Create a temporary SQLite table for this chat. Clearing the chat deletes the data.",
+    add("create_table", "Create a SQLite table. The default chat table is cleared with chat history.",
         {table, {"columns", text, true, "Comma-separated definitions, e.g. id INTEGER PRIMARY KEY, item TEXT, amount REAL."}});
-    add("insert_data", "Append a batch of rows atomically to a chat table.",
+    add("insert_data", "Append a batch of rows atomically to a table.",
         {table, {"data", text, true, "JSON array of objects or ordered arrays. One value per column."}});
-    add("query_data", "Read the chat tables with a SQL SELECT. Use scratch_ before table names.",
+    add("query_data", "Read tables with a SQL SELECT. Use scratch_ before table names.",
         {{"sql", text, true, "Example: SELECT item, SUM(amount) FROM scratch_sales GROUP BY item"}});
-    add("list_tables", "List this chat's temporary tables with columns and row counts.", {});
-    add("drop_table", "Delete a temporary table from this chat.", {table});
+    add("list_tables", "List tables with columns and row counts.", {});
+    add("drop_table", "Delete a table and its rows.", {table});
     return [pad] {
         std::lock_guard<std::mutex> lock(pad->mutex);
         pad->connection.reset();

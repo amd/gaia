@@ -242,6 +242,11 @@ export function isPathAccessFollowUp(
 
 export function requiresFreshConsent(tool: string | undefined): boolean {
   return tool === 'read_clipboard'
+    || tool === 'create_table'
+    || tool === 'insert_data'
+    || tool === 'query_data'
+    || tool === 'list_tables'
+    || tool === 'drop_table'
     || tool === 'capture_skill'
     || tool === 'install_skill'
     || tool === 'remove_skill'

@@ -11,6 +11,8 @@
 
 #pragma once
 
+#include <gaia/scratchpad_tools.h>
+
 #include "mail_tools.h"
 #include "skill_packages.h"
 
@@ -85,7 +87,7 @@ inline bool isDesktopTool(const std::string& tool) {
 
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
 inline bool needsPersonToApprove(const std::string& tool) {
-    return modifiesSkillLibrary(tool) || tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) || isDesktopTool(tool) || isMailRead(tool) ||
+    return isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) || isDesktopTool(tool) || isMailRead(tool) ||
            tool == "share_engineering_context" || tool == "append_engineering_context" ||
            tool == "approve_engineering_code" || tool == "start_gaia_fix" ||
            tool == "revoke_engineering_context" || tool == "open_engineering_app";

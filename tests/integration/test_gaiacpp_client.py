@@ -88,6 +88,35 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "append to saved ledger",
+        "tool_calls": [
+            {
+                "name": "insert_data",
+                "arguments": {
+                    "scope": "saved",
+                    "table_name": "ledger",
+                    "data": '[[ "pens", 12.50 ]]',
+                },
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "read the saved ledger",
+        "tool_calls": [
+            {
+                "name": "query_data",
+                "arguments": {
+                    "scope": "saved",
+                    "sql": "SELECT SUM(amount) FROM scratch_ledger",
+                },
+            }
+        ],
+        "then": "Read.",
+        "echo_results": True,
+    },
+    {
         "when": "scratchpad totals",
         "tool_calls": [
             {
@@ -522,6 +551,41 @@ def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
         after = agent.ask("inspect temporary tables", timeout=120)
         assert after.ok and "tables" in after.answer, after.answer
         assert "expenses" not in after.answer
+
+
+def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(pc):
+    from gaia.scratchpad.service import ScratchpadService
+
+    _, common = pc
+    path = Path(common["env"]["GAIA_HOME"]) / "scratchpad.db"
+    legacy = ScratchpadService(str(path))
+    legacy.create_table("ledger", "item TEXT, amount REAL")
+    legacy.insert_rows("ledger", [{"item": "paper", "amount": 20.25}])
+    common["args"] = ["--no-web", "--no-skills", "--full-access"]
+    asked = []
+    decisions = iter(["deny", "allow", "allow"])
+
+    def confirm(event):
+        asked.append(event)
+        return next(decisions)
+
+    with Session(on_confirmation=confirm, **common) as agent:
+        agent.ask("append to saved ledger", timeout=120)
+        assert len(asked) == 1 and "ledger" in asked[0]["summary"]
+        assert legacy.row_count("ledger") == 1
+        agent.clear_history()
+        response = agent.ask("append to saved ledger", timeout=120)
+        assert legacy.row_count("ledger") == 2, response.answer
+    with Session(on_confirmation=confirm, **common) as agent:
+        response = agent.ask("read the saved ledger", timeout=120)
+        assert "32.75" in response.answer, response.answer
+        assert len(asked) == 3
+    common["args"].append("--no-memory")
+    with Session(on_confirmation=confirm, **common) as agent:
+        response = agent.ask("read the saved ledger", timeout=120)
+        assert "32.75" not in response.answer
+        assert len(asked) == 3
+    legacy.close()
 
 
 def test_recent_reports_use_native_search(pc):

@@ -174,6 +174,18 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
         return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
     }
+    if (argOf(args, "scope") == "saved") {
+        const std::string table = one("table_name");
+        if (tool == "drop_table") return "Permanently delete saved table " + table + " and all its rows from this PC?";
+        if (tool == "create_table") return "Create saved table " + table + " for future chats on this PC?\n" + one("columns");
+        if (tool == "insert_data")
+            return "Append these rows to saved table " + table + " for future chats on this PC?\n" +
+                   shownBlock(argOf(args, "data"));
+        if (tool == "query_data" || tool == "list_tables")
+            return std::string(tool == "list_tables" ? "List saved tables and columns" : "Read saved tables") +
+                   " on this PC? Results go to the chat model, which may run in the cloud." +
+                   (tool == "query_data" ? "\n" + one("sql") : "");
+    }
     if (tool == "capture_skill")
         return "Save a skill for future chats. Its instructions can influence later answers. Name: " +
                one("name") + "\nSource:\n" + shownBlock(argOf(args, "source"));
