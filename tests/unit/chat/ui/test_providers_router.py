@@ -3596,7 +3596,9 @@ def test_refresh_provider_errors_when_no_models_discovered(client, lemonade, key
 
 def test_refresh_leaves_a_known_models_list_alone(client, lemonade, keys, monkeypatch):
     monkeypatch.setattr(providers, "_known_models_active", lambda p: p == "fireworks")
-    lemonade.models = [{"id": "fireworks.glm-5p3-flash", "recipe": "cloud", "labels": []}]
+    lemonade.models = [
+        {"id": "fireworks.glm-5p3-flash", "recipe": "cloud", "labels": []}
+    ]
     lemonade.calls.clear()
 
     resp = client.post("/api/providers/fireworks/refresh")
