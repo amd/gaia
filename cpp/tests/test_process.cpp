@@ -498,6 +498,68 @@ TEST_F(ShellSessionTest, CwdPersistsBetweenCalls) {
     EXPECT_NE(session.cwd().find("alpha_dir"), std::string::npos);
 }
 
+TEST(ChildEnvScopeTest, EveryProcessTheThreadStartsGetsTheVariables) {
+    testsupport::EnvGuard guard("GAIA_TEST_CHILD_MARK");
+    testsupport::unsetEnv("GAIA_TEST_CHILD_MARK");
+#ifdef _WIN32
+    const std::string show = "echo [%GAIA_TEST_CHILD_MARK%]";
+    const std::string unset = "[%GAIA_TEST_CHILD_MARK%]";
+#else
+    const std::string show = "echo \"[$GAIA_TEST_CHILD_MARK]\"";
+    const std::string unset = "[]";
+#endif
+    EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find(unset), std::string::npos);
+    {
+        const ChildEnvScope outer({{"GAIA_TEST_CHILD_MARK", "1"}});
+        EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
+        EXPECT_NE(ProcessRunner::run(show, 0).stdout_output.find("[1]"), std::string::npos) << "no timeout";
+        // The call's own value does not replace the scope's.
+        const ProcessResult own = ProcessRunner::run(show, 10000, "", {{"GAIA_TEST_CHILD_MARK", "0"}});
+        EXPECT_NE(own.stdout_output.find("[1]"), std::string::npos) << own.stdout_output;
+        {
+            const ChildEnvScope inner({{"GAIA_TEST_CHILD_MARK", "2"}});
+            EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[2]"), std::string::npos);
+        }
+        EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find("[1]"), std::string::npos);
+        std::string elsewhere;
+        std::thread([&] { elsewhere = ProcessRunner::run(show, 10000).stdout_output; }).join();
+        EXPECT_NE(elsewhere.find(unset), std::string::npos) << "another thread is not in the scope";
+    }
+    EXPECT_NE(ProcessRunner::run(show, 10000).stdout_output.find(unset), std::string::npos);
+    EXPECT_TRUE(ChildEnvScope::current().empty());
+}
+
+TEST_F(ShellSessionTest, AScopesVariableIsNeverTheSessionsToKeep) {
+    testsupport::EnvGuard guard("GAIA_TEST_CHILD_MARK");
+    testsupport::unsetEnv("GAIA_TEST_CHILD_MARK");
+#ifdef _WIN32
+    const std::string show = "echo [%GAIA_TEST_CHILD_MARK%]";
+    const std::string clear = "set GAIA_TEST_CHILD_MARK=";
+#else
+    const std::string show = "echo \"[$GAIA_TEST_CHILD_MARK]\"";
+    const std::string clear = "unset GAIA_TEST_CHILD_MARK";
+#endif
+    // A session runs each command from a batch file, where an unset %NAME% is empty, as in sh.
+    const std::string unset = "[]";
+    ShellSession session;
+    {
+        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos);
+        session.run(clear, 10000);
+        EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
+            << "a command cleared it for the next one";
+        EXPECT_EQ(session.environment().count("GAIA_TEST_CHILD_MARK"), 0u);
+    }
+    const std::string after = session.run(show, 10000).stdout_output;
+    EXPECT_NE(after.find(unset), std::string::npos) << "the session kept a scope's variable: " << after;
+    EXPECT_EQ(after.find("[1]"), std::string::npos) << after;
+    {
+        const ChildEnvScope marked({{"GAIA_TEST_CHILD_MARK", "1"}});
+        EXPECT_NE(session.run(show, 10000).stdout_output.find("[1]"), std::string::npos)
+            << "the session unset it after running without the scope";
+    }
+}
+
 TEST_F(ShellSessionTest, ExportedVariablePersists) {
     ShellSession session;
 

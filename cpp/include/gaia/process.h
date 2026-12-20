@@ -84,6 +84,27 @@ private:
     const std::function<bool()>* previous_;
 };
 
+/// While one is alive, every process this thread starts through ProcessRunner or a
+/// ShellSession gets `vars` on top of its environment, whatever the call or an earlier
+/// command set for those names. A ShellSession never keeps them: a command can't export one
+/// away for the next, and a session used later without the scope runs without them. Scopes
+/// nest, the inner one winning a name both set. An empty `vars` changes nothing.
+class GAIA_API ChildEnvScope {
+public:
+    explicit ChildEnvScope(std::map<std::string, std::string> vars);
+    ~ChildEnvScope();
+
+    /// The variables of the scopes alive on this thread; empty with none.
+    static const std::map<std::string, std::string>& current();
+
+    ChildEnvScope(const ChildEnvScope&) = delete;
+    ChildEnvScope& operator=(const ChildEnvScope&) = delete;
+
+private:
+    std::map<std::string, std::string> vars_;
+    const std::map<std::string, std::string>* previous_;
+};
+
 /// While one is alive, a command this thread runs through ProcessRunner or a
 /// ShellSession hands `onOutput` each piece of stdout or stderr as it is read,
 /// and an empty piece about ten times a second while it waits, so a caller can
