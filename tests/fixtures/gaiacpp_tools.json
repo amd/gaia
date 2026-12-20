@@ -53,10 +53,12 @@
     "list_mcp_resources",
     "list_sd_models",
     "list_skills",
+    "list_windows",
     "load_skill",
     "open_url",
     "pause_automation",
     "query_documents",
+    "read_clipboard",
     "read_mcp_resource",
     "read_tool_output",
     "recall",
@@ -75,7 +77,8 @@
     "update_plan",
     "wait_for_condition",
     "web_fetch",
-    "web_search"
+    "web_search",
+    "write_clipboard"
   ],
   "gated": [
     "bash_execute",
@@ -101,8 +104,10 @@
     "git_show",
     "git_status",
     "install_cli",
+    "list_windows",
     "open_url",
     "pause_automation",
+    "read_clipboard",
     "remember",
     "remove_automation",
     "resume_automation",
@@ -110,6 +115,7 @@
     "text_to_speech",
     "update_memory",
     "wait_for_condition",
-    "web_fetch"
+    "web_fetch",
+    "write_clipboard"
   ]
 }

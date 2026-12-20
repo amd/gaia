@@ -179,6 +179,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
     }
+    if (tool == "read_clipboard") return "Share the clipboard text with the chat model. It may contain private data.";
+    if (tool == "list_windows") return "Share window titles and process IDs with the chat model.";
+    if (tool == "write_clipboard") return "Replace the clipboard contents with " + one("text");
     if (tool == "take_screenshot") {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
@@ -246,7 +249,8 @@ std::string forwardingNote(const std::string& url) {
 
 std::string toolRisk(const std::string& tool) {
     if (isShellTool(tool) || tool.rfind("git_", 0) == 0) return "execute";
-    if (tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
+    if (tool == "read_clipboard" || tool == "list_windows" ||
+        tool == "web_fetch" || tool == "web_search" || tool == "take_screenshot" ||
         tool == "browser_open" || tool == "browser_snapshot" || tool == "browser_scroll" ||
         tool == "browser_batch" || tool == "browser_find" || tool == "browser_back" ||
         tool == "browser_tabs" || tool == "browser_wait_for_login") return "read";

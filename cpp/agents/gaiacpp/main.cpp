@@ -1475,6 +1475,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     o.vision = !cli.noVision;
     o.visionOff = cli.noVision;
     o.screenshots = cli.screenshots;
+    o.desktop = !cli.apiRequest && (cli.mode == Cli::Mode::Stdio || cli.mode == Cli::Mode::Interactive);
     o.fullAccess = cli.fullAccess;
     o.maxHelpers = settings.maxHelpers;
     std::error_code ec;

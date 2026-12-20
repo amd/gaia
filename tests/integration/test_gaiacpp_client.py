@@ -455,6 +455,11 @@ def test_sdk_scopes_native_media_and_helpers(pc):
     ) as agent:
         tools = agent.get_tools_info()
         assert "delegate_task" not in tools
+        desktop = {"read_clipboard", "write_clipboard", "list_windows"}
+        if sys.platform == "win32":
+            assert desktop <= tools.keys()
+        for name in desktop & tools.keys():
+            assert tools[name]["requires_confirmation"]
         assert ("text_to_speech" in tools) == (sys.platform in ("win32", "linux"))
         assert {
             "generate_image",

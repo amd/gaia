@@ -118,7 +118,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 |---|---|---|
 | `--allow-dir DIR` | All | Also lets the tools use `DIR`. Repeatable. With `-p`, naming one holds the run to the working folder plus these folders |
 | `--dangerously-skip-permissions` | Interactive, `-p`, `--stdio`, `--mcp` | Runs gated tools (shell commands that change things, file writes) without asking. `-p` does this on its own, so the flag changes nothing there. Without it, `--mcp` denies them, and each denial is reported on stderr. With it, the REPL also runs a shell command GAIA can't check (`-p` always does); `--mcp` and `serve` still need `--full-access` for one; with `--stdio` this flag turns approval prompts off as `--full-access` does there |
-| `--full-access` | All | Interactive, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. On `-p` it adds nothing, because a plain `-p` run already has full access. **With `--stdio` it only turns approval prompts off,** except for a shell command GAIA can't check, which still asks; the tools stay in the folders |
+| `--full-access` | All | Interactive, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. On `-p` it adds nothing, because a plain `-p` run already has full access. **With `--stdio` it only turns approval prompts off,** except for commands GAIA can't check and actions requiring a person, including clipboard and window access; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
 | `--accept-edits` | `-p`, `--stdio` | File edits inside the working folder run without asking. With `--stdio` every other gated tool still asks; with `-p` it is a restricted mode: only those edits run and every other gated tool is refused. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
 | `--workspace` | `--stdio` | Allow eligible edits in the project folder. Commands keep their usual approval checks. Cannot be combined with full access |
@@ -372,6 +372,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Automations | `create_automation`, `edit_automation`, `pause_automation`, `resume_automation`, `remove_automation` | Ask, never "always" | Always |
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
+| Desktop | `read_clipboard`, `write_clipboard`, `list_windows` | Ask each time | Interactive, non-API stdio and persistent Agent UI sessions, subject to desktop support |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
 | Images | `list_sd_models`, `get_generation_history` | Free | Full tier without `--no-media` |
 | Images | `generate_image` | Ask | Full tier without `--no-media` |

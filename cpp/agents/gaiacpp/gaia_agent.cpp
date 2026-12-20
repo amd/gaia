@@ -36,6 +36,7 @@
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "cli_setup.h"
+#include "desktop_tools.h"
 #include "delegation.h"
 #include "gaia_voice.h"
 #include "embedded_skills.h"
@@ -813,6 +814,7 @@ void GaiaAgent::registerTools() {
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
+    if (options_.desktop && !options_.unattended) registerDesktopTools(toolRegistry(), systemDesktop());
     {
         CliSetupHost host = realCliSetupHost();
         host.request = [this] { return turnRequest(); };

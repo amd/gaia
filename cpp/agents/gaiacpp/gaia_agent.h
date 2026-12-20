@@ -80,6 +80,7 @@ public:
         bool audioGeneration = true; // Lemonade music and sound effects
         bool imageTools = true;      // generate_image / list_sd_models (reads GAIA config.json)
         std::string imageModel;      // empty = read image_model from config.json (default SDXL-Turbo)
+        bool desktop = false;        // interactive desktop tools require approval each time
         bool screenshots = false;    // take_screenshot (off unless asked: privacy)
         // The shell this agent's commands run in; unset = one per process.
         std::shared_ptr<ShellSession> shell;

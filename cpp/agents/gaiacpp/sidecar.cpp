@@ -980,6 +980,7 @@ private:
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
         o.documentsOff = opts_.noDocuments;
+        o.desktop = !s.temporary;
         o.vision = !opts_.noVision;
         o.audioGeneration = !opts_.noMedia;
         o.imageTools = !opts_.noMedia;

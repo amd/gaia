@@ -4854,6 +4854,7 @@ TEST(GaiaAgentTest, EveryToolIsOnTheListTheAppsWordInPlainLanguage) {
     GaiaAgent::Options o = optionsFor(w);
     o.webTools = true;
     o.screenshots = true;
+    o.desktop = true;
     o.transcribeModel = "whisper";
     o.imageModel = "sd";
     GaiaAgent agent(cfgFor(mock), o);
