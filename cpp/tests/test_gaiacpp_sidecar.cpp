@@ -7183,9 +7183,11 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
 TEST_F(GaiacppSidecar, DesktopLookupNamesOnlyTheRequestedMenuDirection) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json chat = {{"session_id", "menus"}, {"model", "Qwen4-35B-A3B-GGUF"}};
-    for (const std::string verb : {"open", "close"}) {
+    for (const std::string name : {"View", "Edit", "File"}) {
+        const std::string verb = name == "File" ? "close" : "open";
         mock().pushResponse(answerReply("Unable to verify."));
-        Turn turn(port_, queryBody("menu-" + verb, "In Notepad, " + verb + " the View menu in the Budget.txt window.", chat));
+        Turn turn(port_, queryBody("menu-" + name, "In Notepad, " + verb + " the " + name +
+            " menu in the \"GAIA-Review.txt\" window.", chat));
         ASSERT_TRUE(turn.waitDone()) << turn.describe();
         const auto tools = modelRequests().back().at("tools");
         ASSERT_EQ(tools.size(), 1u);

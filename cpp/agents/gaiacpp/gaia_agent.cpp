@@ -3073,6 +3073,12 @@ bool desktopLookupRequest(const std::string& request) {
         const auto pos = scope.find(document);
         if (pos != std::string::npos) scope.replace(pos, document.size(), "document");
     }
+    if (namedMenu || (inspect && !document.empty())) {
+        // "Edit menu" and "File menu" are labels. Preserve all other
+        // editing and file instructions for the full tool set.
+        static const std::regex menuLabel(R"(\b(?:edit|file) +menu\b)");
+        scope = std::regex_replace(scope, menuLabel, "menu");
+    }
     return (image || namedMenu || section || pointer || media || drawingTool || reorder || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
