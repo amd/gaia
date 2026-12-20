@@ -188,6 +188,8 @@ def test_managed_browser_discovery_is_scoped_to_this_session(monkeypatch):
         assert not result["results"][0]["running"]
         assert not session.apps
         session.site.hwnd = 42
+        assert session.dispatch(request, proof)["results"][0]["actions"] == ["open"]
+        session.apps.add("app:managedchrome")
         assert session.dispatch(request, proof)["results"][0]["actions"] == ["controls"]
         assert not session.dispatch(dict(request, offset=1), proof)["results"]
     finally:
@@ -637,6 +639,51 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         assert "calendar" not in result
 
 
+def test_failed_activation_can_recover_without_relaunch(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    controls = Mock()
+    controls.win.pid.return_value = 31
+    controls.win.foreground.return_value = 88
+    controls.win.bring_to_front.side_effect = [False, False, True]
+    pc = Mock()
+    pc._providers_for.return_value = [controls]
+    session = AppSession(pc)
+
+    def launch(site, win):
+        assert site.hwnd is None
+        site.hwnd = 73
+        site.process = Mock(pid=31)
+        site.process.poll.return_value = None
+
+    monkeypatch.setattr(ManagedSite, "open", launch)
+    request = dict(operation="open", query="Google Flights", value="SEA to LAS")
+    controls.input_guard.begin.return_value.side_effect = ComputerError("interrupted")
+    with pytest.raises(ComputerError, match="interrupted"):
+        session.dispatch(request, None)
+    controls.input_guard.begin.return_value.side_effect = None
+    assert "app:managedchrome" not in session.apps
+    find = dict(operation="find", query="Managed Chrome")
+    assert session.dispatch(find, None)["results"][0]["actions"] == ["open"]
+    assert session.dispatch(request, None)["reused"]
+    assert "app:managedchrome" in session.apps
+    assert session.dispatch(find, None)["results"][0]["actions"] == ["controls"]
+    assert controls.win.bring_to_front.call_count == 2
+
+    session.site.process.poll.return_value = 1
+    session.site.hwnd = None
+    controls.win.bring_to_front.side_effect = [False, False]
+    result = session.dispatch(request, None)
+    assert result["confirmed"] and "background" in result["note"]
+    assert "app:managedchrome" in session.apps
+
+
 def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
     from unittest.mock import Mock
 
@@ -651,9 +698,12 @@ def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
     session._open_site(site)
     site.owns.assert_called_once_with(42, 123)
     win.bring_to_front.assert_called_once_with(42)
+    win.bring_to_front.side_effect = [False, True]
+    session._open_site(site)
+    assert win.bring_to_front.call_count == 3
     win.bring_to_front.reset_mock()
     site.owns.return_value = False
-    with pytest.raises(ComputerError, match="could not bring"):
+    with pytest.raises(ComputerError, match="lost ownership"):
         session._open_site(site)
     win.bring_to_front.assert_not_called()
     site.owns.return_value = True

@@ -282,13 +282,15 @@ class TargetPointer:
         self._pulse = None
 
     def show(self, x, y, marker, *, duration=1.35, label="GAIA"):
-        self._target = (x, y, marker, time.monotonic(), duration, label)
+        arrived = threading.Event()
+        self._target = (x, y, marker, time.monotonic(), duration, label, arrived)
         if self._thread is None or not self._thread.is_alive():
             self._thread = threading.Thread(
                 target=self._run, daemon=True, name="gaia-pointer"
             )
             self._thread.start()
         self._wake.set()
+        return arrived
 
     def pulse(self, marker):
         """Called after dispatch, never during hit testing or a denied action."""
@@ -337,7 +339,7 @@ class TargetPointer:
                 if self._stop.is_set():
                     break
                 target = self._target
-                x, y, marker, start, duration, label = target
+                x, y, marker, start, duration, label, arrived = target
                 dpi = _target_dpi(x, y)
                 pad = round(_ORB_PAD * dpi / 96)
                 dimensions = _pointer_size(dpi, label)
@@ -400,6 +402,14 @@ class TargetPointer:
                         2,
                     )
                     gui.ShowWindow(hwnd, con.SW_SHOWNOACTIVATE)
+                    if (
+                        not arrived.is_set()
+                        and previous_point == destination
+                        and fade == 255
+                        and transition.interrupted is None
+                        and self._target is target
+                    ):
+                        arrived.set()
                     self._wake.wait(max(0, 1 / 60 - (time.monotonic() - now)))
         finally:
             gui.DestroyWindow(hwnd)
@@ -558,7 +568,7 @@ class WindowOutline(TargetPointer):
                 self._wake.clear()
                 if self._stop.is_set():
                     break
-                target, acting, marker, start, duration, _ = self._target
+                target, acting, marker, start, duration = self._target[:5]
                 if gui.GetForegroundWindow() != target or not gui.IsWindow(target):
                     hide()
                     transition = None

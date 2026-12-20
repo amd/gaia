@@ -1104,7 +1104,9 @@ class _Win32:
         ):
             raise ComputerError("Refresh input was incomplete. Do not repeat it.")
 
-    def click(self, x: int, y: int, hwnd: int) -> Optional[int]:
+    def click(
+        self, x: int, y: int, hwnd: int, on_sent: Optional[Callable[[int], None]] = None
+    ) -> Optional[int]:
         """Left-click at ``(x, y)``, only if that point is in *hwnd* and it is in front.
 
         Everything is prepared first; the check and the send are back to back,
@@ -1145,6 +1147,10 @@ class _Win32:
             from gaia.computer.providers.windows.input_guard import last_input
 
             marker = last_input()[0]
+            if on_sent:
+                # Update the overlay before the release wait. Otherwise it
+                # mistakes our own click for human input and fades mid-pulse.
+                on_sent(marker)
             time.sleep(0.09)
             current = wt.POINT()
             if (
@@ -1347,13 +1353,21 @@ def _observe_day_step(step, read, owns):
     }
 
 
+def _wait_for_preview(arrived: threading.Event):
+    """Hold the final frame briefly. A stalled overlay keeps the old time budget."""
+    deadline = time.monotonic() + 0.42
+    if arrived.wait(0.42):
+        time.sleep(max(0, min(0.04, deadline - time.monotonic())))
+    else:
+        logger.debug("Pointer preview timed out before target revalidation")
+
+
 def _preview_click(aim, show, check, can_reaim, initial=None):
     """Follow one verified layout shift before sending any mouse input."""
     check()
     point = initial if initial is not None else aim()
     for attempt in range(2):
-        show(*point)
-        time.sleep(0.42)
+        _wait_for_preview(show(*point))
         check()
         current = aim()
         check()
@@ -2393,11 +2407,11 @@ class ControlProvider(Provider):
             marker, check = guard
             check()
             if not state.get("offscreen") and found.rect[2] > found.rect[0]:
-                self._pointer.show(
+                arrived = self._pointer.show(
                     *found.centre(), marker, label=_pointer_intent(action, found)
                 )
                 previewed = True
-                time.sleep(0.42)
+                _wait_for_preview(arrived)
                 check()
                 el, refreshed, state = self._fresh_or_refuse(
                     ui, hwnd, gen, n, ident, action, expected
@@ -2663,16 +2677,16 @@ class ControlProvider(Provider):
             )
             check()
         self.step_check = None
-        release = win.click(x, y, hwnd)
+        release = (
+            win.click(x, y, hwnd, on_sent=self._pointer.pulse)
+            if guard
+            else win.click(x, y, hwnd)
+        )
         if guard:
             if type(release) is int:
                 self.input_guard.note_click(release)
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
-            # SendInput itself advances the Windows input timestamp.
-            from gaia.computer.providers.windows.input_guard import last_input
-
-            self._pointer.pulse(last_input()[0])
         if calendar_action:
             if step:
                 return _observe_day_step(

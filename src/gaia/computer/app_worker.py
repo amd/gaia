@@ -101,20 +101,45 @@ class AppSession:
         self.controls.managed_site = self.site
 
     def _open_site(self, site):
+        site.open(self.controls.win)
+        return self._focus_site(site)
+
+    def _focus_site(self, site):
         win = self.controls.win
-        site.open(win)
         if win.foreground() != site.hwnd:
             # A terminal may start Chrome behind other apps. Bring forward
             # only the newly requested window, never a later background read.
-            if self.controls.input_guard:
-                check = self.controls.input_guard.begin()
+            guard = self.controls.input_guard
+            check = guard.begin() if guard else None
+            # Chrome can expose its HWND before it accepts activation. Recheck
+            # the same input marker and ownership before one further attempt.
+            for _ in range(2):
+                if check:
+                    check()
+                if not site.owns(site.hwnd, win.pid(site.hwnd)):
+                    raise Refused("Chrome lost ownership. Could not bring it forward.")
+                if win.bring_to_front(site.hwnd):
+                    return True
+            if check:
                 check()
-            if not site.owns(site.hwnd, win.pid(site.hwnd)) or not win.bring_to_front(
-                site.hwnd
-            ):
+            if not site.owns(site.hwnd, win.pid(site.hwnd)):
                 raise Refused(
                     "Chrome opened but Windows could not bring it to the front."
                 )
+            # UI Automation can still read this exact owned window. Input
+            # requires a fresh foreground and hit test in the provider.
+            return False
+        return True
+
+    @staticmethod
+    def _opened_site(foreground):
+        result = {"confirmed": True, "app": "app:managedchrome"}
+        if foreground is False:
+            result["note"] = (
+                "Chrome opened in the background. Read its controls here. "
+                "Do not reopen it. Clicks require foreground verification."
+            )
+        return result
 
     def _attach_flight_observation(
         self, result, approval, label, page=None, *, expected_price=None
@@ -581,7 +606,7 @@ class AppSession:
                     # One dated follow-up for the same route. Only switch
                     # ownership after Chrome has opened the new window.
                     replacement = ManagedSite(url)
-                    self._open_site(replacement)
+                    foreground = self._open_site(replacement)
                     self.site = self.controls.managed_site = replacement
                     self.retry_dates = ()
                     self.grid_retry = (
@@ -593,7 +618,7 @@ class AppSession:
                     self.verify_dates = True
                     self.listed.clear()
                     self.apps.add("app:managedchrome")
-                    return {"confirmed": True, "app": "app:managedchrome"}
+                    return self._opened_site(foreground)
             if not self.site or self.site.url != url:
                 self._configure_site(url)
                 self.flight = flight
@@ -606,6 +631,11 @@ class AppSession:
             if self.site.hwnd and self.site.owns(
                 self.site.hwnd, self.controls.win.pid(self.site.hwnd)
             ):
+                if "app:managedchrome" not in self.apps:
+                    # A prior launch created the window but failed activation.
+                    # Complete registration before reporting a usable session.
+                    self._focus_site(self.site)
+                    self.apps.add("app:managedchrome")
                 if flights and flight.dates:
                     self.verify_dates = True
                 return {
@@ -616,13 +646,13 @@ class AppSession:
                 }
             self.listed.clear()
             self.apps.discard("app:managedchrome")
-            self._open_site(self.site)
+            foreground = self._open_site(self.site)
             self.verify_dates = bool(self.flight)
             self.pending_shifts.clear()
             self.grid_retry = False
             self.initial_dates = ()
             self.apps.add("app:managedchrome")
-            return {"confirmed": True, "app": "app:managedchrome"}
+            return self._opened_site(foreground)
         if (
             self.site
             and isinstance(address, str)
@@ -664,6 +694,7 @@ class AppSession:
             running = self.site.hwnd is not None and self.site.owns(
                 self.site.hwnd, self.controls.win.pid(self.site.hwnd)
             )
+            ready = running and "app:managedchrome" in self.apps
             return {
                 "results": (
                     []
@@ -673,14 +704,14 @@ class AppSession:
                             "name": "Managed Chrome",
                             "running": running,
                             "address": "app:managedchrome",
-                            "actions": ["controls" if running else "open"],
+                            "actions": ["controls" if ready else "open"],
                         }
                     ]
                 ),
                 "total": 1,
                 "note": (
                     "Use controls here."
-                    if running
+                    if ready
                     else "Use open with query Managed Chrome to start the dedicated window."
                 ),
             }

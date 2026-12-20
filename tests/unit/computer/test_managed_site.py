@@ -373,7 +373,10 @@ def test_click_builds_one_move_and_stationary_press_release(monkeypatch):
     win.user32.GetSystemMetrics.side_effect = [0, 0, 101, 101]
     win.user32.GetAncestor.return_value = 77
     win.user32.SendInput.return_value = 3
-    win.click(50, 100, 77)
+    events = []
+    monkeypatch.setattr("time.sleep", lambda delay: events.append(("wait", delay)))
+    win.click(50, 100, 77, on_sent=lambda marker: events.append(("pulse", marker)))
+    assert events == [("pulse", 1), ("wait", 0.09)]
     count, buffer, size = win.user32.SendInput.call_args.args
     assert count == 3 and size == ctypes.sizeof(win._input_type())
     assert [(e.type, e.u.mi.dx, e.u.mi.dy, e.u.mi.dwFlags) for e in buffer._obj] == [
@@ -812,10 +815,52 @@ def test_grid_requires_matching_weekdays_and_month_for_year():
     assert "Omit" in calendar_prices(grid + [heading, "$98, Jan 24 to Feb 1"])["year"]
 
 
+def test_outline_consumes_shared_pointer_target(monkeypatch):
+    import sys
+    from unittest.mock import MagicMock
+
+    from gaia.computer.providers.windows import pointer
+
+    outline = pointer.WindowOutline()
+    monkeypatch.setattr(outline, "_run", lambda: None)
+    monkeypatch.setattr(pointer, "_Edge", MagicMock())
+    monkeypatch.setattr(pointer.ctypes, "windll", MagicMock(), raising=False)
+    monkeypatch.setitem(sys.modules, "win32con", MagicMock())
+    gui = MagicMock()
+    monkeypatch.setitem(sys.modules, "win32gui", gui)
+    gui.GetForegroundWindow.return_value = 42
+    gui.IsWindow.side_effect = lambda hwnd: outline._stop.set() or False
+    outline.show(42, True, 123)
+    outline._render()
+    gui.IsWindow.assert_called_once_with(42)
+    outline.close()
+
+
+def test_preview_wait_is_bounded_and_specific_to_each_target(monkeypatch):
+    from gaia.computer.providers.windows import controls
+
+    pointer = controls.TargetPointer()
+    monkeypatch.setattr(pointer, "_run", lambda: None)
+    first = pointer.show(10, 20, 1)
+    second = pointer.show(10, 20, 1)
+    first.set()
+    assert not second.is_set()
+    sleeps = []
+    monkeypatch.setattr(controls.time, "sleep", sleeps.append)
+    controls._wait_for_preview(first)
+    assert sleeps == [0.04]
+    waits = []
+    monkeypatch.setattr(second, "wait", waits.append)
+    controls._wait_for_preview(second)
+    assert waits == [0.42]
+    assert sleeps == [0.04]
+    pointer.close()
+
+
 def test_pointer_reaims_only_before_click_and_requires_stability(monkeypatch):
     from gaia.computer.providers.windows import controls
 
-    monkeypatch.setattr(controls.time, "sleep", lambda _: None)
+    monkeypatch.setattr(controls, "_wait_for_preview", lambda _: None)
     first, second, third = (10, 20), (10, 30), (10, 40)
     previews = []
 
