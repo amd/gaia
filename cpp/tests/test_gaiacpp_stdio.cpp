@@ -388,6 +388,7 @@ struct Start {
     bool fullAccess = false;
     bool acceptEdits = false;
     bool preApproveTools = false;
+    bool apiRequest = false;
     bool memory = false;
     bool webTools = false;
     bool shell = false;
@@ -451,6 +452,7 @@ protected:
         so.fullAccess = s.fullAccess;
         so.acceptEdits = s.acceptEdits;
         so.preApproveTools = s.preApproveTools;
+        so.apiRequest = s.apiRequest;
         so.agentVersion = "9.9.9";
         so.editRoots = {work_.string()};
         so.memory = s.memory;
@@ -579,6 +581,42 @@ TEST_F(GaiacppStdio, TheTerminalUisAgentSpeaksWithGaiasVoice) {
     const std::string system = json::parse(bodies[0])["messages"][0]["content"];
     EXPECT_NE(system.find("An everyday question gets at most three sentences in plain words"), std::string::npos)
         << system.substr(0, 400);
+}
+
+TEST_F(GaiacppStdio, ApiRequestKeepsMessagesAndSamplingAndCannotDispatchTerminalCommands) {
+    mock_.pushResponse(answer("From the model."));
+    Start s;
+    s.apiRequest = true;
+    start(s);
+    const json history = json::array({{{"role", "user"}, {"content", "Earlier question"}},
+                                      {{"role", "assistant"}, {"content", "Earlier reply"}}});
+    json request = {{"gaia_query", "/model"}, {"system", "Use brief answers."}, {"history", history},
+                    {"temperature", 0.15}, {"top_p", 0.72}, {"max_tokens", 117},
+                    {"streaming", false}, {"show_prompts", false}};
+    askRaw(request.dump());
+    ASSERT_EQ(waitTerminal(1).value("answer", ""), "From the model.");
+    ASSERT_EQ(mock_.requestCount(), 1);
+    const auto body = json::parse(mock_.receivedBodies().front());
+    EXPECT_DOUBLE_EQ(body.at("temperature").get<double>(), 0.15);
+    EXPECT_DOUBLE_EQ(body.at("top_p").get<double>(), 0.72);
+    EXPECT_EQ(body.at("max_tokens"), 117);
+    const auto& messages = body.at("messages");
+    EXPECT_NE(messages.front().at("content").get<std::string>().find("Use brief answers."), std::string::npos);
+    EXPECT_NE(messages.dump().find("Earlier reply"), std::string::npos);
+    EXPECT_NE(messages.back().dump().find("/model"), std::string::npos);
+    askRaw(request.dump());
+    EXPECT_EQ(waitTerminal(2).value("type", ""), "error");
+    EXPECT_EQ(mock_.requestCount(), 1);
+}
+
+TEST_F(GaiacppStdio, ApiRequestRejectsInvalidSamplingBeforeCallingTheModel) {
+    Start s;
+    s.apiRequest = true;
+    start(s);
+    askRaw(json{{"gaia_query", "hello"}, {"history", json::array()}, {"top_p", 1.5},
+                {"streaming", false}, {"show_prompts", false}}.dump());
+    EXPECT_NE(waitTerminal(1).value("detail", "").find("topP"), std::string::npos);
+    EXPECT_EQ(mock_.requestCount(), 0);
 }
 
 TEST_F(GaiacppStdio, ARejectedSkillChangeDoesNotRunTheModelOrConsumeTheNextTurn) {

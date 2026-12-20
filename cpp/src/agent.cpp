@@ -1107,6 +1107,7 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             for (const auto& [key, value] : sampling->items()) requestBody[key] = value;
         }
     }
+    if (cfg.topP) requestBody["top_p"] = *cfg.topP;
     if (thinking.has_value()) {
         // A summary call wants its few hundred tokens of notes, not a reasoning run.
         requestBody["chat_template_kwargs"] = {{"enable_thinking", sideCallTimeoutSec_ > 0 ? false : *thinking}};

@@ -196,6 +196,11 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
     return out;
 }
 
+void GaiaAgent::setCallerSystemPrompt(const std::string& text) {
+    options_.appendSystemPrompt = text;
+    rebuildSystemPrompt();
+}
+
 void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
     if (!options_.skills || !skills_ || toolRegistry().isWithheld("load_skill")) {
         throw std::runtime_error("Skills are disabled for this run.");

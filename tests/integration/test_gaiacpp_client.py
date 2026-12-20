@@ -273,3 +273,59 @@ def test_sdk_skill_changes_are_acknowledged_between_turns(pc):
         with pytest.raises(gaiapy.GaiacppError, match="not loaded"):
             agent.unload_skill("sdk-note")
         assert agent.process_query("say hello again", timeout=60)["status"] == "success"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("write", [False, True])
+def test_openai_api_runs_the_native_agent(pc, monkeypatch, stream, write):
+    from fastapi.testclient import TestClient
+
+    from gaia.api.openai_server import app
+
+    work, common = pc
+    for name, value in common["env"].items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(common["binary"].resolve()))
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("GAIA_MODEL_ID", MODEL)
+    monkeypatch.setenv("GAIA_API_KEY", "test-client-token")
+    monkeypatch.setenv("GAIA_AUTO_APPROVE_TOOLS", "0")
+    monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
+    monkeypatch.setitem(sys.modules, "gaiapy.agent", None)
+    with TestClient(app) as client:
+        response = client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": "Bearer test-client-token"},
+            json={
+                "model": "gaia",
+                "stream": stream,
+                "temperature": 0.2,
+                "top_p": 0.89,
+                "max_tokens": 256,
+                "messages": [
+                    {"role": "system", "content": "Use brief answers."},
+                    {"role": "user", "content": "Earlier question"},
+                    {"role": "assistant", "content": "Earlier response"},
+                    {
+                        "role": "user",
+                        "content": (
+                            "please write the note" if write else "please say hello"
+                        ),
+                    },
+                ],
+            },
+        )
+    assert response.status_code == 200, response.text
+    if stream:
+        assert response.text.strip().endswith("data: [DONE]")
+        assert '"error":' not in response.text, response.text
+        content = response.text
+    else:
+        payload = response.json()
+        assert payload["usage"]["prompt_tokens"] > 0
+        content = payload["choices"][0]["message"]["content"]
+    if write:
+        assert "Refused to run 'file_write'" in content
+        assert not (work / NOTE).exists()
+    else:
+        assert content.count("Hello from the scripted model.") == 1

@@ -313,6 +313,8 @@ void AgentConfig::validate() const {
         throw std::invalid_argument("maxConsecutiveRepeats must be >= 2");
     if (maxHistoryMessages < 0)
         throw std::invalid_argument("maxHistoryMessages must be >= 0 (0 = unlimited)");
+    if (topP && !(*topP >= 0.0 && *topP <= 1.0))
+        throw std::invalid_argument("topP must be in [0.0, 1.0]");
     if (temperature < 0.0 || temperature > 2.0)
         throw std::invalid_argument("temperature must be in [0.0, 2.0]");
     // "none" is deliberately rejected: it would declare tools, forbid their use,
@@ -487,6 +489,10 @@ AgentConfig AgentConfig::fromJson(const json& j) {
         throw std::invalid_argument(wrongType(j, "toolChoice", "\"auto\" or \"required\""));
     }
     AgentConfig c;
+    if (j.contains("topP")) {
+        if (!j.at("topP").is_number()) throw std::invalid_argument(wrongType(j, "topP", "a number"));
+        c.topP = j.at("topP").get<double>();
+    }
     c.baseUrl               = j.value("baseUrl",               c.baseUrl);
     c.modelId               = j.value("modelId",               c.modelId);
     c.maxSteps              = j.value("maxSteps",              c.maxSteps);
@@ -587,7 +593,7 @@ AgentConfig AgentConfig::fromJsonFile(const std::string& path) {
 }
 
 json AgentConfig::toJson() const {
-    return json{
+    json out = {
         {"baseUrl",               baseUrl},
         {"modelId",               modelId},
         {"maxSteps",              maxSteps},
@@ -625,6 +631,8 @@ json AgentConfig::toJson() const {
         {"maxTurnTokens",         maxTurnTokens},
         {"maxTurnSeconds",        maxTurnSeconds}
     };
+    if (topP) out["topP"] = *topP;
+    return out;
 }
 
 } // namespace gaia

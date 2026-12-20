@@ -138,7 +138,7 @@ class Session:
                 stderr=subprocess.PIPE,
                 # The caller decides approvals through the session. An inherited
                 # unattended shell setting must not bypass the callback.
-                env=child_env({**(self._env or {}), "GAIA_AUTO_APPROVE_TOOLS": "0"}),
+                env=child_env({"GAIA_AUTO_APPROVE_TOOLS": "0", **(self._env or {})}),
                 **own_group_kwargs(),
             )
         except OSError as e:
@@ -215,10 +215,13 @@ class Session:
         if not isinstance(text, str) or not text.strip():
             raise ValueError("text must be a non-empty string")
         self._require_running()
-        return self._turn_events(text, timeout)
+        return self._turn_events({QUERY_KEY: text}, timeout)
 
     def _turn_events(
-        self, text: str, timeout: Optional[float]
+        self,
+        message: Dict[str, Any],
+        timeout: Optional[float],
+        cancelled: Optional[threading.Event] = None,
     ) -> Iterator[Dict[str, Any]]:
         # Nothing is sent until the caller starts reading, so a stream that is
         # never read leaves no turn running.
@@ -227,11 +230,13 @@ class Session:
                 "a turn is already running on this session; read it to its end "
                 "or cancel it first"
             )
-        self._write({QUERY_KEY: text})
+        self._write(message)
         self._in_turn = True
         deadline = None if timeout is None else time.monotonic() + timeout
         timed_out = False
         try:
+            if cancelled is not None and cancelled.is_set():
+                self.cancel()
             while True:
                 try:
                     event = self._next_event(deadline)

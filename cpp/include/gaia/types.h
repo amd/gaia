@@ -532,6 +532,7 @@ struct AgentConfig {
                                     // even during streaming. Used by JsonEventOutputHandler
                                     // so the TUI/WebUI gets both stream tokens AND agent events.
     double temperature = 0.7;  // LLM sampling temperature (0.0 = deterministic)
+    std::optional<double> topP;  // explicit nucleus sampling override, after model-card defaults
     /// Stop a streamed reply whose reasoning passes about this many tokens before any answer
     /// text or tool call, and ask the model to act instead (0 = no budget). Only a streamed
     /// reply can be stopped part-way. Also set by GAIA_REASONING_BUDGET.

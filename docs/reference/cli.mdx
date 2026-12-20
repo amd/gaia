@@ -1409,9 +1409,9 @@ gaia discord always-allowed
 </Card>
 
 <Note>
-`gaia api` needs a source install of GAIA. The `gaia` the GAIA installer ships
-runs the agent as a separate program, so `gaia api start` says so and exits;
-use `gaia -p` from scripts there.
+Each chat completion starts a fresh `gaiacpp` process. Install a matching native
+engine with `gaia agent-program download` or set `GAIA_GAIACPP_PATH` to a build
+that supports `--stdio --api-request`.
 </Note>
 
 ### Quick Start

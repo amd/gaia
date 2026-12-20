@@ -59,6 +59,10 @@ def _factory(**kwargs):
 
     from gaia.gaiacpp_client import GaiaAgent
 
+    # Native MCP activation and learned skills are scoped to this identity.
+    identity = kwargs.pop("namespaced_agent_id", "installed:gaia")
+    if identity != "installed:gaia":
+        raise ValueError(f"gaiacpp cannot assume another agent identity: {identity!r}")
     return GaiaAgent(**kwargs)
 
 

@@ -19,6 +19,7 @@ import pytest
 
 from gaia.agents import registry as registry_module
 from gaia.agents.registry import AgentRegistration, AgentRegistry
+from gaia.gaiacpp_client import GaiaAgent
 
 # gaia-lite's primary model is platform-conditional:
 # - macOS hits a Lemonade llama.cpp pin (lemonade-sdk/lemonade#1741) that lacks
@@ -169,10 +170,9 @@ class TestBuiltinRegistration:
         registry = AgentRegistry()
         registry.discover()
         for legacy in self._LEGACY_LITE_IDS:
-            with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-                registry.create_agent(legacy)
-            mock_agent.assert_called_once()
-            config = mock_agent.call_args.kwargs["config"]
+            agent = registry.create_agent(legacy)
+            assert isinstance(agent, GaiaAgent)
+            config = agent.config
             assert config.model_id == _EXPECTED_PRIMARY, legacy
 
     def test_explicit_model_id_overrides_lite_tier(self):
@@ -180,9 +180,9 @@ class TestBuiltinRegistration:
         pytest.importorskip("gaiapy")
         registry = AgentRegistry()
         registry.discover()
-        with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-            registry.create_agent("chat-lite", model_id="Custom-Model-Override")
-        config = mock_agent.call_args.kwargs["config"]
+        agent = registry.create_agent("chat-lite", model_id="Custom-Model-Override")
+        assert isinstance(agent, GaiaAgent)
+        config = agent.config
         assert config.model_id == "Custom-Model-Override"
 
     def test_explicit_model_tier_selects_lite_on_a_legacy_id(self):
@@ -190,9 +190,9 @@ class TestBuiltinRegistration:
         pytest.importorskip("gaiapy")
         registry = AgentRegistry()
         registry.discover()
-        with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-            registry.create_agent("chat", model_tier="lite")
-        config = mock_agent.call_args.kwargs["config"]
+        agent = registry.create_agent("chat", model_tier="lite")
+        assert isinstance(agent, GaiaAgent)
+        config = agent.config
         assert config.model_id == _EXPECTED_PRIMARY
 
     def test_legacy_ids_create_the_flagship_on_its_default_model(self):
@@ -201,9 +201,9 @@ class TestBuiltinRegistration:
         registry = AgentRegistry()
         registry.discover()
         for legacy in self._LEGACY_IDS:
-            with patch("gaiapy.agent.GaiaAgent") as mock_agent:
-                registry.create_agent(legacy)
-            config = mock_agent.call_args.kwargs["config"]
+            agent = registry.create_agent(legacy)
+            assert isinstance(agent, GaiaAgent)
+            config = agent.config
             assert config.model_id is None, legacy
 
     def test_legacy_lite_resolve_model_returns_4b(self):

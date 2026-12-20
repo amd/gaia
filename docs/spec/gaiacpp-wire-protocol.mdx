@@ -292,3 +292,19 @@ A message without an `id` gets no reply. Errors use the standard codes: -32700 p
 ```json
 {"mcpServers": {"gaiacpp": {"command": "gaiacpp", "args": ["--mcp", "--cwd", "/path/to/project"]}}}
 ```
+
+## OpenAI request transport
+
+The Python OpenAI server starts a separate `gaiacpp --stdio --api-request`
+for each completion. After the opening status it sends one JSON object on stdin.
+No request content appears in the process arguments. For example,
+
+```json
+{"gaia_query":"Summarize that.","history":[{"role":"user","content":"Meeting notes"}],"system":"Be concise.","streaming":false,"show_prompts":false,"temperature":0.2,"top_p":0.9,"max_tokens":256}
+```
+
+The history array holds user, assistant and tool messages. Prior tool calls
+are history only. The engine appends caller instructions to its own prompt.
+Sampling fields are optional. An invalid request returns an error before the
+model runs. Terminal commands are unavailable. The host may send cancellation
+or answer a tool decision. A second request requires a fresh child.

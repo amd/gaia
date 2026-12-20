@@ -247,8 +247,8 @@ def entry_script(html: str) -> str | None:
     return "/" + match.group(1).removeprefix("./").lstrip("/")
 
 
-#: What the frozen `gaia api start` says: the flagship is not in this build.
-API_REFUSAL = "can't run in this GAIA install"
+#: A standalone core archive can be tested before the engine is installed.
+API_REFUSAL = "gaia api requires gaiacpp"
 
 
 def free_port() -> int:
@@ -476,24 +476,58 @@ class Smoke:
         )
 
     def api_start(self) -> None:
+        port = free_port()
+        path = self.home / "api.log"
+        with path.open("wb") as log:
+            proc = subprocess.Popen(
+                [
+                    str(self.exe),
+                    "api",
+                    "start",
+                    "--port",
+                    str(port),
+                    "--no-lemonade-check",
+                ],
+                env=self.env,
+                cwd=str(self.home),
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
+        ok = False
+        deadline = time.monotonic() + HEALTH_TIMEOUT_S
         try:
-            result = self.run(
-                "api",
-                "start",
-                "--port",
-                str(free_port()),
-                "--no-lemonade-check",
-                timeout=60,
-            )
-            ok = (
-                result.returncode == 1
-                and API_REFUSAL in result.stderr
-                and "Traceback" not in result.stderr
-            )
-            detail = (result.stdout + result.stderr)[-1500:]
-        except subprocess.TimeoutExpired:
-            ok, detail = False, "it started serving instead of refusing"
-        self.check("gaia api start refuses with its reason", ok, detail)
+            while time.monotonic() < deadline:
+                if proc.poll() is not None:
+                    output = path.read_text(encoding="utf-8", errors="replace")
+                    ok = (
+                        proc.returncode == 1
+                        and API_REFUSAL in output
+                        and "Traceback" not in output
+                    )
+                    break
+                try:
+                    with urllib.request.urlopen(
+                        f"http://127.0.0.1:{port}/v1/models", timeout=2
+                    ) as r:
+                        ok = any(
+                            model["id"] == "gaia" for model in json.load(r)["data"]
+                        )
+                    break
+                except OSError:
+                    time.sleep(0.25)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait(timeout=10)
+        self.check(
+            "gaia api lists gaia or reports a missing engine",
+            ok,
+            path.read_text(encoding="utf-8", errors="replace")[-1500:],
+        )
 
     def daemon(self) -> None:
         start = self.run("daemon", "start", timeout=120)

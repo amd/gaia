@@ -349,6 +349,8 @@ def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
     import gaiapy
 
     factory = gaiapy.build_gaia().factory
+    with pytest.raises(ValueError, match="identity"):
+        factory(namespaced_agent_id="installed:someone-else")
     with pytest.raises(TypeError, match="unknown_option"):
         factory(unknown_option=True)
     with pytest.raises(ValueError, match="allowed_paths"):

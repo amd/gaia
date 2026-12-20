@@ -32,6 +32,8 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/api/**'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
@@ -56,6 +58,8 @@ on:
       # The suite the build job runs on the gaiacpp it built.
       - 'tests/integration/test_harness_surface_contract.py'
       - 'src/gaia/gaiacpp_client/**'
+      - 'src/gaia/api/**'
+      - 'hub/agents/gaia/python/gaiapy/__init__.py'
       - 'hub/agents/gaia/python/gaiapy/entry.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'

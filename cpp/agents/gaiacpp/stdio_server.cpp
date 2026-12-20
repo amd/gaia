@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <stdexcept>
 #include <utility>
@@ -430,6 +431,9 @@ void StdioServer::postEvent(const json& message) {
 
 void StdioServer::applyControl(const json& message) {
     const std::string verb = controlString(message, kControlKey);
+    if (options_.apiRequest && verb != "cancel" && verb != "tool_decision") {
+        throw std::invalid_argument("API sessions only accept cancellation and tool decisions");
+    }
     // Off the lock: the ready callback runs inside the post and writes to stdout.
     if (verb == "post_event") return postEvent(message);
     std::unique_lock<std::mutex> lock(mutex_);
@@ -540,7 +544,7 @@ void StdioServer::pumpStdin() {
                 }
                 continue;
             }
-            if (msg.is_object() && msg.contains(kQueryKey) && msg[kQueryKey].is_string()) {
+            if (!options_.apiRequest && msg.is_object() && msg.contains(kQueryKey) && msg[kQueryKey].is_string()) {
                 line = msg[kQueryKey].get<std::string>();
             }
         }
@@ -805,6 +809,60 @@ void StdioServer::clearConversation() {
     listing([](SessionIndex& index) { index.cleared(); });
 }
 
+// The Python OpenAI transport owns a fresh child per request. Never interpret
+// caller messages as terminal commands or replay the client's earlier tool calls.
+json StdioServer::runApiRequest(const std::string& line) {
+    if (apiRequestSeen_) throw std::invalid_argument("An API session accepts only one request");
+    apiRequestSeen_ = true;
+    const json request = parseBoundedJsonOrDiscarded(line);
+    if (!request.is_object() || !request.contains("history") || !request.at("history").is_array()) {
+        throw std::invalid_argument("An API request needs a history array");
+    }
+    const std::string query = requiredString(request, kQueryKey);
+    std::vector<Message> history;
+    for (const auto& entry : request.at("history")) {
+        const auto role = requiredString(entry, "role");
+        Message message;
+        message.content = controlString(entry, "content");
+        if (role == "user") {
+            message.role = MessageRole::USER;
+        } else if (role == "assistant") {
+            message.role = MessageRole::ASSISTANT;
+            if (entry.contains("tool_calls")) {
+                if (!entry["tool_calls"].is_array()) throw std::invalid_argument("tool_calls must be an array");
+                for (const auto& call : entry["tool_calls"]) message.toolCalls.push_back(ToolCall::fromJson(call));
+            }
+        } else if (role == "tool") {
+            message.role = MessageRole::TOOL;
+            message.toolCallId = requiredString(entry, "tool_call_id");
+        } else {
+            throw std::invalid_argument("Unsupported API history role");
+        }
+        history.push_back(std::move(message));
+    }
+    AgentConfig cfg = agent_.config();
+    if (request.contains("temperature")) {
+        cfg.temperature = request.at("temperature").get<double>();
+        cfg.cardSampling = false;
+    }
+    if (request.contains("top_p")) cfg.topP = request.at("top_p").get<double>();
+    if (request.contains("max_tokens")) {
+        const auto& limit = request.at("max_tokens");
+        if (!limit.is_number_integer() || limit < 1 || limit > std::numeric_limits<int>::max()) {
+            throw std::invalid_argument("max_tokens must be a positive integer in range");
+        }
+        cfg.maxTokensFromWindow = false;
+        cfg.maxTokens = limit.get<int>();
+    }
+    cfg.streaming = controlFlag(request, "streaming");
+    cfg.showPrompts = controlFlag(request, "show_prompts");
+    agent_.setConfig(cfg);
+    agent_.setHistory(std::move(history));
+    agent_.setCallerSystemPrompt(controlString(request, "system"));
+    const TurnMarker busy;
+    return agent_.processQuery(query);
+}
+
 void StdioServer::runQuery(const std::string& query, bool events) {
     json terminal;
     std::optional<json> turn;  // an agent turn's result: the library writes its terminal event
@@ -817,6 +875,8 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}, {"status", "cancelled"}};
+        } else if (options_.apiRequest) {
+            turn = runApiRequest(query);
         } else if (query == kClearQuery) {
             clearConversation();
             terminal = {{"type", "final"}, {"answer", "conversation_cleared"}};

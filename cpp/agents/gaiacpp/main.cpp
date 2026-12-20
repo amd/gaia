@@ -194,6 +194,7 @@ struct Cli {
     std::optional<long long> maxTurnTokens;
     std::string skillManifest, skillSet;
     bool debug = false;
+    bool apiRequest = false;
     bool dev = false;
     bool exposeToolRoutes = false;
 };
@@ -371,6 +372,7 @@ void printUsage() {
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
+        "  --api-request             With --stdio, read one structured API request on stdin\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
@@ -563,6 +565,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
         else if (a == "--deny-gated") cli.denyGated = true;
         else if (a == "--accept-edits") cli.acceptEdits = true;
+        else if (a == "--api-request") cli.apiRequest = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude" || a == "--claude-model") {
             usageError(a + " isn't supported: gaiacpp has no Claude provider and runs models through "
@@ -717,6 +720,10 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.denyGated && cli.mode != Cli::Mode::Print) usageError("--deny-gated goes with -p");
     if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
         usageError("--accept-edits goes with --stdio or -p");
+    }
+    if (cli.apiRequest && (cli.mode != Cli::Mode::Stdio || !cli.historyFile.empty() ||
+                           cli.fullAccess || cli.acceptEdits || cli.skipPermissions)) {
+        usageError("--api-request needs --stdio without a history file or permission overrides");
     }
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
     return cli;
@@ -1584,6 +1591,7 @@ int runStdio(const Cli& cli) {
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
         so.acceptEdits = cli.acceptEdits;
         so.preApproveTools = cli.preApproveTools;
+        so.apiRequest = cli.apiRequest;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.

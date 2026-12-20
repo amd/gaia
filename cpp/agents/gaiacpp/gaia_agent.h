@@ -322,6 +322,9 @@ public:
     /// Change the session prompt between turns, respecting role and tool restrictions.
     void setSessionSkill(const std::string& name, bool enabled);
 
+    /// Append the API client's instructions without replacing the agent's own prompt.
+    void setCallerSystemPrompt(const std::string& text);
+
     /// Split a `/gaia-browser` turn into `{notes, rest}` when `/gaia-browser` appears as a command word.
     static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.

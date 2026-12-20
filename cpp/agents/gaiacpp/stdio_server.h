@@ -40,6 +40,7 @@ namespace gaia {
 class GaiaAgent;
 
 struct StdioOptions {
+    bool apiRequest = false;  // one isolated structured request, no terminal commands
     bool fullAccess = false;   // approval prompts off
     bool acceptEdits = false;  // file edits inside editRoots run without asking
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
@@ -136,6 +137,8 @@ private:
     /// Exactly one terminal event per query, whatever fails. `events`: a turn on
     /// the waiting events instead, or one status when none wait.
     void runQuery(const std::string& query, bool events = false);
+    json runApiRequest(const std::string& line);
+    bool apiRequestSeen_ = false;
     /// post_event: hand the agent the event and write one status, queued or refused.
     void postEvent(const json& message);
     /// Tell the host that events wait with no turn to take them; after the terminal event while a query runs.
