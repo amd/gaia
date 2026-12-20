@@ -1075,6 +1075,8 @@ TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
     filterDesktopObservation(args, result, false, false, ask);
     const auto& filtered = result.at("calendar");
     EXPECT_EQ(filtered.at("visible_pairs"), 5);
+    EXPECT_EQ(filtered.at("grid_stay_matches"), 6);
+    EXPECT_EQ(filtered.at("departure_window"), json::array({"Feb 6", "Feb 10"}));
     EXPECT_EQ(filtered.at("lowest_first").front(), "$111, Feb 6 to Feb 11");
     EXPECT_EQ(filtered.at("lowest_first").back(), "$209, Feb 10 to Feb 15");
     for (const auto& range : {"February 6th through 10th", "Feb 6 through February 10",
@@ -1107,6 +1109,31 @@ TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
             calendar.erase("unpriced_requested_departures");
         }
         EXPECT_EQ(result.at("calendar"), original) << mode;
+    }
+}
+
+TEST(ComputerUseAgentTest, ReadOnlyGridKeepsWindowStayAndWholeGridCountsDistinct) {
+    const std::string ask = "Read the current grid without clicking. Five-night prices leaving February 13 through February 17?";
+    const json grid = {{"nights", 5}, {"visible_pairs", 7}, {"grid_priced_pairs", 48},
+        {"departures", {"Feb 13", "Feb 14", "Feb 15", "Feb 16", "Feb 17", "Feb 18", "Feb 19"}},
+        {"lowest_first", {"$90, Feb 19 to Feb 24", "$112, Feb 14 to Feb 19", "$112, Feb 15 to Feb 20",
+                          "$120, Feb 18 to Feb 23", "$157, Feb 13 to Feb 18", "$157, Feb 17 to Feb 22",
+                          "$166, Feb 16 to Feb 21"}}};
+    for (const std::string app : {"app:managedchrome", "app:chrome", ""}) {
+        json args = {{"operation", "controls"}, {"query", "Scroll"}};
+        if (!app.empty()) args["app"] = app;
+        json page = {{"app", "app:managedchrome"}, {"calendar", grid}};
+        filterDesktopObservation(args, page, false, true, ask);
+        const auto& scoped = page.at("calendar");
+        EXPECT_EQ(scoped.at("visible_pairs"), 5);
+        EXPECT_EQ(scoped.at("grid_stay_matches"), 7);
+        EXPECT_EQ(scoped.at("grid_priced_pairs"), 48);
+        EXPECT_EQ(scoped.at("lowest_first")[0], "$112, Feb 14 to Feb 19");
+        EXPECT_EQ(scoped.at("lowest_first")[1], "$112, Feb 15 to Feb 20");
+        EXPECT_NE(page.at("reply").get<std::string>().find("Omit counts"), std::string::npos);
+        json other = {{"app", "app:chrome"}, {"calendar", grid}};
+        filterDesktopObservation(args, other, false, true, ask);
+        EXPECT_EQ(other.at("calendar"), grid);
     }
 }
 
@@ -1298,6 +1325,7 @@ TEST(ComputerUseAgentTest, CompareOnlyExplicitVerifiedDepartureDays) {
     auto grid = read(request, all);
     EXPECT_EQ(grid.at("lowest_first"), json::array({all[1], all[2], all[3]}));
     EXPECT_EQ(grid.at("visible_pairs"), 3);
+    EXPECT_EQ(grid.at("grid_matches_by_nights").at("4"), 2);
     EXPECT_EQ(grid.at("matches_by_nights").at("4"), 1);
     EXPECT_EQ(grid.at("lowest_by_length").at("4"), json::array({all[2]}));
     EXPECT_EQ(grid.at("lowest_by_length").at("5"), json::array({all[1]}));

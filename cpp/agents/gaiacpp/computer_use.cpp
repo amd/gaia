@@ -809,6 +809,7 @@ static void filterDepartureDays(json& grid, const std::string& request) {
         count = count.get<int>() + 1;
     }
     grid["departure_days"] = {a, b};
+    grid["grid_matches_by_nights"] = grid.at("matches_by_nights");
     grid["matches_by_nights"] = counts;
     grid["visible_pairs"] = rows.size();
     grid["lowest_first"] = std::move(rows);
@@ -944,7 +945,7 @@ std::string gridSearchDates(const std::string& request) {
 // traveler's window. Only reduce a complete, unambiguous comparison. Use the
 // worker's ordered week so month boundaries don't require guessing the year.
 static void filterDepartureWindow(json& grid, const std::string& request) {
-    if (request.size() > 512 || !grid.is_object() || !grid.contains("nights") ||
+    if (request.size() > 512 || !grid.is_object() || grid.contains("departure_window") || !grid.contains("nights") ||
         grid.at("nights") != requestedStayNights(request) || !grid.contains("departures") ||
         !grid.at("departures").is_array() || grid.at("departures").size() != 7 ||
         !grid.contains("lowest_first") || !grid.at("lowest_first").is_array() ||
@@ -996,16 +997,24 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
                              "The overall cheapest trip is unknown.";
         return;
     }
+    // Keep the worker's duration count separate from the smaller date
+    // window. grid_priced_pairs includes trips of every duration.
+    grid["grid_stay_matches"] = grid.at("visible_pairs");
+    grid["departure_window"] = {days[first], days[last]};
     grid["visible_pairs"] = rows.size();
     grid["lowest_first"] = std::move(rows);
-    grid["comparison"] = "These fares match both the requested departure window and stay length. Use only these rows.";
+    grid["comparison"] = "Only requested departures are listed. visible_pairs counts this window only. "
+                         "grid_stay_matches counts verified stays of this length across the grid.";
 }
 
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;
-    if (args.value("app", "") == "app:managedchrome" && result.contains("calendar") &&
-        !result.contains("error") && !result.contains("observation_error"))
+    // Chrome aliases and implicit reads can resolve to the managed window.
+    // Prefer the worker's actual window when supplied.
+    if (result.contains("calendar") && (result.contains("app") ? result.at("app") == "app:managedchrome"
+                                                             : args.value("app", "") == "app:managedchrome") &&
+        !result.contains("not_granted") && !result.contains("error") && !result.contains("observation_error"))
         filterDepartureWindow(result.at("calendar"), request);
     // The listing is already visible. A conditional request to compare listings
     // need not reopen a calendar which may still be waiting for prices.
@@ -1111,9 +1120,11 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
         if (grid.contains("nights") && grid.contains("visible_pairs") &&
             grid.contains("lowest_first") && grid.at("lowest_first").is_array() &&
             grid.at("visible_pairs") == grid.at("lowest_first").size()) {
-            result["reply"] = "Use only this live list. visible_pairs counts priced trips of the requested length. "
-                              "Apply any extra constraints. For a cheapest-trip request give the matching dates, all "
-                              "ties and the number checked. Mention incomplete coverage. Do not recap earlier observations.";
+            result["reply"] = grid.contains("departure_window")
+                ? "Report requested dates and prices from lowest_first. Include ties. Omit counts unless asked. "
+                  "Do not extrapolate from this departure window to the whole grid."
+                : "Use only this live list. visible_pairs counts verified stays of this length before any further "
+                  "constraints. Include ties and missing coverage. Give counts only if asked.";
         }
         if (grid.contains("matches_by_nights") && grid.contains("lowest_first") &&
             grid.at("lowest_first").is_array() && !grid.at("lowest_first").empty()) {
