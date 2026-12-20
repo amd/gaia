@@ -3,7 +3,7 @@
 
 ## Native tools
 
-The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **120** tools across configurations. **72** may request approval. The available set depends on the platform, model, permissions and integrations.
+The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **125** tools across configurations. **75** may request approval. The available set depends on the platform, model, permissions and integrations.
 
 Inspect the tools enabled in a fresh session with a local build.
 
@@ -13,17 +13,42 @@ python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /p
 
 The comparison below uses the full catalog. Shared names do not prove equivalent behavior. A missing name may reflect a renamed or combined tool.
 
-### Shared names (80)
+### Shared names (81)
 
-`add_watch_directory`, `analyze_data_file`, `analyze_image`, `analyze_transcript`, `app_help`, `bookmark`, `browser_back`, `browser_click`, `browser_find`, `browser_login`, `browser_open`, `browser_sessions`, `browser_snapshot`, `browser_type`, `browser_upload`, `capture_skill`, `check_cli_setup`, `check_mailbox_access`, `clear_code_index`, `create_table`, `dictate_document`, `download_file`, `drop_table`, `export_transcript`, `forget`, `forget_everything`, `generate_image`, `generate_music`, `generate_sound_effect`, `get_generation_history`, `get_index_status`, `get_shell_state`, `get_system_info`, `get_thread`, `index_codebase`, `index_document`, `insert_data`, `install_cli`, `install_skill`, `list_audio_generation_models`, `list_connected_mailboxes`, `list_files`, `list_inbox`, `list_indexed_documents`, `list_mail_folders`, `list_sd_models`, `list_skills`, `list_tables`, `list_waiting_on_you`, `list_windows`, `load_skill`, `notify_desktop`, `open_url`, `query_data`, `query_documents`, `read_clipboard`, `read_email`, `read_tool_output`, `recall`, `refine_transcript`, `remember`, `remove_skill`, `request_user_input`, `reset_shell_session`, `search_email`, `search_past_conversations`, `search_skill_hub`, `search_tools`, `set_loop_state`, `sign_in_cli`, `skill_status`, `sleep`, `take_screenshot`, `text_to_speech`, `transcribe_media`, `unload_skill`, `update_memory`, `update_plan`, `wait_for_condition`, `write_clipboard`
+`add_watch_directory`, `analyze_data_file`, `analyze_image`, `analyze_transcript`, `app_help`, `bookmark`, `browser_back`, `browser_click`, `browser_find`, `browser_login`, `browser_open`, `browser_sessions`, `browser_snapshot`, `browser_type`, `browser_upload`, `capture_skill`, `check_cli_setup`, `check_mailbox_access`, `clear_code_index`, `create_table`, `dictate_document`, `download_file`, `drop_table`, `export_transcript`, `forget`, `forget_everything`, `generate_image`, `generate_music`, `generate_sound_effect`, `get_generation_history`, `get_index_status`, `get_shell_state`, `get_system_info`, `get_thread`, `index_codebase`, `index_document`, `insert_data`, `install_cli`, `install_skill`, `list_audio_generation_models`, `list_connected_mailboxes`, `list_files`, `list_inbox`, `list_indexed_documents`, `list_mail_folders`, `list_sd_models`, `list_skills`, `list_tables`, `list_waiting_on_you`, `list_windows`, `load_skill`, `notify_desktop`, `open_url`, `query_data`, `query_documents`, `read_clipboard`, `read_email`, `read_tool_output`, `recall`, `refine_transcript`, `remember`, `remember_skill_lesson`, `remove_skill`, `request_user_input`, `reset_shell_session`, `search_email`, `search_past_conversations`, `search_skill_hub`, `search_tools`, `set_loop_state`, `sign_in_cli`, `skill_status`, `sleep`, `take_screenshot`, `text_to_speech`, `transcribe_media`, `unload_skill`, `update_memory`, `update_plan`, `wait_for_condition`, `write_clipboard`
 
-### Python reference only (29)
+### Python reference only (28)
 
-`answer_question_about_image`, `browse_directory`, `dump_document`, `edit_file`, `evaluate_retrieval`, `execute_python_file`, `fetch_page`, `fetch_webpage`, `file_info`, `find_files`, `get_file_info`, `index_directory`, `list_recent_files`, `query_specific_file`, `rag_status`, `read_file`, `remember_skill_lesson`, `run_python`, `run_shell_command`, `search_code_index`, `search_directory`, `search_documentation`, `search_file`, `search_file_content`, `search_indexed_chunks`, `search_web`, `summarize_document`, `tree`, `write_file`
+`answer_question_about_image`, `browse_directory`, `dump_document`, `edit_file`, `evaluate_retrieval`, `execute_python_file`, `fetch_page`, `fetch_webpage`, `file_info`, `find_files`, `get_file_info`, `index_directory`, `list_recent_files`, `query_specific_file`, `rag_status`, `read_file`, `run_python`, `run_shell_command`, `search_code_index`, `search_directory`, `search_documentation`, `search_file`, `search_file_content`, `search_indexed_chunks`, `search_web`, `summarize_document`, `tree`, `write_file`
 
-### Native catalog only (40)
+### Native catalog only (44)
 
-`append_engineering_context`, `approve_engineering_code`, `bash_execute`, `browser_batch`, `browser_browse`, `browser_scroll`, `browser_tabs`, `browser_wait_for_login`, `call_tool`, `create_automation`, `delegate_task`, `edit_automation`, `engineering_status`, `env_inspect`, `file_edit`, `file_read`, `file_search`, `file_write`, `gaia_fix_status`, `get_mcp_prompt`, `git_diff`, `git_log`, `git_show`, `git_status`, `list_automations`, `list_mcp_prompts`, `list_mcp_resources`, `open_engineering_app`, `pause_automation`, `read_mcp_resource`, `remove_automation`, `resume_automation`, `revoke_engineering_context`, `run_skill_tool`, `search_code`, `share_engineering_context`, `start_gaia_fix`, `transcribe_audio`, `web_fetch`, `web_search`
+`append_engineering_context`, `approve_engineering_code`, `bash_execute`, `browser_batch`, `browser_browse`, `browser_scroll`, `browser_tabs`, `browser_wait_for_login`, `call_tool`, `create_automation`, `delegate_task`, `dismiss_skill_suggestion`, `edit_automation`, `engineering_status`, `env_inspect`, `file_edit`, `file_read`, `file_search`, `file_write`, `gaia_fix_status`, `get_mcp_prompt`, `git_diff`, `git_log`, `git_show`, `git_status`, `list_automations`, `list_mcp_prompts`, `list_mcp_resources`, `list_skill_suggestions`, `open_engineering_app`, `pause_automation`, `read_mcp_resource`, `remove_automation`, `resume_automation`, `review_skill_suggestion`, `revoke_engineering_context`, `run_skill_tool`, `search_code`, `share_engineering_context`, `start_gaia_fix`, `transcribe_audio`, `undo_skill_changes`, `web_fetch`, `web_search`
+
+### Migrating historical tool calls
+
+These are workflow suggestions. Inspect the live parameter schemas before porting scripts.
+
+| Historical name | Native entry point | Behavior and limits |
+|---|---|---|
+| `read_file` | `file_read` | Read the file before editing it. |
+| `edit_file` | `file_edit` | Use old_string and new_string for the replacement. |
+| `write_file` | `file_write` | Check destination permissions and replacement behavior. |
+| `file_info`, `get_file_info` | `file_read` | Set metadata. Large text files are sampled. |
+| `browse_directory`, `tree` | `list_files` | Use tree for recursion. The tree skips links and stops at 4,096 entries. |
+| `find_files`, `search_directory`, `search_file`, `search_file_content`, `list_recent_files` | `file_search` | Choose filename or content search. Use recent_days for recency. |
+| `execute_python_file`, `run_python`, `run_shell_command` | `bash_execute` | Shell approval applies. Python requires an interpreter on the host. |
+| `search_code_index` | `search_code` | Index the project first. |
+| `search_web` | `web_search` | Check the configured search provider. |
+| `fetch_page`, `fetch_webpage` | `web_fetch` | Use for page text. Binary downloads have a separate approval. |
+| `answer_question_about_image` | `analyze_image` | Requires a vision-capable model. |
+| `index_directory` | `index_document` | Pass a directory path. Recursion defaults to on. |
+| `query_specific_file`, `search_indexed_chunks` | `query_documents` | Use exact_file to restrict results or literal for phrase matching. |
+| `evaluate_retrieval` | `query_documents` | Set evaluate for keyword coverage. This does not check answer accuracy. |
+| `rag_status` | `list_indexed_documents` | Inspect files, chunk counts, watched folders and retrieval mode. |
+| `dump_document` | `file_write` | Use from_document and a separate text or Markdown destination. Requires approval. |
+| `summarize_document` | `query_documents` | Partial. A model can summarize selected passages. No automatic section-by-section synthesis. |
+| `search_documentation` | `web_search`, `web_fetch` | Partial. Search published docs or configure a documentation MCP server. No automatic Context7 installation. |
 
 ## Historical Python baseline
 

@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <fstream>
+#include <set>
 #include <thread>
 
 #include "../agents/gaiacpp/cli_setup.h"
@@ -1026,9 +1028,17 @@ TEST(SkillLearningTools, TheyExistOnlyWhenLearningIsOn) {
                                             "review_skill_suggestion", "dismiss_skill_suggestion", "undo_skill_changes"};
     GaiaAgent off(fullTier(mock), home.options());
     GaiaAgent on(fullTier(mock), learningOn(home));
+    std::ifstream in(fs::path(GAIA_REPO_FIXTURES_DIR) / "gaiacpp_tools.json");
+    ASSERT_TRUE(in);
+    const auto catalog = json::parse(in);
+    const auto tools = catalog.at("tools").get<std::set<std::string>>();
+    const auto gated = catalog.at("gated").get<std::set<std::string>>();
     for (const auto& name : names) {
+        const auto* info = on.tools().findTool(name);
+        ASSERT_NE(info, nullptr) << name;
+        EXPECT_TRUE(tools.count(name)) << name;
+        EXPECT_EQ(gated.count(name) != 0, info->policy == ToolPolicy::CONFIRM) << name;
         EXPECT_FALSE(off.tools().hasTool(name)) << name;
-        EXPECT_TRUE(on.tools().hasTool(name)) << name;
         EXPECT_EQ(off.systemPrompt().find(name), std::string::npos) << name;
     }
 }

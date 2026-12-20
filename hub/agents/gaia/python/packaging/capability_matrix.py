@@ -538,6 +538,86 @@ def derive_matrix(repo_root: Path | None = None) -> CapabilityMatrix:
 # ---------------------------------------------------------------------------
 
 
+# Reviewed routes for names absent from the full catalog. These describe
+# workflows, not aliases. A fresh session may expose fewer tools.
+MIGRATION_ROUTES = (
+    ("read_file", "file_read", "Read the file before editing it."),
+    ("edit_file", "file_edit", "Use old_string and new_string for the replacement."),
+    (
+        "write_file",
+        "file_write",
+        "Check destination permissions and replacement behavior.",
+    ),
+    (
+        "file_info get_file_info",
+        "file_read",
+        "Set metadata. Large text files are sampled.",
+    ),
+    (
+        "browse_directory tree",
+        "list_files",
+        "Use tree for recursion. The tree skips links and stops at 4,096 entries.",
+    ),
+    (
+        "find_files search_directory search_file search_file_content list_recent_files",
+        "file_search",
+        "Choose filename or content search. Use recent_days for recency.",
+    ),
+    (
+        "execute_python_file run_python run_shell_command",
+        "bash_execute",
+        "Shell approval applies. Python requires an interpreter on the host.",
+    ),
+    ("search_code_index", "search_code", "Index the project first."),
+    ("search_web", "web_search", "Check the configured search provider."),
+    (
+        "fetch_page fetch_webpage",
+        "web_fetch",
+        "Use for page text. Binary downloads have a separate approval.",
+    ),
+    (
+        "answer_question_about_image",
+        "analyze_image",
+        "Requires a vision-capable model.",
+    ),
+    (
+        "index_directory",
+        "index_document",
+        "Pass a directory path. Recursion defaults to on.",
+    ),
+    (
+        "query_specific_file search_indexed_chunks",
+        "query_documents",
+        "Use exact_file to restrict results or literal for phrase matching.",
+    ),
+    (
+        "evaluate_retrieval",
+        "query_documents",
+        "Set evaluate for keyword coverage. This does not check answer accuracy.",
+    ),
+    (
+        "rag_status",
+        "list_indexed_documents",
+        "Inspect files, chunk counts, watched folders and retrieval mode.",
+    ),
+    (
+        "dump_document",
+        "file_write",
+        "Use from_document and a separate text or Markdown destination. Requires approval.",
+    ),
+    (
+        "summarize_document",
+        "query_documents",
+        "Partial. A model can summarize selected passages. No automatic section-by-section synthesis.",
+    ),
+    (
+        "search_documentation",
+        "web_search web_fetch",
+        "Partial. Search published docs or configure a documentation MCP server. No automatic Context7 installation.",
+    ),
+)
+
+
 def render_markdown(matrix: CapabilityMatrix) -> str:
     lines: List[str] = []
     lines.append(
@@ -580,6 +660,21 @@ def render_markdown(matrix: CapabilityMatrix) -> str:
         lines.append("")
         lines.append(", ".join(f"`{name}`" for name in names))
         lines.append("")
+    lines.extend(
+        [
+            "### Migrating historical tool calls",
+            "",
+            "These are workflow suggestions. Inspect the live parameter schemas before porting scripts.",
+            "",
+            "| Historical name | Native entry point | Behavior and limits |",
+            "|---|---|---|",
+        ]
+    )
+    for previous, current, note in MIGRATION_ROUTES:
+        old_names = ", ".join(f"`{name}`" for name in previous.split())
+        new_names = ", ".join(f"`{name}`" for name in current.split())
+        lines.append(f"| {old_names} | {new_names} | {note} |")
+    lines.append("")
     lines.append("## Historical Python baseline")
     lines.append("")
     lines.append(

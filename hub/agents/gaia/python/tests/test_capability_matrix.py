@@ -25,6 +25,7 @@ binary), so the module is loaded by file path, exactly like
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -344,3 +345,15 @@ def test_matrix_distinguishes_native_catalog_from_reference(matrix):
     assert "`file_read`" in native.split("### Native catalog only")[1]
     assert "`read_file`" in native.split("### Python reference only")[1]
     assert "**tools_count**" in baseline
+
+
+def test_migration_routes_cover_each_retired_name_once():
+    fixture = capability_matrix._REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    catalog = json.loads(fixture.read_text(encoding="utf-8"))["tools"]
+    historical = capability_matrix.compare_native_tools(catalog)["historical_only"]
+    mapped = []
+    for previous, current, note in capability_matrix.MIGRATION_ROUTES:
+        mapped.extend(previous.split())
+        assert current.split() and set(current.split()) <= set(catalog)
+        assert note.strip()
+    assert sorted(mapped) == historical
