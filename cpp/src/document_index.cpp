@@ -2318,6 +2318,12 @@ DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
 
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
+    registerTools(registry, std::move(checkPath), 0);
+}
+
+void DocumentIndex::registerTools(ToolRegistry& registry,
+                                  std::function<std::string(const std::string&)> checkPath,
+                                  size_t maxChunks) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"
                                               : "keyword only (no embedding model configured)";
 
@@ -2412,7 +2418,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     // usual byte cutoff. Use the wider limit and keep normal paging beyond it.
     query.wideResult = true;
     query.usesWorkingFolder = false;
-    query.callback = [this, mode](const json& args) -> json {
+    query.callback = [this, mode, maxChunks](const json& args) -> json {
         if (files().empty()) {
             // A document taken off the chat lands here too: never steer the model back to it.
             return {{"status", "error"},
@@ -2422,7 +2428,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                      "document that isn't attached, tell them it isn't attached and that they can "
                      "attach it; don't look for a copy on disk."}};
         }
-        const size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
+        size_t k = static_cast<size_t>(std::clamp<long long>(args.value("top_k", 5LL), 1, 20));
+        if (maxChunks) k = std::min(k, maxChunks);
         std::vector<DocumentHit> hits;
         try {
             const bool exact = args.contains("exact_file");
@@ -2452,6 +2459,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 return response;
             }
             hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true);
+            // Automatic coverage can include every passage in a collection of short files.
+            if (maxChunks && hits.size() > maxChunks) hits.resize(maxChunks);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }

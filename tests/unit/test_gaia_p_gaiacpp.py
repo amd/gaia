@@ -607,6 +607,10 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
                 "a",
                 "b",
                 "--no-lemonade-check",
+                "--chunk-size",
+                "60",
+                "--max-chunks",
+                "3",
                 "--query=--option",
             ],
         )
@@ -621,6 +625,10 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
             "a",
             "--allow-dir",
             "b",
+            "--chunk-size",
+            "60",
+            "--max-chunks",
+            "3",
             "-p",
             "--deny-gated",
             "--",
@@ -648,6 +656,13 @@ def test_retired_alias_runs_native_chat(monkeypatch, gaiacpp, started, agent):
         == 0
     )
     assert started == [[str(gaiacpp), "--model", "m", "--resume", "a"]]
+
+
+@pytest.mark.parametrize("flag", ["--chunk-size", "--max-chunks"])
+def test_chat_rejects_invalid_passage_limits(monkeypatch, gaiacpp, started, flag):
+    for args in ([flag, "0"], [flag, "-1"], [flag, "10", "--ui"]):
+        assert _main(monkeypatch, ["chat", *args]) == 2
+    assert not started
 
 
 def test_chat_rejects_unsupported_options(monkeypatch, gaiacpp, started, capsys):

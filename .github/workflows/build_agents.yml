@@ -55,6 +55,10 @@ on:
       - 'installer/headless/fake_model_server.py'
       - 'src/gaia/ui/local_models.py'
       - 'tests/unit/test_gaiacpp_ci_coverage.py'
+      - 'tests/unit/test_gaia_p_gaiacpp.py'
+      - 'tests/unit/test_gaia_chat_relay.py'
+      - 'tests/unit/conftest.py'
+      - 'tests/unit/real_home_guard.py'
       - 'src/gaia/browser_service.py'
       - 'src/gaia/data_service.py'
       - 'src/gaia/mail_service.py'
@@ -74,6 +78,8 @@ on:
       - 'src/gaia/messaging/**'
       - 'src/gaia/daemon/**'
       - 'src/gaia/cli.py'
+      - 'src/gaia/llm/__init__.py'
+      - 'src/gaia/llm/lemonade_client.py'
       - 'src/gaia/config.py'
       - 'src/gaia/developer_mode.py'
       - 'src/gaia/filesystem/index.py'
@@ -316,6 +322,10 @@ jobs:
           python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio
           # Exercise the same native build directly and via the source Python launcher.
           uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
+          # Keep the unit suite's process-wide fixtures out of the native journeys.
+          python -m pytest \
+            tests/unit/test_gaia_chat_relay.py \
+            tests/unit/test_gaia_p_gaiacpp.py -q --timeout=300
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
             tests/integration/test_messaging_bridge_gaiacpp.py \

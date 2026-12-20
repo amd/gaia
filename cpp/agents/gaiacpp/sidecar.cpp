@@ -1064,6 +1064,8 @@ private:
         o.stepList = true;
         o.memory = !opts_.noMemory;
         o.documents = !opts_.noDocuments;
+        o.chunkSize = opts_.chunkSize;
+        o.maxChunks = opts_.maxChunks;
         o.embeddingModel = server.embeddingModel;
         o.documentsOff = opts_.noDocuments;
         o.desktop = !s.temporary;

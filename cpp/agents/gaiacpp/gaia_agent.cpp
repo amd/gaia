@@ -109,7 +109,8 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
-        docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{},
+        const ChunkingConfig passages{options_.chunkSize, options_.chunkSize / 5};
+        docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, passages,
                                                 !options_.unattended && !options_.documentsOff);
         // Code gets its own index so a document question never ranks source files.
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
@@ -972,7 +973,8 @@ void GaiaAgent::registerTools() {
     if (docs_) {
         docs_->registerTools(toolRegistry(), ws ? std::function<std::string(const std::string&)>(
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
-                                                : std::function<std::string(const std::string&)>());
+                                                : std::function<std::string(const std::string&)>(),
+                             options_.maxChunks);
     }
     if (docs_ && !options_.unattended && !options_.documentsOff) {
         const auto check = [this](const std::string& file) {

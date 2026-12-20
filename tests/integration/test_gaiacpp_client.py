@@ -1104,6 +1104,49 @@ def test_native_watch_refreshes_after_startup(pc):
     assert "Expired offer" not in turn.answer, turn.answer
 
 
+@pytest.mark.parametrize("flag", ["--chunk-size", "--max-chunks"])
+def test_native_passage_limits_reject_zero(pc, flag):
+    work, common = pc
+    result = subprocess.run(
+        [common["binary"], "--stdio", flag, "0", *common["args"]],
+        input="",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env=dict(os.environ, **common["env"]),
+        cwd=work,
+    )
+    assert result.returncode != 0
+    assert f"{flag} needs a whole number above 0" in result.stderr
+
+
+@pytest.mark.parametrize("size,limit,expected", [(500, 2, 1), (50, 2, 2), (50, 3, 3)])
+def test_native_passage_limits_through_gaiapy(pc, size, limit, expected):
+    import gaiapy
+
+    work, common = pc
+    report = work / "report.txt"
+    report.write_text("Quarterly revenue was USD 1200. " * 40)
+    with gaiapy.GaiaAgent(
+        model_id=MODEL,
+        working_directory=work,
+        binary=common["binary"],
+        env=common["env"],
+        enable_memory=False,
+        enable_web=False,
+        enable_skills=False,
+        rag_documents=[report],
+        chunk_size=size,
+        max_chunks=limit,
+        on_confirmation=lambda _: "allow",
+    ) as agent:
+        reply = agent.process_query(
+            "compare all regional reports", timeout=60, trace=True
+        )
+    results = [e["data"] for e in reply["trace"] if e["type"] == "tool_result"]
+    assert len(results[0]["results"]) == expected, results
+
+
 @pytest.mark.parametrize("hybrid", [False, True])
 def test_native_query_reaches_all_eight_short_reports(pc, hybrid):
     work, common = pc

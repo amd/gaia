@@ -1604,13 +1604,15 @@ def build_parser():
         "--watch", "-w", nargs="+", help="Folders to refresh before each turn"
     )
     chat_parser.add_argument(
-        "--chunk-size", type=int, default=500, help="Document chunk size (default: 500)"
+        "--chunk-size",
+        type=_positive_int,
+        default=500,
+        help="Target estimated tokens per document passage (default: 500)",
     )
     chat_parser.add_argument(
         "--max-chunks",
-        type=int,
-        default=3,
-        help="Maximum chunks to retrieve (default: 3)",
+        type=_positive_int,
+        help="Cap document passages returned per query (default: automatic)",
     )
     chat_parser.add_argument(
         "--allowed-paths",
@@ -5338,6 +5340,10 @@ def main(argv=None):
 
     # Handle chat --ui: launch Agent UI server (backward compat)
     if args.action == "chat" and getattr(args, "ui", False):
+        if args.chunk_size != 500 or args.max_chunks is not None:
+            parser.error(
+                "--chunk-size and --max-chunks apply to terminal chat only. Drop --ui."
+            )
         if args.chat_resume:
             parser.error("--resume applies to terminal chat only. Drop --ui.")
         if getattr(args, "no_learned_skills", False):

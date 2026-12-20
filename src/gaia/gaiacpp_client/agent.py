@@ -52,6 +52,9 @@ class GaiaAgentConfig:
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None
     on_question: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None
 
+    chunk_size: Optional[int] = None
+    max_chunks: Optional[int] = None
+
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
         args = []
@@ -73,6 +76,8 @@ class GaiaAgentConfig:
             ("--transcribe-model", self.transcribe_model),
             ("--image-model", self.image_model),
             ("--embedding-model", self.embedding_model),
+            ("--chunk-size", self.chunk_size),
+            ("--max-chunks", self.max_chunks),
             ("--mcp-config", self.mcp_config),
             ("--max-helpers", self.max_helpers),
             ("--skill-manifest", self.skill_manifest),

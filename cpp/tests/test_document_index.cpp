@@ -517,6 +517,25 @@ TEST(DocumentIndexTest, EightShortReportsFitWithoutOverridingAnExplicitLimit) {
     EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 5u);
 }
 
+TEST(DocumentIndexTest, HostPassageLimitAppliesToAutomaticExplicitAndLiteralQueries) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg, {}, 2);
+    for (int i = 0; i < 4; ++i) idx.indexFile(d.write(std::to_string(i) + ".txt", "revenue"));
+    json args = {{"query", "revenue"}};
+    EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 2u);
+    for (bool literal : {false, true}) {
+        args["literal"] = literal;
+        args["top_k"] = 20;
+        const auto result = reg.executeTool("query_documents", args);
+        EXPECT_EQ(result["results"].size(), 2u);
+        if (literal) EXPECT_EQ(result["count"], 4);
+        args["top_k"] = 1;
+        EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 1u);
+    }
+}
+
 TEST(DocumentIndexTest, AutomaticBudgetGrowsWithTheSelectedFileAndExplicitLimitsStillWin) {
     TempDir d;
     DocumentIndex idx({}, "", ChunkingConfig{80, 0});

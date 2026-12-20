@@ -39,6 +39,8 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--feature-tier": True,
     "--image-model": True,
     "--index": True,
+    "--chunk-size": True,
+    "--max-chunks": True,
     "--watch": True,
     "--max-helpers": True,
     "--max-tokens": True,
@@ -67,6 +69,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
 GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
+    "--stdio-questions": "requires an interactive --stdio client",
     "--api-request": "structured input for --stdio only",
     "--dev": "goes with --stdio",
     "--workspace": "goes with --stdio",
@@ -537,8 +540,6 @@ _PYTHON_CHAT_FLAGS: Dict[str, str] = {
     "show_stats": "--stats",
     "show_prompts": "--show-prompts",
     "trace": "--trace",
-    "chunk_size": "--chunk-size",
-    "max_chunks": "--max-chunks",
     "max_indexed_files": "--max-indexed-files",
     "max_total_chunks": "--max-total-chunks",
     "mcp_tool_limit": "--mcp-tool-limit",
@@ -580,6 +581,10 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     ):
         for path in paths or []:
             argv += [flag, path]
+    if args.chunk_size != 500:
+        argv += ["--chunk-size", str(args.chunk_size)]
+    if args.max_chunks is not None:
+        argv += ["--max-chunks", str(args.max_chunks)]
     if args.max_steps is not None:
         argv += ["--max-steps", str(args.max_steps)]
     if args.no_learned_skills:

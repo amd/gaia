@@ -203,12 +203,14 @@ def test_binary_summary_waits_for_draft_contracts_when_packaging_is_skipped():
     assert script.index("exit 1", gate) < script.index("exit 0", skipped)
 
 
-def test_native_contract_inputs_trigger_the_suite_and_run_all_six_modules():
+def test_native_contract_inputs_trigger_the_suite_and_run_all_modules():
     job = _job("build_agents.yml", "build")
     step = job["steps"][_running(job, CONTRACT_SUITE)]
     suites = {
         CONTRACT_SUITE,
         WHEEL_JOURNEY,
+        "tests/unit/test_gaia_p_gaiacpp.py",
+        "tests/unit/test_gaia_chat_relay.py",
         "tests/integration/test_gaiacpp_client.py",
         "tests/integration/test_messaging_bridge_gaiacpp.py",
         "tests/integration/test_gaia_p_other_model_server.py",
@@ -232,6 +234,8 @@ def test_native_contract_inputs_trigger_the_suite_and_run_all_six_modules():
             "src/gaia/workspace_command.py",
             "src/gaia/eval/retrieval/**",
             "src/gaia/agents/tools/rag_tools.py",
+            "src/gaia/llm/lemonade_client.py",
+            "src/gaia/harness_cli.py",
         } <= paths
         services = (REPO_ROOT / "src/gaia").glob("*_service.py")
         assert {p.relative_to(REPO_ROOT).as_posix() for p in services} <= paths

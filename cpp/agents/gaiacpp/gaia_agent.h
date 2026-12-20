@@ -66,6 +66,8 @@ public:
         bool uncheckedNeedsFullAccess = false;
         bool documents = true;       // index_document / query_documents
         bool documentsOff = false;   // the user switched document search off: calls and the prompt say so
+        size_t chunkSize = 500;
+        size_t maxChunks = 0;  // No additional ceiling on document retrieval.
         std::string embeddingModel;  // empty = keyword-only retrieval
         bool memory = true;          // remember / recall across sessions
         std::string memoryPath;      // empty = MemoryStore::defaultPath()

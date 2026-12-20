@@ -1132,6 +1132,8 @@ The previous Python chat flags for chunk sizes and limits, MCP tool limits, trac
 | `--resume` | string | - | Continue a session ID from `/history` or a JSON print result. |
 | `--index, -i` | path(s) | - | Index documents or folders before the first turn. |
 | `--watch, -w` | path(s) | - | Refresh documents in these folders before each turn. |
+| `--chunk-size` | integer | 500 | Target estimated tokens per document passage. Adjacent passages overlap by about 20%. Terminal chat only. |
+| `--max-chunks` | integer | automatic | Upper bound on passages returned by each document query, including literal matches. Terminal chat only. |
 | `--device` | `gpu`\|`npu` | gpu | Inference device. `gpu` runs this PC's chat model (`default_model`), `npu` its NPU build (Ryzen AI). `cpu` is untested and refused unless `llamacpp_backend` is `cpu` (set behind `experimental_backends`). Exits 1 when `npu` is asked for on a PC without an NPU |
 | `--allowed-paths` | path(s) | - | Allow these directories in addition to the working directory. Use this for documents outside the working folder. |
 | `--no-learned-skills` | flag | false | Run with no learned skill changes applied. Skills compose exactly as authored, so the prompt is byte-identical to a build with no overlay. Not supported with `--ui` |

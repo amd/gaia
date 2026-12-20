@@ -157,6 +157,8 @@ struct Cli {
     std::string featureTier;
     std::string cwd;
     std::string mcpConfig;
+    size_t chunkSize = 500;
+    size_t maxChunks = 0;  // No additional ceiling on document retrieval.
     std::string embeddingModel;
     std::string visionModel;
     std::string transcribeModel;
@@ -347,6 +349,8 @@ void printUsage() {
         "                            server or skill adds later, is withheld; a tool both lists\n"
         "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
         "                            the settings file, it narrows that list\n"
+        "  --chunk-size N            Target estimated tokens per document passage (default 500)\n"
+        "  --max-chunks N            Cap returned document passages per query (default automatic)\n"
         "  --index PATH              Index a document or folder before chatting (repeatable)\n"
         "  --watch DIR               Refresh this folder before each turn (repeatable)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
@@ -663,6 +667,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
+        else if (a == "--chunk-size") cli.chunkSize = toPositiveInt(a, need(i, a));
+        else if (a == "--max-chunks") cli.maxChunks = toPositiveInt(a, need(i, a));
         else if (a == "--index") cli.indexPaths.push_back(need(i, a));
         else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
@@ -1473,6 +1479,8 @@ std::string readAll(std::istream& in) {
 // The working directory first (relative paths resolve there), then --allow-dir.
 gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
     gaia::GaiaAgent::Options o;
+    o.chunkSize = cli.chunkSize;
+    o.maxChunks = cli.maxChunks;
     o.embeddingModel = settings.embeddingModel;
     o.imageTools = !cli.noMedia;
     o.audioGeneration = !cli.noMedia;
@@ -2468,6 +2476,8 @@ int main(int argc, char** argv) {
             if (const std::string idle = gaia::detail::trim(startupEnv()[gaia::Setting::McpIdleSeconds]); !idle.empty()) {
                 so.mcpIdleSeconds = toPositiveInt("GAIA_MCP_IDLE_SECONDS", idle);
             }
+            so.chunkSize = cli.chunkSize;
+            so.maxChunks = cli.maxChunks;
             so.noDocuments = cli.noDocuments;
             if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;
             so.noVision = cli.noVision;

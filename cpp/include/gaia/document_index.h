@@ -142,6 +142,9 @@ public:
     /// index_document also refuses a credential file, as file_read does.
     void registerTools(ToolRegistry& registry,
                        std::function<std::string(const std::string&)> checkPath = {});
+    /// Bound query_documents results even when the model requests more. Zero keeps automatic coverage.
+    void registerTools(ToolRegistry& registry, std::function<std::string(const std::string&)> checkPath,
+                       size_t maxChunks);
 
 private:
     struct Term {

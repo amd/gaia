@@ -36,12 +36,30 @@ def test_the_repl_keeps_one_session_across_turns(calls, tmp_path):
     assert calls == [[str(tmp_path / "gaiacpp")]]
 
 
-@pytest.mark.parametrize(
-    "key, flag", [("use_claude", "--use-claude"), ("trace", "--trace")]
-)
-def test_unsupported_options_are_refused(calls, capsys, key, flag):
+def test_claude_query_uses_the_native_provider(calls, tmp_path):
+    assert (
+        cli._run_flagship_chat(
+            {"query": "hi", "use_claude": True, "claude_model": "test-model"}
+        )
+        == 0
+    )
+    assert calls == [
+        [
+            str(tmp_path / "gaiacpp"),
+            "--use-claude",
+            "--claude-model",
+            "test-model",
+            "-p",
+            "--deny-gated",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+def test_unsupported_options_are_refused(calls, capsys):
     with pytest.raises(SystemExit) as exc:
-        cli._run_flagship_chat({"query": "hi", key: True})
+        cli._run_flagship_chat({"query": "hi", "trace": True})
     assert exc.value.code == 2
-    assert flag in capsys.readouterr().err
+    assert "--trace" in capsys.readouterr().err
     assert calls == []
