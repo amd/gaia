@@ -707,7 +707,7 @@ def test_relayed_turn_streams_and_persists_the_audio_card(gaia_dir, monkeypatch)
         api_version = "2.12"
 
         def proxy(self):
-            return SimpleNamespace(init=lambda: (200, {}))
+            return SimpleNamespace(init=lambda: (200, {}), capabilities=lambda: {})
 
     async def _noop(**kwargs):
         return None

@@ -37,6 +37,9 @@ class _Proxy:
         #: Extra fields the sidecar puts on its ``final``.
         self.final = {}
 
+    def capabilities(self):
+        return {}
+
     def init(self):
         return 200, {}
 

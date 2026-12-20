@@ -97,7 +97,7 @@ def test_a_new_install_on_a_large_pc_runs_everything(client):
     assert body["chat_model"] is None and body["image_reading_available"] is False
     assert body["overrides"] == {} and body["saved_mb"] == 0
     assert body["part_ids"] == list(hm.PARTS)
-    assert body["harness"] == "gaiapy"
+    assert body["harness"] == "gaiacpp"
     assert body["mode_saved_mb"]["light"] > body["mode_saved_mb"]["balanced"] > 0
 
 

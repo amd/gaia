@@ -102,9 +102,10 @@ def test_the_window_sized_for_this_pc_is_sent_to_gaiacpp(monkeypatch, sized):
     assert DEFAULT_MODEL_NAME in sized
 
 
-def test_the_python_agent_is_sent_none_because_it_sizes_its_own_loads(monkeypatch):
+def test_default_agent_gets_the_native_context_window(monkeypatch, sized):
     [body], errors = _turn(monkeypatch, _Proxy(CAN))
-    assert "ctx_size" not in body and not errors
+    assert body["ctx_size"] == WINDOW and not errors
+    assert DEFAULT_MODEL_NAME in sized
 
 
 def test_a_gaiacpp_that_takes_no_window_is_sent_none(monkeypatch):

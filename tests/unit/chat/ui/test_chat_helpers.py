@@ -1134,14 +1134,14 @@ class TestChatAgentNamespacedIdentity:
         """
         from pathlib import Path as _Path
 
-        # ChatAgent ships in the flagship package (#6099).
+        # The historical agent still runs in checkout-only comparison tests.
         src = (
             _Path(__file__).parents[4]
             / "hub"
             / "agents"
             / "gaia"
             / "python"
-            / "gaiapy"
+            / "gaia_reference"
             / "chat_agent.py"
         ).read_text(encoding="utf-8")
         init_start = src.index("def __init__(self, config: Optional[ChatAgentConfig]")

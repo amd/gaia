@@ -3460,9 +3460,8 @@ def _relayed_vision_reader(
     """How gaiacpp reads pictures this turn: ``(model, None)``, ``(None, why)``
     when nothing can, or ``(None, None)`` to leave it as launched.
 
-    gaiacpp has no model rules of its own, so the reader is picked here by the
-    Python agent's rule (:func:`vision_reader`). Nothing is sent to the Python
-    agent, which picks its own, or to a gaiacpp too old to take it.
+    The UI uses :func:`vision_reader` to select a reader for the native
+    flagship. Other agents and older binaries keep their launch settings.
     """
     from gaia.daemon.sidecars import fetch
     from gaia.llm.lemonade_client import LemonadeClient, vision_reader
@@ -3478,7 +3477,7 @@ def _relayed_vision_reader(
 def _relayed_thinking_level(proxy, agent_type: str, model_id: str | None) -> str | None:
     """The thinking level the user chose for *model_id*, for gaiacpp to send.
 
-    None for the Python agent, whose model client reads the same setting.
+    Other agents handle their own model settings.
 
     Raises:
         ThinkingChoiceError: a level is saved and this gaiacpp cannot take it,
@@ -3503,8 +3502,8 @@ def _relayed_ctx_size(proxy, agent_type: str, model_id: str | None) -> int | Non
     """The window gaiacpp should load *model_id* with this turn, as this PC sizes it.
 
     gaiacpp loads its own model, and without this reloads it at its launch
-    window after an idle unload or a crash. None for the Python agent, which
-    sizes its own loads, for a cloud model, and for a gaiacpp too old to take one.
+    window after an idle unload or a crash. Return None for other agents,
+    cloud models and older binaries without context window controls.
     """
     from gaia.daemon.sidecars import fetch
     from gaia.llm.lemonade_client import resolve_ctx_size
