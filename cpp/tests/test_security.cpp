@@ -395,6 +395,20 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
     }
 }
 
+// A Windows program reads a backslash as a folder break even when bash started it; in a grep
+// or find pattern it is an escaped character.
+TEST(ReadOnlyShellCommandTest, ADotFolderNamedWithBackslashesIsJudgedAsTheProgramReadsIt) {
+#ifdef _WIN32
+    for (const char* asks : {R"(cat "sub\.config\app.txt")", R"(ls "sub\.ssh")", R"(grep KEY "sub\.cache\x.txt")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true)) << asks;
+    }
+#endif
+    for (const char* runs : {R"(grep "v1\.2" long.txt)", R"(grep -e "a\.b" long.txt)", R"(find . -name "*\.md")"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(runs, true)) << runs;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false));
+}
+
 TEST(ReadOnlyShellCommandTest, ABackslashBashKeepsInsideDoubleQuotesRuns) {
     for (const char* ok : {R"(grep -in "a\|b" long.txt)", R"(grep "v1\.2" long.txt | head -5)",
                            R"(grep -E "\bfoo\(" a.c)", R"(find . -name "*\.md")", R"(echo "a\tb")"}) {

@@ -1360,8 +1360,9 @@ void applyLaunchConfig(gaia::GaiaAgent& agent, const Cli& cli, const Settings& s
     } redirect;
     agent.applyLaunchConfig(cli.disallowedTools, settings.file.empty() ? "" : "settings file " + settings.file,
                             nullptr, cli.allowedTools);
+    // The agent's own flag: a plain -p run gets full access without --full-access.
     // The stdio server installs its own: there full access can change while it runs.
-    if (cli.fullAccess && cli.mode != Cli::Mode::Stdio) {
+    if (agent.fullAccess() && cli.mode != Cli::Mode::Stdio) {
         agent.toolRegistry().setRunObserver(gaia::shellAuditObserver(
             [] { return true; }, [] { return gaia::BashTools::defaultSession().cwd(); }));
     }

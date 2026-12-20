@@ -135,6 +135,9 @@ public:
     /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
     void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
 
+    /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
+    bool fullAccess() const { return options_.fullAccess; }
+
     /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
 
