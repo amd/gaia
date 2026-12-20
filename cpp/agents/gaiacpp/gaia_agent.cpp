@@ -109,7 +109,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
-        const ChunkingConfig passages{options_.chunkSize, options_.chunkSize / 5};
+        const ChunkingConfig passages{options_.chunkSize, options_.chunkOverlap.value_or(options_.chunkSize / 5)};
         docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, passages,
                                                 !options_.unattended && !options_.documentsOff);
         docs_->setCapacity(options_.maxIndexedFiles, options_.maxTotalChunks);

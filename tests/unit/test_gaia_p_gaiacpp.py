@@ -621,6 +621,8 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
                 "--no-lemonade-check",
                 "--chunk-size",
                 "60",
+                "--chunk-overlap",
+                "0",
                 "--max-chunks",
                 "3",
                 "--query=--option",
@@ -639,6 +641,8 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
             "b",
             "--chunk-size",
             "60",
+            "--chunk-overlap",
+            "0",
             "--max-chunks",
             "3",
             "-p",
@@ -647,6 +651,12 @@ def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
             "--option",
         ]
     ]
+
+
+def test_chat_rejects_negative_or_ui_overlap(monkeypatch, gaiacpp, started):
+    for args in (["-1"], ["0", "--ui"]):
+        assert _main(monkeypatch, ["chat", "--chunk-overlap", *args]) == 2
+    assert not started
 
 
 @pytest.mark.parametrize("agent", ["chat", "chat-lite", "doc", "file", "gaia-lite"])

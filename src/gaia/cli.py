@@ -734,6 +734,7 @@ _FLAGSHIP_ONLY_CHAT_FLAGS = {
     "watch": "--watch",
     "chat_resume": "--resume",
     "chunk_size": "--chunk-size",
+    "chunk_overlap": "--chunk-overlap",
     "max_chunks": "--max-chunks",
     "allowed_paths": "--allowed-paths",
     "max_indexed_files": "--max-indexed-files",
@@ -1602,6 +1603,11 @@ def build_parser():
     )
     chat_parser.add_argument(
         "--watch", "-w", nargs="+", help="Folders to refresh before each turn"
+    )
+    chat_parser.add_argument(
+        "--chunk-overlap",
+        type=_non_negative_int,
+        help="Estimated tokens repeated between passages (default: 20%% of chunk size)",
     )
     chat_parser.add_argument(
         "--chunk-size",
@@ -5343,6 +5349,8 @@ def main(argv=None):
             parser.error("--mcp-tool-limit requires terminal chat. Drop --ui.")
         if args.max_indexed_files is not None or args.max_total_chunks is not None:
             parser.error("Document capacity limits require terminal chat. Drop --ui.")
+        if args.chunk_overlap is not None:
+            parser.error("--chunk-overlap requires terminal chat. Drop --ui.")
         if args.chunk_size != 500 or args.max_chunks is not None:
             parser.error(
                 "--chunk-size and --max-chunks apply to terminal chat only. Drop --ui."

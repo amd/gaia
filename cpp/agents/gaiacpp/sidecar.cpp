@@ -1066,6 +1066,7 @@ private:
         o.documents = !opts_.noDocuments;
         o.mcpToolLimit = opts_.mcpToolLimit;
         o.chunkSize = opts_.chunkSize;
+        o.chunkOverlap = opts_.chunkOverlap;
         o.maxChunks = opts_.maxChunks;
         o.embeddingModel = server.embeddingModel;
         o.documentsOff = opts_.noDocuments;

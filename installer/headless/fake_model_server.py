@@ -41,9 +41,9 @@ of rules; a rule applies to the conversation whose user message contains its
 The rule's ``tool_calls`` are the reply to the user's message; once their
 results are in the conversation the reply is ``then``, followed by what the
 tools returned (without its JSON punctuation) when ``echo_results`` is true, so
-a test reads what the model was told. A rule with no ``tool_calls`` answers
-``then`` straight away, and ``delay`` seconds pass before each of a rule's
-replies.
+a test reads what the model was told. Use ``tool_sequence`` for one call per
+model round, advancing after each result. With neither field the rule answers
+``then`` immediately. Each reply waits ``delay`` seconds when specified.
 
 With --catalog it plays a Lemonade on a PC that has downloaded nothing, for the
 first-run setup journey. Only --model ids start downloaded. /pull streams
@@ -588,6 +588,10 @@ def _scripted(body: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if m.get("role") == "tool"
     ]
     delay = float(rule.get("delay") or 0)
+    # One call per model round lets the next request see an older result.
+    sequence = rule.get("tool_sequence", [])
+    if len(results) < len(sequence):
+        return {"tool_calls": [sequence[len(results)]], "delay": delay}
     if rule.get("tool_calls") and not results:
         return {"tool_calls": rule["tool_calls"], "delay": delay}
     answer = rule.get("then", ANSWER)

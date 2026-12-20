@@ -389,6 +389,49 @@ def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
         agent.process_query("closed")
 
 
+def test_context_eviction_settings_are_local_to_each_session(monkeypatch):
+    import gaiapy
+
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
+    monkeypatch.setenv("GAIA_CONTEXT_EVICTION", "on")
+    monkeypatch.setenv("GAIA_EVICT_THRESHOLD", "2048")
+    monkeypatch.delenv("GAIA_EVICT_KEEP", raising=False)
+    monkeypatch.delenv("GAIA_EVICT_MIN_BATCH", raising=False)
+    config = gaiapy.GaiaAgentConfig(
+        context_eviction="off",
+        context_eviction_threshold_tokens=16,
+        context_eviction_keep_steps=2,
+        context_eviction_min_batch_tokens=64,
+        env={"GAIA_EVICT_THRESHOLD": "256"},
+    )
+    # Inherited variables remain in the process environment. Explicit
+    # session variables win, and config fills in only the unset fields.
+    assert config.session()["env"] == {
+        "GAIA_EVICT_THRESHOLD": "256",
+        "GAIA_EVICT_KEEP": "2",
+        "GAIA_EVICT_MIN_BATCH": "64",
+    }
+    assert config.env == {"GAIA_EVICT_THRESHOLD": "256"}
+    assert not gaiapy.GaiaAgentConfig().session()["env"]
+
+
+@pytest.mark.parametrize(
+    "field, value, key",
+    [
+        ("context_eviction", "maybe", "GAIA_CONTEXT_EVICTION"),
+        ("context_eviction_threshold_tokens", 0, "GAIA_EVICT_THRESHOLD"),
+        ("context_eviction_keep_steps", True, "GAIA_EVICT_KEEP"),
+        ("context_eviction_min_batch_tokens", -1, "GAIA_EVICT_MIN_BATCH"),
+    ],
+)
+def test_invalid_eviction_values_fail_before_launch(monkeypatch, field, value, key):
+    import gaiapy
+
+    monkeypatch.delenv(key, raising=False)
+    with pytest.raises(ValueError, match="context_eviction|GAIA_EVICT"):
+        gaiapy.GaiaAgentConfig(**{field: value}).session()
+
+
 def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
     import gaiapy
 

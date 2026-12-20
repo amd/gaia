@@ -57,6 +57,8 @@ on:
       - 'tests/unit/test_gaiacpp_ci_coverage.py'
       - 'tests/unit/test_gaia_p_gaiacpp.py'
       - 'tests/unit/test_gaia_chat_relay.py'
+      - 'tests/unit/test_gaiacpp_client.py'
+      - 'tests/fixtures/fake_gaiacpp.py'
       - 'tests/unit/conftest.py'
       - 'tests/unit/real_home_guard.py'
       - 'src/gaia/browser_service.py'
@@ -324,6 +326,7 @@ jobs:
           uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           # Keep the unit suite's process-wide fixtures out of the native journeys.
           python -m pytest \
+            tests/unit/test_gaiacpp_client.py \
             tests/unit/test_gaia_chat_relay.py \
             tests/unit/test_gaia_p_gaiacpp.py -q --timeout=300
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \

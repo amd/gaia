@@ -41,6 +41,14 @@ _CALL_TIP = {
 
 _SCRIPT = [
     {
+        "when": "read the two context samples",
+        "tool_sequence": [
+            {"name": "file_read", "arguments": {"path": "older.txt"}},
+            {"name": "file_read", "arguments": {"path": "newer.txt"}},
+        ],
+        "then": "Both samples read.",
+    },
+    {
         "when": "transcribe this podcast link",
         "tool_calls": [
             {
@@ -1233,6 +1241,22 @@ def test_native_passage_limits_reject_zero(pc, flag):
     assert f"{flag} needs a whole number above 0" in result.stderr
 
 
+@pytest.mark.parametrize("overlap", ["-1", "50", "51"])
+def test_native_rejects_nonadvancing_or_negative_overlap(pc, overlap):
+    work, common = pc
+    result = subprocess.run(
+        [common["binary"], "--stdio", "--chunk-overlap", overlap, "--chunk-size", "50"],
+        input="",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env=dict(os.environ, **common["env"]),
+        cwd=work,
+    )
+    assert result.returncode == 2
+    assert "--chunk-overlap must be" in result.stderr
+
+
 @pytest.mark.parametrize("option", ["max_indexed_files", "max_total_chunks"])
 def test_native_capacity_evicts_whole_documents_through_gaiapy(pc, option):
     import gaiapy
@@ -1263,13 +1287,25 @@ def test_native_capacity_evicts_whole_documents_through_gaiapy(pc, option):
     }
 
 
-@pytest.mark.parametrize("size,limit,expected", [(500, 2, 1), (50, 2, 2), (50, 3, 3)])
-def test_native_passage_limits_through_gaiapy(pc, size, limit, expected):
+@pytest.mark.parametrize(
+    "size,limit,overlap,expected",
+    [
+        (500, 2, None, 1),
+        (50, 2, None, 2),
+        (50, 3, None, 3),
+        (50, 8, 0, 2),
+        (50, 8, 20, 3),
+    ],
+)
+def test_native_passage_limits_through_gaiapy(pc, size, limit, overlap, expected):
     import gaiapy
 
     work, common = pc
     report = work / "report.txt"
-    report.write_text("Quarterly revenue was USD 1200. " * 40)
+    # Keep the longer input for the result caps. With explicit overlap,
+    # retrieve every passage so duplicate boundary text is observable.
+    sentences = 40 if overlap is None else 12
+    report.write_text("Quarterly revenue was USD 1200. " * sentences)
     with gaiapy.GaiaAgent(
         model_id=MODEL,
         working_directory=work,
@@ -1280,6 +1316,7 @@ def test_native_passage_limits_through_gaiapy(pc, size, limit, expected):
         enable_skills=False,
         rag_documents=[report],
         chunk_size=size,
+        chunk_overlap=overlap,
         max_chunks=limit,
         on_confirmation=lambda _: "allow",
     ) as agent:
@@ -1288,6 +1325,12 @@ def test_native_passage_limits_through_gaiapy(pc, size, limit, expected):
         )
     results = [e["data"] for e in reply["trace"] if e["type"] == "tool_result"]
     assert len(results[0]["results"]) == expected, results
+    if overlap is not None:
+        copies = sum(hit["text"].count("1200.") for hit in results[0]["results"])
+        if overlap == 0:
+            assert copies == sentences
+        else:
+            assert copies > sentences
 
 
 @pytest.mark.parametrize("hybrid", [False, True])
@@ -1897,6 +1940,45 @@ def test_public_sdk_and_registry_use_the_native_session(pc, monkeypatch):
         agent.process_query("please write the note", timeout=60)
         assert any(e["type"] == "needs_confirmation" for e in seen)
         assert not (work / NOTE).exists()
+
+
+@pytest.mark.parametrize(
+    "mode, threshold, minimum, cleared",
+    [("on", 1, 1, 1), ("off", 1, 1, 0), ("on", 1, 100000, 0), ("on", 100000, 1, 0)],
+)
+def test_sdk_context_eviction_controls_the_native_turn(
+    pc, monkeypatch, mode, threshold, minimum, cleared
+):
+    import gaiapy
+
+    for key in (
+        "GAIA_CONTEXT_EVICTION",
+        "GAIA_EVICT_THRESHOLD",
+        "GAIA_EVICT_KEEP",
+        "GAIA_EVICT_MIN_BATCH",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    work, common = pc
+    for name in ("older", "newer"):
+        (work / f"{name}.txt").write_text(
+            f"{name} sample data\n" * 150, encoding="utf-8"
+        )
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        enable_memory=False,
+        enable_web=False,
+        context_eviction=mode,
+        context_eviction_threshold_tokens=threshold,
+        context_eviction_keep_steps=1,
+        context_eviction_min_batch_tokens=minimum,
+    ) as agent:
+        turn = agent.process_query("read the two context samples", timeout=60)
+    assert turn["status"] == "success", turn
+    assert "Both samples read" in turn["result"]
+    assert turn["usage"].get("cleared_tool_results", 0) == cleared, turn
 
 
 def test_sdk_skill_changes_are_acknowledged_between_turns(pc):

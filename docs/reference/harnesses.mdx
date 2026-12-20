@@ -135,7 +135,7 @@ schema, permission check or result format.
 | Wait for a delay or a command | `sleep`, `wait_for_condition` | `sleep` accepts fractional seconds up to 300 and can be stopped without running a shell. For a condition, the command runs under the usual shell approval rules. |
 | Search the web or read a page | `web_search`, `web_fetch` | Use `download_file` to save the original bytes in an interactive chat. |
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
-| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Use `add_watch_directory` during a chat, the CLI option `--watch DIR` or SDK `watch_directories` to refresh folders before each turn. Set `chunk_size` and `max_chunks` in the SDK or pass `--chunk-size` and `--max-chunks` to gaiacpp to adjust passage size and cap results per query. |
+| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Use `add_watch_directory` during a chat, the CLI option `--watch DIR` or SDK `watch_directories` to refresh folders before each turn. Set `chunk_size`, `chunk_overlap` and `max_chunks` in the SDK or pass `--chunk-size`, `--chunk-overlap` and `--max-chunks` to adjust passage size, shared text and the result cap. Overlap defaults to 20% of the passage size. Use zero for separate passages or a token count smaller than the size. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or a whole section replacement. Review both versions before approving. A replacement section can contain up to 2,000 characters including its heading. |
@@ -231,6 +231,21 @@ with up to four choices. Pick one or type an answer. The reply goes to the
 chat model, so keep passwords and credentials out of it. A question cannot
 grant tool approval. An expired question has no answer, even if the model
 suggested a default. Scheduled jobs and time-limited runs cannot ask.
+
+Set `memory_incognito=True` on `GaiaAgentConfig` to start one session
+without reading or writing cross-chat memory. This leaves saved facts
+available to subsequent regular sessions. It does not disable transcript
+files or diagnostic logging.
+
+For long tool turns, set `context_eviction` on `GaiaAgentConfig` to `auto`,
+`on` or `off`. The native engine can replace older tool results with short
+references while retaining the latest step. Use positive integers for
+`context_eviction_threshold_tokens`, `context_eviction_keep_steps` and
+`context_eviction_min_batch_tokens` to control when and how much it clears.
+The corresponding environment variables `GAIA_CONTEXT_EVICTION`,
+`GAIA_EVICT_THRESHOLD`, `GAIA_EVICT_KEEP` and `GAIA_EVICT_MIN_BATCH`
+take precedence. Set them in the configuration's `env` mapping to override
+the process environment for just one session.
 
 The Python SDK offers clarification questions only when you pass
 `on_question` to `Session` or `GaiaAgentConfig`. The callback receives the

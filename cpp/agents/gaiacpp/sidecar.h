@@ -9,6 +9,7 @@
 #pragma once
 
 #include <chrono>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,7 @@ struct SidecarOptions {
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
     size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
     size_t chunkSize = 500;
+    std::optional<size_t> chunkOverlap;
     size_t maxChunks = 0;  // No additional ceiling on document retrieval.
     std::string embeddingModel;  // optional override for local document search
     bool noDocuments = false;  // no document or code search, and no embedding model

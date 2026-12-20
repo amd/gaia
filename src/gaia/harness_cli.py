@@ -44,6 +44,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--image-model": True,
     "--index": True,
     "--chunk-size": True,
+    "--chunk-overlap": True,
     "--mcp-tool-limit": True,
     "--max-chunks": True,
     "--max-indexed-files": True,
@@ -563,6 +564,7 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
     if args.chunk_size != 500:
         argv += ["--chunk-size", str(args.chunk_size)]
     for flag, value in (
+        ("--chunk-overlap", args.chunk_overlap),
         ("--max-chunks", args.max_chunks),
         ("--max-indexed-files", args.max_indexed_files),
         ("--max-total-chunks", args.max_total_chunks),

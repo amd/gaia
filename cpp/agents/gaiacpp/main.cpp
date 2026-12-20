@@ -159,6 +159,7 @@ struct Cli {
     std::string mcpConfig;
     size_t mcpToolLimit = 0;  // Zero leaves the configured tool set intact.
     size_t chunkSize = 500;
+    std::optional<size_t> chunkOverlap;
     size_t maxIndexedFiles = 0;
     size_t maxTotalChunks = 0;
     size_t maxChunks = 0;  // No additional ceiling on document retrieval.
@@ -356,6 +357,7 @@ void printUsage() {
         "                            server or skill adds later, is withheld; a tool both lists\n"
         "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
         "                            the settings file, it narrows that list\n"
+        "  --chunk-overlap N         Shared tokens between passages (default 20% of chunk size)\n"
         "  --chunk-size N            Target estimated tokens per document passage (default 500)\n"
         "  --max-indexed-files N     Retain up to N documents (least recently used evicted first)\n"
         "  --max-total-chunks N      Retain up to N passages across all indexed documents\n"
@@ -680,6 +682,11 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
+        else if (a == "--chunk-overlap") {
+            const int n = toInt(a, need(i, a));
+            if (n < 0) usageError("--chunk-overlap must be nonnegative");
+            cli.chunkOverlap = static_cast<size_t>(n);
+        }
         else if (a == "--chunk-size") cli.chunkSize = toPositiveInt(a, need(i, a));
         else if (a == "--max-indexed-files") cli.maxIndexedFiles = toPositiveInt(a, need(i, a));
         else if (a == "--max-total-chunks") cli.maxTotalChunks = toPositiveInt(a, need(i, a));
@@ -793,6 +800,8 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.questions && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
         usageError("--stdio-questions needs an interactive --stdio host");
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
+    if (cli.chunkOverlap && *cli.chunkOverlap >= cli.chunkSize)
+        usageError("--chunk-overlap must be smaller than --chunk-size");
     return cli;
 }
 
@@ -1504,6 +1513,7 @@ gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) 
     gaia::GaiaAgent::Options o;
     o.mcpToolLimit = cli.mcpToolLimit;
     o.chunkSize = cli.chunkSize;
+    o.chunkOverlap = cli.chunkOverlap;
     o.maxIndexedFiles = cli.maxIndexedFiles;
     o.maxTotalChunks = cli.maxTotalChunks;
     o.maxChunks = cli.maxChunks;
@@ -2547,6 +2557,7 @@ int main(int argc, char** argv) {
             }
             so.mcpToolLimit = cli.mcpToolLimit;
             so.chunkSize = cli.chunkSize;
+            so.chunkOverlap = cli.chunkOverlap;
             so.maxChunks = cli.maxChunks;
             so.noDocuments = cli.noDocuments;
             if (!cli.noDocuments) so.embeddingModel = cli.embeddingModel;

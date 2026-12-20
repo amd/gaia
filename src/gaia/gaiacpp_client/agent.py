@@ -58,6 +58,14 @@ class GaiaAgentConfig:
     max_total_chunks: Optional[int] = None
     mcp_tool_limit: Optional[int] = None
 
+    context_eviction: Optional[str] = None
+    context_eviction_threshold_tokens: Optional[int] = None
+    context_eviction_keep_steps: Optional[int] = None
+    context_eviction_min_batch_tokens: Optional[int] = None
+
+    memory_incognito: bool = False
+    chunk_overlap: Optional[int] = None
+
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
         args = []
@@ -80,6 +88,7 @@ class GaiaAgentConfig:
             ("--image-model", self.image_model),
             ("--embedding-model", self.embedding_model),
             ("--chunk-size", self.chunk_size),
+            ("--chunk-overlap", self.chunk_overlap),
             ("--max-chunks", self.max_chunks),
             ("--max-indexed-files", self.max_indexed_files),
             ("--max-total-chunks", self.max_total_chunks),
@@ -94,7 +103,7 @@ class GaiaAgentConfig:
                 args.extend([flag, str(value)])
         for flag, enabled in (
             ("--workspace", self.workspace_access),
-            ("--no-memory", not self.enable_memory),
+            ("--no-memory", self.memory_incognito or not self.enable_memory),
             ("--no-web", not self.enable_web),
             ("--no-media", not self.enable_media),
             ("--no-skills", not self.enable_skills),
@@ -103,6 +112,26 @@ class GaiaAgentConfig:
             if enabled:
                 args.append(flag)
         env = self.env.copy()
+        # Keep the SDK's historical precedence. Per-session env overrides the
+        # inherited environment, and both override the configuration fields.
+        for key, value in (
+            ("GAIA_CONTEXT_EVICTION", self.context_eviction),
+            ("GAIA_EVICT_THRESHOLD", self.context_eviction_threshold_tokens),
+            ("GAIA_EVICT_KEEP", self.context_eviction_keep_steps),
+            ("GAIA_EVICT_MIN_BATCH", self.context_eviction_min_batch_tokens),
+        ):
+            if value is None or key in env or key in os.environ:
+                continue
+            if key == "GAIA_CONTEXT_EVICTION":
+                if not isinstance(value, str) or value.strip().lower() not in (
+                    "auto",
+                    "on",
+                    "off",
+                ):
+                    raise ValueError("context_eviction must be auto, on or off")
+            elif isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ValueError(f"{key} must be a positive integer")
+            env[key] = str(value)
         if self.allowed_paths is not None:
             roots = [str(Path(p).resolve(strict=True)) for p in self.allowed_paths]
             if not roots or any(os.pathsep in p or not Path(p).is_dir() for p in roots):
