@@ -44,9 +44,36 @@ export function desktopPaused(step: AgentStep): boolean {
 // Use known app names only. Never echo typed values, window titles or control IDs.
 const desktopApps = new Map(Object.entries({
     chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
-    time: 'Clock', clock: 'Clock', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    time: 'Clock', clock: 'Clock', settings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
     calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
 }));
+
+function desktopAppName(detail: string) {
+    let target: unknown;
+    if (detail.trimStart().startsWith('{')) {
+        try { target = JSON.parse(detail)?.app; } catch { target = undefined; }
+    } else {
+        target = argRows(detail).find(pair => pair.key === 'app')?.value;
+    }
+    return typeof target === 'string'
+        ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+}
+
+// A person taking over is expected. Don't turn an unrelated failure or
+// declined action into a pause just because the last row was interrupted.
+export function pausedDesktopRun(rows: ActivityRow[]): boolean {
+    let paused = false;
+    for (const row of rows) {
+        if (row.type === 'thinking') continue;
+        if (paused || row.type !== 'tool' || row.active || row.skipped || row.declined
+            || row.refused || row.timedOut || row.autoDeclined) return false;
+        if (row.tool === 'search_tools' && row.success === true) continue;
+        if (row.tool !== 'pc_app') return false;
+        if (desktopPaused(row)) paused = true;
+        else if (row.success !== true) return false;
+    }
+    return paused;
+}
 
 // Keep page content, user text and the opaque control reference out of summaries.
 function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | undefined {
@@ -173,15 +200,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: known ? action + ' · ' + known[1] : action, urgent };
     }
 
-    const detail = last.detail ?? '';
-    let target: unknown;
-    if (detail.trimStart().startsWith('{')) {
-        try { target = JSON.parse(detail)?.app; } catch { target = undefined; }
-    } else {
-        target = argRows(detail).find(pair => pair.key === 'app')?.value;
-    }
-    const app = typeof target === 'string'
-        ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+    const app = desktopAppName(last.detail ?? '');
     const reviewing = !last.active && last.success === true;
     // Show only a strictly formatted date/amount from the latest observation.
     const snapshot = last.result ?? '';
@@ -654,6 +673,7 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
     // A rejected scroll followed by a fresh read is still one grid check.
     // Preserve the failure count and the individual attempts in the details.
     const failed = rows.filter(r => r.type === 'tool' && r.success === false);
@@ -700,6 +720,13 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         if (compared && (last === 'activity.flightDepartureChanged' || last === 'activity.flightReturnChanged'))
             return t('activity.flightCompared');
         if (last) return t(last);
+        const reads = rows.filter(r => r.type === 'tool');
+        if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
+            && reads.every(r => desktopOperation(r.detail) === '_controls' && !flightSummary(r))) {
+            const app = desktopAppName(reads[0].detail ?? '');
+            if (app && reads.every(r => desktopAppName(r.detail ?? '') === app))
+                return t('activity.desktopChecked', { app });
+        }
     }
     const kinds: { label: MessageRef; failedLabel?: MessageRef; allFailed: boolean; failures: number; id: string; count: number; tool?: string }[] = [];
     // A refused save beside one that went through is counted on it: the two labels contradict.

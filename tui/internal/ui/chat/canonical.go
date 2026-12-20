@@ -668,6 +668,14 @@ func (m *ChatModel) setToolOutputAt(at int, e event.CanonicalToolResultEvent) {
 	item := &m.activity[at]
 	item.End = m.workTime(m.now())
 	item.OutLines = outputLines(e.Data)
+	if item.Tool == "pc_app" && item.Success != nil && !*item.Success {
+		switch stringOf(decodeObject(e.Data)["error"]) {
+		case "The user is active. Pause until they ask to resume.",
+			"The user resumed control. Recheck the target when idle.",
+			"User input interrupted the action. Check the current app and result before continuing. Do not replay a previous action.":
+			item.DesktopPaused = true
+		}
+	}
 	item.Sources = append(item.Sources, resultSources(item.Tool, e.Data)...)
 	if c := item.Call.Change; c != nil && !c.Created && item.Success != nil && *item.Success {
 		c.StartLine = locateEdit(c)

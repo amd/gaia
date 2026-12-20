@@ -85,6 +85,10 @@ class Refused(ComputerError):
     """GAIA will not do this for anyone."""
 
 
+class UserInterrupted(Refused):
+    """Desktop input returned to the user. Retire previously issued controls."""
+
+
 class Cancelled(ComputerError):
     """The user stopped the task."""
 

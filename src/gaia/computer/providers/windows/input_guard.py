@@ -6,7 +6,7 @@ import ctypes
 import time
 from typing import Callable, Tuple
 
-from gaia.computer.errors import Cancelled, ComputerError, Refused
+from gaia.computer.errors import Cancelled, ComputerError, UserInterrupted
 
 
 class _LastInput(ctypes.Structure):
@@ -66,7 +66,9 @@ class InputGuard:
             if self._quiet(marker, idle):
                 break
             if self.clock() >= deadline:
-                raise Refused("The user is active. Pause until they ask to resume.")
+                raise UserInterrupted(
+                    "The user is active. Pause until they ask to resume."
+                )
             self.sleep(min(0.05, 1.5 - idle))
 
         return self._check(marker)
@@ -78,7 +80,9 @@ class InputGuard:
     def checkpoint(self):
         marker, idle = self.sample()
         if not self._quiet(marker, idle):
-            raise Refused("The user resumed control. Recheck the target when idle.")
+            raise UserInterrupted(
+                "The user resumed control. Recheck the target when idle."
+            )
         return marker, self._check(marker)
 
     def _check(self, marker):
@@ -86,7 +90,7 @@ class InputGuard:
             if self.cancelled():
                 raise Cancelled()
             if self.sample()[0] != marker:
-                raise Refused(
+                raise UserInterrupted(
                     "User input interrupted the action. Check the current app and "
                     "result before continuing. Do not replay a previous action."
                 )

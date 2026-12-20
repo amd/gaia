@@ -158,3 +158,33 @@ func TestPendingGridReadsKeepOneOutcomeWithoutHidingClicks(t *testing.T) {
 		t.Fatal("lost a note with results")
 	}
 }
+
+func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
+	for _, tc := range []struct {
+		tool, reason string
+		paused       bool
+	}{
+		{"pc_app", "The user resumed control. Recheck the target when idle.", true},
+		{"pc_app", "The user is active. Pause until they ask to resume.", true},
+		{"pc_app", "User input interrupted the action. Check the current app and result before continuing. Do not replay a previous action.", true},
+		{"pc_app", "Window unavailable", false},
+		{"file_write", "The user resumed control. Recheck the target when idle.", false},
+	} {
+		ok := false
+		m := ChatModel{activity: []ActivityItem{{Kind: "tool", Tool: tc.tool, Content: "Check target",
+			Done: true, Success: &ok, Detail: "failed: " + tc.reason}}}
+		data, err := json.Marshal(map[string]string{"status": "error", "error": tc.reason})
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.setToolOutputAt(0, event.CanonicalToolResultEvent{Tool: tc.tool, Data: data})
+		entry := workEntry{kind: "act", text: "Check target", items: m.activity}
+		folded := strings.Join(m.renderAct(entry, true, false, 110), " ")
+		if strings.Contains(folded, "paused") != tc.paused || strings.Contains(folded, "failed") == tc.paused {
+			t.Errorf("%s %s: %s", tc.tool, tc.reason, folded)
+		}
+		if !failedItem(m.activity[0]) || !strings.Contains(m.activity[0].Detail, tc.reason) {
+			t.Errorf("lost the original result for %s", tc.reason)
+		}
+	}
+}

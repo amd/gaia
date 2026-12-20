@@ -366,6 +366,7 @@
 }
 /* Keep settled status marks aligned with the action label. */
 .flow-steps-partial,
+.flow-steps-paused,
 .flow-steps-pending,
 .flow-steps-done {
     flex-shrink: 0;

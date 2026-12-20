@@ -7128,6 +7128,32 @@ TEST_F(GaiacppSidecar, DesktopLookupBoundsFlashRepliesOnlyDuringCompactWork) {
     EXPECT_EQ(sent[2].at("reasoning_effort"), "high");
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupResumeStartsWithObservationOnlyAfterAPause) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"click","app":"app:settings","control":"Toggle [abcdef123456]"})"}};
+    const json call = {{"id", "paused-click"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"resume", "other", "unrelated"}) {
+        json prior = json::array({
+            {{"role", "user"}, {"content", "Toggle night light in Settings."}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", "paused-click"},
+             {"content", mode == "other" ? R"({"error":"Window unavailable"})"
+                                         : R"({"error":"The user resumed control. Recheck the target when idle."})"}},
+            {{"role", "assistant"}, {"content", "Paused for your input. Say or type resume when you're ready."}}
+        });
+        json chat = {{"session_id", "resume-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        mock().pushResponse(answerReply("Ready."));
+        Turn t(port_, queryBody("resume-" + mode, mode == "unrelated" ? "Resume my music." : "Resume.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto latest = modelRequests().back();
+        EXPECT_EQ(latest.at("messages").dump().find("Resume the paused task") != std::string::npos,
+                  mode == "resume") << mode;
+        EXPECT_EQ(latest.at("tools").dump().find("Inspect the current desktop before resuming") != std::string::npos,
+                  mode == "resume") << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupKeepsPriorGridPricesWithoutReplayingNavigation) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     json turn = json::array({{{"role", "user"}, {"content", "Check the Google Flights grid."}}});

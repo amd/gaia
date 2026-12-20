@@ -981,6 +981,7 @@ const messages: Messages = {
     'activity.desktop_press.active': 'Taste wird gedrückt',
     'activity.desktop_press.done': 'Taste gedrückt',
     'activity.desktopRead': 'Lese {app}',
+    'activity.desktopChecked': '{app} geprüft',
     'activity.desktopReview': 'Prüfe Ergebnisse aus {app}',
     'activity.flightOpen': 'Google Flights geöffnet',
     'activity.flightOpening': 'Google Flights wird geöffnet',

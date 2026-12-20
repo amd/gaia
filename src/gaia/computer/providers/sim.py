@@ -330,7 +330,8 @@ class SimPC(Provider):
         out = []
         for key in keys:
             r = self._resource(kind, key)
-            if _match(query, r.name, key, *r.properties.values()):
+            state = "running" if kind == "app" and r.properties.get("running") else ""
+            if _match(query, r.name, key, state, *r.properties.values()):
                 out.append(r)
         return out
 

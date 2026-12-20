@@ -212,6 +212,33 @@ it('folds a live batch into one readable status and keeps details on demand', ()
     expect(screen.getAllByText('Inspected controls')).toHaveLength(7);
 });
 
+it('summarizes a takeover as a pause and names repeated reads without exposing controls', () => {
+    const inspect = { ...reads[0], detail: 'operation: controls\napp: settings\nquery: private text' };
+    const second = { ...reads[1], detail: JSON.stringify({ operation: 'controls', app: 'app:settings' }) };
+    const pause = { ...reads[2], detail: 'operation: toggle', success: false,
+        result: 'error: The user resumed control. Recheck the target when idle.' };
+    const { rerender } = render(<AgentActivity isActive={false} steps={[inspect, pause]} />);
+    const summary = screen.getByText('Desktop control paused for your input').closest('button');
+    expect(summary?.querySelector('.flow-steps-paused')).toBeTruthy();
+    expect(summary?.querySelector('.flow-steps-partial')).toBeNull();
+    expect(transcriptSummary([{ ...inspect, success: false }, pause])).toContain('failed');
+    expect(transcriptSummary([inspect, reads[1]])).not.toBe('Checked Settings');
+    rerender(<AgentActivity isActive={false} steps={[inspect, second]} />);
+    expect(screen.getByText('Checked Settings')).toBeTruthy();
+    expect(screen.queryByText(/private text/)).toBeNull();
+    fireEvent.click(screen.getByText('Checked Settings'));
+    expect(screen.getAllByText('Inspected controls')).toHaveLength(2);
+});
+
+it('keeps the app name when identical recorded reads fold into one call', () => {
+    const inspect = { ...reads[0], detail: 'app: settings\noperation: controls\nquery: Night light' };
+    const thinking = { ...reads[1], tool: undefined, type: 'thinking' as const, detail: 'Checking' };
+    const steps = [thinking, inspect, { ...thinking, id: 12 }, { ...inspect, id: 13 }];
+    expect(consolidateSteps(steps, false).find(row => row.tool === 'pc_app')?.count).toBe(2);
+    render(<AgentActivity isActive={false} steps={steps} />);
+    expect(screen.getByText('Checked Settings')).toBeTruthy();
+});
+
 it('holds updates for reading but immediately surfaces a user interruption', () => {
     vi.useFakeTimers();
     const { rerender } = render(<AgentActivity isActive steps={reads} />);

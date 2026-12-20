@@ -598,6 +598,39 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+constexpr const char* kDesktopPause = "Paused for your input. Say or type resume when you're ready.";
+
+bool desktopInputError(const json& error) {
+    return error == "The user is active. Pause until they ask to resume." ||
+           error == "The user resumed control. Recheck the target when idle." ||
+           error == "User input interrupted the action. Check the current app and result before continuing. "
+                    "Do not replay a previous action.";
+}
+
+bool resumeRequest(const std::string& text) {
+    if (text.size() > 48) return false;
+    static const std::regex resume(R"(^(?:please +)?(?:resume|continue|go ahead)(?:,? please)?[.!]?$)");
+    return std::regex_match(detail::lowerAscii(detail::trim(text)), resume);
+}
+
+// A short voice command belongs to the immediately paused desktop task
+// only. A generic "continue" or quoted assistant message is insufficient.
+bool desktopWasPaused(const std::vector<Message>& history) {
+    if (history.size() < 2 || history.back().role != MessageRole::ASSISTANT ||
+        history.back().content != kDesktopPause) return false;
+    constexpr const char* prefix = "[Result from pc_app]: ";
+    for (auto it = history.rbegin() + 1; it != history.rend(); ++it) {
+        const bool text = it->role == MessageRole::USER && it->content.rfind(prefix, 0) == 0;
+        if (!text && it->role != MessageRole::TOOL) return false;
+        const auto page = json::parse(text ? it->content.substr(std::string(prefix).size()) : it->content,
+                                      nullptr, false);
+        if (!page.contains("error")) return false;
+        if (!text && page.at("error") == "Not run.") continue;
+        return (text || it->name == "pc_app") && desktopInputError(page.at("error"));
+    }
+    return false;
+}
+
 bool previousManagedWindow(const std::vector<Message>& messages) {
     const Message* result = nullptr;
     for (auto it = messages.rbegin(); it != messages.rend(); ++it) {
@@ -886,6 +919,13 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (op != "find" && op != "controls" && !options_.scheduledDesktop &&
+                resumeRequest(turnRequest()) && desktopWasPaused(history()) &&
+                std::none_of(turnToolCalls().begin(), turnToolCalls().end(), [](const auto& call) {
+                    return call.name == "pc_app" && call.succeeded && call.args.is_object() &&
+                           (call.args.value("operation", "") == "controls" || call.args.value("operation", "") == "find");
+                }))
+                throw std::invalid_argument("Inspect the current app before resuming. Do not replay the interrupted action.");
             if (op == "calculate") {
                 const auto expression = calculatorExpression(turnRequest());
                 if (!desktopLookup_ || options_.scheduledDesktop || expression.empty() ||
@@ -2300,7 +2340,9 @@ std::string GaiaAgent::getSystemPrompt() const {
             previousManagedWindow(history());
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
-               (closeGridKeepingDates(turnRequest()) ?
+               (resumeRequest(request) && desktopWasPaused(history()) ?
+                "\nResume the paused task. First inspect the current app with pc_app controls or find. Check which changes already happened. Use only fresh references. Never repeat a change whose outcome is uncertain." :
+                closeGridKeepingDates(turnRequest()) ?
                 "\nRead controls query Cancel in app:managedchrome. Click its full Cancel address once. If a baggage pop-up obscures the page, click the returned Close dialog address. Check the listing without changing dates." :
                 existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
                 "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
@@ -2927,6 +2969,13 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // Older workers and post-click reads can report the interruption
+    // separately from a successful click. Preserve the action evidence.
+    if (name == "pc_app" && result.contains("observation_error") &&
+        desktopInputError(result.at("observation_error")) && !result.contains("error")) {
+        result["status"] = "error";
+        result["error"] = result.at("observation_error");
+    }
     if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
         if (desktopLookup_.exchange(false)) selectedTools_ = selectTurnTools(tools(), turnRequest());
         for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
@@ -3159,6 +3208,15 @@ json GaiaAgent::nativeToolSchemas() const {
     const auto request = detail::lowerAscii(turnRequest());
     // The first step for a continuation is a fresh observation. Do not
     // advertise app discovery or launch until the model has seen the grid.
+    if (turnToolCalls().empty() && resumeRequest(request) && desktopWasPaused(history())) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Inspect the current desktop before resuming. Use controls for a known app or find for running apps.";
+            fn["parameters"]["properties"]["operation"] = {{"type", "string"}, {"enum", {"controls", "find"}}};
+        }
+        return schemas;
+    }
     if (turnToolCalls().empty() && continuingFlightGrid(request, history())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
@@ -3218,11 +3276,7 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
     if (options_.scheduledDesktop) return {};
-    if (error == "The user is active. Pause until they ask to resume." ||
-        error == "The user resumed control. Recheck the target when idle." ||
-        error == "User input interrupted the action. Check the current app and result before continuing. "
-                 "Do not replay a previous action.")
-        return "Paused for your input. Say or type resume when you're ready.";
+    if (desktopInputError(error)) return kDesktopPause;
     return {};
 }
 
@@ -3426,12 +3480,13 @@ void GaiaAgent::onTurnStart() {
     // Re-select after tier and privacy switches. Search can expand this set until the next turn.
     // A user skill with the same name must never be implicitly executed as the built-in guide.
     const auto priorMessages = history();
+    const bool resume = !options_.scheduledDesktop && resumeRequest(turnRequest()) && desktopWasPaused(priorMessages);
     desktopLookup_ = nativeToolSelection() && turnUsesNativeTools() && tools().isEnabled("pc_app") &&
                      options_.skills && skills_ && tools().isEnabled("load_skill") &&
                      skills_->skills().count("computer-use") &&
                      skills_->skills().at("computer-use").root == "agent-bundled" &&
-                     turnResearchBrief_.empty() && desktopLookupRequest(turnRequest(), priorMessages,
-                         options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch")) &&
+                     turnResearchBrief_.empty() && (resume || desktopLookupRequest(turnRequest(), priorMessages,
+                         options_.webTools && tools().hasTool("web_fetch") && tools().isEnabled("web_fetch"))) &&
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {

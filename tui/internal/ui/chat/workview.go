@@ -427,6 +427,10 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	last := e.items[len(e.items)-1]
 
 	suffix := ""
+	if last.DesktopPaused && !approvalDeclined(last.Approval) {
+		state = "paused"
+		suffix = " · paused"
+	}
 	if a := approvalClass(last.Approval); a != "" {
 		suffix += " · " + clean(a)
 	}
@@ -441,7 +445,7 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 	switch state {
 	case "fail":
 		dot = dotFailStyle
-	case "calm", "live", "open":
+	case "calm", "live", "open", "paused":
 		dot = dotLiveStyle
 	}
 	// The repeat count rides through the cut, so a long headline keeps its "x14".

@@ -1177,6 +1177,7 @@ export const enMessages = {
     'activity.desktop_press.active': 'Pressing button',
     'activity.desktop_press.done': 'Pressed button',
     'activity.desktopRead': 'Reading {app}',
+    'activity.desktopChecked': 'Checked {app}',
     'activity.desktopReview': 'Reviewing results from {app}',
     'activity.flightOpen': 'Opened Google Flights',
     'activity.flightOpening': 'Opening Google Flights',

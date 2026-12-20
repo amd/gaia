@@ -55,7 +55,7 @@ import {
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
-    desktopPaused, desktopProgress, toolRowText as desktopRowText, stepsSummary as desktopSummary,
+    desktopPaused, desktopProgress, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -1563,6 +1563,8 @@ function TurnSummary({ rows, open, controls, workedMs, glyph, hostsMood, answere
 /** A folded line's mark: an error or a run where every call failed, a step the user declined, where it stopped, else a check. */
 function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean }) {
     if (rows.some(isTurnError)) return <AlertCircle size={13} className="agent-icon-error" />;
+    if (!stopped && pausedDesktopRun(rows))
+        return <PauseCircle size={13} className="flow-steps-paused" aria-hidden="true" />;
     if (allCallsFailed(rows)) return <AlertCircle size={13} className="flow-tool-icon is-error" />;
     if (rows.some(declinedCall)) return <Ban size={13} className="flow-steps-done" />;
     if (stopped) return <CircleStop size={13} className="flow-steps-done" />;

@@ -1175,6 +1175,7 @@ const messages: Messages = {
     'activity.desktop_press.active': 'الضغط على الزر',
     'activity.desktop_press.done': 'ضغط على الزر',
     'activity.desktopRead': 'قراءة {app}',
+    'activity.desktopChecked': 'تم فحص {app}',
     'activity.desktopReview': 'مراجعة نتائج {app}',
     'activity.flightOpen': 'تم فتح Google Flights',
     'activity.flightOpening': 'جارٍ فتح رحلات Google',

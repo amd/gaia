@@ -2139,7 +2139,7 @@ TEST(ComputerUseAgentTest, BothToolProtocolsStopOnUserInputAndFailedGridSearches
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");
     for (bool native : {false, true}) {
-        for (const std::string mode : {"input", "grid", "retry", "loading"}) {
+        for (const std::string mode : {"input", "after click", "grid", "retry", "loading"}) {
             SCOPED_TRACE(mode + (native ? " native" : " text"));
             Rig rig;
             auto options = rig.options(false);
@@ -2155,6 +2155,8 @@ TEST(ComputerUseAgentTest, BothToolProtocolsStopOnUserInputAndFailedGridSearches
             testsupport::EnvGuard observation{"FAKE_GAIA_DESKTOP_REPLY"};
             json page = {{"app", "app:managedchrome"},
                          {"flight_search", {{"results_status", mode == "loading" ? "loading" : "error"}}}};
+            if (mode == "after click")
+                page = {{"confirmed", true}, {"observation_error", "The user resumed control. Recheck the target when idle."}};
             if (mode == "input") page["error"] = "The user resumed control. Recheck the target when idle.";
             if (mode == "retry") page = {{"status", "error"}, {"error", "Could not find the window."}};
             observation.set(page.dump());
@@ -2166,7 +2168,7 @@ TEST(ComputerUseAgentTest, BothToolProtocolsStopOnUserInputAndFailedGridSearches
             rig.mock.pushResponse(modelCall);
             rig.mock.pushResponse(answer("Couldn't verify the grid."));
             const auto result = agent.processQuery(request);
-            const bool stop = mode == "input" || mode == "grid";
+            const bool stop = mode == "input" || mode == "after click" || mode == "grid";
             const auto log = rig.starts();
             EXPECT_TRUE(contains(log, "--desktop-app-worker"));
             EXPECT_TRUE(contains(log, "app.dispatch"));
@@ -2176,7 +2178,7 @@ TEST(ComputerUseAgentTest, BothToolProtocolsStopOnUserInputAndFailedGridSearches
             if (stop) {
                 EXPECT_EQ(result.at("status"), "incomplete");
                 const auto reply = result.at("result").get<std::string>();
-                EXPECT_TRUE(contains(reply, mode == "input" ? "Paused" : "search error"));
+                EXPECT_TRUE(contains(reply, mode == "grid" ? "search error" : "Paused"));
                 const auto history = agent.history();
                 ASSERT_FALSE(history.empty());
                 EXPECT_EQ(history.back().role, MessageRole::ASSISTANT);

@@ -10,7 +10,13 @@ import sys
 import time
 from datetime import date
 
-from gaia.computer.errors import Cancelled, ComputerError, NotFound, Refused
+from gaia.computer.errors import (
+    Cancelled,
+    ComputerError,
+    NotFound,
+    Refused,
+    UserInterrupted,
+)
 from gaia.computer.gate import TIER_CLICK, TIER_VIEW, Gate, PersonApproval
 from gaia.computer.model import Level
 from gaia.computer.providers import simulated
@@ -27,6 +33,7 @@ class AppSession:
     def __init__(self, computer):
         self.pc = computer
         self.apps = set()
+        self.interrupted_launch = None
         self.listed = {}
         self.site = None
         self.flight = None
@@ -184,7 +191,7 @@ class AppSession:
             except Cancelled:
                 raise
             except ComputerError as exc:
-                result["observation_error"] = str(exc)
+                self._observation_failed(result, exc)
                 return
         current = page.get("flight_search")
         if (
@@ -408,7 +415,7 @@ class AppSession:
                     raise
                 except ComputerError as exc:
                     page = {}
-                    result["observation_error"] = str(exc)
+                    self._observation_failed(result, exc)
                 fresh = page.get("flight_search")
                 if (
                     self.flight.matches(fresh)
@@ -466,7 +473,7 @@ class AppSession:
         except Cancelled:
             raise
         except ComputerError as exc:
-            result["observation_error"] = str(exc)
+            self._observation_failed(result, exc)
             if self.verify_dates and self.flight.dates == dates and self.site.hwnd:
                 result["note"] = (
                     "The new page could not be verified. Read flight_search once without another click or search. Do not use the previous price."
@@ -492,6 +499,44 @@ class AppSession:
                 # Cleanup must never turn a verified click into a retry.
                 result["window_cleanup_error"] = str(exc)
 
+    def _observation_failed(self, result, exc):
+        result["observation_error"] = str(exc)
+        if isinstance(exc, UserInterrupted):
+            # A click may already be confirmed. Keep its journal evidence,
+            # but stop this turn before the model can retry or act on old UI.
+            self.listed.clear()
+            result.update(status="error", error=str(exc))
+            result.pop("results", None)
+            result.pop("suggested_click", None)
+
+    def _launch(self, address):
+        # A takeover may follow delivery but precede confirmation. Recheck
+        # the exact app even if discovery was broad or returned no matches.
+        if self.interrupted_launch == address:
+            current = self.pc.get(address)
+            if current.get("properties", {}).get("running") is True:
+                self.interrupted_launch = None
+                return {
+                    "address": address,
+                    "running": True,
+                    "reused": True,
+                    "note": "Already running. No launch was sent. Inspect its controls.",
+                }
+            if (
+                current.get("note")
+                or current.get("properties", {}).get("running") is not False
+            ):
+                raise Refused(
+                    "Cannot verify the interrupted launch. Check the app before retrying."
+                )
+        try:
+            result = self.pc.act(address, "launch")
+        except UserInterrupted:
+            self.interrupted_launch = address
+            raise
+        self.interrupted_launch = None
+        return result
+
     def dispatch(self, request, approval, *, grid_click=None, fresh_window=False):
         first_read = (
             request.get("_keep_cheaper")
@@ -504,6 +549,11 @@ class AppSession:
             result = self._dispatch(
                 request, approval, grid_click=grid_click, fresh_window=fresh_window
             )
+        except UserInterrupted:
+            # Handles issued before the user took over cannot be replayed
+            # after resume. The app itself stays open for a fresh inspection.
+            self.listed.clear()
+            raise
         except NotFound:
             # The baggage popover can disappear as the pointer leaves it.
             # Reobserve after _dispatch releases the grant. Never replay a click
@@ -735,7 +785,7 @@ class AppSession:
                 )
             address = matches[0]["address"]
             if op == "open":
-                result = self.pc.act(address, "launch")
+                result = self._launch(address)
                 self.apps.add(address)
                 return result
             self.apps.add(address)
@@ -788,7 +838,7 @@ class AppSession:
         if not owner:
             raise Refused("The selected app is unavailable. Find it again.")
         if op == "launch":
-            return self.pc.act(address, "launch")
+            return self._launch(address)
         gate = self.pc.gate
         gate.grant_app(owner, approval)
         try:
@@ -1275,6 +1325,8 @@ class AppSession:
         if owner == "managedchrome" and op == "click" and result.get("confirmed"):
             if result.get("stepped_dates"):
                 self._refresh_step(result, approval, request.get("_stay_nights"))
+                if result.get("error"):
+                    return result
                 self._compare_step(
                     result,
                     request.get("_stay_nights"),
@@ -1292,7 +1344,7 @@ class AppSession:
                 except Cancelled:
                     raise
                 except ComputerError as exc:
-                    result["observation_error"] = str(exc)
+                    self._observation_failed(result, exc)
                     return result
                 if self.controls.bags_dialog is True and page.get("results"):
                     result.update(
@@ -1372,7 +1424,7 @@ class AppSession:
                     grid_click=None if selecting else result,
                 )
             except ComputerError as exc:
-                result["observation_error"] = str(exc)
+                self._observation_failed(result, exc)
             else:
                 if selecting:
                     result["app"] = address

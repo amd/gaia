@@ -1140,6 +1140,7 @@ const messages: Messages = {
     'activity.desktop_press.active': 'Presionando botón',
     'activity.desktop_press.done': 'Presionó el botón',
     'activity.desktopRead': 'Leyendo {app}',
+    'activity.desktopChecked': 'Se revisó {app}',
     'activity.desktopReview': 'Revisando resultados de {app}',
     'activity.flightOpen': 'Google Flights abierto',
     'activity.flightOpening': 'Abriendo Google Flights',

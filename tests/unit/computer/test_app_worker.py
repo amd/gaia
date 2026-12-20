@@ -45,6 +45,75 @@ def test_discover_launch_interact_and_read_back(app):
     )
 
 
+@pytest.mark.parametrize("delivered", [True, False])
+def test_launch_after_takeover_checks_live_app(app, monkeypatch, delivered):
+    from gaia.computer.errors import UserInterrupted
+
+    original = Computer.act
+    launches = []
+
+    def interrupt(pc, address, action):
+        if delivered:
+            launches.append(address)
+            original(pc, address, action)
+        raise UserInterrupted("The user resumed control. Recheck the target when idle.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Computer, "act", interrupt)
+        with pytest.raises(UserInterrupted):
+            app("open", query="settings")
+    rows = app("find", query="running")["results"]
+    assert any(r["address"] == "app:settings" for r in rows) == delivered
+
+    def track(pc, address, action):
+        launches.append(address)
+        return original(pc, address, action)
+
+    monkeypatch.setattr(Computer, "act", track)
+    result = app("open", query="settings")
+    assert result.get("reused", False) == delivered
+    assert launches == ["app:settings"]
+
+
+def test_takeover_retires_controls_across_apps_until_reobserved(monkeypatch):
+    from gaia.computer.errors import UserInterrupted
+
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    gate = Gate()
+    approval = PersonApproval("test")
+    gate.set_level(Level.APPS, approval, keep=False)
+    pc = Computer(sim_providers(), gate=gate)
+    session = AppSession(pc)
+
+    def run(op, **args):
+        return session.dispatch(
+            dict(operation=op, app="app:settings", **args), approval
+        )
+
+    def interrupt(*args, **kwargs):
+        raise UserInterrupted("The user resumed control. Recheck the target when idle.")
+
+    try:
+        run("find", query="settings")
+        run("launch")
+        old = run("controls", query="night light")["results"][0]["address"]
+        session.listed["other"] = ("app:notepad", "notepad", ["click"], "raw", None)
+        with monkeypatch.context() as patch:
+            patch.setattr(pc, "act", interrupt)
+            with pytest.raises(UserInterrupted):
+                run("toggle", control=old)
+        assert not gate.granted()
+        assert not session.listed
+        with pytest.raises(ComputerError, match="Find the app's controls again"):
+            run("toggle", control=old)
+        fresh = run("controls", query="night light")["results"][0]
+        assert fresh["address"] != old
+        assert fresh["properties"]["value"] == "off"
+        assert run("toggle", control=fresh["address"])["confirmed"]
+    finally:
+        pc.close()
+
+
 def test_wrong_app_and_unlisted_controls_refused(app):
     with pytest.raises(ComputerError):
         app("launch")
@@ -1453,7 +1522,7 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
                 dict(operation="open", query="Google Flights", value=wrong), None
             )
     if interrupted:
-        session.controls.input_guard.begin.side_effect = app_worker.Refused(
+        session.controls.input_guard.begin.side_effect = app_worker.UserInterrupted(
             "User resumed"
         )
     result = session.dispatch(
@@ -1469,7 +1538,10 @@ def test_day_arrow_error_permits_only_the_verified_new_search(
     assert not session.retry_dates
     if interrupted:
         launch.assert_not_called()
-        assert result["observation_error"] == "User resumed"
+        assert result["confirmed"] is True
+        assert result["status"] == "error"
+        assert result["error"] == result["observation_error"] == "User resumed"
+        assert not session.listed
         assert "lowest_listed_round_trip_usd" not in result["flight_search"]
     else:
         launch.assert_called_once()

@@ -5,7 +5,7 @@
 
 import pytest
 
-from gaia.computer.errors import Cancelled, Refused
+from gaia.computer.errors import Cancelled, UserInterrupted
 from gaia.computer.providers.windows.input_guard import InputGuard, _idle_seconds
 from gaia.computer.providers.windows.pointer import _Transition, opacity
 
@@ -40,9 +40,9 @@ def test_user_keeps_priority_and_check_rejects_stale_input():
     assert activity.now == pytest.approx(1.5)
     check()
     activity.last = activity.now
-    with pytest.raises(Refused, match="interrupted"):
+    with pytest.raises(UserInterrupted, match="interrupted"):
         check()
-    with pytest.raises(Refused, match="resumed"):
+    with pytest.raises(UserInterrupted, match="resumed"):
         guard.checkpoint()
     guard.begin()()
     assert activity.now == pytest.approx(3)
@@ -64,9 +64,9 @@ def test_own_click_continues_immediately_but_any_new_input_pauses():
     assert marker == activity.now == 3
     activity.advance(0.25)
     activity.last = activity.now
-    with pytest.raises(Refused, match="interrupted"):
+    with pytest.raises(UserInterrupted, match="interrupted"):
         check()
-    with pytest.raises(Refused, match="resumed"):
+    with pytest.raises(UserInterrupted, match="resumed"):
         guard.checkpoint()
     guard.begin()()
     assert activity.now == pytest.approx(4.75)
@@ -76,7 +76,7 @@ def test_continuous_input_is_bounded_and_stop_is_prompt():
     activity = Activity()
     guard = activity.guard()
     guard.sample = lambda: (activity.now, 0)
-    with pytest.raises(Refused, match="user is active"):
+    with pytest.raises(UserInterrupted, match="user is active"):
         guard.begin()
     assert 12 <= activity.now < 12.1
     guard.cancelled = lambda: activity.now >= 12.5
