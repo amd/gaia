@@ -995,6 +995,28 @@ TEST(ComputerUseAgentTest, ControlRequiresAnObservationInTheSameAppAndTurn) {
     EXPECT_FALSE(contains(rig.starts(), "\"operation\":\"click\""));
 }
 
+TEST(ComputerUseAgentTest, OmittedActionAppRequiresTheExactJustObservedReference) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:notepad","results":[{"address":"View [123456abcdef]"}]})");
+    for (const auto* ref : {"View [123456abcdef]", "View", "View [123456abcdee]"}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", "View"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "expand"}, {"control", ref}}));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("In Notepad, open the View menu in the GAIA-Review.txt window.");
+        const auto log = rig.starts();
+        EXPECT_TRUE(contains(log, "window GAIA-Review.txt | View")) << log;
+        EXPECT_EQ(contains(log, "\"operation\":\"expand\""), std::string(ref) == "View [123456abcdef]") << log;
+    }
+}
+
 TEST(ComputerUseAgentTest, OnlyInspectTheAppJustOpenedWhenTheTargetIsOmitted) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
