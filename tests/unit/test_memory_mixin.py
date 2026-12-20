@@ -6008,8 +6008,8 @@ class TestBackgroundExtraction:
     def test_turn_returns_before_extraction_finishes(self, bg_host):
         """The answer is done the moment the turn ends; extraction follows.
 
-        Asserted directly, not by timing (#10156): extraction stays blocked on
-        its stub while the turn's own work returns, so a regression that awaits
+        Asserted directly, not by timing: extraction stays blocked on its stub
+        while the turn's own work returns, so a regression that awaits
         extraction fails here instead of sneaking inside a time bound.
         """
         release = threading.Event()
