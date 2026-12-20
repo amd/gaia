@@ -8,14 +8,13 @@ from unittest.mock import Mock
 
 import pytest
 from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
-from gaia_reference.stdio import build_parser
-from gaiapy.engineering_tools import (
+from gaia_reference.engineering_tools import (
     ENGINEERING_SKILL,
     ENGINEERING_TOOL_NAMES,
     EngineeringToolsMixin,
 )
+from gaia_reference.stdio import build_parser
 
-from gaia import developer_mode
 from gaia.agents.base.console import OutputHandler
 from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.config import GaiaConfig
@@ -213,7 +212,9 @@ def test_setup_failure_is_visible_without_breaking_daily_host(registered, monkey
         def start(self):
             self.target()
 
-    monkeypatch.setattr("gaiapy.engineering_tools.threading.Thread", InlineThread)
+    monkeypatch.setattr(
+        "gaia_reference.engineering_tools.threading.Thread", InlineThread
+    )
     host._start_engineering_setup()
     assert finished.is_set()
     assert call("engineering_status")["error"] == "cache is not writable"

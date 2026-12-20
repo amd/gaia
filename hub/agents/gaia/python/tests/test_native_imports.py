@@ -85,3 +85,20 @@ def test_asgi_forwards_authenticated_query_to_daemon(bridge, monkeypatch):
         json={"query": "hello"},
     )
     assert result.json() == {"answer": "native"}
+
+
+def test_historical_agent_helpers_are_outside_the_installed_harness():
+    from importlib.util import find_spec
+
+    for name in (
+        "engineering_tools",
+        "memory_dump",
+        "profiles",
+        "python_jobs",
+        "research",
+        "session",
+        "session_index",
+        "tool_requests",
+    ):
+        assert find_spec(f"gaiapy.{name}") is None
+        assert find_spec(f"gaia_reference.{name}") is not None

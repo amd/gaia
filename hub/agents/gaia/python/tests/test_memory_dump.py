@@ -11,7 +11,7 @@ import json
 
 import pytest
 from gaia_reference import stdio
-from gaiapy.memory_dump import (
+from gaia_reference.memory_dump import (
     MAX_MEMORY_DUMP_ITEMS,
     MEMORY_DUMP_QUERY,
     build_memory_dump,

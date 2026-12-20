@@ -53,14 +53,13 @@ from pathlib import Path
 from typing import Any, ClassVar, Dict, FrozenSet, List, Optional, Set, Tuple
 
 from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
-from gaiapy.connectors import MAILBOX_REQUIREMENTS
-from gaiapy.engineering_tools import (
+from gaia_reference.engineering_tools import (
     ENGINEERING_SKILL,
     ENGINEERING_TOOL_NAMES,
     EngineeringToolsMixin,
 )
-from gaiapy.profiles import get_profile_spec
-from gaiapy.research import (
+from gaia_reference.profiles import get_profile_spec
+from gaia_reference.research import (
     CITATION_REPAIR,
     DOWNLOAD_READ_TOOLS,
     RESEARCH_BRIEF,
@@ -75,6 +74,7 @@ from gaiapy.research import (
     research_message,
     split_research_command,
 )
+from gaiapy.connectors import MAILBOX_REQUIREMENTS
 
 from gaia import developer_mode, harness_modes
 from gaia.agents.base.agent import default_max_steps, parse_skill_manifest

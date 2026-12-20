@@ -41,7 +41,7 @@ def __getattr__(name):
                 raise
             raise ImportError(
                 f"gaiapy.{name} needs a newer amd-gaia than the one installed "
-                "(it has no gaia.gaiacpp_client). Run: pip install -U amd-gaia"
+                "(it has no gaia.gaiacpp_client). Update GAIA to the latest version."
             ) from e
         return getattr(gaiacpp_client, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

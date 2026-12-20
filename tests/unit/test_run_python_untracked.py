@@ -16,7 +16,7 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
-from gaiapy.python_jobs import (  # noqa: E402
+from gaia_reference.python_jobs import (  # noqa: E402
     describe_code,
     may_write_files,
 )
@@ -381,7 +381,9 @@ def test_a_write_the_check_misses_is_caught_by_the_folder_scan(
 
 
 def test_a_scan_cut_short_counts_as_a_possible_write(tools, tmp_path):
-    with patch("gaiapy.python_jobs.files_written_since", return_value=([], False)):
+    with patch(
+        "gaia_reference.python_jobs.files_written_since", return_value=([], False)
+    ):
         (turn,) = _run(tools, tmp_path, "run_python", code="print(1)")
     assert turn["incomplete"] is True
     assert turn["untracked"][0]["may_write"] is True

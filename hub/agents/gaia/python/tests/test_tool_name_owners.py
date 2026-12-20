@@ -13,7 +13,7 @@ import contextlib
 
 import pytest
 from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy.profiles import PROFILE_SPECS
+from gaia_reference.profiles import PROFILE_SPECS
 
 from gaia.agents.base.tools import _TOOL_REGISTRY
 

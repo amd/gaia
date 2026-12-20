@@ -9,9 +9,8 @@ import sys
 from pathlib import Path
 
 import pytest
-from gaia_reference import stdio
-from gaiapy import session_index
-from gaiapy.session_index import SessionIndex
+from gaia_reference import session_index, stdio
+from gaia_reference.session_index import SessionIndex
 
 WIRE = (
     Path(__file__).resolve().parents[5] / "tests" / "fixtures" / "stdio"

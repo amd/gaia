@@ -8,7 +8,7 @@ import threading
 from pathlib import Path
 
 import pytest
-from gaiapy.session import SessionCorruptError, SessionManager
+from gaia_reference.session import SessionCorruptError, SessionManager
 
 from gaia import config as gaia_config
 
@@ -122,7 +122,7 @@ def test_failed_write_keeps_previous_file(monkeypatch):
     def boom(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr("gaiapy.session.json.dump", boom)
+    monkeypatch.setattr("gaia_reference.session.json.dump", boom)
     session.metadata = {"v": 2}
     assert manager.save_session(session) is False
 

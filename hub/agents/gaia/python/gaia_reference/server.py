@@ -51,6 +51,8 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from gaia_reference.memory_dump import build_memory_dump
+from gaia_reference.session import validate_session_id
 from gaia_reference.session_registry import (
     PROVIDER_CLAUDE,
     PROVIDER_LOCAL,
@@ -63,8 +65,6 @@ from gaia_reference.session_registry import (
 from gaia_reference.session_registry import registry as session_registry
 from gaiapy import caller_auth
 from gaiapy.entry import main as _entry_main
-from gaiapy.memory_dump import build_memory_dump
-from gaiapy.session import validate_session_id
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from starlette.responses import StreamingResponse
 

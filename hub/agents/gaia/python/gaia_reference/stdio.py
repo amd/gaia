@@ -74,9 +74,9 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
+from gaia_reference.memory_dump import MEMORY_DUMP_QUERY, build_memory_dump
+from gaia_reference.session_index import IndexedOut, SessionIndex, guarded, open_index
 from gaiapy import __version__ as agent_version
-from gaiapy.memory_dump import MEMORY_DUMP_QUERY, build_memory_dump
-from gaiapy.session_index import IndexedOut, SessionIndex, guarded, open_index
 
 # The model switch lives in core so any agent can use it; re-exported because
 # /model, the HTTP surface and this module's tests reach these names here.

@@ -9,9 +9,8 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-from gaia_reference import stdio
+from gaia_reference import research, stdio
 from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
-from gaiapy import research
 
 from gaia.agents.base.agent import Agent
 from gaia.agents.base.model_features import TIER_ENV

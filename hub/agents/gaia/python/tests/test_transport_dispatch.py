@@ -59,6 +59,12 @@ def launches(monkeypatch):
         ([], ["--stdio"]),
         (["--history-file", "chat.db"], ["--stdio", "--history-file", "chat.db"]),
         (["--json-events", "--dev", "--model=m"], ["--stdio", "--model", "m", "--dev"]),
+        (["--workspace"], ["--stdio", "--workspace"]),
+        (["--use-claude"], ["--stdio", "--use-claude"]),
+        (
+            ["--use-claude", "--claude-model", "claude-test"],
+            ["--stdio", "--use-claude", "--claude-model", "claude-test"],
+        ),
         (["--accept-edits"], ["--stdio", "--accept-edits"]),
         (["--serve"], ["--host", "127.0.0.1", "--port", "8141"]),
         (["--host=::1", "--port=9000"], ["--host", "::1", "--port", "9000"]),
@@ -77,8 +83,10 @@ def test_native_dispatch_preserves_exit_status(launches, monkeypatch, args, expe
     [
         ["--serve", "--json-events"],
         ["--host", "0.0.0.0"],
-        ["--use-claude"],
-        ["--workspace"],
+        ["--serve", "--use-claude"],
+        ["--claude-model", "claude-test"],
+        ["--workspace", "--full-access"],
+        ["--serve", "--workspace"],
         ["--mcp"],
     ],
 )

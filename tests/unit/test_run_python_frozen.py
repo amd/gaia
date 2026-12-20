@@ -21,8 +21,8 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.python_jobs import PythonJob  # noqa: E402
 from gaiapy import python_runner  # noqa: E402
-from gaiapy.python_jobs import PythonJob  # noqa: E402
 from gaiapy.python_runner import (  # noqa: E402
     RUN_PYTHON_FILE_FLAG,
     python_command,

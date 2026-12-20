@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.tool_requests import requested_tools  # noqa: E402
+from gaia_reference.tool_requests import requested_tools  # noqa: E402
 
 REGISTRY = {
     "run_shell_command",

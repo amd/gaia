@@ -19,7 +19,7 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
-from gaiapy.python_jobs import (  # noqa: E402
+from gaia_reference.python_jobs import (  # noqa: E402
     DEFAULT_PYTHON_TIMEOUT,
     MAX_PYTHON_TIMEOUT,
     files_written_since,
@@ -325,7 +325,7 @@ def test_files_written_since_ignores_older_and_excluded_files(tmp_path):
 
 
 def test_a_bounded_search_says_it_is_incomplete(tmp_path, monkeypatch):
-    monkeypatch.setattr("gaiapy.python_jobs._REPORT_MAX_FILES", 1)
+    monkeypatch.setattr("gaia_reference.python_jobs._REPORT_MAX_FILES", 1)
     since = time.time()
     (tmp_path / "a.txt").write_text("a")
     (tmp_path / "b.txt").write_text("b")
@@ -374,7 +374,9 @@ def test_a_frozen_launch_is_killed_the_same_way(tmp_path):
 
 @pytest.mark.skipif(os.name != "nt", reason="Job Objects are Windows-only")
 def test_without_a_job_object_the_live_tree_is_still_killed(tmp_path, monkeypatch):
-    monkeypatch.setattr("gaiapy.python_jobs._assign_job_object", lambda _pid: None)
+    monkeypatch.setattr(
+        "gaia_reference.python_jobs._assign_job_object", lambda _pid: None
+    )
     script, pid_file = _spawner(tmp_path, "time.sleep(60)")
 
     job = run_python_job(

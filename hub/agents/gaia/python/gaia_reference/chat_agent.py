@@ -49,8 +49,8 @@ except ImportError as _watchdog_err:
     logger.debug("watchdog not available: %s", _watchdog_err)
     Observer = None
 
-from gaiapy.profiles import TOOL_GROUP_REGISTRARS, get_profile_spec
-from gaiapy.python_jobs import (
+from gaia_reference.profiles import TOOL_GROUP_REGISTRARS, get_profile_spec
+from gaia_reference.python_jobs import (
     DEFAULT_PYTHON_TIMEOUT,
     MAX_PYTHON_TIMEOUT,
     describe_code,
@@ -64,15 +64,15 @@ from gaiapy.python_jobs import (
     stopped_job_result,
     watch_folders,
 )
+from gaia_reference.session import SessionManager
+from gaia_reference.tool_requests import MAIL_REQUEST_TOOLS, requested_tools
 from gaiapy.python_runner import (
     BUNDLED_LIBRARIES,
     GUARDED_FOLDERS_ENV,
     is_frozen,
     python_command,
 )
-from gaiapy.session import SessionManager
 from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS, SESSION_DOCUMENT_TOOLS
-from gaiapy.tool_requests import MAIL_REQUEST_TOOLS, requested_tools
 
 from gaia.agents.base.agent import Agent, _withheld_skill_tools, default_max_steps
 from gaia.agents.base.checks import attach_check, check_from_python_run, snippet_target
@@ -110,7 +110,6 @@ from gaia.agents.base.tool_loader import dynamic_tools_env_override  # noqa: F40
 from gaia.agents.base.tool_loader import (
     RETRIEVE_TOP_K,
     ToolLoader,
-    format_tool_docs,
     is_mcp_tool,
     thin_tool_schema,
     tool_list_mode,

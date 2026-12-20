@@ -174,15 +174,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.add_argument("--history-file")
         parser.add_argument("--session-kind")
         parser.add_argument("--dev", action="store_true")
-        parser.add_argument("--full-access", action="store_true")
+        access = parser.add_mutually_exclusive_group()
+        access.add_argument("--full-access", action="store_true")
+        access.add_argument("--workspace", action="store_true")
+        parser.add_argument("--use-claude", action="store_true")
+        parser.add_argument("--claude-model")
         parser.add_argument("--accept-edits", action="store_true")
         options = parser.parse_args(args)
+        if options.claude_model is not None and not options.use_claude:
+            parser.error("--claude-model requires --use-claude")
         native = ["--stdio"]
         if options.model is not None:
             native.extend(["--model", options.model])
-        for name in ("dev", "full_access", "accept_edits"):
+        for name in ("dev", "full_access", "accept_edits", "workspace", "use_claude"):
             if getattr(options, name):
                 native.append("--" + name.replace("_", "-"))
+        if options.claude_model is not None:
+            native.extend(["--claude-model", options.claude_model])
         if options.history_file:
             native.extend(["--history-file", options.history_file])
         if options.session_kind:

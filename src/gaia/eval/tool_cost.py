@@ -193,7 +193,7 @@ def _build_skeleton_tool_loader(
     if not dynamic_tools:
         return None
     import numpy as np
-    from gaiapy.profiles import get_profile_spec
+    from gaia_reference.profiles import get_profile_spec
     from gaiapy.tool_bundles import PROFILE_TOOL_CONFIGS
 
     from gaia.agents.base.tool_loader import ToolLoader

@@ -1088,7 +1088,7 @@ class TestStartFailureFollowsTheChosenAgent:
         text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
 
         assert text.startswith("GAIA couldn't start its Fast and light agent.")
-        assert "gaia init" in text and "Full-featured" not in text
+        assert "update or reinstall GAIA" in text and "Full-featured" not in text
         assert GAIA_PROFILE.start_failed_message not in text
 
     def test_an_agent_that_never_ran_names_no_log_folder(self, home, fast_and_light):

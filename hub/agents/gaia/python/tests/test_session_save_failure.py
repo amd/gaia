@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from gaia_reference.chat_agent import ChatAgent
 from gaia_reference.interactive import interactive_mode
-from gaiapy.session import SessionManager
+from gaia_reference.session import SessionManager
 
 
 @pytest.fixture
