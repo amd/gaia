@@ -1297,6 +1297,34 @@ def test_a_revision_replaces_the_live_correction_in_the_same_session(store):
     assert "--involves @me" in prompt
 
 
+def test_a_revision_may_quote_the_words_as_the_last_correction_left_them(store):
+    """The model sees the corrected skill, so it quotes the corrected words."""
+    agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
+    first = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=FIXED_INBOX_CMD,
+        replaces=BROKEN_INBOX_CMD,
+        reason="single quotes fail under cmd.exe",
+    )
+    assert first["status"] == "success", first
+    revised_cmd = FIXED_INBOX_CMD.replace("--limit 30", "--limit 50")
+    second = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=revised_cmd,
+        replaces=FIXED_INBOX_CMD,
+        reason="30 is too few",
+    )
+    assert second["status"] == "success", second
+    assert second["superseded"] == [first["delta_id"]]
+
+    prompt = agent.get_skills_system_prompt()
+    assert revised_cmd in prompt
+    assert FIXED_INBOX_CMD not in prompt
+    assert BROKEN_INBOX_CMD not in prompt
+
+
 def test_the_tool_refuses_an_unloaded_skill(store):
     agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
     result = agent.call(skill="not-loaded", section="procedure", corrected_text="x")
