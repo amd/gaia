@@ -55,7 +55,7 @@ import {
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
-    desktopPaused, desktopProgress, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
+    desktopConnectorFailure, desktopPaused, desktopProgress, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -181,7 +181,8 @@ for (const name of Object.keys(TOOL_ICON)) {
 
 function getToolMeta(toolName?: string, mcp?: Pick<AgentStep, 'mcpServerLabel' | 'mcpTool'>): ToolMeta {
     const bare = toolName ? bareToolName(toolName) : undefined;
-    const icon = toolName?.startsWith('mcp_') ? Globe
+    const icon = toolName?.startsWith('mcp_gaia-computer_') ? MousePointer2
+        : toolName?.startsWith('mcp_') ? Globe
         : bare && Object.prototype.hasOwnProperty.call(TOOL_ICON, bare) ? TOOL_ICON[bare] : Wrench;
     return { ...getToolLabels(toolName, mcp), icon };
 }
@@ -259,6 +260,8 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 /** `settled` words a finished step in the past tense; the live line keeps its words while the next step starts. */
 export function toolRowText(step: AgentStep, t: Translate = tEn, settled = true): string {
+    const failure = desktopConnectorFailure(step, t);
+    if (failure) return failure;
     if (step.tool === 'pc_app') return desktopRowText(step, t);
     // The server only knew the tool's id; GAIA's own label says it in the chosen language.
     const guessed = nameOnlyNarration(step);
@@ -724,6 +727,12 @@ const SUMMARY_KINDS = 3;
  * "Tried searching web 3 times"); the row itself still says it failed.
  */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered = false): string {
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i].type === 'thinking') continue;
+        const failure = desktopConnectorFailure(rows[i], t);
+        if (failure) return failure;
+        break;
+    }
     if (rows.some(row => row.tool === 'pc_app')) {
         const desktop = rows.filter(row => !desktopSetup(row));
         if (desktop.every(row => row.type === 'thinking' || row.tool === 'pc_app'))
@@ -1824,7 +1833,7 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                     {count > 1 && (
                         <span className="flow-tool-count" aria-label={t('activity.identicalCalls', { n: count })}>{t('activity.repeated.other', { n: count })}</span>
                     )}
-                    {failed && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
+                    {failed && !desktopConnectorFailure(step, t) && <span className="flow-tool-failure">{t('activity.rowFailed')}</span>}
                 </div>
                 <div className="flow-tool-right">
                     {step.active && !waiting && <bdi className="flow-tool-latency" dir="ltr">{formatElapsed((now - step.timestamp) / 1000)}</bdi>}

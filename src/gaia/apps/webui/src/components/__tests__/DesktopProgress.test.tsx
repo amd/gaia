@@ -15,6 +15,25 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it.each([
+    ['pc_wait', 'Condition not met', 'Condition not met'],
+    ['pc_batch', 'Stopped after 1 of 3 steps', 'Stopped on step 2 of 3'],
+    ['pc_batch', 'Steps not confirmed', 'Couldn’t verify the desktop steps'],
+    ['pc_restore', 'Change not confirmed', 'Couldn’t verify the change'],
+])('shows the verified connector outcome for %s once', (verb, summary, label) => {
+    const tool = 'mcp_gaia-computer_' + verb;
+    const updates = toolResultUpdates({ type: 'tool_result', tool, success: false, summary } as StreamEvent);
+    const step: ActivityRow = { ...reads[0], ...updates, tool, narration: 'private', mcpServerLabel: 'Computer' };
+    expect(stepsSummary([step])).toBe(label);
+    expect(transcriptSummary([step])).toBe(label);
+    expect(transcriptSummary([{ ...step, declined: true }])).not.toBe(label);
+    expect(transcriptSummary([{ ...step, tool: 'mcp_other_' + verb }])).not.toBe(label);
+    render(<AgentActivity isActive={false} steps={[step]} />);
+    expect(screen.queryByText('failed')).toBeNull();
+    expect(screen.getAllByText(label)).toHaveLength(1);
+    expect(screen.queryByText(/private/)).toBeNull();
+});
+
 it('shows an unverified action once without claiming success or exposing the target', () => {
     const result = toolResultUpdates({
         type: 'tool_result', tool: 'pc_app', summary: 'private', data: { unconfirmed_change: true },

@@ -49,6 +49,30 @@ export function desktopSetup(row: ActivityRow): boolean {
     return detail === 'computer-use' || detail === 'name: computer-use' || skillName(row) === 'computer-use';
 }
 
+// The relay saves these summaries in both live and reopened turns. Only
+// translate known receipts from our connector, never arbitrary tool output.
+export function desktopConnectorFailure(step: AgentStep | undefined, t: Translate): string | undefined {
+    if (!step || step.type !== 'tool' || step.success !== false || step.active || step.skipped ||
+        step.declined || step.refused || step.timedOut || step.autoDeclined) return;
+    switch (step.tool) {
+        case 'mcp_gaia-computer_pc_wait':
+            if (step.result === 'Condition not met') return t('activity.desktopCondition');
+            break;
+        case 'mcp_gaia-computer_pc_set':
+        case 'mcp_gaia-computer_pc_act':
+        case 'mcp_gaia-computer_pc_restore':
+            if (step.result === 'Change not confirmed') return t('activity.desktopUnconfirmed');
+            break;
+        case 'mcp_gaia-computer_pc_batch': {
+            if (step.result === 'Steps not confirmed') return t('activity.desktopStepsUnconfirmed');
+            const stopped = /^Stopped after (\d+) of (\d+) steps$/.exec(step.result ?? '');
+            if (stopped && Number(stopped[1]) < Number(stopped[2])) {
+                return t('activity.desktopStopped', { n: Number(stopped[1]) + 1, total: stopped[2] });
+            }
+        }
+    }
+}
+
 function desktopUnconfirmed(step: AgentStep): boolean {
     return step.tool === 'pc_app' && step.success === false && !step.active && !step.skipped &&
         !step.declined && !step.refused && !step.timedOut && !step.autoDeclined &&
@@ -352,6 +376,8 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    const failure = desktopConnectorFailure(step, t);
+    if (failure) return failure;
     if (desktopUnconfirmed(step)) return desktopOperation(step.detail) === '_click'
         ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
@@ -697,6 +723,8 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     for (let i = rows.length - 1; i >= 0; i--) {
         if (rows[i].type === 'thinking') continue;
+        const failure = desktopConnectorFailure(rows[i], t);
+        if (failure) return failure;
         if (desktopUnconfirmed(rows[i])) return toolRowText(rows[i], t);
         break;
     }

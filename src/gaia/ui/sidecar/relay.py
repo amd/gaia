@@ -39,7 +39,7 @@ from __future__ import annotations
 import re
 import time
 import uuid
-from typing import Any, Callable, ContextManager, Dict, List, Optional
+from typing import Any, Callable, ContextManager, Dict, List, Optional, Tuple
 
 from gaia.agents.base.call_risk import RISK_NOTE_ARG, SCRIPT_ARG
 from gaia.agents.base.live_output import COMMAND_OUTPUT_PHASE
@@ -48,6 +48,7 @@ from gaia.agents.base.tool_grants import (
     PROJECT_TRUST_PROMPT_TOOL,
     SITE_ARG,
 )
+from gaia.agents.base.tool_outcome import tool_result_dict
 from gaia.agents.base.tools import reasoning_progress_message
 from gaia.agents.tools.app_help import APP_HELP_CARD_KIND, APP_HELP_TOOL, app_card_in
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
@@ -290,6 +291,62 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
     if isinstance(data, dict) and data:
         return _summarize_tool_result(data)
     return f"Ran {_tool_label(tool, profile).lower()}"
+
+
+def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
+    """A delivered gaiacpp connector reply may report an unmet condition."""
+    prefix = "mcp_gaia-computer_"
+    if not tool.startswith(prefix):
+        return None
+    verb = tool[len(prefix) :]
+    if verb not in {"pc_wait", "pc_act", "pc_set", "pc_restore", "pc_batch"}:
+        return None
+    envelope = tool_result_dict(data)
+    if envelope is None:
+        return False, "Desktop action failed"
+    if tool_result_failed(envelope):
+        return None  # Keep the original transport error or denial.
+    receipt = tool_result_dict(envelope.get("content", envelope))
+    if receipt is None or tool_result_failed(receipt) or receipt.get("error"):
+        return False, "Desktop action failed"
+    if verb == "pc_wait":
+        met = receipt.get("met") is True
+        return met, "Condition met" if met else "Condition not met"
+    if verb != "pc_batch":
+        confirmed = receipt.get("confirmed") is True
+        return confirmed, "Change confirmed" if confirmed else "Change not confirmed"
+
+    done, total = receipt.get("completed"), receipt.get("of")
+    if (
+        type(done) is not int
+        or type(total) is not int
+        or not 0 <= done <= total
+        or total < 1
+    ):
+        return False, "Steps not confirmed"
+    stopped = receipt.get("stopped_at")
+    if stopped is not None and (
+        type(stopped) is not int or stopped != done + 1 or stopped > total
+    ):
+        return False, "Steps not confirmed"
+    if done < total:
+        return False, f"Stopped after {done} of {total} steps"
+    # Older servers counted expired waits and partial restores as completed.
+    if "results" in receipt:
+        steps = receipt["results"]
+        if (
+            not isinstance(steps, list)
+            or len(steps) != total
+            or any(
+                not isinstance(step, dict)
+                or step.get("error")
+                or step.get("met", True) is not True
+                or step.get("confirmed", True) is not True
+                for step in steps
+            )
+        ):
+            return False, "Steps not confirmed"
+    return True, "Completed 1 step" if total == 1 else f"Completed {total} steps"
 
 
 def _derive_success(data: Any) -> bool:
@@ -743,13 +800,18 @@ def _dispatch_one(
         handler.relay_sensitive_memory = False
         if was_sensitive:
             data = sanitize_memory_result(tool, data)
-        success = _derive_success(data)
+        outcome = _computer_outcome(sent_tool, data)
+        success = outcome[0] if outcome else _derive_success(data)
         latency_ms = handler.record_tool_result(data, success)
         out: Dict[str, Any] = {
             "type": "tool_result",
             "tool": tool,
-            "summary": native_result_summary(sent_tool, data)
-            or _derive_summary(tool, data, profile),
+            "summary": (
+                outcome[1]
+                if outcome
+                else native_result_summary(sent_tool, data)
+                or _derive_summary(tool, data, profile)
+            ),
             "success": success,
             "data": data if data is not None else {},
         }
