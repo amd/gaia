@@ -116,8 +116,9 @@ public:
     /// access, --dangerously-skip-permissions). Unset = off.
     void setPreApproval(std::function<bool()> active);
 
-    /// Whether a pre-approved run may run this shell command: read-only, and one GAIA can check,
-    /// or a gh read or write a loaded skill's grant lists.
+    /// Whether a pre-approved run may run this shell command: a gh read or write a loaded skill's
+    /// grant lists, or one that would run without a card for a person too, so read-only, checkable,
+    /// inside the folders and off credential files.
     bool preApprovableShellCommand(const std::string& command) const;
 
     /// Where `command` falls under a loaded skill's `shell:execute:gh` grant: a listed read runs
@@ -133,6 +134,9 @@ public:
     /// Whether nobody can answer a card on this turn, for a host whose turns differ (the sidecar).
     /// Options::unattended says it for a whole run. Such a turn never changes a protected folder.
     void setUnattendedCheck(std::function<bool()> nobodyAnswers) { unattendedCheck_ = std::move(nobodyAnswers); }
+
+    /// Whether the tools reach anywhere the user can (Options::fullAccess, as the run was started).
+    bool fullAccess() const { return options_.fullAccess; }
 
     /// Private scratch folder created for this agent, or "" when disabled, fullAccess, or excluded by GAIA_ALLOWED_PATHS.
     const std::string& scratchDir() const { return scratchDir_; }
@@ -709,6 +713,7 @@ private:
     std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
     std::function<bool()> unattendedCheck_;
+    std::function<bool(const std::string&)> shellReadStaysInside_;  // unset with full access
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }
     std::vector<std::string> openedFolders_;  // opened by the user since the start; guarded by turnListingMu_
