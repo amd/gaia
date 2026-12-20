@@ -140,17 +140,7 @@ const std::vector<std::string>& systemDirs() {
 // The file tools expand ~ with the same function, so what is judged is what is opened.
 std::string expandHome(const std::string& p) { return paths::expandUser(p); }
 
-// Git Bash spells C:\Users as /c/Users or /cygdrive/c/Users.
-std::string fromShellPath(std::string p) {
-#ifdef _WIN32
-    if (p.rfind("/cygdrive/", 0) == 0) p.erase(0, 9);
-    if (p.size() >= 2 && p[0] == '/' && std::isalpha(static_cast<unsigned char>(p[1])) &&
-        (p.size() == 2 || p[2] == '/')) {
-        p = std::string(1, p[1]) + ":" + (p.size() == 2 ? "/" : p.substr(2));
-    }
-#endif
-    return p;
-}
+using paths::fromShellPath;
 
 // expandHome for a word of a command. To a shell, ~\x is a name and not a place in the home folder.
 std::string homeInShell(const std::string& word) {

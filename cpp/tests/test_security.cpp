@@ -409,12 +409,28 @@ TEST(ReadOnlyShellCommandTest, ADotFolderNamedWithBackslashesIsJudgedAsTheProgra
                              R"(grep --rege=x "sub\.config\app.txt")"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
     }
+    // After a cd the folder a name is looked for in is no longer known.
+    for (const char* asks : {R"(cd elsewhere && cat "sub\.missing\app.txt")",
+                             R"(cd elsewhere; grep x "sub\.missing\app.txt")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    // The shell's folder and a name in it may be spelled the Git Bash way.
+    const std::string absolute = fs::absolute(dir).generic_string();
+    const std::string shellCwd = "/" + absolute.substr(0, 1) + absolute.substr(2);
+    EXPECT_FALSE(isReadOnlyShellCommand(R"(cat "sub\.config\app.txt")", true, shellCwd)) << shellCwd;
+    EXPECT_FALSE(isReadOnlyShellCommand("cat \"" + shellCwd + "/sub\\.config\\app.txt\"", true, cwd));
+    {
+        testsupport::ScopedHome home;
+        fs::create_directories(home.path() / ".config");
+        EXPECT_FALSE(isReadOnlyShellCommand(R"(cat "~\.config\app.txt")", true, cwd));
+    }
 #endif
     for (const char* runs : {R"(grep "v1\.2" long.txt)", R"(grep -e "a\.b" long.txt)", R"(find . -name "*\.md")",
                              R"(grep -- -x "sub\.missing\app.txt")"}) {
         EXPECT_TRUE(isReadOnlyShellCommand(runs, true, cwd)) << runs;
     }
-    for (const char* asks : {"grep --file=.patterns x", "grep -f.patterns x", "grep --file=sub/.config/app.txt x"}) {
+    for (const char* asks : {"grep --file=.patterns x", "grep -f.patterns x", "grep -if.patterns x",
+                             "grep --file=sub/.config/app.txt x"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
     }
     EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false, cwd));

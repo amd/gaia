@@ -68,6 +68,18 @@ inline std::string expandUser(const std::string& value) {
     return (std::filesystem::u8path(home) / "").u8string() + value.substr(rest);
 }
 
+/// Git Bash spells C:\Users as /c/Users or /cygdrive/c/Users; this gives the Windows path.
+inline std::string fromShellPath(std::string p) {
+#ifdef _WIN32
+    if (p.rfind("/cygdrive/", 0) == 0) p.erase(0, 9);
+    if (p.size() >= 2 && p[0] == '/' && std::isalpha(static_cast<unsigned char>(p[1])) &&
+        (p.size() == 2 || p[2] == '/')) {
+        p = std::string(1, p[1]) + ":" + (p.size() == 2 ? "/" : p.substr(2));
+    }
+#endif
+    return p;
+}
+
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass. A variable that
 /// is not set keeps its original text, the way os.path.expandvars does.
 inline std::string expandEnv(const std::string& value) {
