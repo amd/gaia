@@ -958,6 +958,62 @@ TEST(ComputerUseAgentTest, OnlyInspectTheAppJustOpenedWhenTheTargetIsOmitted) {
     }
 }
 
+TEST(ComputerUseAgentTest, TwoEmptyLabelChecksRequestAnAnswerInsteadOfMoreSearches) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:slack","results":[],"more":false})");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    auto cfg = rig.config();
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Slack"}, {"query", "Search"}}));
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "find"}, {"query", "Slack"}}));
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Slack"}, {"query", "search"}}));
+    rig.mock.pushResponse(answer("I couldn't verify the label."));
+    agent.processQuery("Find the Slack Search button. Just look.");
+    ASSERT_EQ(rig.mock.receivedBodies().size(), 4u);
+    EXPECT_NE(json::parse(rig.wholeRequest(1)).value("tool_choice", ""), "none");
+    EXPECT_EQ(json::parse(rig.wholeRequest(3)).value("tool_choice", ""), "none");
+}
+
+TEST(ComputerUseAgentTest, ExplicitInspectionRejectsPressAndOpenBeforeApproval) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:clock","results":[{"address":"Toggle navigation [abcdef123456]","actions":["press"]}]})");
+    for (bool native : {true, false}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        auto cfg = rig.config();
+        cfg.nativeToolCalls = native ? NativeToolCalls::Always : NativeToolCalls::Never;
+        GaiaAgent agent(cfg, options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json& args) {
+            EXPECT_EQ(args.value("operation", ""), "controls");
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto call = [&](const json& args) {
+            rig.mock.pushResponse(native ? toolCall("pc_app", args)
+                : answer(json{{"tool", "pc_app"}, {"tool_args", args}}.dump()));
+        };
+        call({{"operation", "controls"}, {"app", "Clock"}, {"query", "navigation"}});
+        call({{"operation", "press"}, {"app", "app:clock"}, {"control", "Toggle navigation [abcdef123456]"}});
+        call({{"operation", "open"}, {"query", "Clock"}});
+        rig.mock.pushResponse(answer("Only Toggle navigation is visible."));
+        agent.processQuery(native ? "Find Timer in Clock. Just look, don't select it."
+                                  : "Check the Clock menu without clicking.");
+        const auto log = rig.starts();
+        EXPECT_TRUE(contains(log, "\"operation\":\"controls\"")) << log;
+        EXPECT_FALSE(contains(log, "\"operation\":\"press\"")) << log;
+        EXPECT_FALSE(contains(log, "\"operation\":\"open\"")) << log;
+        if (native) EXPECT_TRUE(contains(rig.wholeRequest(), "Inspect only."));
+    }
+}
+
 TEST(ComputerUseAgentTest, NoSuccessOrRetryWhenClickOnlyReturnsAListing) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
