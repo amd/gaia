@@ -7180,11 +7180,33 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:notepad","results":[{"address":"View [abcdef123456]","properties":{"source":"window image"},"actions":["click"]}],"action":"click","confirmed":true,"menu_click":true,"now":"expanded"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "menu-click"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Notepad"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:notepad"},
+                                                  {"control", "View [abcdef123456]"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("menu-click", "In Notepad, click the View menu in the GAIA-Review.txt window.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("menu-click", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "The menu is open.") << run.describe();
+    EXPECT_EQ(modelRequests().size(), 2u);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupNamesOnlyTheRequestedMenuDirection) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json chat = {{"session_id", "menus"}, {"model", "Qwen4-35B-A3B-GGUF"}};
-    for (const std::string name : {"View", "Edit", "File"}) {
-        const std::string verb = name == "File" ? "close" : "open";
+    for (const std::string name : {"View", "Edit", "File", "Tools"}) {
+        const std::string verb = name == "Tools" ? "click" : name == "File" ? "close" : "open";
         mock().pushResponse(answerReply("Unable to verify."));
         Turn turn(port_, queryBody("menu-" + name, "In Notepad, " + verb + " the " + name +
             " menu in the \"GAIA-Review.txt\" window.", chat));
@@ -7196,7 +7218,7 @@ TEST_F(GaiacppSidecar, DesktopLookupNamesOnlyTheRequestedMenuDirection) {
         const auto& params = fn.at("parameters");
         EXPECT_EQ(params.at("required"), json::array({"operation", "app"}));
         EXPECT_EQ(params.at("properties").at("operation").at("enum"),
-                  json::array({"controls", verb == "open" ? "expand" : "collapse"}));
+                  json::array({"controls", verb == "click" ? "click" : verb == "open" ? "expand" : "collapse"}));
     }
 }
 

@@ -270,6 +270,8 @@ class Identity:
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
+    # OCR supplies the point. The menu peer supplies a checkable state.
+    menu_open: Optional[bool] = None
 
     @property
     def role(self) -> str:
@@ -299,7 +301,7 @@ class Identity:
         if self.visual:
             return (
                 ["click"]
-                if (self.standalone or self.visual_peer)
+                if (self.standalone or self.visual_peer or self.menu_open is not None)
                 and not looks_secret(self.name, "")
                 else []
             )
@@ -484,6 +486,8 @@ def control_properties(
     props: Dict[str, Any] = {"role": role}
     if ident.visual:
         props["source"] = "window image"
+        if ident.menu_open is not None:
+            props["expanded"] = ident.menu_open
         if ident.window_region:
             props["window_region"] = ident.window_region
     toggle = state.get("toggle")
@@ -663,6 +667,8 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.icon_pixels,
             ident.icon_frame,
             ident.visual_peer,
+            ident.menu_open,
+            ident.runtime_id,
         )
     return ("sem", ident.control_type, ident.automation_id, ident.name)
 
@@ -2142,7 +2148,8 @@ class ControlProvider(Provider):
         if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
             self._outline.mark(open_[0].hwnd)
         icon = plan.words[:2] == ["visual", "icon"]
-        visual = icon or plan.words[:2] == ["visual", "label"]
+        menu = plan.words[:2] == ["visual", "menu"]
+        visual = menu or icon or plan.words[:2] == ["visual", "label"]
         if visual and len(open_) > 1:
             # Clock creates a separate XAML tooltip as the pointer arrives.
             # Only ignore it beside a single foreground application frame.
@@ -2157,7 +2164,7 @@ class ControlProvider(Provider):
             raise ComputerError("More than one window matches. Choose a single window.")
         for info in open_:
             if visual and info.app != "managedchrome":
-                out += self._visual_list(info, plan.words[2:], icon=icon)
+                out += self._visual_list(info, plan.words[2:], icon=icon, menu=menu)
             else:
                 out += self._find_in(info, plan.words)
         if self.title_bar_only and not out and len(open_) == 1 and plan.words:
@@ -2329,7 +2336,30 @@ class ControlProvider(Provider):
             return ()
         return item.runtime_id
 
-    def _visual_match(self, info, query, *, icon=False, ui=None):
+    @staticmethod
+    def _menu_peer(ui, hwnd, query):
+        matches = [
+            (item, state, el)
+            for item, state, el in ui.walk(hwnd, listing=True)
+            if item.control_type == MENUITEM
+            and item.name.casefold() == query.casefold()
+            and state.get("offscreen") is False
+        ]
+        if len(matches) != 1:
+            raise Refused("No unique visible menu matches that label.")
+        item, state, el = matches[0]
+        if (
+            not item.runtime_id
+            or item.is_password
+            or EXPAND not in item.patterns
+            or state.get("enabled") is not True
+            or state.get("expanded") not in (0, 1)
+            or action_risk(item, "click") is not Risk.REVERSIBLE
+        ):
+            raise Refused("Cannot verify this menu's state.")
+        return item, bool(state["expanded"]), el
+
+    def _visual_match(self, info, query, *, icon=False, menu=False, ui=None):
         from gaia.computer.providers.windows import visual
 
         if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
@@ -2371,6 +2401,36 @@ class ControlProvider(Provider):
                 icon_frame=(*origin, *frame.size),
                 window_region=self._window_region(rect, origin, frame.size),
             )
+        if menu:
+
+            def match_menu(reader):
+                item, expanded, el = self._menu_peer(reader, info.hwnd, query)
+                found = visual.read_small_label(frame, origin, item.rect, query)
+                if not found:
+                    return None
+                point = Identity(
+                    name=found.text,
+                    runtime_id=item.runtime_id,
+                    rect=found.rect,
+                    automation_id="visual menu",
+                    visual=True,
+                    menu_open=expanded,
+                    window_region=self._window_region(found.rect, origin, frame.size),
+                )
+                if ui is not None:
+                    # Only hit-test while aiming, after the app was raised.
+                    hit = reader.auto.ElementFromPoint(
+                        reader.U.tagPOINT(*point.centre())
+                    )
+                    if hit and hit.CurrentControlType == reader.U.UIA_TextControlTypeId:
+                        hit = reader.auto.ControlViewWalker.GetParentElement(hit)
+                    if not hit or not reader.auto.CompareElements(hit, el):
+                        raise Refused("The menu is covered or moved.")
+                return point
+
+            target = match_menu(ui) if ui is not None else self._com(match_menu)
+            check_owner()
+            return target
         found = visual.read(frame, origin, query)
         if chromium and not found:
             # A compact sidebar label can be below the OCR resolution of
@@ -2413,8 +2473,8 @@ class ControlProvider(Provider):
             window_region=self._window_region(found.rect, origin, frame.size),
         )
 
-    def _visual_list(self, info, words, *, icon=False):
-        ident = self._visual_match(info, " ".join(words), icon=icon)
+    def _visual_list(self, info, words, *, icon=False, menu=False):
+        ident = self._visual_match(info, " ".join(words), icon=icon, menu=menu)
         if not ident:
             return []
         gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
@@ -2750,7 +2810,12 @@ class ControlProvider(Provider):
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
             return None, ident, {"enabled": True}
         if ident.visual:
-            current = self._visual_match(self._window_info(hwnd), ident.name, ui=ui)
+            current = self._visual_match(
+                self._window_info(hwnd),
+                ident.name,
+                menu=ident.menu_open is not None,
+                ui=ui,
+            )
             if current != ident:
                 raise NotFound(
                     ident.name, "The visual label changed or moved. Find it again."
@@ -3267,7 +3332,9 @@ class ControlProvider(Provider):
                     ui, hwnd, gen, n, ident, "click", expected
                 )
                 return fresh.centre(), (
-                    self._visual_tab(ui, hwnd, fresh) if check_tab else None
+                    self._visual_tab(ui, hwnd, fresh)
+                    if check_tab and fresh.menu_open is None
+                    else None
                 )
 
             point, tab = self._com(read)
@@ -3310,7 +3377,17 @@ class ControlProvider(Provider):
                     break
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
-                if ident.visual_peer:
+                if ident.menu_open is not None:
+
+                    def observe_menu(ui):
+                        item, expanded, _ = self._menu_peer(ui, hwnd, ident.name)
+                        return (
+                            item.runtime_id == ident.runtime_id
+                            and expanded != ident.menu_open
+                        )
+
+                    effect = True if self._com(observe_menu) else None
+                elif ident.visual_peer:
                     selected = self._com(
                         lambda ui: self._selection_peer(
                             ui, hwnd, ident.name, ident.rect, selected=True
@@ -3344,6 +3421,13 @@ class ControlProvider(Provider):
                 if effect is None or previous != effect:
                     previous = effect
                     continue
+                if ident.menu_open is not None:
+                    return {
+                        "confirmed": True,
+                        "menu_click": True,
+                        "now": "collapsed" if ident.menu_open else "expanded",
+                        "detail": "Clicked the menu label once and verified its state twice. Do not repeat.",
+                    }
                 if ident.visual_peer:
                     return {
                         "confirmed": True,

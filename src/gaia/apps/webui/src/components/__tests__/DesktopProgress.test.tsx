@@ -146,10 +146,21 @@ it('names only recognized Notepad menus after a confirmed action', () => {
             desktopObservation: expand ? 'expanded' as const : 'collapsed' as const };
         const label = (expand ? 'Opened' : 'Closed') + ' the View menu in Notepad';
         expect(stepsSummary([open, check, action])).toBe(label);
+        const click = { ...action, detail: action.detail.replace(expand ? 'expand' : 'collapse', 'click') };
+        expect(stepsSummary([check, click])).toBe(label);
+        expect(stepsSummary([check, { ...click, desktopObservation: undefined }])).not.toBe(label);
         expect(stepsSummary([check, { ...action, success: false }])).not.toBe(label);
         expect(stepsSummary([check, { ...action, desktopObservation: undefined }])).not.toBe(label);
         expect(stepsSummary([check, { ...action, detail: action.detail.replace('View', 'private') }])).not.toContain('private');
     }
+});
+
+it('explains a missing or ambiguous menu once', () => {
+    const row = { ...reads[0], detail: 'app: Notepad, operation: controls', success: false,
+        result: 'error: No unique visible menu matches that label.' };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Couldn’t identify the menu')).toBeInTheDocument();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
 });
 
 it('explains window ambiguity once without a duplicate failure badge', () => {
@@ -571,6 +582,8 @@ it('shows only an observed window region for a single visual match', () => {
     });
     const match = row('top left');
     expect(match.windowRegion).toBe(0);
+    const bound = { ...match, detail: JSON.stringify({ app: 'Clock', operation: 'controls' }) };
+    expect(stepsSummary([bound])).toBe('Found a match in Clock · Top left');
     const find = { ...reads[0], detail: 'operation: find, query: Clock' };
     expect(stepsSummary([find, match])).toBe('Found a match in Clock · Top left');
     expect(stepsSummary([find, { ...match, count: 2 }])).not.toContain('Top left');

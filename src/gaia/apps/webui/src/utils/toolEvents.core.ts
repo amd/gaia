@@ -153,9 +153,10 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
                 if (index >= 0) updates.windowRegion = index;
             }
         }
-        if (observation.confirmed === true && observation.action === 'expand' && observation.now === 'expanded')
+        const menuClick = observation.action === 'click' && observation.menu_click === true;
+        if (observation.confirmed === true && (menuClick || observation.action === 'expand') && observation.now === 'expanded')
             updates.desktopObservation = 'expanded';
-        else if (observation.confirmed === true && observation.action === 'collapse' && observation.now === 'collapsed')
+        else if (observation.confirmed === true && (menuClick || observation.action === 'collapse') && observation.now === 'collapsed')
             updates.desktopObservation = 'collapsed';
         else if (observation.confirmed === true && observation.action === 'reorder' && observation.transferred === true)
             updates.desktopObservation = 'transferred';

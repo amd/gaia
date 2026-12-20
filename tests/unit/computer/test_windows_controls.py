@@ -1402,6 +1402,73 @@ def test_visual_lookup_requires_app_grant_and_one_window(monkeypatch):
 
 
 @pytest.mark.parametrize(
+    "case",
+    [
+        "open",
+        "missing",
+        "covered",
+        "duplicate",
+        "disabled",
+        "unknown",
+        "stuck",
+        "replaced",
+    ],
+)
+def test_menu_click_requires_pixels_hit_and_stable_transition(monkeypatch, case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import visual
+
+    provider, result, _ = _window_ocr(monkeypatch)
+    ui, el = Mock(), Mock()
+    provider._com = lambda fn: fn(ui)
+    click = provider._win.click = Mock()
+    ui.auto.ElementFromPoint.return_value = Mock() if case == "covered" else el
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        visual, "read_small_label", lambda *a: None if case == "missing" else result
+    )
+    observations = []
+
+    def walk(hwnd, *, listing):
+        if click.called:
+            observations.append(True)
+        rid = (1, 3) if click.called and case == "replaced" else (1, 2)
+        item = ident(
+            result.text, c.MENUITEM, (c.EXPAND,), runtime_id=rid, rect=result.rect
+        )
+        state = {
+            "enabled": case != "disabled",
+            "offscreen": False,
+            "expanded": 2
+            if case == "unknown"
+            else int(click.called and case != "stuck"),
+        }
+        return [(item, state, el)] * (2 if case == "duplicate" else 1)
+
+    ui.walk.side_effect = walk
+
+    def run():
+        rows = provider.find("control", "app visual menu " + result.text)
+        if rows:
+            return provider.act(rows[0].address, "click", {})
+
+    if case == "open":
+        response = run()
+        assert response["menu_click"] and response["now"] == "expanded"
+        assert len(observations) >= 2
+    elif case == "missing":
+        assert run() is None
+    elif case in ("stuck", "replaced"):
+        assert run()["confirmed"] is False
+    else:
+        with pytest.raises(ComputerError):
+            run()
+    assert click.call_count == int(case in ("open", "stuck", "replaced"))
+
+
+@pytest.mark.parametrize(
     "change", ["moved", "disappeared", "same", "partial", "occluded", "blank"]
 )
 def test_visual_click_rechecks_before_input_and_verifies_after(monkeypatch, change):

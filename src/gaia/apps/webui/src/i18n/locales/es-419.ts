@@ -1226,6 +1226,7 @@ const messages: Messages = {
     'activity.desktopFind': 'Revisando apps instaladas',
     'activity.desktopScreen': 'Leyendo la pantalla',
     'activity.desktopClickUnconfirmed': 'Clic sin verificar',
+    'activity.menuUnclear': 'No se pudo identificar el menú',
     'activity.windowUnclear': 'No se pudo identificar la ventana',
     'activity.desktopCondition': 'No se cumplió la condición',
     'activity.desktopStopped': 'Se detuvo en el paso {n} de {total}',

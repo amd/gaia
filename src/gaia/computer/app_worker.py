@@ -970,7 +970,7 @@ class AppSession:
                         self.window_provider = self.pc._providers_for("control")[0]
                         self.window_provider.target_window(owner, title)
                         self.window_titles[owner] = key
-                if query.strip().casefold() in ("visual icon", "visual label"):
+                if query.strip().casefold() in ("visual icon", "visual label", "visual menu"):
                     raise Refused(
                         "Include the target in the query, for example 'visual icon navigation menu' "
                         "or 'visual label World clock'."

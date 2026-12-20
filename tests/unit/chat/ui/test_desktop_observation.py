@@ -19,6 +19,25 @@ from gaia.ui.models import AgentStepResponse
         ({"action": "reorder", "confirmed": False, "transferred": True}, None),
         ({"action": "reorder", "confirmed": True, "transferred": False}, None),
         ({"action": "expand", "confirmed": True, "now": "expanded"}, "expanded"),
+        (
+            {
+                "action": "click",
+                "menu_click": True,
+                "confirmed": True,
+                "now": "expanded",
+            },
+            "expanded",
+        ),
+        ({"action": "click", "confirmed": True, "now": "expanded"}, None),
+        (
+            {
+                "action": "click",
+                "menu_click": True,
+                "confirmed": False,
+                "now": "expanded",
+            },
+            None,
+        ),
         ({"action": "collapse", "confirmed": True, "now": "collapsed"}, "collapsed"),
         ({"action": "collapse", "confirmed": True, "now": "expanded"}, None),
         ({"action": "expand", "confirmed": False, "now": "expanded"}, None),

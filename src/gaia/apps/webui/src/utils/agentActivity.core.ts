@@ -40,7 +40,7 @@ export function desktopOperation(detail = ''): string {
 
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && typeof args.query === 'string'
-        && /^visual (?:label|icon)(?:\s|$)/i.test(args.query);
+        && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu)(?:\s|$)/i.test(args.query);
 }
 
 function operationKey(args: Record<string, unknown>): string {
@@ -72,6 +72,8 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
         case 'pc_app':
             if (step.result?.replace(/^error: /, '') === 'No unique visible window matches that title. Check the title or bring the document into view.')
                 return t('activity.windowUnclear');
+            if (step.result?.replace(/^error: /, '') === 'No unique visible menu matches that label.')
+                return t('activity.menuUnclear');
             break;
         case 'mcp_gaia-computer_pc_wait':
             if (step.result === 'Condition not met') return t('activity.desktopCondition');
@@ -401,16 +403,18 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             label: ref('activity.desktopPointerDrag.done'),
             activeLabel: ref('activity.desktopPointerDrag.active'),
         };
-        if (op === '_click') {
+        const menuClick = op === '_click'
+            && (mcp?.desktopObservation === 'expanded' || mcp?.desktopObservation === 'collapsed');
+        if (op === '_click' && !menuClick) {
             const app = knownApp(args.app);
             if (app && app !== 'Chrome' && app !== 'Settings') return {
                 label: ref('activity.desktop_click.done'),
                 activeLabel: ref('activity.desktopClickingIn', { app }),
             };
         }
-        if (op === '_expand' || op === '_collapse') {
+        if (op === '_expand' || op === '_collapse' || menuClick) {
             const app = knownApp(args.app);
-            const expand = op === '_expand';
+            const expand = menuClick ? mcp?.desktopObservation === 'expanded' : op === '_expand';
             const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
             const menu = app === 'Notepad' && typeof args.control === 'string'
                 ? /^(File|Edit|View) \[[0-9a-f]{12}\]$/.exec(args.control)?.[1] : null;
@@ -530,7 +534,9 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     const args = desktopArgs(step.detail);
     const app = knownApp(args.app);
     const region = 'activity.desktopRegion' + index;
-    if (app && visualLookup(args) && isMessageKey(region))
+    // The harness may supply the visual query after the model emitted its arguments.
+    // windowRegion is set only for a single verified window image result.
+    if (app && args.operation === 'controls' && isMessageKey(region))
         return t('activity.desktopMatched', { app, region: t(region) });
 }
 
@@ -883,6 +889,8 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** Summarize desktop actions and their follow-up reads without exposing window text. */
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    // Let the verified menu summary name the resulting state.
+    if (rows.some(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed')) return;
     let app: string | undefined;
     let located = false;
     let performed: 'click' | 'dismiss' | undefined;
@@ -1075,7 +1083,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             const app = desktopAppName(section.detail ?? '');
             if (app && reads.every(row => {
                 const args = desktopArgs(row.detail);
-                if (row === section) return args.operation === (section.desktopObservation === 'expanded' ? 'expand' : 'collapse');
+                if (row === section) return args.operation === 'click' || args.operation === (section.desktopObservation === 'expanded' ? 'expand' : 'collapse');
                 if (row.reusedWindow && args.operation === 'open') return knownApp(args.query) === app;
                 return args.operation === 'find' ? knownApp(args.query) === app
                     : args.operation === 'controls' && knownApp(args.app) === app;

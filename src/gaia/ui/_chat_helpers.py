@@ -4159,9 +4159,10 @@ def _desktop_observation(event: dict) -> Optional[str]:
     if data.get("confirmed") is True:
         if data.get("action") == "reorder" and data.get("transferred") is True:
             return "transferred"
-        if data.get("action") == "expand" and data.get("now") == "expanded":
+        menu_click = data.get("action") == "click" and data.get("menu_click") is True
+        if (menu_click or data.get("action") == "expand") and data.get("now") == "expanded":
             return "expanded"
-        if data.get("action") == "collapse" and data.get("now") == "collapsed":
+        if (menu_click or data.get("action") == "collapse") and data.get("now") == "collapsed":
             return "collapsed"
     if data.get("calendar"):
         return "prices"
