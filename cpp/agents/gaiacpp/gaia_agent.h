@@ -110,6 +110,9 @@ public:
     /// allow changing files in" for: `open` returns true to let it in with no second question.
     void setGrantedPathOpener(std::function<bool(const std::string& path)> open);
 
+    // Messaging may send the generated file off this machine. Ask once per output.
+    bool sendsAttachment(const std::string& tool) const;
+
     /// GAIA_AUTO_APPROVE_TOOLS: while `active` returns true, a
     /// gated call runs without the confirm callback, except installs and learned-skill changes
     /// (needsPersonToApprove) and folder requests, which go to the host as before. A shell

@@ -192,7 +192,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
         if (!one("output_path").empty()) message += ". Save audio and any listening script to " + one("output_path");
         return message;
     }
-    if (tool == "text_to_speech") return "Save speech to " + one("output_path");
+    if (tool == "text_to_speech") {
+        const std::string to = one("output_path");
+        return to.empty() ? "Generate speech" : "Save speech to " + to;
+    }
     if (tool == "generate_image" || tool == "generate_music" || tool == "generate_sound_effect") {
         const std::string to = one(tool == "generate_image" ? "output_path" : "save_to");
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);

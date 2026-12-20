@@ -32,6 +32,14 @@ def _call(name, **arguments):
 
 
 _SCRIPT = [
+    {
+        "when": "record my greeting",
+        "tool_calls": _call(
+            "text_to_speech", text="Good morning", output_path="{work}/hello.wav"
+        ),
+        "then": "Greeting turn finished.",
+        "echo_results": True,
+    },
     {"when": "say hello", "then": "Hello from the scripted model."},
     {
         "when": "write the report",
@@ -198,7 +206,10 @@ def chat(tmp_path, binary, monkeypatch):
     (inbox / "F1_notes.txt").write_text("the shared word is heron", "utf-8")
     script, port_file = logs / "script.json", logs / "port.txt"
     script.write_text(
-        json.dumps(_SCRIPT).replace("{inbox}", inbox.as_posix()), encoding="utf-8"
+        json.dumps(_SCRIPT)
+        .replace("{inbox}", inbox.as_posix())
+        .replace("{work}", work.as_posix()),
+        encoding="utf-8",
     )
     monkeypatch.chdir(work)
     with open(logs / "stderr.txt", "wb") as stderr:
@@ -209,6 +220,9 @@ def chat(tmp_path, binary, monkeypatch):
                 *("--port-file", str(port_file)),
                 *("--log", str(logs / "requests.jsonl")),
                 *("--script", str(script)),
+                "--catalog",
+                "--model",
+                "kokoro-v1",
                 *("--model", MODEL),
             ],
             stdout=subprocess.DEVNULL,
@@ -303,3 +317,21 @@ def test_stop_ends_the_turn_and_a_cleared_chat_goes_on(chat):
     )
     talk.say("please say hello")
     talk.wait_for("Hello from the scripted model.")
+
+
+@pytest.mark.parametrize("decision", [slack.ACTION_ALLOW, slack.ACTION_DENY])
+def test_speech_upload_needs_explicit_permission(chat, decision):
+    talk, work = chat
+    talk.say("record my greeting")
+    talk.wait_for("Allow sending the generated file")
+    assert talk.web.uploads == []
+    talk.press(decision)
+    talk.wait_for("Greeting turn finished.")
+    if decision == slack.ACTION_ALLOW:
+        assert [Path(u["file"]) for u in talk.web.uploads] == [
+            work / "hello.wav"
+        ], talk.web.said()[-1400:]
+        assert (work / "hello.wav").read_bytes().startswith(b"RIFF")
+    else:
+        assert not (work / "hello.wav").exists()
+        assert talk.web.uploads == []

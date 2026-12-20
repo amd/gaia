@@ -54,6 +54,47 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     return raw if isinstance(raw, str) else ""
 
 
+def attachment_path(
+    tool: str, pending: str, event: Dict[str, Any], *, legacy_discord: bool = False
+) -> str:
+    """Pair a result with its call. Never take a document or script path as generated audio."""
+    data = event.get("data")
+    if not tool or event.get("tool", tool) != tool or tool_failed(data, tool):
+        return ""
+    if not isinstance(data, dict) or data.get("truncated") or data.get("error"):
+        return ""
+    if tool in WRITE_TOOLS:
+        return pending
+    if data.get("status") != "success" or data.get("copy_not_saved"):
+        return ""
+    if event.get("chat_attachment") is True and event.get("tool") == tool:
+        if tool == "take_screenshot":
+            raw = data.get("path")
+        elif tool == "generate_image":
+            raw = data.get("image_path")
+        elif tool in (
+            "generate_music",
+            "generate_sound_effect",
+            "text_to_speech",
+            "dictate_document",
+        ):
+            raw = data.get("saved_to") or data.get("audio_path")
+        else:
+            return ""
+    elif legacy_discord and "tool" not in event:
+        # Older Discord events omitted the tool name on results.
+        key = {
+            "take_screenshot": "file_path",
+            "generate_image": "image_path",
+            "generate_music": "audio_path",
+            "generate_sound_effect": "audio_path",
+        }.get(tool)
+        raw = data.get(key) if key else None
+    else:
+        return ""
+    return raw if isinstance(raw, str) else ""
+
+
 def tool_failed(data: Any, tool: str = "") -> bool:
     """Whether a tool result reports a failure, in either agent's shape.
 

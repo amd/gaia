@@ -92,6 +92,9 @@ that ran.
   so it can open or index it before answering. Opening a file you shared does not ask.
 - **Ask for a file back** and a file the agent writes or edits under an upload root (your home directory by default) is
   uploaded to the thread once the write succeeds.
+- **Generated audio, images and screenshots** require approval each time. When the tool is
+  enabled, ask it to save the result inside an upload root. The bridge sends the finished
+  media file up to 25 MB. For dictation it attaches only the audio.
 - **A message sent mid-answer is queued**, not dropped. The agent handles one turn at a
   time, and you are told where you are in line.
 - **A turn that makes no progress for 75 minutes is stopped**, so a stuck answer cannot

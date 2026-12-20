@@ -629,7 +629,8 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && unchecked.empty()) {
+        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && !agent_.sendsAttachment(tool) &&
+            unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }
         if ((acceptEdits_ || workspace_) && acceptable) return ToolConfirmResult::ALLOW_ONCE;
@@ -991,7 +992,16 @@ int StdioServer::run() {
         wire.schema = JsonEventSchema::Stdio;
         wire.includeRunStatus = true;
         wire.confirmTimeout = options_.confirmTimeout;
-        wire.sink = [this](const json& event) { write(event); };
+        wire.sink = [this](const json& event) {
+            // Mark the envelope only. Never interpret a tool's own data as permission to attach a file.
+            if (event.value("type", "") == "tool_result" && agent_.sendsAttachment(event.value("tool", ""))) {
+                json marked = event;
+                marked["chat_attachment"] = true;
+                write(marked);
+            } else {
+                write(event);
+            }
+        };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
         wire.toolNote = [this](const std::string& tool) { return agent_.automationDeliveryWarning(tool); };
         wire.confirmPolicy = [this](const std::string& tool, const json& args,

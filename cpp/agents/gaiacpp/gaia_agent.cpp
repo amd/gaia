@@ -1425,6 +1425,9 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        if (sendsAttachment(tool.name)) {
+            return "Allow sending the generated file to this chat if the upload settings permit it.";
+        }
         // A shell fetch to this PC or the local network asks every time, as gaiapy's does; no grant covers it.
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string privateFetch = shellPrivateFetchNote(
@@ -1514,6 +1517,12 @@ GhVerdict GaiaAgent::grantedGh(const std::string& command) const {
     return verdict;
 }
 
+bool GaiaAgent::sendsAttachment(const std::string& tool) const {
+    return appSurface_ == "messaging" &&
+           (tool == "take_screenshot" || tool == "generate_image" || tool == "generate_music" ||
+            tool == "generate_sound_effect" || tool == "text_to_speech" || tool == "dictate_document");
+}
+
 void GaiaAgent::setPreApproval(std::function<bool()> active) {
     preApproved_ = std::move(active);
     if (!preApproved_) {
@@ -1522,7 +1531,7 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
     }
     // The operator's yes covers the shell too: what stays blocked is refused before this is asked.
     toolRegistry().setPreApproval([this](const ToolInfo& tool, const json&) {
-        if (!preApprovalActive() || needsPersonToApprove(tool.name)) return false;
+        if (!preApprovalActive() || needsPersonToApprove(tool.name) || sendsAttachment(tool.name)) return false;
         std::cerr << "[gaiacpp] auto-approved " << tool.name << ": " << kAutoApproveToolsVar
                   << " pre-approves gated tools for this run\n";
         return true;

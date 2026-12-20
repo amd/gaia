@@ -49,10 +49,11 @@ from gaia.messaging.bridge import (
     AgentChannel,
     StreamThrottle,
     Turn,
+    attachment_path,
     stage_line,
-    tool_failed,
     written_file_path,
 )
+from gaia.security import SENSITIVE_EXTENSIONS, SENSITIVE_FILE_NAMES, is_scratch_path
 
 log = get_logger(__name__)
 
@@ -208,6 +209,7 @@ class ReplyTarget:
     #: Path the most recent write tool was asked to write, uploaded when its
     #: result arrives.
     pending_upload: str = ""
+    last_tool: str = ""
 
 
 def _truncate(text: str) -> str:
@@ -846,29 +848,18 @@ class SlackAdapter:
 
     def _remember_written_file(self, target: ReplyTarget, tool: str, args: Any) -> None:
         """Note the path a file-writing tool was asked to write."""
-        path = written_file_path(tool, args)
-        if path is not None:
-            target.pending_upload = path
+        target.last_tool = tool
+        target.pending_upload = written_file_path(tool, args) or ""
 
     def _maybe_upload(self, target: ReplyTarget, event: Dict[str, Any]) -> None:
-        """Send back the file the preceding write tool produced.
-
-        Only a path a write tool was called with, only after its result says it
-        did not fail, only under an upload root, only once per turn, and only
-        within the size cap. The write was approved through the confirmation
-        gate; a path outside the roots is still refused, because that approval
-        covered a write, not a transfer off the machine.
-        """
-        raw = target.pending_upload
-        target.pending_upload = ""
+        """Send a successful write or approved media output once, within upload limits."""
+        raw = attachment_path(target.last_tool, target.pending_upload, event)
+        target.pending_upload = target.last_tool = ""
         if not raw:
-            return
-        data = event.get("data")
-        if tool_failed(data, event.get("tool", "")):
             return
         try:
             path = Path(raw).expanduser().resolve()
-        except OSError:
+        except (OSError, ValueError, RuntimeError):
             return
         key = str(path)
         if key in target.uploaded or not path.is_file():
@@ -879,6 +870,13 @@ class SlackAdapter:
                 path,
                 ", ".join(str(r) for r in self.upload_roots),
             )
+            return
+        if (
+            is_scratch_path(path)
+            or path.name.lower() in {n.lower() for n in SENSITIVE_FILE_NAMES}
+            or path.suffix.lower() in SENSITIVE_EXTENSIONS
+        ):
+            audit.warning("Refused to upload sensitive or temporary file %s", path)
             return
         if path.stat().st_size > MAX_UPLOAD_BYTES:
             log.info("Skipped uploading %s — larger than the 25 MB cap", path)
