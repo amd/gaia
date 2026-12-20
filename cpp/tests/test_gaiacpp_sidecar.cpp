@@ -7132,7 +7132,7 @@ TEST_F(GaiacppSidecar, DesktopLookupCalculatorResumeUsesOnlyTheOriginalUserExpre
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"calculate","app":"Calculator","value":"58*16"})"}};
     const json call = {{"id", "calc"}, {"type", "function"}, {"function", fn}};
-    for (const std::string mode : {"match", "different", "wrong-id"}) {
+    for (const std::string mode : {"match", "different", "wrong-id", "twice", "unrelated", "regressed"}) {
         std::string request = mode == "different" ? "Calculate 22 plus 3 in Calculator." :
             "In Calculator, click Clear, then use the buttons to calculate 58 times 16. Leave the result visible.";
         request += "\n\n[GAIA Memory Context — added by GAIA, not by the user, whose message ends above]\n"
@@ -7144,14 +7144,26 @@ TEST_F(GaiacppSidecar, DesktopLookupCalculatorResumeUsesOnlyTheOriginalUserExpre
              {"content", R"({"confirmed_clicks":["Clear","Five"],"error":"The user resumed control. Recheck the target when idle.","status":"error"})"}},
             {{"role", "assistant"}, {"content", "Paused for your input. Say or type resume when you're ready."}}
         });
+        json turns = json::array({prior});
+        if (mode == "twice" || mode == "unrelated" || mode == "regressed") {
+            auto again = prior;
+            again[0]["content"] = mode == "unrelated" ? "Read my calendar" : "Resume.";
+            again[1]["tool_calls"][0]["id"] = "calc2";
+            again[2]["tool_call_id"] = "calc2";
+            auto result = json::parse(again[2]["content"].get<std::string>());
+            if (mode == "regressed") result["confirmed_clicks"] = json::array({"Clear"});
+            else result["confirmed_clicks"].push_back("Eight");
+            again[2]["content"] = result.dump();
+            turns.push_back(again);
+        }
         json chat = {{"session_id", "calc-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
-                     {"turns_complete", true}, {"turns", json::array({prior})}};
+                     {"turns_complete", true}, {"turns", turns}};
         mock().pushResponse(answerReply("Ready."));
         Turn t(port_, queryBody("calc-" + mode, "Resume.", chat));
         ASSERT_TRUE(t.waitDone()) << t.describe();
         const auto latest = modelRequests().back();
         EXPECT_EQ(latest.at("messages").dump().find("Resume using pc_app once") != std::string::npos,
-                  mode == "match") << mode;
+                  mode == "match" || mode == "twice") << mode;
     }
 }
 

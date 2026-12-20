@@ -631,21 +631,41 @@ struct CalculatorResume {
 };
 
 CalculatorResume calculatorResume(const std::string& text, const std::vector<Message>& history) {
-    if (!resumeRequest(text) || history.size() < 4 || !desktopWasPaused(history)) return {};
-    const auto& result = history[history.size() - 2];
-    const auto& plan = history[history.size() - 3];
-    const auto& original = history[history.size() - 4];
-    if (result.role != MessageRole::TOOL || result.name != "pc_app" ||
-        plan.role != MessageRole::ASSISTANT || plan.toolCalls.size() != 1 ||
-        plan.toolCalls.front().name != "pc_app" || plan.toolCalls.front().id != result.toolCallId ||
-        original.role != MessageRole::USER) return {};
-    const auto expression = calculatorExpression(history_summary::userWords(original.content));
-    const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
-    const auto page = json::parse(result.content, nullptr, false);
-    if (expression.empty() || !args.contains("operation") || args.at("operation") != "calculate" ||
-        !args.contains("value") || args.at("value") != expression || !page.contains("confirmed_clicks") ||
-        !page.at("confirmed_clicks").is_array() || page.at("confirmed_clicks").empty()) return {};
-    return {expression, page.at("confirmed_clicks")};
+    if (!resumeRequest(text)) return {};
+    CalculatorResume latest;
+    json nextClicks;
+    // Each failed continuation records all confirmed clicks, including
+    // earlier turns. Follow only contiguous, matching native tool calls
+    // back to the user's calculation. Never cross an unrelated request.
+    for (size_t end = history.size(); end >= 4; end -= 4) {
+        const auto& pause = history[end - 1];
+        const auto& result = history[end - 2];
+        const auto& plan = history[end - 3];
+        const auto& original = history[end - 4];
+        if (pause.role != MessageRole::ASSISTANT || pause.content != kDesktopPause ||
+            result.role != MessageRole::TOOL || result.name != "pc_app" ||
+            plan.role != MessageRole::ASSISTANT || plan.toolCalls.size() != 1 ||
+            plan.toolCalls.front().name != "pc_app" || plan.toolCalls.front().id.empty() ||
+            plan.toolCalls.front().id != result.toolCallId || original.role != MessageRole::USER) return {};
+        const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
+        const auto page = json::parse(result.content, nullptr, false);
+        if (!args.contains("operation") || args.at("operation") != "calculate" ||
+            !args.contains("value") || !args.at("value").is_string() ||
+            !page.contains("error") || !desktopInputError(page.at("error")) ||
+            !page.contains("confirmed_clicks")) return {};
+        const auto& clicks = page.at("confirmed_clicks");
+        if (!clicks.is_array() || clicks.empty() || clicks.size() > 14) return {};
+        if (latest.clicks.is_null()) latest = {args.at("value").get<std::string>(), clicks};
+        if (args.at("value") != latest.expression) return {};
+        if (!nextClicks.is_null() && (clicks.size() > nextClicks.size() ||
+            !std::equal(clicks.begin(), clicks.end(), nextClicks.begin()))) return {};
+        nextClicks = clicks;
+        const auto words = history_summary::userWords(original.content);
+        if (resumeRequest(words)) continue;
+        if (!latest.expression.empty() && calculatorExpression(words) == latest.expression) return latest;
+        return {};
+    }
+    return {};
 }
 
 bool previousManagedWindow(const std::vector<Message>& messages) {
