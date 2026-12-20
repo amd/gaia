@@ -3646,7 +3646,10 @@ TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
     EXPECT_NE(prices.summary.find("advertised fares from $57"), std::string::npos);
     const Call failedSearch{"pc_app", {}, R"({"flight_search":{"results_status":"error"}})"};
     EXPECT_EQ(GaiaAgent::checkFareGrid({open, teaser, right, failedSearch}).summary.find("$"), std::string::npos);
-    EXPECT_FALSE(stalled.review.empty());
+    EXPECT_TRUE(stalled.review.empty());  // No verified route for a new search.
+    auto datedOpen = route;
+    datedOpen.args["value"] = "SEA to LAS 2027-01-22 2027-01-28";
+    EXPECT_TRUE(GaiaAgent::checkFareGrid({datedOpen, listing, right, down, listing}, flexible).review.empty());
     EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right}).review.empty());
     EXPECT_TRUE(GaiaAgent::checkFareGrid({open, listing, right, down, {"pc_app", {}, "", false}}).review.empty());
     const auto fresh = GaiaAgent::checkFareGrid({open, listing, right, down, open});

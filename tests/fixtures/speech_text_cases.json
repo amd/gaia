@@ -2,6 +2,16 @@
  "_comment": "Shared by tui/internal/speech (Go) and src/gaia/apps/webui/src/utils/speechText.ts: both must read each reply aloud as the same text and cut it into the same pieces. The piece cases stay inside the BMP, where Go's rune counts and JavaScript's string lengths agree.",
  "cases": [
   {
+   "id": "read unparenthesized flight routes",
+   "markdown": "Seattle SEA → Las Vegas LAS, five nights each. Press TAB → Settings.",
+   "speech": "Seattle S E A to Las Vegas L A S, five nights each. Press TAB → Settings."
+  },
+  {
+   "id": "read named flight routes without saying right arrow",
+   "markdown": "**Seattle (SEA) → Las Vegas (LAS)**, round trip. Seattle (SEA) → Settings.",
+   "speech": "Seattle (S E A) to Las Vegas (L A S), round trip. Seattle (SEA) → Settings."
+  },
+  {
    "id": "speak weekdays before flight dates",
    "markdown": "Fri, Jan 22 to Thu. Jan 28 for $58. Leave Fri unchanged. Sun Feb 2.",
    "speech": "Friday, January 22 to Thursday January 28 for 58 dollars. Leave Fri unchanged. Sunday February 2."

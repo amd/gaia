@@ -503,6 +503,15 @@ std::string openedGridAnswer(const std::string& request, const json& args, const
            (grid.contains("partial") ? " Some prices are still loading." : "");
 }
 
+bool repeatedPendingGrid(const json& previousArgs, const json& previous,
+                         const json& args, const json& current) {
+    return previousArgs.is_object() && args.is_object() &&
+        previousArgs.value("operation", "") == "controls" && args.value("operation", "") == "controls" &&
+        !pendingGridAnswer(previousArgs, previous, false).empty() &&
+        !pendingGridAnswer(args, current, false).empty() &&
+        previous.at("visible_date_ranges") == current.at("visible_date_ranges");
+}
+
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
         result.contains("calendar") || !result.contains("visible_date_ranges")) return {};
@@ -739,6 +748,21 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
                                              {"control", cancel.at("address")}};
             }
         }
+    }
+    // A date-grid comparison can start with the button from the launch
+    // observation. No second tree scan or automatic click is needed.
+    if (!gridOnly && !lookupOnly && args.value("operation", "") == "open" &&
+        detail::lowerAscii(args.value("query", "")) == "google flights" &&
+        detail::lowerAscii(request).find("date grid") != std::string::npos &&
+        result.value("app", "") == "app:managedchrome" && result.value("confirmed", false) &&
+        result.contains("flight_search") && result.contains("results") &&
+        result.at("results").is_array() && result.at("results").size() == 1 &&
+        result.at("results")[0].is_object() && gridButton(result.at("results")[0].value("address", "")) &&
+        result.at("results")[0].contains("actions") &&
+        result.at("results")[0].at("actions") == json::array({"click"})) {
+        result["note"] = "Route and dates checked. If the requested trip matches and you need the grid, "
+                         "click this Date grid address directly. No controls lookup needed.";
+        return true;
     }
     // Keep the answer format beside the live data. Earlier chat turns can
     // contain long explanations and prices for different constraints.

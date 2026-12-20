@@ -971,6 +971,35 @@ TEST(ComputerUseAgentTest, ViewingGridOnlyOffersOneButtonThenStopsAtPlaceholders
     EXPECT_EQ(pending.at("visible_date_ranges").at("returns"), "Mar 12 to Mar 18");
 }
 
+TEST(ComputerUseAgentTest, UnpricedGridRecognizesEquivalentReadsButResetsOnProgress) {
+    const json first = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
+    auto next = first;
+    next["query"] = "price";
+    const json page = {{"app", "app:managedchrome"}, {"status", "loading"},
+                       {"visible_date_ranges", {{"departures", "Feb 3 to Feb 9"}, {"returns", "Feb 8 to Feb 14"}}}};
+    EXPECT_TRUE(repeatedPendingGrid(first, page, next, page));
+    auto changed = page;
+    changed["visible_date_ranges"]["departures"] = "Feb 4 to Feb 10";
+    EXPECT_FALSE(repeatedPendingGrid(first, page, next, changed));
+    changed = page;
+    changed["calendar"] = {{"partial", true}};
+    EXPECT_FALSE(repeatedPendingGrid(first, page, next, changed));
+    next["operation"] = "click";
+    EXPECT_FALSE(repeatedPendingGrid(first, page, next, page));
+}
+
+TEST(ComputerUseAgentTest, FlexibleComparisonUsesCurrentGridButton) {
+    const std::string request = "I'm flexible two days either way. Use the Google Flights date grid to compare five night trips.";
+    const json open = {{"operation", "open"}, {"query", "Google Flights"}};
+    json page = {{"app", "app:managedchrome"}, {"confirmed", true}, {"flight_search", json::object()},
+                 {"results", json::array({{{"address", "Date grid [0123456789ab]"}, {"actions", {"click"}}}})}};
+    EXPECT_TRUE(filterDesktopObservation(open, page, false, false, request));
+    EXPECT_NE(page.at("note").get<std::string>().find("directly"), std::string::npos);
+    EXPECT_FALSE(filterDesktopObservation(open, page, false, false, "Compare the listed fares"));
+    page["results"].push_back(json::object());
+    EXPECT_FALSE(filterDesktopObservation(open, page, false, false, request));
+}
+
 TEST(ComputerUseAgentTest, OneGridStepDoesNotPromptAnotherAxisWhileLoading) {
     const json args = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", "Scroll right [abcdef123456]"}};
     const json page = {{"confirmed", true}, {"calendar_status", "loading"}, {"axis", "departure"},

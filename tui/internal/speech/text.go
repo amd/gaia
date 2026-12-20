@@ -54,7 +54,14 @@ var weekdayNames = map[string]string{
 	"Fri": "Friday", "Sat": "Saturday", "Sun": "Sunday",
 }
 
+// Keep menu navigation arrows literal. Spell out the airport codes on named routes.
+var namedRoute = regexp.MustCompile(`\(([A-Z])([A-Z])([A-Z])\) *→ *([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)`)
+
+var plainRoute = regexp.MustCompile(`\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b`)
+
 func spokenDates(text string) string {
+	text = plainRoute.ReplaceAllString(text, "$1 $2 $3 $4 to $5 $6 $7 $8")
+	text = namedRoute.ReplaceAllString(text, "($1 $2 $3) to $4 ($5 $6 $7)")
 	text = dateRange.ReplaceAllString(text, "$1 to $2")
 	return spokenDate.ReplaceAllStringFunc(text, func(date string) string {
 		day := weekdayNames[date[:3]]

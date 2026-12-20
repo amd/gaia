@@ -80,6 +80,10 @@ std::string gridFareReference(const json& page, const std::string& label);
 /// A view-only click has already waited for the grid in the desktop worker.
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
 
+/// Different search terms can return the same unpriced calendar.
+bool repeatedPendingGrid(const json& previousArgs, const json& previous,
+                         const json& args, const json& current);
+
 /// For a simple grid-opening request, report only the uniquely selected fare.
 std::string openedGridAnswer(const std::string& request, const json& args, const json& result);
 

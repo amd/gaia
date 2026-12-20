@@ -1052,6 +1052,11 @@ void GaiaAgent::registerTools() {
                 const bool managed = args.value("app", "") == "app:managedchrome";
                 const bool flightOpen = args.at("operation") == "open" &&
                     detail::lowerAscii(args.value("query", "")) == "google flights";
+                // A comparison also needs the verified grid button. Attach the
+                // observation without imposing the view-only response policy.
+                if (flightOpen && !lookupOnly && !options_.scheduledDesktop &&
+                    detail::lowerAscii(turnRequest()).find("date grid") != std::string::npos)
+                    params["_grid_view"] = true;
                 if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
                 if (managed) {
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
@@ -1117,6 +1122,25 @@ void GaiaAgent::registerTools() {
                     result["note"] = "Grid closed. Report the visible listing and tab status now. A pending label has no verified price.";
                 }
                 const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
+                if (!filtered && !options_.scheduledDesktop && !gridOnly && !lookupOnly &&
+                    args.at("operation") == "controls" && result.contains("visible_date_ranges") &&
+                    !turnToolCalls().empty()) {
+                    const auto& prior = turnToolCalls().back();
+                    if (prior.succeeded && prior.name == "pc_app" &&
+                        repeatedPendingGrid(prior.args, json::parse(prior.output, nullptr, false), args, result)) {
+                        const auto attempts = std::count_if(turnToolCalls().begin(), turnToolCalls().end(),
+                            [](const auto& call) {
+                                return call.name == "pc_app" && call.args.is_object() &&
+                                    call.args.value("operation", "") == "click" &&
+                                    call.args.value("control", "").rfind("Date grid [", 0) == 0;
+                            });
+                        result["note"] = attempts == 1
+                            ? "Same dates, still no fares. Changing the query cannot reveal prices. Stop polling. "
+                              "If the task allows, cancel and reopen the grid once on the same trip. "
+                              "Do not change dates to force a reload."
+                            : "The grid still has no prices. Stop polling. Report the limitation and any verified fares.";
+                    }
+                }
                 if (!filtered && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
                     args.at("operation") == "controls" && args.value("query", "") == "Scroll" &&
                     result.value("app", "") == "app:managedchrome" && result.contains("calendar") &&
@@ -4939,12 +4963,14 @@ GaiaAgent::FareCheck GaiaAgent::checkFareGrid(const std::vector<CallSeen>& calls
     }
     if (check.summary.empty()) return {};
     check.summary += listing;
-    if (!uncertain && opened && !dated && shiftedDeparture && shiftedReturn && !listing.empty() &&
+    // The managed window can be upgraded from a route to a dated search
+    // once. An already dated search cannot be reopened for recovery.
+    if (!uncertain && opened && !dated && shiftedDeparture && shiftedReturn && !recoveryValue.empty() &&
         !observeDesktopControls(request) && !viewOnly) {
         check.review = "Both calendar shifts stalled. No fresh search ran. If the request permits a fresh search, "
                        "use pc_app open Google Flights once with the same airport codes and original dates_iso, "
                        "verify the listing and click Date grid in that new window. Otherwise report the limits.";
-        if (!recoveryValue.empty()) check.review += " Use value " + recoveryValue + ".";
+        check.review += " Use value " + recoveryValue + ".";
     }
     return check;
 }
