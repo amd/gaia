@@ -1067,6 +1067,20 @@ TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
     EXPECT_EQ(filtered.at("visible_pairs"), 5);
     EXPECT_EQ(filtered.at("lowest_first").front(), "$111, Feb 6 to Feb 11");
     EXPECT_EQ(filtered.at("lowest_first").back(), "$209, Feb 10 to Feb 15");
+    for (const auto& range : {"February 6th through 10th", "Feb 6 through February 10",
+                              "two days either side of Feb 8th"}) {
+        json spoken = {{"calendar", grid}};
+        filterDesktopObservation(args, spoken, false, false,
+            std::string("Compare five night trips leaving ") + range + ". Don't book anything.");
+        EXPECT_EQ(spoken.at("calendar"), filtered) << range;
+    }
+    for (const auto& range : {"Feb 6 to 10", "Feb 10 through 6", "Feb 6 through March 10",
+                              "Feb 6 through 10 or later", "Feb 6 through 8 and leaving Feb 9 through 10"}) {
+        json spoken = {{"calendar", grid}};
+        filterDesktopObservation(args, spoken, false, false,
+            std::string("Compare five night trips leaving ") + range);
+        EXPECT_EQ(spoken.at("calendar"), grid) << range;
+    }
     for (const std::string mode : {"missing", "duplicate", "ambiguous", "other stay", "edge"}) {
         auto original = grid;
         if (mode == "missing") original["lowest_first"][5] = "$120, Feb 4 to Feb 9";

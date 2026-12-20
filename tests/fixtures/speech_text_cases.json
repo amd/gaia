@@ -348,6 +348,18 @@
    "pieces": ["1. 2. 3"]
   },
   {
+   "id": "pause after fares before another date or summary",
+   "markdown": "- **Feb 4 to Feb 9** — $157\n- Feb 5 to Feb 10 — $141\nLowest fare is $141.",
+   "max": 1000,
+   "pieces": ["February 4 to February 9 — 157 dollars. February 5 to February 10 — 141 dollars. Lowest fare is 141 dollars."]
+  },
+  {
+   "id": "pause between table rows with singular and plural dollar amounts",
+   "markdown": "| Route | Price |\n|---|---|\n| A | $1 |\n| B | $12 |",
+   "max": 1000,
+   "pieces": ["Route, Price A, 1 dollar. B, 12 dollars"]
+  },
+  {
    "id": "line breaks end a sentence",
    "markdown": "First line\nSecond line. Third",
    "max": 1000,

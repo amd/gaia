@@ -865,22 +865,38 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
         !grid.contains("lowest_first") || !grid.at("lowest_first").is_array() ||
         !grid.contains("visible_pairs") || grid.at("visible_pairs") != grid.at("lowest_first").size()) return;
     const auto text = detail::lowerAscii(request);
-    static const std::regex window(R"(\b(?:leave|leaving|depart|departing|fly out) (one|two|three|[123]) days? either side of (jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) ([1-9]|[12]\d|3[01])\b)");
+    static const std::string month = R"((jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))";
+    static const std::string day = R"(([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b)";
+    // Dictation often supplies ordinals and omits a repeated month. "To"
+    // could indicate the return date, so only accept an explicit through range.
+    static const std::regex window(std::string(R"(\b(?:leave|leaving|depart|departing|fly out) )") +
+        "(?:(one|two|three|[123]) days? either side of " + month + " " + day +
+        "|" + month + " " + day + " through (?:" + month + " )?" + day + ")");
     static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
     std::smatch match;
     if (!std::regex_search(text, match, window) || std::regex_search(text, conflict) ||
         std::regex_search(match.suffix().str(), window)) return;
-    const auto anchor = match[2].str().substr(0, 3) + " " + match[3].str();
-    const int radius = stayNumberValue(match[1]);
     const auto& days = grid.at("departures");
-    int center = -1;
-    for (int i = 0; i < 7; ++i) {
-        if (!days[i].is_string() || std::count(days.begin(), days.end(), days[i]) != 1) return;
-        if (detail::lowerAscii(days[i].get<std::string>()) == anchor) center = i;
+    for (const auto& d : days)
+        if (!d.is_string() || std::count(days.begin(), days.end(), d) != 1) return;
+    const auto indexOf = [&](int m, int d) {
+        const auto label = match[m].str().substr(0, 3) + " " + match[d].str();
+        for (int i = 0; i < 7; ++i)
+            if (detail::lowerAscii(days[i].get<std::string>()) == label) return i;
+        return -1;
+    };
+    int first, last;
+    if (match[1].matched) {
+        const int center = indexOf(2, 3), radius = stayNumberValue(match[1]);
+        first = center - radius;
+        last = center + radius;
+    } else {
+        first = indexOf(4, 5);
+        last = indexOf(match[6].matched ? 6 : 4, 7);
     }
-    if (center < radius || center + radius >= 7) return;
+    if (first < 0 || first > last || last >= 7) return;
     std::map<std::string, bool> wanted;
-    for (int i = center - radius; i <= center + radius; ++i) wanted[days[i].get<std::string>()] = false;
+    for (int i = first; i <= last; ++i) wanted[days[i].get<std::string>()] = false;
     json rows = json::array();
     static const std::regex fare(R"([^0-9]+[0-9,]+, ([A-Z][a-z]{2} \d{1,2}) to [A-Z][a-z]{2} \d{1,2})");
     for (const auto& row : grid.at("lowest_first")) {

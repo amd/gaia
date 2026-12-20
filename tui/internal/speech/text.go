@@ -22,6 +22,7 @@ const (
 )
 
 var (
+	reAmountEnd   = regexp.MustCompile(`\b[0-9]+ dollars?$`)
 	reFence       = regexp.MustCompile("(?s)```.*?(```|$)")
 	reTag         = regexp.MustCompile(`(?i)</?[a-z][^>]*>`)
 	reURL         = regexp.MustCompile(`https?://\S+`)
@@ -293,7 +294,8 @@ func splitSentences(text string) []string {
 		if r == '\n' {
 			line := string(rs[from:i])
 			// Preserve the pause between a date and the next line's count.
-			if i > from && i+1 < len(rs) && rs[i-1] >= '0' && rs[i-1] <= '9' && rs[i+1] >= '0' && rs[i+1] <= '9' {
+			betweenNumbers := i > from && i+1 < len(rs) && rs[i-1] >= '0' && rs[i-1] <= '9' && rs[i+1] >= '0' && rs[i+1] <= '9'
+			if betweenNumbers || reAmountEnd.MatchString(line) {
 				line += "."
 			}
 			out = append(out, line)

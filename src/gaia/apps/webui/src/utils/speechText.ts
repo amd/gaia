@@ -104,7 +104,8 @@ function cutLong(sentence: string, max: number): string[] {
  */
 export function speechPieces(markdown: string, max = 1000): string[] {
     // A space alone can make a voice merge a date and the next line's count.
-    const text = speakableText(markdown).replace(/(\d)\n(?=\d)/g, '$1.\n');
+    // Keep a spoken currency amount separate from the next row or summary.
+    const text = speakableText(markdown).replace(/(\d(?=\n\d)|\b\d+ dollars?)\n/g, '$1.\n');
     if (!text) return [];
     const sentences = text
         .split(/(?<=[.!?…؟])\s+|\n+/)
