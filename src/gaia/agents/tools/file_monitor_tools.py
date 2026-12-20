@@ -16,6 +16,7 @@ from typing import Any, Dict
 from gaia.agents.base.verification import NOT_EXECUTED
 from gaia.agents.tools.workspace_paths import _workspace_target
 from gaia.logger import get_logger
+from gaia.utils.thread_switching import fast_thread_switching
 
 logger = get_logger(__name__)
 
@@ -69,7 +70,9 @@ class FileToolsMixin:
 
                     for pdf_file in pdf_files:
                         try:
-                            if self.rag.index_document(str(pdf_file)).get("success"):
+                            with fast_thread_switching():
+                                result = self.rag.index_document(str(pdf_file))
+                            if result.get("success"):
                                 self.indexed_files.add(str(pdf_file))
                                 clear_restore_failure = getattr(
                                     self, "_clear_document_restore_failure", None

@@ -92,6 +92,7 @@ from gaia.utils import awake_clock as _awake_clock
 from gaia.utils.awake_clock import AwakeClockError
 from gaia.utils.file_lock import replace_retrying
 from gaia.utils.markdown_text import strip_markdown_links
+from gaia.utils.thread_switching import fast_thread_switching
 
 from . import followups
 from . import permissions as session_permissions
@@ -2156,7 +2157,8 @@ def _index_rag_with_progress(
             }
         )
         try:
-            result = agent.rag.index_document(fpath)
+            with fast_thread_switching():
+                result = agent.rag.index_document(fpath)
             n_chunks = result.get("num_chunks", 0)
             error = result.get("error")
             if error:
@@ -5473,7 +5475,8 @@ async def _get_chat_response(
                         break
                     doc_name = Path(fpath).name
                     try:
-                        result_idx = agent.rag.index_document(fpath)
+                        with fast_thread_switching():
+                            result_idx = agent.rag.index_document(fpath)
                         if result_idx.get("success"):
                             _forget_evicted(
                                 agent.indexed_files, result_idx.get("evicted", [])
@@ -7886,7 +7889,12 @@ async def _index_document(
     except OSError:
         small = False
     pool = _INDEX_SMALL_EXECUTOR if small else _INDEX_EXECUTOR
-    future = asyncio.get_running_loop().run_in_executor(pool, _do_index)
+
+    def _do_index_responsively():
+        with fast_thread_switching():
+            return _do_index()
+
+    future = asyncio.get_running_loop().run_in_executor(pool, _do_index_responsively)
     future.add_done_callback(_settled_quietly)
     if progress_key is not None:
         future.add_done_callback(lambda _f: INDEX_PROGRESS.pop(progress_key, None))
