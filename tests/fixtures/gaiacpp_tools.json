@@ -91,6 +91,7 @@
     "search_tools",
     "set_loop_state",
     "share_engineering_context",
+    "skill_status",
     "start_gaia_fix",
     "take_screenshot",
     "text_to_speech",

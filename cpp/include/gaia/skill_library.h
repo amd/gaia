@@ -191,6 +191,7 @@ public:
     bool grantsBinary(const std::string& binary) const;
 
 private:
+    std::string renderPromptWithStatus(json* status) const;
     std::vector<SkillRoot> roots_;
     std::map<std::string, Skill> skills_;
     std::vector<std::string> failures_;

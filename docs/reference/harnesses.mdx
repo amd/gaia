@@ -8,7 +8,7 @@ icon: "code-branch"
 HTTP sidecar through the daemon. The terminal UI can start its JSON Lines
 transport directly. The CLI uses the same executable.
 
-## Choosing one
+## Upgrading an existing installation
 
 No selection is needed. An existing `flagship_agent` value of `gaiapy` or a
 terminal pin naming it resolves to `gaiacpp`. Unknown settings from a newer
@@ -113,6 +113,34 @@ python hub/agents/gaia/python/packaging/capability_matrix.py --compare-native /p
 
 Names alone cannot verify parity. For example, native `file_search` handles
 both glob and content queries, and browser tools depend on a reachable pane.
+
+### Moving existing workflows
+
+When porting a script, check the parameters returned by `gaia chat --list-tools`
+before making a call. A change of name can also mean a different argument
+schema, permission check or result format.
+
+| Previous workflow | Native entry point | What to check |
+|---|---|---|
+| Read, edit or write files | `file_read`, `file_edit`, `file_write` | Working folder and edit approvals |
+| Browse folders and find files or matching text | `list_files`, `file_search` | Use `recent_days` for recent files. Tree output and detailed metadata can differ. |
+| Run shell commands or Python scripts | `bash_execute` | The host needs the requested interpreter. Shell approval and workspace restrictions apply. |
+| Search the web or read a page | `web_search`, `web_fetch` | Reading a page does not save a binary download. |
+| Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
+| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Chat uses keyword search. Folder watches, retrieval evaluation and complete document exports need separate validation. |
+| Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Check model availability and file support. Transcript refinement, analysis and export have no dedicated native tools. |
+| Work with tables | `create_table`, `insert_data`, `query_data` | The tables last for one session. Workbook import and the spending and trend reports from `analyze_data_file` are still gaps. |
+| Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Use the terminal or Agent UI for installation. Skill capture and lesson authoring have no dedicated native tools. |
+
+Browser login and session management, interactive questions, bookmarks,
+CLI sign-in and timers also need workflow tests before migrating scripts
+that depend on those Python tools.
+
+### Managing skills
+
+The model can call `skill_status` to see the estimated prompt cost of pinned
+skills and the catalog. Skills opened in chat appear separately because
+their instructions are in the conversation history.
 
 Use `load_skill(name)` or `unload_skill(name)` between turns. The engine
 acknowledges the change before the next query. Unloading also revokes the

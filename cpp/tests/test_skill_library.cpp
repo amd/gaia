@@ -317,6 +317,34 @@ TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
     EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
+TEST(SkillLibraryTest, StatusDistinguishesPromptAndChatWithoutReturningInstructions) {
+    TempTree t;
+    t.skill("user", "coding", "Fix code.", "Private body text.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry tools;
+    lib.registerTools(tools);
+    auto status = [&] { return tools.executeTool("skill_status", json::object()); };
+    const json names = json::array({"coding"});
+    const auto initial = status();
+    EXPECT_EQ(initial["installed_not_loaded"], names);
+    ASSERT_EQ(tools.executeTool("load_skill", {{"name", "coding"}})["status"], "success");
+    const auto opened = status();
+    EXPECT_EQ(opened["opened_in_chat"], names);
+    EXPECT_EQ(opened["loaded_count"], 0);
+    EXPECT_EQ(opened["total_prompt_tokens_estimate"], initial["total_prompt_tokens_estimate"]);
+    ASSERT_TRUE(lib.loadSkill("coding"));
+    const auto pinned = status();
+    EXPECT_TRUE(pinned["opened_in_chat"].empty());
+    EXPECT_TRUE(pinned["installed_not_loaded"].empty());
+    ASSERT_EQ(pinned["loaded"].size(), 1u);
+    EXPECT_EQ(pinned["loaded"][0]["name"], "coding");
+    EXPECT_GT(pinned["loaded"][0]["prompt_tokens_estimate"], 0);
+    EXPECT_GT(pinned["total_prompt_tokens_estimate"], initial["total_prompt_tokens_estimate"]);
+    EXPECT_EQ(pinned.dump().find("Private body text."), std::string::npos);
+    ASSERT_TRUE(lib.unloadSkill("coding"));
+    EXPECT_EQ(status(), initial);
+}
+
 TEST(SkillLibraryTest, ClosingAnOpenedSkillRevokesAccessButCannotUnpinAPromptSkill) {
     TempTree t;
     t.skill("user", "coding", "Write and fix code.", "Always run the tests.");

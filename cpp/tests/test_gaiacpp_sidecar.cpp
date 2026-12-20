@@ -1092,7 +1092,7 @@ TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnTh
         const auto names = toolNames(json::parse(tools->body));
         EXPECT_TRUE(names.count("file_read")) << tools->body.substr(0, 600);
         for (const char* off : {"remember", "recall", "update_memory", "forget", "web_fetch", "web_search",
-                                "list_skills", "load_skill", "unload_skill", "delegate_task", "transcribe_audio"}) {
+                                "list_skills", "skill_status", "load_skill", "unload_skill", "delegate_task", "transcribe_audio"}) {
             EXPECT_FALSE(names.count(off)) << chat << " still has " << off;
         }
     }
@@ -1634,7 +1634,7 @@ TEST_F(GaiacppSidecar, AOneShotNamesTheToolsEveryLaunchFlagWithheld) {
     ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final")) << t.describe();
     ASSERT_TRUE(events.back().contains("withheld_tools")) << t.describe();
     const auto withheld = events.back()["withheld_tools"].get<std::vector<std::string>>();
-    for (const char* off : {"web_fetch", "web_search", "list_skills", "load_skill", "unload_skill", "remember", "recall",
+    for (const char* off : {"web_fetch", "web_search", "list_skills", "skill_status", "load_skill", "unload_skill", "remember", "recall",
                             "update_memory", "forget", "index_document", "query_documents", "analyze_image"}) {
         EXPECT_EQ(std::count(withheld.begin(), withheld.end(), std::string(off)), 1) << off << ": " << t.describe();
     }

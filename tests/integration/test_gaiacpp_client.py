@@ -477,7 +477,7 @@ def test_sdk_skill_changes_are_acknowledged_between_turns(pc):
         enable_web=False,
     )
     with gaiapy.GaiaAgent(config) as agent:
-        assert {"load_skill", "unload_skill"} <= agent.get_tools_info().keys()
+        assert {"load_skill", "skill_status", "unload_skill"} <= agent.get_tools_info().keys()
         assert agent.load_skill("sdk-note")
         assert agent.process_query("say hello", timeout=60)["status"] == "success"
         assert agent.unload_skill("sdk-note")

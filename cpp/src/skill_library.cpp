@@ -13,6 +13,7 @@
 #include <sstream>
 #include <vector>
 
+#include "gaia/context_eviction.h"
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
 #include "gaia/model_registry.h"
@@ -697,6 +698,12 @@ std::string SkillLibrary::cannotOffer(const Skill& skill) const {
 }
 
 std::string SkillLibrary::renderPrompt() const {
+    return renderPromptWithStatus(nullptr);
+}
+
+// Collect the status while rendering so overlays, notices and estimates describe
+// the same prompt. Instructions returned by load_skill live in history only.
+std::string SkillLibrary::renderPromptWithStatus(json* status) const {
     std::ostringstream out;
     bool any = false;
     for (const auto& [name, skill] : skills_) {
@@ -718,7 +725,22 @@ std::string SkillLibrary::renderPrompt() const {
         }
         const std::string notice = toolsNotice(skill);
         if (!notice.empty()) out << notice << "\n\n";
-        out << learnedBody(skill, nullptr) << "\n";
+        const auto body = learnedBody(skill, nullptr);
+        out << body << "\n";
+        if (status) {
+            (*status)["loaded"].push_back({{"name", name}, {"description", skill.description},
+                                          {"security_tier", skill.securityTier()},
+                                          {"prompt_tokens_estimate", estimateTokens(body)},
+                                          {"active_this_turn", true}});
+        }
+    }
+    if (status) {
+        (*status)["loaded_count"] = loaded_.size();
+        for (const auto& [name, skill] : skills_) {
+            if (loaded_.count(name) || !cannotOffer(skill).empty()) continue;
+            const bool opened = opened_.count(skill.directory()) != 0;
+            (*status)[opened ? "opened_in_chat" : "installed_not_loaded"].push_back(name);
+        }
     }
     return out.str();
 }
@@ -786,6 +808,22 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
                     {"shadowed", shadowed_}};
     };
     registry.registerTool(std::move(list));
+
+    ToolInfo status;
+    status.name = "skill_status";
+    status.description =
+        "Show skills pinned in the system prompt, their estimated token cost, and which other skills "
+        "are open in chat history or available to load. Total includes the catalog, excluding chat history.";
+    status.policy = ToolPolicy::ALLOW;
+    status.usesWorkingFolder = false;
+    status.callback = [this](const json&) -> json {
+        json result = {{"status", "success"}, {"loaded", json::array()},
+                       {"opened_in_chat", json::array()}, {"installed_not_loaded", json::array()}};
+        const auto prompt = renderPromptWithStatus(&result);
+        result["total_prompt_tokens_estimate"] = estimateTokens(prompt);
+        return result;
+    };
+    registry.registerTool(std::move(status));
 
     ToolInfo load;
     load.name = "load_skill";

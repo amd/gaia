@@ -310,6 +310,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "web_search") return "Searching the web for " + clip(argOf(args, "query"), 120);
     if (tool == "remember") return "Saving to memory";
     if (tool == "recall") return "Checking memory";
+    if (tool == "skill_status") return "Checking which skills are active";
     if (tool == "unload_skill") return "Closing the " + argOf(args, "name") + " skill";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
     if (tool == "query_documents") return "Searching the documents";
