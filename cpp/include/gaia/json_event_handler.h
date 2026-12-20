@@ -69,6 +69,8 @@ struct JsonEventOptions {
     /// in an event is valid UTF-8 (bytes that are not become U+FFFD), so dump() never throws.
     /// What the sink throws reaches the caller of the handler's method.
     std::function<void(const json& event)> sink;
+    /// Carry the engine outcome on stdio finals for SDK clients.
+    bool includeRunStatus = false;
 };
 
 /// A checklist the agent keeps (printPlan with a current step) as the `plan` a `status`

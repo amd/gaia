@@ -18,6 +18,7 @@ The ``gaiapy`` package re-exports these names.
 """
 
 from gaia.gaiacpp_client._binary import find_gaiacpp
+from gaia.gaiacpp_client.agent import GaiaAgent, GaiaAgentConfig
 from gaia.gaiacpp_client.errors import (
     GaiacppError,
     GaiacppExitedError,
@@ -38,6 +39,8 @@ __all__ = [
     "DECISION_ALLOW",
     "DECISION_ALWAYS",
     "DECISION_DENY",
+    "GaiaAgent",
+    "GaiaAgentConfig",
     "GaiacppError",
     "GaiacppExitedError",
     "GaiacppNotFoundError",

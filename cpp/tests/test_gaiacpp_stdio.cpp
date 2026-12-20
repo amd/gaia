@@ -273,7 +273,7 @@ json wireFixture() {
 // Keys an event of this type may carry over stdio, from the fixture.
 std::set<std::string> allowedKeys(const json& spec) {
     std::set<std::string> keys = {"type"};
-    for (const char* list : {"fields", "stdio_extension", "phase_extension", "history_cut_extension",
+    for (const char* list : {"fields", "native_extension", "stdio_extension", "phase_extension", "history_cut_extension",
                              "retracts_answer_extension", "event_inbox_extension", "command_output_extension"}) {
         if (!spec.contains(list)) continue;
         for (const auto& k : spec[list]) keys.insert(k.get<std::string>());
@@ -581,6 +581,17 @@ TEST_F(GaiacppStdio, TheTerminalUisAgentSpeaksWithGaiasVoice) {
         << system.substr(0, 400);
 }
 
+TEST_F(GaiacppStdio, ARejectedSkillChangeDoesNotRunTheModelOrConsumeTheNextTurn) {
+    mock_.pushResponse(answer("Still here."));
+    start();
+    EXPECT_EQ(waitFor("status").value("skill_controls", false), true);
+    control({{"gaia_control", "load_skill"}, {"name", "not-installed-378278"}});
+    EXPECT_TRUE(waitFor("status", 2).contains("skill_error"));
+    EXPECT_EQ(mock_.requestCount(), 0);
+    ask("hi");
+    EXPECT_EQ(waitTerminal(1).value("answer", ""), "Still here.");
+}
+
 TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     mock_.pushResponse(answer("Hello."));
     start();
@@ -589,6 +600,7 @@ TEST_F(GaiacppStdio, AnAnswerEndsInOneFinalWithUsage) {
     ASSERT_TRUE(final.is_object());
     EXPECT_EQ(final["type"], "final");
     EXPECT_EQ(final["answer"], "Hello.");
+    EXPECT_EQ(final["status"], "success");
     EXPECT_EQ(final["usage"]["steps"], 1);
     EXPECT_EQ(final["usage"]["input_tokens"], 100);
     EXPECT_EQ(final["usage"]["tokens"], 7);
@@ -2162,6 +2174,7 @@ TEST_F(GaiacppStdio, ACancelForAQueryNotStartedYetEndsItWithoutRunningIt) {
     ASSERT_TRUE(second.is_object()) << "a cancelled query still gets its terminal event";
     EXPECT_EQ(second["type"], "final");
     EXPECT_EQ(second["answer"], "");
+    EXPECT_EQ(second["status"], "cancelled");
     EXPECT_EQ(mock_.requestCount(), 1) << "the cancelled query never reached the model";
 
     mock_.pushResponse(answer("three"));

@@ -343,3 +343,27 @@ def test_a_busy_queue_cannot_extend_the_deadline(fake):
     agent._events.put(b'{"type":"status"}')
     with pytest.raises(GaiacppTimeoutError):
         agent._next_event(time.monotonic() - 1)
+
+
+def test_registry_does_not_drop_unknown_options_or_path_limits(tmp_path):
+    import gaiapy
+
+    factory = gaiapy.build_gaia().factory
+    with pytest.raises(TypeError, match="unknown_option"):
+        factory(unknown_option=True)
+    with pytest.raises(ValueError, match="allowed_paths"):
+        factory(allowed_paths=[])
+    with pytest.raises(ValueError, match="GAIA_ALLOWED_PATHS"):
+        factory(allowed_paths=[tmp_path], env={"GAIA_ALLOWED_PATHS": str(tmp_path)})
+
+
+def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
+    import gaiapy
+
+    with gaiapy.GaiaAgent(binary=fake) as agent:
+        with pytest.raises(GaiacppError, match="update gaiacpp"):
+            agent.load_skill("unavailable")
+        assert agent.process_query("hello")["status"] == "success"
+        assert agent.process_query("again")["status"] == "success"
+    with pytest.raises(GaiacppError, match="closed"):
+        agent.process_query("closed")

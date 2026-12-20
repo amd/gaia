@@ -196,6 +196,23 @@ std::vector<std::pair<std::string, std::string>> GaiaAgent::availableSkillComman
     return out;
 }
 
+void GaiaAgent::setSessionSkill(const std::string& name, bool enabled) {
+    if (!options_.skills || !skills_ || toolRegistry().isWithheld("load_skill")) {
+        throw std::runtime_error("Skills are disabled for this run.");
+    }
+    if (enabled) {
+        skills_->setRoots(gaiacppSkillRoots());
+        skills_->activateSkill(name);
+    } else {
+        const auto required = skillSetLoaded();
+        if (std::find(required.begin(), required.end(), name) != required.end()) {
+            throw std::runtime_error("Cannot unload a skill required by the active role: " + name);
+        }
+        if (!skills_->unloadSkill(name)) throw std::runtime_error("Skill is not loaded: " + name);
+    }
+    rebuildSystemPrompt();
+}
+
 void GaiaAgent::rememberTurn(const std::string& sessionId, const std::string& request, const std::string& answer) {
     if (!memory_ || memoryOff() || memoryPrivate()) return;
     memory_->storeTurn(sessionId, "user", request);

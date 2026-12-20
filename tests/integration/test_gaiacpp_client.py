@@ -214,3 +214,62 @@ def test_the_environment_is_not_changed_for_the_caller(pc):
     before = dict(os.environ)
     run("please say hello", timeout=120, **common)
     assert dict(os.environ) == before
+
+
+def test_public_sdk_and_registry_use_the_native_session(pc, monkeypatch):
+    import gaiapy
+
+    work, common = pc
+    note = work / "input.txt"
+    note.write_text("A document for the SDK.", encoding="utf-8")
+    seen = []
+    monkeypatch.setenv("GAIA_AUTO_APPROVE_TOOLS", "1")
+    with gaiapy.build_gaia().factory(
+        binary=common["binary"],
+        model_id=MODEL,
+        env=common["env"],
+        working_directory=work,
+        rag_documents=[note],
+        watch_directories=[work],
+        enable_memory=False,
+        enable_web=False,
+        on_event=seen.append,
+    ) as agent:
+        assert isinstance(agent, gaiapy.GaiaAgent)
+        first = agent.process_query("please say hello", timeout=60, trace=True)
+        assert first["status"] == "success"
+        assert first["result"] == "Hello from the scripted model."
+        assert first["steps_taken"] > 0
+        assert first["trace"] == seen
+        # The scripted server matches the earliest request still in history.
+        agent.clear_history()
+        agent.process_query("please write the note", timeout=60)
+        assert any(e["type"] == "needs_confirmation" for e in seen)
+        assert not (work / NOTE).exists()
+
+
+def test_sdk_skill_changes_are_acknowledged_between_turns(pc):
+    import gaiapy
+
+    work, common = pc
+    folder = Path(common["env"]["GAIA_HOME"]) / "skills" / "sdk-note"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: sdk-note\ndescription: Write SDK notes\n---\nUse simple sentences.\n",
+        encoding="utf-8",
+    )
+    config = gaiapy.GaiaAgentConfig(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        enable_memory=False,
+        enable_web=False,
+    )
+    with gaiapy.GaiaAgent(config) as agent:
+        assert agent.load_skill("sdk-note")
+        assert agent.process_query("say hello", timeout=60)["status"] == "success"
+        assert agent.unload_skill("sdk-note")
+        with pytest.raises(gaiapy.GaiacppError, match="not loaded"):
+            agent.unload_skill("sdk-note")
+        assert agent.process_query("say hello again", timeout=60)["status"] == "success"

@@ -1,0 +1,166 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""Stateful SDK and Hub registry adapter to the native flagship."""
+
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Dict, List, Optional
+
+from gaia.gaiacpp_client._binary import PathLike
+from gaia.gaiacpp_client.session import ConfirmationHandler, Session
+
+
+@dataclass
+class GaiaAgentConfig:
+    """Native launch options. Unset limits use the engine's settings."""
+
+    model_id: Optional[str] = None
+    base_url: Optional[str] = None
+    working_directory: Optional[PathLike] = None
+    project_root: Optional[PathLike] = None
+    max_steps: Optional[int] = None
+    max_output_tokens: Optional[int] = None
+    min_context_size: Optional[int] = None
+    temperature: Optional[float] = None
+    skill_set: Optional[str] = None
+    skill_manifest: Optional[PathLike] = None
+    allowed_paths: Optional[List[PathLike]] = None
+    rag_documents: List[PathLike] = field(default_factory=list)
+    watch_directories: List[PathLike] = field(default_factory=list)
+    history_file: Optional[PathLike] = None
+    enable_memory: bool = True
+    enable_web: bool = True
+    enable_skills: bool = True
+    debug: bool = False
+    binary: Optional[PathLike] = None
+    env: Dict[str, str] = field(default_factory=dict, repr=False)
+    on_confirmation: Optional[ConfirmationHandler] = None
+    on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+
+    def session(self) -> Session:
+        """Build the client without starting a process during registry discovery."""
+        args = []
+        for flag, value in (
+            ("--max-steps", self.max_steps),
+            ("--max-tokens", self.max_output_tokens),
+            ("--ctx-size", self.min_context_size),
+            ("--temperature", self.temperature),
+            ("--skill-manifest", self.skill_manifest),
+            ("--skill-set", self.skill_set),
+            ("--history-file", self.history_file),
+        ):
+            if value is not None:
+                args.extend([flag, str(value)])
+        for flag, enabled in (
+            ("--no-memory", not self.enable_memory),
+            ("--no-web", not self.enable_web),
+            ("--no-skills", not self.enable_skills),
+            ("--dev", self.debug),
+        ):
+            if enabled:
+                args.append(flag)
+        env = self.env.copy()
+        if self.allowed_paths is not None:
+            roots = [str(Path(p).resolve(strict=True)) for p in self.allowed_paths]
+            if not roots or any(os.pathsep in p or not Path(p).is_dir() for p in roots):
+                raise ValueError(
+                    "allowed_paths needs directories without path separators"
+                )
+            if "GAIA_ALLOWED_PATHS" in env or "GAIA_ALLOWED_PATHS" in os.environ:
+                raise ValueError("use either allowed_paths or GAIA_ALLOWED_PATHS")
+            env["GAIA_ALLOWED_PATHS"] = os.pathsep.join(roots)
+            for root in roots:
+                args.extend(["--allow-dir", root])
+        for path in self.rag_documents:
+            args.extend(["--index", str(path)])
+        for path in self.watch_directories:
+            args.extend(["--watch", str(path)])
+        return Session(
+            binary=self.binary,
+            model=self.model_id,
+            base_url=self.base_url,
+            cwd=self.working_directory or self.project_root,
+            env=env,
+            args=args,
+            on_confirmation=self.on_confirmation,
+        )
+
+
+class GaiaAgent:
+    """Keep one gaiacpp session across process_query calls. Close it after use."""
+
+    def __init__(self, config: Optional[GaiaAgentConfig] = None, **kwargs):
+        if config is not None and kwargs:
+            raise TypeError("pass either config or keyword options")
+        self.config = config if config is not None else GaiaAgentConfig(**kwargs)
+        self._session = self.config.session()
+        self._started = False
+
+    def __enter__(self) -> GaiaAgent:
+        self._start()
+        return self
+
+    def __exit__(self, *_exc) -> None:
+        self.close()
+
+    def _start(self) -> Session:
+        if not self._started:
+            self._session.start()
+            self._started = True
+        return self._session
+
+    def process_query(
+        self, user_input: str, *, timeout: Optional[float] = None, trace: bool = False
+    ) -> dict:
+        """Return an SDK result. Launch and protocol failures raise GaiacppError."""
+        start = time.monotonic()
+        events = []
+        stream = self._start().stream(user_input, timeout=timeout)
+        try:
+            for event in stream:
+                if trace:
+                    events.append(event)
+                if self.config.on_event:
+                    self.config.on_event(event)
+        finally:
+            stream.close()
+        usage = event.get("usage", {})
+        detail = event.get("detail") if event["type"] == "error" else None
+        result = {
+            "status": (
+                "error" if event["type"] == "error" else event.get("status", "success")
+            ),
+            "result": detail or event.get("answer", ""),
+            "steps_taken": usage.get("steps", 0),
+            "usage": usage,
+            "duration": time.monotonic() - start,
+        }
+        if event.get("stop_reason"):
+            result["stop_reason"] = event["stop_reason"]
+        if detail:
+            result["error"] = detail
+        if trace:
+            result["trace"] = events
+        return result
+
+    def load_skill(self, name: str) -> bool:
+        self._start().set_skill(name, True)
+        return True
+
+    def unload_skill(self, name: str) -> bool:
+        self._start().set_skill(name, False)
+        return True
+
+    def clear_history(self) -> None:
+        self._start().clear_history()
+
+    def cancel(self) -> None:
+        if self._started:
+            self._session.cancel()
+
+    def close(self) -> None:
+        self._session.close()

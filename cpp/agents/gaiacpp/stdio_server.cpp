@@ -187,7 +187,7 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 }
 
 const std::vector<std::string>& StdioServer::hostVerbs() {
-    static const std::vector<std::string> verbs = {"post_event", "process_events"};
+    static const std::vector<std::string> verbs = {"post_event", "process_events", "load_skill", "unload_skill"};
     return verbs;
 }
 
@@ -340,6 +340,7 @@ json StdioServer::statusEvent() {
                   {"agent_version", options_.agentVersion},
                   {"gaia_version", options_.agentVersion},
                   {"skills", std::move(skillCommands)},
+                  {"skill_controls", true},
                   // No sandbox here, so workspace is never offered (applyControl says so if sent anyway);
                   // commands_ask stays null because there are no sandboxed commands to explain.
                   {"permission_modes", json::array({"ask", "accept_edits", "full_access"})},
@@ -461,6 +462,9 @@ void StdioServer::applyControl(const json& message) {
         } else {
             note("cancel with no turn running: nothing to stop");
         }
+    } else if (verb == "load_skill" || verb == "unload_skill") {
+        queue_.push_back({verb == "load_skill" ? Item::LoadSkill : Item::UnloadSkill, controlString(message, "name")});
+        queueCv_.notify_all();
     } else if (verb == "clear_history") {
         queue_.push_back({Item::Clear, ""});
         queueCv_.notify_all();
@@ -812,7 +816,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
             if (turn && transcript_) recordTurn(before);
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
-            terminal = {{"type", "final"}, {"answer", ""}};
+            terminal = {{"type", "final"}, {"answer", ""}, {"status", "cancelled"}};
         } else if (query == kClearQuery) {
             clearConversation();
             terminal = {{"type", "final"}, {"answer", "conversation_cleared"}};
@@ -891,6 +895,7 @@ int StdioServer::run() {
         // The events and the approval wait are the library's; this server adds gaiacpp's policy.
         JsonEventOptions wire;
         wire.schema = JsonEventSchema::Stdio;
+        wire.includeRunStatus = true;
         wire.confirmTimeout = options_.confirmTimeout;
         wire.sink = [this](const json& event) { write(event); };
         wire.shellNote = [this](const std::string& command) { return agent_.shellApprovalNote(command); };
@@ -970,6 +975,16 @@ int StdioServer::run() {
             if (item.kind == Item::Stop) break;
             if (item.kind == Item::Clear) {
                 clearConversation();
+                continue;
+            }
+            if (item.kind == Item::LoadSkill || item.kind == Item::UnloadSkill) {
+                const bool enable = item.kind == Item::LoadSkill;
+                try {
+                    agent_.setSessionSkill(item.text, enable);
+                    write({{"type", "status"}, {"message", ""}, {"skill", item.text}, {"loaded", enable}});
+                } catch (const std::exception& e) {
+                    write({{"type", "status"}, {"message", ""}, {"skill", item.text}, {"skill_error", e.what()}});
+                }
                 continue;
             }
             if (item.kind == Item::Reject) {

@@ -131,16 +131,16 @@ In chat, ask the agent to use a skill by name. From code, load it with
 ```python
 from gaiapy import GaiaAgent, GaiaAgentConfig
 
-agent = GaiaAgent(GaiaAgentConfig())
-agent.load_skill("research-report")     # body joins the prompt
-
-print(agent.process_query("What's the current state of NPU support in llama.cpp?"))
+with GaiaAgent(GaiaAgentConfig()) as agent:
+    agent.load_skill("research-report")
+    result = agent.process_query("What's the current state of NPU support in llama.cpp?")
+    print(result["result"])
+    agent.unload_skill("research-report")
 ```
 
-`load_skill` resolves the name across the discovery roots, validates the
-manifest, registers any tools the skill provides under `<skill-name>/<tool>`,
-bridges its permissions to connector requirements, and injects the procedure
-into the session context at the start of the first user message. `unload_skill(name)` reverses all of it.
+The native agent looks up an installed skill and updates the session prompt.
+A disabled or unknown skill raises an error. Unloading a skill removes it from
+the prompt. Skills required by the current role stay loaded.
 
 On most agents a loaded body then renders in the prompt on every turn. The
 flagship `gaia` agent is the exception: it selects per turn which loaded

@@ -683,9 +683,12 @@ Cli parseArgs(int argc, char** argv) {
         usageError("pass --resume ID or --continue, not both");
     }
     if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
-        (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence ||
-         !cli.indexPaths.empty() || !cli.watchDirs.empty())) {
-        usageError("--index, --watch, --resume, --continue and --no-session-persistence need an interactive run or -p");
+        (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
+        usageError("--resume, --continue and --no-session-persistence need an interactive run or -p");
+    }
+    if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive && cli.mode != Cli::Mode::Stdio &&
+        (!cli.indexPaths.empty() || !cli.watchDirs.empty())) {
+        usageError("--index and --watch need an interactive run, --stdio or -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
     if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
@@ -1542,7 +1545,12 @@ void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
     });
 }
 
-// The GAIA terminal UI's agent child: queries and controls on stdin, events on stdout.
+void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
+    for (const auto& path : cli.indexPaths) agent.indexForUser(fs::path(path).u8string(), false);
+    for (const auto& path : cli.watchDirs) agent.indexForUser(fs::path(path).u8string(), true);
+}
+
+// Queries and controls on stdin, events on stdout.
 int runStdio(const Cli& cli) {
 #ifdef _WIN32
     // A text-mode stdin ends at a 0x1A byte, which a line may carry. Each line's CR is still trimmed.
@@ -1569,6 +1577,7 @@ int runStdio(const Cli& cli) {
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);
+        indexNamedDocuments(agent, cli);
         writeStepLog(agent, stepLog);
 
         gaia::StdioOptions so;
@@ -1798,11 +1807,6 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
         if (stop == limit) return "limit";
     }
     return "task_failed";
-}
-
-void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
-    for (const auto& path : cli.indexPaths) agent.indexForUser(fs::path(path).u8string(), false);
-    for (const auto& path : cli.watchDirs) agent.indexForUser(fs::path(path).u8string(), true);
 }
 
 int runPrint(const Cli& cli) {

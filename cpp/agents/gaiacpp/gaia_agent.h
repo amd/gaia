@@ -319,6 +319,9 @@ public:
     /// Empty when skills are off (`--no-skills`).
     std::vector<std::pair<std::string, std::string>> availableSkillCommands() const;
 
+    /// Change the session prompt between turns, respecting role and tool restrictions.
+    void setSessionSkill(const std::string& name, bool enabled);
+
     /// Split a `/gaia-browser` turn into `{notes, rest}` when `/gaia-browser` appears as a command word.
     static std::optional<std::pair<std::string, std::string>> splitBrowserCommand(const std::string& text);
     /// Files the answer says were created or saved, as written in it.

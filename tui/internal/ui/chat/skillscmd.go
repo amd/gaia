@@ -40,7 +40,7 @@ const (
 // skillsListOnly reports a chat where `/skills` lists and cannot add.
 func (m ChatModel) skillsListOnly() bool {
 	if _, relayed := m.relayedSwitcher(); !relayed {
-		return false
+		return m.nativeAgent()
 	}
 	_, lists := m.client.(client.SkillLister)
 	return lists
@@ -75,6 +75,21 @@ func (m ChatModel) submitSkillsCommand(query string) (tea.Model, tea.Cmd) {
 		refuse = skillsListOnlyUsage
 		if args := strings.Fields(line[len(skillsCommandPrefix):]); len(args) > 0 && args[0] == "add" {
 			refuse = skillsAddElsewhere
+		}
+	} else if m.nativeAgent() {
+		// The native status already includes the catalog. A command must
+		// never reach the model as a request to install third-party code.
+		switch {
+		case line != skillsCommandPrefix:
+			refuse = "gaiacpp: " + skillsListOnlyUsage
+			if args := strings.Fields(line[len(skillsCommandPrefix):]); len(args) > 0 && args[0] == "add" {
+				refuse = "gaiacpp: add skills in the Agent UI under Settings › Skills, then restart this chat."
+			}
+		case m.skillCommands == nil:
+			refuse = "gaiacpp hasn't reported its skills yet. Try /skills again when the agent is ready."
+		default:
+			m.messages = append(m.messages, Message{Role: RoleUser, Content: line})
+			return m.showListedSkills(skillsCommandListedMsg{skills: m.skillCommands})
 		}
 	}
 	if refuse != "" {

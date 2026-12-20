@@ -384,7 +384,9 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
     const std::string status = result.value("status", "success");
     if (status == "cancelled") {
         resetStream();  // text of a stopped answer not sent yet is dropped with it
-        emit({{"type", "final"}, {"answer", ""}});
+        json cancelled = {{"type", "final"}, {"answer", ""}};
+        if (options_.includeRunStatus) cancelled["status"] = status;
+        emit(cancelled);
         return;
     }
     flushTokens();
@@ -401,6 +403,12 @@ void JsonEventOutputHandler::emitRunResult(const json& result) {
         return;
     }
     json terminal = {{"type", "final"}, {"answer", answer}};
+    if (options_.includeRunStatus) {
+        terminal["status"] = status;
+        if (result.contains("stop_reason") && result["stop_reason"].is_string()) {
+            terminal["stop_reason"] = result["stop_reason"];
+        }
+    }
     json usage = json::object();
     if (result.value("steps_taken", 0) > 0) usage["steps"] = result["steps_taken"];
     if (result.contains("usage") && result["usage"].is_object()) {

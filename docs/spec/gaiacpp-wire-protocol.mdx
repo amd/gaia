@@ -114,6 +114,7 @@ One message per line on stdin, `
 | `workspace` | `enabled` (boolean) | The Python agent's workspace mode. gaiacpp doesn't have it yet: nothing changes and gated tools still ask; turning it on is logged. The TUI never sends it to gaiacpp |
 | `clear_history` | | Forgets the conversation and its "always" answers after the running turn. Emits nothing |
 | `post_event` (experimental) | `source`, `payload` | Hands the agent an event from outside the conversation. Answered with one `status` whose `event_inbox` is `queued` or `refused` |
+| `load_skill`, `unload_skill` | `name` | Available when the opening status includes `skill_controls: true`. Serialized between turns. The reply is a status with `skill` and either `loaded` (boolean) or `skill_error`. |
 | `process_events` (experimental) | | Runs a turn on the waiting events, ending in one `final` or `error` like a query; or answers one `status` with `event_inbox` `empty` or `busy` and starts nothing |
 
 The event controls are gaiacpp's own; the terminal UI doesn't send them. Their rules (the `source` format, the 4 KiB payload cut, the 64-event limit, the unprompted `event_inbox: "waiting"` status) are in [Events from the host](/cpp/gaia-agent#running-as-the-agent-of-the-gaia-terminal-ui). gaiacpp never starts a turn by itself.
@@ -145,7 +146,7 @@ Only these event types are written, one JSON object per line:
 | `final` | `answer`, and `usage` with `steps`, `input_tokens`, `cached_tokens`, `tokens` (output), `tools_used` (not counting `update_plan`), and `cleared_tool_results` / `cleared_tool_tokens` when old tool results were cleared; a zero count is left out |
 | `error` | `detail` |
 
-**Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; the status itself is not sent.
+**Every query ends with exactly one `final` or `error`,** and nothing else is written for it after that. A turn the model server couldn't answer ends in `error`. A cancelled turn ends in a `final` with an empty answer, and answer text not yet sent as `token` events is dropped with it. Any other ending, `incomplete` included, is a `final` whose answer says what happened; native runs include `status` and, when available, `stop_reason`. Older engines omit both.
 
 ### The approval round trip
 

@@ -7,19 +7,15 @@ Public names are re-exported lazily so registry discovery stays cheap: importing
 this module must not drag in RAG, the browser stack, or a model client.
 """
 
-__all__ = ["build_gaia"]
+__all__ = ["build_gaia", "GaiaAgent", "GaiaAgentConfig", "Session", "run"]
 
 __version__ = "0.3.14"
-
-_LAZY = {
-    "GaiaAgent": "agent",
-    "GaiaAgentConfig": "agent",
-}
-
 
 #: The client for gaiacpp, re-exported from core.
 _CLIENT = frozenset(
     {
+        "GaiaAgent",
+        "GaiaAgentConfig",
         "GaiacppError",
         "GaiacppExitedError",
         "GaiacppNotFoundError",
@@ -48,18 +44,11 @@ def __getattr__(name):
                 "(it has no gaia.gaiacpp_client). Run: pip install -U amd-gaia"
             ) from e
         return getattr(gaiacpp_client, name)
-    if name in _LAZY:
-        import importlib
-
-        module = importlib.import_module(f"gaiapy.{_LAZY[name]}")
-        return getattr(module, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _factory(**kwargs):
     """Build a :class:`GaiaAgent`, honouring the registry's ``model_tier`` kwarg."""
-    import dataclasses
-
     from gaia.agents.registry import _select_tier_model, build_model_tiers
 
     tier = kwargs.pop("model_tier", None)
@@ -68,12 +57,9 @@ def _factory(**kwargs):
         if preset:
             kwargs.setdefault("model_id", preset)
 
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia.gaiacpp_client import GaiaAgent
 
-    valid = {f.name for f in dataclasses.fields(GaiaAgentConfig)}
-    return GaiaAgent(
-        config=GaiaAgentConfig(**{k: v for k, v in kwargs.items() if k in valid})
-    )
+    return GaiaAgent(**kwargs)
 
 
 def build_gaia():

@@ -136,7 +136,9 @@ class Session:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                env=child_env(self._env),
+                # The caller decides approvals through the session. An inherited
+                # unattended shell setting must not bypass the callback.
+                env=child_env({**(self._env or {}), "GAIA_AUTO_APPROVE_TOOLS": "0"}),
                 **own_group_kwargs(),
             )
         except OSError as e:
@@ -279,6 +281,32 @@ class Session:
     def clear_history(self) -> None:
         """Forget the conversation and its "always" answers."""
         self._write({CONTROL_KEY: "clear_history"})
+
+    def set_skill(self, name: str, enabled: bool) -> None:
+        """Load or unload an installed skill between turns, awaiting acknowledgement."""
+        self._require_running()
+        if self._in_turn:
+            raise GaiacppError("change skills only between turns")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("skill name must be a non-empty string")
+        if self.info.get("skill_controls") is not True:
+            raise GaiacppError("update gaiacpp to change skills during a session")
+        verb = "load_skill" if enabled else "unload_skill"
+        self._write({CONTROL_KEY: verb, "name": name})
+        try:
+            event = self._next_event(time.monotonic() + self._start_timeout)
+        except BaseException:
+            self._kill("skill change did not finish")
+            raise
+        if event.get("skill") == name and event.get("skill_error"):
+            raise GaiacppError(str(event["skill_error"]))
+        if (
+            event["type"] != "status"
+            or event.get("skill") != name
+            or event.get("loaded") is not enabled
+        ):
+            self._kill("unexpected skill acknowledgement")
+            raise GaiacppProtocolError(f"unexpected acknowledgement for {verb}")
 
     def set_full_access(self, enabled: bool) -> None:
         """Turn approval prompts off or on from the next tool call."""

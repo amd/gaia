@@ -55,11 +55,29 @@ to persist a conversation. The terminal uses `--session-kind chat` and a hex
 session ID to list and reopen transcripts saved by earlier versions.
 See the [wire protocol](/spec/gaiacpp-wire-protocol).
 
+### Stateful SDK
+
+The public `gaiapy.GaiaAgent` and the Hub registry factory own a native session.
+Close it when done. Launch options include `model_id`, `base_url`,
+`working_directory`, `allowed_paths`, `rag_documents`, `watch_directories`,
+`max_steps`, `on_confirmation` and `on_event`. Unknown options raise an error.
+
+```python
+from gaiapy import GaiaAgent
+
+with GaiaAgent(working_directory=".", enable_web=False) as agent:
+    result = agent.process_query("Summarize README.md", timeout=60)
+    print(result["status"], result["result"])
+```
+
+Use `load_skill(name)` or `unload_skill(name)` between turns. The engine
+acknowledges the change before the next query. `/skills` in the terminal
+lists the skills reported by the current session. Add skills from Agent UI.
+
 ## Working on one
 
 The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
-`src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. Existing Python SDK
-agents and the legacy ASGI application are separate from the app launch paths.
+`src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The old `gaiapy.agent` submodule and legacy ASGI application still contain the Python implementation.
 
 ### Migration limits
 

@@ -52,7 +52,7 @@ var worksOnGaiacpp = map[string]bool{
 	"/automations": true, "/model": true, "/mode": true, "/provider": true, "/gateway": true, "/cost": true,
 	"/copy": true, "/copy all": true, "/read-aloud": true, "/voice": true, "/agent": true,
 	"/agents": true, "/developer": true, "/update": true, "/quit": true, "/research": true, "/features": true, "/retention": true, "/image": true,
-	"/skills": false, "/context": true,
+	"/skills": true, "/context": true,
 	"/sessions": true, "/sessions all": true,
 	// gaiacpp has no sandbox: workspace mode is the Python agent's (nativeLacks).
 	"/workspace": false,
@@ -112,7 +112,7 @@ func TestEveryCommandIsDecidedForBothAgents(t *testing.T) {
 
 func TestTheNativeRefusalExplainsMissingFeatures(t *testing.T) {
 	m := gaiacppChat(t)
-	for _, served := range []string{"/sessions", "/sessions all", "/context"} {
+	for _, served := range []string{"/sessions", "/sessions all", "/context", "/skills"} {
 		if got := m.nativeUnavailable(served); got != "" {
 			t.Errorf("unexpected refusal for %s: %s", served, got)
 		}
@@ -269,7 +269,7 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 	for _, c := range filterPaletteCommands("/", m.availableCommandSet()) {
 		names = append(names, c.Name)
 	}
-	for _, hidden := range []string{"/skills", "/workspace"} {
+	for _, hidden := range []string{"/workspace"} {
 		if slices.Contains(names, hidden) {
 			t.Errorf("gaiacpp's palette offers %s", hidden)
 		}
@@ -277,9 +277,25 @@ func TestThePaletteOffersOnlyWhatGaiacppRuns(t *testing.T) {
 			t.Errorf("gaiacpp's /help lists %s", hidden)
 		}
 	}
-	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/sessions", "/sessions all", "/context"} {
+	for _, shown := range []string{"/help", "/model", "/memory", "/research", "/image", "/quit", "/agent", "/sessions", "/sessions all", "/context", "/skills"} {
 		if !slices.Contains(names, shown) {
 			t.Errorf("gaiacpp's palette is missing %s", shown)
 		}
+	}
+}
+
+func TestNativeSkillsUsesReportedCatalog(t *testing.T) {
+	m := gaiacppChat(t)
+	m.skillCommands = []event.SkillCommand{{Name: "sdk-note"}}
+	updated, cmd := m.submit("/skills")
+	next := updated.(ChatModel)
+	last := next.messages[len(next.messages)-1]
+	if cmd != nil || next.streaming || last.Role != RoleAssistant || !strings.Contains(last.Content, "sdk-note") {
+		t.Fatalf("expected a local skills list, got %+v", last)
+	}
+	m.skillCommands = nil
+	updated, _ = m.submit("/skills")
+	if !strings.Contains(gateError(updated.(ChatModel)), "hasn't reported") {
+		t.Fatal("an unknown catalog must not appear empty")
 	}
 }
