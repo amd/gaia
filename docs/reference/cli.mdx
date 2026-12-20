@@ -433,7 +433,7 @@ actionable error rather than run silently. For an unattended run you trust, set
 ```bash
 # CI / batch use only — the model can then run shell commands and other gated
 # tools without asking. Every approval is logged with the tool name.
-GAIA_AUTO_APPROVE_TOOLS=1 gaia chat --cli
+GAIA_AUTO_APPROVE_TOOLS=1 gaia --cli
 ```
 
 A `.env` file cannot set this variable; it must come from the real process
@@ -3674,7 +3674,7 @@ gaia skill import ./my-tool-skill --allow-experimental   # it ships tools.py
 
 ```bash Share a skill
 gaia skill export web-research --output ./web-research.zip
-gaia skill import ./web-research.zip --name web-research-copy
+gaia skill import ./web-research.zip --name web-research-copy --allow-experimental   # it ships tools.py
 ```
 
 ```bash Bring an OpenClaw skill over
