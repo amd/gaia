@@ -461,6 +461,46 @@ TEST(GaiaAgentTest, UndoKeepsTheFirstCopyAndDropsFailedEdits) {
     EXPECT_THROW(reused.capture(path.u8string(), "other", "file_edit"), std::runtime_error);
 }
 
+TEST(GaiaAgentTest, ListFilesTreeAndDirectDetails) {
+    Workdir w;
+    Workdir elsewhere;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto root = w.path / "tree";
+    fs::create_directories(root / "src" / "sub");
+    fs::create_directories(root / "node_modules");
+    std::ofstream(root / "info.TXT") << "four";
+    std::ofstream(root / "src" / "a.py") << "123";
+    std::ofstream(root / "src" / "sub" / "b.py") << "456";
+    std::ofstream(root / "src" / ".secret.py") << "secret";
+#ifndef _WIN32
+    fs::create_directory_symlink(elsewhere.path, root / "redirect");
+#endif
+    auto list = [&](json args) {
+        args["path"] = root.u8string();
+        return agent.toolRegistry().executeTool("list_files", args);
+    };
+    const auto details = list({{"details", true}});
+    ASSERT_EQ(details.at("size_bytes"), 4);
+    EXPECT_EQ(details.at("extensions").at(".txt"), 1);
+    EXPECT_EQ(details.at("file_sizes").at("info.TXT"), 4);
+    const auto view = list({{"max_depth", 2}, {"include_pattern", "*.py"}, {"show_sizes", true}});
+    ASSERT_EQ(view.at("status"), "success") << view.dump();
+    EXPECT_EQ(view.at("directory_count"), 2);
+    EXPECT_EQ(view.at("file_count"), 1);
+    EXPECT_EQ(view.at("size_bytes"), 3);
+    EXPECT_NE(view.at("tree").get<std::string>().find("a.py (3 bytes)"), std::string::npos);
+#ifndef _WIN32
+    EXPECT_EQ(view.at("skipped_links"), 1);
+#endif
+    const auto dirs = list({{"dirs_only", true}, {"exclude_pattern", "su*"}});
+    EXPECT_EQ(dirs.at("directory_count"), 1);
+    EXPECT_EQ(dirs.at("file_count"), 0);
+    EXPECT_TRUE(list({{"max_depth", 33}}).contains("error"));
+    EXPECT_TRUE(list({{"tree", true}, {"details", true}}).contains("error"));
+    EXPECT_TRUE(agent.toolRegistry().executeTool("list_files", {{"path", elsewhere.path.u8string()}, {"tree", true}}).contains("error"));
+}
+
 TEST(GaiaAgentTest, ListFilesStaysInScopeAndIncludesEmptyDirectories) {
     Workdir w;
     Workdir elsewhere;

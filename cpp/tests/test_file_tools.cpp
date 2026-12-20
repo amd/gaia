@@ -67,6 +67,46 @@ protected:
 // file_read tests
 // ---------------------------------------------------------------------------
 
+TEST_F(FileToolsTest, FileRead_MetadataCountsQuotedRecordsAndRespectsAccess) {
+    const auto inspect = FileIOTools::fileRead().callback;
+    const std::string csv = "\"Name, full\",Qty\r\n\"one\r\nline\",3\r\nX,4\r\n";
+    auto path = writeFile("sales.CSV", csv);
+    auto result = inspect({{"path", path}, {"metadata", true}});
+    ASSERT_FALSE(result.contains("error")) << result.dump();
+    EXPECT_EQ(result["mime_type"], "text/csv");
+    EXPECT_EQ(result["size_bytes"], csv.size());
+    EXPECT_TRUE(result["modified_unix"].is_number());
+    EXPECT_EQ(result["lines"], 4);
+    EXPECT_EQ(result["data_rows"], 2);
+    EXPECT_EQ(result["columns"], json::array({"Name, full", "Qty"}));
+    EXPECT_EQ(result["preview"], csv);
+    EXPECT_FALSE(result.contains("content"));
+    EXPECT_TRUE(inspect({{"path", path}, {"metadata", true}, {"start_line", 1}}).contains("error"));
+    EXPECT_TRUE(inspect({{"path", writeFile(".env", "secret")}, {"metadata", true}}).contains("error"));
+    EXPECT_TRUE(inspect({{"path", writeFile("bad.csv", "\"open")}, {"metadata", true}}).contains("table_notice"));
+}
+
+TEST_F(FileToolsTest, FileRead_MetadataBoundsAndBinaryHeaders) {
+    auto inspect = [&](const std::string& path) {
+        return FileIOTools::fileRead().callback({{"path", path}, {"metadata", true}});
+    };
+    auto png = inspect(writeFile("image.bin", std::string("\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x20\0\0\0\x10", 24)));
+    EXPECT_EQ(png["width"], 32);
+    EXPECT_EQ(png["height"], 16);
+    EXPECT_EQ(png["mime_type"], "image/png");
+    EXPECT_FALSE(png.contains("preview"));
+    EXPECT_TRUE(inspect(writeFile("bad.jpg", "\xff\xd8\xff\xc0\xff\xff")).contains("image_notice"));
+    auto wide = inspect(writeFile("wide.txt", std::string("\xff\xfeX\0", 4)));
+    EXPECT_EQ(wide["preview"], "X");
+    auto large = writeFile("large.tsv", std::string(8192, 'z'));
+    fs::resize_file(large, 8 * 1024 * 1024 + 1);
+    auto info = inspect(large);
+    EXPECT_TRUE(info.contains("notice"));
+    EXPECT_EQ(info["preview"].get<std::string>().size(), 1024u);
+    EXPECT_FALSE(info.contains("lines"));
+    EXPECT_FALSE(info.contains("data_rows"));
+}
+
 TEST_F(FileToolsTest, FileRead_BasicContent) {
     std::string path = writeFile("hello.txt", "line1\nline2\nline3\n");
 
@@ -1186,15 +1226,17 @@ TEST_F(FileToolsTest, ToolInfo_FileReadParams) {
     ToolInfo info = FileIOTools::fileRead();
     EXPECT_EQ(info.name, "file_read");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 3u);
+    ASSERT_EQ(info.parameters.size(), 4u);
     // First param: path (required)
     EXPECT_EQ(info.parameters[0].name, "path");
     EXPECT_TRUE(info.parameters[0].required);
-    // Second/third params: optional
+    // Existing line parameters keep their positions.
     EXPECT_EQ(info.parameters[1].name, "start_line");
     EXPECT_FALSE(info.parameters[1].required);
     EXPECT_EQ(info.parameters[2].name, "end_line");
     EXPECT_FALSE(info.parameters[2].required);
+    EXPECT_EQ(info.parameters[3].name, "metadata");
+    EXPECT_FALSE(info.parameters[3].required);
 }
 
 TEST_F(FileToolsTest, ToolInfo_FileWriteParams) {

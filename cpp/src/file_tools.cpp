@@ -3,6 +3,7 @@
 
 #include "gaia/file_tools.h"
 
+#include "file_metadata.h"
 #include "path_utils.h"
 #include "settings.h"
 #include "sha256.h"
@@ -672,6 +673,8 @@ ToolInfo FileIOTools::fileRead() {
          "First line to read (1-based, inclusive). Omit to start from the beginning."},
         {"end_line", ToolParamType::INTEGER, /*required=*/false,
          "Last line to read (1-based, inclusive). Omit to read to the end."},
+        {"metadata", ToolParamType::BOOLEAN, false,
+         "Instead of a full read, return size, timestamps, type, text preview and available table, image or PDF details."},
     };
     info.callback = doFileRead;
     return info;
@@ -994,6 +997,11 @@ json FileIOTools::doFileRead(const json& args) {
             return json{{"error", "Cannot open file: " + path + "." + whatTheFolderHolds(path)}};
         }
 
+        if (args.value("metadata", false)) {
+            if (args.contains("start_line") || args.contains("end_line"))
+                return json{{"error", "Use metadata without a line range"}};
+            return metadata::inspect(path, file);
+        }
         const int startLine = args.value("start_line", 0);
         const int endLine = args.value("end_line", 0);
 

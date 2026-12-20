@@ -41,6 +41,7 @@
 #include "cli_setup.h"
 #include "standalone_browser.h"
 #include "desktop_tools.h"
+#include "directory_listing.h"
 #include "engineering_tools.h"
 #include "delegation.h"
 #include "gaia_voice.h"
@@ -847,8 +848,18 @@ void GaiaAgent::registerTools() {
     }
     ToolInfo list;
     list.name = "list_files";
-    list.description = "List one folder's immediate files, directories and other entries, including hidden names.";
-    list.parameters = {{"path", ToolParamType::STRING, false, "Directory (default: working folder)."}};
+    list.description = "List one folder including hidden names, or show a bounded tree excluding hidden names, "
+                       "common dependency folders and links. Use file_read with metadata for one file.";
+    list.parameters = {
+        {"path", ToolParamType::STRING, false, "Directory (default: working folder)."},
+        {"details", ToolParamType::BOOLEAN, false, "Include direct file sizes and counts by extension."},
+        {"tree", ToolParamType::BOOLEAN, false, "Show a nested directory tree."},
+        {"max_depth", ToolParamType::INTEGER, false, "Tree levels (1 to 32, default 3)."},
+        {"show_sizes", ToolParamType::BOOLEAN, false, "Show file sizes in the tree."},
+        {"dirs_only", ToolParamType::BOOLEAN, false, "Only show folders in the tree."},
+        {"include_pattern", ToolParamType::STRING, false, "Tree file name glob, e.g. *.py."},
+        {"exclude_pattern", ToolParamType::STRING, false, "Tree file or folder name glob."},
+    };
     list.policy = ToolPolicy::ALLOW;
     list.callback = [this, ws](const json& args) -> json {
         const std::string path = paths::expandUser(args.value("path", workingFolder()));
@@ -858,6 +869,20 @@ void GaiaAgent::registerTools() {
             const std::string why = ws->forReading()->checkPath(path);
             if (!why.empty()) return {{"status", "error"}, {"error", why}};
         }
+        const bool details = args.value("details", false);
+        const bool tree = args.value("tree", false) || args.contains("max_depth") || args.value("dirs_only", false) ||
+                          args.value("show_sizes", false) || args.contains("include_pattern") || args.contains("exclude_pattern");
+        if (tree && details) return {{"status", "error"}, {"error", "Use show_sizes for trees or details for a single folder."}};
+        if (tree) {
+            try {
+                return listing::Tree(args, ws ? ws->forReading() : nullptr).render(path);
+            } catch (const std::exception& e) {
+                return {{"status", "error"}, {"error", "Cannot list " + path + ": " + e.what()}};
+            }
+        }
+        std::map<std::string, size_t> types;
+        std::map<std::string, std::uintmax_t> sizes;
+        std::uintmax_t bytes = 0;
         std::vector<std::string> files, folders, other;
         std::error_code ec;
         size_t total = 0;
@@ -867,12 +892,30 @@ void GaiaAgent::registerTools() {
             const auto status = it->symlink_status(ec);
             if (ec) break;
             auto& entries = fs::is_regular_file(status) ? files : fs::is_directory(status) ? folders : other;
-            entries.push_back(it->path().filename().u8string());
+            const auto name = it->path().filename().u8string();
+            entries.push_back(name);
+            if (details && fs::is_regular_file(status)) {
+                if (ws) {
+                    const auto why = ws->forReading()->checkPath(it->path().u8string());
+                    if (!why.empty()) return {{"status", "error"}, {"error", why}};
+                }
+                const auto size = it->file_size(ec);
+                if (ec) break;
+                sizes[name] = size;
+                bytes += size;
+                ++types[detail::lowerAscii(it->path().extension().u8string())];
+            }
         }
         if (ec) return {{"status", "error"}, {"error", "Cannot list " + path + ": " + ec.message()}};
         for (auto* entries : {&files, &folders, &other}) std::sort(entries->begin(), entries->end());
-        return {{"status", "success"}, {"path", path}, {"files", files}, {"directories", folders},
-                {"other", other}, {"total", total}};
+        json result = {{"status", "success"}, {"path", path}, {"files", files}, {"directories", folders},
+                       {"other", other}, {"total", total}};
+        if (details) {
+            result["size_bytes"] = bytes;
+            result["file_sizes"] = sizes;
+            result["extensions"] = types;
+        }
+        return result;
     };
     toolRegistry().registerTool(std::move(list));
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));

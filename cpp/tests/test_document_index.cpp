@@ -285,6 +285,33 @@ TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     EXPECT_NE(hits[0].chunk.text.find("alpha"), std::string::npos);
 }
 
+TEST(DocumentIndexTest, EvaluationUsesOnlyReturnedPassagesAndCountsCharacters) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto shortFile = d.write("short.txt", u8"invoice 金額金額金額金額金額金額金額金額");
+    idx.indexFile(shortFile);
+    idx.indexFile(d.write("long.txt", "Invoice totals include all orders entered after the start of the current quarter."));
+    json args = {{"query", "invoice"}, {"literal", true}, {"exact_file", shortFile}};
+    EXPECT_FALSE(reg.executeTool("query_documents", args).contains("evaluation"));
+    args["evaluate"] = true;
+    auto result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["evaluation"]["keyword_overlap"], 1);
+    EXPECT_EQ(result["evaluation"]["sufficient"], false);
+    args.erase("exact_file");
+    args["literal"] = false;
+    args["query"] = "invoice missing";
+    result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["evaluation"]["keyword_overlap"], 0.5);
+    EXPECT_EQ(result["evaluation"]["confidence"], "medium");
+    EXPECT_EQ(result["evaluation"]["sufficient"], true);
+    args["literal"] = true;
+    result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["evaluation"]["keyword_overlap"], 0);
+    EXPECT_EQ(result["evaluation"]["confidence"], "low");
+}
+
 TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
     TempDir d;
     std::vector<std::string> embedded;

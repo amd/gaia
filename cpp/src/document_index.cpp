@@ -1638,6 +1638,46 @@ std::string searchLower(const std::string& input) {
     return foldText(searchForm(input), kLowerRanges, kLowerExpansions, true);
 }
 
+// The old evaluate_retrieval heuristic measures word overlap, not factual accuracy.
+// Only use passages actually returned to the caller, without filenames or hidden hits.
+json retrievalResult(const json& args, const std::string& mode, json results) {
+    json response = {{"status", "success"}, {"retrieval", mode}};
+    if (args.value("evaluate", false)) {
+        auto words = [](const std::string& s) {
+            std::istringstream stream(searchLower(s));
+            std::set<std::string> unique;
+            for (std::string word; stream >> word;) unique.insert(word);
+            return unique;
+        };
+        const auto question = words(args.at("query").get_ref<const std::string&>());
+        std::string passages;
+        for (const auto& item : results) {
+            if (!passages.empty()) passages += '\n';
+            passages += item.at("text").get_ref<const std::string&>();
+        }
+        const auto found = words(passages);
+        size_t matched = 0;
+        for (const auto& word : question) matched += found.count(word);
+        const double overlap = question.empty() ? 0.0 : static_cast<double>(matched) / question.size();
+        const auto first = passages.find_first_not_of(" \t\n\r\f\v");
+        const auto last = passages.find_last_not_of(" \t\n\r\f\v");
+        size_t characters = 0;
+        for (size_t i = first; i < passages.size() && i <= last && characters <= 50; ++i) {
+            if ((passages[i] & 0xc0) != 0x80) ++characters;
+        }
+        const bool sufficient = characters > 50 && overlap > 0.3;
+        response["evaluation"] = {
+            {"method", "keyword overlap only, does not verify the answer"},
+            {"keyword_overlap", std::round(overlap * 100) / 100},
+            {"sufficient", sufficient},
+            {"confidence", !sufficient ? "low" : overlap > 0.5 ? "high" : "medium"},
+            {"recommendation", sufficient ? "Check the passages for evidence before answering."
+                                          : "Try an exact_file filter, a literal search or different terms."}};
+    }
+    response["results"] = std::move(results);
+    return response;
+}
+
 bool matchesDocument(const std::string& path, const std::string& filter, bool exact) {
     return exact ? path == filter : filter.empty() || path.find(filter) != std::string::npos;
 }
@@ -2171,6 +2211,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
         {"exact_file", ToolParamType::STRING, false,
          "Search one exact path from list_indexed_documents. Use instead of file."},
+        {"evaluate", ToolParamType::BOOLEAN, false,
+         "Report keyword coverage of returned passages. This cannot verify an answer."},
     };
     query.policy = ToolPolicy::ALLOW;
     query.usesWorkingFolder = false;
@@ -2209,8 +2251,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                     if (chunk.page > 0) item["page"] = chunk.page;
                     results.push_back(std::move(item));
                 }
-                return {{"status", "success"}, {"retrieval", "literal"}, {"count", count},
-                        {"results", std::move(results)}};
+                auto response = retrievalResult(args, "literal", std::move(results));
+                response["count"] = count;
+                return response;
             }
             hits = this->query(text, k, filter, exact);
         } catch (const std::exception& e) {
@@ -2223,7 +2266,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             if (h.chunk.page > 0) r["page"] = h.chunk.page;
             results.push_back(std::move(r));
         }
-        return {{"status", "success"}, {"retrieval", mode}, {"results", results}};
+        return retrievalResult(args, mode, std::move(results));
     };
     registry.registerTool(std::move(query));
 

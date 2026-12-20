@@ -94,8 +94,27 @@ _SCRIPT = [
         "tool_calls": [
             {
                 "name": "query_documents",
-                "arguments": {"query": "inv-487", "literal": True},
+                "arguments": {"query": "inv-487", "literal": True, "evaluate": True},
             },
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "inspect the sales table",
+        "tool_calls": [
+            {"name": "file_read", "arguments": {"path": "sales.csv", "metadata": True}}
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "show the file tree",
+        "tool_calls": [
+            {
+                "name": "list_files",
+                "arguments": {"path": "reports", "max_depth": 2, "show_sizes": True},
+            }
         ],
         "then": "Checked.",
         "echo_results": True,
@@ -696,6 +715,19 @@ def test_document_export_requires_fresh_approval(pc, export_source, mode):
             assert output.read_text() == export_source.read_text()
 
 
+def test_native_file_tree_and_table_inspection(pc):
+    work, common = pc
+    (work / "sales.csv").write_bytes(b'Name,Qty\n"one\nline",3\n')
+    (work / "reports" / "archive").mkdir(parents=True)
+    (work / "reports" / "archive" / "previous.txt").write_bytes(b"prior")
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        table = agent.ask("inspect the sales table", timeout=60)
+    assert "data_rows" in table.answer and "Qty" in table.answer, table.answer
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        tree = agent.ask("show the file tree", timeout=60)
+    assert "previous.txt" in tree.answer and "5 bytes" in tree.answer, tree.answer
+
+
 def test_native_index_respects_folder_depth(pc):
     work, common = pc
     reports = work / "reports"
@@ -708,6 +740,22 @@ def test_native_index_respects_folder_depth(pc):
     assert "previous.txt" not in turn.answer
 
 
+def test_native_watch_refreshes_after_startup(pc):
+    work, common = pc
+    reports = work / "reports"
+    reports.mkdir()
+    removed = reports / "expired.txt"
+    removed.write_text("Expired offer INV-487")
+    common["args"].extend(["--watch", str(reports)])
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        assert "query_documents" in agent.get_tools_info()
+        removed.unlink()
+        (reports / "new.txt").write_text("Updated order INV-487")
+        turn = agent.ask("find the literal invoice identifier", timeout=60)
+    assert "Updated order" in turn.answer, turn.answer
+    assert "Expired offer" not in turn.answer, turn.answer
+
+
 def test_native_literal_search_matches_digit_variants_but_preserves_punctuation(pc):
     work, common = pc
     (work / "current.txt").write_text("Current quarter INV-४८७", encoding="utf-8")
@@ -715,6 +763,7 @@ def test_native_literal_search_matches_digit_variants_but_preserves_punctuation(
     common["args"].extend(["--index", "current.txt", "--index", "similar.txt"])
     with Session(on_confirmation=lambda _: "allow", **common) as agent:
         match = agent.ask("find the literal invoice identifier", timeout=60)
+    assert "keyword_overlap" in match.answer, match.answer
     assert "Current quarter" in match.answer, match.answer
     assert "Discounted" not in match.answer, match.answer
 
