@@ -35,14 +35,15 @@ def prompt(job):
     return next(s for s in job["steps"] if s.get("id") == "claude")["with"]["prompt"]
 
 
-def test_an_open_fix_pr_stops_every_step_that_could_push(job):
+def test_an_existing_fix_stops_every_step_that_could_push(job):
     steps = job["steps"]
     # The egress block runs first, before anything that reads outside text.
     assert steps[0]["name"] == "Block network egress outside the allowlist"
-    assert steps[1].get("id") == "existing"
-    assert "--state open" in steps[1]["run"]
-    assert "autofix/issue-$ISSUE_NUMBER" in steps[1]["run"]
-    for s in steps[2:]:
+    # The check runs main's util/, so only a plain checkout may come before it.
+    assert steps[1]["uses"].startswith("actions/checkout@")
+    assert steps[2].get("id") == "existing"
+    assert "util/autofix_existing_fix.py" in steps[2]["run"]
+    for s in steps[3:]:
         if s["name"] in (
             "Check that Claude followed no injection",
             "Check the auto-fix outcome",
@@ -53,7 +54,7 @@ def test_an_open_fix_pr_stops_every_step_that_could_push(job):
             # Only reachable through the outcome step, which needs Claude to have run.
             assert s.get("if") == "steps.outcome.outputs.outcome == 'A'", s["name"]
             continue
-        assert s.get("if") == "steps.existing.outputs.pr == ''", s["name"]
+        assert s.get("if") == "steps.existing.outputs.fix == ''", s["name"]
 
 
 def test_the_outcome_is_checked_before_the_failure_notice(job):
@@ -89,6 +90,12 @@ FAKE_GH = """#!/bin/sh
 case "$1" in
   pr) printf "%s" "$FAKE_PR" ;;
   issue) printf "%s" "$FAKE_LINKED" ;;
+  api)
+    case "$*" in
+      *rate_limit*) echo '{"remaining": 4000, "reset": 0}' ;;
+      *timeline*) printf "%s" "$FAKE_TIMELINE" ;;
+      *) printf "%s" "$FAKE_ISSUE" ;;
+    esac ;;
 esac
 """
 
@@ -106,7 +113,14 @@ def run_step(job, tmp_path):
     output = tmp_path / "output"
 
     def run(
-        name, content=None, open_pr="", linked="", fail_gh=False, exec_file="", cwd=ROOT
+        name,
+        content=None,
+        open_pr="",
+        linked="",
+        fail_gh=False,
+        exec_file="",
+        cwd=ROOT,
+        timeline=(),
     ):
         if content is not None:
             outcome.write_text(content, encoding="utf-8")
@@ -115,6 +129,8 @@ def run_step(job, tmp_path):
             "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
             "FAKE_PR": open_pr,
             "FAKE_LINKED": linked,
+            "FAKE_ISSUE": json.dumps({"state": "open", "user": {"login": "someone"}}),
+            "FAKE_TIMELINE": json.dumps([list(timeline)]),
             "FAIL_GH": "1" if fail_gh else "",
             "ISSUE_NUMBER": "42",
             "REPO": "amd/gaia",
@@ -280,28 +296,54 @@ def test_no_bug_label_dispatches_nothing(run_handoff, labels):
     assert "workflow run" not in calls
 
 
+def _open_pr_mention(number):
+    return {
+        "event": "cross-referenced",
+        "source": {
+            "issue": {
+                "number": number,
+                "state": "open",
+                "html_url": f"https://github.com/amd/gaia/pull/{number}",
+                "pull_request": {"merged_at": None},
+            }
+        },
+    }
+
+
 @needs_bash
-@pytest.mark.parametrize("open_pr, linked", [("12", ""), ("", "77")])
-def test_an_open_fix_pr_skips_the_run(run_step, open_pr, linked):
+def test_an_existing_fix_skips_the_run(run_step):
     result, summary, outputs = run_step(
-        "Skip if a fix PR is already open", open_pr=open_pr, linked=linked
+        "Skip if the issue already has a fix", timeline=[_open_pr_mention(77)]
     )
-    assert result.returncode == 0
-    assert f"pr={open_pr or linked}" in outputs
+    assert result.returncode == 0, result.stderr
+    assert "fix=PR #77 is open" in outputs
     assert "did not run" in summary
 
 
 @needs_bash
-def test_no_open_fix_pr_lets_the_run_start(run_step):
-    result, _, outputs = run_step("Skip if a fix PR is already open")
-    assert result.returncode == 0
-    assert outputs.strip() == "pr="
+def test_no_existing_fix_lets_the_run_start(run_step):
+    result, _, outputs = run_step("Skip if the issue already has a fix")
+    assert result.returncode == 0, result.stderr
+    assert outputs.strip() == "fix="
 
 
 @needs_bash
 def test_a_failing_lookup_stops_the_run_before_it_can_push(run_step):
-    result, _, _ = run_step("Skip if a fix PR is already open", fail_gh=True)
+    result, _, _ = run_step("Skip if the issue already has a fix", fail_gh=True)
     assert result.returncode != 0
+
+
+def test_publish_rechecks_with_the_same_lookup(job, publish):
+    assert (
+        "util/autofix_existing_fix.py"
+        in step(job, "Skip if the issue already has a fix")["run"]
+    )
+    recheck = step(publish, "Re-check for a fix that landed meanwhile")
+    assert "util/autofix_existing_fix.py" in recheck["run"]
+    assert (
+        step(publish, "Push the branch and open the PR")["if"]
+        == "steps.recheck.outputs.fix == ''"
+    )
 
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):

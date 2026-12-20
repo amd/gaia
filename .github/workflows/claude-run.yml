@@ -10,8 +10,9 @@
 #      recovers it without a human re-run. Attempt 2 fires only when attempt 1 FAILED
 #      and produced no execution_file; any run that reached Claude (even one that
 #      errored) writes execution_file and is NOT retried. The retried case is thus a
-#      hard crash with no output, overwhelmingly the pre-Claude install ENOENT (no
-#      comment posted). See the attempt-2 step for the one vanishingly-rare residual.
+#      hard crash with no output: the pre-Claude install ENOENT or a GitHub API rate
+#      limit (no comment posted). It waits out a spent API budget before attempt 2.
+#      See the attempt-2 step for the one vanishingly-rare residual.
 #   3. posting: when a caller passes `comment_file`, Claude WRITES its comment to that
 #      path and a workflow step POSTS it. Callers must not ask the model to run
 #      `gh pr comment` itself — a skipped final tool call is invisible (green job, no
@@ -22,8 +23,8 @@
 #      outcome gets its OWN named step, because the step name is what a reader sees in
 #      the checks list. `not_started` — is_error with zero billable usage — means the
 #      request was refused before reaching a model, so it must never render like a
-#      review that ran and failed. A `not_started` verdict fails every caller,
-#      whatever `require_comment` is: the model was never invoked, so there is
+#      review that ran and failed. A `not_started` or `no_output` verdict fails every
+#      caller, whatever `require_comment` is: the model was never invoked, so there is
 #      no legitimate silence for it to be. It keys on those numbers, never on the rejection
 #      wording: that text quotes a moving reset date, embeds a U+00B7, and in the
 #      observed cases (#4080) was absent entirely.
@@ -102,7 +103,7 @@ on:
         type: string
         default: ""
       require_comment:
-        description: "With comment_file set: true fails the job when Claude produced no comment (pr-review, a review is mandatory); false treats an absent file as legitimate silence (pr-rereview). A not_started run fails every caller regardless, because the model never ran so there was no silence to judge."
+        description: "With comment_file set: true fails the job when Claude produced no comment (pr-review, a review is mandatory); false treats an absent file as legitimate silence (pr-rereview). A not_started or no_output run fails every caller regardless, because the model never ran so there was no silence to judge."
         required: false
         type: boolean
         default: false
@@ -501,7 +502,7 @@ jobs:
 
       # --- Attempt 1 ---
       # continue-on-error: the verdict steps below decide red vs. warning per outage
-      # class (not_started fails every lane; no_output only require_comment lanes).
+      # class (not_started and no_output fail every lane).
       - name: Run Claude (attempt 1)
         id: a1
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
@@ -517,7 +518,48 @@ jobs:
           prompt: ${{ inputs.prompt }}
           claude_args: ${{ inputs.claude_args }}
 
-      # --- Attempt 2 (retry the install-phase crash) ---
+      # --- Wait before attempt 2 ---
+      # A crash with no log is often a spent GITHUB_TOKEN budget: core, or GraphQL, which
+      # the action reads the PR through. Retrying at once hits the same limit, so wait for
+      # the reset; with both budgets left it may be a secondary limit, which wants ~60s.
+      # Inline, not util/gh_retry.py: this job may hold a fork's checkout.
+      - name: Wait out a GitHub API rate limit before retrying
+        id: ratewait
+        if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == ''"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAX_WAIT_SECONDS: "3600"
+        run: |
+          set -uo pipefail
+          # /rate_limit is not charged, so it answers on a spent budget.
+          if ! reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql]
+                         | map(select(.remaining == 0) | .reset) | max // empty'); then
+            echo "::warning title=Could not read the GitHub API budget::Retrying after the 60s secondary-limit wait instead."
+            reset=""
+          fi
+          if [ -z "$reset" ]; then
+            echo "rate_limited=false" >> "$GITHUB_OUTPUT"
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+            echo "No spent GitHub API budget; waiting 60s in case of a secondary rate limit."
+            sleep 60
+            exit 0
+          fi
+          wait_s=$(( reset - $(date +%s) + 5 ))
+          until=$(date -u -d "@$reset" +%H:%M:%S)
+          {
+            echo "rate_limited=true"
+            echo "reset=$until"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$wait_s" -gt "$MAX_WAIT_SECONDS" ]; then
+            echo "retry=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=GitHub API budget spent::The budget resets at $until UTC, past the ${MAX_WAIT_SECONDS}s wait, so attempt 2 is skipped."
+            exit 0
+          fi
+          echo "retry=true" >> "$GITHUB_OUTPUT"
+          echo "::warning title=GitHub API budget spent::Attempt 1 hit this repository's GitHub API rate limit; waiting ${wait_s}s for the $until UTC reset before attempt 2."
+          sleep "$(( wait_s > 0 ? wait_s : 1 ))"
+
+      # --- Attempt 2 (retry the install-phase crash or a rate limit) ---
       # Fires only when attempt 1 FAILED and produced no execution_file. The action writes
       # execution_file on completion — including a Claude-level error (is_error) — so any
       # run that reached Claude is excluded here; the only retried case is a hard crash
@@ -528,7 +570,7 @@ jobs:
       # existence check); not worth the added untestable logic for that probability.
       - name: Run Claude (attempt 2 — retry install-phase crash)
         id: a2
-        if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == ''"
+        if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == '' && steps.ratewait.outputs.retry == 'true'"
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         continue-on-error: true
         with:
@@ -729,11 +771,36 @@ jobs:
           if [ -n "${REVIEWED_SHA:-}" ]; then
             printf '\n<!-- reviewed-sha: %s -->\n' "$REVIEWED_SHA" >> "$COMMENT_FILE"
           fi
-          if [ "$IS_PR" = "true" ]; then
-            gh pr comment "$NUMBER" --body-file "$COMMENT_FILE"
-          else
-            gh issue comment "$NUMBER" --body-file "$COMMENT_FILE"
-          fi
+          post() {
+            if [ "$IS_PR" = "true" ]; then
+              gh pr comment "$NUMBER" --body-file "$COMMENT_FILE"
+            else
+              gh issue comment "$NUMBER" --body-file "$COMMENT_FILE"
+            fi
+          }
+          # Retried only on a rate limit: GitHub refused that post, so a retry can't
+          # double it. Any other failure, or a limit outlasting 4 tries, fails here.
+          for attempt in 1 2 3 4; do
+            if out=$(post 2>&1); then
+              break
+            fi
+            printf '%s\n' "$out" | sed 's/^/  : /'
+            if ! printf '%s' "$out" | grep -qiE 'rate limit|abuse detection|retry-after|HTTP 429'; then
+              echo "::error title=Could not post Claude's comment::Posting to #$NUMBER failed, not on a rate limit. Log: $RUN_URL"
+              exit 1
+            fi
+            if [ "$attempt" = 4 ]; then
+              echo "::error title=Rate limited posting Claude's comment::GitHub rate-limited all 4 tries to post to #$NUMBER. The comment Claude wrote is lost; re-run this job once the budget resets. Log: $RUN_URL"
+              exit 1
+            fi
+            reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset' 2>/dev/null || true)
+            wait_s=$(( 60 * attempt ))
+            if [ -n "$reset" ]; then wait_s=$(( reset - $(date +%s) + 5 )); fi
+            if [ "$wait_s" -gt 3600 ]; then wait_s=3600; fi
+            if [ "$wait_s" -lt 1 ]; then wait_s=1; fi
+            echo "::warning title=Rate limited posting Claude's comment::Try $attempt to post to #$NUMBER was rate limited; trying again in ${wait_s}s."
+            sleep "$wait_s"
+          done
           echo "✅ Posted $(wc -c < "$COMMENT_FILE") bytes to #$NUMBER"
 
       # --- Named outcomes ---
@@ -742,11 +809,9 @@ jobs:
       # so a superseded run doesn't report spuriously.
       #
       # Failure is split by classification, not only by caller. A `not_started`
-      # run fails EVERY lane: the model was never invoked, so there is no
-      # legitimate silence for it to be. `no_output` stays gated on
-      # `require_comment`: with no execution log, the cause is the transient
-      # crash or rate limit the retry already had its chance at, so only a
-      # mandatory-review lane goes red on it. `errored` warns on every lane,
+      # or `no_output` run fails EVERY lane: the model was never invoked, so there
+      # is no legitimate silence for it to be. A green re-review that never ran hid
+      # a 3.5-day fork-PR outage (#8570). `errored` warns on every lane,
       # since the model did start. `ok` also asserts the model, and a mismatch
       # fails EVERY lane: a substituted model is not an outage. The CLI bills
       # helper models (Haiku) into the usage map, so the pinned `--model` must
@@ -871,7 +936,8 @@ jobs:
       - name: Claude action crashed before starting — no execution log at all
         if: "!cancelled() && steps.harness.outputs.status == 'no_output'"
         env:
-          REQUIRE_COMMENT: ${{ inputs.require_comment }}
+          RATE_LIMITED: ${{ steps.ratewait.outputs.rate_limited }}
+          RESET: ${{ steps.ratewait.outputs.reset }}
           KIND: ${{ github.event_name == 'pull_request_target' && (github.event.action == 'synchronize' && 're-review' || 'review') || 'reply' }}
           TARGET: "${{ (github.event_name == 'pull_request_target' || github.event_name == 'pull_request_review_comment') && format('PR #{0}', github.event.pull_request.number) || format('#{0}', github.event.issue.number) }}"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -879,20 +945,23 @@ jobs:
           set -uo pipefail
           msg="The $KIND for $TARGET NEVER RAN, so this red says nothing about $TARGET."
           msg="$msg No execution log survived either attempt, so the action died"
-          msg="$msg before Claude started. Two causes look identical from here: a GitHub"
-          msg="$msg API rate limit and the upstream install-phase ENOENT crash. The failed"
-          msg="$msg 'Run Claude' step above names which one. WHAT TO DO: re-run this job —"
-          msg="$msg both are transient. If it reproduces twice with no rate-limit line, the"
-          msg="$msg pinned claude-code-action SHA is the suspect, not the budget. Log: $RUN_URL"
-          if [ "$REQUIRE_COMMENT" = "true" ]; then
-            echo "::error title=Claude $KIND crashed before starting::$msg"
-            exit 1
+          msg="$msg before Claude started."
+          if [ "${RATE_LIMITED:-}" = "true" ]; then
+            msg="$msg CAUSE: this repository's GitHub API budget was spent (it resets at"
+            msg="$msg ${RESET:-an unknown time} UTC). WHAT TO DO: re-run this job after the reset."
+          else
+            msg="$msg Two causes look identical from here: a secondary GitHub API rate limit"
+            msg="$msg and the upstream install-phase ENOENT crash. The failed 'Run Claude'"
+            msg="$msg steps above name which one. WHAT TO DO: re-run this job; both are"
+            msg="$msg transient. If it reproduces twice with no rate-limit line, the pinned"
+            msg="$msg claude-code-action SHA is the suspect, not the budget."
           fi
-          echo "::warning title=Claude $KIND crashed before starting::$msg"
+          echo "::error title=Claude $KIND crashed before starting::$msg Log: $RUN_URL"
+          exit 1
 
-      # Last, so the review has already posted. Red on purpose, unlike a no_output
-      # crash on optional lanes: a harness failure on a testable PR is a missing
-      # gate, and "N/A" must never be what it looks like at merge time (#3855).
+      # Last, so the review has already posted. Red on purpose: a harness failure on a
+      # testable PR is a missing gate, and "N/A" must never be what it looks like at
+      # merge time (#3855).
       - name: Evidence harness failed — this PR's surface was not exercised
         if: "!cancelled() && steps.evidence_check.outputs.failed == 'true'"
         env:
