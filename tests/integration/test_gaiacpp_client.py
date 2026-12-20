@@ -648,6 +648,69 @@ def test_run_returns_the_real_result_record(pc):
     assert "conversation" not in result.record
 
 
+@pytest.mark.parametrize("interactive", [False, True])
+def test_native_diagnostics_keep_output_and_trace_separate(pc, interactive):
+    work, common = pc
+    env = dict(os.environ, **common["env"])
+    env.pop("GAIA_STEP_LOG", None)
+    prompt = "please say hello"
+    args = [
+        common["binary"],
+        "--model",
+        MODEL,
+        "--base-url",
+        env["LEMONADE_BASE_URL"],
+        "--stats",
+        "--trace",
+        "--show-prompts",
+        *common["args"],
+    ]
+    if not interactive:
+        args += ["--output-format", "json", "-p", prompt]
+    result = subprocess.run(
+        args,
+        input=f"{prompt}\n/exit\n" if interactive else "",
+        text=True,
+        capture_output=True,
+        timeout=30,
+        env=env,
+        cwd=work,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "[stats]" in result.stderr and "output tokens" in result.stderr
+    assert "[stats]" not in result.stdout
+    assert "[LLM messages]" not in result.stdout
+    messages = next(
+        line.split("] ", 1)[1]
+        for line in result.stderr.splitlines()
+        if line.startswith("[LLM messages] ")
+    )
+    assert any(m["role"] == "system" for m in json.loads(messages))
+    assert prompt in messages
+    if not interactive:
+        assert json.loads(result.stdout)["status"] == "success"
+    (trace,) = (Path(env["GAIA_HOME"]) / "traces").glob("*-gaiacpp.jsonl")
+    assert trace.name in result.stderr
+    text = trace.read_text(encoding="utf-8")
+    events = [json.loads(line) for line in text.splitlines()]
+    assert any(e["kind"] == "llm" and "wall_s" in e for e in events)
+    assert prompt not in text and "Hello from the scripted model." not in text
+
+
+def test_native_diagnostics_trace_drops_tool_arguments(pc, monkeypatch):
+    monkeypatch.delenv("GAIA_STEP_LOG", raising=False)
+    _, common = pc
+    traces = Path(common["env"]["GAIA_HOME"]) / "traces"
+    assert run("please say hello", timeout=60, **common).ok
+    assert not list(traces.glob("*.jsonl"))
+    common["args"].append("--trace")
+    assert not run("write the note", timeout=60, **common).ok
+    (trace,) = traces.glob("*.jsonl")
+    events = [json.loads(line) for line in trace.read_text().splitlines()]
+    assert any(e["kind"] == "tool" for e in events)
+    assert all("args" not in e and "error" not in e for e in events)
+
+
 def test_verbose_history_is_only_in_stdout(pc):
     work, common = pc
     log = work / "turns.jsonl"

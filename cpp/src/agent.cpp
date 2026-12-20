@@ -1129,6 +1129,10 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
         msgArray.push_back(msg.toJson());
     }
 
+    if (cfg.showPrompts) {
+        // Escape control characters even in tool results. Never include transport headers.
+        console_->printPrompt(msgArray.dump(-1, ' ', true, json::error_handler_t::replace), "LLM messages");
+    }
     requestBody["messages"] = msgArray;
 
     // Native OpenAI tool calling — the request keeps exactly its legacy shape

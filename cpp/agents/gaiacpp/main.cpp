@@ -205,6 +205,9 @@ struct Cli {
     std::optional<double> maxTurnSeconds;
     std::optional<long long> maxTurnTokens;
     std::string skillManifest, skillSet;
+    bool showPrompts = false;
+    bool stats = false;
+    bool trace = false;
     bool debug = false;
     bool apiRequest = false;
     bool questions = false;
@@ -396,6 +399,9 @@ void printUsage() {
         "  --stdio-questions         Let a live stdio host answer clarification questions\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
+        "  --show-prompts            Display model messages (can contain private data)\n"
+        "  --stats, --show-stats     Show elapsed time and token counts per model call\n"
+        "  --trace                   Save step timings to GAIA_HOME/traces or use GAIA_STEP_LOG\n"
         "  --debug, -v/--version, -h/--help\n\n"
         "Environment: GAIA_BASE_URL, GAIA_MODEL_ID, GAIA_API_KEY, LEMONADE_BASE_URL,\n"
         "LEMONADE_API_KEY, FIREWORKS_API_KEY (with --provider fireworks),\n"
@@ -686,6 +692,9 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--server-key-env") cli.serveKeyEnv = need(i, a);
         else if (a == "--allow-origin") cli.allowedOrigins.push_back(need(i, a));
         else if (a == "--expose-tool-routes") cli.exposeToolRoutes = true;
+        else if (a == "--show-prompts") cli.showPrompts = true;
+        else if (a == "--stats" || a == "--show-stats") cli.stats = true;
+        else if (a == "--trace") cli.trace = true;
         else if (a == "--debug") cli.debug = true;
         else usageError("unknown argument '" + a + "'");
     }
@@ -716,6 +725,10 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive && cli.mode != Cli::Mode::Stdio &&
         (!cli.indexPaths.empty() || !cli.watchDirs.empty())) {
         usageError("--index and --watch need an interactive run, --stdio or -p");
+    }
+    if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
+        (cli.stats || cli.trace || cli.showPrompts)) {
+        usageError("--stats, --trace and --show-prompts need an interactive run or -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
     if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
@@ -1321,6 +1334,7 @@ Settings buildSettings(const Cli& cli) {
         s.cfg.maxTokens = gaia::localMaxOutputTokens(s.cfg.contextSize);
     }
     s.cfg.debug = cli.debug;
+    if (cli.showPrompts) s.cfg.showPrompts = true;
     // GAIA never reloads a model on the user's own server; the window it is loaded with is the budget.
     if (reachesModel) {
         try {
@@ -1611,20 +1625,69 @@ bool stdoutHasReader() {
 #endif
 }
 
-// GAIA_STEP_LOG: one flushed line per model or tool call, so a turn that is killed still leaves a
-// record. Opened before the first turn, so a bad path fails at launch. `log` must outlive the agent's runs.
-void writeStepLog(gaia::GaiaAgent& agent, std::ofstream& log) {
-    const std::string& path = startupEnv()[gaia::Setting::StepLog];
-    if (path.empty()) return;
-    log.open(fs::u8path(path), std::ios::app);
-    if (!log) {
-        throw std::runtime_error("Cannot write the step log at " + path +
-                                 ". Point GAIA_STEP_LOG at a writable file, or unset it.");
+// A new -p session id. The random tail keeps two runs started in the same second apart.
+std::string newPrintSessionId() {
+    std::random_device rd;
+    char tail[9];
+    std::snprintf(tail, sizeof tail, "%08x", static_cast<unsigned>(rd()));
+    return gaia::SessionStore::generateId() + "-" + tail;
+}
+
+// Keep explicit GAIA_STEP_LOG records intact. An automatically named trace
+// includes timings and counts only: tool arguments and errors can contain user data.
+void writeStepLog(gaia::GaiaAgent& agent, const Cli& cli, bool tui = false) {
+    std::string path = startupEnv()[gaia::Setting::StepLog];
+    if (path.empty() && !cli.trace && !cli.stats) return;
+    const bool automatic = cli.trace && path.empty();
+    if (automatic) {
+        const auto home = gaia::gaiaHome();
+        if (home.empty()) throw std::runtime_error("--trace needs a home folder or GAIA_STEP_LOG");
+        const auto dir = fs::u8path(home) / "traces";
+        gaia::makePrivateDir(dir.u8string());
+        path = (dir / (newPrintSessionId() + "-gaiacpp.jsonl")).u8string();
+        gaia::makePrivateFile(path);
     }
-    agent.setStepLogger([&log](const gaia::json& step) {
-        gaia::json line = step;
+    // Helpers may finish concurrently and outlive the main turn.
+    struct Writer {
+        std::mutex mutex;
+        std::ofstream log;
+    };
+    auto writer = std::make_shared<Writer>();
+    if (!path.empty()) {
+        writer->log.open(fs::u8path(path), std::ios::app);
+        if (!writer->log) {
+            throw std::runtime_error("Cannot write the step log at " + path +
+                                     ". Point GAIA_STEP_LOG at a writable file, or unset it.");
+        }
+        if (cli.trace) std::cerr << "gaiacpp trace: " << path << '\n';
+    }
+    agent.setStepLogger([writer, automatic, stats = cli.stats, tui, &agent](const gaia::json& step) {
+        std::lock_guard<std::mutex> lock(writer->mutex);
+        if (stats && step.value("kind", "") == "llm") {
+            std::ostringstream line;
+            line << "[stats] " << step.value("wall_s", 0.0) << "s, "
+                 << step.value("input_tokens", 0) << " input tokens, "
+                 << step.value("output_tokens", 0) << " output tokens";
+            if (tui) agent.console().printInfo(line.str());
+            else std::cerr << line.str() << '\n';
+        }
+        if (!writer->log.is_open()) return;
+        gaia::json line;
+        if (automatic) {
+            for (const auto* key : {"kind", "step", "name", "ok", "wall_s", "ttft_s", "input_tokens",
+                                    "output_tokens", "cached_tokens", "llm_retries", "rate_limited",
+                                    "native_tool_calls", "reply_chars", "result_chars"}) {
+                if (step.contains(key)) line[key] = step[key];
+            }
+        } else {
+            line = step;
+        }
         line["schema"] = "gaiacpp.step/1";
-        log << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        writer->log << line.dump(-1, ' ', false, gaia::json::error_handler_t::replace) << std::endl;
+        if (!writer->log) {
+            writer->log.close();
+            std::cerr << "gaiacpp: step log write failed. Check available disk space.\n";
+        }
     });
 }
 
@@ -1655,14 +1718,13 @@ int runStdio(const Cli& cli) {
         options.fullAccess = false;
         if (surface == "messaging") options.desktop = false;
         options.stepList = true;
-        std::ofstream stepLog;  // before the agent: a helper still ending may write to it
         gaia::GaiaAgent agent(cfg, options);
         agent.setAppSurface(surface);
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings, cli.noWeb);
         applyLaunchConfig(agent, cli, settings);
         indexNamedDocuments(agent, cli);
-        writeStepLog(agent, stepLog);
+        writeStepLog(agent, cli);
 
         gaia::StdioOptions so;
         so.fullAccess = cli.fullAccess || cli.skipPermissions;
@@ -1704,14 +1766,6 @@ int runStdio(const Cli& cli) {
              << std::endl;
         throw;
     }
-}
-
-// A new -p session id. The random tail keeps two runs started in the same second apart.
-std::string newPrintSessionId() {
-    std::random_device rd;
-    char tail[9];
-    std::snprintf(tail, sizeof tail, "%08x", static_cast<unsigned>(rd()));
-    return gaia::SessionStore::generateId() + "-" + tail;
 }
 
 struct PrintSession {
@@ -1994,8 +2048,7 @@ int runPrint(const Cli& cli) {
                                      ". Point GAIA_TURN_LOG at a writable file, or unset it.");
         }
     }
-    std::ofstream stepLog;
-    writeStepLog(agent, stepLog);
+    writeStepLog(agent, cli);
 
     g_agent = &agent;
     const auto t0 = std::chrono::steady_clock::now();
@@ -2226,6 +2279,7 @@ int runInteractive(const Cli& cli) {
     applyLaunchConfig(agent, cli, settings);
     indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);
+    writeStepLog(agent, cli, repl.willUseTui());
     repl.addCommand("/clear", "Clear conversation history and temporary tables",
                     [&agent](const std::string&, gaia::Agent&) {
                         agent.clearSessionHistory();

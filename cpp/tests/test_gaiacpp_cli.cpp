@@ -228,6 +228,28 @@ TEST_F(GaiacppCli, RateLimitedRetriesAreReportedInTheJsonResult) {
     EXPECT_EQ(mock.requestCount(), 2);
 }
 
+TEST_F(GaiacppCli, TraceRespectsExplicitStepLogAndStatsStayOffStdout) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));
+    mock.pushResponse(withUsage(finalAnswer("all done"), 1100, 900, 20));
+    const fs::path steps = dir_ / "explicit.jsonl";
+    const auto r = run(mock, "", " --trace --show-stats --no-final-check", {{"GAIA_STEP_LOG", steps.string()}});
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    EXPECT_EQ(json::parse(r.stdout_output)["result"], "all done");
+    EXPECT_NE(r.stderr_output.find("1000 input tokens, 40 output tokens"), std::string::npos);
+    EXPECT_NE(r.stderr_output.find("1100 input tokens, 20 output tokens"), std::string::npos);
+    EXPECT_EQ(r.stderr_output.find("[LLM messages]"), std::string::npos);
+    EXPECT_FALSE(fs::exists(dir_ / "gaia-home" / "traces"));
+    std::ifstream in(steps);
+    std::string line;
+    ASSERT_TRUE(std::getline(in, line));
+    EXPECT_EQ(json::parse(line)["kind"], "llm");
+    ASSERT_TRUE(std::getline(in, line));
+    const auto tool = json::parse(line);
+    EXPECT_EQ(tool["kind"], "tool");
+    EXPECT_NE(tool.value("args", "").find("note.txt"), std::string::npos);
+}
+
 TEST_F(GaiacppCli, StepLogHasALinePerCallEvenWhenTheTurnFails) {
     bench::MockLlmServer mock;
     mock.pushResponse(withUsage(toolCall("file_read", R"({"path":"note.txt"})"), 1000, 0, 40));

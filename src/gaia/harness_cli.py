@@ -33,6 +33,10 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--use-claude": False,
     "--ctx-size": True,
     "--debug": False,
+    "--show-prompts": False,
+    "--stats": False,
+    "--show-stats": False,
+    "--trace": False,
     "--deny-gated": False,
     "--effort": True,
     "--embedding-model": True,
@@ -537,9 +541,6 @@ def run_interactive(args, harness: str) -> int:
 #: The ``gaia chat`` flags gaiacpp has no equivalent for, by their parsed name.
 _PYTHON_CHAT_FLAGS: Dict[str, str] = {
     "claude_model": "--claude-model",
-    "show_stats": "--stats",
-    "show_prompts": "--show-prompts",
-    "trace": "--trace",
     "max_indexed_files": "--max-indexed-files",
     "max_total_chunks": "--max-total-chunks",
     "mcp_tool_limit": "--mcp-tool-limit",
@@ -589,6 +590,12 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv += ["--max-steps", str(args.max_steps)]
     if args.no_learned_skills:
         argv.append("--no-learned-skills")
+    if args.show_prompts:
+        argv.append("--show-prompts")
+    if args.show_stats:
+        argv.append("--stats")
+    if args.trace:
+        argv.append("--trace")
     if args.debug:
         argv.append("--debug")
     if args.query is not None and not args.list_tools:

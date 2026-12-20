@@ -5340,6 +5340,8 @@ def main(argv=None):
 
     # Handle chat --ui: launch Agent UI server (backward compat)
     if args.action == "chat" and getattr(args, "ui", False):
+        if args.show_stats or args.trace or args.show_prompts:
+            parser.error("--stats, --trace and --show-prompts require terminal chat.")
         if args.chunk_size != 500 or args.max_chunks is not None:
             parser.error(
                 "--chunk-size and --max-chunks apply to terminal chat only. Drop --ui."
@@ -6851,6 +6853,10 @@ def _run_flagship_chat(kwargs: dict, parser=None) -> int:
     args = parser.parse_args(["chat"])
     defaults = vars(args).copy()
     vars(args).update(kwargs)
+    if args.list_tools and (args.show_stats or args.trace or args.show_prompts):
+        parser.error(
+            "--stats, --trace and --show-prompts require a turn. Drop --list-tools."
+        )
     unsupported = unsupported_chat_flags(args, defaults)
     if unsupported:
         parser.error(f"{', '.join(unsupported)}: gaiacpp has no such option. Drop it.")

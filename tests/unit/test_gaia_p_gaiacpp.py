@@ -665,8 +665,26 @@ def test_chat_rejects_invalid_passage_limits(monkeypatch, gaiacpp, started, flag
     assert not started
 
 
-def test_chat_rejects_unsupported_options(monkeypatch, gaiacpp, started, capsys):
-    assert _main(monkeypatch, ["chat", "--stats"]) == 2
+@pytest.mark.parametrize("flag", ["--stats", "--show-stats"])
+def test_chat_diagnostics_reach_the_native_agent(monkeypatch, gaiacpp, started, flag):
+    argv = [
+        "chat",
+        "--model",
+        "m",
+        "--no-lemonade-check",
+        flag,
+        "--trace",
+        "--show-prompts",
+    ]
+    assert _main(monkeypatch, argv) == 0
+    assert started == [
+        [str(gaiacpp), "--model", "m", "--show-prompts", "--stats", "--trace"]
+    ]
+
+
+@pytest.mark.parametrize("mode", ["--list-tools", "--ui"])
+def test_chat_diagnostics_require_a_turn(monkeypatch, gaiacpp, started, capsys, mode):
+    assert _main(monkeypatch, ["chat", mode, "--stats"]) == 2
     assert "--stats" in capsys.readouterr().err
     assert not started
 
