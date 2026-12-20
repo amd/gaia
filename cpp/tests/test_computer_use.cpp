@@ -1160,6 +1160,50 @@ TEST(ComputerUseAgentTest, LoadingGridAvoidsPushingFirstRequestedDepartureOffScr
     EXPECT_FALSE(page.at("calendar").contains("unpriced_requested_departures"));
 }
 
+TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAndEarlierAnswers) {
+    auto pair = [](const std::string& id) {
+        json args = {{"app", "app:managedchrome"}, {"operation", "controls"}, {"query", "Scroll"}};
+        json fn = {{"name", "pc_app"}, {"arguments", args.dump()}};
+        json call = {{"id", id}, {"function", fn}, {"type", "function"}};
+        json page = {{"calendar", {{"lowest_first", {"$141, Feb 5 to Feb 10"}}, {"nights", 5}}},
+                     {"suggested_click", {{"control", "Scroll right [111122223333]"}}}};
+        return json::array({{{"role", "assistant"}, {"tool_calls", {call}}},
+                            {{"role", "tool"}, {"tool_call_id", id}, {"name", "pc_app"}, {"content", page.dump()}}});
+    };
+    const json user = {{"role", "user"}, {"content", "Check the grid."}};
+    const json answer = {{"role", "assistant"}, {"content", "The lowest fare was $141."}};
+    const auto first = pair("first"), last = pair("last"), live = pair("live");
+    json history = json::array({user, first[0], first[1], last[0], last[1], answer, user,
+                                live[0], live[1], user}); // final user message is an in-turn review
+    const auto original = history;
+    compactGridHistory(history, 1);
+    ASSERT_EQ(history.size(), 8u);
+    EXPECT_EQ(history[1], last[0]);
+    EXPECT_EQ(history[2].at("tool_call_id"), "last");
+    const auto page = json::parse(history[2].at("content").get<std::string>());
+    EXPECT_TRUE(page.at("historical"));
+    EXPECT_EQ(page.at("calendar").at("lowest_first").front(), "$141, Feb 5 to Feb 10");
+    EXPECT_FALSE(page.contains("suggested_click"));
+    EXPECT_EQ(history[3], answer);
+    EXPECT_EQ(history[5], live[0]);
+    EXPECT_EQ(history[6], live[1]);
+    for (const std::string mode : {"unpaired", "failed", "parallel", "other", "selection", "different turn"}) {
+        auto messages = original;
+        if (mode == "unpaired") messages[2]["tool_call_id"] = "other";
+        if (mode == "failed") messages[2]["content"] = R"({"error":"expired"})";
+        if (mode == "parallel") messages[1]["tool_calls"].push_back(last[0].at("tool_calls").front());
+        if (mode == "other") messages[2]["name"] = "another_tool";
+        if (mode == "selection") messages[1]["tool_calls"][0]["function"]["arguments"] =
+            R"({"operation":"click","app":"app:managedchrome","control":"OK"})";
+        if (mode == "different turn") messages.insert(messages.begin() + 3, user);
+        const auto before = messages;
+        compactGridHistory(messages, 1);
+        EXPECT_EQ(messages.size(), before.size()) << mode;
+        EXPECT_EQ(messages[1], before[1]) << mode;
+        if (mode != "different turn") EXPECT_EQ(messages[2], before[2]) << mode;
+    }
+}
+
 TEST(ComputerUseAgentTest, TripWindowUsesBothWeeksAndStopsWhenAllRequestedStaysArePriced) {
     const std::string ask = "Show me all five prices for five-night trips leaving February 4 through 8, "
                             "2027, Seattle to Vegas. Use the Google Flights grid. Don't book anything.";
@@ -1242,6 +1286,15 @@ TEST(ComputerUseAgentTest, TripWindowUsesBothWeeksAndStopsWhenAllRequestedStaysA
     filterDesktopObservation(args, page, false, false, later);
     ASSERT_TRUE(guideTripWindow(args, page, later, false));
     EXPECT_EQ(page.at("suggested_click").at("control"), "Scroll right [112233445566]");
+    for (bool conditional : {false, true}) {
+        auto replay = page;
+        replay.erase("suggested_click");
+        replay["results"] = {{{"address", "Scroll right [112233445566]"}, {"actions", {"click"}}}};
+        const std::string proposal = "What if we go a little later? Use the Google Flights grid to show me all "
+                                     "five prices for five-night trips leaving February 9 through 13.";
+        EXPECT_EQ(guideTripWindow(args, replay, proposal + (conditional ? " Only if cheaper." : ""), false),
+                  !conditional);
+    }
 }
 
 TEST(ComputerUseAgentTest, TripWindowApproachesEarlierDatesWithoutReversingAnInitialBlankGridProbe) {

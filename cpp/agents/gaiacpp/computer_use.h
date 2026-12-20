@@ -126,6 +126,7 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
 /// Suggest one verified pan toward a requested fixed-stay window. Never selects dates.
 bool guideTripWindow(const json& args, json& result, const std::string& request, bool continuing);
 void attachWindowArrow(json& result, const json& fresh);
+void compactGridHistory(json& messages, size_t liveResults);
 
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);

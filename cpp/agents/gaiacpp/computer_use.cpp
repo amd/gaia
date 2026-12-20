@@ -923,6 +923,68 @@ static bool shortDepartureRange(const std::smatch& match) {
     return span >= 0 && span <= 6;
 }
 
+// Calendar snapshots are useful while navigating, but replaying every
+// transient matrix teaches the next turn stale prices and stale controls.
+// Keep one historical observation per turn and every user-facing answer.
+// Only drop intact, single-call pairs for successful grid reads and pans.
+void compactGridHistory(json& messages, size_t liveResults) {
+    bool previous = false, retained = false;
+    std::vector<bool> skip(messages.size());
+    for (size_t i = messages.size(); i-- > 1;) {
+        auto& reply = messages[i];
+        // Reviews and follow-ups may add another user message mid-turn.
+        if (liveResults) {
+            if (reply.value("role", "") == "tool") --liveResults;
+            continue;
+        }
+        if (reply.value("role", "") == "user") {
+            previous = true;
+            retained = false;
+            continue;
+        }
+        if (!previous || reply.value("role", "") != "tool" || reply.value("name", "") != "pc_app" ||
+            !reply.contains("content") || !reply.at("content").is_string()) continue;
+        const auto& assistant = messages[i - 1];
+        if (assistant.value("role", "") != "assistant" || !assistant.contains("tool_calls") ||
+            !assistant.at("tool_calls").is_array() || assistant.at("tool_calls").size() != 1) continue;
+        const auto& call = assistant.at("tool_calls").front();
+        if (!call.contains("function") || call.value("id", "").empty() ||
+            call.at("id") != reply.value("tool_call_id", "")) continue;
+        const auto& fn = call.at("function");
+        if (fn.value("name", "") != "pc_app" || !fn.contains("arguments") || !fn.at("arguments").is_string()) continue;
+        const auto args = json::parse(fn.at("arguments").get_ref<const std::string&>(), nullptr, false);
+        if (!args.contains("app") || args.at("app") != "app:managedchrome" || !args.contains("operation")) continue;
+        const auto page = json::parse(reply.at("content").get_ref<const std::string&>(), nullptr, false);
+        if (!page.contains("calendar") || !page.at("calendar").is_object() ||
+            page.contains("error") || page.contains("observation_error") || page.contains("not_granted") ||
+            page.contains("applied") || (page.contains("app") && page.at("app") != "app:managedchrome")) continue;
+        if (args.at("operation") == "click") {
+            static const std::regex navigation(R"((?:Date grid|Scroll (?:right|left|up|down))(?: \[[0-9a-f]{12}\])?)");
+            if (!page.contains("confirmed") || page.at("confirmed") != true || !args.contains("control") ||
+                !args.at("control").is_string() ||
+                !std::regex_match(args.at("control").get_ref<const std::string&>(), navigation)) continue;
+        } else if (args.at("operation") != "controls") continue;
+
+        const auto& grid = page.at("calendar");
+        if (!grid.contains("lowest_first") || !grid.at("lowest_first").is_array()) continue;
+        if (retained) {
+            skip[i] = skip[i - 1] = true;
+            continue;
+        }
+        retained = true;
+        json old = {{"app", "app:managedchrome"}, {"historical", true}};
+        for (const auto* key : {"nights", "selected", "year", "departure_window", "partial",
+                                "unpriced_requested_departures", "lowest_first"})
+            if (grid.contains(key)) old["calendar"][key] = grid.at(key);
+        reply["content"] = old.dump();
+    }
+    if (std::none_of(skip.begin(), skip.end(), [](bool value) { return value; })) return;
+    json projected = json::array();
+    for (size_t i = 0; i < messages.size(); ++i)
+        if (!skip[i]) projected.push_back(std::move(messages[i]));
+    messages = std::move(projected);
+}
+
 // A fixed stay needs both axes. A partly painted week can have a visible
 // heading but no fares anywhere in that row or column. Prefer the interior
 // of the grid, keeping every requested pair in view once it enters.
@@ -940,7 +1002,10 @@ bool guideTripWindow(const json& args, json& page, const std::string& request, b
     static const std::regex restricted(R"(\b(move|shift|scroll|pan|just|only|without|once|if|then|refresh|close|cancel|listings?|stay put|do not click|don't click|dont click|read[- ]only)\b)");
     std::smatch range;
     const int nights = requestedStayNights(request);
-    if (!nights || text.find("grid") == std::string::npos || std::regex_search(text, restricted) ||
+    // "What if we go later?" is a proposal, not a conditional action.
+    // Keep any later "if" clause subject to the normal restriction.
+    const auto instruction = text.rfind("what if ", 0) == 0 ? text.substr(8) : text;
+    if (!nights || text.find("grid") == std::string::npos || std::regex_search(instruction, restricted) ||
         !departureWindow(text, range) || !shortDepartureRange(range)) return false;
     const int first = std::stoi(range[5]), last = std::stoi(range[7]);
     const auto month = range[4].str().substr(0, 3);

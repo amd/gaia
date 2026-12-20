@@ -7098,6 +7098,36 @@ TEST_F(GaiacppSidecar, DesktopLookupBoundsFlashRepliesOnlyDuringCompactWork) {
     EXPECT_EQ(sent[2].at("reasoning_effort"), "high");
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupKeepsPriorGridPricesWithoutReplayingNavigation) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    json turn = json::array({{{"role", "user"}, {"content", "Check the Google Flights grid."}}});
+    for (const std::string id : {"superseded", "final-grid"}) {
+        const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"controls","app":"app:managedchrome","query":"Scroll"})"}};
+        const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
+        turn.push_back({{"role", "assistant"}, {"tool_calls", json::array({call})}});
+        turn.push_back({{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", id},
+            {"content", R"({"calendar":{"nights":5,"lowest_first":["$157, Feb 4 to Feb 9"]},"note":"obsolete instruction"})"}});
+    }
+    turn.push_back({{"role", "assistant"}, {"content", "The previous comparison cost $157."}});
+    json chat = {{"session_id", "grid-replay"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true},
+                 {"turns", json::array({turn})}};
+    for (bool grid : {true, false}) {
+        mock().pushResponse(answerReply("Checked."));
+        Turn t(port_, queryBody(grid ? "grid" : "other",
+            grid ? "Use the Google Flights grid to compare five-night trips leaving February 4 through 8."
+                 : "Explain photosynthesis.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto prompt = modelRequests().back().at("messages").dump();
+        EXPECT_NE(prompt.find("final-grid"), std::string::npos);
+        EXPECT_NE(prompt.find("$157, Feb 4 to Feb 9"), std::string::npos);
+        EXPECT_NE(prompt.find("The previous comparison cost $157."), std::string::npos);
+        EXPECT_EQ(prompt.find("superseded") == std::string::npos, grid);
+        EXPECT_EQ(prompt.find("First read the current grid") != std::string::npos, grid);
+        EXPECT_EQ(prompt.find("For a new Google Flights search"), std::string::npos);
+        EXPECT_EQ(prompt.find("obsolete instruction") == std::string::npos, grid);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     mock().pushResponse(answerReply("Found."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));

@@ -542,6 +542,10 @@ protected:
         return tools_.buildOpenAiToolSchemas(nativeToolSelection());
     }
 
+    /// Project old observations for inference only. Preserve native call/result
+    /// pairing. The session transcript and tool journal are not modified.
+    virtual void compactNativePrompt(json& /*messages*/) const {}
+
     /// A complete, verified reply after a single successful native call. Return
     /// empty to continue reasoning. Never pass untrusted tool text through here.
     virtual std::string completedToolAnswer() const { return {}; }

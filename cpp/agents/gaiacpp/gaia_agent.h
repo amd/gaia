@@ -650,6 +650,7 @@ private:
     std::optional<int> stepReplyLimit(const AgentConfig& cfg) const override;
     std::set<std::string> selectedTools_;
     json nativeToolSchemas() const override;
+    void compactNativePrompt(json& messages) const override;
     const std::set<std::string>* nativeToolSelection() const override {
         return dynamicTools_ && tools().isEnabled("search_tools") ? &selectedTools_ : nullptr;
     }

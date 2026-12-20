@@ -2234,6 +2234,12 @@ std::string GaiaAgent::getSystemPrompt() const {
         // a new route or stepping a single date loses the comparison context.
         static const std::regex nearby(R"(\b(around (these|those|the same) dates|nearby dates)\b)");
         const auto gridDates = flights ? gridSearchDates(request) : std::string{};
+        // A new departure range can still belong to the open grid. Reopening
+        // without the original dates would request a different managed URL.
+        const bool continueGrid = flights && gridDates.empty() && requestedStayNights(request) &&
+            request.find("grid") != std::string::npos && !requestedFlightRefresh(turnRequest()) &&
+            !gridViewOnly(turnRequest()) && !observeDesktopControls(turnRequest()) &&
+            previousManagedWindow(history());
         const bool rankNearby = std::regex_search(request, nearby) &&
             (requestedStayNights(request) || !comparedStayNights(request).empty()) &&
             !requestedFlightRefresh(turnRequest()) && !observeDesktopControls(turnRequest()) &&
@@ -2253,6 +2259,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                 datedListingRequest(request) && previousManagedWindow(history()) ?
                 "\nContinue in app:managedchrome. Read controls query arrow. Verify the trip before changing only the requested dates. Report the Cheapest tab only from an explicit quote or cheapest_matches_listing on the final dates." :
                 followGrid ? "\nContinue in app:managedchrome. Include app in every pc_app call. Read controls with query Scroll once. For a requested comparison, use suggested_click as pc_app arguments to close a loading grid. Compare the live starting trip with the alternative using date arrows. Count relative days from this turn's first listing. Verify the route and dates. Do not launch Chrome again." :
+                continueGrid ? "\nFirst read the current grid with pc_app operation controls, app app:managedchrome, query Scroll. For the same route, stay in this window. Follow fresh suggested_click arguments for requested dates. Report only newly observed fares." :
                 flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION" + (gridDates.empty() ? std::string{} : " " + gridDates) + " using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
@@ -2953,6 +2960,12 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         if (toolMaterial_.size() > kCalls) toolMaterial_.erase(toolMaterial_.begin());
     }
     flagPlantedInstructions(name, result);
+}
+
+void GaiaAgent::compactNativePrompt(json& messages) const {
+    if (desktopLookup_ && requestedStayNights(turnRequest()) &&
+        detail::lowerAscii(turnRequest()).find("grid") != std::string::npos)
+        compactGridHistory(messages, turnToolCalls().size());
 }
 
 void GaiaAgent::onTurnEnd() {
