@@ -161,7 +161,9 @@ def test_frozen_core_checks_its_own_native_build_before_publication():
     name = "${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}"
     freeze = jobs["freeze"]["steps"]
     real = jobs["real-engine"]["steps"]
-    assert any("--target gaiacpp" in step.get("run", "") for step in freeze)
+    build = next(s["run"] for s in freeze if "--target gaiacpp" in s.get("run", ""))
+    # Rocky's compiler has a shared C++ runtime. The static archive is separate.
+    assert "GAIA_STATIC_CXX_RUNTIME=ON" not in build
     for steps, action in ((freeze, "upload"), (real, "download")):
         assert any(
             step.get("uses", "").startswith(f"actions/{action}-artifact@")

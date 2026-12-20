@@ -300,7 +300,7 @@ jobs:
           fi
           cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
             -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
-            -DGAIA_BUILD_INTEGRATION_TESTS=OFF -DGAIA_STATIC_CXX_RUNTIME=ON \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF \
             -DVCPKG_MANIFEST_MODE=OFF -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
           cmake --build cpp/build --config Release --target gaiacpp --parallel 3
           bin=cpp/build/gaiacpp
