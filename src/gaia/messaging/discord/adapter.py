@@ -555,7 +555,7 @@ def untable(text: str) -> str:
 
 def split_message(text: str, limit: int = CHUNK_LIMIT) -> List[str]:
     """Split *text* into Discord-sized chunks, keeping code blocks whole."""
-    return split_reply(text, limit)
+    return split_reply(text if text.strip() else "-# (no answer)", limit)
 
 
 def new_pairing_code() -> str:
@@ -1808,11 +1808,7 @@ class DiscordAdapter:
                     self._upload(target, raw, asked=True) is not False
                 ) and delivered
             asked = []
-        chunks = (
-            []
-            if only_files and not delivered
-            else split_message(untable(answer) or "-# (no answer)")
-        )
+        chunks = [] if only_files and not delivered else split_message(untable(answer))
         for chunk in chunks:
             delivered = bool(self._send(target.channel_id, chunk)) and delivered
         # After the words, so a refusal is the last thing said about the file.
