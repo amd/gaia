@@ -1091,3 +1091,101 @@ def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
     for words in (["Scroll"], ["Jan", "24"], ["Cancel"]):
         found = provider._find_in(info, words)
         assert [r.name for r in found] == ["Scroll right", "Cancel"]
+
+
+def test_window_label_coordinates_and_partial_matches():
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows import visual
+
+    def word(name, x):
+        return name, SimpleNamespace(x=x, y=8, width=40, height=20)
+
+    rows = [[word("Find", 10), word("More", 60)]]
+    args = ((-100, 30), (200, 80), (400, 160))
+    assert visual.match(rows, "find more", *args) == visual.Label(
+        "Find More", (-95, 34, -50, 44), True
+    )
+    assert not visual.match(rows, "find", *args).standalone
+    assert not visual.match(rows, "fin", *args)
+    with pytest.raises(ComputerError, match="More than one"):
+        visual.match(rows * 2, "find", *args)
+    with pytest.raises(ComputerError, match="outside"):
+        visual.match([[word("Find", 390)]], "find", *args)
+    assert not visual.match(
+        [[word("find", 10), word("more", 250)]], "find more", *args
+    ).standalone
+
+
+def _window_ocr(monkeypatch):
+    from types import SimpleNamespace
+    from gaia.computer.providers.windows import visual
+
+    provider, _ = _provider_with(ident())
+    win = provider._win
+    win.text = lambda hwnd: "App"
+    win.top_windows = lambda: [10]
+    win.foreground = lambda: 10
+    win.ensure_dpi_aware = lambda: True
+    provider.focus_window = lambda hwnd, check: True
+    provider.visible_to = lambda app: app == "app"
+    provider._com = lambda fn: fn(
+        SimpleNamespace(cancel=SimpleNamespace(check=lambda: None))
+    )
+    seen = []
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (seen.append(hwnd), (0, 0)))
+    result = visual.Label("Timer", (40, 40, 60, 60), True)
+    monkeypatch.setattr(visual, "read", lambda *a, **kw: result)
+    return provider, result, seen
+
+
+def test_visual_lookup_requires_app_grant_and_one_window(monkeypatch):
+    provider, _, seen = _window_ocr(monkeypatch)
+    provider.visible_to = lambda app: False
+    assert not provider.find("control", "app visual label Timer")[0].name
+    assert seen == []
+    provider.visible_to = lambda app: True
+    provider._win.top_windows = lambda: [10, 10]
+    with pytest.raises(ComputerError, match="single window"):
+        provider.find("control", "app visual label Timer")
+    assert seen == []
+
+
+@pytest.mark.parametrize(
+    "change", ["moved", "disappeared", "same", "partial", "occluded", "blank"]
+)
+def test_visual_click_rechecks_before_input_and_verifies_after(monkeypatch, change):
+    from gaia.computer.providers.windows import visual
+
+    provider, result, seen = _window_ocr(monkeypatch)
+    calls = []
+    provider._win.click = lambda x, y, h, **kw: calls.append((x, y, h))
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+
+    def read(*args, verify=False):
+        if change == "partial":
+            return visual.Label("Timer", result.rect, False)
+        if verify:
+            if change == "blank":
+                raise ComputerError("no readable text")
+            return None if change == "disappeared" else result
+        if change == "moved" and len(seen) > 1:
+            return visual.Label("Timer", (20, 40, 40, 60), True)
+        return result
+
+    monkeypatch.setattr(visual, "read", read)
+    (row,) = provider.find("control", "app visual label Timer")
+    assert row.properties["source"] == "window image"
+    if change == "partial":
+        assert not row.actions
+        return
+    assert row.actions == ["click"]
+    if change == "occluded":
+        provider.focus_window = lambda *args: False
+    if change in ("moved", "occluded"):
+        with pytest.raises(ComputerError):
+            provider.act(row.address, "click", {})
+        assert not calls
+        return
+    outcome = provider.act(row.address, "click", {})
+    assert calls == [(50, 50, 10)]
+    assert outcome["confirmed"] == (change == "disappeared")

@@ -2729,30 +2729,46 @@ winrt-runtime==4.2.1 ; sys_platform == 'win32' \
     #   amd-gaia
     #   winrt-windows-foundation
     #   winrt-windows-foundation-collections
+    #   winrt-windows-graphics-imaging
     #   winrt-windows-media-control
+    #   winrt-windows-media-ocr
     #   winrt-windows-storage-streams
 winrt-windows-foundation==4!10.0.28000.3231 ; sys_platform == 'win32' \
     --hash=sha256:6ea26d3eba0a2ca7652f7aabb86d4d6887506a5ea2daad9c5784ee0359d4097d \
     --hash=sha256:c981f6d12d4cdaf0883a79973acc8cb3e7ad5be81b2d35efb4d0551a87f8f861
     # via
     #   winrt-windows-foundation-collections
+    #   winrt-windows-graphics-imaging
     #   winrt-windows-media-control
+    #   winrt-windows-media-ocr
     #   winrt-windows-storage-streams
 winrt-windows-foundation-collections==4!10.0.28000.3231 ; sys_platform == 'win32' \
     --hash=sha256:17a3e919d23d6ad35fd2ecb81b2a0ef54e52a1095b4e80b364ef9b98a2f48510 \
     --hash=sha256:a4bf6ec4f714c7feb00edb2bb3bd04231828eb81ae7a21ae50c19e3ad703f5a7
     # via
     #   winrt-windows-foundation
+    #   winrt-windows-graphics-imaging
     #   winrt-windows-media-control
+    #   winrt-windows-media-ocr
     #   winrt-windows-storage-streams
+winrt-windows-graphics-imaging==4!10.0.28000.3231 ; sys_platform == 'win32' \
+    --hash=sha256:302b8568c3b0a390754a5bc2c9d98f41173014833330d858da354181cf6ec0dd \
+    --hash=sha256:6f2d16de15172470a97e97e141839eb6d35c329588f7672b119d8c6060ddf783
+    # via amd-gaia
 winrt-windows-media-control==4!10.0.28000.3231 ; sys_platform == 'win32' \
     --hash=sha256:b4765b0afa0ff8efbdbdb9ee96a149260c13b97624f6a53432cbf9cf9c676528 \
     --hash=sha256:c5efef031359ce0ed19a124f88a01dfa3ca494167ae29215df1b3556d29843f2
     # via amd-gaia
+winrt-windows-media-ocr==4!10.0.28000.3231 ; sys_platform == 'win32' \
+    --hash=sha256:a67c8587f9537f81a6f32e96bf2d16c4fe4905a975f3ebe49f18ac72e60f1766 \
+    --hash=sha256:ac325c3fb855bebd5a5ab6fa5e4cb7304adc602244d8ff4082a3731a8fcd5f9e
+    # via amd-gaia
 winrt-windows-storage-streams==4!10.0.28000.3231 ; sys_platform == 'win32' \
     --hash=sha256:b6ac387a83520ee3c4f27ee728612c108751fcbeaa1af7cddc75e786ec8fe7c3 \
     --hash=sha256:e50fe31d3e4613ebacb1247e6f9b26483ed0220a7fe900fa363c908066707fbc
-    # via winrt-windows-media-control
+    # via
+    #   winrt-windows-graphics-imaging
+    #   winrt-windows-media-control
 xlsxwriter==3.3.5 \
     --hash=sha256:428f41ab403564b0c4572112aa1f6ff92bbe2a4a75eb2f18e4e631b8d3645808 \
     --hash=sha256:655bd84020f3edbff5b5b6bd188d0b9865064c999aafccdae63e44d3f9dadf7e

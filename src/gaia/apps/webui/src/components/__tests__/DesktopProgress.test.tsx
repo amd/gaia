@@ -463,3 +463,11 @@ it('names both Settings changes when Qwen checks both controls before acting', (
     expect(transcriptSummary(steps.slice(0, 3))).toContain('Checked Night Light');
     expect(transcriptSummary([...steps, steps[3]])).not.toBe('Adjusted volume, changed Night Light');
 });
+
+it('identifies a window image check without echoing the captured label', () => {
+    const detail = JSON.stringify({ operation: 'controls', app: 'Slack', query: 'visual label private' });
+    const row = { ...reads[0], detail };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the screen · Slack');
+    expect(stepsSummary([row])).toBe('Checked Slack');
+    expect(transcriptSummary([row])).not.toContain('private');
+});

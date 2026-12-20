@@ -69,6 +69,8 @@ if sys.platform == "win32":
         "gaia.computer.providers.windows.pointer",
         "pycaw.api.endpointvolume",
         "winrt.windows.media.control",
+        "winrt.windows.media.ocr",
+        "winrt.windows.graphics.imaging",
     ]
 #: The hub agents run as their own binaries; the core must not carry them.
 NOT_BUNDLED = ["gaiapy", "torch", "PyInstaller"]

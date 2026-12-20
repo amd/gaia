@@ -103,7 +103,13 @@ if sys.platform == "win32":
 #: winrt is a namespace package of native extensions, so it is collected whole.
 WINDOWS_COMPUTER_COLLECT_SUBMODULES = ["comtypes", "pycaw"]
 WINDOWS_COMPUTER_COLLECT_ALL = ["winrt"]
-WINDOWS_COMPUTER_REQUIRED = ["comtypes", "pycaw", "winrt.windows.media.control"]
+WINDOWS_COMPUTER_REQUIRED = [
+    "comtypes",
+    "pycaw",
+    "winrt.windows.media.control",
+    "winrt.windows.media.ocr",
+    "winrt.windows.graphics.imaging",
+]
 #: Type libraries the providers load with ``comtypes.client.GetModule``, and the
 #: wrapper module each generates. A frozen app cannot write ``comtypes.gen``, so
 #: the build generates them first and bundles them; a test fails when a provider

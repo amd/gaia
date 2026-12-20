@@ -38,6 +38,11 @@ export function desktopOperation(detail = ''): string {
     return operationKey(desktopArgs(detail));
 }
 
+function visualLookup(args: Record<string, unknown>): boolean {
+    return args.operation === 'controls' && typeof args.query === 'string'
+        && /^visual label\s+\S/i.test(args.query);
+}
+
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
@@ -268,6 +273,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     const urgent = waiting || paused || last.success === false;
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
     if (urgent) return { label: toolRowText(last, t), urgent };
+    if (last.active && visualLookup(desktopArgs(last.detail))) {
+        const app = desktopAppName(last.detail ?? '');
+        return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent };
+    }
     const op = desktopOperation(last.detail);
     if (op === '_find') return { label: t('activity.desktopFind'), urgent };
     const prior = calls[calls.length - 2];
@@ -343,6 +352,13 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
+        if (visualLookup(args)) {
+            const app = knownApp(args.app);
+            return {
+                label: app ? ref('activity.desktopChecked', { app }) : ref('activity.desktop_controls.done'),
+                activeLabel: ref('activity.desktopScreen'),
+            };
+        }
         const op = operationKey(args);
         const target = settingsStep(args);
         if (target && target !== 'open') return settingsLabels(target, op !== '_controls');

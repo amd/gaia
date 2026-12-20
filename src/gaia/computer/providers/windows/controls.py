@@ -258,13 +258,20 @@ class Identity:
     has_text: bool = False
     # Verified route, original dates and expected dates for a visual day step.
     date_step: Optional[DayStep] = None
+    # A window-local OCR label is not an invokable UIA element.
+    visual: bool = False
+    standalone: bool = False
 
     @property
     def role(self) -> str:
+        if self.visual:
+            return "visible text"
         return role_of(self.control_type, self.patterns, self.class_name)
 
     @property
     def actions(self) -> List[str]:
+        if self.visual:
+            return ["click"] if self.standalone else []
         if self.date_step:
             return ["click"]
         if self.control_type == SLIDER and RANGE in self.patterns:
@@ -422,6 +429,8 @@ def control_properties(
     """What the model sees about a control. Never includes a secret's value."""
     role = ident.role
     props: Dict[str, Any] = {"role": role}
+    if ident.visual:
+        props["source"] = "window image"
     toggle = state.get("toggle")
     if TOGGLE in ident.patterns and toggle is not None:
         props["value"] = TOGGLE_STATES.get(int(toggle), str(toggle))
@@ -590,6 +599,8 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
+    if ident.visual:
+        return ("visual", ident.name, ident.rect, ident.standalone)
     return ("sem", ident.control_type, ident.automation_id, ident.name)
 
 
@@ -2015,8 +2026,16 @@ class ControlProvider(Provider):
             raise self._admin_error(readable[0].app)
         if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
             self._outline.mark(open_[0].hwnd)
+        visual = plan.words[:2] == ["visual", "label"]
+        if visual and len(open_) > 1:
+            raise ComputerError("More than one window matches. Choose a single window.")
         for info in open_:
-            out += self._find_in(info, plan.words)
+            if visual and info.app != "managedchrome":
+                out += self._visual_list(info, plan.words[2:])
+            else:
+                out += self._find_in(info, plan.words)
+        if self.title_bar_only and not out and len(open_) == 1 and plan.words:
+            out += self._visual_list(open_[0], plan.words)
         if len(open_) != 1:
             self.title_bar_only = False
         logger.debug(
@@ -2068,6 +2087,47 @@ class ControlProvider(Provider):
             "calculator_display": displays[0],
             "calculator_expression": expressions[0] if expressions else "",
         }
+
+    def _visual_match(self, info, query):
+        from gaia.computer.providers.windows import visual
+
+        if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
+            raise ComputerError("Specify a short, exact label to read from the window.")
+        if self._require_visible(info.hwnd) != info.app:
+            raise ComputerError("The target app changed.")
+        self._check_window(info.hwnd)
+        frame, origin = visual.capture(info.hwnd)
+        if (
+            self.win.pid(info.hwnd) != info.pid
+            or self._require_visible(info.hwnd) != info.app
+        ):
+            raise ComputerError("The window changed during the visual check.")
+        found = visual.read(frame, origin, query)
+        if not found:
+            return None
+        return Identity(
+            name=found.text,
+            rect=found.rect,
+            automation_id="visual label",
+            visual=True,
+            standalone=found.standalone,
+        )
+
+    def _visual_list(self, info, words):
+        ident = self._visual_match(info, " ".join(words))
+        if not ident:
+            return []
+        gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
+        return [
+            Resource(
+                control_address(info.hwnd, gen, n),
+                ident.name,
+                control_properties(ident, {}, app=info.app),
+                [],
+                ident.actions,
+                content=list(CONTENT_PROPERTIES),
+            )
+        ]
 
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
         chromium = info.class_name.startswith("Chrome_WidgetWin")
@@ -2327,6 +2387,13 @@ class ControlProvider(Provider):
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.visual:
+            current = self._visual_match(self._window_info(hwnd), ident.name)
+            if current != ident:
+                raise NotFound(
+                    ident.name, "The visual label changed or moved. Find it again."
+                )
+            return None, current, {"enabled": True}
         if ident.date_step:
             # Chrome can replace the listing tree while price cards settle.
             # Discard partial reads. Never repeat input or accept a moved target.
@@ -2694,6 +2761,65 @@ class ControlProvider(Provider):
             + (f" ({detail})" if detail else ""),
         }
 
+    def _visual_click(self, hwnd, gen, n, ident, expected, guard):
+        """Re-read after the glide, then deliver at most one foreground click."""
+        from gaia.computer.providers.windows import visual
+
+        def aim():
+            _, fresh, _ = self._com(
+                lambda ui: self._fresh_or_refuse(
+                    ui, hwnd, gen, n, ident, "click", expected
+                )
+            )
+            return fresh.centre()
+
+        if guard:
+            marker, check = guard
+            point = _preview_click(
+                aim,
+                lambda x, y: self._pointer.show(x, y, marker, label="Click"),
+                check,
+                lambda: False,
+            )
+            check()
+        else:
+            point = aim()
+        self.step_check = None
+        release = self.win.click(
+            *point, hwnd, on_sent=self._pointer.pulse if guard else None
+        )
+        if guard and isinstance(release, int) and not isinstance(release, bool):
+            self.input_guard.note_click(release)
+        # A changed image alone cannot establish that an arbitrary action
+        # succeeded. Report a transition only when the target itself left.
+        try:
+            for delay in (0.18, 0.3):
+                time.sleep(delay)
+                if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
+                    self.win.pid(hwnd),
+                    self.win.class_name(hwnd),
+                ):
+                    break
+                self._require_visible(hwnd)
+                self._check_window(hwnd)
+                frame, origin = visual.capture(hwnd)
+                if visual.read(frame, origin, ident.name, verify=True) is not None:
+                    break
+            else:
+                return {
+                    "confirmed": True,
+                    "detail": "Clicked once. The label disappeared. Verify the requested result separately.",
+                }
+        except ComputerError as exc:
+            return {
+                "confirmed": False,
+                "detail": f"Click sent. Could not verify the result: {exc}",
+            }
+        return {
+            "confirmed": False,
+            "detail": "Click sent. No verified transition. Inspect before continuing. Do not click again.",
+        }
+
     def _click(
         self, hwnd: int, gen: int, n: int, ident: Identity, expected: Risk, guard=None
     ) -> Dict[str, Any]:
@@ -2709,6 +2835,8 @@ class ControlProvider(Provider):
                 "forward. Ask the user to click the window once, then try again."
             )
 
+        if ident.visual:
+            return self._visual_click(hwnd, gen, n, ident, expected, guard)
         step = ident.date_step
 
         def aim(ui: _Uia):

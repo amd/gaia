@@ -227,6 +227,8 @@ setup(
             'pycaw>=20240316; sys_platform == "win32"',
             'winrt-runtime>=3.0; sys_platform == "win32"',
             'winrt-Windows.Media.Control>=3.0; sys_platform == "win32"',
+            'winrt-Windows.Media.Ocr>=3.0; sys_platform == "win32"',
+            'winrt-Windows.Graphics.Imaging>=3.0; sys_platform == "win32"',
         ],
         "image": [
             "term-image>=0.7.0,<0.8",
