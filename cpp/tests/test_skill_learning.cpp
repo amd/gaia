@@ -1022,8 +1022,8 @@ TEST(SkillLearningApproval, DismissDeletesASuggestionAndUndoKeepsWhatWasOnceAppr
 TEST(SkillLearningTools, TheyExistOnlyWhenLearningIsOn) {
     Home home;
     bench::MockLlmServer mock;
-    const std::vector<std::string> names = {"list_skill_suggestions", "review_skill_suggestion",
-                                            "dismiss_skill_suggestion", "undo_skill_changes"};
+    const std::vector<std::string> names = {"remember_skill_lesson", "list_skill_suggestions",
+                                            "review_skill_suggestion", "dismiss_skill_suggestion", "undo_skill_changes"};
     GaiaAgent off(fullTier(mock), home.options());
     GaiaAgent on(fullTier(mock), learningOn(home));
     for (const auto& name : names) {
@@ -1237,12 +1237,44 @@ TEST(SkillLearningTools, LearningIsWithheldFromAPrivateChatAndFromACompactModel)
     agent.processQuery("hello");
     EXPECT_FALSE(agent.tools().isEnabled("list_skill_suggestions"));
     EXPECT_FALSE(agent.tools().isEnabled("review_skill_suggestion"));
+    EXPECT_FALSE(agent.tools().isEnabled("remember_skill_lesson"));
 
     o.memoryPrivate->store(false);
     agent.setModel("Gemma-4-E4B-it-GGUF");
     EXPECT_FALSE(agent.learningAllowed()) << "the reviewer is unmeasured on a compact model";
     agent.processQuery("hello");
     EXPECT_FALSE(agent.tools().isEnabled("list_skill_suggestions"));
+}
+
+TEST(SkillLearningTools, ExplicitCorrectionsAreGroundedAndStillNeedReview) {
+    Home home;
+    bench::MockLlmServer mock;
+    mock.pushResponse(plainAnswer(R"({"tool": "load_skill", "tool_args": {"name": "morning-brief"}})"));
+    mock.pushResponse(plainAnswer("ok"));
+    GaiaAgent agent(fullTier(mock), learningOn(home));
+    json args = {{"skill", "morning-brief"}, {"section", "commands"}, {"replaces", "--limit 20"},
+                 {"corrected_text", "--limit 50"}};
+    auto propose = [&] { return agent.toolRegistry().executeTool("remember_skill_lesson", args); };
+    EXPECT_EQ(propose().value("status", ""), "error");
+    agent.setMemorySessionId("");  // The sidecar clears the default id for temporary chats.
+    agent.processQuery(kAsksForFifty);
+    EXPECT_EQ(propose().value("status", ""), "error") << "temporary chat";
+    agent.setMemorySessionId("chat-1");
+    agent.setUnattendedCheck([] { return true; });
+    EXPECT_EQ(propose().value("status", ""), "error");
+    agent.setUnattendedCheck([] { return false; });
+    args["corrected_text"] = "--limit 500";
+    EXPECT_EQ(propose().value("status", ""), "error");
+    MemoryStore store(home.memory());
+    EXPECT_TRUE(SkillLearner::pending(store).empty());
+    args["corrected_text"] = "--limit 50";
+    const json result = propose();
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_FALSE(result.at("applied"));
+    const auto waiting = SkillLearner::pending(store);
+    ASSERT_EQ(waiting.size(), 1u);
+    EXPECT_EQ(waiting.front().id, result.at("id"));
+    EXPECT_TRUE(store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive).empty());
 }
 
 TEST(SkillLearningTools, TheSkillsInPlayAreTheInstalledOnesTheTurnLoaded) {
