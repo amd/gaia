@@ -778,6 +778,29 @@ bool panGridKeepingDates(const std::string& request) {
     return !std::regex_search(std::regex_replace(instruction, preserve, " "), forbid);
 }
 
+// A status question needs only app inventory. Keep mixed requests, services,
+// package checks and ambiguous references on the ordinary selection path.
+bool desktopInventoryRequest(const std::string& request) {
+    if (request.empty() || request.size() > 180) return false;
+    auto text = detail::lowerAscii(detail::trim(request));
+    static const std::regex question(
+        R"(^(?:please +)?(?:is|are|which|what about|do i|can you check|check|find|tell me) +)");
+    if (!std::regex_search(text, question)) return false;
+    static const std::regex negative(
+        R"(\b(?:do not|don't|dont|without|never) +(?:open|launch|start)(?:ing)?\b)");
+    const bool noLaunch = std::regex_search(text, negative);
+    text = std::regex_replace(text, negative, " ");
+    static const std::regex mixed(
+        R"([/\\:\n;]|\b(?:open|launch|start|install|download|update|uninstall|remove|quit|stop|close|restart|click|press|select|change|run|use|type|search|google flights|website|internet|web|file|folder|script|process|services?|server|versions?|drivers?|packages?|extensions?|plugins?|command|python|pip|npm|docker|git|save|write|send|read|then|if so|schedule|meeting|email|price|compare|repair|fix|why|how|permissions?|malware|vulnerable|safe)\b)");
+    if (std::regex_search(text, mixed)) return false;
+    static const std::regex status(
+        R"(\b(?:installed|running)\b|\bdo i (?:already )?have .+ on (?:my|this|the) (?:pc|computer|desktop|machine)\b)");
+    static const std::regex context(
+        R"(\b(?:installed|pc|computer|desktop|machine|apps?|programs?|windows)\b)");
+    return std::regex_search(text, status) &&
+           (noLaunch || std::regex_search(text, context) || text.find("which of ") == 0);
+}
+
 // Treat explicit observation requests as a constraint on this turn, even if
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
@@ -956,6 +979,9 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (desktopLookup_ && !options_.scheduledDesktop && op != "find" &&
+                desktopInventoryRequest(turnRequest()))
+                throw std::invalid_argument("For app inventory use find only.");
             const auto resume = resumeRequest(turnRequest()) ? calculatorResume(turnRequest(), history()) : CalculatorResume{};
             if (!resume.expression.empty() && op != "calculate")
                 throw std::invalid_argument("Use calculate to verify the paused Calculator before continuing.");
@@ -2355,6 +2381,18 @@ std::string GaiaAgent::getSystemPrompt() const {
 )";
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
+        if (!options_.scheduledDesktop && desktopInventoryRequest(request)) {
+            // Include only discovery advice. Older bundled guides without
+            // section headings still supply their complete instructions.
+            auto guide = skills_->loadEffective("computer-use").body;
+            const auto start = guide.find("## App inventory");
+            if (start != std::string::npos) {
+                const auto end = guide.find("\n## ", start);
+                guide = guide.substr(start, end == std::string::npos ? end : end - start);
+            }
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+                   safety + "\n==== SKILL: computer-use ====\n" + guide;
+        }
         if (resumeRequest(request)) {
             const auto resume = calculatorResume(request, history());
             if (!resume.expression.empty())
@@ -3155,7 +3193,7 @@ namespace {
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
 bool desktopLookupRequest(const std::string& request, const std::vector<Message>& history, bool webEnabled) {
     if (request.empty() || request.size() > 512) return false;
-    if (!calculatorExpression(request).empty()) return true;
+    if (!calculatorExpression(request).empty() || desktopInventoryRequest(request)) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
@@ -3256,6 +3294,21 @@ json GaiaAgent::nativeToolSchemas() const {
     auto schemas = Agent::nativeToolSchemas();
     if (!desktopLookup_ || options_.scheduledDesktop) return schemas;
     const auto request = detail::lowerAscii(turnRequest());
+    if (desktopInventoryRequest(request)) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Check installed or running desktop apps.";
+            fn["parameters"] = {
+                {"type", "object"}, {"additionalProperties", false},
+                {"properties", {
+                    {"operation", {{"type", "string"}, {"enum", {"find"}}}},
+                    {"query", {{"type", "string"}, {"description", "App name or running"}}},
+                    {"offset", {{"type", "integer"}}}}},
+                {"required", {"operation", "query"}}};
+        }
+        return schemas;
+    }
     // The first step for a continuation is a fresh observation. Do not
     // advertise app discovery or launch until the model has seen the grid.
     const bool calculation = resumeRequest(request) && !calculatorResume(request, history()).expression.empty();
@@ -3545,7 +3598,8 @@ void GaiaAgent::onTurnStart() {
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {
-        if (desktopLookup_ && !options_.scheduledDesktop && !calculatorExpression(turnRequest()).empty()) {
+        if (desktopLookup_ && !options_.scheduledDesktop &&
+            (!calculatorExpression(turnRequest()).empty() || desktopInventoryRequest(turnRequest()))) {
             selectedTools_ = {"pc_app"};
         } else if (desktopLookup_ && !options_.scheduledDesktop && existingGridPrices(turnRequest()) &&
                    observeDesktopControls(turnRequest()) && previousManagedWindow(priorMessages)) {
@@ -8478,6 +8532,10 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 }
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
+        desktopInventoryRequest(turnRequest()) && !isCancelled())
+        return "No app inventory was checked on this turn. Use pc_app find now. An earlier answer cannot "
+               "confirm what is installed or running now.";
     if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
         !calculatorExpression(turnRequest()).empty())
         return "No Calculator action ran for this new request. Call pc_app calculate once for the current "

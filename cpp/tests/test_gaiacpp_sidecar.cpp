@@ -6963,6 +6963,42 @@ TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork
     EXPECT_NE(next.dump().find("==== SKILLS ===="), std::string::npos);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupInventoryIsReadOnlyAndResetsForOtherTasks) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "desktop-inventory"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int index = 0;
+    for (const auto& item : std::vector<std::pair<std::string, bool>>{
+             {"Is Slack installed on this PC, and is it running? Just check, don't open it.", true},
+             {"Which of Slack, Clock and Notepad are running now? Don't launch anything.", true},
+             {"Is the Claude Code desktop app running? Check without launching it.", true},
+             {"Do I already have Blender on this computer? Just check.", true},
+             {"Do I have a timer app like Clock installed? Just check.", true},
+             {"Is Slack installed? If so, open it.", false},
+             {"Is this website running?", false},
+             {"Is the Windows update service running?", false},
+             {"Is Python installed on this PC?", false},
+             {"Find the button in the running app and click it.", false},
+             {"Is Slack installed? Write the answer to a file.", false}}) {
+        mock().pushResponse(answerReply("Ready."));
+        Turn t(port_, queryBody("inventory-" + std::to_string(++index), item.first, chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        const bool inventory = tools.size() == 1 && tools.front().at("function").at("name") == "pc_app" &&
+            tools.front().at("function").at("parameters").at("properties").at("operation").value("enum", json::array()) ==
+                json::array({"find"});
+        EXPECT_EQ(inventory, item.second) << item.first;
+        if (inventory) {
+            const auto system = request.at("messages").at(0).at("content").get<std::string>();
+            EXPECT_NE(system.find("## App inventory"), std::string::npos);
+            EXPECT_EQ(system.find("## Interaction"), std::string::npos);
+        }
+        if (item.first.find("click it") != std::string::npos)
+            EXPECT_NE(request.at("messages").at(0).at("content").get<std::string>().find("## Interaction"),
+                      std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "calc-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};
@@ -7558,12 +7594,14 @@ TEST_F(GaiacppSidecar, DesktopLookupUsesServerAdvertisedToolsForCustomModels) {
 
 TEST_F(GaiacppSidecar, DesktopLookupRecognizesClaudeCodeAsAnApp) {
     mock().pushResponse(answerReply("Found."));
+    mock().pushResponse(answerReply("Unable to confirm."));
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     Turn lookup(port_, queryBody("desktop-claude", "Which apps are running among Claude Code and Clock?",
                                  {{"session_id", "desktop-claude"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
     ASSERT_TRUE(lookup.waitDone()) << lookup.describe();
     const auto requests = modelRequests();
-    ASSERT_EQ(requests.size(), 1u);
+    ASSERT_EQ(requests.size(), 2u);
+    EXPECT_NE(requests.back().dump().find("No app inventory was checked"), std::string::npos);
     EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_EQ(requests.front().at("tools").dump().find("bash_execute"), std::string::npos);
 }

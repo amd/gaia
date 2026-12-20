@@ -114,6 +114,14 @@ def test_takeover_retires_controls_across_apps_until_reobserved(monkeypatch):
         pc.close()
 
 
+def test_missing_label_never_returns_a_partial_action_target(app):
+    app("open", query="settings")
+    missing = app("controls", query="night light draft")
+    assert missing["results"] == []
+    assert "not_granted" not in missing
+    assert app("controls", query="night light")["total"] == 1
+
+
 def test_wrong_app_and_unlisted_controls_refused(app):
     with pytest.raises(ComputerError):
         app("launch")

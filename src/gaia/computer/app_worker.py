@@ -924,7 +924,9 @@ class AppSession:
                             term,
                             offset=offset,
                             limit=25 if managed else 10,
-                            closest_matches=not managed,
+                            # Word-by-word retries drop the app prefix and
+                            # may search an unrelated foreground window.
+                            closest_matches=False,
                         )
                     except NotFound:
                         if time.monotonic() >= deadline:
