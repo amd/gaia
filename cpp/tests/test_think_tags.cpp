@@ -128,3 +128,24 @@ TEST(ThinkTags, AnUnclosedTagKeepsTheRestInside) {
     EXPECT_EQ(read.inside, "never closed");
     EXPECT_TRUE(read.inThink);
 }
+
+TEST(ToolEnvelopePreviewTest, NeverStreamsCallArgumentsAtAnyBoundary) {
+    for (const std::string call : {"<tool_call>\n<function=pc_app>private", "<function=pc_app>private"}) {
+        const std::string input = " \n" + call;
+        for (size_t i = 0; i <= input.size(); ++i) {
+            gaia::detail::ToolEnvelopePreview preview;
+            auto visible = preview.feed(input.substr(0, i));
+            visible += preview.feed(input.substr(i));
+            EXPECT_EQ(visible + preview.finish(), " \n") << i;
+        }
+    }
+}
+
+TEST(ToolEnvelopePreviewTest, PreservesOrdinaryMarkupAndTruncatedPrefixes) {
+    for (const std::string text : {"<think>idea</think>Done", "<toolbox>", "  <to", "Use <tool_call>", "3 < 4"}) {
+        gaia::detail::ToolEnvelopePreview preview;
+        std::string visible;
+        for (const auto c : text) visible += preview.feed(std::string(1, c));
+        EXPECT_EQ(visible + preview.finish(), text);
+    }
+}

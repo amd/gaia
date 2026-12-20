@@ -1272,11 +1272,12 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
             about.peakContextTokens = about.totalTokens;
             return about;
         };
+        detail::ToolEnvelopePreview preview;
         lemonade_.setMaxToolCallsPerReply(nativeTools ? kMaxStreamedToolCallsPerReply : 0);
         try {
             rawResponse = lemonade_.chatCompletionsStreaming(
                 requestBody,
-                [this, &accumulated, &inThink, &heldTag, &countReasoning](const std::string& token) {
+                [this, &accumulated, &inThink, &heldTag, &countReasoning, &preview, nativeTools](const std::string& token) {
                     if (!firstPieceAt_) firstPieceAt_ = std::chrono::steady_clock::now();
                     // Answer text in the same network chunk as the reasoning that passed the budget:
                     // the reply has begun, so it is not stopped.
@@ -1284,11 +1285,14 @@ Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std:
                     accumulated += token;
                     const std::string thought = detail::splitThinkTags(token, inThink, heldTag).inside;
                     if (!thought.empty()) countReasoning(thought);
-                    console_->printStreamToken(token);
+                    if (!nativeTools) console_->printStreamToken(token);
+                    else if (auto visible = preview.feed(token); !visible.empty())
+                        console_->printStreamToken(visible);
                 },
                 streamedToolCalls,
                 timeoutSec
             );
+            if (auto tail = preview.finish(); !tail.empty()) console_->printStreamToken(tail);
         } catch (const std::exception& e) {
             if (pastCallCutoff() && !cancelRequested()) {
                 if (!accumulated.empty()) console_->printStreamEnd();
@@ -4866,6 +4870,35 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         return "about " + std::to_string(static_cast<long>(sec / 60.0 + 0.5)) + " minutes";
     };
 
+    // A single verified action may finish the turn, whether it arrived as
+    // a native call or as a recovered text call. False resumes the loop for
+    // review feedback or a queued follow-up.
+    const auto finishAction = [&](const std::string& answer, bool paused) {
+        if (!paused) {
+            if (auto pushback = reviewOnce(answer)) {
+                messages.push_back(*pushback);
+                return false;
+            }
+        }
+        if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+            firstReplyDone = false;
+            readsSeen.clear();
+            return false;
+        }
+        if (stopRequested()) {
+            halt(true);
+            return true;
+        }
+        if (paused) incomplete = true;
+        finalAnswer = !paused ? withUnresolved(answer) : answer;
+        Message reply;
+        reply.role = MessageRole::ASSISTANT;
+        reply.content = finalAnswer;
+        messages.push_back(std::move(reply));
+        console_->printFinalAnswer(finalAnswer, totalUsage);
+        return true;
+    };
+
     while (stepsTaken < stepsLimit && finalAnswer.empty()) {
         // ---- Cancel check ----
         if (stopRequested()) {
@@ -5436,31 +5469,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
             } else if ((!pauseAnswer.empty() || (batchHadRealToolSuccess && llmResult.toolCalls.size() == 1)) &&
                        !stopRequested() && !messages.empty() && messages.back().role == MessageRole::TOOL) {
                 const auto answer = pauseAnswer.empty() ? completedToolAnswer() : pauseAnswer;
-                if (!answer.empty()) {
-                    if (pauseAnswer.empty()) {
-                        if (auto pushback = reviewOnce(answer)) {
-                            messages.push_back(*pushback);
-                            continue;
-                        }
-                    }
-                    if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
-                        firstReplyDone = false;
-                        readsSeen.clear();
-                        continue;
-                    }
-                    if (stopRequested()) {
-                        halt(true);
-                        break;
-                    }
-                    if (!pauseAnswer.empty()) incomplete = true;
-                    finalAnswer = pauseAnswer.empty() ? withUnresolved(answer) : answer;
-                    Message reply;
-                    reply.role = MessageRole::ASSISTANT;
-                    reply.content = finalAnswer;
-                    messages.push_back(std::move(reply));
-                    console_->printFinalAnswer(finalAnswer, totalUsage);
-                    break;
-                }
+                if (!answer.empty() && finishAction(answer, !pauseAnswer.empty())) break;
             }
             continue;
         }
@@ -5773,26 +5782,15 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 // pause must also suppress its dropped-call retry reminder.
                 const auto pause = toolPauseAnswer(toolName, toolResult);
                 if (!pause.empty() && !stopRequested()) {
-                    if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
-                        firstReplyDone = false;
-                        readsSeen.clear();
-                        continue;
-                    }
-                    if (stopRequested()) {
-                        halt(true);
-                        break;
-                    }
-                    incomplete = true;
-                    finalAnswer = pause;
-                    Message reply;
-                    reply.role = MessageRole::ASSISTANT;
-                    reply.content = finalAnswer;
-                    messages.push_back(std::move(reply));
-                    console_->printFinalAnswer(finalAnswer, totalUsage);
-                    break;
+                    if (finishAction(pause, true)) break;
+                    continue;
                 }
             } else {
                 toolSucceeded(toolName, sameCall);
+                if (turnUsesNativeTools_ && parsed.droppedToolCalls == 0 && !stopRequested()) {
+                    const auto answer = completedToolAnswer();
+                    if (!answer.empty() && finishAction(answer, false)) break;
+                }
             }
 
             if (parsed.droppedToolCalls > 0) {

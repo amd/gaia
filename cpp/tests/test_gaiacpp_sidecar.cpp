@@ -7155,7 +7155,12 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
              "Use the Clock window image to find the three-line navigation menu icon and click it once.",
              "Find the menu button in Clock. Do not use the Clock window image.",
              "Find the menu button in Clock.",
-             "Read the Files label from Slack's window image and click that label once."}) {
+             "Read the Files label from Slack's window image and click that label once.",
+             "Can you see the Accessibility label in the Windows Settings screenshot? Don't click anything.",
+             "Find the Files label in the Slack screenshot I uploaded.",
+             "Find the menu button in the Clock screenshot. [1 image(s)]",
+             "Find the button. Do not use the Windows Settings screenshot.",
+             "Look at the current Paint screenshot and locate the pencil icon."}) {
         mock().pushResponse(answerReply("Unable to confirm."));
         Turn t(port_, queryBody("image-schema-" + std::to_string(++index), prompt, options));
         ASSERT_TRUE(t.waitDone()) << t.describe();
@@ -7165,12 +7170,17 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
             return tool.at("function").at("name") == "pc_app";
         });
         ASSERT_NE(app, tools.end());
-        const bool image = index == 1 || index == 4 || index == 7;
+        const bool image = index == 1 || index == 4 || index == 7 || index == 8 || index == 12;
         EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, image) << prompt;
         EXPECT_EQ(app->dump().find("visual label") != std::string::npos, image) << prompt;
         const auto description = app->at("function").at("description").get<std::string>();
         EXPECT_EQ(description.find("Start with operation controls") != std::string::npos, image) << prompt;
         if (image) EXPECT_EQ(description.find("query filters by control label"), std::string::npos);
+        if (index == 8) {
+            const auto& params = app->at("function").at("parameters");
+            EXPECT_EQ(params.at("required"), json::array({"operation", "app", "query"}));
+            EXPECT_EQ(params.at("properties").at("operation").at("enum"), json::array({"controls"}));
+        }
         if (index == 1) {
             const auto system = request.at("messages").at(0).at("content").get<std::string>();
             EXPECT_NE(system.find("one short spoken sentence"), std::string::npos);
@@ -7178,6 +7188,33 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
             EXPECT_NE(system.find("## Interaction"), std::string::npos);
         }
     }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupKeepsSplitToolTagsOutOfLiveAnswer) {
+    mock().enableSseStreaming(true);
+    mock().pushSseStream(contentPieces({"<to", "ol_call>\n", "<function=pc_app>\n",
+        "<parameter=operation>find</parameter>\n<parameter=query>Notepad</parameter>\n",
+        "</function>\n</tool_call>"}));
+    mock().pushSseStream(contentPieces({"I could not verify that."}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"total":1,"results":[{"name":"Notepad","properties":{"running":true}}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "preview"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    Turn run(port_, queryBody("preview", "Is Notepad running?", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("preview", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    const auto events = run.events();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(events, "final"));
+    std::string visible;
+    for (const auto& event : events)
+        if (event.at("type") == "token") visible += event.value("delta", "");
+    EXPECT_EQ(visible.find("<"), std::string::npos) << visible;
+    EXPECT_EQ(visible.find("pc_app"), std::string::npos) << visible;
+    EXPECT_EQ(events.back().value("answer", ""), "Yes, Notepad is running.");
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupRunningAppUsesOneRead) {

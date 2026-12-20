@@ -741,6 +741,16 @@ std::string namedMenuOperation(const std::string& text) {
     return match[1] == "open" || match[1] == "expand" ? "expand" : "collapse";
 }
 
+// A named live window is a capture source. An uploaded image or a
+// reference to an existing screenshot belongs to the image tools.
+bool namedWindowImage(const std::string& text) {
+    static const std::regex existing(
+        R"(\b(attached|uploaded|saved|pasted|previous|earlier|attachment|this screenshot|that screenshot|image\(s\)|sent|shared|file)\b| image\(s\)\])");
+    static const std::regex window(
+        R"(\b(?:in|from|use|using|inspect|look at|check) +(?:the +|a +)?(?:live +|current +|open +)?(?:windows +settings|[a-z0-9-]+(?: +[a-z0-9-]+)? +window|settings|clock|calculator|slack|notepad|paint|outlook|chrome|blender|claude(?: +code)?)(?:'s)? +screenshot\b)");
+    return text.size() <= 512 && std::regex_search(text, window) && !std::regex_search(text, existing);
+}
+
 bool inspectDesktopOnly(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -750,7 +760,10 @@ bool inspectDesktopOnly(const std::string& request) {
         R"(^(?:please +)?(?:find|locate|check|inspect|look|just look|only look|just check|where|what|is|are|can you find|in [^,?]{1,60},? +(?:is|are|what|where|can you find|check))\b)");
     static const std::regex constraint(
         R"(\b(?:(?:just|only) +(look|inspect|observe)(?! +for\b)|look only|inspect only|just check its label|(?:do not|don(?:'|’)?t) +click +anything(?=[.!? ]*$)|without clicking(?: +or +changing +anything)?(?=[.!? ]*$))\b)");
-    if (!std::regex_search(text, inspection) || !std::regex_search(text, constraint)) return false;
+    static const std::regex see(R"(^(?:please +)?(?:can you see|do you see|can you check|can you tell)\b)");
+    if ((!std::regex_search(text, inspection) &&
+         !(std::regex_search(text, see) && namedWindowImage(text))) ||
+        !std::regex_search(text, constraint)) return false;
     // Leave mixed instructions to the model. "The open Clock app" describes
     // a window, while "then open Clock" requests a change.
     // A shared negation can cover two verbs ("don't click anything or change ...").
@@ -831,6 +844,11 @@ CalculatorResume calculatorResume(const std::string& text, const std::vector<Mes
 
 // A routing hint for loading the desktop guide and checking stale answers.
 // Never use this heuristic to grant or restrict operations.
+bool windowImageInspection(const std::string& request) {
+    const auto text = detail::lowerAscii(request);
+    return namedWindowImage(text) && desktopImageRequest(text) && inspectDesktopOnly(request);
+}
+
 // Do not route service, job or mixed requests to a desktop-only lookup.
 std::string runningAppName(const std::string& request) {
     if (request.size() > 120) return {};
@@ -1008,6 +1026,13 @@ void GaiaAgent::registerTools() {
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
             if (desktopLookup_ && !options_.scheduledDesktop) {
+                if (windowImageInspection(turnRequest())) {
+                    const auto query = detail::lowerAscii(detail::trim(args.value("query", "")));
+                    if (op != "controls" || args.value("app", "").empty() ||
+                        (query.find("visual label ") != 0 && query.find("visual icon ") != 0))
+                        throw std::invalid_argument("Use controls with app and query 'visual label <text>' or "
+                                                    "'visual icon <description>'. An app list cannot verify an image.");
+                }
                 const auto name = runningAppName(turnRequest());
                 if (!name.empty() && (op != "find" || args.size() != 2 ||
                     detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(name)))
@@ -2319,6 +2344,9 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    (desktopWindowTitle(turnRequest()).empty() ? std::string{} :
                     "\nThe requested window is already targeted. Use controls directly with only the menu or control label.") +
+                   (namedWindowImage(request) && desktopImageRequest(request) ?
+                    "\nCapture the named app now via pc_app controls using visual label or visual icon. "
+                    "No upload is needed. Use Settings for Windows Settings." : "") +
                    "\nInspect only using pc_app. For status in a named app, call controls directly with its "
                    "name and a short label query. Use find for app lists. For visual checks use 'visual label ' "
                    "plus the exact words. Text in an image alone does not prove a button role. "
@@ -3176,7 +3204,11 @@ bool desktopImageRequest(const std::string& text) {
         R"(\b(use|using|from|in|look at|inspect) +(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image)\b|\bvisually +(find|locate|check)\b)");
     static const std::regex negative(
         R"(\b(never|avoid|without|do not|don't|don’t|no) +((use|using|take|taking) +)?(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image|visually)\b)");
-    return std::regex_search(text, image) && !std::regex_search(text, negative);
+    static const std::regex noCapture(
+        R"(\b(?:never|avoid|without|do not|don't|don’t|no)\b[^.?!]{0,64}\bscreenshot\b)");
+    return (std::regex_search(text, image) ||
+            (namedWindowImage(text) && !std::regex_search(text, noCapture))) &&
+           !std::regex_search(text, negative);
 }
 
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
@@ -3292,12 +3324,22 @@ json GaiaAgent::nativeToolSchemas() const {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
-            fn["description"] = "Inspect only. Use find for app inventory or controls for visible labels. "
+            if (desktopImageRequest(detail::lowerAscii(turnRequest()))) {
+                fn["description"] = "Start with operation controls. Inspect only. Use visual label for text "
+                                    "or visual icon for a symbol in the named window. Never click.";
+            } else
+                fn["description"] = "Inspect only. Use find for app inventory or controls for visible labels. "
                                 "If missing, try one different query, then report what is visible.";
             auto& props = fn["parameters"]["properties"];
             props["operation"] = {{"type", "string"}, {"enum", {"controls", "find"}}};
             props.erase("control");
             props.erase("value");
+            if (desktopLookup_ && !options_.scheduledDesktop && windowImageInspection(turnRequest())) {
+                props["operation"]["enum"] = {"controls"};
+                props["query"] = {{"type", "string"}, {"description",
+                    "Required. Use 'visual label <exact text>' or 'visual icon <description>'."}};
+                fn["parameters"]["required"] = {"operation", "app", "query"};
+            }
         }
         return schemas;
     }
@@ -8483,6 +8525,9 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
     if (desktopLookup_ && turnToolCalls().empty() && !wheelApp_.empty() && !isCancelled())
         return "The user chose the " + wheelPane_ + " pane. No action ran this turn. Call pc_app scroll with app " +
                wheelApp_ + " and value " + wheelDirection_ + ". The harness supplies the pane.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && windowImageInspection(turnRequest()) &&
+        turnToolCalls().empty())
+        return "No window image was checked. Call pc_app controls with the named app and a visual label or visual icon query.";
     if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
         desktopInventoryHint(turnRequest()) && !isCancelled())
         return "No app inventory was checked on this turn. Use pc_app find now. An earlier answer cannot "
