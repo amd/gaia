@@ -12617,5 +12617,21 @@ for (const locale of ['en', 'ar'] as const) {
         expect(text).toContain('\n    ' + question + '\n');
         await expect(card.locator('.perm-card-actions')).toBeInViewport();
         await card.screenshot({ path: info.outputPath(`connector-${locale}.png`) });
+        await expect(card.getByTestId('perm-always')).toHaveCount(0);
+        for (const approved of [false, true]) {
+            await page.route('**/api/chat/confirm-tool', (route) =>
+                route.fulfill({ json: { status: 'ok', approved, granted: null } }), { times: 1 });
+            const posted = page.waitForRequest('**/api/chat/confirm-tool');
+            await card.getByRole('button', { name: approved ? /Allow once/ : /Deny/ }).click();
+            expect((await posted).postDataJSON()).toEqual({
+                session_id: ANSWER_SESSION, confirm_id: 'q-1', approved, always: false,
+            });
+            await expect(card).toHaveCount(0);
+            if (!approved) {
+                await page.reload();
+                await page.locator('textarea').first().fill('Delete report.txt');
+                await page.keyboard.press('Enter');
+            }
+        }
     });
 }
