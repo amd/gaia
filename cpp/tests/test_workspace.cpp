@@ -498,6 +498,13 @@ TEST(WorkspaceTest, ScratchDirDeletedMidChatIsRecreated) {
 
 TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
     Dirs d;
+    // Other gaiacpp processes sweep their temp root on startup. Only this
+    // test should be able to collect the stale fixture or count its removal.
+    testsupport::EnvGuard tmp("TMP"), temp("TEMP"), tmpdir("TMPDIR");
+    tmp.set(d.other.u8string());
+    temp.set(d.other.u8string());
+    tmpdir.set(d.other.u8string());
+    ASSERT_TRUE(fs::equivalent(fs::temp_directory_path(), d.other));
     std::mt19937_64 rng(std::random_device{}());
     const fs::path stale = fs::temp_directory_path() / ("gaia-scratch-test" + std::to_string(rng()));
     fs::create_directories(stale);
@@ -520,7 +527,7 @@ TEST(WorkspaceTest, StaleScratchDirsAreSweptButHeldOnesStay) {
         ASSERT_FALSE(ec) << p.u8string() << ": " << ec.message();
     }
 
-    EXPECT_GE(sweepStaleScratchDirs(std::chrono::hours(24)), 1);
+    EXPECT_EQ(sweepStaleScratchDirs(std::chrono::hours(24)), 1);
     EXPECT_FALSE(fs::exists(stale));
     EXPECT_TRUE(fs::is_directory(fs::u8path(held)));
     EXPECT_TRUE(releaseScratchDir(held));
