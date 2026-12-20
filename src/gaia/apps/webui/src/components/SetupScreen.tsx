@@ -849,7 +849,7 @@ export function SetupScreen({ onReady, onClose }: SetupScreenProps) {
         : [];
     const short = plan && selection ? shortfall(plan, selection) : null;
     const modelsOnPc = selection ? catalog.filter((e) => selection.ticked.has(e.id) && e.downloaded).length : 0;
-    // Settings > Setup counts every downloaded model, so step 1 must not say none are here.
+    // Models outside the plan can already be on this PC, so step 1 must not say none are here.
     const othersOnPc = catalog.some((e) => e.downloaded);
     const checkLede: MessageKey | null = !checksDone ? null
         : modelsOnPc === 0 ? (othersOnPc ? 'setup.check.ledeOthersOnPc' : null)

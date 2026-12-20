@@ -163,7 +163,12 @@ export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
                 <dt>{t('setup.ready.vision')}</dt>
                 <dd>{vision?.downloaded ? <bdi>{vision.name}</bdi> : t('setup.ready.visionOff', { name: vision?.name ?? 'Gemma-4-E4B-it' })}</dd>
             </div>
-            {docs && <div><dt>{t('setup.ready.documents')}</dt><dd><bdi>{docs.name}</bdi></dd></div>}
+            {docs && (
+                <div>
+                    <dt>{t('setup.ready.documents')}</dt>
+                    <dd><bdi>{docs.name}</bdi>{' · '}{t('setup.ready.documentsWordsNote')}</dd>
+                </div>
+            )}
             {skipped.length > 0 && (
                 <div><dt>{t('setup.ready.notInstalled')}</dt><dd>{skipped.map((e) => e.name).join(', ')}</dd></div>
             )}

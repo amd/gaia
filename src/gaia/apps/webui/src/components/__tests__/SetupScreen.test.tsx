@@ -2381,3 +2381,31 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
         expect(card).not.toHaveTextContent('Needs your gateway key.');
     });
 });
+
+// #10946: Ready and Settings must agree on how documents are searched.
+describe('SetupScreen: Ready and document search', () => {
+    const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0 });
+    const READY_PLAN = () => plan([done(QWEN), done(GEMMA), done(EMBED)]);
+    const WORDS = 'Chats search by words';
+    const documentsRow = () => screen.getByText('Documents and memory').closest('div') as HTMLElement;
+
+    it('explains document search after setup without an engine picker', async () => {
+        mockedApi.getSetupPlan.mockImplementation(async () => (mockedApi.startSetup.mock.calls.length > 0 ? READY_PLAN() : COLD_BIG()));
+        await open();
+        await toModels();
+        expect(screen.queryByRole('radio', { name: /gaiacpp/ })).toBeNull();
+        clickContinue();
+        await startChatting(4000);
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it.each(['gaiacpp', 'gaiapy'] as const)('keeps the explanation on reload with a saved %s setting', async (current) => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current });
+        renderSetup();
+        await startChatting(4000);
+        expect(screen.queryByRole('region', { name: 'Recommended setup' })).toBeNull();
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+});

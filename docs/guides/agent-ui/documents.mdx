@@ -412,11 +412,9 @@ since, GAIA names it and changes nothing; you can then undo anyway and lose
 that later change. Undo the later turn first to keep it. To undo every turn at once, use
 **Undo all** in the session panel's Changes section.
 
-Undo needs Full-featured. Fast and light (`gaiacpp`, the default agent) doesn't record file
-changes yet, so its answers show no Undo or Review changes buttons. For the
-same kind of reason, **Context & performance** says that Fast
-and light doesn't report what fills its context, unless Lemonade counted its
-requests: then it shows Lemonade's own count.
+GAIA tracks writes and edits made with the agent's file tools. **Undo**
+doesn't reverse changes made by shell commands or another program. If a file
+changed again after the recorded edit, GAIA stops before overwriting it.
 
 On macOS, undoing a change in Documents, Desktop or Downloads can need its own
 permission, separate from the one the agent got for making the change. If macOS

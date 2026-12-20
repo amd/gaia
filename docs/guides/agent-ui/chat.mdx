@@ -24,9 +24,6 @@ Type your message and press `Enter` to send; `Shift+Enter` starts a new line. Us
   Send turns into Stop while GAIA is working. In a chat, the folder chip beside it names the
   folder GAIA works in; click it to see and manage the chat's folders in the
   session panel.
-- **Fast and light:** shown beside the run-mode chip while the Fast and
-  light agent (`gaiacpp`) answers, so you know which agent you're talking to.
-  Click it to open **Settings › Agent**. Full-featured shows no chip.
 - **Research:** the telescope chip next to the message box. While it is on,
   each message in that chat is researched: GAIA searches the web, reads the
   sources and writes a report that cites each page it read. Turned on before a
@@ -282,8 +279,7 @@ chat:
 - **A button for a page**: Memory, the Document library or Scheduled.
 
 The [terminal app](/guides/tui) answers the same questions from its own guide
-and names where to go; it shows no controls. The Fast and light agent
-(`gaiacpp`) doesn't look the guide up yet.
+and names where to go. It shows no controls.
 
 </Accordion>
 
@@ -427,7 +423,7 @@ of view, and the chat says why.
 This is on by default. Turn it off under Settings › Memory (**Summarize long
 chats**). It runs in every mode, Light included, except in a context window too
 small for it, since GAIA's own instructions take part of the window: under about
-20K tokens with the Fast and light agent, or about 28K with Full-featured. There the
+20K tokens. There the
 oldest turns drop as before.
 A smaller context window, including one you set, makes it fold sooner.
 
@@ -460,7 +456,7 @@ and how much the new size holds:
   hides from the model. **Turn on chat summaries** appears when the setting is
   the reason; **Switch anyway** changes the size with that loss; the turns stay
   saved in the chat either way.
-- The Fast and light agent summarizes older turns itself when the next message
+- GAIA summarizes older turns itself when the next message
   needs the room, so the panel says so and **Switch anyway** changes the size
   without hiding any.
 
