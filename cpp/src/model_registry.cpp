@@ -290,8 +290,8 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
     if (!missing.empty()) {
         return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") +
                ", which only GAIA's Full-featured agent (gaiapy) has. Tell the user this; they can "
-               "switch in Settings > Agent, or with /agent in the terminal app. Don't do the task another "
-               "way.";
+               "switch from the agent menu under the message box in the app, or with /agent in the "
+               "terminal app. Don't do the task another way.";
     }
     if (!compact) return "";
     // Only image creation is a feature a compact model lacks; the rest of compactWithheldTools has a stand-in.
@@ -310,7 +310,7 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     std::vector<std::string> missing;
     if (!hasMailTools) missing.push_back("read or send email");
     if (!canTranscribe) missing.push_back("transcribe audio or video");
-    for (const char* f : {"read text aloud", "turn a document into speech", "make music or sound effects",
+    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects",
                           "open pages in the browser pane"}) {
         missing.push_back(f);
     }
@@ -319,10 +319,10 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
         list += (i == 0 ? "" : i + 1 == missing.size() ? ", or " : ", ") + missing[i];
     }
     std::string block = "\n\n## Not available here\nYou can't " + list +
-                        ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it in "
-                        "Settings > Agent, or with /agent in the terminal app. You can't search for or install "
-                        "new skills from the skill library either: the user adds them in Settings > Skills > "
-                        "Add skills.";
+                        ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
+                        "agent menu under the message box in the app, or with /agent in the terminal app. "
+                        "You can't search for or install new skills from the skill library either: the user "
+                        "adds them in Settings > Skills > Add skills.";
     if (compact && !imageModelSet) {
         block += " The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "

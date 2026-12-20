@@ -323,7 +323,7 @@ TEST(SkillUnavailableReasonTest, PythonOnlyToolsPointToFullFeaturedOnAnyModel) {
         EXPECT_NE(why.find("needs transcribe_media, which only GAIA's Full-featured agent (gaiapy) has"),
                   std::string::npos)
             << why;
-        EXPECT_NE(why.find("Settings > Agent"), std::string::npos) << why;
+        EXPECT_NE(why.find("agent menu under the message box"), std::string::npos) << why;
     }
     for (const char* tool : {"dictate_document", "generate_music", "browser_open", "list_inbox"}) {
         EXPECT_NE(skillUnavailableReason("s", {tool}, "m", false, false), "") << tool;
@@ -344,8 +344,8 @@ TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
     const std::string equipped = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false, true, true);
     EXPECT_EQ(equipped.find("transcribe"), std::string::npos) << "a transcription model is set: " << equipped;
     EXPECT_EQ(equipped.find("email"), std::string::npos) << "a mail server is connected: " << equipped;
-    EXPECT_NE(equipped.find("You can't read text aloud, "), std::string::npos) << equipped;
-    EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, read text aloud"),
+    EXPECT_NE(equipped.find("You can't save speech to a file, "), std::string::npos) << equipped;
+    EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, save speech to a file"),
               std::string::npos)
         << full;
 }

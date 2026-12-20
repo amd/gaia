@@ -2007,7 +2007,7 @@ constexpr SectionEntry kSections[] = {
          "\n"
          "Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.\n"
          "\n"
-         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, read replies aloud, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Skills**); see Agent.",
+         "Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings \342\206\222 Skills**); see Agent.",
      "",
      "settings.skills"},
     {"agent_ui",
