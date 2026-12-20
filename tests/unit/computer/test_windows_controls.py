@@ -306,6 +306,16 @@ def test_describe_refuses_an_ungranted_app_before_reading(monkeypatch):
         p.act(addr, "press", {})
 
 
+def test_missing_slack_window_does_not_recommend_launch():
+    provider = ControlProvider()
+    provider._win = FakeWin(image="C:/x/slack.exe")
+    provider._win.top_windows = lambda: []
+    with pytest.raises(ComputerError, match="non-minimized window") as error:
+        provider.find("control", "slack search")
+    assert "Do not launch or retry" in str(error.value)
+    assert "pc_act" not in str(error.value)
+
+
 def test_find_reads_no_window_of_an_ungranted_app(monkeypatch):
     p = ControlProvider()
     win = FakeWin(image="C:/x/calculatorapp.exe")

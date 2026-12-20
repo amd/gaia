@@ -1994,8 +1994,10 @@ class ControlProvider(Provider):
             targets = plan.windows[:MAX_WINDOWS]
             if not targets:
                 raise ComputerError(
-                    f"{plan.app!r} has no open window. Open it first (pc_find kind "
-                    "'app', then pc_act launch), then search its controls again."
+                    f"No visible, non-minimized window found for {plan.app!r}. "
+                    "It may already be running. For a read-only check, report "
+                    "that you cannot inspect it. Do not launch or retry until "
+                    "the window changes."
                 )
         start = time.perf_counter()
         out: List[Resource] = []
