@@ -3914,11 +3914,31 @@ std::optional<std::string> GaiaAgent::handBackNote(const std::string& answer, co
         R"(\b(?:haven't|have not|didn't|did not|not yet|before i|could not|couldn't|wasn't able|i (?:still )?need to)\b)",
         std::regex::icase);
     static const std::regex namesFile(R"(\w\.[a-z][a-z0-9]{1,3}\b)", std::regex::icase);
+    // "look into getting SDXL-Turbo set up": the step is a change the user must agree to first. Only the offered
+    // step's own verb counts, so "the install guide" and "whether it's set up" are still reads.
+    static const std::string changeVerb =
+        R"((?:set(?:ting)?\s+(?:\S+\s+)?up(?!-)|(?:un)?install(?:ing)?|download(?:ing)?|pull(?:ing)?|fetch(?:ing)?)"
+        R"(|add(?:ing)?|creat(?:e|ing)|send(?:ing)?|delet(?:e|ing)|remov(?:e|ing)|configur(?:e|ing)|enabl(?:e|ing))"
+        R"(|disabl(?:e|ing)|turn(?:ing)?\s+(?:\S+\s+)?(?:on|off)|purchas(?:e|ing)|buy(?:ing)?|updat(?:e|ing))"
+        R"(|upgrad(?:e|ing)|reset(?:ting)?|restart(?:ing)?|chang(?:e|ing)|replac(?:e|ing)|mov(?:e|ing))"
+        R"(|renam(?:e|ing))\b(?!-))";
+    static const std::regex changeStep(
+        R"(^\s*(?:(?:into|about|at|on)\s+)?(?:(?:getting|having)\s+(?:\S+\s+){0,4}?)"
+        R"((?:set\s+up|(?:un)?installed|downloaded|pulled|fetched|added|created|removed|deleted|configured)"
+        R"(|enabled|disabled|turned\s+(?:on|off)|purchased|bought|updated|upgraded|reset|restarted|changed)"
+        R"(|replaced|moved|renamed)\b|)" +
+            changeVerb + R"()|\band(?:\s+then)?\s+)" + changeVerb,
+        std::regex::icase);
     const std::string plain = plainPunctuation(answer, "-");
     const std::string tail = plain.size() > 600 ? plain.substr(plain.size() - 600) : plain;
     if (auto note = announcedStepNote(answer, calls)) return note;
     std::smatch m;
     if (!std::regex_search(tail, m, offer)) return std::nullopt;
+    // The whole step to its sentence end, not just the 80 characters the offer pattern keeps.
+    const std::string rest = m.suffix().str();
+    std::string step = m[2].str() + rest.substr(0, rest.find_first_of("?!\n"));
+    step = step.substr(0, step.find(". "));
+    if (std::regex_search(step, changeStep)) return std::nullopt;
     // With no tool call the turn was conversation: only an offer to open a named file is a hand-back.
     const bool offersAFile = std::regex_search(m[2].str(), namesFile);
     if (calls.empty() ? !offersAFile : !(offersAFile || std::regex_search(plain, undone))) {
@@ -7070,15 +7090,22 @@ bool savedAFileNotAMemory(const std::string& answer, const std::vector<GaiaAgent
     return wroteFile && !std::regex_search(answer, memoryWords());
 }
 
+// The past-tense half of memorySaveClaim(): "I've saved", "Saved", "has been noted".
+const char* const kMemoryPastSave =
+    R"(\bi(?:'ve|\s+have)?\s+(?:now\s+|also\s+)?(?:saved|stored|remembered|noted)\b)"
+    R"(|\b(?:is|was|has\s+been|have\s+been)\s+(?:now\s+)?(?:saved|stored|remembered|noted)\b)"
+    R"(|^\W*(?:saved|stored|remembered|noted)\b)"
+    R"(|\b(?:tucked|filed|locked)\s+away\b)"
+    R"(|\bnow\s+(?:in|part\s+of)\s+(?:your|my)\s+memory\b)"
+    R"(|\badded\s+(?:\S+\s+){0,3}?to\s+(?:your|my)\s+memory\b)";
+const std::regex& memoryPastSave() {
+    static const std::regex re(kMemoryPastSave, std::regex::icase);
+    return re;
+}
 // Python's _SAVE_CLAIM (memory.py): a sentence telling the user something was kept in memory.
 const std::regex& memorySaveClaim() {
     static const std::regex re(
-        R"(\bi(?:'ve|\s+have|'ll|\s+will)?\s+(?:now\s+|also\s+)?(?:saved|stored|remembered|noted|save|store|remember|note)\b)"
-        R"(|\b(?:is|was|has\s+been|have\s+been)\s+(?:now\s+)?(?:saved|stored|remembered|noted)\b)"
-        R"(|^\W*(?:saved|stored|remembered|noted)\b)"
-        R"(|\b(?:tucked|filed|locked)\s+away\b)"
-        R"(|\bnow\s+(?:in|part\s+of)\s+(?:your|my)\s+memory\b)"
-        R"(|\badded\s+(?:\S+\s+){0,3}?to\s+(?:your|my)\s+memory\b)",
+        std::string(R"(\bi(?:'ll|\s+will)?\s+(?:now\s+|also\s+)?(?:save|store|remember|note)\b|)") + kMemoryPastSave,
         std::regex::icase);
     return re;
 }
@@ -7123,9 +7150,42 @@ bool memoryToolDid(const GaiaAgent::CallSeen& c) {
     // A clipped output can't be parsed; a refusal or failure still names itself.
     return c.output.find("\"skipped\"") == std::string::npos && c.output.find("\"error\"") == std::string::npos;
 }
+
+// Asking for memory to come back on ("turn memory on", "once memory is back on", "after enabling memory"),
+// never saying it already is ("memory is on", "you turned memory on").
+const std::regex& memoryBackOn() {
+    static const std::regex re(
+        R"(\b(?:turn|switch)\s+(?:your\s+|the\s+)?memory(?:\s+\S+){0,2}?\s+(?:back\s+)?on\b)"
+        R"(|\b(?:turn|switch)\s+(?:back\s+)?on\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:re-?)?enable\s+(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:once|if|when|after|until)\s+(?:you\s+)?(?:turning|switching|(?:re-?)?enabling)\s+)"
+        R"((?:back\s+)?(?:on\s+)?(?:your\s+|the\s+)?memory\b)"
+        R"(|\b(?:once|if|when|after|until)\s+(?:your\s+|the\s+)?memory\s+(?:is|'s)\s+(?:turned\s+|switched\s+)?)"
+        R"((?:back\s+)?(?:on|enabled)\b)",
+        std::regex::icase);
+    return re;
+}
+// "Once you turn memory on, I'll save it" saved nothing yet. "Then ask me again and I'll save it"
+// counts when the answer says to turn memory on. A past-tense claim in the sentence never does.
+bool promisesSaveOnceMemoryIsOn(const std::string& sentence, bool answerTurnsMemoryOn) {
+    static const std::regex futureSave(R"(\bi(?:'ll|\s+will)\s+(?:then\s+|also\s+)?(?:save|store|remember|note)\b)",
+                                       std::regex::icase);
+    static const std::regex askAgain(R"(\bask\s+(?:me\s+)?again\b)", std::regex::icase);
+    if (!std::regex_search(sentence, futureSave) || std::regex_search(sentence, memoryPastSave())) return false;
+    return std::regex_search(sentence, memoryBackOn()) ||
+           (answerTurnsMemoryOn && std::regex_search(sentence, askAgain));
+}
 }  // namespace
 
-bool GaiaAgent::claimsMemorySave(const std::string& answer) { return claimsInSentence(answer, memorySaveClaim()); }
+bool GaiaAgent::claimsMemorySave(const std::string& answer) {
+    const bool turnsMemoryOn = std::regex_search(answer, memoryBackOn());
+    for (const std::string& sentence : claimSentences(answer)) {
+        if (std::regex_search(sentence, memorySaveClaim()) && !std::regex_search(sentence, memoryClaimDenied()) &&
+            !promisesSaveOnceMemoryIsOn(sentence, turnsMemoryOn))
+            return true;
+    }
+    return false;
+}
 
 bool GaiaAgent::claimsMemoryErase(const std::string& answer) { return claimsInSentence(answer, memoryEraseClaim()); }
 
