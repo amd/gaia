@@ -271,14 +271,13 @@ def _check_native_client_floor(root: Path, core: tuple[int, ...]):
     assert f'"{dependency}"' in project
     floor = _floor_tuple(version)
     assert floor <= core, "The wrapper cannot require an unreleased core"
-    # 0.28.1 was already published without gaia.gaiacpp_client. Keep checkout
-    # builds possible until core advances, then require a synchronized bump.
-    if core > (0, 28, 1):
-        assert floor > (
-            0,
-            28,
-            1,
-        ), "Raise the wrapper floor to a core with gaia.gaiacpp_client"
+    # Keep checkout builds possible until core advances, then require a
+    # synchronized bump. The release job checks the actual published wheel.
+    last_core_without_client = (0, 28, 2)
+    if core > last_core_without_client:
+        assert (
+            floor > last_core_without_client
+        ), "Raise the floor for gaia.gaiacpp_client"
 
 
 def test_native_wrapper_requires_a_compatible_release():
@@ -287,11 +286,11 @@ def test_native_wrapper_requires_a_compatible_release():
 
 def test_native_wrapper_rejects_a_stale_floor_at_release(tmp_path):
     (tmp_path / "pyproject.toml").write_text(
-        'dependencies = ["amd-gaia>=0.28.1"]', encoding="utf-8"
+        'dependencies = ["amd-gaia>=0.28.2"]', encoding="utf-8"
     )
     (tmp_path / "gaia-agent.yaml").write_text(
-        'min_gaia_version: "0.28.1"\npython:\n  dependencies: ["amd-gaia>=0.28.1"]\n',
+        'min_gaia_version: "0.28.2"\npython:\n  dependencies: ["amd-gaia>=0.28.2"]\n',
         encoding="utf-8",
     )
     with pytest.raises(AssertionError, match="gaia.gaiacpp_client"):
-        _check_native_client_floor(tmp_path, (0, 28, 2))
+        _check_native_client_floor(tmp_path, (0, 28, 3))

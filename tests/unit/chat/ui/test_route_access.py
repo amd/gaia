@@ -315,6 +315,7 @@ UNLISTED = {
     "POST /api/providers/local/restart",
     "POST /api/providers/select",
     "POST /api/providers/{provider}/connect",
+    "POST /api/providers/{provider}/refresh",
     "POST /api/run-modes/select",
     "POST /api/run-modes/{mode}/reset",
     "POST /api/schedules/parse",
