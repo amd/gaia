@@ -1245,7 +1245,7 @@ def test_icon_reader_requires_local_endpoint(monkeypatch):
             icons._local_reader()
 
 
-def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
+def _icon_window(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
@@ -1269,6 +1269,11 @@ def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
     (row,) = provider.find("control", "app visual icon menu")
     assert row.properties["role"] == "visual icon"
     assert row.actions == ["click"]
+    return provider, row, frame, locate
+
+
+def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
+    provider, row, frame, locate = _icon_window(monkeypatch)
     frame.paste((255, 255, 255), (30, 30, 35, 35))
     with pytest.raises(ComputerError, match="changed or moved"):
         provider.act(row.address, "click", {})
@@ -1291,3 +1296,70 @@ def test_visual_lookup_ignores_only_xaml_popup_beside_foreground_frame(monkeypat
     win.classes[12] = "ApplicationFrameWindow"
     with pytest.raises(ComputerError, match="single window"):
         provider.find("control", "app visual label timer")
+
+
+@pytest.mark.parametrize(
+    "states, confirmed",
+    [
+        ("00000", False),  # Clock ticks and focus moves, pane stays closed.
+        ("01000", False),  # A transient tooltip.
+        ("01010", False),  # Unstable animation.
+        ("00011", True),  # Delayed pane.
+        ("011", True),  # Responsive pane needs just two samples.
+    ],
+)
+def test_icon_click_requires_a_stable_interactive_change(
+    monkeypatch, states, confirmed
+):
+    from types import SimpleNamespace
+
+    provider, target, _, locate = _icon_window(monkeypatch)
+    samples = iter(enumerate(states))
+
+    def fingerprint(hwnd):
+        tick, expanded = next(samples)
+        return [
+            row(c.TEXT, "clock", str(tick)),
+            row(c.BUTTON, "menu", "Menu", exp=int(expanded), focus=tick > 0),
+        ]
+
+    provider._com = lambda fn: fn(
+        SimpleNamespace(
+            fingerprint=fingerprint, cancel=SimpleNamespace(check=lambda: None)
+        )
+    )
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    outcome = provider.act(target.address, "click", {})
+    assert outcome["confirmed"] is confirmed
+    provider._win.click.assert_called_once()
+    locate.assert_called_once()
+
+
+@pytest.mark.parametrize("dedicated", [True, False])
+def test_icon_output_contract(monkeypatch, dedicated):
+    from unittest.mock import Mock
+
+    import requests
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    monkeypatch.delenv("GAIA_COMPUTER_VISION_PORT", raising=False)
+    if dedicated:
+        monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", "18758")
+    else:
+        monkeypatch.setattr(icons, "_local_reader", lambda: ("localhost", "vl", {}))
+    response = Mock(status_code=200)
+    response.json.return_value = {"choices": [{"message": {"content": "{}"}}]}
+    post = Mock(return_value=response)
+    monkeypatch.setattr(requests.Session, "post", post)
+    assert icons.locate(Image.new("RGB", (200, 160)), (0, 0), "menu") is None
+    payload = post.call_args.kwargs["json"]
+    if dedicated:
+        schema = payload["response_format"]["json_schema"]["schema"]
+        assert "required" not in schema
+        box = schema["properties"]["bbox_2d"]
+        assert box["items"]["type"] == "integer"
+        assert box["minItems"] == box["maxItems"] == 4
+    else:
+        assert "response_format" not in payload

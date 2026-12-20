@@ -111,6 +111,28 @@ def locate(image, origin, description):
             )
         ],
     )
+    # The dedicated llama.cpp reader supports constrained generation.
+    # An optional box keeps {} valid when the target is missing.
+    if os.getenv("GAIA_COMPUTER_VISION_PORT"):
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {
+                "name": "icon",
+                "strict": True,
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "bbox_2d": {
+                            "type": "array",
+                            "items": {"type": "integer"},
+                            "minItems": 4,
+                            "maxItems": 4,
+                        }
+                    },
+                    "additionalProperties": False,
+                },
+            },
+        }
     try:
         with requests.Session() as client:
             client.trust_env = False

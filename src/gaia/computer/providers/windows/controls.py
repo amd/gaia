@@ -2802,9 +2802,13 @@ class ControlProvider(Provider):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
 
-        before = (
-            self._com(lambda ui: ui.fingerprint(hwnd)) if ident.icon_pixels else None
-        )
+        def icon_state():
+            # Ignore clocks, status text and focus given to the clicked icon.
+            # Keep toggle, selection and expansion state on operable controls.
+            rows = self._com(lambda ui: ui.fingerprint(hwnd))
+            return _keyed([r[:6] for r in rows if r[0] in INTERACTIVE_TYPES])
+
+        before = icon_state() if ident.icon_pixels else None
 
         def aim():
             _, fresh, _ = self._com(
@@ -2831,10 +2835,11 @@ class ControlProvider(Provider):
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
-        # A changed image alone cannot establish that an arbitrary action
-        # succeeded. Report a transition only when the target itself left.
+        # A slow pane can still be animating at the first sample. Require the
+        # same transition twice, never retry the click itself.
+        previous = None
         try:
-            for delay in (0.18, 0.3):
+            for delay in (0.18, 0.22, 0.25, 0.35):
                 time.sleep(delay)
                 if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
                     self.win.pid(hwnd),
@@ -2844,14 +2849,15 @@ class ControlProvider(Provider):
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
                 if ident.icon_pixels:
-                    after = self._com(lambda ui: ui.fingerprint(hwnd))
-                    if not before or not after or before == after:
-                        break
+                    after = icon_state()
+                    effect = after if before and after and before != after else None
+                else:
+                    frame, origin = visual.capture(hwnd)
+                    found = visual.read(frame, origin, ident.name, verify=True)
+                    effect = True if found is None else None
+                if effect is None or previous != effect:
+                    previous = effect
                     continue
-                frame, origin = visual.capture(hwnd)
-                if visual.read(frame, origin, ident.name, verify=True) is not None:
-                    break
-            else:
                 return {
                     "confirmed": True,
                     "detail": (
