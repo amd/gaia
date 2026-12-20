@@ -247,6 +247,15 @@ def _refusal(name: str, reason: str) -> ToolError:
     )
 
 
+def _not_approved(name: str) -> ToolError:
+    # A negative answer is final. Only a missing client capability calls for
+    # advice about how to get a prompt in another client.
+    return ToolError(
+        f"{name} was not run: the user did not approve this change. "
+        "Do not retry it or try another way. Tell the user it was not done."
+    )
+
+
 def _short(value: Any, limit: int = 80) -> str:
     text = repr(value)
     return text if len(text) <= limit else text[: limit - 3] + "..."
@@ -430,7 +439,7 @@ class ComputerMCPServer(MCPServer):
         except (NoBackChannelError, MCPError, ValueError) as e:
             raise _refusal(name, f"asking the user failed: {e}") from e
         if answer.action != "accept" or not answer.data.approve:
-            raise _refusal(name, f"the user did not approve it ({answer.action})")
+            raise _not_approved(name)
         logger.info("Computer-use MCP call %s approved by the client's user", name)
         return None
 
@@ -472,14 +481,13 @@ class ComputerMCPServer(MCPServer):
             raise _refusal(name, "the answer was for a different call")
         answer = responses[_CONFIRM_KEY]
         if not isinstance(answer, ElicitResult) or answer.action != "accept":
-            action = getattr(answer, "action", "no answer")
-            raise _refusal(name, f"the user did not approve it ({action})")
+            raise _not_approved(name)
         try:
             approved = Approval.model_validate(answer.content or {}).approve
         except ValidationError as e:
             raise _refusal(name, "the confirmation form came back malformed") from e
         if not approved:
-            raise _refusal(name, "the user did not approve it")
+            raise _not_approved(name)
         logger.info("Computer-use MCP call %s approved by the client's user", name)
         return None
 
