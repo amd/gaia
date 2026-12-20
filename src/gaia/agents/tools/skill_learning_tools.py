@@ -234,6 +234,31 @@ class SkillLearningToolsMixin:
             )
             existing = [SkillDelta.from_row(r) for r in existing_rows]
 
+            # A revision quotes the words as an earlier correction left them:
+            # it changes what that correction replaced.
+            if replaces:
+                quoted = " ".join(replaces.split())
+                revised = [
+                    d
+                    for d in existing
+                    if d.is_resolvable
+                    and d.kind == KIND_REPLACE_SNIPPET
+                    and isinstance(d.payload, dict)
+                    and d.anchor_section == section
+                    and " ".join(str(d.payload.get("new", "")).split()) == quoted
+                ]
+                if len(revised) == 1:
+                    replaces = str(revised[0].payload.get("old", ""))
+                    payload = {"old": replaces, "new": corrected_text}
+                    if " ".join(replaces.split()) == " ".join(corrected_text.split()):
+                        return _failure(
+                            "This puts back the words an earlier correction "
+                            "replaced, so nothing was stored. To go back to "
+                            "them, the user undoes that correction: "
+                            f"`gaia skill deltas {sanitized(skill)} --revert "
+                            f"{revised[0].id}`."
+                        )
+
             # Asked, never assumed. An agent that cannot answer reports
             # "unknown" and validate_delta refuses it, so a composer that
             # predates this cannot inherit trust by omission.
