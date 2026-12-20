@@ -4,7 +4,8 @@
 """Apps on Windows: what is installed, what is running, launch and quit.
 
 The installed list comes from the Start menu's own app list (the shell's
-AppsFolder). Reading it takes seconds, so it is kept as a local index under
+AppsFolder). If Windows returns only packaged apps, also check registered
+shortcuts on the shared Start menu. The local index lives under
 ``<gaia home>/computer/apps.json`` and refreshed in the background once a day;
 what is running is read live, once per question. The index is private data about
 the user's PC: it stays on disk there and its contents are never logged.
@@ -52,7 +53,7 @@ from gaia.logger import get_logger
 
 log = get_logger(__name__)
 
-INDEX_VERSION = 1
+INDEX_VERSION = 2
 #: Age after which the index is rebuilt in the background.
 STALE_SECONDS = 24 * 3600
 INDEX_BUILD_TIMEOUT = 60.0
@@ -396,6 +397,26 @@ $rows = foreach ($it in $shell.NameSpace('shell:AppsFolder').Items()) {
     package = $it.ExtendedProperty('System.AppUserModel.PackageInstallPath')
   }
 }
+# A new or redirected LocalAppData can leave AppsFolder without Win32 apps.
+# Inspect shared Start entries only in that case. Never execute a shortcut.
+if (-not ($rows | Where-Object { $_.id -and $_.id -notlike '*!*' } | Select-Object -First 1)) {
+  $root = [Environment]::GetFolderPath('CommonPrograms')
+  if ($root -and (Test-Path -LiteralPath $root -PathType Container)) {
+    $extra = foreach ($file in Get-ChildItem -LiteralPath $root -File -Filter '*.lnk' -Recurse -Depth 3) {
+      if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+      $folder = $shell.NameSpace($file.DirectoryName)
+      if (-not $folder) { continue }
+      $link = $folder.ParseName($file.Name)
+      if (-not $link) { continue }
+      $id = $link.ExtendedProperty('System.AppUserModel.ID')
+      if (-not $id) { continue }
+      $target = $link.ExtendedProperty('System.Link.TargetParsingPath')
+      if ($target -notmatch '^[A-Za-z]:\\.+\.exe$' -or -not (Test-Path -LiteralPath $target -PathType Leaf)) { continue }
+      [pscustomobject]@{name=$link.Name; id=$id; target=$target; shared=$true}
+    }
+    $rows = @($rows) + @($extra)
+  }
+}
 @($rows) | ConvertTo-Json -Compress -Depth 2
 """
 
@@ -454,11 +475,26 @@ def build_rows(raw: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Raw shell rows -> index rows with executable and category."""
     rows = []
     unreadable = 0
+    # Shared shortcuts are discovery metadata only. Use the same AppsFolder
+    # launch path as native entries, never a shortcut path or its arguments.
+    seen = {
+        str(item.get("id") or "").casefold() for item in raw if not item.get("shared")
+    }
     for item in raw:
         name = str(item.get("name") or "").strip()
         app_id = str(item.get("id") or "").strip()
         if not name or not app_id:
             continue
+        if item.get("shared"):
+            if (
+                app_id.casefold() in seen
+                or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", app_id)
+                or not re.fullmatch(
+                    r"[A-Za-z]:\\[^:]*\.exe", str(item.get("target") or ""), re.I
+                )
+            ):
+                continue
+            seen.add(app_id.casefold())
         exe = exe_from_target(app_id, item.get("target"))
         package = item.get("package")
         if exe is None and package and "!" in app_id:

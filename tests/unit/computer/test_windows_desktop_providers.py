@@ -341,6 +341,33 @@ def test_build_rows_skips_nameless_entries_and_categorises():
     assert [(r["key"], r["category"]) for r in rows] == [("notepad", "editor")]
 
 
+def test_shared_start_entries_use_only_registered_ids_and_keep_native_names():
+    shared = dict(
+        name="Google Chrome", id="Chrome", target=r"C:\Apps\chrome.exe", shared=True
+    )
+    native = dict(name="Microsoft Edge", id="MSEdge", target=r"C:\Apps\msedge.exe")
+    rows = A.build_rows(
+        [
+            shared,
+            dict(shared, id="CHROME"),
+            dict(shared, id="msedge"),
+            native,
+            dict(shared, id=r"..\run"),
+            dict(shared, id="file:thing"),
+            dict(shared, id="Other", target=r"\\server\apps\other.exe"),
+            dict(shared, id="Script", target=r"C:\Apps\run.cmd"),
+        ]
+    )
+    assert [(row["name"], row["id"]) for row in rows] == [
+        ("Google Chrome", "Chrome"),
+        ("Microsoft Edge", "MSEdge"),
+    ]
+    apps = A.merge(rows, {"msedge"}, {})
+    assert apps["chrome"].launch_id == "Chrome"
+    assert not apps["chrome"].running
+    assert apps["msedge"].running
+
+
 # -- apps: index -------------------------------------------------------------
 
 
