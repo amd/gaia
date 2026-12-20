@@ -15,6 +15,7 @@ type conversationClearedMsg struct {
 
 func (m ChatModel) clearConversation() (tea.Model, tea.Cmd) {
 	m.clearSelection()
+	m.skillReview, m.skillPending = nil, nil
 	// A fresh conversation starts as a plain one.
 	m.researchMode = false
 	if resetter, ok := m.client.(client.ConversationResetter); ok && resetter.SupportsConversationReset() {

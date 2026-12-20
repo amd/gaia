@@ -117,7 +117,7 @@ func TestTheNativeRefusalExplainsMissingFeatures(t *testing.T) {
 			t.Errorf("unexpected refusal for %s: %s", served, got)
 		}
 	}
-	for _, line := range []string{"/skills add x", "/Workspace"} {
+	for _, line := range []string{"/skills add", "/Workspace"} {
 		updated, _ := m.submit(line)
 		next := updated.(ChatModel)
 		if next.streaming || !strings.Contains(gateError(next), "gaiacpp") {

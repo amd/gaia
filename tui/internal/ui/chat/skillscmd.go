@@ -14,9 +14,7 @@ import (
 	"github.com/amd/gaia/tui/internal/event"
 )
 
-// skillsCommandPrefix must match gaiapy.stdio.SKILLS_COMMAND_PREFIX: the
-// flagship's stdio loop answers `/skills` itself (run_skills_command), so it
-// rides the query channel like `/model` and never reaches the LLM.
+// The terminal handles native skill requests locally, outside the model turn.
 const skillsCommandPrefix = "/skills"
 
 // isSkillsCommand reports whether a composed line is `/skills` or `/skills
@@ -40,7 +38,7 @@ const (
 // skillsListOnly reports a chat where `/skills` lists and cannot add.
 func (m ChatModel) skillsListOnly() bool {
 	if _, relayed := m.relayedSwitcher(); !relayed {
-		return m.nativeAgent()
+		return false
 	}
 	_, lists := m.client.(client.SkillLister)
 	return lists
@@ -80,11 +78,10 @@ func (m ChatModel) submitSkillsCommand(query string) (tea.Model, tea.Cmd) {
 		// The native status already includes the catalog. A command must
 		// never reach the model as a request to install third-party code.
 		switch {
+		case strings.HasPrefix(line, "/skills add "):
+			return m.submitSkillLink(line)
 		case line != skillsCommandPrefix:
-			refuse = "gaiacpp: " + skillsListOnlyUsage
-			if args := strings.Fields(line[len(skillsCommandPrefix):]); len(args) > 0 && args[0] == "add" {
-				refuse = "gaiacpp: add skills in the Agent UI under Settings › Skills, then restart this chat."
-			}
+			refuse = "gaiacpp: " + skillLinkUsage
 		case m.skillCommands == nil:
 			refuse = "gaiacpp hasn't reported its skills yet. Try /skills again when the agent is ready."
 		default:

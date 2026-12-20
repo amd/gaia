@@ -72,7 +72,13 @@ with GaiaAgent(working_directory=".", enable_web=False) as agent:
 
 Use `load_skill(name)` or `unload_skill(name)` between turns. The engine
 acknowledges the change before the next query. `/skills` in the terminal
-lists the skills reported by the current session. Add skills from Agent UI.
+lists the skills reported by the current session. In a local terminal,
+`/skills add owner/repository` previews the library, permissions and audit results.
+To install that version, repeat the command with `confirm`. For skills with
+code, include `--allow-code` in both commands only after reviewing the source.
+The terminal uses the installed `gaia skill add` command and rejects changes
+between review and installation. Restart the chat to refresh its skill list.
+For a relayed chat, add skills in Agent UI.
 
 ## Working on one
 

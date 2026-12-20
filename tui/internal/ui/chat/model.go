@@ -261,6 +261,8 @@ type ChatModel struct {
 	// skillCommands are the installed skills the agent reported; the "/"
 	// palette lists each as /<name>, which the agent runs on that skill.
 	skillCommands []event.SkillCommand
+	skillReview   *skillLinkReview
+	skillPending  *skillLinkRequest
 
 	width  int
 	height int
@@ -1323,6 +1325,9 @@ func (m ChatModel) updateChat(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.setReportedSkills(msg.skills)
 		m.updateViewport()
 		return m, nil
+
+	case skillLinkMsg:
+		return m.showSkillLink(msg)
 
 	case skillsCommandListedMsg:
 		return m.showListedSkills(msg)
