@@ -134,6 +134,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_CONFIG_DIR/config.json`, else `$GAIA_HOME/config.json`",
         "GAIA's `config.json`, read for the model picked in GAIA",
     ),
+    "GAIA_COMPUTER_BACKEND": EnvVar(
+        "platform default",
+        "Set to `sim` for tests with a simulated desktop. Leave unset for real apps",
+    ),
     "GAIA_COMPUTER_MCP": EnvVar(
         "-",
         "Not read by gaiacpp: `--computer-use` sets it to `1` for the computer-use "
@@ -164,6 +168,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "`$GAIA_HOME/host`",
         "The GAIA daemon's folder, read to ask a running daemon to start a stopped "
         "model server",
+    ),
+    "GAIA_DYNAMIC_TOOLS": EnvVar(
+        "`dynamic_tools` setting (on by default)",
+        "Select native tools per turn. Set to `0` to disable selection or `1` to enable it",
     ),
     "GAIA_ENGINEERING_TOKEN": EnvVar("-", _DAEMON_SECRET),
     "GAIA_EVICT_KEEP": EnvVar(
