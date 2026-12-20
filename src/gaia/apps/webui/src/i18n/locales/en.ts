@@ -1188,6 +1188,7 @@ export const enMessages = {
     'activity.desktopRead': 'Reading {app}',
     'activity.desktopReused': 'Used the existing {app} window',
     'activity.desktopExisting': 'Used an existing window',
+    'activity.desktopClickedChecked': 'Clicked in {app} and checked the window',
     'activity.desktopChecked': 'Checked {app}',
     'activity.desktopReview': 'Reviewing results from {app}',
     'activity.flightOpen': 'Opened Google Flights',

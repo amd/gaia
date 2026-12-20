@@ -1151,6 +1151,7 @@ const messages: Messages = {
     'activity.desktopRead': 'Leyendo {app}',
     'activity.desktopReused': 'Se usó la ventana existente de {app}',
     'activity.desktopExisting': 'Se usó una ventana existente',
+    'activity.desktopClickedChecked': 'Se hizo clic en {app} y se revisó la ventana',
     'activity.desktopChecked': 'Se revisó {app}',
     'activity.desktopReview': 'Revisando resultados de {app}',
     'activity.flightOpen': 'Google Flights abierto',

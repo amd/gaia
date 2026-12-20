@@ -992,6 +992,7 @@ const messages: Messages = {
     'activity.desktopRead': 'Lese {app}',
     'activity.desktopReused': 'Vorhandenes Fenster von {app} verwendet',
     'activity.desktopExisting': 'Vorhandenes Fenster verwendet',
+    'activity.desktopClickedChecked': 'In {app} geklickt und das Fenster geprüft',
     'activity.desktopChecked': '{app} geprüft',
     'activity.desktopReview': 'Prüfe Ergebnisse aus {app}',
     'activity.flightOpen': 'Google Flights geöffnet',

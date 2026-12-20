@@ -496,3 +496,17 @@ it('distinguishes confirmed window reuse from launch without displaying arbitrar
     expect(stepsSummary([open('private project', true)])).toBe('Used an existing window');
     expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app');
 });
+
+it('summarizes a single visual click with follow-up checks but preserves failed attempts', () => {
+    const find = { ...reads[0], detail: 'operation: find, query: Clock' };
+    const icon = { ...reads[1], detail: 'app: Clock\noperation: controls\nquery: visual icon private' };
+    const click = { ...reads[2], detail: 'app: app:time\noperation: click' };
+    const check = { ...reads[3], detail: 'app: Clock\noperation: controls' };
+    const label = 'Clicked in Clock and checked the window';
+    expect(stepsSummary([find, icon, click, check, check])).toBe(label);
+    expect(transcriptSummary([{ ...icon, success: false }, icon, click, check])).toContain('1 failed');
+    expect(stepsSummary([icon, click])).not.toContain(label);
+    expect(stepsSummary([icon, click, reads[4]])).not.toContain(label);
+    expect(stepsSummary([icon, click, click, check])).not.toContain(label);
+    expect(stepsSummary([icon, { ...click, success: false }, check])).not.toContain(label);
+});

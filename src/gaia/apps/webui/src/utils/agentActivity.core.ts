@@ -804,6 +804,41 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
     return flags(a) === flags(b);
 }
 
+/** Summarize one visual click and its follow-up reads without exposing window text. */
+function visualClickSummary(rows: ActivityRow[], t: Translate): string | undefined {
+    let app: string | undefined;
+    let located = false;
+    let clicked = false;
+    let checked = false;
+    let failures = 0;
+    for (const row of rows) {
+        if (row.type === 'thinking' || desktopSetup(row)) continue;
+        if (row.type !== 'tool' || row.tool !== 'pc_app' || row.active || row.skipped || row.refused
+            || row.timedOut || row.declined || row.autoDeclined || desktopPaused(row) || desktopUnconfirmed(row)) return;
+        const args = desktopArgs(row.detail);
+        const lookup = args.operation === 'find';
+        const name = knownApp(lookup ? args.query : args.app);
+        if (!name || (app && app !== name)) return;
+        app = name;
+        if (args.operation === 'controls') {
+            if (row.success === false && !clicked && visualLookup(args)) {
+                failures += row.count ?? 1;
+                continue;
+            }
+            if (!row.success) return;
+            if (clicked) checked = true;
+            else located = visualLookup(args);
+        } else if (lookup && !clicked && row.success) {
+            located = false;
+        } else if (args.operation === 'click' && located && !clicked && row.success && (row.count ?? 1) === 1) {
+            clicked = true;
+        } else return;
+    }
+    if (!checked || !app) return;
+    const text = t('activity.desktopClickedChecked', { app });
+    return failures ? t('activity.someFailed', { text, n: failures }) : text;
+}
+
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     for (let i = rows.length - 1; i >= 0; i--) {
@@ -814,6 +849,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
+    const visual = visualClickSummary(rows, t);
+    if (visual) return visual;
     // A rejected scroll followed by a fresh read is still one grid check.
     // Preserve the failure count and the individual attempts in the details.
     const failed = rows.filter(r => r.type === 'tool' && r.success === false);
