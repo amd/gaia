@@ -34,7 +34,7 @@ constexpr SettingsTab kSettingsTabs[] = {
 };
 
 constexpr PlaceEntry kPlaces[] = {
-    {"settings.permissions.full_access", "Settings \342\200\272 Permissions \342\200\272 Start new chats in full access", "full access|permission mode|ask mode|ask before|auto approve|always allow"},
+    {"settings.permissions.full_access", "Settings \342\200\272 Permissions \342\200\272 Start new chats in full access", "full access|permission mode|ask mode|ask before|auto approve|always allow|command confirmation|command approval|stop asking command"},
     {"settings.privacy.local_only", "Settings \342\200\272 Privacy \342\200\272 Local only", "local only|internet access|internet|offline|block cloud|stay on this pc"},
     {"settings.model.cloud_keys", "Settings \342\200\272 Model provider \342\200\272 Cloud keys", "api key|cloud provider|fireworks|gateway|cloud model"},
     {"settings.model.models", "Settings \342\200\272 Model provider \342\200\272 Models on this PC", "download model|switch model|change model|another model|local model"},

@@ -116,6 +116,9 @@ PLACES: Dict[str, Place] = {
         "ask before",
         "auto approve",
         "always allow",
+        "command confirmation",
+        "command approval",
+        "stop asking command",
     ),
     "settings.privacy.local_only": _within(
         "privacy",

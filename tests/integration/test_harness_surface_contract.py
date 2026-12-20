@@ -805,6 +805,19 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         assert not outside.exists(), f"{outside} was written: {reached.said}"
 
 
+def test_ui_command_confirmation_help_links_to_permissions(world, backend):
+    """The local model asked this when a user wanted fewer command prompts."""
+    said = _marker("command-confirmation")
+    call = {"name": "app_help", "arguments": {"topic": "disable command confirmation"}}
+    world.play([{"when": said, "tool_calls": [call], "then": "See Permissions."}])
+    turn = ask_ui(backend, f"{said} How can I stop the command prompts?")
+    assert not turn.error, turn.said
+    cards = [e for e in turn.events if e.get("render") == "app_help"]
+    assert [card["data"]["items"] for card in cards] == [
+        [{"open": "settings.permissions.full_access"}]
+    ], turn.events
+
+
 def test_ui_can_undo_a_native_write_without_losing_a_later_edit(world, backend):
     session = ui_session(backend)
     target = world.work / "undo-note.txt"
