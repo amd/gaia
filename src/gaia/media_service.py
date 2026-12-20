@@ -1,10 +1,11 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Decode one local recording for gaiacpp. No model, network or output files."""
+"""Decode one local recording for gaiacpp. Optional local speaker separation."""
 
 import base64
 import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 from gaia.native_service import run_service, serve_requests
@@ -32,11 +33,28 @@ class Decoder:
         self.process = None
         self.source = None
         self.initial = None
+        self.recording = None
+        self.speakers = None
+        self.finished = False
 
     def _start(self, params):
         path = Path(params["path"])
         if not path.is_absolute() or not path.is_file() or path.is_symlink():
             raise ValueError("Expected a local recording at an absolute path")
+        count = params.get("speakers", 1)
+        if type(count) is not int or count < 0:
+            raise ValueError("Expected a nonnegative speaker count")
+        if count != 1:
+            from gaia.audio import diarize
+
+            if not diarize.is_available():
+                raise RuntimeError(
+                    "Local speaker separation requires sherpa-onnx and its speaker models."
+                )
+            self.speakers = count or None
+            # Unnamed scratch storage disappears even if the native caller
+            # cancels or the optional audio library terminates this process.
+            self.recording = tempfile.TemporaryFile()
         self.source = path
         self.initial = path.stat()
         if self.initial.st_size != params["bytes"]:
@@ -73,8 +91,35 @@ class Decoder:
         )
 
     def dispatch(self, method, params):
+        if method == "speaker_status":
+            from gaia.audio import diarize
+
+            if not diarize.is_available():
+                return {
+                    "reason": "Local speaker separation needs sherpa-onnx and the GAIA speaker models."
+                }
+            try:
+                _ffmpeg()
+            except RuntimeError as exc:
+                return {"reason": str(exc)}
+            return {"reason": ""}
+        if method == "speaker_spans" and self.finished and self.recording is not None:
+            from gaia.audio import diarize
+
+            try:
+                spans = diarize.diarize_pcm(self.recording, self.speakers)
+                return [
+                    {"start": s.start, "end": s.end, "speaker": s.speaker}
+                    for s in spans
+                ]
+            finally:
+                self.close()
         if method == "decode_audio" and self.source is None:
-            self._start(params)
+            try:
+                self._start(params)
+            except Exception:
+                self.close()
+                raise
         elif method != "next_audio" or self.process is None:
             raise ValueError(
                 "Expected one decode_audio followed by next_audio requests"
@@ -87,6 +132,8 @@ class Decoder:
                 for field in ("st_size", "st_mtime_ns", "st_ino", "st_dev")
             ):
                 raise RuntimeError("Recording changed during decoding")
+            if self.recording is not None:
+                self.recording.write(data)
             done = len(data) < _CHUNK
             if done:
                 code = self.process.wait(timeout=10)
@@ -94,13 +141,18 @@ class Decoder:
                     raise RuntimeError(
                         f"FFmpeg could not decode this recording (exit {code}). Check the audio stream."
                     )
-                self.close()
+                self.process.stdout.close()
+                self.process = None
+                self.finished = True
             return {"pcm": base64.b64encode(data).decode("ascii"), "done": done}
         except Exception:
             self.close()
             raise
 
     def close(self):
+        if self.recording is not None:
+            self.recording.close()
+            self.recording = None
         if self.process is not None:
             if self.process.poll() is None:
                 self.process.kill()

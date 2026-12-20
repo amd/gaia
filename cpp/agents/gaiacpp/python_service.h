@@ -13,9 +13,12 @@ namespace gaia {
 // come from the host. Data from the model travels on the JSON-RPC pipe.
 class PythonService {
 public:
-    PythonService(const std::string& python, const std::string& module)
+    PythonService(const std::string& python, const std::string& module, int timeout = 60,
+                  std::function<bool()> cancelled = {})
         : transport_(python, std::vector<std::string>{"-I", "-B", "-m", module},
-                     std::map<std::string, std::string>{{"GAIA_NO_DOTENV", "1"}}, 60) {}
+                     std::map<std::string, std::string>{{"GAIA_NO_DOTENV", "1"}}, timeout) {
+        transport_.setCancelCheck(std::move(cancelled));
+    }
 
     json request(const std::string& method, const json& params) {
         std::lock_guard<std::mutex> lock(mutex_);

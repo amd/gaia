@@ -1327,17 +1327,30 @@ void GaiaAgent::registerTools() {
         m.localTranscription = options_.localTranscription;
         const auto decoder = getEnvVar("GAIA_MEDIA_PYTHON");
         if (fs::u8path(decoder).is_absolute()) {
-            m.decodeAudio = [decoder](const std::string& path, uint64_t bytes) {
-                auto service = std::make_shared<PythonService>(decoder, "gaia.media_service");
-                return [service, path, bytes, first = true, done = false]() mutable -> std::string {
+            m.decodeAudio = [this, decoder](const std::string& path, uint64_t bytes, int count, bool required) {
+                auto service = std::make_shared<PythonService>(decoder, "gaia.media_service", 3600,
+                                                               [this] { return isCancelled(); });
+                MediaToolsOptions::AudioStream stream;
+                if (count != 1) {
+                    stream.notice = service->request("speaker_status", json::object()).at("reason").get<std::string>();
+                    if (stream.notice.empty()) {
+                        stream.speakerSpans = [service] { return service->request("speaker_spans", json::object()); };
+                    } else {
+                        if (count > 1) throw std::runtime_error(stream.notice);
+                        count = 1;
+                    }
+                }
+                if (!required && count == 1) return stream;
+                stream.read = [service, path, bytes, count, first = true, done = false]() mutable -> std::string {
                     if (done) return {};
                     const json reply = first
-                        ? service->request("decode_audio", {{"path", path}, {"bytes", bytes}})
+                        ? service->request("decode_audio", {{"path", path}, {"bytes", bytes}, {"speakers", count}})
                         : service->request("next_audio", json::object());
                     first = false;
                     done = reply.at("done").get<bool>();
                     return MediaTools::base64Decode(reply.at("pcm").get<std::string>());
                 };
+                return stream;
             };
         }
         m.enableImageTools = options_.imageTools;

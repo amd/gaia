@@ -134,15 +134,24 @@ TEST(MediaToolsTest, LongRecordingsUseDecodedWindowsAndPreserveSourceTimes) {
     opts.transcribeModel = "Whisper-Base";
     opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
     int reads = 0;
-    opts.decodeAudio = [&](const std::string& path, uint64_t size) {
+    opts.decodeAudio = [&](const std::string& path, uint64_t size, int count, bool required) {
+        EXPECT_EQ(count, 2);
+        EXPECT_TRUE(required);
         EXPECT_TRUE(fs::equivalent(fs::u8path(path), source));
         EXPECT_EQ(size, fs::file_size(source));
-        return [&] { return ++reads <= 2 ? std::string(32000, '\0') : std::string(); };
+        MediaToolsOptions::AudioStream stream;
+        stream.read = [&] { return ++reads <= 2 ? std::string(32000, '\0') : std::string(); };
+        stream.speakerSpans = [&] {
+            EXPECT_EQ(reads, 3);
+            return json::array({{{"start", 0}, {"end", 1}, {"speaker", "A"}},
+                                {{"start", 1}, {"end", 2}, {"speaker", "B"}}});
+        };
+        return stream;
     };
     ToolRegistry reg;
     MediaTools::registerAll(reg, opts);
     reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
-    const auto result = reg.executeTool("transcribe_media", {{"file_path", source.u8string()}});
+    const auto result = reg.executeTool("transcribe_media", {{"file_path", source.u8string()}, {"speakers", 2}});
     ASSERT_EQ(result.at("status"), "success") << result;
     EXPECT_EQ(reads, 3);
     EXPECT_EQ(server.lastFileSize, 32044u);
@@ -151,6 +160,9 @@ TEST(MediaToolsTest, LongRecordingsUseDecodedWindowsAndPreserveSourceTimes) {
     std::ifstream timing(d.path / "long.txt.timing.json");
     auto recorded = json::parse(timing);
     EXPECT_EQ(recorded["duration"], 2);
+    EXPECT_EQ(result["speaker_spans"], 2);
+    EXPECT_EQ(recorded["segments"][0]["speaker"], "A");
+    EXPECT_EQ(recorded["segments"][1]["speaker"], "B");
     EXPECT_EQ(recorded["segments"][1]["start"], 1.125);
     EXPECT_EQ(recorded["segments"][1]["end"], 1.75);
 }
@@ -166,11 +178,13 @@ TEST(MediaToolsTest, DecoderFailureAndWorkspaceRefusalDoNotPublishPartialTranscr
     int reads = 0;
     bool denied = true;
     opts.checkDocument = [&](const std::string&) { return denied ? "outside workspace" : ""; };
-    opts.decodeAudio = [&](const std::string&, uint64_t) {
-        return [&] {
+    opts.decodeAudio = [&](const std::string&, uint64_t, int, bool) {
+        MediaToolsOptions::AudioStream stream;
+        stream.read = [&] {
             if (++reads > 1) throw std::runtime_error("bad recording");
             return std::string(32000, '\0');
         };
+        return stream;
     };
     ToolRegistry reg;
     MediaTools::registerAll(reg, opts);
@@ -184,6 +198,38 @@ TEST(MediaToolsTest, DecoderFailureAndWorkspaceRefusalDoNotPublishPartialTranscr
     EXPECT_EQ(reads, 2);
     EXPECT_FALSE(fs::exists(d.path / "movie.txt"));
     EXPECT_FALSE(fs::exists(d.path / "movie.txt.timing.json"));
+}
+
+TEST(MediaToolsTest, SpeakerCountControlsSeparationAndDoesNotSilentlyIgnoreMissingModels) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":1,"text":"Speech."}]})");
+    Dir d;
+    const auto source = d.path / "talk.wav";
+    std::ofstream(source) << "recording";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int calls = 0;
+    opts.decodeAudio = [&](const std::string&, uint64_t, int, bool required) {
+        EXPECT_FALSE(required);
+        ++calls;
+        MediaToolsOptions::AudioStream stream;
+        stream.notice = "Missing speaker models";
+        return stream;
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    auto run = [&](int n) {
+        return reg.executeTool("transcribe_media", {{"file_path", source.u8string()}, {"speakers", n},
+            {"output_path", (d.path / (std::to_string(n) + ".txt")).u8string()}});
+    };
+    EXPECT_EQ(run(-1)["status"], "error");
+    EXPECT_EQ(run(1)["status"], "success");
+    EXPECT_EQ(calls, 0);
+    EXPECT_EQ(run(2)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "2.txt"));
+    EXPECT_EQ(run(0)["speaker_notice"], "Missing speaker models");
+    EXPECT_EQ(calls, 2);
 }
 
 TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimestamps) {

@@ -233,11 +233,15 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
     checkOutput();
     json timing;
     if (raw) {
-        const auto result = timed({{"path", source.u8string()}, {"language", args.value("language", "")}});
+        const auto count = args.value("speakers", json(0));
+        require(count.is_number_integer() && count >= 0 && count <= 2147483647, "Use a nonnegative speaker count");
+        const auto result = timed({{"path", source.u8string()}, {"language", args.value("language", "")},
+                                   {"speakers", count}});
         if (result.value("status", "") != "success") return result;
         const auto& response = result.at("response");
         timing = {{"source", {{"name", source.filename().u8string()}, {"size", result.at("bytes")}}},
                   {"segments", validated(response)}, {"speakers", response.value("speakers", json::array())}};
+        if (response.contains("speaker_notice")) timing["speaker_notice"] = response.at("speaker_notice");
         timing["duration"] = response.value("duration", timing["segments"].back().at("end").get<double>());
     } else {
         require(fs::file_size(timings) <= 16 * 1024 * 1024, "Transcript timing file exceeds 16 MiB");
@@ -246,12 +250,14 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
         timing["segments"] = validated(timing);
     }
     auto& segments = timing.at("segments");
-    if (refine && timing.contains("speakers")) attributeSpeakers(segments, timing.at("speakers"));
+    if (timing.contains("speakers")) attributeSpeakers(segments, timing.at("speakers"));
     std::ostringstream body;
     json result = {{"status", "success"}, {"cues", segments.size()}};
     if (raw) {
         for (const auto& s : segments) body << s.at("text").get<std::string>() << '\n';
         result["duration"] = timing["duration"];
+        result["speaker_spans"] = timing.at("speakers").size();
+        if (timing.contains("speaker_notice")) result["speaker_notice"] = timing.at("speaker_notice");
         result["transcript_path"] = dest.u8string();
         result["model"] = opts.transcribeModel;
     } else if (refine || analyze) {
@@ -307,7 +313,8 @@ void registerTools(ToolRegistry& reg, std::shared_ptr<MediaToolsOptions> opts, T
     };
     if (timed) add("transcribe_media", "Save a local recording as text with Whisper segment timings. Use before refining, analyzing or exporting.",
                    {{"file_path", ToolParamType::STRING, true, "Local audio or video. Long files and extra formats such as MKV and MOV need FFmpeg."},
-                    {"language", ToolParamType::STRING, false, "Optional ISO language code."}});
+                    {"language", ToolParamType::STRING, false, "Optional ISO language code."},
+                    {"speakers", ToolParamType::INTEGER, false, "0 auto-detects local voices when available, 1 skips, otherwise the known speaker count."}});
     const ToolParameter path{"transcript_path", ToolParamType::STRING, true, "Transcript file with adjacent .timing.json."};
     if (opts->transcriptReply) {
         add("refine_transcript", "Correct timed speech and label speakers with the chat model. Save Markdown with updated timings.", {path});

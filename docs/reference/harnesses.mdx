@@ -297,11 +297,19 @@ keep `talk.txt.timing.json` beside `talk.txt`.
 Refinement and analysis send the timed speech to the selected chat model
 in sections. This can include a cloud service. Check speaker labels and
 items that cross section boundaries. Export formats existing timings
-locally. Automatic voice separation is unavailable for new recordings.
-Existing speaker spans are used during refinement.
+locally. Speaker timings from older recordings are also supported.
+
+With FFmpeg, `sherpa-onnx` and the GAIA speaker models installed,
+`transcribe_media` can separate voices locally across the whole recording.
+The default `speakers=0` detects the count when those components are present
+and reports missing components in `speaker_notice`. Set `speakers=1` to skip
+separation. A known count of two or more requires the components and
+fails before transcription if they are missing. The helper never installs
+packages or downloads models. It keeps decoded audio in temporary storage
+until separation finishes and saves the resulting spans in the timing file.
 
 For WAV, MP3, M4A, MP4, Ogg, Opus, FLAC and WebM files up to 100 MiB,
-GAIA submits the recording directly to the configured speech endpoint.
+GAIA submits the recording directly to the configured speech endpoint when local separation is off.
 For larger recordings or containers such as MKV, MOV and AVI, install
 FFmpeg on PATH. GAIA decodes the first audio stream locally into five-minute
 chunks and submits them in sequence. Each timestamp includes the elapsed

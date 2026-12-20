@@ -201,14 +201,13 @@ std::string audioMime(const std::string& ext) {
 }
 
 // Normalize each Whisper window to the source clock. Silence is still elapsed audio.
-json transcribeChunks(const MediaToolsOptions& opts, const std::string& path, uint64_t bytes,
+json transcribeChunks(const MediaToolsOptions& opts, const MediaToolsOptions::AudioStream& stream,
                       const std::function<json(std::string)>& submit) {
-    auto next = opts.decodeAudio(path, bytes);
     json segments = json::array();
     uint64_t samples = 0;
     for (;;) {
         if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcription cancelled");
-        const auto pcm = next();
+        const auto pcm = stream.read();
         if (pcm.empty()) break;
         if (pcm.size() % 2 || pcm.size() > kMaxAudioBytes) throw std::runtime_error("Invalid decoded audio chunk");
         const double offset = samples / 16000.0;
@@ -1034,8 +1033,17 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
             if (!denied.empty()) return {{"status", "error"}, {"error", denied}};
             const auto size = fs::file_size(file, ec);
             if (ec) return {{"status", "error"}, {"error", "Can't read " + path + ": " + ec.message()}};
-            const bool decode = segments && (size > kMaxAudioBytes || mime.empty());
-            if (decode && !opts->decodeAudio)
+            const bool required = segments && (size > kMaxAudioBytes || mime.empty());
+            const int count = segments ? a.value("speakers", 0) : 1;
+            MediaToolsOptions::AudioStream stream;
+            if (opts->decodeAudio && (required || count != 1))
+                stream = opts->decodeAudio(file.u8string(), size, count, required);
+            else if (count == 0)
+                stream.notice = "Local speaker separation requires the GAIA media helper.";
+            const bool decode = static_cast<bool>(stream.read);
+            if (count > 1 && !stream.speakerSpans)
+                return {{"status", "error"}, {"error", "Speaker separation requires the GAIA media helper and local models."}};
+            if (required && !decode)
                 return {{"status", "error"}, {"error", "Set GAIA_MEDIA_PYTHON to an installed GAIA interpreter and install FFmpeg for this recording."}};
             if (!decode && size > kMaxAudioBytes)
                 return {{"status", "error"}, {"error", path + " is over 100 MB; use transcribe_media."}};
@@ -1062,7 +1070,14 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                     if (!a.value("language", "").empty()) parts.push_back({"language", a.value("language", ""), "", ""});
                     return parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
                 };
-                const json r = decode ? transcribeChunks(*opts, file.u8string(), size, submit) : submit(std::move(data));
+                json r = decode ? transcribeChunks(*opts, stream, submit) : submit(std::move(data));
+                hold.reset();
+                if (stream.speakerSpans) {
+                    r["speakers"] = stream.speakerSpans();
+                    if (r["speakers"].empty()) stream.notice = "No voices were identified in the recording.";
+                }
+                if (!stream.notice.empty() && (!r.contains("speakers") || r.at("speakers").empty()))
+                    r["speaker_notice"] = stream.notice;
                 if (segments) return {{"status", "success"}, {"response", r}, {"bytes", size}};
                 return {{"status", "success"}, {"model", opts->transcribeModel},
                         {"text", r.at("text").get<std::string>()}};
