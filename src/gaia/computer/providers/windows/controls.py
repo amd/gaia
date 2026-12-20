@@ -1743,6 +1743,53 @@ class ControlProvider(Provider):
             self._uia = _Uia()
         return self._uia
 
+    def focus_window(self, hwnd, check):
+        """Activate only the requested window, without a synthetic click or key."""
+        win = self.win
+        pid = win.pid(hwnd)
+        if not pid:
+            return False
+        if check:
+            check()
+        if win.bring_to_front(hwnd):
+            return win.pid(hwnd) == pid
+        if not check or win.is_hung(hwnd) or win.elevated(pid):
+            return False
+
+        # A background worker may be denied SetForegroundWindow. Ask the
+        # target's accessibility provider to focus its own root instead.
+        def focus(ui):
+            root = ui.auto.ElementFromHandle(hwnd)
+            ui.cancel.check()
+            check()
+            if win.pid(hwnd) != pid or win.root(hwnd) != hwnd:
+                return False
+            if win.foreground() != hwnd:
+                try:
+                    root.SetFocus()
+                except ui.COMError as exc:
+                    logger.warning(
+                        "Window focus request failed (0x%08X)", _hresult(exc)
+                    )
+                    return False
+            return True
+
+        # The first COM call also creates the automation client. Do not
+        # abandon it before its connection and transaction deadlines.
+        if not self._com(focus, timeout=_READ_TIMEOUT if self._uia is None else 4.5):
+            return False
+        for _ in range(12):
+            if win.pid(hwnd) != pid:
+                return False
+            if win.foreground() == hwnd:
+                # Activation has already completed. As on the native path,
+                # the calling action rechecks its marker before any input.
+                return True
+            check()
+            time.sleep(0.02)
+        logger.warning("Windows did not confirm foreground after UI Automation focus")
+        return False
+
     def _com(self, fn: Callable[[_Uia], Any], timeout: float = _READ_TIMEOUT) -> Any:
         token = CancelToken()
 
@@ -2342,7 +2389,7 @@ class ControlProvider(Provider):
             and self.managed_site
             and self.managed_site.owns(hwnd, self.win.pid(hwnd))
         ):
-            if not self.win.bring_to_front(hwnd):
+            if not self.focus_window(hwnd, guard[1]):
                 raise ComputerError("Could not bring the managed browser to the front.")
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
@@ -2536,7 +2583,7 @@ class ControlProvider(Provider):
                 "GAIA cannot click precisely: this process is not per-monitor DPI "
                 "aware. Use an action that does not need the pointer."
             )
-        if not win.bring_to_front(hwnd):
+        if not self.focus_window(hwnd, guard[1] if guard else None):
             raise ComputerError(
                 "Clicking needs the window in front, and Windows would not bring it "
                 "forward. Ask the user to click the window once, then try again."

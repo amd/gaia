@@ -111,15 +111,12 @@ class AppSession:
             # only the newly requested window, never a later background read.
             guard = self.controls.input_guard
             check = guard.begin() if guard else None
-            # Chrome can expose its HWND before it accepts activation. Recheck
-            # the same input marker and ownership before one further attempt.
-            for _ in range(2):
-                if check:
-                    check()
-                if not site.owns(site.hwnd, win.pid(site.hwnd)):
-                    raise Refused("Chrome lost ownership. Could not bring it forward.")
-                if win.bring_to_front(site.hwnd):
-                    return True
+            if check:
+                check()
+            if not site.owns(site.hwnd, win.pid(site.hwnd)):
+                raise Refused("Chrome lost ownership. Could not bring it forward.")
+            if self.controls.focus_window(site.hwnd, check):
+                return True
             if check:
                 check()
             if not site.owns(site.hwnd, win.pid(site.hwnd)):

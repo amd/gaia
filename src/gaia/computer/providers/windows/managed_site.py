@@ -259,7 +259,7 @@ class ManagedSite:
                 "The current route and dates could not be verified. No refresh sent."
             )
         check()
-        if not owned() or not win.bring_to_front(hwnd):
+        if not owned() or not controls.focus_window(hwnd, check):
             raise Refused("Cannot focus the managed Chrome window.")
 
         def ready():

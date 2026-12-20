@@ -651,7 +651,7 @@ def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     controls = Mock()
     controls.win.pid.return_value = 31
     controls.win.foreground.return_value = 88
-    controls.win.bring_to_front.side_effect = [False, False, True]
+    controls.focus_window.return_value = True
     pc = Mock()
     pc._providers_for.return_value = [controls]
     session = AppSession(pc)
@@ -674,11 +674,13 @@ def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     assert session.dispatch(request, None)["reused"]
     assert "app:managedchrome" in session.apps
     assert session.dispatch(find, None)["results"][0]["actions"] == ["controls"]
-    assert controls.win.bring_to_front.call_count == 2
+    controls.focus_window.assert_called_once_with(
+        73, controls.input_guard.begin.return_value
+    )
 
     session.site.process.poll.return_value = 1
     session.site.hwnd = None
-    controls.win.bring_to_front.side_effect = [False, False]
+    controls.focus_window.return_value = False
     result = session.dispatch(request, None)
     assert result["confirmed"] and "background" in result["note"]
     assert "app:managedchrome" in session.apps
@@ -697,22 +699,20 @@ def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):
     site.owns.return_value = True
     session._open_site(site)
     site.owns.assert_called_once_with(42, 123)
-    win.bring_to_front.assert_called_once_with(42)
-    win.bring_to_front.side_effect = [False, True]
-    session._open_site(site)
-    assert win.bring_to_front.call_count == 3
-    win.bring_to_front.reset_mock()
+    focus = session.controls.focus_window
+    focus.assert_called_once_with(42, session.controls.input_guard.begin.return_value)
+    focus.reset_mock()
     site.owns.return_value = False
     with pytest.raises(ComputerError, match="lost ownership"):
         session._open_site(site)
-    win.bring_to_front.assert_not_called()
+    focus.assert_not_called()
     site.owns.return_value = True
     session.controls.input_guard.begin.return_value.side_effect = ComputerError(
         "interrupted"
     )
     with pytest.raises(ComputerError, match="interrupted"):
         session._open_site(site)
-    win.bring_to_front.assert_not_called()
+    focus.assert_not_called()
 
 
 def test_obscured_grid_returns_baggage_dialog_without_clicking(monkeypatch):

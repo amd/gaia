@@ -371,6 +371,39 @@ def test_invalid_cached_element_requires_a_fresh_match(replaced):
     old.BuildUpdatedCache.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "state", ["native", "uia", "denied", "replaced", "interrupted", "hung", "elevated"]
+)
+def test_focus_verifies_foreground_and_process_before_input(monkeypatch, state):
+    from unittest.mock import Mock
+
+    provider = ControlProvider()
+    win = provider._win = Mock()
+    win.pid.return_value = 11
+    win.root.return_value = 23
+    win.foreground.return_value = 77
+    win.bring_to_front.return_value = state == "native"
+    win.is_hung.return_value = state == "hung"
+    win.elevated.return_value = state == "elevated"
+    ui = Mock()
+    provider._com = lambda fn, timeout: fn(ui)
+    root = ui.auto.ElementFromHandle.return_value
+    check = Mock()
+    monkeypatch.setattr(c.time, "sleep", lambda delay: None)
+    if state == "uia":
+        root.SetFocus.side_effect = lambda: setattr(win.foreground, "return_value", 23)
+    if state == "replaced":
+        win.pid.side_effect = [11, 12]
+    if state == "interrupted":
+        check.side_effect = [None, ComputerError("interrupted")]
+        with pytest.raises(ComputerError, match="interrupted"):
+            provider.focus_window(23, check)
+    else:
+        assert provider.focus_window(23, check) == (state in {"native", "uia"})
+    assert root.SetFocus.call_count == int(state in {"uia", "denied"})
+    win.click.assert_not_called()
+
+
 @pytest.mark.parametrize("interrupt", [True, False])
 def test_click_preview_aborts_before_input(monkeypatch, interrupt):
     from unittest.mock import Mock
@@ -384,7 +417,8 @@ def test_click_preview_aborts_before_input(monkeypatch, interrupt):
     aim = (30, 40, {})
     provider._com = Mock(side_effect=[aim, "a", "a", aim, (31, 40, {})])
     check = Mock(
-        side_effect=[None, ComputerError("interrupted")] if interrupt else None
+        # Check before activation, before preview and again after rendering.
+        side_effect=[None, None, ComputerError("interrupted")] if interrupt else None
     )
     with pytest.raises(ComputerError, match="interrupted" if interrupt else "moved"):
         provider._click(10, 1, 1, target, Risk.REVERSIBLE, (123, check))
