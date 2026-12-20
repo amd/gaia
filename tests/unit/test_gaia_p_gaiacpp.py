@@ -12,6 +12,7 @@ import json
 import re
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
@@ -66,10 +67,21 @@ class _Started(list):
         return _Proc(self.code)
 
 
+def _mock_launch(monkeypatch, popen):
+    # platform.processor() may use subprocess on Linux. Only intercept GAIA's launch.
+    monkeypatch.setattr(
+        harness_cli,
+        "subprocess",
+        SimpleNamespace(
+            Popen=popen, TimeoutExpired=harness_cli.subprocess.TimeoutExpired
+        ),
+    )
+
+
 @pytest.fixture
 def started(monkeypatch):
     calls = _Started()
-    monkeypatch.setattr(harness_cli.subprocess, "Popen", calls.popen)
+    _mock_launch(monkeypatch, calls.popen)
     return calls
 
 
@@ -559,7 +571,7 @@ def test_a_gaiacpp_that_cannot_start_says_why(monkeypatch, gaiacpp, capsys):
     def _refuse(argv, *, env):
         raise PermissionError("Access is denied")
 
-    monkeypatch.setattr(harness_cli.subprocess, "Popen", _refuse)
+    _mock_launch(monkeypatch, _refuse)
     assert _main(monkeypatch, ["-p", "hi"]) == 1
     err = capsys.readouterr().err
     assert f"could not start {gaiacpp}" in err and "Access is denied" in err
