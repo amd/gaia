@@ -305,7 +305,7 @@ std::string gridArrowReference(const json& page, const std::string& direction) {
         page.contains("error") || page.contains("not_granted") || page.contains("more") ||
         page.contains("observation_error") || page.contains("lookup_only") ||
         !page.contains("results") || !page.at("results").is_array()) return {};
-    if (listingDayArrow(direction)) {
+    if (listingDayArrow(direction) || direction == "Date grid") {
         if (page.contains("status") || page.contains("calendar") || !page.contains("flight_search")) return {};
         const auto& search = page.at("flight_search");
         if (!search.contains("results_status") || search.at("results_status") != "loaded" ||

@@ -1204,6 +1204,57 @@ TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAn
     }
 }
 
+TEST(ComputerUseAgentTest, BareDateGridUsesTheLastListingInThisTurn) {
+    const json button = {{"address", "Date grid [7106faeff822]"}, {"actions", {"click"}}};
+    const json page = {{"app", "app:managedchrome"}, {"results", {button}},
+                       {"flight_search", {{"results_status", "loaded"},
+                                          {"dates_iso", {"2027-02-06", "2027-02-11"}}}}};
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    options.webTools = true;
+    GaiaAgent agent(rig.config(), options);
+    auto& tools = agent.toolRegistry();
+    ASSERT_NE(tools.findTool("pc_app"), nullptr);
+    auto app = *tools.findTool("pc_app");
+    ASSERT_TRUE(tools.removeTool("pc_app"));
+    int calls = 0;
+    app.callback = [&](const json& args) -> json {
+        if (++calls == 1) return page;
+        EXPECT_EQ(args.at("control"), button.at("address"));
+        return {{"confirmed", true}};
+    };
+    tools.registerTool(std::move(app));
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                              {"query", "Date grid"}}));
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                              {"control", "Date grid"}}));
+    rig.mock.pushResponse(answer("Done."));
+    agent.processQuery("Open the Google Flights date grid in Managed Chrome.");
+    EXPECT_EQ(calls, 2);
+}
+
+TEST(ComputerUseAgentTest, BareDateGridRequiresOneClickableButtonOnALoadedListing) {
+    const json button = {{"address", "Date grid [7106faeff822]"}, {"actions", {"click"}}};
+    const json page = {{"app", "app:managedchrome"}, {"results", {button}},
+                       {"flight_search", {{"results_status", "loaded"},
+                                          {"dates_iso", {"2027-02-06", "2027-02-11"}}}}};
+    EXPECT_EQ(gridArrowReference(page, "Date grid"), button.at("address"));
+    for (const std::string mode : {"duplicate", "loading", "wrong app", "hidden", "no dates", "denied"}) {
+        auto edited = page;
+        if (mode == "duplicate") edited["results"].push_back(button);
+        if (mode == "loading") edited["flight_search"]["results_status"] = "loading";
+        if (mode == "wrong app") edited["app"] = "app:chrome";
+        if (mode == "hidden") edited["results"][0]["actions"].clear();
+        if (mode == "no dates") edited["flight_search"].erase("dates_iso");
+        if (mode == "denied") edited["not_granted"] = true;
+        EXPECT_TRUE(gridArrowReference(edited, "Date grid").empty()) << mode;
+    }
+}
+
 TEST(ComputerUseAgentTest, APlainDirectionContinuesTheSuggestedPanButAnExpiredAddressDoesNot) {
     json previous = {{"window_axis", "return"}, {"suggested_click", {
         {"app", "app:managedchrome"}, {"operation", "click"}, {"control", "Scroll down [123456abcdef]"}}}};

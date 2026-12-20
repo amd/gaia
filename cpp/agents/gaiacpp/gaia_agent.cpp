@@ -1001,6 +1001,17 @@ void GaiaAgent::registerTools() {
             if (!std::regex_match(args.value("app", ""), std::regex("app:[A-Za-z0-9_.+-]+")))
                 throw std::invalid_argument("Use the app: address from controls and the full control reference.");
             if (op == "launch" || op == "controls") return args;
+            // Some models echo only the visible label after reading the
+            // listing. Bind it to the last live result in this turn only.
+            if (op == "click" && args.at("app") == "app:managedchrome" &&
+                args.value("control", "") == "Date grid" && !turnToolCalls().empty()) {
+                const auto& latest = turnToolCalls().back();
+                if (latest.name == "pc_app" && latest.succeeded) {
+                    const auto page = json::parse(latest.output, nullptr, false);
+                    const auto ref = gridArrowReference(page, "Date grid");
+                    if (!ref.empty()) args["control"] = ref;
+                }
+            }
             if (op == "click" && args.value("control", "").rfind("[", 0) == 0 && !turnToolCalls().empty()) {
                 const auto& latest = turnToolCalls().back();
                 if (latest.name == "pc_app" && latest.succeeded) {
