@@ -139,6 +139,15 @@ single document, copy its full path from `list_indexed_documents` into
 `query_documents.exact_file`. The older `file` parameter matches part of a
 path and can return results from several files. Choose one filter per call.
 
+For an identifier or phrase, set `literal=true` in `query_documents`.
+This searches indexed passages without sending the query to an embedding
+model. For example, `inv-487` matches `INV-४८७` and excludes `INV 487`.
+Search folds case, decimal digits, Arabic vowel marks and individual Unicode
+compatibility characters. Results retain the original text and source path.
+The count covers all matching passages. The tool returns up to `top_k` of
+them, with a default of five and a maximum of twenty. A phrase split between
+passages may be missed.
+
 To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
 `remove` in an interactive desktop chat with memory enabled. Bookmarks share
 `file_index.db` across chats. Each call needs approval. Listing shows up to

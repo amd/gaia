@@ -285,6 +285,59 @@ TEST(DocumentIndexTest, ABadEmbeddingLeavesThePreviousIndexIntact) {
     EXPECT_NE(hits[0].chunk.text.find("alpha"), std::string::npos);
 }
 
+TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
+    TempDir d;
+    std::vector<std::string> embedded;
+    DocumentIndex idx([&](const std::vector<std::string>& inputs) {
+        embedded.insert(embedded.end(), inputs.begin(), inputs.end());
+        return letterEmbed(inputs);
+    }, "letters");
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const std::string original = u8"الكِتَابُ رقم ١٢٣٤ محفوظ. REF-४८७. 早⼄⼥綾⾹.";
+    const auto file = d.write("current.txt", original);
+    idx.indexFile(file);
+    idx.indexFile(d.write("archive.txt", "ref-487"));
+    ASSERT_EQ(embedded.size(), 2u);
+    EXPECT_EQ(embedded.front(), u8"الكتاب رقم 1234 محفوظ. REF-487. 早乙女綾香.");
+    json args = {{"literal", true}, {"top_k", 1}, {"query", "ref-487"}};
+    const auto both = reg.executeTool("query_documents", args);
+    ASSERT_EQ(both["count"], 2) << both;
+    ASSERT_EQ(both["results"].size(), 1u);
+    EXPECT_EQ(both["retrieval"], "literal");
+    args["exact_file"] = file;
+    for (const auto* text : {u8"ﻛﺘﺎب رقم 1234", u8"早乙女綾香", "ref-487"}) {
+        args["query"] = text;
+        const auto result = reg.executeTool("query_documents", args);
+        ASSERT_EQ(result["count"], 1) << result;
+        EXPECT_EQ(result["results"][0]["file"], file);
+        EXPECT_EQ(result["results"][0]["text"], original);
+    }
+    args["query"] = "REF.487";
+    const auto noMatch = reg.executeTool("query_documents", args);
+    EXPECT_EQ(noMatch["count"], 0) << noMatch;
+    args["query"] = "   ";
+    const auto blank = reg.executeTool("query_documents", args);
+    EXPECT_EQ(blank["status"], "error");
+    EXPECT_EQ(embedded.size(), 2u);
+    idx.query(u8"١٢٣٤");
+    EXPECT_EQ(embedded.back(), "1234");
+    DocumentIndex keyword;
+    keyword.indexFile(file);
+    EXPECT_EQ(keyword.query("487").size(), 1u);
+}
+
+TEST(DocumentIndexTest, ExactFileCanRankBelowGlobalVectorCutoff) {
+    TempDir d;
+    DocumentIndex idx(letterEmbed, "letters");
+    const auto selected = d.write("selected.txt", "zzzz");
+    idx.indexFile(selected);
+    for (int i = 0; i < 70; ++i) idx.indexFile(d.write(std::to_string(i) + ".txt", "aaaa"));
+    const auto hits = idx.query("aa", 1, selected, true);
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits.front().chunk.file, selected);
+}
+
 TEST(DocumentIndexTest, FolderDepthAndExactPathConstrainSearch) {
     TempDir d;
     d.write("report.txt", "Quarterly revenue from books.");

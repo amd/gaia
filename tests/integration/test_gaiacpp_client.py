@@ -90,6 +90,17 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "find the literal invoice identifier",
+        "tool_calls": [
+            {
+                "name": "query_documents",
+                "arguments": {"query": "inv-487", "literal": True},
+            },
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "index only direct reports",
         "tool_calls": [
             {
@@ -625,6 +636,17 @@ def test_native_index_respects_folder_depth(pc):
         turn = agent.ask("index only direct reports", timeout=60)
     assert "current.txt" in turn.answer, turn.answer
     assert "previous.txt" not in turn.answer
+
+
+def test_native_literal_search_matches_digit_variants_but_preserves_punctuation(pc):
+    work, common = pc
+    (work / "current.txt").write_text("Current quarter INV-४८७", encoding="utf-8")
+    (work / "similar.txt").write_text("Discounted INV 487")
+    common["args"].extend(["--index", "current.txt", "--index", "similar.txt"])
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        match = agent.ask("find the literal invoice identifier", timeout=60)
+    assert "Current quarter" in match.answer, match.answer
+    assert "Discounted" not in match.answer, match.answer
 
 
 @pytest.mark.parametrize("resume", [False, True])

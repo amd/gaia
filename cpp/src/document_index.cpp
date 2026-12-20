@@ -21,6 +21,8 @@
 #include "gaia/ignore.h"
 #include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "gaia/visible_text.h"
+#include "utf8_encode.h"
 #include "path_utils.h"
 #include "pdf_text.h"
 #include "text_util.h"
@@ -1589,6 +1591,57 @@ std::vector<std::pair<int, std::string>> DocumentIndex::extractPages(const std::
 
 namespace {
 
+struct FoldRange { char32_t first, last; int delta; };
+struct FoldExpansion { char32_t code; const char* text; };
+#include "document_folds.inc"
+
+// Fold a single scalar using the same compatibility mappings and digit/letter
+// variants as gaia.rag.normalize. Never rewrite the original cited passage.
+template<size_t N, size_t M>
+std::string foldText(const std::string& input, const FoldRange (&ranges)[N],
+                     const FoldExpansion (&expansions)[M], bool lowercase) {
+    std::string out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        const auto c = static_cast<unsigned char>(input[i]);
+        if (c < 128) {
+            out.push_back(static_cast<char>(lowercase && c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c));
+            ++i;
+            continue;
+        }
+        const auto [cp, length] = decodeUtf8At(input, i);
+        if (!length) {
+            out.push_back(input[i++]);
+            continue;
+        }
+        i += length;
+        const auto r = std::lower_bound(ranges, ranges + N, cp,
+            [](const FoldRange& row, char32_t code) { return row.last < code; });
+        if (r != ranges + N && r->first <= cp) {
+            detail::appendUtf8(out, static_cast<uint32_t>(static_cast<int>(cp) + r->delta));
+            continue;
+        }
+        const auto e = std::lower_bound(expansions, expansions + M, cp,
+            [](const FoldExpansion& row, char32_t code) { return row.code < code; });
+        if (e != expansions + M && e->code == cp) out += e->text;
+        else out.append(input, i - length, length);
+    }
+    return out;
+}
+
+std::string searchForm(const std::string& input) {
+    return foldText(input, kSearchRanges, kSearchExpansions, false);
+}
+
+std::string searchLower(const std::string& input) {
+    return foldText(searchForm(input), kLowerRanges, kLowerExpansions, true);
+}
+
+bool matchesDocument(const std::string& path, const std::string& filter, bool exact) {
+    return exact ? path == filter : filter.empty() || path.find(filter) != std::string::npos;
+}
+
+
 // Dashes, curly quotes, no-break spaces and the like split words, as their
 // ASCII look-alikes do: "Moody’s" and "B–42" must match a typed "Moody's", "B-42".
 bool unicodePunctuation(const std::string& s, size_t i) {
@@ -1668,7 +1721,8 @@ std::string DocumentIndex::tidyPdfText(const std::string& text) {
     return out;
 }
 
-std::vector<std::string> DocumentIndex::tokens(const std::string& text) const {
+std::vector<std::string> DocumentIndex::tokens(const std::string& input) const {
+    const auto text = searchLower(input);
     std::vector<std::string> out;
     std::string cur;
     for (size_t i = 0; i < text.size(); ++i) {
@@ -1786,7 +1840,7 @@ size_t DocumentIndex::indexFile(const std::string& path) {
     std::vector<std::vector<float>> vecs;
     if (embed_ && !fresh.empty()) {
         std::vector<std::string> texts;
-        for (const auto& c : fresh) texts.push_back(c.text);
+        for (const auto& c : fresh) texts.push_back(searchForm(c.text));
         vecs = embed_(texts);
         if (vecs.size() != fresh.size()) {
             throw std::runtime_error("Embedder returned " + std::to_string(vecs.size()) +
@@ -1854,13 +1908,12 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
                                               const std::string& fileFilter, bool exactFile) const {
     std::vector<float> qvec;
-    if (embed_) qvec = embed_({q}).at(0);  // outside the lock: a network call
+    if (embed_) qvec = embed_({searchForm(q)}).at(0);  // outside the lock: a network call
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
     auto allowed = [&](size_t i) {
-        if (exactFile) return chunks_[i].file == fileFilter;
-        return fileFilter.empty() || chunks_[i].file.find(fileFilter) != std::string::npos;
+        return matchesDocument(chunks_[i].file, fileFilter, exactFile);
     };
 
     // BM25 ranking.
@@ -1896,7 +1949,9 @@ std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
     for (size_t r = 0; r < bm25.size() && r < depth; ++r) fused[bm25[r].second] += 1.0 / (kRrfK + r + 1);
     if (vectors_ && !qvec.empty()) {
         size_t rank = 0;
-        for (const auto& [id, _] : vectors_->search(qvec, std::min(chunks_.size(), depth * 3))) {
+        // A requested file may rank below every other file in the global index.
+        const size_t candidates = fileFilter.empty() ? std::min(chunks_.size(), depth) : chunks_.size();
+        for (const auto& [id, _] : vectors_->search(qvec, candidates)) {
             const size_t i = std::stoul(id);
             if (!allowed(i)) continue;
             fused[i] += 1.0 / (kRrfK + rank + 1);
@@ -2084,6 +2139,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
         {"top_k", ToolParamType::INTEGER, false, "Passages to return (default 5, max 20)."},
+        {"literal", ToolParamType::BOOLEAN, false,
+         "Match a phrase or identifier ignoring case and digit variants, without embeddings."},
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
         {"exact_file", ToolParamType::STRING, false,
          "Search one exact path from list_indexed_documents. Use instead of file."},
@@ -2108,7 +2165,27 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             if (exact && (filter.empty() || args.contains("file"))) {
                 return {{"status", "error"}, {"error", "Supply a nonempty exact_file without file."}};
             }
-            hits = this->query(args.value("query", ""), k, filter, exact);
+            const auto text = args.value("query", "");
+            if (args.value("literal", false)) {
+                const auto pattern = searchLower(text);
+                if (pattern.find_first_not_of(" \t\r\n") == std::string::npos) {
+                    return {{"status", "error"}, {"error", "Supply text to match."}};
+                }
+                json results = json::array();
+                size_t count = 0;
+                std::lock_guard<std::mutex> lock(mutex_);
+                for (const auto& chunk : chunks_) {
+                    if (!matchesDocument(chunk.file, filter, exact) ||
+                        searchLower(chunk.text).find(pattern) == std::string::npos) continue;
+                    if (++count > k) continue;
+                    json item = {{"file", chunk.file}, {"text", chunk.text}};
+                    if (chunk.page > 0) item["page"] = chunk.page;
+                    results.push_back(std::move(item));
+                }
+                return {{"status", "success"}, {"retrieval", "literal"}, {"count", count},
+                        {"results", std::move(results)}};
+            }
+            hits = this->query(text, k, filter, exact);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }
