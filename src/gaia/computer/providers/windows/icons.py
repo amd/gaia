@@ -107,7 +107,10 @@ def bounds(reply, size, origin):
     if (
         not isinstance(box, list)
         or len(box) != 4
-        or any(type(n) is not int or not 0 <= n <= 1000 for n in box)
+        or any(
+            isinstance(n, bool) or not isinstance(n, int) or not 0 <= n <= 1000
+            for n in box
+        )
     ):
         raise ComputerError("Invalid visual target from the local model.")
     x, y = origin

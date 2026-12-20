@@ -748,7 +748,9 @@
               "prices",
               "pending",
               "search",
-              "unconfirmed"
+              "unconfirmed",
+              "expanded",
+              "collapsed"
             ],
             "type": "string"
           },
@@ -910,6 +912,17 @@
         ],
         "title": "Params"
       },
+      "permissionWaitMs": {
+        "anyOf": [
+          {
+            "type": "number"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Permissionwaitms"
+      },
       "planNarrations": {
         "anyOf": [
           {
@@ -1004,6 +1017,17 @@
         ],
         "title": "Result"
       },
+      "reusedWindow": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Reusedwindow"
+      },
       "ruleIds": {
         "anyOf": [
           {
@@ -1089,6 +1113,19 @@
       "type": {
         "title": "Type",
         "type": "string"
+      },
+      "windowRegion": {
+        "anyOf": [
+          {
+            "maximum": 8.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Windowregion"
       }
     },
     "required": [

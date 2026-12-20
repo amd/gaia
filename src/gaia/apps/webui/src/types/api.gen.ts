@@ -621,7 +621,7 @@ export interface AgentStepResponse {
   data?: unknown;
   decision?: string | null;
   declined?: boolean | null;
-  desktopObservation?: ("prices" | "pending" | "search" | "unconfirmed") | null;
+  desktopObservation?: ("prices" | "pending" | "search" | "unconfirmed" | "expanded" | "collapsed") | null;
   detail?: string | null;
   fileList?: FileListResponse | null;
   id: number;
@@ -639,6 +639,7 @@ export interface AgentStepResponse {
   params?: {
     [k: string]: string | undefined;
   } | null;
+  permissionWaitMs?: number | null;
   planNarrations?: string[] | null;
   planSteps?: string[] | null;
   policyVersion?: string | null;
@@ -647,6 +648,7 @@ export interface AgentStepResponse {
   refused?: boolean | null;
   render?: string | null;
   result?: string | null;
+  reusedWindow?: boolean | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
   stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
@@ -655,6 +657,7 @@ export interface AgentStepResponse {
   timestamp?: number;
   tool?: string | null;
   type: string;
+  windowRegion?: number | null;
 }
 /**
  * Structured output from a shell command execution.
