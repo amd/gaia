@@ -25,6 +25,7 @@ import {
 import { cmdReading, decodedPowerShell } from './shownText';
 import {
     COMMAND_SUMMARY_TOOLS,
+    CONNECTOR_QUESTION,
     EXACT_SUMMARY_TOOLS,
     PROMPT_CODE_PREVIEW_LINES,
     SCOPE_COMMAND_CHARS,
@@ -431,7 +432,10 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
     const hasArgs = Object.keys(args).length > 0;
     const showAutomationFacts = automation && hasAutomationFacts(args);
     const field = automation ? { key: '', text: '' } : summarize(notification);
-    const detail = chatOnly ? '' : field.text;
+    // The sidecar summary identifies the server and quotes its question.
+    // Showing the raw args as well repeats it and can hide the attribution.
+    const connectorQuestion = notification.tool === CONNECTOR_QUESTION && !!notification.summary;
+    const detail = chatOnly || connectorQuestion ? '' : field.text;
     // A call GAIA's own checks don't cover is approved on its exact text, once:
     // show that text unwrapped, the folder it runs in, and its risk note.
     // Hidden characters are marked before translation adds its own bidi isolates; a forwarding note's two addresses stay LTR.
@@ -593,7 +597,7 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
                     {chatOnly && <p className="perm-card-detail">{t('prompt.desktopAccess')}</p>}
                     {!chatOnly && !detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
-                    {freshConsent && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
+                    {freshConsent && !connectorQuestion && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
                     <ChangePreview args={args} />
                 </div>
                 {remaining !== null && !expired && (
