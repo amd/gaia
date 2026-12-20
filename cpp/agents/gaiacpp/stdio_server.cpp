@@ -752,6 +752,9 @@ json StdioServer::memoryDump() {
 void StdioServer::clearConversation() {
     agent_.clearHistory();
     grants_->clearAll();
+    // The process persists across /clear. Old managed windows and control
+    // addresses belong to the previous conversation, just like its grants.
+    agent_.resetDesktopSession();
 }
 
 void StdioServer::runQuery(const std::string& query, bool events) {

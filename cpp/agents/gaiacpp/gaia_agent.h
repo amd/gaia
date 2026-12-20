@@ -277,6 +277,8 @@ public:
     /// registers its tools. Runs as the first turn starts, so the tool list never changes
     /// mid-chat; calling it earlier is safe. Does nothing after the first call.
     void finishComputerUse();
+    /// Release the chat's desktop worker and its window and control references.
+    void resetDesktopSession() { if (resetDesktopWorker_) resetDesktopWorker_(); }
     /// Why computer use was asked for and has no tools ("" while it has, or was not asked for).
     const std::string& computerUseNotice() const;
 
@@ -731,6 +733,7 @@ private:
     /// Starts, collects, offers or takes away the computer-use tools for the model this turn runs on.
     void applyComputerUseTier();
     bool computerUseOffered() const;
+    std::function<void()> resetDesktopWorker_;
     bool computerUseStarted_ = false;
     std::string computerUseTierNotice_;  // set while the model is too small for computer use
     std::future<ComputerUseOpened> computerUseOpening_;

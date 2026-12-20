@@ -80,10 +80,11 @@ var (
 
 // workEntry is one bullet.
 type workEntry struct {
-	kind  string // "say", "act", "stage", "fold"
-	text  string
-	items []ActivityItem
-	src   int
+	supersededWait bool
+	kind           string // "say", "act", "stage", "fold"
+	text           string
+	items          []ActivityItem
+	src            int
 }
 
 // headline is what an action leads with, and where that came from.
@@ -165,6 +166,35 @@ func isOpen(it ActivityItem) bool {
 	return isStep(it) && !it.Done && !approvalDeclined(it.Approval)
 }
 
+// While Chrome paints prices, a model may narrate and recheck the same
+// loading grid. Keep a single outcome under the original action. Ctrl+O
+// rebuilds from the raw log, including every intervening note and read.
+func foldPendingGrid(out []workEntry, it ActivityItem) ([]workEntry, bool) {
+	if it.Tool != "pc_app" || it.Call.Category != "desktop-read" || it.Call.Derived != "Check the date grid" ||
+		it.Detail != "Waiting for calendar prices" || !it.Done || failedItem(it) || it.Approval != "" || len(it.Helpers) != 0 {
+		return out, false
+	}
+	i := len(out) - 1
+	if i >= 0 && out[i].kind == "say" {
+		note := strings.ToLower(out[i].text)
+		if !strings.Contains(note, "loading") || strings.ContainsAny(note, "0123456789?") {
+			return out, false
+		}
+		i--
+	}
+	if i < 0 || out[i].kind != "act" {
+		return out, false
+	}
+	items := out[i].items
+	last := items[len(items)-1]
+	if last.Tool != it.Tool || last.Detail != it.Detail || !last.Done || failedItem(last) ||
+		last.Approval != "" || len(last.Helpers) != 0 {
+		return out, false
+	}
+	out[i].items = append(items, it)
+	return out[:i+1], true
+}
+
 // buildEntries turns the activity log into bullets. While the turn runs, the
 // open action is left out: the status line carries it. Once it is over
 // (finished), every step is a bullet — including one that never got a result,
@@ -202,6 +232,12 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 			if i == live {
 				continue
 			}
+			if !expanded {
+				if folded, ok := foldPendingGrid(out, it); ok {
+					out = folded
+					continue
+				}
+			}
 			// A date lookup and a listing read can report the same loaded
 			// search. Keep both calls in details, with one outcome when folded.
 			if !expanded && it.Tool == "pc_app" && it.Call.Category == "desktop-read" &&
@@ -225,6 +261,22 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 				}
 			}
 			out = append(out, workEntry{kind: "act", text: head, items: []ActivityItem{it}, src: src})
+		}
+	}
+	// Keep every click, but show a transient wait only under the latest
+	// desktop action. An ended turn is no longer waiting for the website.
+	if !expanded {
+		stale := finished
+		for i := len(out) - 1; i >= 0; i-- {
+			if out[i].kind != "act" {
+				continue
+			}
+			calls := out[i].items
+			last := calls[len(calls)-1]
+			if last.Tool == "pc_app" && last.Done {
+				out[i].supersededWait = stale && last.Detail == "Waiting for calendar prices"
+				stale = true
+			}
 		}
 	}
 	return out
@@ -274,6 +326,10 @@ func entryText(e workEntry) string {
 	n := len(e.items)
 	if n > 1 {
 		text := e.text
+		if e.items[0].Tool == "pc_app" && e.items[0].Detail == "Waiting for calendar prices" &&
+			e.items[n-1].Call.Category == "desktop-read" && e.items[n-1].Detail == e.items[0].Detail {
+			return text
+		}
 		if e.src == headDerived {
 			if e.items[0].Tool == "pc_app" && text == "Flight results loaded" {
 				return text
@@ -413,7 +469,7 @@ func (m ChatModel) renderAct(e workEntry, finished, recovered bool, width int) [
 		details = append([]string{what}, details...)
 	}
 	outcome := ""
-	if state == "ok" {
+	if state == "ok" && !e.supersededWait {
 		if out := conciseDetail(last.Detail); out != "" && !strings.EqualFold(out, entryText(e)) && !rawDump(out) {
 			outcome = out
 			details = append(details, out)

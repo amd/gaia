@@ -688,11 +688,23 @@ bool closeGridKeepingDates(const std::string& request) {
     return std::regex_search(text, close) && std::regex_search(text, keep) && !std::regex_search(text, forbid);
 }
 
+// Panning the visible grid does not select a different itinerary. Keep
+// explicit no-click instructions and unrelated changes out of this exception.
+bool panGridKeepingDates(const std::string& request) {
+    if (request.empty() || request.size() > 512) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex pan(R"(\b(?:move|shift|scroll) (?:the )?(?:google flights )?date grid\b)");
+    static const std::regex preserve(R"(\b(?:don't change|do not change|without changing) (?:the |my |our )?(?:selected |current )?(?:dates|trip|itinerary)\b)");
+    static const std::regex forbid(R"(\b(?:(?:don't|do not|never|without|dont|no|not) (?:click|press|move|shift|scroll|change|interact|touch)\w*|read[- ]only|lookup only|(?:only|just) (?:find|locate|verify|check|inspect|look|read|tell|show))\b)");
+    return std::regex_search(text, pan) && std::regex_search(text, preserve) &&
+           !std::regex_search(std::regex_replace(text, preserve, " "), forbid);
+}
+
 // Treat explicit observation requests as a constraint on this turn, even if
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
     if (request.empty() || request.size() > 1024) return false;
-    if (closeGridKeepingDates(request)) return false;
+    if (closeGridKeepingDates(request) || panGridKeepingDates(request)) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex noAction(
         R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing)|mov(e|ing)|shift(ing)?|scroll(ing)?)\b)");
@@ -1011,6 +1023,11 @@ void GaiaAgent::registerTools() {
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
                     !gridButton(args.value("control", "")))
                     throw std::invalid_argument("View the Date grid only. Preserve the current dates.");
+            } else if (panGridKeepingDates(turnRequest())) {
+                static const std::regex arrow(R"(Scroll (left|right|up|down) \[[a-f0-9]{12}\])");
+                if (op != "click" || args.at("app") != "app:managedchrome" ||
+                    !std::regex_match(args.value("control", ""), arrow))
+                    throw std::invalid_argument("Use only the grid scroll arrows. Preserve the selected dates.");
             } else if (observeDesktopControls(turnRequest()))
                 throw std::invalid_argument("Lookup only. Do not operate the control. Report what you found.");
             static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"};
@@ -1028,6 +1045,10 @@ void GaiaAgent::registerTools() {
             std::unique_ptr<StdioTransport> pipe;
         };
         auto worker = std::make_shared<Worker>();
+        resetDesktopWorker_ = [worker] {
+            std::lock_guard<std::mutex> lock(worker->lock);
+            worker->pipe.reset();
+        };
         app.callback = [this, worker](const json& args) -> json {
             std::lock_guard<std::mutex> lock(worker->lock);
             if (isCancelled() || (!options_.scheduledDesktop && unattendedCheck_ && unattendedCheck_()) ||
@@ -1157,8 +1178,10 @@ void GaiaAgent::registerTools() {
                     args.at("operation") == "controls" && result.contains("visible_date_ranges") &&
                     !turnToolCalls().empty()) {
                     const auto& prior = turnToolCalls().back();
-                    if (prior.succeeded && prior.name == "pc_app" &&
-                        repeatedPendingGrid(prior.args, json::parse(prior.output, nullptr, false), args, result)) {
+                    const auto previous = prior.succeeded && prior.name == "pc_app"
+                        ? json::parse(prior.output, nullptr, false) : json();
+                    if (previous.is_object() && !refreshGridSuggestion(previous, args, result) &&
+                        repeatedPendingGrid(prior.args, previous, args, result)) {
                         const auto attempts = std::count_if(turnToolCalls().begin(), turnToolCalls().end(),
                             [](const auto& call) {
                                 return call.name == "pc_app" && call.args.is_object() &&
@@ -2168,6 +2191,7 @@ std::string GaiaAgent::getSystemPrompt() const {
         // A flexible follow-up ranks the grid around the current trip. Starting
         // a new route or stepping a single date loses the comparison context.
         static const std::regex nearby(R"(\b(around (these|those|the same) dates|nearby dates)\b)");
+        const auto gridDates = flights ? gridSearchDates(request) : std::string{};
         const bool rankNearby = std::regex_search(request, nearby) &&
             (requestedStayNights(request) || !comparedStayNights(request).empty()) &&
             !requestedFlightRefresh(turnRequest()) && !observeDesktopControls(turnRequest()) &&
@@ -2187,7 +2211,7 @@ std::string GaiaAgent::getSystemPrompt() const {
                 datedListingRequest(request) && previousManagedWindow(history()) ?
                 "\nContinue in app:managedchrome. Read controls query arrow. Verify the trip before changing only the requested dates. Report the Cheapest tab only from an explicit quote or cheapest_matches_listing on the final dates." :
                 followGrid ? "\nContinue in app:managedchrome. Include app in every pc_app call. Read controls with query Scroll once. For a requested comparison, use suggested_click as pc_app arguments to close a loading grid. Compare the live starting trip with the alternative using date arrows. Count relative days from this turn's first listing. Verify the route and dates. Do not launch Chrome again." :
-                flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
+                flights ? "\nFor a new Google Flights search, start directly with pc_app operation open, query Google Flights, value ORIGIN to DESTINATION" + (gridDates.empty() ? std::string{} : " " + gridDates) + " using airport codes. This opens dedicated Chrome. Do not search tools or inspect personal windows." : "") +
                (requestedFlightRefresh(turnRequest()) ? "\nFor an existing Google Flights search, first use pc_app operation refresh in app:managedchrome once. Open only reuses the window. Verify the returned trip before continuing." : "") +
                (gridViewOnly(turnRequest()) ? "\nView the Date grid only. Click the fresh Date grid reference from open or refresh once if closed. Only if missing, query Date grid in app:managedchrome. Leave it open. Report observed prices or loading immediately." :
                 observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +

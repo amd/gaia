@@ -1054,6 +1054,16 @@ TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput)
     }
 }
 
+TEST(ComputerUseAgentTest, CenterGridOnExplicitDateAcrossMonthAndYearBoundaries) {
+    const std::string ask = "Compare five-night trips in the date grid. I can leave two days either side of ";
+    EXPECT_EQ(gridSearchDates(ask + "February 8, 2027."), "2027-02-08 2027-02-13");
+    EXPECT_EQ(gridSearchDates(ask + "Feb 26th 2028."), "2028-02-26 2028-03-02");
+    EXPECT_EQ(gridSearchDates(ask + "December 30, 2027."), "2027-12-30 2028-01-04");
+    for (auto date : {"Feb 29, 2027", "Feb 8", "Feb 8, 2027 or March 1", "Feb 8, 2027 returning Feb 12",
+                      "February 8, 2027. Keep dates unchanged.", "Dec 30, 2099"})
+        EXPECT_TRUE(gridSearchDates(ask + date).empty()) << date;
+}
+
 TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
     const std::string ask = "I can leave two days either side of February 8, 2027. Compare five-night trips.";
     const json args = {{"operation", "click"}, {"app", "app:managedchrome"}};
@@ -1089,8 +1099,44 @@ TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
         result["calendar"] = original;
         filterDesktopObservation(args, result, false, false, mode == "edge" ?
             "Leave two days either side of Feb 10 for five nights." : ask + (mode == "ambiguous" ? " Or later." : ""));
+        if (mode == "missing") {
+            auto& calendar = result.at("calendar");
+            EXPECT_EQ(calendar.at("unpriced_requested_departures"), json::array({"Feb 10"}));
+            EXPECT_NE(calendar.at("comparison").get<std::string>().find("unknown"), std::string::npos);
+            calendar.erase("comparison");
+            calendar.erase("unpriced_requested_departures");
+        }
         EXPECT_EQ(result.at("calendar"), original) << mode;
     }
+}
+
+TEST(ComputerUseAgentTest, PendingReadRenewsOnlyAUniqueLiveSuggestionForTheSameGrid) {
+    const json args = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
+    const json ranges = {{"departures", "Feb 5 to Feb 11"}, {"returns", "Feb 10 to Feb 16"}};
+    const json previous = {{"confirmed", true}, {"calendar_status", "loading"},
+                           {"visible_date_ranges", ranges}, {"suggested_click", {
+        {"operation", "click"}, {"app", "app:managedchrome"}, {"control", "Scroll left [0123456789ab]"}}}};
+    const json row = {{"address", "Scroll left [123456789abc]"}, {"actions", {"click"}}};
+    const json pending = {{"status", "loading"}, {"app", "app:managedchrome"},
+                          {"visible_date_ranges", ranges}, {"results", json::array({row})}};
+    for (const std::string mode : {"different", "duplicate", "missing", "priced", "denied", "other"}) {
+        auto page = pending;
+        if (mode == "different") page["visible_date_ranges"]["returns"] = "Feb 11 to Feb 17";
+        if (mode == "duplicate") page["results"].push_back(row);
+        if (mode == "missing") page["results"].clear();
+        if (mode == "priced") page["calendar"] = json::object();
+        if (mode == "denied") page["not_granted"] = true;
+        if (mode == "other") page["app"] = "app:chrome";
+        const auto original = page;
+        EXPECT_FALSE(refreshGridSuggestion(previous, args, page)) << mode;
+        EXPECT_EQ(original, page);
+    }
+    auto page = pending;
+    ASSERT_TRUE(refreshGridSuggestion(previous, args, page));
+    EXPECT_EQ(page.at("suggested_click").at("control"), row.at("address"));
+    auto next = pending;
+    EXPECT_FALSE(refreshGridSuggestion(page, args, next));
+    EXPECT_FALSE(page.contains("results"));
 }
 
 TEST(ComputerUseAgentTest, FlexibleGridSuggestsOneLivePanPerConfirmedAxis) {

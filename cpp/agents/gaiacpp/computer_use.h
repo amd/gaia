@@ -87,6 +87,7 @@ std::string gridFareReference(const json& page, const std::string& label);
 std::string pendingGridAnswer(const json& args, const json& result, bool refreshed);
 
 /// Different search terms can return the same unpriced calendar.
+bool refreshGridSuggestion(const json& previous, const json& args, json& current);
 bool repeatedPendingGrid(const json& previousArgs, const json& previous,
                          const json& args, const json& current);
 
@@ -97,6 +98,7 @@ std::string openedGridAnswer(const std::string& request, const json& args, const
 std::string comparedListingAnswer(const std::string& request, const json& result);
 
 /// An explicit, single stay length in the current request, or zero for an unrestricted grid.
+std::string gridSearchDates(const std::string& request);
 int requestedStayNights(const std::string& request);
 
 bool asksForCheapestTab(const std::string& request);

@@ -119,3 +119,42 @@ func TestDesktopWorkLog(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestPendingGridReadsKeepOneOutcomeWithoutHidingClicks(t *testing.T) {
+	open := ActivityItem{Kind: "tool", Tool: "pc_app", Done: true, Detail: "Waiting for calendar prices",
+		Call: callInfo{Category: "desktop", Derived: "Open the date grid"}}
+	read := open
+	read.Call = callInfo{Category: "desktop-read", Derived: "Check the date grid"}
+	note := ActivityItem{Kind: "note", Content: "Prices are still loading. Let me inspect the grid."}
+	log := []ActivityItem{open, note, read, note, read}
+	for _, finished := range []bool{false, true} {
+		got := buildEntries(log, false, finished)
+		if len(got) != 1 || len(got[0].items) != 3 || entryText(got[0]) != open.Call.Derived {
+			t.Fatalf("expected one grid action, got %+v", got)
+		}
+		if expanded := buildEntries(log, true, finished); len(expanded) != len(log) {
+			t.Fatalf("expanded log lost detail: %+v", expanded)
+		}
+	}
+	pan := open
+	pan.Call.Derived = "Check later departures"
+	moves := []ActivityItem{open, note, read, pan}
+	live := buildEntries(moves, false, false)
+	if len(live) != 2 || !live[0].supersededWait || live[1].supersededWait {
+		t.Fatalf("only the latest wait should be visible: %+v", live)
+	}
+	if done := buildEntries(moves, false, true); !done[1].supersededWait {
+		t.Fatal("finished turn still shows a live wait")
+	}
+	failed, approved, loaded := read, read, read
+	failed.Detail, approved.Approval, loaded.Detail = "failed", "approved", "Read 5 date pairs"
+	for _, next := range []ActivityItem{open, failed, approved, loaded} {
+		if len(buildEntries([]ActivityItem{open, note, next}, false, true)) != 3 {
+			t.Fatalf("lost a distinct event: %+v", next)
+		}
+	}
+	note.Content = "Prices are loading. I found 5 dates."
+	if len(buildEntries([]ActivityItem{open, note, read}, false, true)) != 3 {
+		t.Fatal("lost a note with results")
+	}
+}

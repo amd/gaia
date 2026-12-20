@@ -7109,6 +7109,13 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_NE(requests.front().dump().find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_EQ(requests.front().at("tools").dump().find("web_search"), std::string::npos);
 
+    mock().pushResponse(answerReply("Checked."));
+    Turn centered(port_, queryBody("desktop-center",
+        "Open Google Flights in Chrome for Seattle to Las Vegas. I can leave two days either side of February 8, 2027. "
+        "Compare five-night trips in the date grid.", {{"session_id", "desktop-center"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(centered.waitDone()) << centered.describe();
+    EXPECT_NE(modelRequests().back().dump().find("ORIGIN to DESTINATION 2027-02-08 2027-02-13"), std::string::npos);
+
     // Agent UI supplies the history on each request, even in the same session.
     json chat = {{"session_id", "desktop-grid"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true}};
     chat["turns"] = json::array({json::array({
@@ -7143,12 +7150,23 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_EQ(shiftPrompt.find("111122223333"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("abcdabcdabcd"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Scroll right"), std::string::npos);
+    EXPECT_NE(shiftPrompt.find("center the grid on the named date"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("suggested_click"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Only calendar rows are grid prices"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Fare [123456abcdef]"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Never use references from an earlier turn"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("This turn is a lookup."), std::string::npos);
+    for (bool readOnly : {false, true}) {
+        const std::string pan = "Can you move the Google Flights date grid left one day then up one day "
+                                "and compare the same five trips again? Don't change the selected dates or book anything.";
+        mock().pushResponse(answerReply("Checked."));
+        Turn t(port_, queryBody(readOnly ? "no-pan" : "pan-grid", pan + (readOnly ? " Do not click." : ""), chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto prompt = modelRequests().back().dump();
+        EXPECT_NE(prompt.find("==== SKILL: computer-use ===="), std::string::npos);
+        EXPECT_EQ(prompt.find("This turn is a lookup.") != std::string::npos, readOnly);
+    }
     mock().pushResponse(answerReply("Checked."));
     auto managedChat = chat;
     managedChat["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =

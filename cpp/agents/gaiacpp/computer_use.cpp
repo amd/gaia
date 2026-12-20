@@ -630,6 +630,33 @@ std::string openedGridAnswer(const std::string& request, const json& args, const
            (grid.contains("partial") ? " Some prices are still loading." : "");
 }
 
+// A read invalidates all old button addresses. If the model checks the
+// pending grid again, resolve the previous suggestion against this read.
+bool refreshGridSuggestion(const json& previous, const json& args, json& current) {
+    if (!previous.is_object() || !previous.contains("suggested_click") ||
+        !previous.value("confirmed", false) || previous.value("calendar_status", "") != "loading" ||
+        !previous.contains("visible_date_ranges") || previous.contains("calendar") ||
+        previous.contains("error") || previous.contains("observation_error") ||
+        !args.is_object() || args.value("operation", "") != "controls" ||
+        pendingGridAnswer(args, current, false).empty() ||
+        previous.at("visible_date_ranges") != current.at("visible_date_ranges")) return false;
+    const auto& action = previous.at("suggested_click");
+    if (!action.is_object() || action.value("operation", "") != "click" ||
+        action.value("app", "") != "app:managedchrome" || !action.contains("control") ||
+        !action.at("control").is_string()) return false;
+    static const std::regex button(R"((Scroll left|Scroll right|Scroll down|Cancel) \[[0-9a-f]{12}\])");
+    std::smatch match;
+    if (!std::regex_match(action.at("control").get_ref<const std::string&>(), match, button)) return false;
+    const auto fresh = gridArrowReference(current, match[1]);
+    if (fresh.empty()) return false;
+    current["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", fresh}};
+    current["note"] = "The same dates still have no prices. Use this fresh suggested_click now. "
+                      "Do not repeat the lookup or change the trip.";
+    current.erase("results");
+    current.erase("total");
+    return true;
+}
+
 bool repeatedPendingGrid(const json& previousArgs, const json& previous,
                          const json& args, const json& current) {
     return previousArgs.is_object() && args.is_object() &&
@@ -862,6 +889,54 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
     return true;
 }
 
+static bool departureWindow(const std::string& text, std::smatch& match) {
+    static const std::string month = R"((jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))";
+    static const std::string day = R"(([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b)";
+    // Dictation often supplies ordinals and omits a repeated month. "To"
+    // could indicate the return date, so only accept an explicit through range.
+    static const std::regex window(std::string(R"(\b(?:leave|leaving|depart|departing|fly out) )") +
+        "(?:(one|two|three|[123]) days? either side of " + month + " " + day +
+        "|" + month + " " + day + " through (?:" + month + " )?" + day + ")");
+    static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
+    return std::regex_search(text, match, window) && !std::regex_search(text, conflict) &&
+           !std::regex_search(match.suffix().str(), window);
+}
+
+// Supply dates for a new grid search, never for a follow-up or a booking.
+// The model still selects the route and action. No system clock or inferred year.
+std::string gridSearchDates(const std::string& request) {
+    if (request.size() > 512) return {};
+    const auto text = detail::lowerAscii(request);
+    if (text.find("date grid") == std::string::npos) return {};
+    const int nights = requestedStayNights(request);
+    std::smatch anchor;
+    if (!nights || !departureWindow(text, anchor) || !anchor[1].matched) return {};
+    static const std::regex year(R"(^,? (20\d\d)\b)");
+    static const std::regex other(R"(\b(returning|come back|arrive|instead|start with|keep|unchanged|20\d\d)\b)");
+    const auto suffix = anchor.suffix().str();
+    std::smatch y;
+    if (!std::regex_search(suffix, y, year) || std::regex_search(anchor.prefix().str(), other) ||
+        std::regex_search(y.suffix().str(), other)) return {};
+    static const std::string months = "janfebmaraprmayjunjulaugsepoctnovdec";
+    const auto month = months.find(anchor[2].str().substr(0, 3));
+    if (month == std::string::npos) return {};
+    std::tm date{};
+    date.tm_year = std::stoi(y[1]) - 1900;
+    date.tm_mon = static_cast<int>(month / 3);
+    date.tm_mday = std::stoi(anchor[3]);
+    date.tm_hour = 12;
+    date.tm_isdst = -1;
+    const auto expected = date.tm_mday;
+    char start[11], end[11];
+    if (std::mktime(&date) == -1 || date.tm_mday != expected ||
+        !std::strftime(start, sizeof start, "%Y-%m-%d", &date)) return {};
+    date.tm_mday += nights;
+    date.tm_isdst = -1;
+    if (std::mktime(&date) == -1 || date.tm_year > 199 ||
+        !std::strftime(end, sizeof end, "%Y-%m-%d", &date)) return {};
+    return std::string(start) + " " + end;
+}
+
 // A stay-length match alone can include cheaper departures outside the
 // traveler's window. Only reduce a complete, unambiguous comparison. Use the
 // worker's ordered week so month boundaries don't require guessing the year.
@@ -872,17 +947,8 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
         !grid.contains("lowest_first") || !grid.at("lowest_first").is_array() ||
         !grid.contains("visible_pairs") || grid.at("visible_pairs") != grid.at("lowest_first").size()) return;
     const auto text = detail::lowerAscii(request);
-    static const std::string month = R"((jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))";
-    static const std::string day = R"(([1-9]|[12]\d|3[01])(?:st|nd|rd|th)?\b)";
-    // Dictation often supplies ordinals and omits a repeated month. "To"
-    // could indicate the return date, so only accept an explicit through range.
-    static const std::regex window(std::string(R"(\b(?:leave|leaving|depart|departing|fly out) )") +
-        "(?:(one|two|three|[123]) days? either side of " + month + " " + day +
-        "|" + month + " " + day + " through (?:" + month + " )?" + day + ")");
-    static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
     std::smatch match;
-    if (!std::regex_search(text, match, window) || std::regex_search(text, conflict) ||
-        std::regex_search(match.suffix().str(), window)) return;
+    if (!departureWindow(text, match)) return;
     const auto& days = grid.at("departures");
     for (const auto& d : days)
         if (!d.is_string() || std::count(days.begin(), days.end(), d) != 1) return;
@@ -914,7 +980,19 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
         it->second = true;
         rows.push_back(row);
     }
-    if (rows.size() != wanted.size()) return;
+    if (rows.size() != wanted.size()) {
+        // A shifted departure week can still have the wrong return week.
+        // Preserve all evidence, but explicitly identify gaps in the stay.
+        json missing = json::array();
+        for (int i = first; i <= last; ++i)
+            if (!wanted.at(days[i].get<std::string>())) missing.push_back(days[i]);
+        grid["unpriced_requested_departures"] = std::move(missing);
+        grid["comparison"] = "Incomplete departure window. Check the return headings too. "
+                             "If permitted, use the grid arrows to reveal missing pairs. "
+                             "Otherwise report the missing dates and only the lowest verified fare. "
+                             "The overall cheapest trip is unknown.";
+        return;
+    }
     grid["visible_pairs"] = rows.size();
     grid["lowest_first"] = std::move(rows);
     grid["comparison"] = "These fares match both the requested departure window and stay length. Use only these rows.";
