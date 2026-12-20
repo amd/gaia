@@ -888,12 +888,12 @@ void GaiaAgent::registerTools() {
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
                           "listed for a returned control. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, calculate (Calculator only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, drag (listed Paint canvas only), calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
             {"control", ToolParamType::STRING, false, "Exact address with label and reference returned by controls"},
-            {"value", ToolParamType::STRING, false, "Text for type"}};
+            {"value", ToolParamType::STRING, false, "Text for type. For drag use canvas percentages like 25,25 75,75"}};
         app.policy = ToolPolicy::CONFIRM;
         app.atomic = true;
         app.usesWorkingFolder = false;
@@ -983,7 +983,7 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
-            static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus", "click"};
+            static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus", "click", "drag"};
             if (!actions.count(op) || args.value("control", "").empty())
                 throw std::invalid_argument("Use a listed operation and the full control reference.");
             // An app address alone is not evidence of a control. Validate before
@@ -1000,6 +1000,11 @@ void GaiaAgent::registerTools() {
             }
             if (!observed)
                 throw std::invalid_argument("Inspect this app with controls first. Use a control from this turn.");
+            if (op == "drag") {
+                static const std::regex points(R"([0-9]{1,2},[0-9]{1,2} [0-9]{1,2},[0-9]{1,2})");
+                if (!std::regex_match(args.value("value", ""), points))
+                    throw std::invalid_argument("Drag needs two canvas percentage pairs, e.g. 25,25 75,75.");
+            }
             if (op == "type" && args.value("value", "").empty())
                 throw std::invalid_argument("Type requires nonempty text in value.");
             return args;
@@ -2963,7 +2968,10 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex paintTool(
         R"(^(?:please +)?(?:(?:open|launch|start) +(?:microsoft +)?paint(?:,? +(?:and |then )?)|in +(?:microsoft +)?paint,? +)?(?:select|choose|click|pick) +.{1,80}\b(?:shape|tool|brush|pencil|eraser|with the mouse|using the mouse)\b)");
     static const std::regex paintApp(R"(\b(?:in|on|open|launch|start) +(?:microsoft +)?paint\b)");
-    const bool drawingTool = std::regex_search(text, paintApp) && std::regex_search(text, paintTool);
+    static const std::regex paintShape(
+        R"(^(?:please +)?(?:in +(?:microsoft +)?paint,? +)?(?:draw|drag|make) +.{0,48}\b(?:rectangle|oval)\b)");
+    const bool drawingTool = std::regex_search(text, paintApp) &&
+        (std::regex_search(text, paintTool) || std::regex_search(text, paintShape));
     return (image || section || pointer || media || drawingTool || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
