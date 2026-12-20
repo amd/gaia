@@ -7212,6 +7212,41 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpokenSettingsNavigationRetainsOnlyTheNamedSection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "spoken-nav"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int n = 0;
+    for (const auto& [prompt, label] : std::vector<std::pair<std::string, std::string>>{
+            {"In Windows settings, click Accessibility with the mouse and tell me when it's selected", "Accessibility"},
+            {"Click on Time and Language in Settings.", "Time & language"},
+            {"In Settings go to Privacy and Security", "Privacy & security"},
+            {"Please click on Bluetooth and devices in Windows Settings with the mouse.", "Bluetooth & devices"},
+            {"Go to System in Settings.", "System"},
+            {"Select the Apps section in Windows Settings", "Apps"},
+            {"In Windows Settings, click Accessibility and change the text size", ""},
+            {"In Settings, don't click Accessibility.", ""},
+            {"In Settings, click Apps and then System", ""}}) {
+        mock().pushResponse(answerReply("I could not verify that."));
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("spoken-nav-" + std::to_string(++n), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (label.empty()) {
+            for (const auto& tool : tools) {
+                const auto& fn = tool.at("function");
+                if (fn.at("name") != "pc_app") continue;
+                const auto& props = fn.at("parameters").at("properties");
+                if (props.contains("app")) EXPECT_FALSE(props.at("app").contains("enum")) << prompt;
+            }
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << prompt;
+        const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual label " + label})) << prompt;
+        EXPECT_EQ(props.at("app").at("enum"), json::array({"Settings", "app:systemsettings"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupPhysicalLabelClickDoesNotOfferLaunch) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "visual"}, {"model", "Qwen4-35B-A3B-GGUF"}};

@@ -844,8 +844,37 @@ CalculatorResume calculatorResume(const std::string& text, const std::vector<Mes
 
 // A routing hint for loading the desktop guide and checking stale answers.
 // Never use this heuristic to grant or restrict operations.
+// Spoken English often expands "&" and omits punctuation. Only normalize
+// known sidebar labels in a single navigation request, never a setting value.
+std::string settingsNavigationLabel(const std::string& request) {
+    if (request.empty() || request.size() > 180) return {};
+    const auto text = detail::lowerAscii(detail::trim(request));
+    if (text.find("settings") == std::string::npos) return {};
+    static const std::regex app(R"(\bin (?:the )?(?:windows )?settings(?: app)?\b)");
+    std::smatch where;
+    if (!std::regex_search(text, where, app)) return {};
+    auto task = detail::trim(where.prefix().str());
+    const auto rest = detail::trim(where.suffix().str());
+    if (!task.empty() && !rest.empty() && rest.find_first_of(",.!?") != 0) task += ' ';
+    task += rest;
+    if (where.position() == 0 && !task.empty() && task.front() == ',') task = detail::trim(task.substr(1));
+    static const std::regex action(
+        R"(^(?:please |can you |could you )?(?:click(?: on)?|select|choose|go to|switch to) (?:the )?([a-z &-]{1,40}?)(?: tab| section| category| label)?(?: (?:with|using) (?:the |your )?mouse)?(?:,? and tell me (?:when|if) (?:it's|it’s|it is|it) (?:selected|open|opened))?[.?!]?$)");
+    std::smatch match;
+    if (!std::regex_match(task, match, action)) return {};
+    auto label = detail::trim(match[1].str());
+    if (const auto pos = label.find(" and "); pos != std::string::npos)
+        label.replace(pos, 5, " & ");
+    for (const auto* section : {"System", "Bluetooth & devices", "Network & internet", "Personalization",
+                                "Apps", "Accounts", "Time & language", "Gaming", "Accessibility",
+                                "Privacy & security", "Windows Update"})
+        if (label == detail::lowerAscii(section)) return section;
+    return {};
+}
+
 // One named image target. Leave mixed instructions and workflows unrestricted.
 std::string screenshotClickLabel(const std::string& request) {
+    if (auto label = settingsNavigationLabel(request); !label.empty()) return label;
     if (request.size() > 180) return {};
     const auto text = detail::trim(request);
     if (!namedWindowImage(detail::lowerAscii(text))) return {};
@@ -1043,6 +1072,12 @@ void GaiaAgent::registerTools() {
             const std::string op = args.at("operation");
             if (desktopLookup_ && !options_.scheduledDesktop) {
                 if (const auto label = screenshotClickLabel(turnRequest()); !label.empty()) {
+                    if (!settingsNavigationLabel(turnRequest()).empty()) {
+                        const auto app = detail::lowerAscii(args.value("app", ""));
+                        if (app != "settings" && app != "windows settings" && app != "app:systemsettings" &&
+                            app != "systemsettings")
+                            throw std::invalid_argument("Use Settings for this navigation request.");
+                    }
                     if (op != "click" && (op != "controls" ||
                         detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label)))
                         throw std::invalid_argument("Use controls with the exact visual label before clicking.");
@@ -1284,6 +1319,7 @@ void GaiaAgent::registerTools() {
                 // boundary. A model-supplied flag must never override this turn.
                 if (args.at("operation") == "click")
                     params["_image_request"] = desktopImageRequest(detail::lowerAscii(turnRequest())) ||
+                                               !screenshotClickLabel(turnRequest()).empty() ||
                                                !pointerMenuLabel(turnRequest()).empty();
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
@@ -3242,7 +3278,8 @@ bool desktopImageRequest(const std::string& text) {
 bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
-        desktopInventoryHint(request) || settingsAppRequest(request) || !wheelDirection(request).empty()) return true;
+        desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
+        !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
@@ -3345,6 +3382,8 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"query", {{"type", "string"}, {"enum", {"visual label " + label}},
                            {"description", "Required only for controls."}}},
                 {"control", {{"type", "string"}, {"description", "For click only. Full reference with brackets."}}}};
+            if (!settingsNavigationLabel(turnRequest()).empty())
+                params["properties"]["app"]["enum"] = {"Settings", "app:systemsettings"};
             params["required"] = {"operation", "app"};
         }
         return schemas;
