@@ -57,7 +57,10 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     } else {
         args = Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
     }
-    if (args.operation === 'open' && args.query === 'Google Flights') return 'activity.flightOpen';
+    // Native calls can name the app directly. Keep the dock and saved
+    // transcript consistent with the query form after gaiacpp normalizes it.
+    if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights')
+        return 'activity.flightOpen';
     if (!args.app && args.operation === 'controls' && step.desktopObservation === 'pending')
         return 'activity.flightPending';
     if (args.app !== 'app:managedchrome' && args.app !== 'Managed Chrome') return;

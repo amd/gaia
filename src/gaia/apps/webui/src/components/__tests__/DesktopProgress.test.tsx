@@ -39,7 +39,16 @@ it('names a single completed calendar read in the transcript', () => {
     expect(screen.getByText('Checked the date grid')).toBeTruthy();
     expect(screen.queryByText('Inspected controls')).toBeNull();
     rerender(<AgentActivity isActive={false} steps={[{ ...read, desktopObservation: 'pending' }]} />);
-    expect(screen.getByText('Calendar prices still loading')).toBeTruthy();
+    expect(screen.getByText('Calendar prices did not load')).toBeTruthy();
+    const opened = { ...read, id: 10, detail: 'operation: open\nquery: Google Flights', desktopObservation: 'search' as const };
+    rerender(<AgentActivity isActive={false} steps={[opened, { ...read, desktopObservation: 'pending' }]} />);
+    const pending = screen.getByText('Calendar prices did not load').closest('button');
+    expect(pending?.querySelector('.flow-steps-pending')).toBeTruthy();
+    expect(pending?.querySelector('.flow-steps-done')).toBeNull();
+    rerender(<AgentActivity isActive={false} steps={[
+        opened, { ...read, desktopObservation: 'pending' }, { ...read, id: 8, desktopObservation: 'prices' },
+    ]} />);
+    expect(screen.getByText('Checked the date grid').closest('button')?.querySelector('.flow-steps-pending')).toBeNull();
     rerender(<AgentActivity isActive={false} steps={[{ ...read, success: false }]} />);
     expect(screen.queryByText('Checked the date grid')).toBeNull();
 });
@@ -58,7 +67,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         expect(stepsSummary([lookup('Cheapest'), { ...select, success: false }])).not.toBe('Checked flights');
     }
     expect(stepsSummary([{ ...lookup('Scroll'), detail: 'operation: controls\nquery: Scroll',
-        desktopObservation: 'pending' }])).toBe('Calendar prices still loading');
+        desktopObservation: 'pending' }])).toBe('Calendar prices did not load');
     for (const direction of ['right', 'left', 'up', 'down']) {
         const label = 'Scroll ' + direction;
         expect(stepsSummary(consolidateSteps([lookup(label), click(label)], false))).toBe('Checked the date grid');
@@ -102,7 +111,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     expect(stepsSummary([click('Departure previous day arrow')])).toBe('Changed departure date');
     expect(stepsSummary([{ ...compared, success: false }])).not.toBe('Compared round-trip fares');
     expect(stepsSummary([...reopen.slice(0, -1), { ...click('Date grid'), desktopObservation: 'pending' }]))
-        .toBe('Calendar prices still loading');
+        .toBe('Calendar prices did not load');
     expect(stepsSummary(consolidateSteps([lookup('Close'), lookup('Cancel'), click('Cancel')], false)))
         .toBe('Closed the date grid');
     expect(stepsSummary([lookup('Jan 42')])).toBe('Inspected controls');
@@ -204,9 +213,19 @@ it('distinguishes live flight work and waiting from completed price comparisons'
         const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true, data } as StreamEvent);
         const row = { ...live, detail, ...updates };
         expect(desktopProgress([row], false)?.label).toBe('Waiting for prices');
-        expect(stepsSummary([row])).toBe('Calendar prices still loading');
+        expect(stepsSummary([row])).toBe('Calendar prices did not load');
         expect(desktopProgress([row], true)?.label).toBe('Waiting for your permission');
     }
+});
+
+it('keeps the calendar outcome when a native call names Google Flights via app', () => {
+    const open = { ...reads[0], detail: 'app: Google Flights\noperation: open\nvalue: SEA to LAS 2027-02-06 2027-02-11' };
+    const grid = { ...reads[1], desktopObservation: 'pending' as const,
+        detail: 'app: app:managedchrome\ncontrol: Date grid [123456789abc]\noperation: click' };
+    expect(desktopProgress([{ ...open, active: true }], false)?.label).toBe('Opening Google Flights');
+    expect(transcriptSummary([open, grid])).toBe('Calendar prices did not load');
+    expect(transcriptSummary([{ ...open, detail: open.detail + '\nquery: Calendar' }, grid]))
+        .not.toBe('Calendar prices did not load');
 });
 
 it('summarizes the fallback date change from saved steps without implying a verified price', () => {

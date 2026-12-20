@@ -1566,6 +1566,15 @@ function SummaryMark({ rows, stopped }: { rows: ActivityRow[]; stopped: boolean 
     if (allCallsFailed(rows)) return <AlertCircle size={13} className="flow-tool-icon is-error" />;
     if (rows.some(declinedCall)) return <Ban size={13} className="flow-steps-done" />;
     if (stopped) return <CircleStop size={13} className="flow-steps-done" />;
+    // A successful inspection can still leave the user's question unanswered.
+    // Use a static mark once the turn ends, never a running spinner.
+    for (let i = rows.length - 1; i >= 0; i--) {
+        const row = rows[i];
+        if (row.type === 'thinking' || (row.tool === 'search_tools' && row.success)) continue;
+        if (row.tool === 'pc_app' && row.desktopObservation === 'pending')
+            return <Hourglass size={13} className="flow-steps-pending" aria-hidden="true" />;
+        break;
+    }
     return <CheckCircle2 size={13} className="flow-steps-done" />;
 }
 

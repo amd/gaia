@@ -364,7 +364,8 @@
 .flow-tool-icon.is-error {
     color: color-mix(in srgb, var(--danger) 70%, var(--text-muted));
 }
-/* A folded line's mark when its steps went as they should. */
+/* Keep settled status marks aligned with the action label. */
+.flow-steps-pending,
 .flow-steps-done {
     flex-shrink: 0;
     color: var(--text-muted);

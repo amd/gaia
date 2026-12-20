@@ -1187,7 +1187,7 @@ export const enMessages = {
     'activity.flightViewEarlierReturns': 'Checking earlier returns',
     'activity.flightReading': 'Reading the date grid',
     'activity.flightWaiting': 'Waiting for prices',
-    'activity.flightPending': 'Calendar prices still loading',
+    'activity.flightPending': 'Calendar prices did not load',
     'activity.flightEarlierDeparture': 'Moving departure earlier',
     'activity.flightLaterDeparture': 'Moving departure later',
     'activity.flightEarlierReturn': 'Moving return earlier',
