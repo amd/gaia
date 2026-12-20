@@ -11,6 +11,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from gaia.agents.tools.skill_library_tools import SkillLibraryToolsMixin
+from gaia.connectors.activations import FLAGSHIP_AGENT_ID
+from gaia.connectors.context import _agent_context
 from gaia.native_service import run_service, serve_requests
 from gaia.security import PathValidator
 from gaia.skills.manager import SkillManager
@@ -66,6 +68,38 @@ def _copy_installed_tool(params, target):
             "Skill files changed. Reinstall or promote the skill again."
         )
 
+    # The loader looks beside the skill for its installed tier. Carry that
+    # record with the verified bytes so a temporary folder cannot lose it.
+    snapshot = SkillLock.load(target.parent)
+    snapshot.record(entry)
+    snapshot.save()
+
+
+def _check_connectors(permissions, name):
+    from gaia.connectors.activations import is_agent_active
+    from gaia.connectors.grants import check_agent_grant
+    from gaia.skills.permissions import NETWORK_CONNECTOR_ID, connector_requirements
+
+    for requirement in connector_requirements(permissions, skill_name=name):
+        connector = requirement.connector_id
+        if connector == NETWORK_CONNECTOR_ID:
+            # Ordinary web access has no account. The online switch, explicit
+            # call approval and installed tier still apply.
+            continue
+        if requirement.required_scopes:
+            if not check_agent_grant(
+                connector, FLAGSHIP_AGENT_ID, list(requirement.required_scopes)
+            ):
+                raise PermissionError(
+                    f"Skill {name} requires a grant for {connector} with scopes {', '.join(requirement.required_scopes)}"
+                )
+        elif not is_agent_active(connector, FLAGSHIP_AGENT_ID):
+            # mcp:connect requires an activation. An empty scope list would
+            # pass a grant check even when this agent has no grants at all.
+            raise PermissionError(
+                f"Activate {connector} for {FLAGSHIP_AGENT_ID} before using {name}"
+            )
+
 
 def _copy_starter(bundle, target):
     # Only the native host supplies starter bytes, outside the model arguments.
@@ -85,7 +119,6 @@ def _run_skill_tool(params):
     from gaia.skills.format import parse_skill_file
     from gaia.skills.loader import register_skill_tools, unregister_skill_tools
     from gaia.skills.manager import ROOT_AGENT_BUNDLED, ROOT_USER
-    from gaia.skills.permissions import connector_requirements
 
     if not params["online"]:
         raise PermissionError(
@@ -116,10 +149,7 @@ def _run_skill_tool(params):
         if checked.name != name or args["tool"] not in checked.tool_names:
             raise PermissionError("Skill declaration changed before execution")
         permissions = checked.parsed_permissions()
-        if connector_requirements(permissions, skill_name=checked.name):
-            raise PermissionError(
-                "Skill needs a connected account unavailable in this tool service"
-            )
+        _check_connectors(permissions, checked.name)
         resolve_binary_policies(permissions, skill_name=checked.name)
         host = SimpleNamespace(
             path_validator=PathValidator(
@@ -139,7 +169,8 @@ def _run_skill_tool(params):
             # Materialize before replying so invalid tool results become RPC errors.
             json.dumps(result, allow_nan=False)
             failed = isinstance(result, dict) and (
-                result.get("ok") is False
+                bool(result.get("error"))
+                or result.get("ok") is False
                 or result.get("success") is False
                 or result.get("status") in ("error", "denied")
             )
@@ -166,7 +197,9 @@ class SkillService(SkillLibraryToolsMixin):
 
     def dispatch(self, method, params):
         if method == "run_skill_tool":
-            return _run_skill_tool(params)
+            # Bind before importing any package code, including decorators.
+            with _agent_context(FLAGSHIP_AGENT_ID):
+                return _run_skill_tool(params)
         if method not in _OPERATIONS:
             raise ValueError("Unsupported skill package operation")
         args = params["args"]

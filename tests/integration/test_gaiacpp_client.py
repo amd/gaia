@@ -529,6 +529,8 @@ description: Test installed tool execution.
 version: 1.0.0
 metadata:
   gaia:
+    permissions:
+      - network:read
     tools:
       - name: lookup
         description: Read one sample record.
@@ -542,6 +544,9 @@ Invoke lookup.
         """from gaia.agents.base.tools import tool
 @tool
 def lookup():
+    from gaia.connectors.context import current_agent_id
+    if current_agent_id() != "installed:gaia":
+        raise RuntimeError("missing flagship identity")
     return {"ok":True, "data":{"kind":"media","record":"ledgerrecord983"}}
 """,
         encoding="utf8",

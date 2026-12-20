@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Native package helper delegates only audited operations."""
 
+import base64
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -157,3 +158,107 @@ def test_skill_tool_refuses_before_import(packages, installed_tool, refusal, tmp
     with pytest.raises((PermissionError, ValueError)):
         packages.dispatch("run_skill_tool", installed_tool)
     assert not Path("imported").exists()
+
+
+def _declare(installed_tool, permission):
+    from gaia.skills.drift import relock
+
+    manifest = Path(installed_tool["directory"]) / "SKILL.md"
+    manifest.write_text(
+        manifest.read_text().replace(
+            "    tools:", f"    permissions:\n      - {permission}\n    tools:"
+        )
+    )
+    relock(manifest.parent.parent)
+
+
+def test_mcp_skill_requires_flagship_activation_even_with_empty_scopes(
+    packages, installed_tool
+):
+    from gaia.connectors.activations import activate_agent, deactivate_agent
+    from gaia.connectors.context import current_agent_id
+
+    _declare(installed_tool, "mcp:connect:mcp-tavily")
+    activate_agent("mcp-tavily", "installed:other")
+    with pytest.raises(PermissionError, match="Activate mcp-tavily"):
+        packages.dispatch("run_skill_tool", installed_tool)
+    assert current_agent_id() is None
+    assert not Path("imported").exists()
+    activate_agent("mcp-tavily", "installed:gaia")
+    assert packages.dispatch("run_skill_tool", installed_tool)["status"] == "success"
+    assert current_agent_id() is None
+    deactivate_agent("mcp-tavily", "installed:gaia")
+    with pytest.raises(PermissionError, match="Activate mcp-tavily"):
+        packages.dispatch("run_skill_tool", installed_tool)
+
+
+def test_named_connector_checks_agent_and_scopes_before_import(
+    packages, installed_tool, monkeypatch
+):
+    from gaia.connectors import grants
+
+    _declare(installed_tool, "network:read:google")
+    with pytest.raises(PermissionError, match="grant for google"):
+        packages.dispatch("run_skill_tool", installed_tool)
+    assert not Path("imported").exists()
+    monkeypatch.setattr(
+        grants,
+        "check_agent_grant",
+        lambda connector, agent, scopes: (connector, agent, scopes)
+        == ("google", "installed:gaia", ["read"]),
+    )
+    assert packages.dispatch("run_skill_tool", installed_tool)["status"] == "success"
+
+
+def test_private_copy_retains_installed_tier(packages, installed_tool):
+    from gaia.skills.lock import SOURCE_HUB, SkillLock
+    from gaia.skills.permissions import SkillPermissionError
+
+    _declare(installed_tool, "network:write:example.org")
+    lock = SkillLock.load(Path(installed_tool["directory"]).parent)
+    entry = lock.get("test-ledger")
+    entry.source = SOURCE_HUB
+    entry.installed_tier = "experimental"
+    lock.save()
+    with pytest.raises(SkillPermissionError, match="experimental"):
+        packages.dispatch("run_skill_tool", installed_tool)
+    assert not Path("imported").exists()
+
+
+def test_rss_digest_uses_network_declaration_without_an_account(
+    packages, tmp_path, monkeypatch
+):
+    from gaia.web import client
+
+    source = Path(__file__).resolve().parents[2] / "hub" / "skills" / "rss-digest"
+    work = tmp_path / "work"
+    params = {
+        "args": {
+            "skill": "rss-digest",
+            "tool": "fetch_rss",
+            "arguments": {"url": "https://example.org/feed"},
+        },
+        "starter": {
+            name: base64.b64encode((source / name).read_bytes()).decode()
+            for name in ("SKILL.md", "tools.py")
+        },
+        "online": True,
+        "cwd": str(work),
+        "roots": [str(work)],
+    }
+    response = SimpleNamespace(
+        content=b"<rss><channel><title>Local</title><item><title>First</title></item></channel></rss>",
+        raise_for_status=lambda: None,
+    )
+    monkeypatch.setattr(
+        client,
+        "WebClient",
+        lambda: SimpleNamespace(get=lambda url: response, close=lambda: None),
+    )
+    reply = packages.dispatch("run_skill_tool", params)
+    assert reply["status"] == "success", reply
+    assert reply["result"]["entries"][0]["title"] == "First"
+    params["args"]["arguments"]["max_entries"] = 0
+    invalid = packages.dispatch("run_skill_tool", params)
+    assert invalid["status"] == "error"
+    assert "max_entries" in invalid["error"]

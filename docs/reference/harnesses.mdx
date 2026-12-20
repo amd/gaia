@@ -171,9 +171,14 @@ cloud chat model.
 For built-in skills the executable supplies the original bytes. For installed
 skills, GAIA checks the skill lock and imports a private copy whose contents
 match the recorded digest. Captured code needs `gaia skill promote` after
-review. GAIA refuses changed packages, imported project skills and tools that
-require a connector the helper cannot provide. Closing the skill removes
-access to its tools. Unattended runs cannot call them.
+review. GAIA refuses changed packages and imported project skills. Closing
+the skill removes access to its tools. Unattended runs cannot call them.
+
+A web skill such as RSS Digest can declare `network:read` without a connected
+account. A named connector needs the declared scopes granted to
+`installed:gaia`. An MCP connector needs activation for that same agent.
+GAIA checks these permissions before importing skill code. Approving a tool
+call does not grant new account scopes or activate an MCP server.
 
 The model can call `skill_status` to see the estimated prompt cost of pinned
 skills and the catalog. Skills opened in chat appear separately because
