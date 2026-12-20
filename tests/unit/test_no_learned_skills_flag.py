@@ -79,7 +79,7 @@ def _run_chat(**overrides):
     """
     kwargs = {
         "model": "stub-model",
-        "device": "cpu",
+        "device": "gpu",
         "base_url": "http://stub.invalid/api/v1",
         "no_lemonade_check": True,
         "list_tools": True,

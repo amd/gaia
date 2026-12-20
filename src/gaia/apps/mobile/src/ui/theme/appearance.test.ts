@@ -32,7 +32,7 @@ describe('appearance to theme', () => {
 
         reset();
         s = useAppearance.getState();
-        expect({ scheme: s.scheme, palette: s.palette, custom: s.custom, showResources: s.showResources }).toEqual(DEFAULT_APPEARANCE);
+        expect({ scheme: s.scheme, palette: s.palette, custom: s.custom }).toEqual(DEFAULT_APPEARANCE);
         expect(resolveScheme(s.scheme, 'light')).toBe('light');
     });
 
@@ -45,6 +45,10 @@ describe('appearance to theme', () => {
     });
 
     it('ignores saved values it does not recognize', () => {
-        expect(parseStored({ scheme: 'sepia', palette: 'nope', custom: { accent: 'red', base: '#112233' }, showResources: 'yes' })).toEqual({});
+        expect(parseStored({ scheme: 'sepia', palette: 'nope', custom: { accent: 'red', base: '#112233' } })).toEqual({});
+    });
+
+    it('loads settings saved with the removed resource-usage switch', () => {
+        expect(parseStored({ scheme: 'dark', palette: 'marble', showResources: false })).toEqual({ scheme: 'dark', palette: 'marble' });
     });
 });

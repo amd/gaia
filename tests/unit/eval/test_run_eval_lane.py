@@ -311,6 +311,49 @@ def test_the_harness_is_written_beside_the_agent_model(tmp_path):
     }
 
 
+def test_provider_fault_proxy_requires_the_lemonade_url():
+    env = {}
+    with pytest.raises(SystemExit, match="LEMONADE_BASE_URL"):
+        run_eval_lane.start_provider_fault_proxy(env)
+    # No guessed upstream is written into the lane environment.
+    assert "LEMONADE_BASE_URL" not in env
+    assert "GAIA_PROVIDER_FAULT_URL" not in env
+
+
+def test_provider_fault_proxy_rejects_a_blank_lemonade_url():
+    with pytest.raises(SystemExit, match="LEMONADE_BASE_URL"):
+        run_eval_lane.start_provider_fault_proxy({"LEMONADE_BASE_URL": "  "})
+
+
+def test_provider_fault_proxy_uses_the_named_upstream(monkeypatch):
+    started = {}
+
+    class FakeProxy:
+        url = "http://127.0.0.1:9999"
+        upstream_origin = "http://127.0.0.1:13305"
+
+        def __init__(self, upstream):
+            started["upstream"] = upstream
+
+        def start(self):
+            pass
+
+    fake_module = type(
+        "FakeModule",
+        (),
+        {
+            "ProviderFaultProxy": FakeProxy,
+            "PROVIDER_FAULT_URL_ENV": "GAIA_PROVIDER_FAULT_URL",
+        },
+    )
+    monkeypatch.setattr(run_eval_lane, "_load_provider_fault", lambda: fake_module)
+    env = {"LEMONADE_BASE_URL": "http://127.0.0.1:13305"}
+    proxy = run_eval_lane.start_provider_fault_proxy(env)
+    assert started["upstream"] == "http://127.0.0.1:13305"
+    assert env["LEMONADE_BASE_URL"] == proxy.url
+    assert env["GAIA_PROVIDER_FAULT_URL"] == proxy.url
+
+
 def test_the_eval_runs_the_checked_checkout_not_the_gaia_on_path(tmp_path, monkeypatch):
     # An installed GAIA earlier on PATH has no eval/ and fails every category.
     _home, _kept, fake = _run_one_category(tmp_path, monkeypatch, ["PASS"])

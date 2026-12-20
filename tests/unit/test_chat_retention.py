@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import sys
 import time
@@ -228,3 +229,41 @@ def test_the_delete_button_still_works(client):
     sid = client.post("/api/sessions", json={}).json()["id"]
     assert client.delete(f"/api/sessions/{sid}").json() == {"deleted": True}
     assert client.delete(f"/api/sessions/{sid}").status_code == 404
+
+
+def test_a_locked_database_does_not_end_the_background_sweep(home, monkeypatch, caplog):
+    """The sweep stopped for good, so chats meant to expire were kept."""
+    import sqlite3
+
+    from gaia.ui.routers import retention
+
+    GaiaConfig.save_key("chat_retention_days", 30)
+    db = ChatDatabase(":memory:")
+    old = db.create_session()["id"]
+    _age(db, old, 60)
+    expired, calls = db.expired_sessions, []
+
+    def locked_once(days):
+        calls.append(days)
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return expired(days)
+
+    monkeypatch.setattr(db, "expired_sessions", locked_once)
+    monkeypatch.setattr(retention, "SWEEP_INTERVAL_S", 0.01)
+    app = create_app(db_path=":memory:")
+
+    async def sweep_until_gone():
+        task = asyncio.create_task(retention.sweep_forever(app, db))
+        try:
+            for _ in range(500):
+                if task.done() or db.get_session(old) is None:
+                    break
+                await asyncio.sleep(0.01)
+            assert not task.done(), task.exception()
+        finally:
+            task.cancel()
+
+    asyncio.run(sweep_until_gone())
+    assert db.get_session(old) is None
+    assert "database is locked" in caplog.text

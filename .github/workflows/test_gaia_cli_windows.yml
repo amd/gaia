@@ -71,6 +71,11 @@ on:
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
       - 'tests/integration/test_browser_use_agent_live.py'
+      # What decides whether the model can act on a page it opened.
+      - 'src/gaia/browser/**'
+      - 'src/gaia/agents/tools/browser_use_tools.py'
+      - 'src/gaia/agents/base/tool_loader.py'
+      - 'hub/agents/gaia/python/gaiapy/tool_bundles.py'
       - 'tests/integration/test_telegram_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
@@ -138,6 +143,11 @@ on:
       - 'tests/integration/test_model_add_live.py'
       - 'tests/integration/test_schedule_live.py'
       - 'tests/integration/test_browser_use_agent_live.py'
+      # What decides whether the model can act on a page it opened.
+      - 'src/gaia/browser/**'
+      - 'src/gaia/agents/tools/browser_use_tools.py'
+      - 'src/gaia/agents/base/tool_loader.py'
+      - 'hub/agents/gaia/python/gaiapy/tool_bundles.py'
       - 'tests/integration/test_telegram_live.py'
       - 'tests/fixtures/gaia/media/**'
       - 'tests/test_lemonade_client.py'
@@ -146,8 +156,10 @@ on:
 
 # Cancel in-progress runs when a new run is triggered
 concurrency:
+  # Queued runs wait for their turn instead of being cancelled by a newer
+  # push to the same ref, while different refs keep separate groups.
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read

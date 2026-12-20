@@ -234,7 +234,8 @@
         "enum": [
           "model",
           "auto",
-          "always"
+          "always",
+          "user"
         ],
         "title": "How",
         "type": "string"
@@ -254,6 +255,11 @@
   "AddProviderRequest": {
     "description": "An OpenAI-compatible provider to add: its name, API address and key.",
     "properties": {
+      "allow_server_change": {
+        "default": false,
+        "title": "Allow Server Change",
+        "type": "boolean"
+      },
       "api_key": {
         "title": "Api Key",
         "type": "string"
@@ -657,6 +663,21 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoApproved": {
+        "anyOf": [
+          {
+            "enum": [
+              "full_access",
+              "accept_edits"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autoapproved"
+      },
       "autoDeclined": {
         "anyOf": [
           {
@@ -825,6 +846,17 @@
         ],
         "title": "Mcptool"
       },
+      "modelTitle": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modeltitle"
+      },
       "narration": {
         "anyOf": [
           {
@@ -979,6 +1011,25 @@
           }
         ],
         "title": "Skipped"
+      },
+      "stageStatuses": {
+        "anyOf": [
+          {
+            "items": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Stagestatuses"
       },
       "success": {
         "anyOf": [
@@ -2257,6 +2308,11 @@
   "ConnectRequest": {
     "description": "Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.",
     "properties": {
+      "allow_server_change": {
+        "default": false,
+        "title": "Allow Server Change",
+        "type": "boolean"
+      },
       "api_key": {
         "anyOf": [
           {
@@ -6886,6 +6942,7 @@
       },
       "phase": {
         "enum": [
+          "starting",
           "reading",
           "embedding"
         ],
@@ -7839,6 +7896,11 @@
         ],
         "title": "Device"
       },
+      "experimental": {
+        "default": false,
+        "title": "Experimental",
+        "type": "boolean"
+      },
       "model_type": {
         "anyOf": [
           {
@@ -8629,62 +8691,6 @@
     "title": "LogSourcesResponse",
     "type": "object"
   },
-  "MCPServerInfo": {
-    "properties": {
-      "args": {
-        "items": {
-          "type": "string"
-        },
-        "title": "Args",
-        "type": "array"
-      },
-      "command": {
-        "title": "Command",
-        "type": "string"
-      },
-      "enabled": {
-        "title": "Enabled",
-        "type": "boolean"
-      },
-      "env": {
-        "additionalProperties": {
-          "type": "string"
-        },
-        "title": "Env",
-        "type": "object"
-      },
-      "name": {
-        "title": "Name",
-        "type": "string"
-      }
-    },
-    "required": [
-      "name",
-      "command",
-      "args",
-      "env",
-      "enabled"
-    ],
-    "title": "MCPServerInfo",
-    "type": "object"
-  },
-  "MCPServerList": {
-    "additionalProperties": true,
-    "properties": {
-      "servers": {
-        "items": {
-          "$ref": "#/components/schemas/MCPServerInfo"
-        },
-        "title": "Servers",
-        "type": "array"
-      }
-    },
-    "required": [
-      "servers"
-    ],
-    "title": "MCPServerList",
-    "type": "object"
-  },
   "MCPServerStatus": {
     "properties": {
       "connected": {
@@ -8719,29 +8725,6 @@
     "title": "MCPServerStatus",
     "type": "object"
   },
-  "MCPServerTools": {
-    "additionalProperties": true,
-    "description": "The tools an MCP server offers.",
-    "properties": {
-      "name": {
-        "title": "Name",
-        "type": "string"
-      },
-      "tools": {
-        "items": {
-          "$ref": "#/components/schemas/MCPToolInfo"
-        },
-        "title": "Tools",
-        "type": "array"
-      }
-    },
-    "required": [
-      "name",
-      "tools"
-    ],
-    "title": "MCPServerTools",
-    "type": "object"
-  },
   "MCPStatusResponse": {
     "additionalProperties": true,
     "description": "Result of ``GET /api/mcp/status``.",
@@ -8758,25 +8741,6 @@
       "servers"
     ],
     "title": "MCPStatusResponse",
-    "type": "object"
-  },
-  "MCPToolInfo": {
-    "additionalProperties": true,
-    "properties": {
-      "description": {
-        "title": "Description",
-        "type": "string"
-      },
-      "name": {
-        "title": "Name",
-        "type": "string"
-      }
-    },
-    "required": [
-      "name",
-      "description"
-    ],
-    "title": "MCPToolInfo",
     "type": "object"
   },
   "MarkdownExportResponse": {
@@ -20084,6 +20048,17 @@
           }
         ],
         "title": "Error"
+      },
+      "error_cause": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Cause"
       },
       "model": {
         "anyOf": [

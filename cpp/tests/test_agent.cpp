@@ -5,6 +5,7 @@
 
 #include <limits>
 #include <gaia/agent.h>
+#include <gaia/process.h>
 
 #include <atomic>
 #include <chrono>
@@ -439,6 +440,68 @@ TEST(AgentTest, FollowupQueuedDuringToolStepInjectedBeforeNextLlmCall) {
     EXPECT_FALSE(agent.queueFollowup("after turn"));
 }
 
+namespace {
+class OutputConsole : public SilentConsole {
+public:
+    void printToolOutput(const std::vector<std::string>& lines) override {
+        std::lock_guard<std::mutex> lock(mu_);
+        calls_.push_back(lines);
+    }
+    std::vector<std::vector<std::string>> calls() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return calls_;
+    }
+
+private:
+    mutable std::mutex mu_;
+    std::vector<std::vector<std::string>> calls_;
+};
+
+bool holds(const std::vector<std::string>& lines, const std::string& needle) {
+    for (const auto& line : lines) {
+        if (line.find(needle) != std::string::npos) return true;
+    }
+    return false;
+}
+}  // namespace
+
+TEST(AgentTest, ACommandsOutputReachesTheConsoleWhileItRunsMasked) {
+    bench::MockLlmServer mock;
+    MockAgent agent(mockLoopConfig(mock));
+    auto console = std::make_unique<OutputConsole>();
+    OutputConsole* consolePtr = console.get();
+    agent.setOutputHandler(std::move(console));
+    const std::string token = std::string("ghp_") + "abcdefghijklmnopqrstuvwxyz0123";
+#ifdef _WIN32
+    const std::string command = "cmd /c \"echo step 1& echo token " + token + "& ping -n 3 127.0.0.1 >nul& echo step 2\"";
+#else
+    const std::string command = "echo step 1; echo token " + token + "; sleep 2; echo step 2";
+#endif
+    agent.tools().registerTool("bash_execute", "Runs a command", [&](const json&) -> json {
+        return json{{"stdout", ProcessRunner::run(command, 20000).stdout_output}};
+    });
+    mock.pushResponse(
+        R"({"choices":[{"message":{"content":"{\"thought\":\"run\",\"goal\":\"run\",\"tool\":\"bash_execute\",\"tool_args\":{}}"}}]})");
+    mock.pushResponse(jsonAnswer("Done."));
+
+    const json res = agent.processQuery("run it");
+
+    EXPECT_EQ(res["status"], "success");
+    const auto calls = consolePtr->calls();
+    ASSERT_FALSE(calls.empty());
+    bool midRun = false;
+    bool masked = false;
+    for (const auto& lines : calls) {
+        EXPECT_LE(lines.size(), 5u);
+        EXPECT_FALSE(holds(lines, token)) << "a live line showed the token";
+        if (holds(lines, "step 1") && !holds(lines, "step 2")) midRun = true;
+        // cmd writes each echo on its own, so "step 1" may be shown before this line.
+        if (holds(lines, "token [redacted]")) masked = true;
+    }
+    EXPECT_TRUE(midRun) << "nothing was shown before the command ended";
+    EXPECT_TRUE(masked) << "the token's line was never shown masked";
+}
+
 TEST(AgentTest, FollowupQueuedDuringFinalAnswerTriggersExtraStep) {
     bench::MockLlmServer mock;
     std::promise<void> release;
@@ -519,6 +582,29 @@ TEST(AgentTest, RequestCancelClearsPendingFollowups) {
     EXPECT_EQ(agent.pendingFollowupCount(), 0u);
 }
 
+TEST(AgentTest, AStoppedTurnDoesNotCancelRequestsMadeAfterIt) {
+    bench::MockLlmServer mock;
+    mock.setModelsList(R"({"data":[{"id":"mock-model","downloaded":true}]})");
+    mock.setModelsDelayMs(500);  // longer than the client's 100 ms cancel poll
+    std::promise<void> release;
+    mock.holdNextResponse(release.get_future().share());
+
+    MockAgent agent(mockLoopConfig(mock, 5));
+    std::future<json> fut = std::async(std::launch::async, [&] { return agent.processQuery("work"); });
+    ASSERT_TRUE(testsupport::waitUntil([&] { return mock.requestCount() >= 1; }, "the model to be asked"));
+    agent.requestCancel();
+    EXPECT_TRUE(agent.isCancelled());
+    release.set_value();
+    ASSERT_EQ(fut.get()["status"], "cancelled");
+
+    EXPECT_FALSE(agent.isCancelled()) << "the stop was the turn's";
+    const json models = agent.lemonade().listModels(true);
+    EXPECT_EQ(models["data"][0]["id"], "mock-model");
+
+    agent.requestCancel();  // with no turn running there is nothing to stop
+    EXPECT_NO_THROW(agent.lemonade().listModels(true));
+}
+
 TEST(AgentTest, FollowupRefusedOnFinalAllowedStep) {
     bench::MockLlmServer mock;
     std::promise<void> release;
@@ -588,4 +674,99 @@ TEST(AgentTest, EachModelRequestTakesTheModelGateForItsModel) {
     EXPECT_EQ(res["status"], "success");
     ASSERT_GE(asked.size(), 2u) << "one hold per model request";
     for (const auto& model : asked) EXPECT_EQ(model, "mock-model");
+}
+
+TEST(AgentTest, AutoStagesParsesThinkTagWrappedJson) {
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    const std::string gateContent =
+        "<think>This task needs three distinct steps.</think>\n"
+        R"({"stages": ["Gather prices", "Compare trends", "Give verdict"]})";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "All done."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Look up ETH price and compare its trend to SOL, then give a verdict.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 3u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Gather prices");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Compare trends");
+    EXPECT_EQ(planCalls.front()["items"][2]["content"], "Give verdict");
+}
+
+TEST(AgentTest, AutoStagesParsesProseWrappedJson) {
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    const std::string gateContent =
+        "Sure, here are the stages:\n"
+        R"({"stages": ["Inspect files", "Summarize findings"]})"
+        "\nLet me know if you want changes.";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "Summary ready."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Find where auth tokens are checked in this repo and summarize it.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 2u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Inspect files");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Summarize findings");
+}
+
+TEST(AgentTest, AutoStagesParsesJsonWithTrailingBraces) {
+    bench::MockLlmServer mock;
+    mock.passStageGateToQueue(true);
+    const std::string gateContent =
+        R"({"stages": ["Inspect files", "Summarize findings"]})"
+        "\nFormat was {\"stages\": ...}";
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", gateContent}}}}})}}.dump());
+    mock.pushResponse(json{{"choices", json::array({{{"message", {{"content", "Summary ready."}}}}})}}.dump());
+
+    AgentConfig cfg = mockLoopConfig(mock, 4);
+    cfg.modelId = "Qwen3.5-2B-GGUF";
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    MockAgent agent(cfg);
+
+    std::vector<json> planCalls;
+    agent.tools().registerTool(
+        "update_plan", "Update the task plan",
+        [&](const json& args) -> json {
+            planCalls.push_back(args);
+            return json{{"status", "ok"}};
+        });
+
+    const json res = agent.processQuery("Find where auth tokens are checked in this repo and summarize it.");
+    EXPECT_EQ(res["status"], "success");
+    ASSERT_FALSE(planCalls.empty()) << "autoStages should have emitted update_plan";
+    ASSERT_TRUE(planCalls.front().contains("items") && planCalls.front()["items"].is_array());
+    ASSERT_EQ(planCalls.front()["items"].size(), 2u);
+    EXPECT_EQ(planCalls.front()["items"][0]["content"], "Inspect files");
+    EXPECT_EQ(planCalls.front()["items"][1]["content"], "Summarize findings");
 }

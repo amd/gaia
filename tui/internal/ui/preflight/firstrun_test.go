@@ -365,8 +365,8 @@ func TestAModelThatWillNotLoadIsAFailureTheUserSees(t *testing.T) {
 		Disposition: status.DispositionHalt,
 		Line:        "user.embeddinggemma-300m-GGUF will not load",
 		Detail:      "It is downloaded, but the model server could not start it, so document search and memory will not work. Chat still does.",
-		Remedy: Remedy{Action: "Stop GAIA's model server, then press r — it starts again with current settings.",
-			Command: "gaia lemonade embedded stop", Where: "https://github.com/amd/gaia/issues"},
+		Remedy: Remedy{Action: "Restart GAIA's model server, then press r — it starts again with current settings.",
+			Command: "gaia daemon restart", Where: "https://github.com/amd/gaia/issues"},
 		Raw: "user.embeddinggemma-300m-GGUF: model_load_error",
 	}
 	m, _ := settledOn(t, rep, 100, 24)
@@ -375,7 +375,7 @@ func TestAModelThatWillNotLoadIsAFailureTheUserSees(t *testing.T) {
 	for _, want := range []string{
 		"[!]", "user.embeddinggemma-300m-GGUF will not load",
 		"document search and memory will not work",
-		"gaia lemonade embedded stop",
+		"gaia daemon restart",
 		"Press enter to start without it",
 	} {
 		if !strings.Contains(screen, want) {

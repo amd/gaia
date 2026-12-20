@@ -165,17 +165,19 @@ FINAL_ADVISORY = (
     Check("test_agent_ui_setup_hw.yml", why=_UI_SETUP_HW_WHY),
 )
 
-# Jobs in publish.yml itself that approve-publish requires on a candidate: they
-# build the candidate and smoke-test those artifacts. Listed here so the whole
-# RC gate reads in one place; a test pins it to the workflow. ci-green is not
-# one. Nor is the Windows setup: a candidate ships without it and says so
-# (windows-setup-missing turns the run red).
+# Jobs in publish.yml itself that approve-publish-rc requires before a candidate
+# publishes: they build what it publishes first and smoke-test it. Listed here so
+# the whole RC gate reads in one place; a test pins it to the workflow. ci-green
+# is not one. The installers are not either: they build and test as for a
+# final, and github-release adds them to the published candidate once they pass
+# (a failure turns the run red; the Windows setup's via windows-setup-missing).
 RC_IN_RUN_CRITICAL = (
     "build-pypi",
     "build-npm",
-    "build-desktop-installers",
+    "build-gaiacpp",
     "rc-flagship",
-    "tui-installers-complete",
+    "core-check",
+    "build-tui",
 )
 
 PENDING_STATUSES = {"queued", "in_progress", "waiting", "requested", "pending"}

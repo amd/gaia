@@ -48,8 +48,8 @@ TUI_DOCS = "https://amd-gaia.ai/docs/guides/tui"
 SETTINGS_TABS: Dict[str, str] = {
     "general": "General",
     "setup": "Setup",
-    "mode": "Run mode",
-    "model": "Agent & model",
+    "agent": "Agent",
+    "model": "Model provider",
     "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
@@ -60,6 +60,7 @@ SETTINGS_TABS: Dict[str, str] = {
     "automations": "Automations",
     "memory": "Memory",
     "privacy": "Privacy",
+    "browser": "Browser",
     "notifications": "Notifications",
     "voice": "Read aloud",
     "advanced": "Advanced",
@@ -165,16 +166,19 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.general": _tab("general", "shortcut", "color", "palette", "tray"),
     "settings.setup": _tab("setup", "setup again", "run setup"),
-    "settings.mode": _tab(
-        "mode",
+    "settings.agent": _tab(
+        "agent", "context size", "thinking level", "gaiacpp", "agent program"
+    ),
+    "settings.model": _tab(
+        "model",
+        "model provider",
         "run mode",
         "where gaia runs",
         "switch to cloud",
         "switch to local",
         "local or cloud",
-    ),
-    "settings.model": _tab(
-        "model", "model", "context size", "gaiacpp", "agent program"
+        "gateway",
+        "model",
     ),
     "settings.features": _tab(
         "features", "features", "light mode", "lightweight", "use less memory"
@@ -197,6 +201,9 @@ PLACES: Dict[str, Place] = {
     "settings.devices": _tab("devices", "pair a phone", "paired device", "tablet"),
     "settings.automations": _tab("automations", "automation", "reminder", "alert"),
     "settings.memory": _tab("memory"),
+    "settings.browser": _tab(
+        "browser", "browser logins", "browsing history", "browser settings"
+    ),
     "settings.privacy": _tab("privacy", "privacy", "delete all chats", "undo history"),
     "settings.notifications": _tab(
         "notifications", "notification", "banner", "badge", "keep awake"
@@ -428,7 +435,7 @@ def tab_of(place: str) -> str:
 
 def _tabs_named(text: str) -> Tuple[str, ...]:
     """Settings tabs *text* names as "Settings › Tab", in order."""
-    # Longest first, so "Agent & model" is not read as a tab named "Agent".
+    # Longest first, so a label that starts another is never read as it.
     labels = sorted(SETTINGS_TABS.items(), key=lambda pair: -len(pair[1]))
     found = []
     for mention in _SETTINGS_MENTION.findall(text):

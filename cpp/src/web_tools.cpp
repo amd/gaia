@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <exception>
@@ -33,11 +34,16 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <fcntl.h>
+#include <unistd.h>
 #endif
 
+#include "gaia/file_tools.h"
 #include "gaia/http_client.h"
 #include "gaia/mcp_registry.h"
 #include "gaia/process.h"
+#include "pdf_text.h"
 #include "shell_quote.h"
 #include "settings.h"
 #include "utf8_encode.h"
@@ -78,6 +84,7 @@ std::string resolveLocation(const std::string& origin, const std::string& path,
     if (location.rfind("//", 0) == 0) return origin.substr(0, origin.find("://") + 1) + location;
     if (!location.empty() && location[0] == '/') return origin + location;
     const std::string base = path.substr(0, path.find('?'));
+    if (!location.empty() && location[0] == '?') return origin + base + location;
     return origin + base.substr(0, base.rfind('/') + 1) + location;
 }
 
@@ -444,8 +451,8 @@ WebTools::HostCheck WebTools::checkHost(const std::string& host, const std::func
 }
 
 std::string WebTools::blockedLiteralAddress(const std::string& host) {
-    if (gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1") return "";
-    const auto literal = literalHostCheck(host, Admit{loopbackAllowedFor(host), false});
+    const bool allowPrivate = gaia::setting(gaia::Setting::WebFetchAllowPrivate) == "1";
+    const auto literal = literalHostCheck(host, Admit{loopbackAllowedFor(host), allowPrivate});
     return literal ? literal->blocked : "";
 }
 
@@ -816,8 +823,8 @@ constexpr std::chrono::milliseconds kSearchRetryWait{2000};
 constexpr long long kSearchRetryMaxSeconds = 5;
 
 // Retry-After in whole seconds, or -1 when absent or a date.
-long long retryAfterSeconds(const HttpResponse& resp) {
-    const std::string v = detail::trim(resp.header("Retry-After"));
+long long retryAfterSeconds(const std::string& header) {
+    const std::string v = detail::trim(header);
     if (v.empty() || v.size() > 9 || !std::all_of(v.begin(), v.end(), [](unsigned char c) { return std::isdigit(c); })) {
         return -1;
     }
@@ -1378,8 +1385,32 @@ bool openInBrowser(const std::string& url) {
 #elif defined(__APPLE__)
     return ProcessRunner::run("open " + detail::shellQuote(url), 10000).exitCode == 0;
 #else
-    // Output goes nowhere, so a browser that xdg-open starts holds no pipe open.
-    return ProcessRunner::run("xdg-open " + detail::shellQuote(url) + " >/dev/null 2>&1", 10000).exitCode == 0;
+    // In a session of its own and never ended here: xdg-open can run the browser itself.
+    const long maxFd = ::sysconf(_SC_OPEN_MAX);
+    const char* const argv[] = {"xdg-open", url.c_str(), nullptr};
+    const pid_t pid = ::fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        ::setsid();
+        const int devNull = ::open("/dev/null", O_RDWR);
+        for (int fd = 0; devNull >= 0 && fd < 3; ++fd) ::dup2(devNull, fd);
+        for (int fd = 3; fd < (maxFd > 0 && maxFd < 65536 ? static_cast<int>(maxFd) : 1024); ++fd) ::close(fd);
+        ::execvp(argv[0], const_cast<char* const*>(argv));
+        ::_exit(127);
+    }
+    // With no browser to open it fails within moments; still running after that, it is the browser.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < until) {
+        int status = 0;
+        const pid_t ended = ::waitpid(pid, &status, WNOHANG);
+        if (ended == pid) return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    std::thread([pid] {
+        int status = 0;
+        while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    }).detach();
+    return true;
 #endif
 }
 
@@ -1712,7 +1743,7 @@ json WebTools::doWebSearch(const json& args) {
             if (isSearchBlockStatus(status)) {
                 lastBlockReason = "HTTP " + std::to_string(status);
                 lastBlockStatus = status;
-                retryAfter = -1;
+                retryAfter = retryAfterSeconds(e.retryAfter());
                 continue;
             }
             if (status >= 500) {
@@ -1735,7 +1766,7 @@ json WebTools::doWebSearch(const json& args) {
         if (isSearchBlockStatus(resp.status)) {
             lastBlockReason = "HTTP " + std::to_string(resp.status);
             lastBlockStatus = resp.status;
-            retryAfter = retryAfterSeconds(resp);
+            retryAfter = retryAfterSeconds(resp.header("Retry-After"));
             continue;
         }
         if (resp.status != 200) {
@@ -2064,6 +2095,43 @@ std::string WebTools::forwardedUrl(const std::string& url) {
     return "";
 }
 
+namespace {
+
+// The text of a downloaded page. Empty with `error` set when the reply is not text.
+std::string pageText(const std::string& url, const std::string& type, const std::string& body, bool cut,
+                     std::string& error) {
+    if (body.compare(0, 5, "%PDF-") == 0) {
+        try {
+            std::string text = detail::pdfText(body, 4 * kMaxBodyBytes);
+            if (text.find_first_not_of(" \t\r\n\f") != std::string::npos) return text;
+            error = "The PDF at " + url + " has no text in it, so it is probably a scan.";
+        } catch (const std::exception& e) {
+            error = "The PDF at " + url + " could not be read: " + e.what() + ".";
+        }
+        if (cut) error += " Only its first 8 MB were downloaded.";
+        error += " Give the user the link, or look for a web page with the same content.";
+        return "";
+    }
+    const bool html = type.find("html") != std::string::npos;
+    const TextKind kind = textKind(body.substr(0, 8192));
+    bool media = false;
+    for (const char* family : {"image/", "audio/", "video/", "font/"}) media = media || type.rfind(family, 0) == 0;
+    // A page can hold a stray NUL byte and still read as a page.
+    if ((kind == TextKind::Binary && !html) || (media && kind != TextKind::Utf8)) {
+        error = url + " is not text (" + (type.empty() ? "no content type" : type) + ", " + withCommas(body.size()) +
+                " bytes), so there is nothing to read. web_fetch reads web pages, text and PDFs. Give the user the "
+                "link, or look for a page that describes the file.";
+        return "";
+    }
+    bool western = false;
+    for (const char* charset : {"iso-8859-1", "windows-1252"}) western = western || type.find(charset) != std::string::npos;
+    std::string text = kind == TextKind::Utf16 ? decodeLegacyText(body) : body;
+    if (western && kind != TextKind::Utf16) repairLegacyBytes(text);
+    return html ? WebTools::htmlToText(text) : text;
+}
+
+}  // namespace
+
 json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>& cache) {
     std::string url = encodeUnsafeUrlBytes(detail::trim(args.value("url", "")));
     const size_t maxChars =
@@ -2077,10 +2145,23 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     find.erase(0, find.find_first_not_of(" \t\r\n"));
     find.erase(find.find_last_not_of(" \t\r\n") + 1);
 
+    auto annotateEmptyHtml = [&](json& out, const WebPageCache::Page& page) {
+        if (out.value("status", "") == "success" &&
+            detail::lowerAscii(page.contentType).find("html") != std::string::npos &&
+            page.text.find_first_not_of(" \t\r\n") == std::string::npos &&
+            find.empty()) {
+            out["note"] =
+                "This HTML page returned no readable text (it likely requires JavaScript or blocks plain HTTP "
+                "fetches). Do not guess URLs or keep retrying plain HTTP fetches; use GAIA Browser (browser_open or "
+                "browser_browse) if available, or search with web_search.";
+        }
+    };
+
     if (cache) {
         if (auto page = cache->get(url)) {
             json out = pageWindow(*page, offset, maxChars, find, true);
             out["from_cache"] = true;
+            annotateEmptyHtml(out, *page);
             return out;
         }
     }
@@ -2157,9 +2238,13 @@ json WebTools::doWebFetch(const json& args, const std::shared_ptr<WebPageCache>&
     if (resp.body.size() > kMaxBodyBytes) resp.body.resize(kMaxBodyBytes);
 
     const std::string type = detail::lowerAscii(resp.header("Content-Type"));
-    WebPageCache::Page page{url, type, type.find("html") != std::string::npos ? htmlToText(resp.body) : resp.body,
-                            cut};
+    std::string notText;
+    WebPageCache::Page page{url, type, pageText(url, type, resp.body, cut, notText), cut};
+    if (!notText.empty()) {
+        return {{"status", "error"}, {"url", url}, {"content_type", type}, {"error", notText}};
+    }
     json out = pageWindow(page, offset, maxChars, find, cache != nullptr);
+    annotateEmptyHtml(out, page);
     if (cache) {
         if (url != requested) cache->put(url, page);
         cache->put(requested, std::move(page));
@@ -2171,6 +2256,18 @@ std::string WebTools::htmlToText(const std::string& html) {
     std::string out;
     out.reserve(html.size() / 2);
     const std::string low = detail::lowerAscii(html);
+    // Where the end tag `name` starts at or after `from`: "</head" is not found in "</header>".
+    const auto endTag = [&low](const std::string& name, size_t from) {
+        const std::string open = "</" + name;
+        size_t at = low.find(open, from);
+        while (at != std::string::npos && at + open.size() < low.size() &&
+               low[at + open.size()] != '>' && low[at + open.size()] != '/' &&
+               !std::isspace(static_cast<unsigned char>(low[at + open.size()]))) {
+            at = low.find(open, at + open.size());
+        }
+        return at;
+    };
+    bool openHead = false;  // a <head> whose end tag was left out, as HTML allows
     size_t i = 0;
     while (i < html.size()) {
         if (html[i] != '<') {
@@ -2183,7 +2280,12 @@ std::string WebTools::htmlToText(const std::string& html) {
             if (low.compare(i, open.size(), open) == 0) {
                 const char next = i + open.size() < low.size() ? low[i + open.size()] : '>';
                 if (next != '>' && !std::isspace(static_cast<unsigned char>(next))) continue;
-                const size_t close = low.find(std::string("</") + tag, i);
+                const bool head = std::string(tag) == "head";
+                const size_t close = head && openHead ? std::string::npos : endTag(tag, i);
+                if (head && close == std::string::npos) {
+                    openHead = true;  // only the tag itself is dropped below
+                    break;
+                }
                 const size_t end = close == std::string::npos ? std::string::npos
                                                               : low.find('>', close);
                 i = end == std::string::npos ? html.size() : end + 1;

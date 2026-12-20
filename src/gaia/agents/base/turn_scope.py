@@ -61,6 +61,7 @@ _ALWAYS_RELATED = frozenset(
     {
         "read_tool_output",
         "request_user_input",
+        "update_plan",
         "load_skill",
         "list_skills",
         "skill_status",

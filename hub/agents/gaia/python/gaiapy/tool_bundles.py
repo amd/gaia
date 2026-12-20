@@ -20,8 +20,8 @@ construction on some installs (see :data:`FULL_OPTIONAL_TOOLS`).
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Pattern, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, FrozenSet, List, Mapping, Pattern, Sequence, Tuple
 
 from gaia.agents.base.tool_loader import ToolBundle
 
@@ -251,6 +251,9 @@ FULL_CORE_TOOLS = frozenset(
         # loop control -- autonomous-turn signalling
         "set_loop_state",
         "request_user_input",
+        # the stages the user sees ticked off -- the prompt asks for it first,
+        # before retrieval could rank it in
+        "update_plan",
     }
 )
 
@@ -374,6 +377,7 @@ FULL_BUNDLES = [
                 "browser_snapshot",
                 "browser_click",
                 "browser_type",
+                "browser_upload",
                 "browser_login",
                 "browser_sessions",
             }
@@ -565,6 +569,11 @@ FULL_BUNDLES = [
             "permissions, finding a chat, shortcuts, what a button means."
         ),
     ),
+    ToolBundle(
+        name="plan",
+        members=frozenset({"update_plan"}),
+        description="Show the user the stages of a long task and tick them off.",
+    ),
     # Split from "email" to stay under the per-bundle cap. Its own menu line
     # names the questions only these answer, so the loader can pick it alone.
     ToolBundle(
@@ -639,12 +648,15 @@ FULL_OPTIONAL_TOOLS = frozenset(
         "search_documentation",
         # Registered only on a model that grades its reasoning (gpt-oss).
         "set_reasoning_effort",
+        # Registered only where an app draws the checklist (step_list).
+        "update_plan",
         # Browser-use: registered only when the [browser] extra is installed,
         # so a core install legitimately has none of these.
         "browser_open",
         "browser_snapshot",
         "browser_click",
         "browser_type",
+        "browser_upload",
         "browser_login",
         "browser_sessions",
         "browser_back",
@@ -745,15 +757,30 @@ FULL_TRIGGERS: Tuple[Tuple[Pattern[str], FrozenSet[str]], ...] = tuple(
 )
 
 
+#: Opening a page is no use without reading and acting on it, and retrieval
+#: scores each tool alone: a model offered only ``browser_open`` gave up at a button.
+_BROWSER_PAGE_TOOLS = frozenset(
+    {"browser_open", "browser_snapshot", "browser_click", "browser_type"}
+)
+
+#: Tools that bring others with them when retrieval adds them.
+FULL_COMPANIONS: Dict[str, FrozenSet[str]] = {
+    name: _BROWSER_PAGE_TOOLS
+    for name in (*sorted(_BROWSER_PAGE_TOOLS), "browser_login", "browser_find")
+}
+
+
 @dataclass(frozen=True)
 class ProfileToolConfig:
-    """What configures one profile's loader: CORE, bundles, optional tools and
-    the request words that call for a tool (:data:`FULL_TRIGGERS`)."""
+    """What configures one profile's loader: CORE, bundles, optional tools, the
+    request words that call for a tool (:data:`FULL_TRIGGERS`) and the tools
+    that come together (:data:`FULL_COMPANIONS`)."""
 
     core: FrozenSet[str]
     bundles: List[ToolBundle]
     optional: FrozenSet[str] = frozenset()
     triggers: Sequence[Tuple[Pattern[str], FrozenSet[str]]] = ()
+    companions: Mapping[str, FrozenSet[str]] = field(default_factory=dict)
 
 
 #: Profiles whose own tools the loader gates. A profile absent from this map
@@ -765,5 +792,6 @@ PROFILE_TOOL_CONFIGS: Dict[str, ProfileToolConfig] = {
         bundles=FULL_BUNDLES,
         optional=FULL_OPTIONAL_TOOLS,
         triggers=FULL_TRIGGERS,
+        companions=FULL_COMPANIONS,
     ),
 }

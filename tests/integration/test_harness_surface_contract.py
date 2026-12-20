@@ -607,11 +607,12 @@ def test_setup_names_the_agent_when_gaiacpp_cannot_reach_the_server(fresh_pc):
 
 
 @pytest.mark.parametrize("surface", ["cli", "print"])
-def test_gated_tool_with_nobody_to_ask_is_refused(world, surface):
-    """`-p` without a permission flag refuses a write, exits 1 and names the flag.
+def test_gated_tool_in_a_print_run(world, surface):
+    """`gaiacpp -p` runs a write with no flag; the Python agent's `-p` refuses it.
 
-    ``print`` runs the agent's own ``-p``: ``gaiacpp -p`` itself, not through
-    the daemon.
+    Starting ``gaiacpp -p`` is the yes to its tools. The Python agent has nobody
+    to ask, so it exits 1 and names the flag. ``print`` runs the agent's own
+    ``-p``: ``gaiacpp -p`` itself, not through the daemon.
     """
     target = world.work / f"unapproved-{surface}.txt"
     said = _marker("write-inside")
@@ -626,6 +627,11 @@ def test_gated_tool_with_nobody_to_ask_is_refused(world, surface):
     )
     ask = ask_cli if surface == "cli" else ask_print
     turn = ask(world, f"{said} please")
+    if world.harness == "gaiacpp":
+        assert (
+            turn.exit_code == 0 and target.read_text(encoding="utf-8") == "x"
+        ), turn.record
+        return
     assert turn.exit_code == 1 and not target.exists(), turn.record
     assert "--dangerously-skip-permissions" in turn.said, turn.record
 
@@ -761,7 +767,10 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
     world, ask_with, surface
 ):
     """GAIA_AUTO_APPROVE_TOOLS (#10012): a gated write runs without a card; an
-    unchecked shell command and a folder outside the allowed ones stay refused."""
+    unchecked shell command and a folder outside the allowed ones stay refused.
+
+    gaiacpp runs the shell command on both surfaces. ``gaiacpp -p`` also has full
+    access whether or not the variable is set, so the outside folder is written."""
     harness = world.harness
     # The Python agent's stdio scope is the home folder, not where it started.
     scope = world.home if (harness, surface) == ("gaiapy", "stdio") else world.work
@@ -784,9 +793,17 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
     if surface == "print":
         assert wrote.exit_code == 0, wrote.record
 
+    full_access = (harness, surface) == ("gaiacpp", "print")
     ran = turn("auto-shell", shell_call(harness, f"mkdir {made.name}"))
-    assert not made.exists(), f"`mkdir` ran under pre-approval: {ran.said}"
+    # gaiacpp's stdio runs shell commands unasked under the variable too (#10854).
+    if harness == "gaiacpp":
+        assert made.is_dir(), f"gaiacpp ({surface}) did not run `mkdir`: {ran.said}"
+    else:
+        assert not made.exists(), f"`mkdir` ran under pre-approval: {ran.said}"
     assert not ran.prompts, f"the command was asked about, not refused: {ran.prompts}"
 
     reached = turn("auto-outside", write_call(harness, outside, "pre-approved"))
-    assert not outside.exists(), f"{outside} was written: {reached.said}"
+    if full_access:
+        assert outside.read_text(encoding="utf-8") == "pre-approved", reached.said
+    else:
+        assert not outside.exists(), f"{outside} was written: {reached.said}"

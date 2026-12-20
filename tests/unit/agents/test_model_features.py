@@ -73,6 +73,19 @@ def test_full_withholds_nothing_and_compact_withholds_every_feature_tool():
     assert withheld_tools(COMPACT) == frozenset().union(*FEATURE_TOOLS.values())
 
 
+def test_compact_keeps_every_memory_tool():
+    """Withheld, "forget everything you know about me" runs no tool and the model
+    claims memory was cleared while every fact stays on disk (#10933)."""
+    memory_tools = {
+        "remember",
+        "recall",
+        "update_memory",
+        "forget",
+        "forget_everything",
+    }
+    assert not withheld_tools(COMPACT) & memory_tools
+
+
 def test_the_email_feature_names_every_email_tool():
     """A tool missed here stays on a compact model that was meant to have no email."""
     import ast

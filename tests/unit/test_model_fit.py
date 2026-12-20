@@ -8,6 +8,7 @@ of the fit constants and the recommended-model registrations in
 the only thing that sees both sides.
 """
 
+import copy
 import json
 from pathlib import Path
 
@@ -618,7 +619,9 @@ class TestMuseGlimmer:
         ],
     )
     def test_offered_for_download_only_where_it_fits(self, info, offered):
-        fits = lc.optional_chat_models_that_fit(capacity_from_system_info(info))
+        fits = lc.optional_chat_models_that_fit(
+            capacity_from_system_info(info), experimental=False
+        )
         assert (lc.MUSE_GLIMMER_MODEL_NAME in fits) is offered
 
 
@@ -682,6 +685,7 @@ class TestTuiDrift:
         )
         assert doc["fit"]["app_reserve_min_gb"] == model_fit.APP_RESERVE_MIN_GB
         assert doc["fit"]["app_reserve_fraction"] == model_fit.APP_RESERVE_FRACTION
+        assert doc["fit"]["loom_runtime_fraction"] == model_fit.LOOM_RUNTIME_FRACTION
 
     def test_custom_registrations_match_the_python_registry(self, doc):
         custom = [m for m in doc["models"] if m.get("register_as")]
@@ -725,14 +729,21 @@ class TestTuiDrift:
 
     def test_the_default_leads_the_local_list(self, doc):
         local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
-        assert local[0] == lc.LARGE_DEFAULT_MODEL_NAME
+        assert local[0] == lc.DEFAULT_MODEL_LADDER[0]
 
     def test_builtin_defaults_carry_no_registration(self, doc):
         """The TUI pulls a built-in by name; a checkpoint or recipe there 400s (#1655)."""
         by_id = {m["id"]: m for m in doc["models"] if m["provider"] == "local"}
-        entry = by_id[lc.LARGE_DEFAULT_MODEL_NAME]
-        for field in ("register_as", "checkpoint", "recipe", "mmproj"):
-            assert field not in entry, field
+        for model_id in (lc.LOOM_DEFAULT_MODEL_NAME, lc.LARGE_DEFAULT_MODEL_NAME):
+            for field in ("register_as", "checkpoint", "recipe", "mmproj"):
+                assert field not in by_id[model_id], (model_id, field)
+
+    def test_the_tui_charges_an_engine_as_python_does(self, doc):
+        """A built-in off llama.cpp names its engine, so the TUI adds its runtime."""
+        for entry in doc["models"]:
+            mr = lc.find_model_requirement(entry["id"])
+            if mr is not None and mr.recipe and not mr.model_id.startswith("user."):
+                assert entry.get("engine") == mr.recipe, entry["id"]
 
     def test_the_previous_default_is_an_option_not_the_first_pick(self, doc):
         local = [m["id"] for m in doc["models"] if m["provider"] == "local"]
@@ -1062,7 +1073,8 @@ def test_a_ladder_model_without_a_size_is_never_guessed_in(monkeypatch):
 
     model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
     assert model_id == lc.DEFAULT_MODEL_NAME
-    assert skipped[0][0] == lc.LARGE_DEFAULT_MODEL_NAME and "size" in skipped[0][1]
+    why = dict(skipped)[lc.LARGE_DEFAULT_MODEL_NAME]
+    assert "size" in why
 
 
 class TestQwenWindowFollowsMemory:
@@ -1132,3 +1144,81 @@ class TestQwenWindowFollowsMemory:
         assert charged[0] == pytest.approx(
             model_fit.kv_cache_gb(QWEN.kv_bytes_per_token, window)
         )
+
+
+def _with_loom(info, state):
+    out = copy.deepcopy(info)
+    out["recipes"] = {"loom": {"backends": {"hrx": {"state": state}}}}
+    return out
+
+
+@pytest.mark.parametrize(
+    "info, loom_fits",
+    [
+        # Loom runs here and its ~49 GB fits beside other apps.
+        (_with_loom(STRIX_HALO_128, "installable"), True),
+        # Loom runs, but 48 GB is left once other apps get theirs.
+        (_with_loom(STRIX_HALO_64, "installable"), False),
+        # This GPU runs no Loom backend.
+        (_with_loom(STRIX_HALO_128, "unsupported"), False),
+        # A Lemonade that says nothing about Loom is no proof it runs.
+        (STRIX_HALO_128, False),
+    ],
+)
+def test_qwen4_on_loom_is_offered_where_it_runs_but_never_picked(info, loom_fits):
+    class FakeClient:
+        def get_system_info(self, timeout=None):
+            return info
+
+        def health_check(self):
+            return {"version": "2026.50.10"}
+
+    capacity = model_fit.capacity_from_system_info(info)
+    fits, _ = lc.ladder_verdict(FakeClient(), lc.LOOM_DEFAULT_MODEL_NAME, capacity)
+    assert fits is loom_fits
+    model_id, skipped, _ = lc.recommend_default_chat_model(FakeClient())
+    assert model_id == lc.LARGE_DEFAULT_MODEL_NAME
+    assert any(
+        m == lc.LOOM_DEFAULT_MODEL_NAME and why.startswith("experimental")
+        for m, why in skipped
+    )
+
+
+def test_an_older_lemonade_never_gets_qwen4_on_loom():
+    class FakeClient:
+        def get_system_info(self, timeout=None):
+            return _with_loom(STRIX_HALO_128, "installable")
+
+        def health_check(self):
+            return {"version": "2026.50.3"}
+
+    assert (
+        lc.recommend_default_chat_model(FakeClient())[0] == lc.LARGE_DEFAULT_MODEL_NAME
+    )
+
+
+def test_a_lemonade_that_stops_answering_rules_loom_out_and_says_why():
+    class FakeClient:
+        def get_system_info(self, timeout=None):
+            raise lc.LemonadeClientError("connection reset")
+
+        def health_check(self):
+            return {"version": "2026.50.10"}
+
+    capacity = model_fit.capacity_from_system_info(
+        _with_loom(STRIX_HALO_128, "installable")
+    )
+    assert lc.ladder_verdict(FakeClient(), lc.LOOM_DEFAULT_MODEL_NAME, capacity) == (
+        False,
+        "Lemonade did not say whether this PC runs loom models: connection reset",
+    )
+
+
+def test_the_tui_tags_exactly_the_experimental_models(doc):
+    """The TUI picker's Experimental tag follows EXPERIMENTAL_CHAT_MODELS."""
+    tagged = {m["id"] for m in doc["models"] if m.get("experimental")}
+    assert tagged == set(lc.EXPERIMENTAL_CHAT_MODELS)
+
+
+def test_an_experimental_model_is_never_the_floor():
+    assert lc.DEFAULT_MODEL_LADDER[-1] not in lc.EXPERIMENTAL_CHAT_MODELS

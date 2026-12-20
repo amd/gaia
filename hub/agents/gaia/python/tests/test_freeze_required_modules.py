@@ -215,6 +215,24 @@ def test_build_bundles_the_tokenizer_plugin_and_data(tmp_path, monkeypatch):
     ) in pairs
 
 
+def test_the_static_file_server_ships_where_dev_server_starts_it(tmp_path):
+    """Previewing a plain HTML folder runs it by path; imports alone miss the file."""
+    from gaiapy.python_runner import interpreter_request
+
+    import gaia
+    from gaia.browser import dev_servers
+
+    argv = dev_servers.static_spec(tmp_path, 8123).argv
+    kind, target, _ = interpreter_request(argv[1:])
+    script = Path(target)
+    assert kind == "file" and script.is_file()
+    bundled = {
+        (Path(dest) / src.name).as_posix() for src, dest in freeze._resolve_add_data()
+    }
+    root = Path(gaia.__file__).resolve().parents[1]
+    assert script.relative_to(root).as_posix() in bundled
+
+
 def test_smoke_test_checks_the_tokenizer_offline():
     spec = importlib.util.spec_from_file_location(
         "gaia_smoke_tokenizer", PACKAGING / "smoke_test.py"

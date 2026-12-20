@@ -23,7 +23,110 @@ static std::string fixturePath(const std::string& name) {
     return std::string(GAIA_TEST_FIXTURES_DIR) + "/" + name;
 }
 
+// FastFlowLM 1.0.15 answers 400 to GIF and BMP.
+TEST(ImageTest, AnNpuModelIsNotSentAGifOrBmp) {
+    EXPECT_NE(npuImageRefusal("gemma4-it-e4b-FLM", "image/gif"), "");
+    EXPECT_NE(npuImageRefusal("QWEN4-35B-A3B-flm", "image/bmp"), "");
+    for (const char* ok : {"image/png", "image/jpeg", "image/webp"}) {
+        EXPECT_EQ(npuImageRefusal("gemma4-it-e4b-FLM", ok), "") << ok;
+    }
+    EXPECT_EQ(npuImageRefusal("Gemma-4-E4B-it-GGUF", "image/gif"), "");
+}
+
 // ---- Base64 (AC-5) ----
+
+// A 24-bit BMP of one colour: the simplest file a decoder reads.
+static std::vector<std::uint8_t> solidBmp(int width, int height, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    const int rowBytes = (width * 3 + 3) & ~3;
+    const std::uint32_t pixelBytes = static_cast<std::uint32_t>(rowBytes) * static_cast<std::uint32_t>(height);
+    const std::uint32_t fileSize = 54 + pixelBytes;
+    std::vector<std::uint8_t> out;
+    out.reserve(fileSize);
+    auto u16 = [&](std::uint16_t v) { out.push_back(v & 0xFF); out.push_back(v >> 8); };
+    auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) out.push_back((v >> (8 * i)) & 0xFF); };
+    out.push_back('B'); out.push_back('M');
+    u32(fileSize); u32(0); u32(54);
+    u32(40); u32(static_cast<std::uint32_t>(width)); u32(static_cast<std::uint32_t>(height));
+    u16(1); u16(24); u32(0); u32(pixelBytes); u32(2835); u32(2835); u32(0); u32(0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) { out.push_back(b); out.push_back(g); out.push_back(r); }
+        for (int pad = width * 3; pad < rowBytes; ++pad) out.push_back(0);
+    }
+    return out;
+}
+
+// Width and height from a PNG's IHDR chunk.
+static std::pair<std::uint32_t, std::uint32_t> pngSize(const std::vector<std::uint8_t>& png) {
+    auto be32 = [&](std::size_t at) {
+        return (static_cast<std::uint32_t>(png[at]) << 24) | (static_cast<std::uint32_t>(png[at + 1]) << 16) |
+               (static_cast<std::uint32_t>(png[at + 2]) << 8) | static_cast<std::uint32_t>(png[at + 3]);
+    };
+    EXPECT_GE(png.size(), 24u);
+    return {be32(16), be32(20)};
+}
+
+TEST(ImageTest, FitWithinLeavesAnImageWithinTheCapUntouched) {
+    const auto bmp = solidBmp(640, 480, 220, 20, 20);
+    const Image img = Image::fromBytes(bmp);
+    const Image same = img.fitWithin();
+    EXPECT_EQ(same.bytes(), bmp);
+    EXPECT_EQ(same.mimeType(), "image/bmp");
+}
+
+TEST(ImageTest, FitWithinShrinksAScreenshotToTheCapKeepingItsShape) {
+    const Image img = Image::fromBytes(solidBmp(1400, 900, 220, 20, 20));
+    const Image small = img.fitWithin();
+    EXPECT_EQ(small.mimeType(), "image/png");
+    const auto [w, h] = pngSize(small.bytes());
+    EXPECT_LE(static_cast<std::size_t>(w) * h, Image::kMaxModelPixels);
+    EXPECT_GE(static_cast<std::size_t>(w) * h, Image::kMaxModelPixels * 97 / 100);
+    EXPECT_NEAR(static_cast<double>(w) / h, 1400.0 / 900.0, 0.01);
+    // Already within the cap: a second pass changes nothing.
+    EXPECT_EQ(small.fitWithin().bytes(), small.bytes());
+}
+
+TEST(ImageTest, FitWithinHonoursASmallerCap) {
+    const Image img = Image::fromBytes(solidBmp(1000, 1000, 10, 200, 10));
+    const auto [w, h] = pngSize(img.fitWithin(10000).bytes());
+    EXPECT_LE(w * h, 10000u);
+    EXPECT_GE(w * h, 9000u);
+}
+
+TEST(ImageTest, FitWithinPassesWebPThroughUndecoded) {
+    const std::vector<std::uint8_t> webp = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' '};
+    const Image img = Image::fromBytes(webp);
+    EXPECT_EQ(img.fitWithin().bytes(), webp);
+}
+
+namespace {
+std::vector<std::uint8_t> vp8xHeader(int w, int h) {
+    std::vector<std::uint8_t> b = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', 'X', 10, 0, 0, 0, 0x10, 0, 0, 0};
+    for (int v : {w - 1, h - 1}) {
+        b.push_back(static_cast<std::uint8_t>(v & 0xff));
+        b.push_back(static_cast<std::uint8_t>((v >> 8) & 0xff));
+        b.push_back(static_cast<std::uint8_t>((v >> 16) & 0xff));
+    }
+    return b;
+}
+}  // namespace
+
+TEST(ImageTest, FitWithinRefusesAWebPOverTheCapAndPassesASmallOne) {
+    EXPECT_THROW(Image::fromBytes(vp8xHeader(1400, 900), "image/webp").fitWithin(), std::invalid_argument);
+    const auto small = vp8xHeader(800, 600);
+    EXPECT_EQ(Image::fromBytes(small, "image/webp").fitWithin().bytes(), small);
+    // A lossy VP8 frame header: 1400x900 refused, 1000x600 kept.
+    std::vector<std::uint8_t> vp8 = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'E', 'B', 'P', 'V', 'P', '8', ' ', 10, 0, 0, 0,
+                                     0, 0, 0, 0x9d, 0x01, 0x2a, 0x78, 0x05, 0x84, 0x03};
+    EXPECT_THROW(Image::fromBytes(vp8, "image/webp").fitWithin(), std::invalid_argument);
+    vp8[26] = 0xe8; vp8[27] = 0x03; vp8[28] = 0x58; vp8[29] = 0x02;
+    EXPECT_EQ(Image::fromBytes(vp8, "image/webp").fitWithin().bytes(), vp8);
+}
+
+TEST(ImageTest, FitWithinRefusesBytesThatAreNotAnImage) {
+    std::vector<std::uint8_t> bytes = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 0};
+    const Image img = Image::fromBytes(bytes, "image/png");
+    EXPECT_THROW(img.fitWithin(), std::invalid_argument);
+}
 
 TEST(ImageTest, Base64EncodeEmpty) {
     EXPECT_EQ(base64Encode(nullptr, 0), "");

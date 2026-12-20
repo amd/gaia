@@ -48,16 +48,22 @@ GAIA_API std::string shellCommandScope(const std::string& command, bool posixShe
 /// Split a command line into segments at ; | && || and each segment into words
 /// with quotes removed, the way `posixShell` (bash) or cmd.exe would. False
 /// when the line holds anything that could run or write something else: & or
-/// a redirection, an expansion, a backslash bash would consume, an unbalanced
-/// quote, or a quoted program name. Under cmd.exe ; does not split segments:
+/// a redirection, an expansion, a backslash bash would consume (inside "..." it
+/// keeps one before most characters, as in "a\|b"), an unbalanced quote, or a quoted program name. Under cmd.exe ; does not split segments:
 /// words end at it, at , and =, and at cmd's other blanks; a control or
 /// non-ASCII character, or a cd folder holding , ; or =, is false there.
 GAIA_API bool splitShellCommand(const std::string& line, bool posixShell,
                                 std::vector<std::vector<std::string>>& segments);
 
+/// `command` without the redirections that only discard output or merge stderr
+/// into it (2>/dev/null, >/dev/null, 2>&1; nul under cmd.exe), so what is left
+/// can go to splitShellCommand(). Any other redirection stays.
+GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixShell);
+
 /// True for a command that only reads: programs from a short list that have
 /// no flag that writes or runs code (ls, cat, grep, find without
-/// -exec/-delete...), piped or chained, no expansion, no network share, and no
+/// -exec/-delete...), or used in a form that has none (sort with ordering flags,
+/// uniq with flags only, sed -n '1,5p'), piped or chained, no expansion, no network share, and no
 /// redirection except discarding output to that shell's own null device.
 /// A word that names a dot-file or dot-folder (.env.staging, .config/x) is false:
 /// no list of credential names keeps up with them. `.` and `./x` are plain.
@@ -98,7 +104,8 @@ GAIA_API std::string humanOnlyRefusal(const std::string& command, const std::str
 /// localhost or a name that always answers locally. Honors
 /// GAIA_WEB_FETCH_ALLOW_PRIVATE and GAIA_WEB_ALLOWED_HOSTS as the web tools
 /// do. gaiacpp shows it on an approval card each time, never covered by a
-/// standing grant, as gaiapy asks once for the same command.
+/// standing grant, as gaiapy asks once for the same command, and refuses the
+/// command in a run nobody can approve, full access included.
 /// Words a fetcher does not connect to (an -o output file, a header, data)
 /// are not destinations.
 GAIA_API std::string shellPrivateFetchNote(const std::string& command);

@@ -61,6 +61,7 @@ from gaiapy.session_registry import (
     SessionCapacityError,
     build_session_agent,
     close_agent,
+    mcp_idle_seconds,
     pop_skill_reload_warning,
 )
 from gaiapy.session_registry import registry as session_registry
@@ -3248,9 +3249,17 @@ def build_app() -> FastAPI:
         task = asyncio.create_task(asyncio.to_thread(_warmup_blocking))
         # Held so it is not garbage-collected while in flight.
         _app.state.warmup_task = task
+        stop_sweep = threading.Event()
+        threading.Thread(
+            target=session_registry.sweep_until,
+            args=(stop_sweep, mcp_idle_seconds()),
+            name="idle-chats",
+            daemon=True,
+        ).start()
         try:
             yield
         finally:
+            stop_sweep.set()
             task.cancel()
 
     app = FastAPI(

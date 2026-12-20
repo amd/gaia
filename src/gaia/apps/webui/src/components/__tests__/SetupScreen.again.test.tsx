@@ -126,8 +126,9 @@ describe('SetupScreen', () => {
         });
         render(<SetupScreen onReady={vi.fn()} onClose={vi.fn()} />);
         fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
-        const amd = await screen.findByRole('radio', { name: /AMD LLM Gateway/ });
-        expect(amd).toHaveAttribute('aria-checked', 'true');
+        // The gateway in use opens its own screen, with no provider list.
+        expect(await screen.findByRole('heading', { name: 'Connect the AMD LLM Gateway' })).toBeInTheDocument();
+        expect(screen.queryByRole('radiogroup', { name: 'Cloud provider' })).toBeNull();
         expect(screen.queryByRole('button', { name: /Download and start/ })).toBeNull();
     });
 

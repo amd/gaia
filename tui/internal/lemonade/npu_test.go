@@ -51,9 +51,16 @@ func TestNPUMemoryIsTheRAMLinuxSees(t *testing.T) {
 }
 
 func TestOnlyGemmaIsRecommendedAsAnNPUModel(t *testing.T) {
-	// Qwen3.6's FLM build was too slow per agent turn to recommend.
+	// Qwen3.6's FLM build was too slow per agent turn to recommend. Qwen4's is
+	// offered untested, and only once Lemonade lists it.
 	want := map[string]bool{"gemma4-it-e4b-FLM": true}
 	for _, r := range RecommendedFor("local") {
+		if r.Device == "npu" && r.ListedOnly {
+			if r.ID != qwen4NPU {
+				t.Fatalf("unexpected untested NPU model %s", r.ID)
+			}
+			continue
+		}
 		if r.Device == "npu" && !want[r.ID] {
 			t.Fatalf("unexpected NPU recommendation %s", r.ID)
 		}
@@ -71,6 +78,89 @@ func TestBigNPUPCIsOfferedGemma(t *testing.T) {
 	}
 	if e := by["qwen3.6-moe-35b-a3b-FLM"]; e.Recommended != nil {
 		t.Fatalf("Qwen NPU must not be recommended: %+v", e)
+	}
+}
+
+const qwen4NPU = "qwen4-35b-a3b-FLM"
+
+func qwen4NPUListed() []Model {
+	return append(flmCatalog(), Model{ID: qwen4NPU, Recipe: "flm", Size: 25.0, Labels: []string{"vision", "tool-calling", "chat"}})
+}
+
+// Mirrors tests/unit/test_npu_twin_models.py: Qwen4 on the NPU is an option
+// with the other models, never under Recommended.
+func TestQwen4NPUIsAnOptionOnABigNPUPCOnceLemonadeListsIt(t *testing.T) {
+	big := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: 900, NPUMemoryGB: 62.4}
+	e, ok := entriesByID(BuildEntries("local", qwen4NPUListed(), big, nil, verdict(true, true, true)))[qwen4NPU]
+	if !ok || !e.OnNPU() || e.Recommended == nil || e.Featured() {
+		t.Fatalf("Qwen4 NPU should be a listed NPU option: %+v", e)
+	}
+	if !e.Selectable() || !e.NeedsDownload() {
+		t.Fatalf("Qwen4 NPU should fit 62.4 GB of NPU RAM and download first: %+v", e)
+	}
+}
+
+// Mirrors tests/unit/test_npu_twin_models.py: GAIA's evals haven't run on it,
+// so it waits for Experimental backends, tagged Untested backend, unless the
+// user already chose it.
+func TestQwen4NPUWaitsForExperimentalBackends(t *testing.T) {
+	big := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: 900, NPUMemoryGB: 62.4}
+	entries := BuildEntries("local", qwen4NPUListed(), big, nil, verdict(true, true, true))
+	e := entriesByID(entries)[qwen4NPU]
+	if !e.BackendUntested() {
+		t.Fatalf("Qwen4 NPU must carry the Untested backend tag: %+v", e)
+	}
+	if g := entriesByID(entries)["gemma4-it-e4b-FLM"]; g.BackendUntested() {
+		t.Fatalf("Gemma NPU is proven: %+v", g)
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, nil, false))[qwen4NPU]; ok {
+		t.Fatal("Qwen4 NPU offered with Experimental backends off")
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, nil, false))["gemma4-it-e4b-FLM"]; !ok {
+		t.Fatal("Gemma NPU must stay offered with Experimental backends off")
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, nil, true))[qwen4NPU]; !ok {
+		t.Fatal("Qwen4 NPU must be offered with Experimental backends on")
+	}
+	if _, ok := entriesByID(OnlyTestedEngines(entries, []string{"user." + qwen4NPU}, false))[qwen4NPU]; !ok {
+		t.Fatal("a Qwen4 NPU the user already chose must stay listed")
+	}
+}
+
+// Lemonade before 2026.51.5 has no such model, so the pull could only fail.
+func TestQwen4NPUIsNotOfferedUntilLemonadeListsIt(t *testing.T) {
+	for name, models := range map[string][]Model{"backend not in": nil, "older Lemonade": flmCatalog()} {
+		by := entriesByID(BuildEntries("local", models, capacityOf(t, haloNPU), nil, verdict(true, true, true)))
+		if e, ok := by[qwen4NPU]; ok {
+			t.Fatalf("%s: Qwen4 NPU offered though Lemonade does not list it: %+v", name, e)
+		}
+		if _, ok := by["gemma4-it-e4b-FLM"]; !ok {
+			t.Fatalf("%s: Gemma NPU must still be offered", name)
+		}
+	}
+}
+
+// Lemonade lists the 25 GB the NPU loads; the model also reads 22 GB from disk,
+// so GAIA's own 45 GB is what must fit, in memory and on disk.
+func TestQwen4NPUIsRefusedBelowA64GBPC(t *testing.T) {
+	for _, npuGB := range []float64{15.5, 32, 48} {
+		c := Capacity{MemoryGB: 16, MemorySource: "AMD iGPU", DiskFreeGB: 900, NPUMemoryGB: npuGB}
+		e, ok := entriesByID(BuildEntries("local", qwen4NPUListed(), c, nil, verdict(true, true, true)))[qwen4NPU]
+		if !ok || e.Selectable() || e.Reason == "" {
+			t.Fatalf("%.1f GB of NPU RAM: Qwen4 NPU must be refused with a reason: %+v", npuGB, e)
+		}
+	}
+}
+
+func TestQwen4NPUDownloadIsCheckedAt45GB(t *testing.T) {
+	e := entriesByID(BuildEntries("local", qwen4NPUListed(), capacityOf(t, haloNPU), nil, verdict(true, true, true)))[qwen4NPU]
+	if e.SizeGB() != 45 {
+		t.Fatalf("download size = %.1f GB, want GAIA's 45, not Lemonade's 25", e.SizeGB())
+	}
+	short := Capacity{MemoryGB: 64, MemorySource: "AMD iGPU", DiskFreeGB: 30, NPUMemoryGB: 62.4}
+	e = entriesByID(BuildEntries("local", qwen4NPUListed(), short, nil, verdict(true, true, true)))[qwen4NPU]
+	if e.Selectable() {
+		t.Fatalf("30 GB of free disk cannot take a 45 GB download: %+v", e)
 	}
 }
 
