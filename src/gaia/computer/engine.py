@@ -893,6 +893,17 @@ class Computer:
             raise NotSupported(
                 f"Each step needs \"do\" set to one of: {', '.join(BATCH_VERBS)}."
             )
+        # Validate the entire sequence before the first change. A wait is
+        # a condition on a resource, never a generic delay.
+        if verb == "wait" and (
+            not step.get("address")
+            or not step.get("property")
+            or step.get("equals") is None
+        ):
+            raise NotSupported(
+                "A wait step needs address, property and equals. "
+                "Use timeout_seconds to limit how long to wait for that condition."
+            )
         return verb
 
     @staticmethod

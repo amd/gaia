@@ -186,7 +186,9 @@ def build_tools(computer: Computer) -> List[Callable[..., Dict[str, Any]]]:
         limit, offset, scope, handle, equals, timeout_seconds). The only
         reference to an earlier step is a restore's handle naming a save made
         in the same batch, e.g. {"do": "restore", "handle": "$1.handle"}. The
-        whole batch gets 120 seconds. Example: [{"do": "save", "scope":
+        whole batch gets 120 seconds. A wait needs address, property and
+        equals; timeout_seconds alone is not a wait. If the condition is
+        not met, later steps do not run. Example: [{"do": "save", "scope":
         "all"}, {"do": "set", "address": "window:2", "property": "state",
         "value": "minimized"}, {"do": "set", "address": "setting:dark_mode",
         "property": "value", "value": "on"}]. Step 1's handle undoes it all

@@ -454,6 +454,35 @@ def test_stop_during_initial_read_prevents_dispatch(monkeypatch):
     assert not computer.journal.entries()
 
 
+@pytest.mark.parametrize("missing", ["address", "property", "equals", "all"])
+def test_incomplete_wait_rejected_before_any_batch_change(missing):
+    computer, pc = make()
+    wait = {
+        "do": "wait",
+        "address": "setting:dark_mode",
+        "property": "value",
+        "equals": "on",
+        "timeout_seconds": 0,
+    }
+    for key in ("address", "property", "equals"):
+        if missing in (key, "all"):
+            del wait[key]
+    with pytest.raises(NotSupported, match="address, property and equals"):
+        computer.batch(
+            [
+                {
+                    "do": "set",
+                    "address": "setting:volume",
+                    "property": "value",
+                    "value": 35,
+                },
+                wait,
+            ]
+        )
+    assert pc.state["settings"]["volume"] == 70
+    assert not computer.journal.entries()
+
+
 @pytest.mark.parametrize("met", [False, True])
 def test_batch_wait_gates_the_next_change(met):
     computer, pc = make()
@@ -466,7 +495,12 @@ def test_batch_wait_gates_the_next_change(met):
                 "equals": "off" if met else "on",
                 "timeout_seconds": 0,
             },
-            {"do": "set", "address": "setting:volume", "property": "value", "value": 35},
+            {
+                "do": "set",
+                "address": "setting:volume",
+                "property": "value",
+                "value": 35,
+            },
         ]
     )
     assert result["results"][0]["met"] is met
@@ -486,7 +520,12 @@ def test_batch_partial_restore_keeps_evidence_and_stops(monkeypatch):
         [
             {"do": "save", "scope": "all"},
             {"do": "restore", "handle": "$1.handle"},
-            {"do": "set", "address": "setting:volume", "property": "value", "value": 35},
+            {
+                "do": "set",
+                "address": "setting:volume",
+                "property": "value",
+                "value": 35,
+            },
         ]
     )
     assert pc.state["settings"]["volume"] == 70
