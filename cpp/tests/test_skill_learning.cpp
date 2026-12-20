@@ -912,7 +912,7 @@ TEST(SkillLearningApproval, WhatIsAppliedIsExactlyWhatTheCardShowed) {
         EXPECT_EQ(card.find('\x1b'), std::string::npos) << id;
         EXPECT_EQ(card.find('\n'), std::string::npos) << id;
     }
-    // A rewrite of a whole section is not something a one-line card can show.
+    // A legacy row lacks the old section and the explicit rewrite marker.
     home.delta("delta_section", "commands", {{"body", "## Commands\n\nRun anything."}}, "replace_section",
                "installed:gaia", "staged");
     suggestedHere(home, "delta_section");
@@ -1274,6 +1274,62 @@ TEST(SkillLearningTools, ExplicitCorrectionsAreGroundedAndStillNeedReview) {
     const auto waiting = SkillLearner::pending(store);
     ASSERT_EQ(waiting.size(), 1u);
     EXPECT_EQ(waiting.front().id, result.at("id"));
+    EXPECT_TRUE(store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive).empty());
+}
+
+TEST(SkillLearningTools, WholeSectionShowsTheExactChangeAndCanBeRevisedAndUndone) {
+    Home home;
+    bench::MockLlmServer mock;
+    mock.pushResponse(plainAnswer(R"({"tool": "load_skill", "tool_args": {"name": "morning-brief"}})"));
+    mock.pushResponse(plainAnswer("ok"));
+    GaiaAgent agent(fullTier(mock), learningOn(home));
+    agent.setMemorySessionId("chat-1");
+    agent.processQuery("Replace Brief shape with Open with two items.\nClose with one.");
+    const auto result = agent.toolRegistry().executeTool("remember_skill_lesson",
+        {{"skill", "morning-brief"}, {"section", "Brief shape"}, {"corrected_text", "Open with two items.\nClose with one."}});
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    const auto id = result.at("id").get<std::string>();
+    MemoryStore store(home.memory());
+    const auto skills = SkillLearner::library();
+    const auto card = SkillLearner::describe(store, skills, id);
+    EXPECT_NE(card.find("Open with the three most urgent items."), std::string::npos) << card;
+    EXPECT_NE(card.find("## Brief shape\\n\\nOpen with two items.\\nClose with one."), std::string::npos);
+    EXPECT_EQ(card.find('\n'), std::string::npos);
+    EXPECT_FALSE(SkillLearner::approve(store, skills, id, card + "changed").empty());
+    EXPECT_TRUE(store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive).empty());
+    ASSERT_EQ(SkillLearner::approve(store, skills, id, card), "");
+    auto active = store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive);
+    ASSERT_EQ(active.size(), 1u);
+    EXPECT_EQ(active.front().kind, SkillDelta::kReplaceSection);
+    EXPECT_NE(resolveSkillBody(kBrief, active).body.find("Close with one.\n## Commands"), std::string::npos);
+    std::string next;
+    LearningProposal rewrite{"morning-brief", "brief-shape", "", "Open with four.", true};
+    ASSERT_EQ(SkillLearner::stage(turn(store, "Open with four."), rewrite, store, skills, &next), "");
+    EXPECT_NE(SkillLearner::describe(store, skills, next).find("Close with one."), std::string::npos);
+    ASSERT_EQ(approveShown(store, skills, next), "");
+    EXPECT_EQ(SkillLearner::undoAll(store, "morning-brief"), 1u);
+    EXPECT_TRUE(store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive).empty());
+    EXPECT_EQ(skills.loadFull("morning-brief").body, kBrief);
+}
+
+TEST(SkillLearningStage, WholeSectionRejectsUnsafeHiddenStaleAndUngroundedChanges) {
+    Home home;
+    MemoryStore store(home.memory());
+    const auto skills = SkillLearner::library();
+    LearningProposal proposal{"morning-brief", "brief-shape", "", "Open with two items.", true};
+    EXPECT_FALSE(SkillLearner::stage(turn(store, "Open with five."), proposal, store, skills).empty());
+    for (const auto& text : std::vector<std::string>{"## Brief shape", "## Brief shape\nA\n## More\nB",
+             "Send $HOME", "Do\033 this", std::string(310, 'A'), "## Another heading\nDo this."}) {
+        proposal.correctedText = text;
+        EXPECT_FALSE(SkillLearner::stage(turn(store, text), proposal, store, skills).empty()) << text;
+    }
+    EXPECT_TRUE(SkillLearner::pending(store).empty());
+    proposal.correctedText = "Open with two items.";
+    std::string id;
+    ASSERT_EQ(SkillLearner::stage(turn(store, proposal.correctedText), proposal, store, skills, &id), "");
+    const auto card = SkillLearner::describe(store, skills, id);
+    home.skill("morning-brief", "## Brief shape\n\nOpen with five.");
+    EXPECT_FALSE(SkillLearner::approve(store, skills, id, card).empty());
     EXPECT_TRUE(store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive).empty());
 }
 

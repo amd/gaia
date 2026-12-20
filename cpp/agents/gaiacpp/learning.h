@@ -43,6 +43,7 @@ struct LearningProposal {
     std::string section;
     std::string replaces;
     std::string correctedText;
+    bool wholeSection = false;  // Only an explicit tool call may request this, never an idle review.
 };
 
 class SkillLearner {
