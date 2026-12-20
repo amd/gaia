@@ -1325,6 +1325,31 @@ def test_a_revision_may_quote_the_words_as_the_last_correction_left_them(store):
     assert BROKEN_INBOX_CMD not in prompt
 
 
+def test_a_revision_back_to_the_original_words_points_at_undo(store):
+    agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
+    first = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=FIXED_INBOX_CMD,
+        replaces=BROKEN_INBOX_CMD,
+        reason="single quotes fail under cmd.exe",
+    )
+    assert first["status"] == "success", first
+    back = agent.call(
+        skill="github-triage",
+        section="procedure",
+        corrected_text=BROKEN_INBOX_CMD,
+        replaces=FIXED_INBOX_CMD,
+        reason="go back",
+    )
+    assert back["status"] == "error", back
+    assert f"--revert {first['delta_id']}" in back["message"]
+
+    live = store.search_deltas(base_name="github-triage", scope=SCOPE, status="active")
+    assert [r["id"] for r in live] == [first["delta_id"]]
+    assert FIXED_INBOX_CMD in agent.get_skills_system_prompt()
+
+
 def test_the_tool_refuses_an_unloaded_skill(store):
     agent = _LearningAgent(store, _FakeSkill("github-triage", BASE_SKILL))
     result = agent.call(skill="not-loaded", section="procedure", corrected_text="x")

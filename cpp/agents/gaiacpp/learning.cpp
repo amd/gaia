@@ -46,20 +46,31 @@ size_t charCount(const std::string& s) {
 
 bool wordByte(unsigned char c) { return std::isalnum(c) || c >= 0x80; }
 
-// Lowercased runs of letters and digits; a non-ASCII byte counts as a letter.
-std::set<std::string> wordsOf(const std::string& text) {
-    std::set<std::string> out;
+constexpr const char* kCurlyApostrophe = "\xE2\x80\x99";
+
+// Lowercased runs of letters and digits, in order; a non-ASCII byte counts as a letter, and a
+// curly apostrophe splits words as a straight one does.
+std::vector<std::string> wordList(const std::string& text) {
+    std::vector<std::string> out;
     std::string word;
-    for (unsigned char c : text) {
-        if (wordByte(c)) {
+    for (size_t i = 0; i < text.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        const bool apostrophe = text.compare(i, 3, kCurlyApostrophe) == 0;
+        if (!apostrophe && wordByte(c)) {
             word.push_back(static_cast<char>(std::tolower(c)));
-        } else if (!word.empty()) {
-            out.insert(std::move(word));
-            word.clear();
+            continue;
         }
+        if (apostrophe) i += 2;
+        if (!word.empty()) out.push_back(std::move(word));
+        word.clear();
     }
-    if (!word.empty()) out.insert(std::move(word));
+    if (!word.empty()) out.push_back(std::move(word));
     return out;
+}
+
+std::set<std::string> wordsOf(const std::string& text) {
+    const std::vector<std::string> words = wordList(text);
+    return {words.begin(), words.end()};
 }
 
 // One run of blanks for every run, so two quotes of the same words compare equal.
@@ -78,17 +89,37 @@ std::string squeezed(const std::string& text) {
     return out;
 }
 
-// Whether a "Name:" label of one to four words, ending in a colon and a blank, starts at `i`.
-bool labelAt(const std::string& s, size_t i) {
+// Where the colon of a "Name:" label of one to four words, followed by a blank, is when one starts
+// at `i`; npos otherwise.
+size_t labelColon(const std::string& s, size_t i) {
     size_t words = 0;
     while (i < s.size() && wordByte(static_cast<unsigned char>(s[i]))) {
         while (i < s.size() && wordByte(static_cast<unsigned char>(s[i]))) ++i;
-        if (++words > 4 || i == s.size()) return false;
-        if (s[i] == ':') return i + 1 == s.size() || std::isspace(static_cast<unsigned char>(s[i + 1]));
-        if (s[i] != ' ') return false;
+        if (++words > 4 || i == s.size()) return std::string::npos;
+        if (s[i] == ':') {
+            const bool blank = i + 1 == s.size() || std::isspace(static_cast<unsigned char>(s[i + 1]));
+            return blank ? i : std::string::npos;
+        }
+        if (s[i] != ' ') return std::string::npos;
         ++i;
     }
-    return false;
+    return std::string::npos;
+}
+
+// Labels a user puts on their own words ("Correction: … Reason: …"), not someone else's speaking.
+bool ownLabel(const std::string& label) {
+    static const std::set<std::string> own = {"correction", "reason", "why", "note", "ps", "instead", "rule"};
+    return own.count(detail::lowerAscii(label)) > 0;
+}
+
+// Where the block that starts at `from` ends: at the next blank line, or at the end.
+size_t blockEnd(const std::string& s, size_t from) {
+    for (size_t i = s.find('\n', from); i != std::string::npos; i = s.find('\n', i + 1)) {
+        size_t j = i + 1;
+        while (j < s.size() && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r')) ++j;
+        if (j < s.size() && s[j] == '\n') return i;
+    }
+    return s.size();
 }
 
 bool sentenceBreak(const std::string& s, size_t i) {
@@ -97,8 +128,9 @@ bool sentenceBreak(const std::string& s, size_t i) {
 }
 
 // The message with what the user handed over to be worked on blanked out: a quote that runs past
-// a sentence, and everything from the first of two or more "Name:" labels on (updates, an email's
-// headers, a transcript). An instruction inside such text is the material's, not the user's.
+// a sentence, and, when two or more "Name:" labels mark other people's words (updates, an email's
+// headers, a transcript), the text from the first of them to the blank line that ends the last.
+// An instruction inside such text is the material's, not the user's.
 std::string ownWords(std::string s) {
     static const std::vector<std::pair<std::string, std::string>> quotes = {
         {"\"", "\""}, {"'", "'"}, {"\xE2\x80\x9C", "\xE2\x80\x9D"}, {"\xE2\x80\x98", "\xE2\x80\x99"}};
@@ -125,11 +157,17 @@ std::string ownWords(std::string s) {
             start = start || c == '\n';
             continue;
         }
-        if (start && labelAt(s, i)) labels.push_back(i);
+        if (start) {
+            const size_t colon = labelColon(s, i);
+            if (colon != std::string::npos && !ownLabel(s.substr(i, colon - i))) labels.push_back(i);
+        }
         const bool colon = c == ':' && i + 1 < s.size() && std::isspace(static_cast<unsigned char>(s[i + 1]));
         start = colon || sentenceBreak(s, i);
     }
-    if (labels.size() >= 2) s.resize(labels[0]);
+    if (labels.size() >= 2) {
+        const size_t end = blockEnd(s, labels.back());
+        s.replace(labels.front(), end - labels.front(), end - labels.front(), ' ');
+    }
     return s;
 }
 
@@ -437,10 +475,10 @@ std::vector<std::string> SkillLearner::wordsFromNowhere(const std::string& corre
     static const std::set<std::string> glue = {"a",  "an", "the", "and", "or",   "to",   "of", "in",
                                                "on", "for", "with", "by", "is",  "are",  "be", "it",
                                                "this", "that", "as", "at", "do", "also", "including"};
-    // Ways to say no: once the user said no in one of them, the change may say it in another.
-    static const std::set<std::string> negations = {"no", "not", "never", "don", "dont", "t", "stop", "without"};
-    const std::set<std::string> said = wordsOf(ownWords(userMessage)), there = wordsOf(sectionText);
-    const bool saidNo = std::any_of(said.begin(), said.end(), [](const std::string& w) { return negations.count(w) > 0; });
+    // Ways to say no. One may stand for another only where it negates the same word.
+    static const std::set<std::string> negations = {"no", "not", "never", "don", "dont", "stop", "without"};
+    const std::string own = ownWords(userMessage);
+    const std::set<std::string> said = wordsOf(own), there = wordsOf(sectionText);
     std::set<std::string> forms;
     for (const std::set<std::string>* side : {&said, &there}) {
         for (const std::string& word : *side) {
@@ -448,17 +486,42 @@ std::vector<std::string> SkillLearner::wordsFromNowhere(const std::string& corre
             forms.insert(f.begin(), f.end());
         }
     }
-    std::vector<std::string> out;
-    for (const std::string& word : wordsOf(correctedText)) {
-        if (said.count(word) || there.count(word) || glue.count(word)) continue;
-        // A negation is never matched by its form: "noted" does not say "not".
-        bool known = saidNo;
-        if (!negations.count(word)) {
-            const std::set<std::string> f = formsOf(word);
-            known = std::any_of(f.begin(), f.end(), [&](const std::string& x) { return forms.count(x) > 0; });
+    auto overlaps = [](const std::set<std::string>& a, const std::set<std::string>& b) {
+        return std::any_of(a.begin(), a.end(), [&](const std::string& x) { return b.count(x) > 0; });
+    };
+    // The forms of the word each negation in `words` applies to, past "t" and joining words.
+    auto negated = [&](const std::vector<std::string>& words, size_t at) {
+        size_t k = at + 1;
+        while (k < words.size() && (words[k] == "t" || glue.count(words[k]))) ++k;
+        return k < words.size() ? formsOf(words[k]) : std::set<std::string>();
+    };
+    std::vector<std::set<std::string>> userNegates, sectionNegates;
+    for (const auto& [text, into] : {std::pair{own, &userNegates}, std::pair{sectionText, &sectionNegates}}) {
+        const std::vector<std::string> words = wordList(text);
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (negations.count(words[i])) into->push_back(negated(words, i));
         }
-        if (!known) out.push_back(word);
     }
+    const std::vector<std::string> corrected = wordList(correctedText);
+    std::vector<std::string> out;
+    for (size_t i = 0; i < corrected.size(); ++i) {
+        const std::string& word = corrected[i];
+        const bool listed = std::find(out.begin(), out.end(), word) != out.end();
+        if (negations.count(word)) {
+            // Never by form ("noted" is not "not"), and never just because a "no" is somewhere.
+            const std::set<std::string> target = negated(corrected, i);
+            const bool backed = std::any_of(userNegates.begin(), userNegates.end(),
+                                            [&](const std::set<std::string>& t) { return overlaps(t, target); }) ||
+                                std::any_of(sectionNegates.begin(), sectionNegates.end(),
+                                            [&](const std::set<std::string>& t) { return overlaps(t, target); });
+            if (!backed && !listed) out.push_back(word);
+            continue;
+        }
+        const bool dont = word == "t" && i > 0 && negations.count(corrected[i - 1]);  // the t of "don't"
+        if (dont || said.count(word) || there.count(word) || glue.count(word) || listed) continue;
+        if (!overlaps(formsOf(word), forms)) out.push_back(word);
+    }
+    std::sort(out.begin(), out.end());
     return out;
 }
 

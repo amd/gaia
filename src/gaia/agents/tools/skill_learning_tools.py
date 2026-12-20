@@ -250,6 +250,14 @@ class SkillLearningToolsMixin:
                 if len(revised) == 1:
                     replaces = str(revised[0].payload.get("old", ""))
                     payload = {"old": replaces, "new": corrected_text}
+                    if " ".join(replaces.split()) == " ".join(corrected_text.split()):
+                        return _failure(
+                            "This puts back the words an earlier correction "
+                            "replaced, so nothing was stored. To go back to "
+                            "them, the user undoes that correction: "
+                            f"`gaia skill deltas {sanitized(skill)} --revert "
+                            f"{revised[0].id}`."
+                        )
 
             # Asked, never assumed. An agent that cannot answer reports
             # "unknown" and validate_delta refuses it, so a composer that
