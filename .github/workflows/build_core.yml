@@ -88,11 +88,11 @@ jobs:
     # A leg nobody asked for only reports so, on a cheap runner: it must not wait
     # for an Intel Mac runner that may never come.
     runs-on: ${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && matrix.os || 'ubuntu-latest' }}
-    # The want/skip part keeps two calls in one run apart: publish.yml freezes
-    # darwin-x64 in a call of its own, and the other call's skipped darwin-x64
-    # leg must not queue behind it.
+    # The Intel-only and Linux/Apple Silicon calls both skip Windows.
+    # Include the requested platforms so their no-op Windows jobs cannot
+    # cancel each other and suppress a whole installer matrix.
     concurrency:
-      group: core-freeze-${{ matrix.key }}-${{ inputs.artifact_prefix }}${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && 'want' || 'skip' }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
+      group: core-freeze-${{ matrix.key }}-${{ inputs.artifact_prefix }}${{ contains(format(' {0} ', inputs.platforms), format(' {0} ', matrix.key)) && 'want' || 'skip' }}-${{ inputs.platforms }}-${{ github.event_name == 'pull_request' && github.head_ref || github.run_id }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
     container: ${{ matrix.container }}
     continue-on-error: ${{ !matrix.required }}

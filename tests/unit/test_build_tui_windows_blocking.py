@@ -70,6 +70,22 @@ def test_platform_installer_checks_share_only_the_binaries_and_version():
     assert "needs.installer-binaries.outputs.binaries_ok" in windows["if"]
 
 
+def test_unused_windows_legs_cannot_cancel_a_sibling_freeze():
+    jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    core = yaml.safe_load(
+        WORKFLOW.with_name("build_core.yml").read_text(encoding="utf-8")
+    )
+    group = core["jobs"]["freeze"]["concurrency"]["group"]
+    # Both calls use the same prefix and omit win32-x64. The want/skip
+    # expression therefore resolves to the same value for both calls.
+    assert "-${{ inputs.platforms }}-" in group
+    requests = [
+        jobs[j]["with"]["platforms"] for j in ("installers", "installers-intel")
+    ]
+    assert len(set(requests)) == 2
+    assert all("win32-x64" not in request.split() for request in requests)
+
+
 def test_full_tui_gate_requires_both_installer_smoke_results():
     jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     gate = jobs["tui-result"]
