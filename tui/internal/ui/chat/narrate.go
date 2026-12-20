@@ -150,6 +150,7 @@ var toolPhrases = map[string]toolPhrase{
 	"read_clipboard":               {Without: "Reading the clipboard"},
 	"write_clipboard":              {Without: "Copying text to the clipboard"},
 	"list_windows":                 {Without: "Listing open windows"},
+	"notify_desktop":               {Without: "Sending a desktop notification"},
 	"generate_sound_effect":        {Without: "Generating a sound effect"},
 	"list_audio_generation_models": {Without: "Listing audio models"},
 	"generate_image":               {With: "Creating an image of %s", Without: "Creating an image", Arg: "prompt"},

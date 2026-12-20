@@ -81,7 +81,7 @@ def _prompt(action, args, summary=None, **extra):
 
 class TestApprovalCards:
     @pytest.mark.parametrize(
-        "tool", ["read_clipboard", "write_clipboard", "list_windows"]
+        "tool", ["read_clipboard", "write_clipboard", "list_windows", "notify_desktop"]
     )
     def test_desktop_access_never_reaches_auto_mode(self, tool, monkeypatch):
         def unexpected(*args, **kwargs):

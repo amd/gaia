@@ -144,6 +144,13 @@ ENV_VARS: dict[str, EnvVar] = {
         "Daemon sidecar: how long an approval card waits before its call is refused. "
         "`--stdio` waits 15 minutes",
     ),
+    "GAIA_NOTIFY_TITLE": EnvVar(
+        "-", "Title passed only to the approved desktop notification command"
+    ),
+    "GAIA_NOTIFY_MESSAGE": EnvVar(
+        "-", "Body passed only to the approved desktop notification command"
+    ),
+    "GAIA_NOTIFY_MS": EnvVar("-", "Duration requested from notify-send on Linux"),
     "GAIA_COPY_TEXT": EnvVar(
         "-",
         "Internal to the clipboard writer on Linux and macOS. The agent sets it "

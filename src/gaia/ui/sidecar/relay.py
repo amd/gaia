@@ -313,6 +313,7 @@ _FRESH_CONSENT_TOOLS = frozenset(
     {
         "read_clipboard",
         "write_clipboard",
+        "notify_desktop",
         "list_windows",
         "share_engineering_context",
         "append_engineering_context",

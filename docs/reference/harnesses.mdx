@@ -184,6 +184,11 @@ model, or replacing the clipboard. Full access cannot grant standing permission.
 Clipboard text is limited to 64 KiB. The window list includes up to 100 titles
 and process IDs.
 
+Desktop notifications also require approval each time. Windows displays a timed
+message in the current session. Linux uses notify-send and macOS uses osascript.
+The requested duration is 1 to 60 seconds (default 5). The desktop may control
+how long the notification stays visible.
+
 Windows uses the desktop APIs directly. macOS uses `pbcopy` and `pbpaste`.
 On Linux, the tools depend on the display and installed utilities in
 `/usr/bin` (`wl-copy` and `wl-paste` on Wayland, `xclip` on X11, and `wmctrl`

@@ -244,6 +244,7 @@ export function requiresFreshConsent(tool: string | undefined): boolean {
   return tool === 'read_clipboard'
     || tool === 'write_clipboard'
     || tool === 'list_windows'
+    || tool === 'notify_desktop'
     || tool === 'share_engineering_context'
     || tool === 'append_engineering_context'
     || tool === 'approve_engineering_code'

@@ -12,6 +12,7 @@
 
 #ifdef _WIN32
 #include "../../src/win_utf8.h"
+#include <wtsapi32.h>
 #else
 #include <gaia/process.h>
 #endif
@@ -111,6 +112,16 @@ DesktopHost systemDesktop() {
         if (!EnumWindows(collectWindow, reinterpret_cast<LPARAM>(&out)) && out.size() < 100)
             throw std::runtime_error("Can't enumerate open windows.");
         return out;
+    }, [](const std::string& title, const std::string& body, int seconds) {
+        auto caption = detail::widen(title);
+        auto message = detail::widen(body);
+        DWORD response = 0;
+        if (!WTSSendMessageW(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+                             caption.data(), static_cast<DWORD>(caption.size() * sizeof(wchar_t)),
+                             message.data(), static_cast<DWORD>(message.size() * sizeof(wchar_t)),
+                             MB_OK | MB_ICONINFORMATION, seconds, &response, FALSE)) {
+            throw std::runtime_error("Windows refused the desktop notification: " + std::to_string(GetLastError()));
+        }
     }};
 #else
     DesktopHost host;
@@ -118,8 +129,29 @@ DesktopHost systemDesktop() {
 #ifdef __APPLE__
     paste = "/usr/bin/pbpaste";
     copy = "/usr/bin/pbcopy";
+    if (std::filesystem::exists("/usr/bin/osascript")) {
+        host.notify = [](const std::string& title, const std::string& body, int) {
+            runDesktop(R"osa(/usr/bin/osascript -e 'display notification (system attribute "GAIA_NOTIFY_MESSAGE") with title (system attribute "GAIA_NOTIFY_TITLE")')osa",
+                       {{"GAIA_NOTIFY_TITLE", title}, {"GAIA_NOTIFY_MESSAGE", body}});
+        };
+    }
 #else
     using std::filesystem::exists;
+    if ((std::getenv("DISPLAY") || std::getenv("WAYLAND_DISPLAY")) && exists("/usr/bin/notify-send")) {
+        host.notify = [](const std::string& title, const std::string& body, int seconds) {
+            // Desktop notification servers can render markup in the body.
+            std::string plain;
+            for (char c : body) {
+                if (c == '&') plain += "&amp;";
+                else if (c == '<') plain += "&lt;";
+                else if (c == '>') plain += "&gt;";
+                else plain += c;
+            }
+            runDesktop(R"(/usr/bin/notify-send -a GAIA -t "$GAIA_NOTIFY_MS" -- "$GAIA_NOTIFY_TITLE" "$GAIA_NOTIFY_MESSAGE")",
+                       {{"GAIA_NOTIFY_TITLE", title}, {"GAIA_NOTIFY_MESSAGE", plain},
+                        {"GAIA_NOTIFY_MS", std::to_string(seconds * 1000)}});
+        };
+    }
     if (std::getenv("WAYLAND_DISPLAY")) {
         if (exists("/usr/bin/wl-paste")) paste = "/usr/bin/wl-paste --no-newline --type text";
         if (exists("/usr/bin/wl-copy")) copy = "/usr/bin/wl-copy";
@@ -174,6 +206,27 @@ void registerDesktopTools(ToolRegistry& registry, DesktopHost host) {
         tool.callback = [list = host.windows](const json&) {
             auto windows = list();
             return json{{"status", "success"}, {"windows", windows}, {"count", windows.size()}};
+        };
+        registry.registerTool(tool);
+    }
+    if (host.notify) {
+        tool.name = "notify_desktop";
+        tool.description = "Show a plain-text GAIA notification on the user's desktop when requested.";
+        tool.parameters = {{"title", ToolParamType::STRING, true, "Notification title (up to 128 bytes)."},
+                           {"message", ToolParamType::STRING, true, "Message (up to 1024 bytes)."},
+                           {"timeout", ToolParamType::INTEGER, false, "Requested duration in seconds (1-60, default 5)."}};
+        tool.callback = [notify = host.notify](const json& args) {
+            const auto title = args.at("title").get<std::string>();
+            const auto message = args.at("message").get<std::string>();
+            checkText(title);
+            checkText(message);
+            if (title.empty() || title.size() > 128 || message.empty() || message.size() > 1024)
+                throw std::runtime_error("Supply a title of 1-128 bytes and a message of 1-1024 bytes.");
+            const auto seconds = args.value("timeout", json(5));
+            if (!seconds.is_number_integer() || seconds < 1 || seconds > 60)
+                throw std::runtime_error("Notification timeout must be 1-60 seconds.");
+            notify("GAIA - " + title, message, seconds.get<int>());
+            return json{{"status", "success"}, {"message", "Notification sent: " + title}};
         };
         registry.registerTool(tool);
     }

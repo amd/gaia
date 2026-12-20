@@ -76,7 +76,8 @@ inline bool changesLearnedSkills(const std::string& tool) {
 }
 
 inline bool isDesktopTool(const std::string& tool) {
-    return tool == "read_clipboard" || tool == "write_clipboard" || tool == "list_windows";
+    return tool == "read_clipboard" || tool == "write_clipboard" || tool == "list_windows" ||
+           tool == "notify_desktop";
 }
 
 /// Tools a person must approve even where approvals are otherwise answered by a switch.

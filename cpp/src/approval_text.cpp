@@ -180,6 +180,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
     }
     if (tool == "read_clipboard") return "Share the clipboard text with the chat model. It may contain private data.";
+    if (tool == "notify_desktop") return "Show a GAIA desktop notification: " + one("title") + " - " + one("message");
     if (tool == "list_windows") return "Share window titles and process IDs with the chat model.";
     if (tool == "write_clipboard") return "Replace the clipboard contents with " + one("text");
     if (tool == "take_screenshot") {

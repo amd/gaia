@@ -50,4 +50,37 @@ TEST(DesktopTools, UnsupportedOperationsAreAbsentAndInvalidTextCannotReplaceClip
     EXPECT_EQ(writes, 0);
 }
 
+TEST(DesktopTools, NotificationsRequireFreshConsentAndPassTextAsData) {
+    ToolRegistry tools;
+    int requests = 0, delivered = 0;
+    DesktopHost host;
+    host.notify = [&](const std::string& title, const std::string& body, int seconds) {
+        EXPECT_EQ(title, "GAIA - Update");
+        EXPECT_EQ(body, "Quote '$HOME' & <text>");
+        EXPECT_EQ(seconds, delivered == 0 ? 5 : 10);
+        ++delivered;
+    };
+    registerDesktopTools(tools, host);
+    EXPECT_TRUE(needsPersonToApprove("notify_desktop"));
+    tools.preApprove("notify_desktop");
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        return ++requests == 1 ? ToolConfirmResult::DENY : ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    json args = {{"title", "Update"}, {"message", "Quote '$HOME' & <text>"}};
+    auto declined = args;
+    declined["title"] = "Decline";
+    EXPECT_EQ(tools.executeTool("notify_desktop", declined)["status"], "denied");
+    EXPECT_EQ(delivered, 0);
+    EXPECT_EQ(tools.executeTool("notify_desktop", args)["status"], "success");
+    args["timeout"] = 10;
+    EXPECT_EQ(tools.executeTool("notify_desktop", args)["status"], "success");
+    EXPECT_EQ(requests, 3);
+    args["timeout"] = 61;
+    EXPECT_EQ(tools.executeTool("notify_desktop", args)["status"], "error");
+    args["timeout"] = 5;
+    args["message"] = std::string("a\0b", 3);
+    EXPECT_EQ(tools.executeTool("notify_desktop", args)["status"], "error");
+    EXPECT_EQ(delivered, 2);
+}
+
 }  // namespace gaia

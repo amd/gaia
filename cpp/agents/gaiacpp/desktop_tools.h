@@ -11,6 +11,7 @@ struct DesktopHost {
     std::function<std::string()> read;
     std::function<void(const std::string&)> write;
     std::function<json()> windows;
+    std::function<void(const std::string&, const std::string&, int)> notify = {};
 };
 
 DesktopHost systemDesktop();

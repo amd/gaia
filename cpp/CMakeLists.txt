@@ -635,7 +635,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         target_link_libraries(gaiacpp PRIVATE ZLIB::ZLIB)
     endif()
     if(WIN32)
-        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32)
+        target_link_libraries(gaiacpp PRIVATE psapi ws2_32 advapi32 wtsapi32)
         # The manifest makes UTF-8 the process code page, so a path outside the
         # PC's legacy code page survives every narrow string and file call.
         if(MSVC)
@@ -802,7 +802,7 @@ if(GAIA_BUILD_TESTS)
         GTest::gmock
     )
     if(WIN32)
-        target_link_libraries(tests_mock PRIVATE advapi32)
+        target_link_libraries(tests_mock PRIVATE advapi32 wtsapi32)
     endif()
     # The larger test files exceed COFF's default section limit in a Debug build.
     if(MSVC)

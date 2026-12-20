@@ -201,6 +201,7 @@ var actionTitles = map[string]string{
 	"remove_skill":         "Remove this skill?",
 	"forget_everything":    "Erase all of GAIA's memory?",
 	"read_clipboard":       "Share clipboard text with the chat model?",
+	"notify_desktop":       "Show a desktop notification?",
 	"write_clipboard":      "Replace your clipboard?",
 	"list_windows":         "Share window titles with the chat model?",
 	"open_url":             "Open this page in your browser?",
