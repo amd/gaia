@@ -40,7 +40,7 @@ export function desktopOperation(detail = ''): string {
 
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && typeof args.query === 'string'
-        && /^visual label\s+\S/i.test(args.query);
+        && /^visual (?:label|icon)\s+\S/i.test(args.query);
 }
 
 function operationKey(args: Record<string, unknown>): string {

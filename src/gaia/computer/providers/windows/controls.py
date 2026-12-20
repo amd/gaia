@@ -261,17 +261,20 @@ class Identity:
     # A window-local OCR label is not an invokable UIA element.
     visual: bool = False
     standalone: bool = False
+    icon_pixels: bytes = field(default=b"", repr=False)
 
     @property
     def role(self) -> str:
         if self.visual:
-            return "visible text"
+            return "visual icon" if self.icon_pixels else "visible text"
         return role_of(self.control_type, self.patterns, self.class_name)
 
     @property
     def actions(self) -> List[str]:
         if self.visual:
-            return ["click"] if self.standalone else []
+            return (
+                ["click"] if self.standalone and not looks_secret(self.name, "") else []
+            )
         if self.date_step:
             return ["click"]
         if self.control_type == SLIDER and RANGE in self.patterns:
@@ -600,7 +603,7 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
     if ident.visual:
-        return ("visual", ident.name, ident.rect, ident.standalone)
+        return ("visual", ident.name, ident.rect, ident.standalone, ident.icon_pixels)
     return ("sem", ident.control_type, ident.automation_id, ident.name)
 
 
@@ -2026,12 +2029,23 @@ class ControlProvider(Provider):
             raise self._admin_error(readable[0].app)
         if self.input_guard and len(open_) == 1 and win.foreground() == open_[0].hwnd:
             self._outline.mark(open_[0].hwnd)
-        visual = plan.words[:2] == ["visual", "label"]
+        icon = plan.words[:2] == ["visual", "icon"]
+        visual = icon or plan.words[:2] == ["visual", "label"]
+        if visual and len(open_) > 1:
+            # Clock creates a separate XAML tooltip as the pointer arrives.
+            # Only ignore it beside a single foreground application frame.
+            frames = [w for w in open_ if w.class_name != "Xaml_WindowedPopupClass"]
+            if (
+                len(frames) == 1
+                and frames[0].class_name == "ApplicationFrameWindow"
+                and frames[0].hwnd == win.foreground()
+            ):
+                open_ = frames
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
         for info in open_:
             if visual and info.app != "managedchrome":
-                out += self._visual_list(info, plan.words[2:])
+                out += self._visual_list(info, plan.words[2:], icon=icon)
             else:
                 out += self._find_in(info, plan.words)
         if self.title_bar_only and not out and len(open_) == 1 and plan.words:
@@ -2088,7 +2102,7 @@ class ControlProvider(Provider):
             "calculator_expression": expressions[0] if expressions else "",
         }
 
-    def _visual_match(self, info, query):
+    def _visual_match(self, info, query, *, icon=False):
         from gaia.computer.providers.windows import visual
 
         if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
@@ -2102,6 +2116,20 @@ class ControlProvider(Provider):
             or self._require_visible(info.hwnd) != info.app
         ):
             raise ComputerError("The window changed during the visual check.")
+        if icon:
+            from gaia.computer.providers.windows import icons
+
+            rect = icons.locate(frame, origin, query)
+            if rect is None:
+                return None
+            return Identity(
+                name=query,
+                rect=rect,
+                automation_id="visual icon",
+                visual=True,
+                standalone=True,
+                icon_pixels=icons.fingerprint(frame, origin, rect),
+            )
         found = visual.read(frame, origin, query)
         if not found:
             return None
@@ -2113,8 +2141,8 @@ class ControlProvider(Provider):
             standalone=found.standalone,
         )
 
-    def _visual_list(self, info, words):
-        ident = self._visual_match(info, " ".join(words))
+    def _visual_list(self, info, words, *, icon=False):
+        ident = self._visual_match(info, " ".join(words), icon=icon)
         if not ident:
             return []
         gen, (n,) = self._table.register(info.hwnd, info.pid, info.class_name, [ident])
@@ -2387,6 +2415,15 @@ class ControlProvider(Provider):
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):
         """The live element for the control, with its fresh identity and state."""
         ui.cancel.check()
+        if ident.icon_pixels:
+            from gaia.computer.providers.windows import icons, visual
+
+            self._require_visible(hwnd)
+            self._check_window(hwnd)
+            frame, origin = visual.capture(hwnd)
+            if icons.fingerprint(frame, origin, ident.rect) != ident.icon_pixels:
+                raise NotFound(ident.name, "Icon changed or moved. Find it again.")
+            return None, ident, {"enabled": True}
         if ident.visual:
             current = self._visual_match(self._window_info(hwnd), ident.name)
             if current != ident:
@@ -2765,6 +2802,10 @@ class ControlProvider(Provider):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
 
+        before = (
+            self._com(lambda ui: ui.fingerprint(hwnd)) if ident.icon_pixels else None
+        )
+
         def aim():
             _, fresh, _ = self._com(
                 lambda ui: self._fresh_or_refuse(
@@ -2802,13 +2843,22 @@ class ControlProvider(Provider):
                     break
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
+                if ident.icon_pixels:
+                    after = self._com(lambda ui: ui.fingerprint(hwnd))
+                    if not before or not after or before == after:
+                        break
+                    continue
                 frame, origin = visual.capture(hwnd)
                 if visual.read(frame, origin, ident.name, verify=True) is not None:
                     break
             else:
                 return {
                     "confirmed": True,
-                    "detail": "Clicked once. The label disappeared. Verify the requested result separately.",
+                    "detail": (
+                        "Clicked once. The window controls changed. Verify the requested result separately."
+                        if ident.icon_pixels
+                        else "Clicked once. The label disappeared. Verify the requested result separately."
+                    ),
                 }
         except ComputerError as exc:
             return {

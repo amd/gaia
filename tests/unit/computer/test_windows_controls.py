@@ -1189,3 +1189,100 @@ def test_visual_click_rechecks_before_input_and_verifies_after(monkeypatch, chan
     outcome = provider.act(row.address, "click", {})
     assert calls == [(50, 50, 10)]
     assert outcome["confirmed"] == (change == "disappeared")
+
+
+@pytest.mark.parametrize(
+    "box",
+    [
+        [1, 2, 3],
+        [True, 0, 50, 50],
+        [-1, 1, 30, 30],
+        [10, 20, 10, 20],
+        [0, 0, 1000, 1000],
+        [120, 100, 80, 140],
+    ],
+)
+def test_visual_icon_invalid_coordinates_never_offer_a_click(box):
+    from gaia.computer.providers.windows import icons
+
+    with pytest.raises(ComputerError):
+        icons.bounds({"bbox_2d": box}, (500, 400), (-600, 20))
+    assert icons.bounds({}, (500, 400), (0, 0)) is None
+
+
+def test_visual_icon_origin_and_pixel_change():
+    from gaia.computer.providers.windows import icons
+    from PIL import Image
+
+    frame = Image.new("RGB", (500, 400), "black")
+    rect = icons.bounds({"bbox_2d": [20, 25, 100, 125]}, frame.size, (-600, 20))
+    assert rect == (-590, 30, -550, 70)
+    with pytest.raises(ComputerError, match="No distinct"):
+        icons.fingerprint(frame, (-600, 20), rect)
+    frame.paste((255, 255, 255), (20, 20, 25, 25))
+    signature = icons.fingerprint(frame, (-600, 20), rect)
+    frame.paste((255, 255, 255), (30, 30, 35, 35))
+    assert icons.fingerprint(frame, (-600, 20), rect) != signature
+    with pytest.raises(ComputerError, match="moved"):
+        icons.fingerprint(frame, (0, 0), rect)
+
+
+def test_icon_reader_requires_local_endpoint(monkeypatch):
+    from gaia.computer.providers.windows import icons
+
+    monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", "18758")
+    assert icons._local_reader() == (
+        "http://127.0.0.1:18758/v1/chat/completions",
+        "qwen3vl",
+        {},
+    )
+    for bad in ("0", "100000", "user@otherhost", "123/a", "-1", "https://example.com"):
+        monkeypatch.setenv("GAIA_COMPUTER_VISION_PORT", bad)
+        with pytest.raises(ComputerError):
+            icons._local_reader()
+
+
+def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
+    from gaia.computer.providers.windows import icons, visual
+    from PIL import Image
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    frame = Image.new("RGB", (200, 160), "black")
+    frame.paste((255, 255, 255), (20, 20, 25, 25))
+    monkeypatch.setattr(visual, "capture", lambda h: (frame, (0, 0)))
+    locate = Mock(return_value=(10, 10, 40, 40))
+    monkeypatch.setattr(icons, "locate", locate)
+    provider._com = lambda fn: fn(
+        SimpleNamespace(
+            fingerprint=lambda h: [("before",)],
+            cancel=SimpleNamespace(check=lambda: None),
+        )
+    )
+    provider._win.click = Mock()
+    (row,) = provider.find("control", "app visual icon menu")
+    assert row.properties["role"] == "visual icon"
+    assert row.actions == ["click"]
+    frame.paste((255, 255, 255), (30, 30, 35, 35))
+    with pytest.raises(ComputerError, match="changed or moved"):
+        provider.act(row.address, "click", {})
+    provider._win.click.assert_not_called()
+    locate.assert_called_once()
+
+
+def test_visual_lookup_ignores_only_xaml_popup_beside_foreground_frame(monkeypatch):
+    provider, _, _ = _window_ocr(monkeypatch)
+    win = provider._win
+    win.pids[12] = 5
+    win.classes.update({10: "ApplicationFrameWindow", 12: "Xaml_WindowedPopupClass"})
+    win.top_windows = lambda: [12, 10]
+    monkeypatch.setattr(provider, "_window_app", lambda hwnd: "app")
+    assert provider.find("control", "app visual label timer")[0].name == "Timer"
+    win.foreground = lambda: 12
+    with pytest.raises(ComputerError, match="single window"):
+        provider.find("control", "app visual label timer")
+    win.foreground = lambda: 10
+    win.classes[12] = "ApplicationFrameWindow"
+    with pytest.raises(ComputerError, match="single window"):
+        provider.find("control", "app visual label timer")
