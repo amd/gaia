@@ -605,11 +605,6 @@ MIGRATION_ROUTES = (
         "file_write",
         "Use from_document and a separate text or Markdown destination. Requires approval.",
     ),
-    (
-        "search_documentation",
-        "web_search web_fetch",
-        "Partial. Search published docs or configure a documentation MCP server. No automatic Context7 installation.",
-    ),
 )
 
 

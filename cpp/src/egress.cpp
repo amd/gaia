@@ -649,6 +649,7 @@ std::string privateSource(const std::string& toolName) {
         {"query_specific_file", "your documents"},
         {"search_indexed_chunks", "your documents"},
         {"dump_document", "your documents"},
+        {"search_documentation", "a connected service"},
         {"read_mcp_resource", "a connected service"},
         {"get_mcp_prompt", "a connected service"},
     };

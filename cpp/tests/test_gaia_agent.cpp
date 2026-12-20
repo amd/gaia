@@ -22,6 +22,8 @@
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/document_summary.h"
+#include "../agents/gaiacpp/context7.h"
+#include "support/mock_mcp_tools_server.h"
 #include "../agents/gaiacpp/turn_snapshots.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
@@ -196,6 +198,101 @@ TEST(GaiaAgentTest, ConnectsTheUsersMcpServersByThePythonFlagshipsRules) {
     EXPECT_FALSE(agent.mcpSettingsChanged());
     writeText(ledger, R"({"version": 1, "activations": {"added": {"installed:gaia": false}}})");
     EXPECT_TRUE(agent.mcpSettingsChanged());
+}
+
+TEST(Context7Test, ResolvesNamesAndValidatesWhatIsForwarded) {
+    const std::string results = "- Title: React Native\n- Context7-compatible library ID: /other/native\n"
+                                "- Benchmark Score: 99\n----------\nTitle: React\nLibrary ID: /react/docs\n"
+                                "Benchmark Score: 91\n----------\nTitle: Re-act\nLibrary ID: /react/reference\n"
+                                "Versions: v18, v19\nBenchmark Score: 88";
+    EXPECT_EQ(context7::resolve("react", results), "/react/reference");
+    EXPECT_TRUE(context7::validId("/org/lib/v1.0"));
+    EXPECT_FALSE(context7::validId("/org/../etc"));
+    EXPECT_FALSE(context7::validId("/org/lib\nmore"));
+    EXPECT_THROW(context7::resolve("react", "Library ID: /org/lib extra"), std::runtime_error);
+}
+
+TEST(Context7Test, BothCallsGoThroughTheConfiguredServerAndItsPermissions) {
+    for (bool modern : {true, false}) {
+        ToolRegistry tools;
+        context7::registerSearch(tools);
+        EXPECT_FALSE(tools.hasTool("search_documentation"));
+        const std::string docs = modern ? "query-docs" : "get-library-docs";
+        int resolved = 0, fetched = 0;
+        for (const auto& name : {std::string("resolve-library-id"), docs}) {
+            ToolInfo info;
+            info.name = "mcp_context7_" + name;
+            info.mcpServer = "context7";
+            info.mcpToolName = name;
+            info.policy = ToolPolicy::CONFIRM;
+            if (modern && name == "resolve-library-id") {
+                info.parameters = {{"libraryName", ToolParamType::STRING, true, "Name"},
+                                   {"query", ToolParamType::STRING, true, "Topic"}};
+            }
+            info.callback = [&, name](const json& args) -> json {
+                if (name != docs) {
+                    ++resolved;
+                    EXPECT_EQ(args.at("libraryName"), "sample");
+                    EXPECT_EQ(args.contains("query"), modern);
+                    return {{"content", "Title: Sample\nContext7-compatible library ID: /org/sample"}};
+                }
+                EXPECT_EQ(args.at(modern ? "libraryId" : "context7CompatibleLibraryID"), "/org/sample");
+                EXPECT_EQ(args.at(modern ? "query" : "topic"), "usage");
+                ++fetched;
+                return {{"content", "API examples"}};
+            };
+            tools.registerTool(std::move(info));
+        }
+        context7::registerSearch(tools);
+        bool allowDocs = false;
+        tools.setConfirmCallback([&](const std::string& name, const json&) {
+            return allowDocs || name == "mcp_context7_resolve-library-id" ? ToolConfirmResult::ALLOW_ONCE
+                                                                          : ToolConfirmResult::DENY;
+        });
+        auto search = [&](const std::string& library) {
+            return tools.executeTool("search_documentation", {{"query", "usage"}, {"library", library}});
+        };
+        EXPECT_EQ(search("sample").value("status", ""), "denied");
+        EXPECT_EQ(resolved, 1);
+        EXPECT_EQ(fetched, 0);
+        allowDocs = true;
+        EXPECT_TRUE(search("/org/sample").value("already_declined", false));
+        EXPECT_EQ(fetched, 0);
+        tools.forgetDeclinedCalls();  // simulate a fresh chat
+        EXPECT_EQ(search("sample").value("documentation", ""), "API examples");
+        EXPECT_EQ(search("/org/sample").value("documentation", ""), "API examples");
+        EXPECT_EQ(resolved, 2);
+        EXPECT_EQ(fetched, 2);
+        tools.setEnabled("mcp_context7_" + docs, false);
+        EXPECT_TRUE(search("/org/sample").contains("error"));
+        EXPECT_EQ(fetched, 2);
+    }
+}
+
+TEST(GaiaAgentTest, Context7UsesAnActivatedServerAndFollowsTheInternetSwitch) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    bench::MockMcpToolsServer server({"get-library-docs"});
+    const auto config = w.path / "mcp_servers.json";
+    const auto ledger = w.path / "activations.json";
+    writeText(config, json{{"mcpServers", {{"context7", server.config()}}}}.dump());
+    auto options = optionsFor(w);
+    options.webTools = true;
+    options.internetOff = std::make_shared<std::atomic<bool>>(false);
+    GaiaAgent agent(cfgFor(mock), options);
+    ASSERT_EQ(agent.connectUserMcpServers(config.u8string(), ledger.u8string()), "");
+    auto& tools = agent.toolRegistry();
+    ASSERT_TRUE(tools.hasTool("search_documentation"));
+    tools.setConfirmCallback([](const auto&, const auto&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args{{"query", "examples"}, {"library", "/org/sample"}};
+    EXPECT_EQ(tools.executeTool("search_documentation", args).value("documentation", ""), "ran get-library-docs");
+    options.internetOff->store(true);
+    EXPECT_TRUE(tools.executeTool("search_documentation", args).contains("error"));
+    EXPECT_EQ(server.calls("get-library-docs"), 1);
+    writeText(ledger, R"({"version":1,"activations":{"context7":{"installed:gaia":false}}})");
+    GaiaAgent disabled(cfgFor(mock), options);
+    ASSERT_EQ(disabled.connectUserMcpServers(config.u8string(), ledger.u8string()), "");
+    EXPECT_FALSE(disabled.tools().hasTool("search_documentation"));
 }
 
 TEST(GaiaAgentTest, NoMcpServerFileMeansNoNotice) {

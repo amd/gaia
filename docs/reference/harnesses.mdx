@@ -230,6 +230,20 @@ The second callback receives a live status event. Display its message to
 the user without logging it. The `GaiaAgent` wrapper uses `on_event` for
 this. The code stays out of turn events and saved traces.
 
+### Library documentation
+
+`search_documentation` is available when a connected MCP server named
+`context7` offers `query-docs` or `get-library-docs`. Configure it in your
+GAIA MCP settings or pass `--mcp-config FILE`. The agent does not install
+a server during a chat. With web access off, documentation lookup is unavailable.
+
+Pass a `query` and a `library` such as `/owner/project`. A plain library name
+requires `resolve-library-id` on the same server. The agent prefers a matching
+title with a version list, then uses benchmark scores to break ties. An exact
+ID skips resolution. Each call follows the connector's own approval rules.
+The server receives the library and topic. The native adapter does not
+persist a second copy of results or manage the server's rate limits.
+
 ### Browser sessions
 
 In the desktop pane, use `browser_wait_for_login` to hand control to the

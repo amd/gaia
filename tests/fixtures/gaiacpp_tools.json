@@ -104,6 +104,7 @@
     "revoke_engineering_context",
     "run_skill_tool",
     "search_code",
+    "search_documentation",
     "search_email",
     "search_past_conversations",
     "search_skill_hub",

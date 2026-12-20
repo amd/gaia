@@ -36,6 +36,7 @@
 #include <gaia/workspace.h>
 
 #include "app_help.h"
+#include "context7.h"
 #include "document_summary.h"
 #include "auto_approve.h"
 #include "bash_tools.h"
@@ -644,6 +645,7 @@ std::string GaiaAgent::connectUserMcpServers(const std::string& serversPath, con
         const json ledger = loadMcpActivations(activationsPath);
         const auto failed = connectMcpServers(
             registry, [&ledger](const std::string& id) { return isMcpServerActive(id, kFlagshipAgentId, ledger); });
+        if (!options_.webOff) context7::registerSearch(toolRegistry());
         if (failed.empty()) return "";
         // Worded as the Python flagship words it (chat_agent.py), so the user reads one message on either agent.
         std::string reasons;
@@ -2181,6 +2183,9 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     };
+    if ((tool.name == "search_documentation" || tool.mcpServer == "context7") &&
+        (options_.webOff || (options_.internetOff && options_.internetOff->load())))
+        return refuse("Documentation search requires web access.");
     if (tool.name == "add_watch_directory" && !canWatchDocuments())
         return refuse("Watching requires interactive document access.");
     if (tool.name == "download_file" && (options_.webOff || (unattendedCheck_ && unattendedCheck_()) ||

@@ -204,11 +204,12 @@ var toolPhrases = map[string]toolPhrase{
 	"remove_automation":            {With: "Removing automation %s", Without: "Removing an automation", Arg: "ref"},
 
 	// Web
-	"web_search":    {With: "Searching the web for %s", Without: "Searching the web", Arg: "query"},
-	"search_web":    {With: "Searching the web for %s", Without: "Searching the web", Arg: "query"},
-	"fetch_page":    {With: "Reading %s", Without: "Fetching a page", Arg: "url"},
-	"fetch_url":     {With: "Reading %s", Without: "Fetching a page", Arg: "url"},
-	"download_file": {With: "Downloading %s", Without: "Downloading a file", Arg: "url"},
+	"search_documentation": {With: "Searching documentation for %s", Without: "Searching documentation", Arg: "library"},
+	"web_search":           {With: "Searching the web for %s", Without: "Searching the web", Arg: "query"},
+	"search_web":           {With: "Searching the web for %s", Without: "Searching the web", Arg: "query"},
+	"fetch_page":           {With: "Reading %s", Without: "Fetching a page", Arg: "url"},
+	"fetch_url":            {With: "Reading %s", Without: "Fetching a page", Arg: "url"},
+	"download_file":        {With: "Downloading %s", Without: "Downloading a file", Arg: "url"},
 
 	// Mail
 	"list_connected_mailboxes": {Without: "Checking your connected mailboxes"},

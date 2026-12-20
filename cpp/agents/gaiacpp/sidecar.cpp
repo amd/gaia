@@ -426,7 +426,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"analyze_data_file", "file_io"}, {"file_read", "file_io"}, {"file_write", "file_io"}, {"file_edit", "file_io"},
         {"file_search", "file_search"}, {"list_files", "file_search"}, {"bash_execute", "shell"}, {"wait_for_condition", "shell"}, {"env_inspect", "shell"},
         {"get_shell_state", "shell"}, {"reset_shell_session", "shell"},
-        {"download_file", "browser"}, {"web_fetch", "browser"}, {"web_search", "browser"},
+        {"search_documentation", "browser"}, {"download_file", "browser"}, {"web_fetch", "browser"}, {"web_search", "browser"},
         {"browser_login", "browser"}, {"browser_sessions", "browser"},
         {"browser_open", "browser"}, {"browser_snapshot", "browser"}, {"browser_click", "browser"},
         {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
@@ -2441,7 +2441,7 @@ private:
                     ensureAgent(*s, server, run->canAsk);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
-                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file"});
+                        if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url", "download_file", "search_documentation"});
                         if ((s->noSkills || opts_.noSkills) &&
                             (hasEmbeddedSkills() || !SkillLibrary().skills().empty())) {
                             withheld.insert(withheld.end(), {"list_skills", "skill_status", "load_skill", "unload_skill"});

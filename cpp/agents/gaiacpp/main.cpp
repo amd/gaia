@@ -51,6 +51,7 @@
 #include "embedded_skills.h"
 #include "gaia/security.h"
 #include "gaia_agent.h"
+#include "context7.h"
 #include "gaia_setup.h"
 #include "learning.h"
 #include "result_schema.h"
@@ -1436,9 +1437,10 @@ void connectMcp(gaia::Agent& agent, const std::string& path) {
 }
 
 // An explicit MCP config replaces the servers the user set up in GAIA, as an explicit file does for the Python agent.
-void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings) {
+void connectMcpServers(gaia::GaiaAgent& agent, const Settings& settings, bool noWeb) {
     if (!settings.mcpConfig.empty()) {
         connectMcp(agent, settings.mcpConfig);
+        if (!noWeb) gaia::context7::registerSearch(agent.toolRegistry());
         return;
     }
     agent.connectUserMcpServers();
@@ -1641,7 +1643,7 @@ int runStdio(const Cli& cli) {
         gaia::GaiaAgent agent(cfg, options);
         agent.setAppSurface(surface);
         pinConfig(agent, cfg);
-        connectMcpServers(agent, settings);
+        connectMcpServers(agent, settings, cli.noWeb);
         applyLaunchConfig(agent, cli, settings);
         indexNamedDocuments(agent, cli);
         writeStepLog(agent, stepLog);
@@ -1961,7 +1963,7 @@ int runPrint(const Cli& cli) {
     if (cli.preApproveTools && !approved && !cli.denyGated) agent.setPreApproval([] { return true; });
     {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
-        try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
+        try { connectMcpServers(agent, settings, cli.noWeb); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
     applyLaunchConfig(agent, cli, settings);
@@ -2204,7 +2206,7 @@ int runInteractive(const Cli& cli) {
     } else if (cli.preApproveTools) {
         agent.setPreApproval([] { return true; });
     }
-    connectMcpServers(agent, settings);
+    connectMcpServers(agent, settings, cli.noWeb);
     applyLaunchConfig(agent, cli, settings);
     indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);

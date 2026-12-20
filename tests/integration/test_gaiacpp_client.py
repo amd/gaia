@@ -103,6 +103,17 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "check the connector documentation",
+        "tool_calls": [
+            {
+                "name": "search_documentation",
+                "arguments": {"library": "/org/sample", "query": "session options"},
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "summarize the entire invoice file",
         "tool_calls": [
             {
@@ -994,6 +1005,69 @@ def test_native_document_summary_requires_live_consent(pc, decision):
     common["args"] = ["--no-documents"]
     with Session(**common) as agent:
         assert "summarize_document" not in agent.get_tools_info()
+
+
+def test_native_documentation_uses_the_explicit_mcp_server(pc, monkeypatch):
+    from tests.fixtures import toy_mcp_server as mcp
+
+    work, common = pc
+    tool = {
+        "name": "query-docs",
+        "description": "Look up a topic",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "libraryId": {"type": "string"},
+                "query": {"type": "string"},
+            },
+            "required": ["libraryId", "query"],
+        },
+    }
+    monkeypatch.setattr(mcp, "TOOL", tool)
+    handle = mcp.StrictSession.handle
+    calls = []
+
+    def answer(session, message):
+        replies = handle(session, message)
+        if message["method"] == "tools/call":
+            calls.append(message["params"])
+            replies[-1]["result"]["content"][0]["text"] = "Connector example 729"
+        return replies
+
+    monkeypatch.setattr(mcp.StrictSession, "handle", answer)
+    with mcp.make_http_server() as server:
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_port}/mcp"
+            config = work / "mcp.json"
+            config.write_text(
+                json.dumps({"mcpServers": {"context7": {"type": "http", "url": url}}})
+            )
+            common["args"] = ["--no-memory", "--mcp-config", str(config)]
+            asked = []
+
+            def confirm(event):
+                asked.append(event["action"])
+                return "allow"
+
+            with Session(on_confirmation=confirm, **common) as agent:
+                assert "search_documentation" in agent.get_tools_info()
+                turn = agent.ask("check the connector documentation", timeout=60)
+                assert "Connector example 729" in turn.answer, turn.answer
+            assert asked == ["mcp_context7_query-docs"]
+            [call] = calls
+            assert call["name"] == "query-docs"
+            assert call["arguments"] == {
+                "libraryId": "/org/sample",
+                "query": "session options",
+            }
+            common["args"].append("--no-web")
+            with Session(**common) as agent:
+                assert "search_documentation" not in agent.get_tools_info()
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 def test_native_watch_refreshes_after_startup(pc):
