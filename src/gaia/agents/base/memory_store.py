@@ -526,6 +526,17 @@ _BARE_STEMS = frozenset(word[:4] for word in _BARE_NOTES)
 
 _BRACKETED_RE = re.compile(r"\([^()]*\)")
 
+#: A request to keep what follows private ("Remember privately: ..."); the
+#: adverb alone ("a privately owned school") says nothing about a memory.
+_PRIVATE_REQUEST_RE = re.compile(
+    r"""
+    \b(?:remember|note|save|store|record|memori[sz]e)\s+(?:(?:this|that|it)\s+)?
+      (?:privately|secretly|in\s+private|in\s+confidence)\b
+    | \b(?:privately|secretly)\s+(?:remember|note|save|store|record|memori[sz]e)\b
+    """,
+    re.IGNORECASE | re.VERBOSE,
+)
+
 
 def _is_sensitivity_note(clause: str) -> bool:
     """Whether *clause* only says the memory is sensitive ("private health
@@ -543,6 +554,8 @@ def says_sensitive(text: str) -> bool:
     info)", "Confidential: ..."), not part of what it states ("sensitive
     skin", "confidential projects").
     """
+    if _PRIVATE_REQUEST_RE.search(text):
+        return True
     if any(_is_sensitivity_note(m.group()) for m in _BRACKETED_RE.finditer(text)):
         return True
     start, listed = 0, False

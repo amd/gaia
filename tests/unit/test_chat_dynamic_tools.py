@@ -44,6 +44,7 @@ from gaiapy.chat_agent import (  # noqa: E402
 )
 
 from gaia.agents.base.agent import Agent  # noqa: E402
+from gaia.agents.base.model_features import COMPACT  # noqa: E402
 from gaia.agents.base.tool_loader import ToolLoader  # noqa: E402
 from gaia.eval.tool_cost import build_doc_agent_skeleton  # noqa: E402
 from gaia.llm.lemonade_client import FULL_TOOLS_SLOT  # noqa: E402
@@ -829,6 +830,19 @@ def test_nothing_matching_says_so_and_stays_put(searching):
         "message": "Nothing matches. Tell the user this is not available.",
     }
     assert agent.tool_loader.jumped is False
+
+
+def test_nothing_matching_on_a_compact_model_names_the_missing_skill_library(
+    searching,
+):
+    agent, _ = searching({"read_file": 0.05})
+    agent.model_features = COMPACT
+
+    message = _search(agent)["message"]
+
+    assert message.startswith("Nothing matches.")
+    assert "can't find or install skills" in message
+    assert "larger model" in message
 
 
 @pytest.mark.parametrize("blank", ["", "   ", "\n\t"])

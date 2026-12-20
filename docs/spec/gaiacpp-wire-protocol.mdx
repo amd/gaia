@@ -58,7 +58,7 @@ With `--output-format text` (the default), stdout is the answer. With `json` it 
 | `steps`, `num_steps` | Steps of the agent loop |
 | `num_llm_calls` | Requests to the model, a closing answer after the step limit included |
 | `num_tool_calls` | Tools run; a `delegate_task` call counts once |
-| `tool_errors`, `error_count` | Tool calls that failed |
+| `tool_errors`, `error_count` | Tool calls that failed, a shell command that exited non-zero, hit its time limit or was stopped included (an `expected_exit`, such as `grep` finding nothing, is not a failure) |
 | `llm_retries`, `rate_limited` | Attempts made again after a transient model failure, and how many of those followed an HTTP 429; helpers' included |
 | `input_tokens`, `cached_tokens`, `output_tokens` | Summed over every request, helpers' included; 0 when the server reports none |
 | `peak_context_tokens` | The largest single request, prompt plus reply |

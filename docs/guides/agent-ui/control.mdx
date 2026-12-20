@@ -25,13 +25,15 @@ The chip beside Send in the message box shows where chat runs; click it to switc
 | **AMD LLM Gateway** | A model AMD hosts on its own network | On this PC (except images on a `vision` model) |
 | **Cloud** | Fireworks AI, or another third-party provider you connected | On this PC (except images on a `vision` model) |
 
-The gateway and Cloud move chat, and reading images when the selected hosted model carries the `vision` label in the model catalog (unless a local `vision_model` is pinned). Hosted models without that label still read images on this PC. Transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.
+The gateway and Cloud move chat, and reading images when the selected hosted model can read them: it carries the `vision` label in the model catalog or, for a provider you added, the provider's own model list says it accepts images (unless a local `vision_model` is pinned). Other hosted models still read images on this PC. Transcribing audio, reading aloud, creating images, and searching your documents and memory stay on this PC in every mode: the providers don't offer speech or image creation, and GAIA hasn't tested the rest there yet.
 
 </Accordion>
 
 <Accordion title="How switching behaves">
 
 - **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.
+- **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.
+- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Agent & model**, to pull newly released models without restarting GAIA.
 - **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.
 - **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.
 - While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.
@@ -63,6 +65,22 @@ Open **Settings → Model provider** to pick the model and provider. Local model
 On this PC, GAIA offers the two ways to run a model it has tested: the graphics chip (GPU), and the AI chip in a Ryzen AI PC (NPU). See [NPU Acceleration](/guides/npu) for the NPU.
 
 </Accordion>
+
+### What each model can do
+
+The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or the NPU, and Qwen3.5 4B and 2B) leave out the features they haven't passed GAIA's tests with. Ask for one and GAIA says the model can't do it and that a larger model can; pick one in the model list.
+
+| Feature | Large model (Qwen4) or a cloud model | Gemma 4 E4B, Qwen3.5 4B and 2B |
+|---|---|---|
+| Chat, documents, files, web, memory, reading pictures, skills | Yes | Yes |
+| Creating pictures | Yes | No |
+| Mail and calendar | Yes | No |
+| Tables you build up across a chat | Yes | No |
+| Installing skills from the skill library | Yes | No |
+
+Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
+
+Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Skills**); see [Agent](/guides/agent-ui/settings).
 
 ### The model in use
 
@@ -113,7 +131,8 @@ Pick another model from the run-mode chip or **Settings → Model provider**. On
 <Accordion title="Switching models and providers, loading and the model pill">
 
 The run-mode chip in the composer lists the same models under **Local**,
-**AMD LLM Gateway** and **Cloud**, with setup's **Verified** or **Untested** tag on each local model and
+**AMD LLM Gateway** and **Cloud**, with setup's **Verified**, **Untested** or **Experimental** tag on each local model
+(**Untested backend** in place of **Untested** for one on a backend GAIA hasn't tested) and
 the verified ones first among those to download. It fits the window and scrolls
 inside. While GAIA is answering, a mode or model you pick there applies to your
 next message. On most PCs, a local
@@ -122,7 +141,8 @@ can type meanwhile, and a message waits for the load. On a PC with under 24 GB
 of RAM, or when the GAIA agent runs as a Hub install, it loads with your first
 message instead. If the model can't load, for
 example because other apps hold the memory it needs, the banner says why and
-offers **Try again**. The model pill
+offers **Try again**. A message you sent that couldn't go out goes back into
+the message box, so you can send it again once the model loads. The model pill
 at the bottom of the sidebar shows whether the model is loaded, warming up or
 stopped, where it runs, memory in use and free, and its context window, with a
 **Restart** button. On a Lemonade you run yourself, GAIA asks before Restart
@@ -449,6 +469,22 @@ When the same question comes back after you allowed it once, the prompt says
 so and highlights **Always allow**. It never answers for you, and a different
 tool or a riskier call gets no hint.
 
+Some questions have no **Always allow**, on purpose, because a standing yes
+would defeat the reason for asking. Each of these asks every time:
+
+- letting the chat use a folder it can't reach yet (a yes covers this chat
+  only);
+- a call GAIA warns about (one that could delete, overwrite or reach outside
+  what you asked);
+- a shell line GAIA can't split into the programs it runs, or one that chains
+  a delete (`rm`, `git reset`) with other commands;
+- sharing context with a coding app in developer mode.
+
+A line of several commands (`mkdir out && cp a out`) does get **Always allow**,
+for the programs it names (*Always allow running mkdir, cp commands*).
+Trusting a project folder asks once per folder: GAIA saves the answer, and
+`gaia trust list` and `gaia trust forget` show and undo it.
+
 </Accordion>
 
 <Accordion title="Ask before acting, Full access and Settings → Permissions">
@@ -459,7 +495,10 @@ command, a delete or `git add` included, without asking, and Python code runs
 as written. With **Ask before acting**, the default, a delete is not asked about but refused (the
 agent tells you the command to run yourself), so to have GAIA delete something,
 switch the chat to Full access first. A calendar change and an outgoing email
-still ask.
+still ask. Opening a step that ran without asking shows a small shield note
+inside it ("Full access: ran without asking"), instead of adding a separate
+line under each step. Older chats that listed a "didn't ask first" line under
+each step show that note inside the step instead.
 
 </Accordion>
 

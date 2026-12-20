@@ -39,7 +39,9 @@ A chat searches only the documents attached to it, never the whole Document
 library, so one chat's files don't leak into another's answers. The library
 says where the documents you add go: the open chat, or your next new chat. A
 new chat lists the library's documents and offers to attach them; picking
-**Ask about your documents** attaches them all.
+**Ask about your documents** attaches them all. Ask about a library document
+that isn't attached and GAIA says so and how to attach it, instead of looking
+for it on your disk.
 
 A document you ask the agent to index ("add this file to my documents") goes
 into the library and is attached to the chat you asked in, the same as one you
@@ -404,7 +406,10 @@ after you have closed it in that chat; the cursor stays in the message box. On
 a narrow window, select the card to open the document on top of the chat.
 
 It shows `.md`, `.markdown`, `.mdx` and `.txt` files that the chat itself
-wrote, up to 1 MB. Other files open in their own app from **Outputs**. A file
+wrote, up to 1 MB, wherever GAIA wrote them, including a folder you allowed with
+Full access or for this chat only. Taking that folder away from the chat later
+doesn't hide what it already wrote there. Files the chat didn't change, and
+files in a credentials or system folder, aren't shown. Other files open in their own app from **Outputs**. A file
 that isn't saved as UTF-8 can be read here but not edited. Editing works on the
 PC running GAIA, not over mobile access.
 
@@ -474,8 +479,8 @@ because it could also have changed files somewhere else.
 A step that never ran says why. "You declined" means you said no at a prompt,
 "Timed out" means nobody answered it, "Not run, not needed for this request"
 means GAIA judged the step unnecessary, and "Blocked by GAIA" means one of
-GAIA's own rules stopped it without asking. A folded run of steps says how many
-failed, for example "Ran command ×3 (1 failed)".
+GAIA's own rules stopped it without asking. A finished turn's line says how many
+steps failed, for example "Ran 3 commands, 1 failed".
 
 </Accordion>
 

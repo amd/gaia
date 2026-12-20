@@ -77,13 +77,18 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
         "rather than %i. Very long output keeps its start and its end, with a "
         "line between them saying how much was left out. A command gets " +
         std::to_string(DEFAULT_TIMEOUT_MS / 1000) +
-        " seconds unless timeout_ms asks for more, as a long build or test run needs.";
+        " seconds unless timeout_ms asks for more, as a long build or test run needs. "
+        "Set description: what it's for, in plain words.";
     info.parameters = {
         {"command", ToolParamType::STRING, /*required=*/true,
          "The shell command to execute"},
         {"timeout_ms", ToolParamType::INTEGER, /*required=*/false,
          "Timeout in milliseconds (default: " + std::to_string(DEFAULT_TIMEOUT_MS) + ")"},
+        {"description", ToolParamType::STRING, /*required=*/false,
+         "What this is for, in 3-8 plain words in the user's language "
+         "(\"Listing files in src\"). Shown as the step's title; never changes what runs."},
     };
+    info.displayOnlyArgs = {"description"};
     info.callback = [session](const json& args) {
         return doBashExecute(session ? *session : defaultSession(), args);
     };
@@ -91,8 +96,9 @@ ToolInfo BashTools::bashExecute(std::shared_ptr<ShellSession> session) {
     info.grantScope = [](const json& args) {
         return shellCommandScope(args.value("command", ""), !detectShell().empty());
     };
-    info.needsConfirm = [](const json& args) {
-        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty());
+    info.needsConfirm = [session](const json& args) {
+        const ShellSession& shell = session ? *session : defaultSession();
+        return !isReadOnlyShellCommand(args.value("command", ""), !detectShell().empty(), shell.cwd());
     };
     return info;
 }

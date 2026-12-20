@@ -276,6 +276,7 @@ from gaia.llm.providers.lemonade import (
     LemonadeContextOverflowError,
     LemonadeReplyStalledError,
     LemonadeStreamCutOffError,
+    LemonadeToolCallFloodError,
     classify_lemonade_exception,
 )
 from gaia.llm.reasoning import split_reasoning as _split_reasoning
@@ -1840,9 +1841,21 @@ _MAX_CUT_OFF_CONTINUATIONS = 2
 # A stream that closed before the model finished: asked for again, never parsed.
 _MAX_STREAM_CUT_OFF_RETRIES = 2
 STREAM_CUT_OFF_ERROR = "stream_cut_off"
+# Mirrors gaiacpp (#10972): a streamed reply may begin at most 48 calls (the
+# stream is cut off past that), and at most 24 of them run; the rest is dropped
+# with a note. Three cut-off replies in a row end the turn as failed.
+_MAX_STREAMED_TOOL_CALLS_PER_REPLY = 48
+_MAX_TOOL_CALLS_PER_REPLY = 24
+_MAX_TOOL_CALL_FLOODS = 2
+TOOL_CALL_FLOOD_ERROR = "tool_call_flood"
 # Errors the loop recovered from once a later reply parsed: not a failed turn.
 _RECOVERABLE_ERROR_TYPES = frozenset(
-    {"tool_call_parse_error", STREAM_CUT_OFF_ERROR, "output_truncated"}
+    {
+        "tool_call_parse_error",
+        STREAM_CUT_OFF_ERROR,
+        TOOL_CALL_FLOOD_ERROR,
+        "output_truncated",
+    }
 )
 _CUT_OFF_CONTINUE_PROMPT = (
     "Your last reply was cut off at the output-token limit before it finished, "
@@ -5055,7 +5068,12 @@ Do NOT wrap conversational replies in JSON.
         if hasattr(self, "_response_format_template") and not (
             self._uses_native_tool_calls()
         ):
-            parts.append(self._response_format_template)
+            from gaia.agents.tools.plan_tools import PLAN_TOOL, with_stages_first
+
+            response_format = self._response_format_template
+            if PLAN_TOOL in self._tools_registry:
+                response_format = with_stages_first(response_format)
+            parts.append(response_format)
 
         # Out of the system prompt entirely: see ``session_context``.
         self._session_context_cache = "\n\n".join(p for p in volatile_mixins if p)
@@ -7842,7 +7860,7 @@ Do NOT wrap conversational replies in JSON.
         reasoning paragraph that is only released once it is finished. Each of
         those is reported as it actually starts, never on a timer.
         """
-        reading = "Reading the tool results" if after_tools else "Reading your request"
+        reading = "Going over what it found" if after_tools else "Reading your request"
         phase = "reading"
         if self._tool_list_notice():
             phase, reading = "loading_tools", "Loading more tools"
@@ -7855,6 +7873,8 @@ Do NOT wrap conversational replies in JSON.
             provider.reasoning_progress = self._report_reasoning_progress
         if provider is not None and hasattr(provider, "writing_speed"):
             provider.writing_speed = self._report_writing_speed
+        if provider is not None and hasattr(provider, "max_tool_calls_per_reply"):
+            provider.max_tool_calls_per_reply = _MAX_STREAMED_TOOL_CALLS_PER_REPLY
         backend = getattr(provider, "_backend", None)
         if backend is not None and hasattr(backend, "model_load_listener"):
             backend.model_load_listener = self._model_load_listener(
@@ -9669,6 +9689,13 @@ Do NOT wrap conversational replies in JSON.
             ),
         }
 
+    def _call_identity(self, tool_name: str, tool_args: Any) -> Any:
+        """*tool_args* less what only labels the call, per the tool's ``dedup_key``."""
+        dedup_key = (self._tools_registry.get(tool_name) or {}).get("dedup_key")
+        if not dedup_key or not isinstance(tool_args, dict):
+            return tool_args
+        return {name: value for name, value in tool_args.items() if name in dedup_key}
+
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
         """Keep this exact call off the approval card for the rest of the chat.
 
@@ -9678,7 +9705,9 @@ Do NOT wrap conversational replies in JSON.
         """
         if getattr(self, "_declined_calls", None) is None:
             self._declined_calls = DeclinedCalls()
-        self._declined_calls.record(tool_name, tool_args)
+        self._declined_calls.record(
+            tool_name, Agent._call_identity(self, tool_name, tool_args)
+        )
         recent = self._declined_calls.most_recent()
         if recent is not None:
             recent_tool, recent_args, rendered = recent
@@ -9778,7 +9807,13 @@ Do NOT wrap conversational replies in JSON.
     ) -> Optional[Dict[str, Any]]:
         """The refusal for a call the user already declined in this chat, or None."""
         declined = getattr(self, "_declined_calls", None)
-        shown = declined.declined(tool_name, tool_args) if declined else None
+        shown = (
+            declined.declined(
+                tool_name, Agent._call_identity(self, tool_name, tool_args)
+            )
+            if declined
+            else None
+        )
         if shown is None:
             return None
         logger.info("Refused %s (%s): the user declined it earlier", tool_name, shown)
@@ -14684,8 +14719,23 @@ Do NOT wrap conversational replies in JSON.
         if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        installed = self.skill_manager.discover(force=True)
+        command = parse_skill_command(typed, installed)
         if command is None:
+            builtin = parse_skill_command(typed, ("gaia-browser",))
+            if builtin is not None:
+                if "browser-pane" in installed and _tool_permitted(self, "load_skill"):
+                    activate("browser-pane", how="user")
+                body = builtin.request.strip() or "Open the GAIA browser pane."
+                return (
+                    memory
+                    + builtin.lead
+                    + "[GAIA Browser command: use GAIA's built-in side browser pane tools "
+                    "(browser_open — omit url to show the pane, or pass a URL — plus "
+                    "browser_snapshot, browser_click, browser_type, browser_find, "
+                    "browser_back). Never use shell commands to launch a browser.]\n\n"
+                    + body
+                )
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(
@@ -15397,6 +15447,7 @@ Do NOT wrap conversational replies in JSON.
         corrected_test_claims: set = set()
         cut_off_continuations = 0
         stream_cut_offs = 0
+        tool_call_floods = 0
         completion_corrections = 0
         answer_repaired = False
         # Whether this turn already ran the calls required_calls() named.
@@ -16031,7 +16082,10 @@ Do NOT wrap conversational replies in JSON.
                 _retried_after_trim_stream = False
                 _model_step_retries = 0
                 full_response = ""
-                self._announce_model_call(after_tools=bool(tool_call_history))
+                # Steps run from a plan never enter the loop window, so ask the turn's record.
+                self._announce_model_call(
+                    after_tools=bool(tool_call_history or self._turn_tool_executions)
+                )
                 while True:
                     try:
                         self._before_model_call(messages)
@@ -16130,6 +16184,59 @@ Do NOT wrap conversational replies in JSON.
                         )
                         if full_response:
                             self._restart_answer()
+                        continue
+                    except LemonadeToolCallFloodError as e:
+                        # A looping model began more calls than one reply may
+                        # carry: nothing from it ran. Ask again, told the cap,
+                        # as gaiacpp does; three in a row end the turn.
+                        self.console.print_streaming_text("", end_of_stream=True)
+                        tool_call_floods += 1
+                        self.error_history.append(
+                            {
+                                "step": steps_taken,
+                                "error": str(e),
+                                "type": TOOL_CALL_FLOOD_ERROR,
+                            }
+                        )
+                        if tool_call_floods > _MAX_TOOL_CALL_FLOODS:
+                            logger.warning(
+                                "[WORKFLOW] Reply began too many tool calls %d "
+                                "times in a row this turn; stopping (step %d/%d)",
+                                tool_call_floods,
+                                steps_taken,
+                                steps_limit,
+                            )
+                            self._turn_model_retries["failed"] = True
+                            final_answer = (
+                                "Unable to complete task: three replies in a row "
+                                f"each began more than {e.limit} tool calls, so "
+                                "the model is repeating itself. Ask for a smaller "
+                                "step."
+                            )
+                            loop_break_answer_unprinted = True
+                            break
+                        logger.warning(
+                            "[WORKFLOW] Reply began more than %d tool calls; "
+                            "requesting it again (%d/%d)",
+                            e.limit,
+                            tool_call_floods,
+                            _MAX_TOOL_CALL_FLOODS,
+                        )
+                        if full_response:
+                            self._restart_answer()
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "[Your reply was cut off after it began more "
+                                    f"than {e.limit} tool calls, and none of them "
+                                    "ran. Send at most "
+                                    f"{_MAX_TOOL_CALLS_PER_REPLY} tool calls in one "
+                                    "reply, each with complete arguments, and wait "
+                                    "for their results before sending more.]"
+                                ),
+                            }
+                        )
                         continue
                     except ConnectionError as e:
                         # A transient endpoint failure the client already
@@ -16563,7 +16670,24 @@ Do NOT wrap conversational replies in JSON.
                 # Budget is consecutive: a clean parse gives the retries back.
                 parse_failures = 0
                 markup_retries = 0
+                tool_call_floods = 0
                 self._mark_errors_recovered()
+                # One reply runs at most _MAX_TOOL_CALLS_PER_REPLY calls, capped here,
+                # before the assistant turn is recorded, so every recorded call has
+                # a matching result, as when gaiacpp resizes before emitting its turn.
+                over_cap_note = ""
+                if (
+                    parsed.get("tool_calls")
+                    and len(parsed["tool_calls"]) > _MAX_TOOL_CALLS_PER_REPLY
+                ):
+                    over_cap_note = (
+                        f"[Only the first {_MAX_TOOL_CALLS_PER_REPLY} of your "
+                        f"{len(parsed['tool_calls'])} tool calls ran. Send the rest "
+                        "in later replies.]"
+                    )
+                    parsed["tool_calls"] = parsed["tool_calls"][
+                        :_MAX_TOOL_CALLS_PER_REPLY
+                    ]
             except ValueError as parse_exc:
                 error_count += 1
                 parse_failures += 1
@@ -17196,6 +17320,8 @@ Do NOT wrap conversational replies in JSON.
                 # tool results to immediately follow the assistant tool-call
                 # turn. Dedup guidance belongs after the complete result group.
                 messages.extend(post_tool_messages)
+                if over_cap_note:
+                    messages.append({"role": "user", "content": over_cap_note})
 
                 if fanout_repeat_break:
                     break  # break outer while

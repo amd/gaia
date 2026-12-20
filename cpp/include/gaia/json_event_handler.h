@@ -156,6 +156,7 @@ public:
     void printToolComplete() override;
     void prettyPrintJson(const json& data, const std::string& title) override;
     void printToolProgress(const std::string& phase, const std::string& message) override;
+    void printToolOutput(const std::vector<std::string>& lines) override;
     void printHistoryCut(const std::string& message, int turns, long tokens, bool lost) override;
     void printReasoningProgress(size_t words) override;
 

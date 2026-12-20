@@ -757,9 +757,6 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
                     <SquarePen size={16} aria-hidden="true" />
                     {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
-                    {!isCollapsed && !phone && (
-                        <kbd className="sb-nav-kbd" dir="ltr" aria-hidden="true">{formatShortcut(newChatShortcut())}</kbd>
-                    )}
                 </button>
                 {nav.map(({ key, label, icon: Icon, on, onClick }) => (
                     <button

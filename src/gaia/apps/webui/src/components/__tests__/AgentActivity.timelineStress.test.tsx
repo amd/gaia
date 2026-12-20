@@ -38,7 +38,7 @@ describe('a long turn', () => {
             for (let tick = 0; tick < 2; tick++) act(() => { vi.advanceTimersByTime(1000); });
             rerender(<AgentActivity steps={[...steps, call(n + 1, { active: true, success: undefined })]} isActive={true} running={true} />);
             const elapsed = performance.now() - t0;
-            shown = container.querySelectorAll('.flow-steps').length;
+            shown = container.querySelectorAll('.flow-live-row').length;
             unmount();
             return elapsed;
         };
@@ -59,9 +59,9 @@ describe('a long turn', () => {
         const steps = [...Array.from({ length: 400 }, (_, i) => call(i + 1)), note(401, 'Done reading.')];
         const { container } = render(<AgentActivity steps={steps} isActive={false} running={false} answer="All files read." />);
 
-        const group = container.querySelector('.flow-steps');
-        expect(group?.classList.contains('folded')).toBe(true);
-        expect(container.querySelectorAll('.flow-steps-rows').length).toBe(0);
+        expect(container.querySelector('.agent-activity')).toHaveClass('folded');
+        expect(container.querySelector('.agent-timeline')).toBeNull();
+        expect(screen.getByRole('button', { name: /^Read 400 files$/ })).toHaveAttribute('aria-expanded', 'false');
     });
 });
 
@@ -72,6 +72,8 @@ describe('streamed text cannot inject markup', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, `Checking ${payload}`), call(2)]} isActive={false} running={false} />,
         );
+        // The note sits behind the turn's folded line; open it.
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
         expect(container.textContent).toContain('Checking');
         expect(container.querySelector('img, script, iframe')).toBeNull();
         expect((window as unknown as { __pwned?: number }).__pwned).toBeUndefined();
@@ -83,7 +85,8 @@ describe('streamed text cannot inject markup', () => {
         );
         for (const btn of screen.getAllByRole('button')) fireEvent.click(btn);
         // The thought folds into the call it led to, and opens with that call.
-        for (const btn of screen.getAllByRole('button', { name: /reading file/i })) fireEvent.click(btn);
+        for (const btn of screen.getAllByRole('button', { name: /read(ing)? file/i })) fireEvent.click(btn);
+        for (const btn of screen.getAllByRole('button', { name: /thought/i })) fireEvent.click(btn);
         expect(container.textContent).toContain('<script>');
         expect(container.querySelector('img, script, iframe')).toBeNull();
     });
@@ -92,6 +95,9 @@ describe('streamed text cannot inject markup', () => {
         const { container } = render(
             <AgentActivity steps={[note(1, '[open](javascript:alert(1))'), call(2)]} isActive={false} running={false} />,
         );
+        // The note sits behind the turn's folded line; open it.
+        fireEvent.click(container.querySelector('.flow-steps-summary')!);
+        expect(container.querySelector('.flow-note')).toHaveTextContent('open');
         for (const a of container.querySelectorAll('a')) {
             expect(a.getAttribute('href') ?? '').not.toMatch(/^javascript:/i);
         }

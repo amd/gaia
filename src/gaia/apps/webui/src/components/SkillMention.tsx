@@ -4,6 +4,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useT } from '../i18n/useT';
+import { builtinCommandDef } from '../utils/builtinCommands';
+import { GaiaBrowserIcon } from './browser-pane/GaiaBrowserIcon';
 import './SkillMention.css';
 
 const GAP = 6;
@@ -55,6 +57,7 @@ export function SkillTip({ id, anchor, name, description }: { id?: string; ancho
         setPos(placeSkillTip(anchor, box, { width: window.innerWidth, height: window.innerHeight }, rtl));
     }, [anchor.left, anchor.top, anchor.bottom, anchor.right]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    const builtin = builtinCommandDef(name);
     return createPortal(
         <div
             ref={ref}
@@ -64,8 +67,11 @@ export function SkillTip({ id, anchor, name, description }: { id?: string; ancho
             style={pos ? { left: pos.left, top: pos.top } : { visibility: 'hidden', left: 0, top: 0 }}
         >
             <span className="skill-tip-head">
-                <span className="skill-tip-kind">{t('skillMention.kind')}</span>
-                <span className="skill-tip-name" dir="ltr">/{name}</span>
+                <span className="skill-tip-kind">{t(builtin ? 'composer.builtin.kind' : 'skillMention.kind')}</span>
+                <span className="skill-tip-name" dir="ltr">
+                    {builtin?.icon === 'gaia-browser' && <GaiaBrowserIcon size={13} className="skill-mention-icon" />}
+                    /{name}
+                </span>
             </span>
             <span className="skill-tip-desc" dir="auto">{description}</span>
         </div>,
@@ -84,6 +90,7 @@ export function SkillMention({ name, description, children }: { name: string; de
     };
     const hide = useCallback(() => setAnchor(null), []);
     useCloseOnScroll(anchor !== null, hide);
+    const builtin = builtinCommandDef(name);
     return (
         <>
             <span
@@ -98,6 +105,7 @@ export function SkillMention({ name, description, children }: { name: string; de
                 onFocus={show}
                 onBlur={hide}
             >
+                {builtin?.icon === 'gaia-browser' && <GaiaBrowserIcon size={13} className="skill-mention-icon" />}
                 {children}
             </span>
             {anchor && <SkillTip id={id} anchor={anchor} name={name} description={description} />}

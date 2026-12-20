@@ -106,7 +106,7 @@ describe('tool arguments', () => {
 });
 
 describe('tool latency', () => {
-    it.each([[47031, '47.0s'], [312.4, '312ms'], [0.2, '<1ms']])('%s ms -> %s', (ms, text) => {
+    it.each([[47031, '47.0s'], [312.4, '312ms'], [0.2, '<1ms'], [561000, '9m 21s'], [60000, '1m 00s']])('%s ms -> %s', (ms, text) => {
         expect(formatToolLatency(ms)).toBe(text);
     });
 });

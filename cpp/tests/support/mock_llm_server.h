@@ -197,6 +197,9 @@ public:
         modelsList_ = body;
     }
 
+    /// GET /api/v1/models answers after `ms`, as Lemonade takes about half a second to.
+    void setModelsDelayMs(int ms) { modelsDelayMs_ = ms; }
+
     /// Body every later POST /api/v1/pull answers with, as an event stream (one
     /// `complete` event by default).
     void setPullStream(const std::string& rawSse) {
@@ -209,6 +212,9 @@ public:
         std::lock_guard<std::mutex> lk(mu_);
         return receivedPullBodies_;
     }
+
+    /// When true, every stage check goes to the queue and is recorded like any request.
+    void passStageGateToQueue(bool enabled) { passStageGateToQueue_ = enabled; }
 
     /// Status every later POST /api/v1/load answers with (200 by default).
     void setLoadStatus(int status) { loadStatus_ = status; }
@@ -318,13 +324,14 @@ private:
 
         server_->Get("/api/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             ++modelsCount_;
+            if (const int ms = modelsDelayMs_.load(); ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
             std::lock_guard<std::mutex> lk(mu_);
             res.set_content(modelsList_, "application/json");
         });
 
         server_->Post("/api/v1/chat/completions",
                       [this](const httplib::Request& req, httplib::Response& res) {
-                          if (isStageCheck(req.body)) {
+                          if (!passStageGateToQueue_ && isStageCheck(req.body)) {
                               bool queued = false;
                               {
                                   std::lock_guard<std::mutex> lk(mu_);
@@ -547,6 +554,7 @@ private:
     int port_ = 0;
     bool reportModelLoaded_ = true;
     std::atomic<int> loadStatus_{200};
+    std::atomic<int> modelsDelayMs_{0};
     std::string modelsList_ = kModelsList;
     std::string health_;
     std::string loadError_ = R"({"error":"load refused"})";
@@ -569,6 +577,7 @@ private:
     std::atomic<int> slowCount_{0};
     std::atomic<int> modelsCount_{0};
     std::atomic<bool> sseStreaming_{false};
+    std::atomic<bool> passStageGateToQueue_{false};
 };
 
 } // namespace GAIA_MOCK_LLM_SERVER_NAMESPACE

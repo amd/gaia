@@ -2038,6 +2038,8 @@ def main(argv: Optional[list] = None) -> int:
             "silent_mode": True,
             "streaming": True,
             "surface": _surface(),
+            # Both apps on this transport draw update_plan's list as a checklist.
+            "step_list": True,
         }
         if args.developer_mode:
             # The flag decides for this launch; without it each rebuilt agent

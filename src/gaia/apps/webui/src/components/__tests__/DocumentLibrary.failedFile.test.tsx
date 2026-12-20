@@ -248,6 +248,60 @@ describe('a file the model server could not embed', () => {
     });
 });
 
+describe('a file the model server failed on while reading it', () => {
+    // #11031: an embedder 500 after a GPU reset showed the server's raw JSON.
+    const RAW = 'The embedding model user.embeddinggemma-300m-GGUF failed: Error generating embeddings: '
+        + 'Request failed with status 500: {"error":{"code":500,"message":"decode() failed: vk::Queue::submit: ErrorDeviceLost"}}';
+    const FAILED: Document = {
+        ...BROKEN,
+        id: 'doc-orders',
+        filename: 'orders_big.csv',
+        filepath: '/tmp/orders_big.csv',
+        error_kind: 'model_server_failed',
+        last_error: `RAG indexing failed for orders_big.csv: ${RAW}`,
+    };
+
+    it('says so on its row in one plain sentence, without the server JSON', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [FAILED], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('orders_big.csv');
+        const row = document.querySelector('.doc-failure')!;
+        expect(row).toHaveTextContent("GAIA's model server stopped while reading this file. Retry in a moment.");
+        expect(row.textContent).not.toMatch(/status 500|"error"|ErrorDeviceLost/);
+        expect(document.querySelector('.doc-failure .doc-status-badge')).toHaveClass('doc-status-failed');
+    });
+
+    it('is counted as a file to retry, not as one GAIA could not read', async () => {
+        mockedApi.listDocuments.mockResolvedValue({ documents: [FAILED], total: 1, total_size_bytes: 1024, total_chunks: 0 });
+        render(<DocumentLibrary />);
+
+        await screen.findByText('orders_big.csv');
+        const stats = stripIsolates(document.querySelector('.doc-stats')!.textContent ?? '');
+        expect(stats).toContain('1 to retry');
+        expect(stats).not.toContain("couldn't be read");
+    });
+
+    it('names the model server in the folder summary, not its JSON', async () => {
+        mockedApi.uploadDocumentByPath.mockRejectedValue(
+            Object.assign(new Error('is a folder'), { httpStatus: 400, reason: 'is_folder' }),
+        );
+        mockedApi.indexFolder.mockResolvedValue({
+            indexed: 0, failed: 1, skipped: 0,
+            errors: [`orders_big.csv: RAG indexing failed for orders_big.csv: ${RAW}`],
+            failures: [{ file: 'orders_big.csv', kind: 'model_server_failed' }],
+            documents: [],
+        });
+        render(<DocumentLibrary />);
+
+        addByPath('/tmp/orders');
+
+        const text = stripIsolates((await screen.findByRole('status')).textContent ?? '');
+        expect(text).toContain('GAIA\'s model server stopped while reading "orders_big.csv". Try adding it again.');
+        expect(text).not.toMatch(/status 500|"error"|ErrorDeviceLost/);
+    });
+});
+
 describe('a file the model server was too busy to embed', () => {
     // GAIA never retries these by itself, so the row and the header must not say it waits.
     const BUSY: Document = {

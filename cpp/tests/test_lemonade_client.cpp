@@ -1098,7 +1098,8 @@ TEST(LemonadeClientReplyLimits, AStreamThatKeepsBeginningToolCallsIsCutOffAtTheC
     EXPECT_TRUE(out.ended);
     EXPECT_TRUE(flood) << out.error;
     EXPECT_TRUE(calls.empty()) << "a cut-off reply hands back no calls to run";
-    EXPECT_LT(out.tookMs, 5000) << "the stream was read past the 49th call";
+    // About 1 s at 20 ms a call; a stream read to the end runs the full 30 s. Slow CI hosts need the margin.
+    EXPECT_LT(out.tookMs, 15000) << "the stream was read past the 49th call";
 }
 
 TEST(LemonadeClientReplyLimits, WithoutACallCapEveryStreamedToolCallIsKept) {

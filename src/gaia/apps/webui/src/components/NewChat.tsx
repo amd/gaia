@@ -14,6 +14,8 @@ import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
 import { PrivateChip } from './PrivateChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
 import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
@@ -31,7 +33,7 @@ import { deviceLabel } from '../utils/modelLabels';
 import type { AgentProblem, StartScreen } from '../types';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
@@ -304,7 +306,10 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         } catch (err) {
             // Nothing was sent, so every message goes back in the box.
             const held = heldRef.current.splice(0);
-            setText([draft || message, ...held].join('\n\n'));
+            const unsent = [draft || message, ...held].join('\n\n');
+            setText(unsent);
+            // Left meanwhile: the next New chat box reads it from the saved draft.
+            if (!live.current) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent);
             if (err instanceof FlagshipMissing) setAgentRefused(true);
             else setError(requestErrorText(err));
         } finally {
@@ -321,6 +326,9 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
             return;
         }
         const typed = text.trim();
+        if (browserPaneApi() && hasGaiaBrowserCommand(typed)) {
+            useBrowserPaneStore.getState().setOpen(true);
+        }
         if (readingSkillsRef.current) return;
         if (researchNeedsSkills(typed, null)) {
             readingSkillsRef.current = true;

@@ -727,6 +727,134 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # gaiacpp against the last final release, on every model a user can be given,
+  # on the same machine in the same hour: the first-turn prompt, the time to the
+  # first token and the decode speed (util/compare_gaiacpp_release.py). Ratios,
+  # so no stored seconds go stale. It fails on growth past the script's margins:
+  # v0.28.1's prompt grew a third with nothing to say so (#10995).
+  gaiacpp-release-compare:
+    name: gaiacpp against the last release
+    needs: [eval-gate, lanes]
+    # Release and RC tags only: the nightly and weekly runs share a scarce pool.
+    if: >-
+      !cancelled() && needs.eval-gate.result == 'success' &&
+      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag'
+    concurrency:
+      group: ${{ github.workflow }}-release-compare-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+    timeout-minutes: 240
+    env:
+      VENV_PY: ${{ github.workspace }}\.venv\Scripts\python.exe
+      VENV_GAIA: ${{ github.workspace }}\.venv\Scripts\gaia.exe
+      # The default model ladder, largest first. A model added to the ladder belongs here too.
+      COMPARE_MODELS: Qwen4-35B-A3B-GGUF Gemma-4-E4B-it-GGUF Qwen3.5-4B-GGUF Qwen3.5-2B-GGUF
+      COMPARE_OUT: eval-out\release-compare
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python Environment
+        id: venv
+        uses: ./.github/actions/setup-venv
+        with:
+          python-version: '3.12'
+          install-package: '-e .[dev]'
+
+      - name: Check the venv interpreter
+        env:
+          SETUP_VENV_PY: ${{ steps.venv.outputs.python-path }}
+        run: |
+          if ($env:SETUP_VENV_PY -ne $env:VENV_PY) {
+            Write-Host "::error::setup-venv built '$env:SETUP_VENV_PY' but this job runs '$env:VENV_PY'."
+            exit 1
+          }
+          if (-not (Test-Path $env:VENV_GAIA)) { Write-Host "::error::$env:VENV_GAIA is missing - the venv install did not complete."; exit 1 }
+
+      - name: Build gaiacpp from the checked-out ref
+        run: |
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          $cmakeArgs = @('-B', 'cpp/build', '-S', 'cpp')
+          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
+            $cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for cpp/" }
+          cmake --build cpp/build --config Release --parallel --target gaiacpp
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed for cpp/" }
+          $bin = Get-ChildItem -Path 'cpp/build' -Recurse -Filter 'gaiacpp.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "cmake build produced no gaiacpp.exe under cpp/build" }
+          "NEW_GAIACPP=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # The newest final release that is not this ref, so a final tag compares
+      # with the one before it.
+      - name: Download the last release's gaiacpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = gh release list -R $env:GITHUB_REPOSITORY --exclude-pre-releases --exclude-drafts --limit 5 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "Could not list this repository's releases." }
+          $last = $tags | Where-Object { $_ -ne $env:GITHUB_REF_NAME } | Select-Object -First 1
+          if (-not $last) { throw "No earlier final release to compare against." }
+          $dir = "$env:RUNNER_TEMP\last-release"
+          gh release download $last -R $env:GITHUB_REPOSITORY -p gaiacpp-windows-x64.exe -p gaiacpp-SHA256SUMS.txt -D $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not download gaiacpp from $last." }
+          $want = (Select-String -Path "$dir\gaiacpp-SHA256SUMS.txt" -Pattern 'gaiacpp-windows-x64.exe$').Line.Split(' ')[0]
+          $got = (Get-FileHash "$dir\gaiacpp-windows-x64.exe" -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "gaiacpp from $last fails its checksum ($got, expected $want)." }
+          Write-Host "Comparing against $last"
+          "OLD_GAIACPP=$dir\gaiacpp-windows-x64.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Start GAIA's embedded Lemonade
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:VENV_GAIA lemonade embedded start --timeout 180
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$HOME\.gaia\lemonade\lemond.log" -Tail 60 -ErrorAction SilentlyContinue
+            throw "The embedded Lemonade did not start; its log is above."
+          }
+          & $env:VENV_GAIA lemonade embedded install-backend llamacpp:vulkan
+          if ($LASTEXITCODE -ne 0) { throw "Could not install llamacpp:vulkan into the embedded Lemonade." }
+
+      # This pool is ephemeral, so the models are never cached.
+      - name: Download the models
+        timeout-minutes: 90
+        run: |
+          . "$HOME\.gaia\lemonade\env.ps1"
+          foreach ($model in ($env:COMPARE_MODELS -split ' ')) {
+            & $env:VENV_PY -c "import sys; from gaia.llm.lemonade_client import LemonadeClient; sys.exit(0 if LemonadeClient().ensure_model_downloaded(sys.argv[1], timeout=3300) else 1)" $model
+            if ($LASTEXITCODE -ne 0) { throw "Could not download $model into the embedded Lemonade; the error is above." }
+          }
+
+      - name: Compare with the last release
+        timeout-minutes: 120
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          . "$HOME\.gaia\lemonade\env.ps1"
+          New-Item -ItemType Directory -Force -Path $env:COMPARE_OUT | Out-Null
+          & $env:VENV_PY util/compare_gaiacpp_release.py --new $env:NEW_GAIACPP --old $env:OLD_GAIACPP --models ($env:COMPARE_MODELS -split ' ') --out "$env:COMPARE_OUT\compare.json"
+          if ($LASTEXITCODE -ne 0) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+
+      - name: Stop the embedded Lemonade
+        if: always()
+        run: '& $env:VENV_GAIA lemonade embedded stop'
+
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-release-compare
+          path: eval-out/release-compare
+          if-no-files-found: warn
+          retention-days: 30
+
   agent-eval:
     name: Scenario eval - ${{ matrix.lane }}
     needs: [eval-gate, lanes]
@@ -1594,6 +1722,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Staging the gaia_* fixtures failed; the output above says which part." }
 
       - name: Run this lane's categories serially
+        # verify-final matches this name (SCENARIO_RUN_STEP in util/eval_tiers.py).
         # Own timeout so an overrun fails HERE, by name, with the collect /
         # integrity / compare / upload steps still running on the partial results.
         # A job-level timeout instead CANCELS, which skips every `!cancelled()`

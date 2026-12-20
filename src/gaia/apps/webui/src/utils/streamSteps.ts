@@ -23,5 +23,13 @@ export function statusText(event: StreamEvent): string {
 
 /** Map an SSE agent event to an AgentStep for the UI. */
 export function agentEventToStep(event: StreamEvent, stepIdRef: { current: number }): AgentStep | null {
-    return buildStep(event, stepIdRef, getT());
+    const step = buildStep(event, stepIdRef, getT());
+    if (!step) return null;
+    if (event.type === 'tool_start' && event.model_title) {
+        return { ...step, modelTitle: true };
+    }
+    if (event.type === 'plan' && event.stage_statuses) {
+        return { ...step, stageStatuses: event.stage_statuses };
+    }
+    return step;
 }

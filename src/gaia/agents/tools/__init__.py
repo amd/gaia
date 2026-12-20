@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from .file_monitor_tools import FileToolsMixin
     from .file_tools import FileSearchToolsMixin
     from .filesystem_tools import FileSystemToolsMixin
+    from .plan_tools import PlanToolsMixin
     from .rag_tools import RAGToolsMixin
     from .reasoning_tools import ReasoningEffortToolsMixin
     from .scratchpad_tools import ScratchpadToolsMixin
@@ -45,6 +46,7 @@ _MIXIN_MODULES = {
     "FileToolsMixin": "file_monitor_tools",
     "FileSearchToolsMixin": "file_tools",
     "FileSystemToolsMixin": "filesystem_tools",
+    "PlanToolsMixin": "plan_tools",
     "RAGToolsMixin": "rag_tools",
     "ReasoningEffortToolsMixin": "reasoning_tools",
     "ScratchpadToolsMixin": "scratchpad_tools",
@@ -76,6 +78,7 @@ __all__ = [
     "FileSearchToolsMixin",
     "FileToolsMixin",
     "FileSystemToolsMixin",
+    "PlanToolsMixin",
     "RAGToolsMixin",
     "ReasoningEffortToolsMixin",
     "ScratchpadToolsMixin",

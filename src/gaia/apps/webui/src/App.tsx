@@ -472,7 +472,10 @@ function App() {
 
     useEffect(() => runWhileVisible(statusPoller.start), [statusPoller]);
     // The desktop app restarts a crashed backend on a new port; re-check once it's back.
-    useEffect(() => followBackendLifecycle(() => { void checkSystemStatus(); }), [checkSystemStatus]);
+    useEffect(() => followBackendLifecycle(() => {
+        void checkSystemStatus();
+        void useDeviceStore.getState().refreshIfUnknown();
+    }), [checkSystemStatus]);
 
     // ── Chats ───────────────────────────────────────────────────────────
     const sessionFingerprint = useRef('');
@@ -579,6 +582,10 @@ function App() {
 
     // Whether paired devices exist for this window: their section and indicator show only on the PC with pairing on.
     useEffect(() => { void useDeviceStore.getState().refresh(); }, []);
+    // The first read can run before the backend answers; ask again once setup finds it.
+    useEffect(() => {
+        if (setup.state === 'ready') void useDeviceStore.getState().refreshIfUnknown();
+    }, [setup.state]);
 
     // Another client (MCP bridge) can ask this window to show a chat.
     useEffect(() => {

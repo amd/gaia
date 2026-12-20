@@ -428,3 +428,38 @@ def test_a_launcher_keeps_the_missing_program_answer(_isolated, installed):
 
     assert missing[PROGRAM_NOT_FOUND] == "git"
     assert not agent._denied_effects
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "dir",
+        "echo",
+        "cd",
+        "for",
+        "if",
+        "while",
+        "copy",
+        "del",
+        "mkdir",
+        "start",
+    ],
+)
+def test_a_shell_builtin_or_keyword_is_not_a_missing_program(
+    _isolated, installed, name
+):
+    """A shell runs these itself, so there is no program to install (#11005).
+
+    With nothing resolvable on PATH (the Windows case for cmd.exe builtins),
+    none of these may be classified as a missing program: that answer kept a
+    declined-then-approved builtin from ever running again.
+    """
+    from gaia.agents.tools.shell_tools import _is_missing_program
+
+    assert _is_missing_program(name, str(_isolated)) is False
+
+
+def test_a_genuinely_absent_external_program_still_counts_missing(_isolated, installed):
+    from gaia.agents.tools.shell_tools import _is_missing_program
+
+    assert _is_missing_program("git", str(_isolated)) is True

@@ -54,7 +54,11 @@ def test_a_paused_server_exits_and_the_next_call_starts_it_again(server):
     first_proc = psutil.Process(first)
 
     assert manager.pause_all() == ["s"]
-    assert not first_proc.is_running()
+    # A Windows venv's python.exe is a launcher; the server is its child and ends a moment later.
+    try:
+        first_proc.wait(timeout=10)
+    except psutil.TimeoutExpired:
+        pytest.fail("the paused server was still running 10 s later")
     assert manager.pause_all() == []
     assert [t.name for t in client.list_tools()] == tools, "its tools stay listed"
     assert not client.is_connected(), "listing its tools started it"

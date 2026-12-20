@@ -223,3 +223,78 @@ def test_status_and_search_agree(repo, cache):
     assert status["indexed"] is False
     with pytest.raises(RuntimeError):
         _sdk(repo, cache).search("uart")
+
+
+@pytest.mark.parametrize("damage", ["one-row", "all-rows", "truncated-vectors"])
+@pytest.mark.parametrize("warm", [False, True])
+def test_reindex_repairs_missing_chunks_from_source(repo, cache, damage, warm):
+    sdk = _built(repo, cache)
+    original = json.loads(sdk._meta_path.read_text(encoding="utf-8"))
+    if damage == "truncated-vectors":
+        sdk._index_path.write_bytes(sdk._index_path.read_bytes()[:16])
+    else:
+        broken = dict(
+            original, chunks=original["chunks"][1:] if damage == "one-row" else []
+        )
+        sdk._meta_path.write_text(json.dumps(broken), encoding="utf-8")
+
+    with pytest.raises(RuntimeError):
+        _sdk(repo, cache).search("clock divider")
+
+    repair = sdk if warm else _sdk(repo, cache)
+    repair.index_repository()
+    loaded = _sdk(repo, cache)
+    assert loaded._ensure_index_loaded()
+    assert loaded._metadata["chunks"] == original["chunks"]
+    for i, chunk in enumerate(original["chunks"]):
+        text = loaded._chunk_to_embed_text(loaded._dict_to_chunk(chunk))
+        np.testing.assert_array_equal(
+            loaded._vector_index.reconstruct(i), np.float32(_vector(text))
+        )
+
+
+def test_reindex_reuses_rows_from_the_same_generation(repo, cache):
+    warm = _built(repo, cache)
+    (repo / "clock_divider.py").write_text(
+        "def new_clock(): return 100\n", encoding="utf-8"
+    )
+    newer = _built(repo, cache)
+    expected = newer._metadata["chunks"]
+    warm.index_repository()
+    actual = warm._metadata["chunks"]
+    assert sorted(c["content"] for c in actual) == sorted(
+        c["content"] for c in expected
+    )
+    for row, chunk in enumerate(actual):
+        text = warm._chunk_to_embed_text(warm._dict_to_chunk(chunk))
+        np.testing.assert_array_equal(
+            warm._vector_index.reconstruct(row), np.float32(_vector(text))
+        )
+
+
+def test_replacement_between_checksum_and_load_forces_rebuild(repo, cache, monkeypatch):
+    import gaia.code_index.sdk as module
+
+    sdk = _built(repo, cache)
+    replacement = cache / "replacement.npy"
+    np.save(replacement, sdk._vector_index.vectors[::-1])
+    digest = module._file_sha256
+
+    def replace_after_hash(path):
+        result = digest(path)
+        if path == sdk._index_path and replacement.exists():
+            os.replace(replacement, path)
+        return result
+
+    monkeypatch.setattr(module, "_file_sha256", replace_after_hash)
+    embedded = []
+    _sdk(repo, cache, embedded).index_repository()
+    assert not replacement.exists()
+    assert embedded
+    loaded = _sdk(repo, cache)
+    assert loaded._ensure_index_loaded()
+    for row, chunk in enumerate(loaded._metadata["chunks"]):
+        text = loaded._chunk_to_embed_text(loaded._dict_to_chunk(chunk))
+        np.testing.assert_array_equal(
+            loaded._vector_index.reconstruct(row), np.float32(_vector(text))
+        )

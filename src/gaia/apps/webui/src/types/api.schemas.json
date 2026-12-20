@@ -663,6 +663,21 @@
         "title": "Active",
         "type": "boolean"
       },
+      "autoApproved": {
+        "anyOf": [
+          {
+            "enum": [
+              "full_access",
+              "accept_edits"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Autoapproved"
+      },
       "autoDeclined": {
         "anyOf": [
           {
@@ -831,6 +846,17 @@
         ],
         "title": "Mcptool"
       },
+      "modelTitle": {
+        "anyOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Modeltitle"
+      },
       "narration": {
         "anyOf": [
           {
@@ -985,6 +1011,25 @@
           }
         ],
         "title": "Skipped"
+      },
+      "stageStatuses": {
+        "anyOf": [
+          {
+            "items": {
+              "enum": [
+                "pending",
+                "in_progress",
+                "completed"
+              ],
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Stagestatuses"
       },
       "success": {
         "anyOf": [
@@ -8031,6 +8076,11 @@
           }
         ],
         "title": "Device"
+      },
+      "experimental": {
+        "default": false,
+        "title": "Experimental",
+        "type": "boolean"
       },
       "model_type": {
         "anyOf": [
@@ -20179,6 +20229,17 @@
           }
         ],
         "title": "Error"
+      },
+      "error_cause": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Error Cause"
       },
       "model": {
         "anyOf": [

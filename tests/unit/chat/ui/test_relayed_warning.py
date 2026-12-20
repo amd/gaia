@@ -67,6 +67,28 @@ def test_a_relayed_progress_line_stays_a_plain_status():
     assert _drain(handler) == [{"type": "status", "message": "Reading your request"}]
 
 
+def test_a_relayed_reasoning_count_reads_as_the_python_engine_says_it():
+    handler = SSEOutputHandler()
+    relay._dispatch_one(
+        handler,
+        {
+            "type": "status",
+            "message": "Reasoning - 54 words so far",
+            "phase": "reasoning",
+            "words": 54,
+        },
+        GAIA_PROFILE,
+    )
+    assert _drain(handler) == [
+        {
+            "type": "status",
+            "message": "Thinking it through — 54 words so far",
+            "phase": "reasoning",
+            "words": 54,
+        }
+    ]
+
+
 @pytest.mark.asyncio
 async def test_a_warning_is_saved_with_the_turns_steps(runtime):  # noqa: F811
     """A short turn ends in seconds; the warning must still be there on reopening."""

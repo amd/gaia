@@ -28,6 +28,12 @@ const WHY: Record<string, Parameters<Translate>[0]> = {
     refused: 'setup.test.why.refused',
 };
 
+/** Narrower than the kind: the server, not the file, failed, so the remedy is memory. */
+const CAUSE: Record<string, Parameters<Translate>[0]> = {
+    graphics_memory: 'setup.test.why.graphicsMemory',
+    server_crashed: 'setup.test.why.serverCrashed',
+};
+
 const NATIVE = 'gaiacpp';
 
 /** The real chat ran on gaiacpp and that agent, not the model, failed it. */
@@ -147,7 +153,7 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
                                     {/* A plain reason first; the engine's own words, paths and codes, behind Details. */}
                                     <p>{onNative(r)
                                         ? t('setup.test.why.agentNative', { name: NATIVE })
-                                        : t(r.kind === 'broken' && !onDownloadAgain ? 'setup.test.why.brokenYours' : WHY[r.kind ?? ''] ?? 'setup.test.why.other')}</p>
+                                        : t(r.kind === 'broken' && !onDownloadAgain ? 'setup.test.why.brokenYours' : CAUSE[r.cause ?? ''] ?? WHY[r.kind ?? ''] ?? 'setup.test.why.other')}</p>
                                     {/* The agent's own words, in view: they say what to fix. */}
                                     {onNative(r) && r.agent_error && !r.agent_problem && (
                                         <p className="setup-result-error-said">{t('setup.test.agentSaid', { name: NATIVE })} <bdi dir="ltr">{r.agent_error}</bdi></p>
@@ -193,6 +199,7 @@ export function TestStep({ run, expected, names, catalog, onRetry, onChooseAnoth
                         <p>{run.state === 'cancelled' ? t('setup.test.cancelled')
                             : nativeFailed ? t('setup.test.failedNative', { name: NATIVE })
                                 : required.some((r) => r.kind === 'memory_in_use') ? t('setup.test.failedMemoryInUse')
+                                    : required.some((r) => r.cause && CAUSE[r.cause]) ? t('setup.test.failedGraphicsMemory')
                                     : required.some((r) => r.kind === 'memory') ? t('setup.test.failedMemory') : t('setup.test.failedHelp')}</p>
                     )}
                     {refused && onAdminKey && (

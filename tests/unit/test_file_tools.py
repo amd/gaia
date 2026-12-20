@@ -221,9 +221,9 @@ class TestHumanReadableSize:
     def test_kilobytes(self, helpers):
         # 1536 bytes = 1.5 KB
         assert helpers.human_readable_size(1536) == "1.5 KB"
-        # Just under 1 MB
-        result = helpers.human_readable_size(1024 * 1024 - 1)
-        assert "KB" in result
+        # Just under 1 MB rounds up into MB rather than reading 1024.0 KB
+        assert helpers.human_readable_size(1024 * 1024 - 1) == "1.0 MB"
+        assert helpers.human_readable_size(1048524) == "1023.9 KB"
 
     def test_megabytes(self, helpers):
         assert helpers.human_readable_size(1024 * 1024) == "1.0 MB"

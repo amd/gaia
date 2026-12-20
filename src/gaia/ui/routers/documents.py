@@ -313,7 +313,7 @@ async def upload_by_path(
                         exc_info=True,
                     )
                     chunk_count = 0
-                    index_error = str(e)
+                    index_error = _failure_text(e)
                     error_kind = getattr(e, "kind", None)
 
                 if chunk_count == 0:
@@ -403,7 +403,7 @@ async def upload_by_path(
                     db.update_document_status(
                         doc_id,
                         "failed",
-                        last_error=str(e),
+                        last_error=_failure_text(e),
                         error_kind=getattr(e, "kind", None),
                     )
                     logger.error(
@@ -786,7 +786,7 @@ async def reindex_document(
             progress_key=doc_id,
         )
     except Exception as exc:
-        error_msg = str(exc)
+        error_msg = _failure_text(exc)
         db.update_document_status(
             doc_id,
             "failed",
@@ -861,7 +861,19 @@ _SERVER_OUT = {
     "document once it is back.",
     "model_server_busy": "GAIA's model server was too busy to add this "
     "document. Retry it.",
+    "model_server_failed": "GAIA's model server stopped while reading this "
+    "document. Retry it.",
 }
+
+
+def _failure_text(error: BaseException) -> str:
+    """A failed row's reason: one plain sentence when the model server failed.
+
+    The server's raw error (often its JSON body) belongs in the log, not the UI.
+    """
+    if isinstance(error, ModelServerIndexError) and error.kind in _SERVER_OUT:
+        return _SERVER_OUT[error.kind]
+    return str(error)
 
 
 def _waiting_for_server(
@@ -899,7 +911,7 @@ def _waiting_for_server(
     db.update_document_status(
         doc["id"],
         "failed",
-        last_error=_SERVER_OUT.get(error.kind, str(error)),
+        last_error=_failure_text(error),
         error_kind=error.kind,
     )
     return doc_to_response(db.get_document(doc["id"]))
@@ -929,7 +941,7 @@ def _record_failed_document(
     db.update_document_status(
         doc["id"],
         "failed",
-        last_error=str(error),
+        last_error=_failure_text(error),
         error_kind=getattr(error, "kind", None),
     )
 
@@ -1099,9 +1111,9 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
                     # One file's failure ends that file, not the folder.
                     logger.warning("Failed to index %s: %s", item.path, e)
                     item.state = "failed"
-                    item.error = str(e)
+                    item.error = _failure_text(e)
                     item.error_kind = getattr(e, "kind", None)
-                    job.errors.append(f"{item.path.name}: {e}")
+                    job.errors.append(f"{item.path.name}: {item.error}")
                     job.failures.append(
                         {"file": item.path.name, "kind": item.error_kind}
                     )

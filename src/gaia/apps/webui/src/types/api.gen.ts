@@ -616,6 +616,7 @@ export interface AgentMcpsResponse {
  */
 export interface AgentStepResponse {
   active?: boolean;
+  autoApproved?: ("full_access" | "accept_edits") | null;
   autoDeclined?: boolean | null;
   commandOutput?: CommandOutputResponse | null;
   currentStep?: number | null;
@@ -633,6 +634,7 @@ export interface AgentStepResponse {
   mcpServer?: string | null;
   mcpServerLabel?: string | null;
   mcpTool?: string | null;
+  modelTitle?: boolean | null;
   narration?: string | null;
   needsModel?: string | null;
   params?: {
@@ -648,6 +650,7 @@ export interface AgentStepResponse {
   result?: string | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
+  stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;
@@ -2389,6 +2392,7 @@ export interface LoadedModelInfo {
   backend_source?: string | null;
   ctx_size?: number | null;
   device?: string | null;
+  experimental?: boolean;
   model_type?: string | null;
   name?: string | null;
   recipe?: string | null;
@@ -4579,6 +4583,7 @@ export interface WarmUpStatus {
   device?: string | null;
   elapsed_seconds?: number | null;
   error?: string | null;
+  error_cause?: string | null;
   model?: string | null;
   prompt_tokens?: number | null;
   state: string;

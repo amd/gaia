@@ -92,6 +92,16 @@ public:
     /// Produce the raw data URI string (same value as toContentPart().imageUrl).
     GAIA_API std::string toDataUri() const;
 
+    /// The most pixels a picture is sent to a model with. A 1400x900 screenshot
+    /// crashes Qwen4 on Loom, and past this size every model only gets slower.
+    static constexpr std::size_t kMaxModelPixels = 1000000;
+
+    /// This image with at most maxPixels pixels, proportions kept, re-encoded
+    /// as PNG (transparency flattened onto white). An image already within the
+    /// limit, or a WebP (not decodable here), comes back unchanged.
+    /// Throws std::invalid_argument when the bytes don't decode as an image.
+    GAIA_API Image fitWithin(std::size_t maxPixels = kMaxModelPixels) const;
+
 private:
     Image() = default;
     std::vector<std::uint8_t> bytes_;
@@ -297,6 +307,10 @@ struct ToolInfo {
     bool atomic = false;
     ToolPolicy policy = ToolPolicy::ALLOW;                // default = backwards-compatible
     bool enabled = true;                                  // false = hidden from prompt + rejected on execute
+    // false = held back from the sent tool list, so it costs prompt room only
+    // when a run picks it into the starting set or reaches it through
+    // call_tool. Still searchable, still runnable, still permission-checked.
+    bool listed = true;
     std::optional<ToolValidateCallback> validateArgs;     // per-tool argument validator
 
     // MCP metadata (populated when tool comes from MCP server)
@@ -336,6 +350,10 @@ struct ToolInfo {
     /// False only when the tool never reads or changes the process's working folder
     /// (including relative paths), so a multi-chat host can run it without locking it.
     bool usesWorkingFolder = true;
+
+    /// Arguments that only title the call for a person (a command's "description").
+    /// The tool ignores them, and an approval or a no is remembered without them.
+    std::vector<std::string> displayOnlyArgs;
 };
 
 // ---- LLM Usage Statistics ----

@@ -6,15 +6,23 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
+
+## [0.3.14]
+
+Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
+
 ### Added
 
-- **Qwen4 on Loom is the default where Loom runs and fits.** `gaia init`
-  picks `Qwen4-35B-A3B-Loom`, Qwen4 compiled for AMD's Loom runtime and
-  writing about 1.6 times as fast, on a PC whose Lemonade (2026.50.10+) runs Loom and has
-  ~49 GB to spare beside other apps, such as a 128 GB Strix Halo. Elsewhere
-  the pick is unchanged, and it is never offered where Lemonade reports no
-  Loom backend. Setup installs Loom's engine before the download; when
-  Lemonade can't install it, setup says so and uses `Qwen4-35B-A3B-GGUF`.
+- **Qwen4 on Loom, offered as experimental.** `Qwen4-35B-A3B-Loom`, Qwen4
+  compiled for AMD's Loom runtime and writing about 1.6 times as fast, can be
+  chosen on a PC whose Lemonade (2026.50.10+) runs Loom and has ~49 GB to
+  spare beside other apps, such as a 128 GB Strix Halo. It may crash mid-chat,
+  so `gaia init` never picks it (those PCs get `Qwen4-35B-A3B-GGUF`) and the
+  apps tag it Experimental; a `default_model` already set to it stays. It is
+  never offered where Lemonade reports no Loom backend. Setup installs Loom's
+  engine before the download, and stops with the reason when Lemonade can't
+  install it.
 - **`GET /health` reports `active_runs`.** The number of turns running or
   waiting on an answer, so GAIA's background service never restarts the agent
   on another program in the middle of someone's answer.
@@ -39,7 +47,6 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `params`, its string values, for the memory-unavailable and dropped-MCP-server
   warnings. `message` keeps the English sentence for clients that don't know
   the key.
-Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Changed
 
@@ -70,6 +77,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 
 ### Fixed
 
+- **A request to remember or forget is done or declared undone, never faked.** On the
+  NPU build of Gemma 4 the model answered "I have remembered that…" and "I have
+  erased everything…" without calling a memory tool, so nothing was saved or erased.
+  gaiacpp now saves the statement or erases memory itself when the user's words asked
+  for exactly that, and otherwise corrects the reply to say nothing was saved or
+  erased (#10983).
 - **gaiacpp on a compact model can forget.** On Gemma 4 E4B and the other
   compact-tier models, `forget` and `forget_everything` were left out of the
   tool set, so "forget everything you know about me" ran nothing and the model
@@ -96,6 +109,12 @@ Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.
 ## [0.3.13]
 
 Requires the `gaia` Python CLI 0.28.0+ on `PATH`, released with GAIA 0.28.0.
+
+### Added
+
+- **A running command shows what it prints.** While a shell command runs, a
+  `status` with phase `command_output` carries its last few lines in `lines`,
+  masked like its result, so a client can show them on the call's row.
 
 ### Changed
 

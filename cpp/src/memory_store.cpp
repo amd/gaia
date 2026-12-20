@@ -1360,8 +1360,10 @@ bool messageAsks(std::string text, const std::regex& verb) {
     return false;
 }
 
+}  // namespace
+
 // A whole-memory wipe, not one fact: "forget my address" or "delete the temp files" must still ask.
-bool asksToForgetEverything(const std::string& userText) {
+bool MemoryStore::asksToForgetEverything(const std::string& userText) {
     static const std::regex verb(
         R"(\bforget\s+(?:about\s+)?everything(?:\s+(?:you\s+(?:know|remember|have)|about\s+me)\b|\s*[.!]*\s*$))"
         R"(|\bforget\s+all\s+(?:about\s+me\b|(?:of\s+)?(?:my|your)\s+memor(?:y|ies)\b))"
@@ -1371,8 +1373,6 @@ bool asksToForgetEverything(const std::string& userText) {
         std::regex::icase);
     return messageAsks(userText, verb);
 }
-
-}  // namespace
 
 bool MemoryStore::asksToForget(const std::string& userText) {
     static const std::regex verb(R"(\b(?:forget|erase|delete|remove)\b)", std::regex::icase);

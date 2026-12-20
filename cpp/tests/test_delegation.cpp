@@ -1039,6 +1039,11 @@ TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
     Workdir w;
     std::atomic<int> n{0}, helperCalls{0}, parentCalls{0};
     RoutedServer server([&](const json& req) {
+        if (req.is_object() && req.contains("response_format") && req["response_format"].is_object() &&
+            req["response_format"].value("type", "") == "json_object" &&
+            has(text(req), "Decide if the user's request is a multi-step task")) {
+            return RoutedServer::Reply{answer(R"({"stages": null})", 0, 0)};
+        }
         if (isHelper(req)) {
             ++helperCalls;
             return RoutedServer::Reply{call("file_search", {{"pattern", "*" + std::to_string(++n) + ".txt"}}), 200, 20};

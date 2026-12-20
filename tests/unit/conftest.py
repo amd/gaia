@@ -205,6 +205,16 @@ def _forget_machine_memory(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _forget_cloud_provider_vision_cache():
+    """One test's upstream vision probe must not carry into the next."""
+    from gaia.llm import cloud_providers
+
+    cloud_providers.clear_vision_cache()
+    yield
+    cloud_providers.clear_vision_cache()
+
+
+@pytest.fixture(autouse=True)
 def _isolate_learned_reasoning(tmp_path, monkeypatch):
     """Start each test with nothing learned about cloud reasoning, and keep
     probes off the developer's real ``~/.gaia/gateway.json``."""

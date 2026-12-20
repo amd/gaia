@@ -1677,6 +1677,57 @@ describe('SetupScreen: testing', () => {
         await toModels();
     });
 
+    describe('after Choose another model', () => {
+        const onDisk = (...ids: string[]) => plan(COLD_BIG().catalog!.map((e) => (ids.includes(e.id) ? { ...e, downloaded: true } : e)));
+        async function chooseAnother(after: SetupPlan) {
+            mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
+            await startLocal();
+            const choose = await screen.findByRole('button', { name: 'Choose another model' });
+            mockedApi.getSetupPlan.mockResolvedValue(after);
+            const reads = mockedApi.getSetupPlan.mock.calls.length;
+            fireEvent.click(choose);
+            await waitFor(() => expect(mockedApi.getSetupPlan.mock.calls.length).toBeGreaterThan(reads));
+            return within(await screen.findByRole('region', { name: 'Recommended setup' }));
+        }
+
+        it('shows the models the run downloaded as on this PC, not as a download', async () => {
+            const card = await chooseAnother(onDisk(QWEN.id, GEMMA.id, EMBED.id));
+            await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
+            await toModels();
+            expect(screen.getByText('Everything is already on this PC.')).toBeInTheDocument();
+            fireEvent.click(screen.getByRole('button', { name: 'Change models' }));
+            const row = job('Chat').getByText(QWEN.name).closest('li')!;
+            expect(row).toHaveTextContent('On this PC');
+            expect(row).not.toHaveTextContent('23.3 GB');
+        });
+
+        it('says the list may be out of date when reading it again fails, and reads it on Try again', async () => {
+            mockedApi.startSetup.mockResolvedValue(failedRun('memory'));
+            await startLocal();
+            const choose = await screen.findByRole('button', { name: 'Choose another model' });
+            mockedApi.getSetupPlan.mockRejectedValueOnce(new Error('Lemonade answered 500'));
+            fireEvent.click(choose);
+            await screen.findByRole('region', { name: 'Recommended setup' });
+            const alert = await screen.findByText("Couldn't refresh the model list, so what shows as downloaded may be out of date.");
+            expect(alert.closest('[role="alert"]')).toHaveTextContent('Lemonade answered 500');
+
+            mockedApi.getSetupPlan.mockResolvedValue(onDisk(QWEN.id, GEMMA.id, EMBED.id));
+            fireEvent.click(within(alert.closest('[role="alert"]') as HTMLElement).getByRole('button', { name: 'Try again' }));
+            await waitFor(() => expect(screen.queryByText(/Couldn't refresh the model list/)).toBeNull());
+            const card = within(screen.getByRole('region', { name: 'Recommended setup' }));
+            await waitFor(() => expect(card.queryByText('Download', { exact: true })).toBeNull());
+        });
+
+        it('still offers a model the run did not download as a download', async () => {
+            const card = await chooseAnother(onDisk(GEMMA.id, EMBED.id));
+            expect(await card.findByText('Download', { exact: true })).toBeInTheDocument();
+            await toModels();
+            const row = job('Chat').getByText(QWEN.name).closest('li')!;
+            expect(row).toHaveTextContent(/Download.*23\.3 GB/);
+            expect(row).not.toHaveTextContent('On this PC');
+        });
+    });
+
     // The Customize list holds only local models, so a failed local test left no way to the cloud.
     it('offers the cloud model after a failed local chat test', async () => {
         mockedApi.startSetup.mockResolvedValue(failedRun('stuck'));
@@ -2531,5 +2582,50 @@ describe('SetupScreen: an unreachable AMD gateway (#5604)', () => {
         const card = (await screen.findByRole('radio', { name: 'Use the AMD LLM Gateway' })).closest('section') as HTMLElement;
         await waitFor(() => expect(card).toHaveTextContent('Already set up on your Lemonade Server.'));
         expect(card).not.toHaveTextContent('Needs your gateway key.');
+    });
+});
+
+// #10946: Ready must name the agent in use when it says how documents are searched.
+describe('SetupScreen: Ready and the agent in use', () => {
+    const done = (e: typeof QWEN) => ({ ...e, downloaded: true, size_gb: 0 });
+    const READY_PLAN = () => plan([done(QWEN), done(GEMMA), done(EMBED)]);
+    const WORDS = 'Fast and light chats search by words';
+    const documentsRow = () => screen.getByText('Documents and memory').closest('div') as HTMLElement;
+
+    it('follows an agent switched on Customize, read again once Ready', async () => {
+        // The server reports what was saved: gaiapy until setup saves gaiacpp.
+        mockedApi.updateSettings.mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiacpp' });
+        mockedApi.getAgentPrograms.mockImplementation(async () => ({
+            ...AGENT_PROGRAMS, current: mockedApi.updateSettings.mock.calls.length > 0 ? 'gaiacpp' : 'gaiapy',
+        }));
+        mockedApi.getSetupPlan.mockImplementation(async () => (mockedApi.startSetup.mock.calls.length > 0 ? READY_PLAN() : COLD_BIG()));
+        await open();
+        await toModels();
+        const agent = within(await screen.findByRole('region', { name: 'Agent' }));
+        fireEvent.click(await agent.findByRole('radio', { name: /gaiacpp/ }));
+        clickContinue();
+        await waitFor(() => expect(mockedApi.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiacpp' }));
+        await startChatting(4000);
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it('reads the agent on a reload that resumes past the plan', async () => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        mockedApi.getAgentPrograms.mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        renderSetup();
+        await startChatting(4000);
+        expect(screen.queryByRole('region', { name: 'Recommended setup' })).toBeNull();
+        await waitFor(() => expect(documentsRow()).toHaveTextContent(WORDS));
+    });
+
+    it('names only the search model on Full-featured', async () => {
+        mockedApi.getSetupStatus.mockResolvedValue(READY);
+        mockedApi.getSetupPlan.mockResolvedValue(READY_PLAN());
+        renderSetup();
+        await startChatting(4000);
+        await waitFor(() => expect(mockedApi.getAgentPrograms).toHaveBeenCalled());
+        await act(async () => {});
+        expect(documentsRow()).toHaveTextContent(/^Documents and memoryembeddinggemma-300m$/);
     });
 });

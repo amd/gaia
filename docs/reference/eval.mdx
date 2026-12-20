@@ -315,6 +315,22 @@ lightweight tag, or one without the marker, runs the evals. A final release
 git tag -a v0.25.2-rc3 -m "rc3 [full eval]"
 ```
 
+### gaiacpp against the last release
+
+Every flagship eval run on a release or RC tag also compares the gaiacpp built from that commit with the
+last final release's, on the same runner, for each model on the default ladder
+(`util/compare_gaiacpp_release.py`). Both answer the same short question from a cold
+prompt cache, then write a longer reply. The job fails when this build's first-turn
+prompt is more than 5% bigger, its time to the first token more than 20% longer, or its
+decoding more than 10% slower than the release's on any model. Both run in the same hour
+on the same machine, so no stored timings go stale. The job summary has the table.
+
+Prompt size is also gated on every pull request: `GaiaAgentTest.TheFixedPromptStaysWithinItsBudget`
+in gaiacpp's unit tests fails when the system prompt and tool list grow past their budget.
+`test_the_bundled_catalogue_stays_within_its_budget` does the same for the bundled skills'
+catalogue, which both harnesses send.
+Raise the budget only with a reason in the PR.
+
 ### What Claude spent
 
 Every scenario records the tokens `claude -p` reported for it in `claude_usage`:
@@ -1032,7 +1048,7 @@ Each run writes `results.json` and `report.md` to `--out` (default `eval/results
 | Suite | What runs | Gated |
 |---|---|---|
 | `pr` | All 11 Verified instances from the three smallest repos (requests, flask, seaborn). Incremental replay of 10 requests commits. Robustness. | Yes; the dispatch default |
-| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Yes; release and RC tags run it |
+| `nightly` | A seeded 20 of Verified plus 6 of SWE-rebench 2026, skipping repos over 20K chunks (named in the report). Incremental replay of 30 flask commits. Robustness. | Release and RC tags select it. Comparison requires `nightly.json` from the same suite. |
 | `scale` | Fresh index of requests, TheRock, llama.cpp, django and GAIA itself, all pinned. | No, reported |
 
 Indexing throughput bounds every suite. That is why the suites are sized by repository, and why `scale` runs only on manual dispatch. Every repository and sample is pinned to a commit and seed, so two runs of a suite score the same queries over the same trees.
@@ -1047,11 +1063,13 @@ Indexing throughput bounds every suite. That is why the suites are sized by repo
 
 `--gate BASELINE` compares the run with a committed `results.json` and exits 1 on any of these:
 
-- a semantic quality metric fell by more than `--tolerance` (default 0.05)
+- semantic file recall, symbol recall or file MRR fell by more than `--tolerance` (default 0.05), or one of those metrics lost its value
+- the run skipped a previously scored query, lost an indexed gold file, or omitted a baseline quality, incremental or robustness part
 - the incremental index drifted
-- a robustness scenario or tree hazard that passed in the baseline now fails
+- a robustness scenario or tree hazard from the baseline is missing, or a passing check stops passing
+- a damaged cache no longer recovers on re-index, or a new damage scenario fails
 
-Scale numbers are shown against the baseline but never gated. A baseline that scored different queries is refused, not compared. Baselines live in `tests/fixtures/eval_baselines/code-retrieval/`. They are copied unedited from a real run, never hand-written.
+Symbol MRR and scale results are reported without gating. A baseline that scored different queries is refused, not compared. Baselines live in `tests/fixtures/eval_baselines/code-retrieval/`. They are copied unedited from a real run, never hand-written.
 
 
 ---

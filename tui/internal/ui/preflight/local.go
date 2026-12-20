@@ -1201,9 +1201,9 @@ func (l localRunner) loadFailedRow(st gaiainit.Status) Row {
 		row.Remedy = Remedy{Action: "Close some apps to free memory, then press r to check again."}
 	} else if readEmbeddedLemonade() != nil {
 		row.Remedy = Remedy{
-			Action: "Stop GAIA's model server, then press r — it starts again with current settings. " +
+			Action: "Restart GAIA's model server, then press r — it starts again with current settings. " +
 				"If it still fails, attach the output of `gaia diagnostics` to a bug report.",
-			Command: "gaia lemonade embedded stop",
+			Command: "gaia daemon restart",
 			Where:   "https://github.com/amd/gaia/issues",
 		}
 	} else {

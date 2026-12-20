@@ -665,6 +665,32 @@ class TestCrossPlatform:
         p = uc._lemonade_models_dir(home=Path("/home/tester"))
         assert p == Path("/home/tester/.cache/lemonade/models")
 
+    def test_windows_hf_cache_ignores_localappdata(self, monkeypatch):
+        """huggingface_hub uses ~/.cache on Windows too — the folder gaia init fills."""
+        monkeypatch.setattr("sys.platform", "win32")
+        monkeypatch.setenv("LOCALAPPDATA", "/fake/AppData/Local")
+        monkeypatch.delenv("HF_HOME", raising=False)
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+
+        p = uc._huggingface_cache_dir(home=Path("/fake/home"))
+        assert p == Path("/fake/home") / ".cache" / "huggingface" / "hub"
+
+    def test_hf_hub_cache_wins_over_hf_home(self, monkeypatch):
+        monkeypatch.setenv("HF_HUB_CACHE", "/fake/hub-cache")
+        monkeypatch.setenv("HF_HOME", "/fake/hf-home")
+
+        assert uc._huggingface_cache_dir(home=Path("/fake/home")) == Path(
+            "/fake/hub-cache"
+        )
+
+    def test_hf_home_used_when_hub_cache_unset(self, monkeypatch):
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+        monkeypatch.setenv("HF_HOME", "/fake/hf-home")
+
+        assert uc._huggingface_cache_dir(home=Path("/fake/home")) == Path(
+            "/fake/hf-home/hub"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Containment guard: _remove_path refuses anything outside allowed roots

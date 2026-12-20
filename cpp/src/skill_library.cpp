@@ -15,6 +15,7 @@
 
 #include "gaia/http_client.h"
 #include "gaia/json_utils.h"
+#include "gaia/model_registry.h"
 #include "gaia/process.h"
 #include "gaia/secure_random.h"
 #include "gaia/skill_signing.h"
@@ -640,15 +641,21 @@ void SkillLibrary::refresh() {
     }
 }
 
-std::string SkillLibrary::toolsNotice(const Skill& skill) const {
-    // Skills name the Python agent's tools; these do the same job here under another name.
+namespace {
+// Skills name the Python agent's tools; these do the same job here under another name.
+bool renamedHere(const std::string& tool) {
     static const std::set<std::string> kRenamed = {
         "read_file", "write_file", "edit_file", "find_files", "search_file_content", "run_shell_command",
         "run_python", "search_web", "fetch_page", "search_code_index"};
+    return kRenamed.count(tool) > 0;
+}
+}  // namespace
+
+std::string SkillLibrary::toolsNotice(const Skill& skill) const {
     std::string names;
     if (registry_) {
         for (const auto& tool : skill.gaia.toolsRequired) {
-            if (kRenamed.count(tool) || registry_->hasTool(tool)) continue;
+            if (renamedHere(tool) || registry_->hasTool(tool)) continue;
             names += (names.empty() ? "" : ", ") + tool;
         }
     }
@@ -664,6 +671,31 @@ std::string SkillLibrary::toolsNotice(const Skill& skill) const {
            "terminal app.";
 }
 
+std::string SkillLibrary::cannotOffer(const Skill& skill) const {
+    const auto& needed = skill.gaia.toolsRequired;
+    if (!registry_ || needed.empty()) return "";
+    // Listed, it would only cost a failed load.
+    const bool compact = compact_;
+    const auto& tierWithheld = compactWithheldTools();
+    for (const auto& tool : needed) {
+        // Only the PC or the model's tier blocks a skill: one the chat's memory switch turns off doesn't.
+        const bool offForTier = compact &&
+                                std::find(tierWithheld.begin(), tierWithheld.end(), tool) != tierWithheld.end() &&
+                                registry_->hasTool(tool) && !registry_->isEnabled(tool);
+        if (registry_->isWithheld(tool) || offForTier) {
+            return "it needs " + tool + ", which this model is not offered";
+        }
+    }
+    if (!compact) return "";
+    const bool runsAny = std::any_of(needed.begin(), needed.end(), [this](const std::string& tool) {
+        return renamedHere(tool) || registry_->hasTool(tool);
+    });
+    if (runsAny) return "";
+    std::string names;
+    for (const auto& tool : needed) names += (names.empty() ? "" : ", ") + tool;
+    return "it needs " + names + ", and this agent has none of them";
+}
+
 std::string SkillLibrary::renderPrompt() const {
     std::ostringstream out;
     bool any = false;
@@ -671,7 +703,9 @@ std::string SkillLibrary::renderPrompt() const {
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });
-        if (!listed) continue;
+        // A skill this setup can't load is left out, as gaiapy's catalogue does: listed, the model offers it.
+        if (!listed || !unavailableReason(skill).empty()) continue;
+        if (!cannotOffer(skill).empty()) continue;
         if (!any) out << kCatalogHeader << "\n";
         any = true;
         out << "- " << name << ": " << catalogDescription(skill.description) << "\n";
@@ -741,6 +775,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
+            if (!cannotOffer(s).empty() || !unavailableReason(s).empty()) continue;
             items.push_back({{"name", name},
                              {"description", s.description},
                              {"root", s.root},
@@ -769,6 +804,16 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
+        }
+        if (const std::string why = unavailableReason(s); !why.empty()) {
+            return json{{"status", "error"}, {"error", why}};
+        }
+        const std::string why = cannotOffer(s);
+        if (!why.empty()) {
+            return json{{"status", "error"},
+                        {"error", "The " + s.name + " skill can't be used here: " + why +
+                                      ". Do the task with the tools you have, and don't call another tool "
+                                      "in place of a missing one."}};
         }
         if (!s.directory().empty()) {
             std::lock_guard<std::mutex> lock(loadedMutex_);

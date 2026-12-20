@@ -2992,20 +2992,18 @@ These positions indicate where to split the text."""
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
-            rows = list(reader)
-
-            if not rows:
+            # Let csv handle record boundaries, including CR and quoted newlines.
+            reader = csv.reader(StringIO(decoded, newline=""), delimiter=delimiter)
+            header = next((row for row in reader if any(c.strip() for c in row)), None)
+            if header is None:
                 raise ValueError(f"{fmt} file is empty")
 
-            # Include header as context
-            header = rows[0]
             text_parts.append(
                 _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
             )
 
             # Convert rows to readable text
-            for row in rows[1:]:
+            for row in reader:
                 # Create a readable row format
                 row_text = []
                 for i, cell in enumerate(row):
@@ -3017,13 +3015,16 @@ These positions indicate where to split the text."""
 
             text = "\n".join(text_parts)
 
+            row_count = len(text_parts)  # Header plus one entry per data record.
             if self.config.show_stats:
-                print(f"  ✅ Loaded CSV file ({len(rows)} rows, {len(header)} columns)")
+                print(
+                    f"  ✅ Loaded {fmt} file ({row_count} rows, {len(header)} columns)"
+                )
 
-            self.log.info(f"📊 Extracted {len(rows)} rows from CSV")
+            self.log.info(f"📊 Extracted {row_count} rows from {fmt}")
             return text
         except Exception as e:
-            self._log_read_failure(e, csv_path, f"Error reading CSV {csv_path}: {e}")
+            self._log_read_failure(e, csv_path, f"Error reading {fmt} {csv_path}: {e}")
             raise
 
     def _extract_text_from_json(self, json_path: str) -> str:

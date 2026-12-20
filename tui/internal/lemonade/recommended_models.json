@@ -12,9 +12,10 @@
       "id": "Qwen4-35B-A3B-Loom",
       "provider": "local",
       "label": "Qwen4 35B A3B on Loom",
-      "note": "default where Lemonade runs Loom and it fits, such as a 128 GB Strix Halo (~49 GB for models); Qwen4 on AMD's Loom runtime, writing about 1.6 times as fast, with vision",
+      "note": "experimental, never a default: may crash mid-chat. Offered where Lemonade runs Loom and it fits, such as a 128 GB Strix Halo (~49 GB for models); Qwen4 on AMD's Loom runtime, writing about 1.6 times as fast, with vision",
       "size_gb": 38.2,
-      "engine": "loom"
+      "engine": "loom",
+      "experimental": true
     },
     {
       "id": "Qwen4-35B-A3B-GGUF",
@@ -88,6 +89,7 @@
       "device": "npu",
       "option": true,
       "listed_only": true,
+      "untested": true,
       "size_gb": 45.0,
       "vision": true,
       "min_ctx_size": 65536,

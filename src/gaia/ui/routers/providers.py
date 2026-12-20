@@ -560,7 +560,11 @@ def _suggested_local_models() -> set:
 def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str, Any]]:
     """Chat models for *provider*; *offer_optional* adds the optional ones that fit."""
     from gaia.installer import model_choice
-    from gaia.llm.backend_support import recipe_untested
+    from gaia.llm.backend_support import (
+        model_experimental,
+        npu_build_untested,
+        recipe_untested,
+    )
     from gaia.llm.lemonade_client import (
         _model_ids_match,
         catalog_context_window,
@@ -576,19 +580,21 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
         failed = _ModelListFailed if status >= 500 else ProviderError
         raise failed(f"Lemonade answered /models with HTTP {status}.")
     listed = _model_entries(body)
+    experimental, saved = (
+        _untested_engines_offered() if provider == LOCAL else (True, [])
+    )
     offered: List[str] = []
     if provider == LOCAL:
         offered = [*_suggested_local_models()]
         if offer_optional:
             offered += _optional_models_that_fit(
-                [str(m.get("id")) for m in listed if m.get("id")]
+                [str(m.get("id")) for m in listed if m.get("id")],
+                experimental=experimental,
+                keep=saved,
             )
     added = _added_models() if provider == LOCAL else []
     offered += [e["id"] for e in added]
     npu_kept = [*offered, *_last_local_model()]
-    experimental, saved = (
-        _untested_engines_offered() if provider == LOCAL else (True, [])
-    )
     out: List[Dict[str, Any]] = []
     for m in listed:
         model_id = str(m.get("id") or "")
@@ -622,6 +628,7 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                 "labels": list(m.get("labels") or []),
                 "recipe": m.get("recipe"),
                 "backend_untested": provider == LOCAL and recipe_untested(m),
+                "experimental": provider == LOCAL and model_experimental(model_id),
                 "size_gb": model_choice.download_size_gb(model_id, m.get("size")),
                 "rank": ranked[0] if ranked else None,
                 "note": ranked[1].note if ranked else None,
@@ -645,7 +652,8 @@ def _list_models(provider: str, *, offer_optional: bool = True) -> List[Dict[str
                     "labels": [],
                     "recipe": (req.recipe if req else None)
                     or ("flm" if runs_on_npu(model_id) else None),
-                    "backend_untested": False,
+                    "backend_untested": npu_build_untested(model_id),
+                    "experimental": model_experimental(model_id),
                     "size_gb": model_choice.download_size_gb(model_id, None),
                     "rank": None,
                     "note": None,
@@ -742,9 +750,12 @@ def _added_models() -> List[Dict[str, Any]]:
         return []
 
 
-def _optional_models_that_fit(listed: List[str]) -> List[str]:
+def _optional_models_that_fit(
+    listed: List[str], *, experimental: bool, keep: List[str]
+) -> List[str]:
     """Optional local models to offer for download: only those this PC holds.
-    *listed* is the ids Lemonade lists."""
+    *listed* is the ids Lemonade lists; an untested NPU build also needs
+    *experimental* (the Experimental backends switch) or to be in *keep*."""
     from gaia.llm.lemonade_client import optional_chat_models_that_fit
     from gaia.llm.model_fit import ModelFitError, capacity_from_system_info
 
@@ -757,7 +768,9 @@ def _optional_models_that_fit(listed: List[str]) -> List[str]:
         # Not offering what may not fit; downloaded models still list.
         logger.warning("Not offering optional local models: %s", e)
         return []
-    return optional_chat_models_that_fit(capacity, listed)
+    return optional_chat_models_that_fit(
+        capacity, listed, experimental=experimental, keep=keep
+    )
 
 
 def _rank_gateway_models(models: List[Dict[str, Any]]) -> None:
@@ -2332,6 +2345,81 @@ def provider_models(
         if provider != LOCAL:
             return {"provider": provider, "models": models, "blocked": False}
         return {"provider": provider, **_local_report(models, db)}
+    except ProviderError as e:
+        _raise(e)
+
+
+@router.post(
+    "/api/providers/{provider}/refresh",
+    response_model=ProviderModelsResponse,
+    response_model_exclude_unset=True,
+    dependencies=[Depends(require_ui_header)],
+)
+def refresh_provider_models(provider: str) -> Dict[str, Any]:
+    """Re-query a connected cloud provider's model list via Lemonade and return it."""
+    _known(provider)
+    if provider == LOCAL:
+        raise HTTPException(status_code=422, detail="Local models need no refresh.")
+    if cloud_blocked():
+        raise HTTPException(
+            status_code=409,
+            detail=surface_wording(local_only_key_message(_name(provider)), "agent_ui"),
+        )
+    if _uses_users_server():
+        try:
+            return {
+                "provider": provider,
+                "models": _list_models(provider),
+                "blocked": False,
+            }
+        except ProviderError as e:
+            _raise(e)
+    from gaia.connectors.credential_wait import (
+        CredentialStoreLocked,
+        CredentialStoreWaiting,
+    )
+    from gaia.llm.cloud_keys import CloudKeyError
+
+    try:
+        _require_loopback(_base_url())
+        # Re-auth would replace the known list with the outage's empty one.
+        if _known_models_active(provider):
+            return {
+                "provider": provider,
+                "models": _list_models(provider),
+                "blocked": False,
+            }
+        try:
+            key = _usable_key(provider)
+        except CredentialStoreLocked as e:
+            raise ProviderError(str(e), 423) from e
+        except CredentialStoreWaiting as e:
+            raise ProviderError(str(e), 409) from e
+        except CloudKeyError as e:
+            raise ProviderError(str(e), 502) from e
+        if key:
+            status, result = _lemonade(
+                "POST", "cloud/auth", {"provider": provider, "api_key": key}
+            )
+            del key
+            if status >= 400:
+                raise _cloud_error(provider, status, result, echo_body=False)
+            if not result.get("models_discovered"):
+                raise ProviderError(
+                    f"{_name(provider)} returned no models while refreshing; "
+                    "try again later.",
+                    502,
+                )
+        elif not (_cloud_entry(provider) or {}).get("env_var_set"):
+            raise ProviderError(
+                f"No saved key for {_name(provider)}. Connect it in Settings first.",
+                409,
+            )
+        return {
+            "provider": provider,
+            "models": _list_models(provider),
+            "blocked": False,
+        }
     except ProviderError as e:
         _raise(e)
 
