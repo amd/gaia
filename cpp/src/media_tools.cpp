@@ -425,24 +425,26 @@ json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) 
     return result;
 }
 
-#if defined(_WIN32) || defined(__linux__)
 constexpr const char* kSpeechModel = "kokoro-v1";
 
-void requireSpeechModel(const MediaEndpoint& ep) {
+void requireSpeechModel(const MediaEndpoint& ep, const std::string& model = kSpeechModel) {
+    const bool transcription = model != kSpeechModel;
     if (!isLoopbackUrl(ep.baseUrl)) throw std::runtime_error("Speech requires a local Lemonade server");
     const json catalog = parseBoundedJson(clientFor(ep, 30).get("/models?show_all=true").body);
     for (const auto& entry : catalog.at("data")) {
-        if (!entry.is_object() || entry.value("id", "") != kSpeechModel) continue;
+        if (!entry.is_object() || entry.value("id", "") != model) continue;
         const auto labels = entry.find("labels");
         if (labels == entry.end() || !labels->is_array() ||
-            std::find(labels->begin(), labels->end(), "tts") == labels->end() ||
-            !isLocalRecipe(entry.value("recipe", "kokoro")))
-            throw std::runtime_error("kokoro-v1 is not a local speech model");
+            std::find(labels->begin(), labels->end(), transcription ? "transcription" : "tts") == labels->end() ||
+            !isLocalRecipe(entry.value("recipe", transcription ? "" : "kokoro")))
+            throw std::runtime_error(model + " is not a local speech model");
         if (entry.value("downloaded", false)) return;
     }
-    throw std::runtime_error("Download kokoro-v1 in Settings before recording speech");
+    throw std::runtime_error("Download " + model + " in Settings before " +
+                             (transcription ? "transcribing audio" : "recording speech"));
 }
 
+#if defined(_WIN32) || defined(__linux__)
 double pcmSeconds(const std::string& type, const std::string& bytes, int& rate) {
     static const std::regex rateField(R"((?:^|;)\s*rate=([0-9]{1,6})\s*(?:;|$))");
     std::smatch match;
@@ -981,10 +983,13 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
             if (!a.value("language", "").empty()) parts.push_back({"language", a.value("language", ""), "", ""});
             const MediaEndpoint ep = opts->audioEndpoint ? opts->audioEndpoint() : opts->chatEndpoint();
             try {
+                if (opts->localTranscription) requireSpeechModel(ep, opts->transcribeModel);
+                auto hold = opts->holdModel ? opts->holdModel(opts->transcribeModel) : nullptr;
+                if (opts->holdModel && !hold) throw std::runtime_error("Cancelled while waiting for transcription");
                 HttpClient http = clientFor(ep, 600);
                 const json r = parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
                 return {{"status", "success"}, {"model", opts->transcribeModel},
-                        {"text", r.value("text", "")}};
+                        {"text", r.at("text").get<std::string>()}};
             } catch (const HttpError& e) {
                 return {{"status", "error"},
                         {"error", "Transcription with " + opts->transcribeModel + " at " +

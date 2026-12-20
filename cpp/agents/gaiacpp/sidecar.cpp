@@ -923,7 +923,8 @@ private:
     void ensureAgent(Session& s, const ModelServer& server) {
         const std::set<std::string> roots = s.effectiveRoots();
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
-        if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged()) {
+        if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+            isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
             AgentConfig cfg = s.agent->config();
             cfg.baseUrl = server.baseUrl;
             cfg.usersServer = server.usersServer;
@@ -987,6 +988,11 @@ private:
         if (!opts_.noMedia) {
             o.imageModel = opts_.imageModel;
             o.transcribeModel = opts_.transcribeModel;
+            // Match the Agent UI's local speech-to-text model. A custom endpoint needs explicit opt-in.
+            if (o.transcribeModel.empty() && isLoopbackUrl(server.baseUrl)) {
+                o.transcribeModel = "Whisper-Large-v3-Turbo";
+                o.localTranscription = true;
+            }
         }
         o.visionOff = opts_.noVision;
         o.fullAccess = s.fullAccess;

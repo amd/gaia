@@ -34,6 +34,7 @@ struct GAIA_API ImageSettings {
 
 struct GAIA_API MediaToolsOptions {
     std::string transcribeModel;  // empty: no transcribe_audio
+    bool localTranscription = false;  // require a downloaded model on this PC
     std::string imageModel;       // explicit override (e.g. --image-model); also enables image tools
     bool enableImageTools = false;  // register image generation, history and model discovery
     /// Read saved image settings fresh per call (default: GAIA's config.json).

@@ -1075,7 +1075,7 @@ TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnTh
     mock().pushResponse(answerReply("two"));
     mock().pushResponse(answerReply("three"));
     ASSERT_NO_FATAL_FAILURE(
-        startSidecar({}, "", {"--no-memory", "--no-web", "--no-skills", "--max-helpers", "0"}));
+        startSidecar({}, "", {"--no-memory", "--no-web", "--no-skills", "--no-media", "--max-helpers", "0"}));
 
     // Each request asks for what the launch turned off.
     const json asksForAll = {{"memory", "on"}, {"internet_off", false}};
@@ -1091,7 +1091,7 @@ TEST_F(GaiacppSidecar, LaunchFlagsTurnPartsOffInEveryChatAndARequestCannotTurnTh
         const auto names = toolNames(json::parse(tools->body));
         EXPECT_TRUE(names.count("file_read")) << tools->body.substr(0, 600);
         for (const char* off : {"remember", "recall", "update_memory", "forget", "web_fetch", "web_search",
-                                "list_skills", "load_skill", "unload_skill", "delegate_task"}) {
+                                "list_skills", "load_skill", "unload_skill", "delegate_task", "transcribe_audio"}) {
             EXPECT_FALSE(names.count(off)) << chat << " still has " << off;
         }
     }
@@ -1542,6 +1542,7 @@ TEST_F(GaiacppSidecar, NoDocumentsLeavesOutDocumentSearchAndNeverIndexesAnAttach
                             "search_code"}) {
         EXPECT_FALSE(names.count(off)) << "still has " << off;
     }
+    EXPECT_TRUE(names.count("transcribe_audio")) << "local chats offer Whisper without a launch flag";
     EXPECT_TRUE(names.count("analyze_image")) << "--no-documents leaves image reading alone";
 
     const auto reqs = modelRequests();

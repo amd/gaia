@@ -1226,6 +1226,7 @@ void GaiaAgent::registerTools() {
     {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
+        m.localTranscription = options_.localTranscription;
         m.enableImageTools = options_.imageTools;
         m.enableAudioGeneration = options_.audioGeneration;
         m.cancelled = [this] { return isCancelled(); };

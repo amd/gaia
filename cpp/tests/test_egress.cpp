@@ -105,6 +105,7 @@ TEST(EgressText, OutboundFindsEachSinksPayload) {
 }
 
 TEST(EgressText, PrivateSourcesAreLabelled) {
+    EXPECT_EQ(egress::privateSource("transcribe_audio"), "your recording");
     EXPECT_EQ(egress::privateSource("recall"), "your memory");
     EXPECT_EQ(egress::privateSource("search_past_conversations"), "your past chats");
     EXPECT_EQ(egress::privateSource("mcp_mail_list"), "a connected service");

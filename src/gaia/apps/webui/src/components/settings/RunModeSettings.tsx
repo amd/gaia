@@ -23,9 +23,6 @@ interface Listed {
 
 const CLOUD_KEY_TARGET = '[data-settings-target="cloud-key"]';
 
-/** Capabilities that only Full-featured (gaiapy) supports. */
-const FULL_AGENT_ONLY = new Set(['speech_to_text']);
-
 /** Local models a mode can run now: downloaded, and runnable on this PC. */
 function usable(m: ProviderModel, remote: boolean): boolean {
     return m.available !== false && (remote || m.downloaded);
@@ -239,10 +236,9 @@ export function RunModeSettings() {
                         </dd>
                     </div>
                     {mode.capabilities.map((c) => {
-                        const fastAgentOff = isFastAgent && FULL_AGENT_ONLY.has(c.id);
                         const fastAgentKeywordDocs = isFastAgent && c.id === 'documents';
-                        const unavailable = fastAgentOff ? 'fast_agent' : c.unavailable;
-                        const cloudNote = !fastAgentOff && !fastAgentKeywordDocs ? c.cloud_note : null;
+                        const unavailable = c.unavailable;
+                        const cloudNote = !fastAgentKeywordDocs ? c.cloud_note : null;
                         return (
                             <div className="run-mode-row" key={c.id}>
                                 <dt>{t(`runMode.cap.${c.id}`)}</dt>

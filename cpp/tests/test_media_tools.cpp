@@ -28,15 +28,18 @@ struct MediaServer {
     int port = 0;
     std::string lastModel, lastFileName, lastFileType, lastAuth;
     size_t lastFileSize = 0;
-    MediaServer() {
-        srv.Post("/api/v1/audio/transcriptions", [this](const httplib::Request& req, httplib::Response& res) {
+    MediaServer(std::string catalog = "", std::string response = R"({"text":"hello from the meeting"})") {
+        srv.Get("/api/v1/models", [catalog](const httplib::Request&, httplib::Response& res) {
+            res.set_content(catalog, "application/json");
+        });
+        srv.Post("/api/v1/audio/transcriptions", [this, response](const httplib::Request& req, httplib::Response& res) {
             lastAuth = req.get_header_value("Authorization");
             lastModel = req.form.get_field("model");
             const auto f = req.form.get_file("file");
             lastFileName = f.filename;
             lastFileType = f.content_type;
             lastFileSize = f.content.size();
-            res.set_content(R"({"text":"hello from the meeting"})", "application/json");
+            res.set_content(response, "application/json");
         });
         srv.Post("/api/v1/images/generations", [this](const httplib::Request& req, httplib::Response& res) {
             lastModel = json::parse(req.body).value("model", "");
@@ -79,6 +82,45 @@ TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
     EXPECT_FALSE(reg.hasTool("text_to_speech"));
     EXPECT_FALSE(reg.hasTool("generate_sound_effect"));
     EXPECT_FALSE(reg.hasTool("list_audio_generation_models"));
+}
+
+TEST(MediaToolsTest, LocalTranscriptionChecksTheModelBeforeSendingAnyRecording) {
+    Dir d;
+    std::ofstream(d.path / "speech.wav", std::ios::binary) << "recording";
+    const std::string model = "Whisper-Large-v3-Turbo";
+    for (const std::string mode : {"remote", "hosted", "missing", "cancelled", "local"}) {
+        const json entry = {{"id", model}, {"downloaded", mode != "missing"}, {"labels", {"transcription"}},
+                            {"recipe", mode == "hosted" ? "cloud" : "whispercpp"}};
+        MediaServer server(json{{"data", json::array({entry})}}.dump());
+        ToolRegistry reg;
+        MediaToolsOptions o;
+        o.transcribeModel = model;
+        o.localTranscription = true;
+        o.chatEndpoint = [&] { return MediaEndpoint{mode == "remote" ? "https://example.invalid" : server.url(), ""}; };
+        o.holdModel = [&](const std::string& requested) -> std::shared_ptr<void> {
+            EXPECT_EQ(requested, model);
+            return mode == "cancelled" ? nullptr : std::make_shared<int>(0);
+        };
+        MediaTools::registerAll(reg, o);
+        json r = reg.executeTool("transcribe_audio", json{{"path", (d.path / "speech.wav").string()}});
+        EXPECT_EQ(r["status"], mode == "local" ? "success" : "error") << mode << r.dump();
+        EXPECT_EQ(server.lastFileSize, mode == "local" ? 9u : 0u) << mode;
+        if (mode == "remote") EXPECT_NE(r.dump().find("local Lemonade"), std::string::npos);
+    }
+}
+
+TEST(MediaToolsTest, MissingTranscriptIsNotReportedAsSuccess) {
+    MediaServer server("", "{}");
+    Dir d;
+    std::ofstream(d.path / "speech.wav", std::ios::binary) << "recording";
+    ToolRegistry reg;
+    MediaToolsOptions o;
+    o.transcribeModel = "Whisper-Base";
+    o.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    MediaTools::registerAll(reg, o);
+    auto result = reg.executeTool("transcribe_audio", json{{"path", (d.path / "speech.wav").string()}});
+    EXPECT_EQ(result["status"], "error") << result.dump();
+    EXPECT_NE(result.dump().find("text"), std::string::npos);
 }
 
 TEST(MediaToolsTest, TranscribeUploadsTheFileAsMultipart) {

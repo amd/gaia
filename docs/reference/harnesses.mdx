@@ -194,6 +194,15 @@ On Linux, the tools depend on the display and installed utilities in
 `/usr/bin` (`wl-copy` and `wl-paste` on Wayland, `xclip` on X11, and `wmctrl`
 for X11 windows). Unsupported operations are absent from the catalog.
 
+### Transcription in Agent UI
+
+For a local Lemonade server, Agent UI offers `transcribe_audio` with
+`Whisper-Large-v3-Turbo` even when a cloud model handles the chat.
+Download the model first. The default checks the server address and local
+model recipe before uploading audio. The transcript becomes part of the
+chat model's context. A remote server requires an explicit transcription
+model. Disabling media also turns off transcription.
+
 ### Migration limits
 
 A shared launcher does not establish feature parity. The native stdio path

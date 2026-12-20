@@ -628,6 +628,7 @@ std::string privateSource(const std::string& toolName) {
         {"read_clipboard", "your clipboard"},
         {"list_windows", "your open windows"},
         {"take_screenshot", "your screen"},
+        {"transcribe_audio", "your recording"},
         {"query_documents", "your documents"},
         {"dictate_document", "your documents"},
         {"query_specific_file", "your documents"},

@@ -285,7 +285,7 @@ describe('RunModeSettings', () => {
         expect(await card('Local')).toBeInTheDocument();
     });
 
-    it('reflects Fast and light (gaiacpp) capabilities without advertising Whisper or EmbeddingGemma', async () => {
+    it('shows local Whisper for native chats in either mode and keeps keyword document search', async () => {
         useActiveAgentStore.setState({ current: 'gaiacpp' });
         const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
         mockedApi.getRunModes.mockResolvedValue(view);
@@ -294,9 +294,9 @@ describe('RunModeSettings', () => {
         const local = await card('Local');
         const cloud = await card('Cloud');
         for (const section of [local, cloud]) {
-            expect(within(section).queryByText(/Whisper/i)).not.toBeInTheDocument();
+            expect(within(section).getByText('Whisper-Large-v3-Turbo').parentElement).toHaveTextContent('This PC · Whisper-Large-v3-Turbo');
             expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
-            expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(1);
+            expect(within(section).queryByText('Not available on Fast and light')).not.toBeInTheDocument();
             expect(within(section).getByText('This PC · Word search (no search model)')).toBeInTheDocument();
         }
     });
@@ -327,18 +327,12 @@ describe('RunModeSettings', () => {
                 const row = within(local)
                     .getByText(translate('en', `runMode.cap.${capability.id}`))
                     .closest('.run-mode-row') as HTMLElement;
-                if (row.textContent?.includes('Not available on Fast and light')) {
-                    expect(agent).toBe('gaiacpp');
-                    expect(row).not.toHaveTextContent(capability.display_name as string);
-                } else if (agent === 'gaiacpp' && capability.id === 'documents') {
+                if (agent === 'gaiacpp' && capability.id === 'documents') {
                     // Fast and light searches by keyword, so it names no search model.
                     expect(row).toHaveTextContent('Word search');
                 } else {
                     expect(row).toHaveTextContent(capability.display_name as string);
                 }
-            }
-            if (agent === 'gaiacpp') {
-                expect(within(local).queryAllByText('Not available on Fast and light').length).toBeGreaterThan(0);
             }
         },
     );
