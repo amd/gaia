@@ -696,10 +696,16 @@ bool panGridKeepingDates(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     const auto text = detail::lowerAscii(request);
     static const std::regex pan(R"(\b(?:move|shift|scroll) (?:the )?(?:google flights )?date grid\b)");
-    static const std::regex preserve(R"(\b(?:don't change|do not change|without changing) (?:the |my |our )?(?:selected |current )?(?:dates|trip|itinerary)\b)");
+    static const std::regex preserve(R"(\b(?:(?:don't change|do not change|without changing) (?:the |my |our )?(?:selected |current )?(?:dates|trip|itinerary)|(?:leave|keep) (?:the |my |our )?(?:selected |current )?(?:dates|trip|itinerary) unchanged)\b)");
     static const std::regex forbid(R"(\b(?:(?:don't|do not|never|without|dont|no|not) (?:click|press|move|shift|scroll|change|interact|touch)\w*|read[- ]only|lookup only|(?:only|just) (?:find|locate|verify|check|inspect|look|read|tell|show))\b)");
-    return std::regex_search(text, pan) && std::regex_search(text, preserve) &&
-           !std::regex_search(std::regex_replace(text, preserve, " "), forbid);
+    std::smatch movement;
+    if (!std::regex_search(text, movement, pan) || !std::regex_search(text, preserve)) return false;
+    // A trailing request for a concise range limits the answer. Keep
+    // "just tell me how to move" and explicit no-click requests read-only.
+    static const std::regex report(R"(\b(?:just|only) (?:tell|show) me (?:the )?(?:new |visible )?(?:departure |return |date )?(?:range|dates)\b)");
+    const auto instruction = movement.prefix().str() + movement.str() +
+                             std::regex_replace(movement.suffix().str(), report, " ");
+    return !std::regex_search(std::regex_replace(instruction, preserve, " "), forbid);
 }
 
 // Treat explicit observation requests as a constraint on this turn, even if

@@ -7167,6 +7167,17 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         EXPECT_NE(prompt.find("==== SKILL: computer-use ===="), std::string::npos);
         EXPECT_EQ(prompt.find("This turn is a lookup.") != std::string::npos, readOnly);
     }
+    for (bool readOnly : {false, true}) {
+        const std::string request = "Move the Google Flights date grid right two days. Leave the selected dates unchanged. "
+                                    "Just tell me the visible departure range.";
+        mock().pushResponse(answerReply("Checked."));
+        Turn t(port_, queryBody(readOnly ? "range-no-click" : "range-after-pan",
+                                request + (readOnly ? " Do not click." : ""), chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto prompt = modelRequests().back().dump();
+        EXPECT_NE(prompt.find("==== SKILL: computer-use ===="), std::string::npos);
+        EXPECT_EQ(prompt.find("This turn is a lookup.") != std::string::npos, readOnly);
+    }
     mock().pushResponse(answerReply("Checked."));
     auto managedChat = chat;
     managedChat["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
