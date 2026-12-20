@@ -447,15 +447,16 @@ def test_a_prompt_file_with_a_prompt_is_a_usage_error(
 @pytest.mark.parametrize(
     "flag", _GAIACPP_ONLY + _GAIACPP_RUN_SWITCHES, ids=lambda flag: flag[0]
 )
-def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_legacy_interface(
-    monkeypatch, gaiacpp, started, python_run, capsys, flag
+def test_legacy_alias_forwards_native_run_options(
+    monkeypatch, gaiacpp, started, python_run, flag
 ):
     prompt = [] if flag[0] == "--prompt-file" else ["hi"]
-    assert _main(monkeypatch, ["-p", *prompt, "--harness", "gaiapy", *flag]) == 2
-    err = capsys.readouterr().err
-    assert flag[0] in err
-    assert "legacy gaiapy" in err and "`gaia -p` without --harness" in err
-    assert started == []
+    assert _main(monkeypatch, ["-p", *prompt, "--harness", "gaiapy", *flag]) == 0
+    (argv,) = started
+    assert argv[:2] == [str(gaiacpp), "-p"]
+    assert argv.count("--deny-gated") == 1
+    start = argv.index(flag[0])
+    assert argv[start : start + len(flag)] == flag
     python_run.assert_not_called()
 
 
@@ -792,14 +793,16 @@ def test_a_value_for_a_switch_that_takes_none_is_a_usage_error(
 
 
 @pytest.mark.parametrize("flag", _PASSED_ON, ids=lambda flag: flag[0])
-def test_a_passed_on_switch_is_a_usage_error_on_the_legacy_interface(
-    monkeypatch, gaiacpp, started, python_run, capsys, flag
+def test_legacy_alias_forwards_a_passed_on_switch(
+    monkeypatch, gaiacpp, started, python_run, flag
 ):
-    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy", *flag]) == 2
-    err = capsys.readouterr().err
-    assert flag[0] in err
-    assert "legacy gaiapy" in err and "`gaia -p` without --harness" in err
-    assert started == []
+    prompt = [] if flag[0] == "--prompt-file" else ["hi"]
+    assert _main(monkeypatch, ["-p", *prompt, "--harness", "gaiapy", *flag]) == 0
+    (argv,) = started
+    assert argv[:2] == [str(gaiacpp), "-p"]
+    assert argv.count("--deny-gated") == 1
+    start = argv.index(flag[0])
+    assert argv[start : start + len(flag)] == flag
     python_run.assert_not_called()
 
 

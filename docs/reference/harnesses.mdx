@@ -31,6 +31,12 @@ verification stop the launch. Installing the Python package alone is insufficien
 | `gaiapy --json-events` or `gaia-agent` | Native stdio, one request per line |
 | `gaia-agent --serve` | Authenticated loopback sidecar on port 8141 by default |
 
+Both print spellings accept native options such as `--resume`, `--cwd`,
+`--allowed-tools` and `--no-media`. The restricted default on `gaiapy -p`
+also rejects automatic approval from `--accept-edits`, `--yolo` or a saved
+`yolo` setting. Hybrid routing and `--attempts` reject options they cannot
+forward to each run.
+
 Use a matching binary and Python package. An older engine that does not
 recognize `--deny-gated` rejects the restricted launch. For HTTP, the daemon
 passes `GAIA_GAIA_SIDECAR_TOKEN_FILE`. A manual launch needs that variable or

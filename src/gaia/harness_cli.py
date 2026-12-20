@@ -45,6 +45,7 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--no-final-check": False,
     "--no-full-model-server": False,
     "--no-learned-skills": False,
+    "--no-media": False,
     "--no-memory": False,
     "--no-resend-reasoning": False,
     "--no-vision": False,
@@ -352,7 +353,10 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         if args.print_harness == "gaiapy" and not os.getenv("GAIA_ALLOWED_PATHS"):
             # The legacy spelling only lifted approvals, not folder confinement.
             argv += ["--allow-dir", "."]
-    elif args.print_harness == "gaiapy":
+    elif args.print_harness == "gaiapy" and "--deny-gated" not in passed_switch_names(
+        args
+    ):
+        # Check conflicts in gaiacpp after it also reads settings-file permissions.
         argv.append("--deny-gated")
     argv += passed_through(args)
     if args.print_prompt != READ_STDIN:

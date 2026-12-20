@@ -117,6 +117,43 @@ def pc(tmp_path, binary, model_server):
     return work, common
 
 
+@pytest.mark.parametrize("extra", [[], ["--accept-edits"], ["--yolo"]])
+def test_python_launcher_keeps_native_approval_boundary(pc, monkeypatch, capfd, extra):
+    from gaiapy.entry import print_main
+
+    work, common = pc
+    for key, value in common["env"].items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(work)
+    monkeypatch.setattr("gaia.harness_cli.resolve_gaiacpp", lambda: common["binary"])
+    with pytest.raises(SystemExit) as exited:
+        print_main(
+            [
+                "-p",
+                "write the note",
+                "--model",
+                MODEL,
+                "--base-url",
+                common["env"]["LEMONADE_BASE_URL"],
+                "--cwd",
+                str(work),
+                "--no-media",
+                "--output-format",
+                "json",
+                *common["args"],
+                *extra,
+            ]
+        )
+    out, err = capfd.readouterr()
+    assert not (work / NOTE).exists()
+    if extra:
+        assert exited.value.code != 0
+        assert "--deny-gated conflicts" in err, (out, err)
+    else:
+        assert exited.value.code == 1, (out, err)
+        assert json.loads(out)["error_kind"] == "refused", (out, err)
+
+
 def test_run_returns_the_real_result_record(pc):
     _work, common = pc
     result = run("please say hello", timeout=120, **common)

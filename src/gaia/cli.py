@@ -5235,13 +5235,6 @@ def main(argv=None):
             saved_hybrid_setting,
         )
 
-        if args.print_harness == "gaiapy":
-            native_only = native_only_print_flags(args)
-            if native_only:
-                parser.error(
-                    f"{', '.join(native_only)}: unavailable through the legacy gaiapy "
-                    "interface. Use `gaia -p` without --harness and check its permissions."
-                )
         args.print_other_server = names_other_model_server(args)
         if args.base_url:
             os.environ["LEMONADE_BASE_URL"] = args.base_url
