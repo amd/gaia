@@ -958,6 +958,48 @@ TEST(ComputerUseAgentTest, OnlyInspectTheAppJustOpenedWhenTheTargetIsOmitted) {
     }
 }
 
+TEST(ComputerUseAgentTest, AConstraintOnAnActionDoesNotDisableDesktopInput) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"address":"app:settings","confirmed":true})");
+    for (const auto* request : {"Open Settings without changing anything else.",
+                                "Open Settings but don't interact with other windows.",
+                                "Find Settings and open it without clicking.",
+                                "Find and open Settings, then just look at the label."}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Settings"}}));
+        rig.mock.pushResponse(answer("Opened Settings."));
+        agent.processQuery(request);
+        EXPECT_TRUE(contains(rig.starts(), "\"operation\":\"open\"")) << request;
+    }
+}
+
+TEST(ComputerUseAgentTest, CaptionOnlyInspectionDoesNotSearchForSynonyms) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:slack","results":[],"coverage":"title_bar_only"})");
+    Rig rig;
+    auto options = rig.options(false);
+    options.interactiveApps = true;
+    auto cfg = rig.config();
+    cfg.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(cfg, options);
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Slack"}, {"query", "Search"}}));
+    rig.mock.pushResponse(answer("Only the title bar was visible."));
+    agent.processQuery("In Slack, is there a Search button? Just check its label without clicking, typing or reading any messages.");
+    ASSERT_EQ(rig.mock.receivedBodies().size(), 2u);
+    EXPECT_EQ(json::parse(rig.wholeRequest(1)).value("tool_choice", ""), "none");
+}
+
 TEST(ComputerUseAgentTest, TwoEmptyLabelChecksRequestAnAnswerInsteadOfMoreSearches) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");

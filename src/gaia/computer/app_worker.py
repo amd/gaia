@@ -1206,6 +1206,21 @@ class AppSession:
                         "The requested window could not be isolated. Check the app."
                     )
                 if (
+                    not managed
+                    and not offset
+                    and not page["results"]
+                    and getattr(
+                        self.pc._providers_for("control")[0], "title_bar_only", False
+                    )
+                    is True
+                ):
+                    page["coverage"] = "title_bar_only"
+                    page["note"] = (
+                        "Windows exposes only the title-bar buttons. I cannot "
+                        "verify controls inside the app. Do not retry other labels "
+                        "or assume a control is absent."
+                    )
+                if (
                     managed
                     and self.check_cheapest
                     and not offset

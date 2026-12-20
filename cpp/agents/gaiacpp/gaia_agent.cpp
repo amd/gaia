@@ -646,11 +646,21 @@ constexpr const char* kDesktopPause = "Paused for your input. Say or type resume
 // A user's explicit inspection constraint applies even if desktop access
 // has already been granted. Keep ordinary "look for X and click it" actionable.
 bool inspectDesktopOnly(const std::string& request) {
-    if (request.empty() || request.size() > 2048) return false;
-    static const std::regex intent(
-        R"(\b((just|only) +(look|inspect|observe)(?! +for\b)|look +only|inspect +only|without +(clicking|changing +anything)|just +check +its +label|do +not +interact|don(?:'|’)?t +interact)\b)");
-    const auto text = detail::lowerAscii(request);
-    return std::regex_search(text, intent);
+    if (request.empty() || request.size() > 512) return false;
+    const auto text = detail::lowerAscii(detail::trim(request));
+    // Constrain only an explicit inspection. A limit on a requested change
+    // ("without changing anything else") is not a request to inspect.
+    static const std::regex inspection(
+        R"(^(?:please +)?(?:find|locate|check|inspect|look|just look|only look|just check|where|what|is|are|can you find|in [^,?]{1,60},? +(?:is|are|what|where|can you find|check))\b)");
+    static const std::regex constraint(
+        R"(\b(?:(?:just|only) +(look|inspect|observe)(?! +for\b)|look only|inspect only|just check its label|without clicking(?=[.!? ]*$))\b)");
+    if (!std::regex_search(text, inspection) || !std::regex_search(text, constraint)) return false;
+    // Leave mixed instructions to the model. "The open Clock app" describes
+    // a window, while "then open Clock" requests a change.
+    static const std::regex negative(R"(\b(?:do not|don(?:'|’)?t|never) +(click|press|select|type|change|open)\b|\bthe open\b)");
+    static const std::regex action(
+        R"(\b(open|launch|start|switch|click|press|select|toggle|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
+    return !std::regex_search(std::regex_replace(text, negative, " "), action);
 }
 
 bool resumeRequest(const std::string& text) {
@@ -2889,7 +2899,7 @@ bool GaiaAgent::readyToSummarize() const {
     // Missing labels led local models to cycle through synonyms. Two empty
     // first pages for the same app are enough evidence for an inspection.
     const auto& calls = turnToolCalls();
-    if (calls.size() >= 2 && calls.back().name == "pc_app" && inspectDesktopOnly(turnRequest())) {
+    if (!calls.empty() && calls.back().name == "pc_app" && inspectDesktopOnly(turnRequest())) {
         const auto emptyApp = [](const auto& call) -> std::string {
             if (!call.succeeded || call.name != "pc_app" || !call.args.is_object() ||
                 call.args.value("operation", "") != "controls" ||
@@ -2902,6 +2912,8 @@ bool GaiaAgent::readyToSummarize() const {
         };
         const auto app = emptyApp(calls.back());
         if (!app.empty()) {
+            const auto page = json::parse(calls.back().output, nullptr, false);
+            if (page.contains("coverage") && page.at("coverage") == "title_bar_only") return true;
             // Inventory reads do not change which controls are visible.
             for (size_t i = calls.size() - 1; i > 0; --i) {
                 const auto& prior = calls[i - 1];

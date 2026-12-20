@@ -151,6 +151,26 @@ def test_takeover_retires_controls_across_apps_until_reobserved(monkeypatch):
         pc.close()
 
 
+def test_caption_only_hint_is_limited_to_empty_first_page(monkeypatch):
+    monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
+    gate = Gate()
+    approval = PersonApproval("test prompt")
+    gate.set_level(Level.APPS, approval, keep=False)
+    session = AppSession(Computer(sim_providers(), gate=gate))
+    try:
+        session.dispatch(dict(operation="open", query="settings"), approval)
+        provider = session.pc._providers_for("control")[0]
+        monkeypatch.setattr(provider, "title_bar_only", True, raising=False)
+        request = dict(operation="controls", app="app:settings", query="missing")
+        result = session.dispatch(request, approval)
+        assert result["coverage"] == "title_bar_only"
+        assert "title-bar" in result["note"]
+        request["query"] = "night light"
+        assert "coverage" not in session.dispatch(request, approval)
+    finally:
+        session.pc.close()
+
+
 def test_missing_label_never_returns_a_partial_action_target(app):
     app("open", query="settings")
     missing = app("controls", query="night light draft")

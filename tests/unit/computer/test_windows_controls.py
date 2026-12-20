@@ -306,6 +306,23 @@ def test_describe_refuses_an_ungranted_app_before_reading(monkeypatch):
         p.act(addr, "press", {})
 
 
+def test_electron_caption_only_uses_unfiltered_rows_and_resets(monkeypatch):
+    provider, _ = _provider_with(ident())
+    info = c.WindowInfo(10, app="slack", class_name="Chrome_WidgetWin_1")
+    rows = [(1, ident("Minimize", class_name="WinCaptionButton"), {})]
+    monkeypatch.setattr(c, "REREAD_DELAYS", ())
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    assert provider._find_in(info, ["search"]) == []
+    assert provider.title_bar_only
+    assert provider._find_in(info, ["minimize"])[0].name == "Minimize"
+    rows.append((2, ident("Workspace"), {}))
+    assert provider._find_in(info, ["search"]) == []
+    assert not provider.title_bar_only
+    rows.clear()
+    assert provider._find_in(info, ["search"]) == []
+    assert not provider.title_bar_only
+
+
 def test_missing_slack_window_does_not_recommend_launch():
     provider = ControlProvider()
     provider._win = FakeWin(image="C:/x/slack.exe")
