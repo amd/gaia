@@ -18,6 +18,7 @@ from gaia.messaging.discord import state
 
 EPOCH_MS = 1420070400000
 _SEQUENCE = itertools.count()
+_MADE = []
 
 
 def snowflake(at: float) -> str:
@@ -130,7 +131,11 @@ DM = "555"
 @pytest.fixture(autouse=True)
 def gaia_home(tmp_path, monkeypatch):
     monkeypatch.setenv("GAIA_CONFIG_DIR", str(tmp_path))
-    return tmp_path
+    yield tmp_path
+    # An unanswered approval's timer would fire minutes later, into the real home.
+    while _MADE:
+        for pending in _MADE.pop()._pending.values():
+            pending.timer.cancel()
 
 
 class Clock:
@@ -158,6 +163,7 @@ def make(paired=True, **kwargs):
         hostname="desk",
         **kwargs,
     )
+    _MADE.append(adapter)
     adapter.start_agent()
     return adapter, clock
 
@@ -1459,3 +1465,34 @@ def test_choosing_always_again_renews_it_and_drops_lapsed_ones(monkeypatch):
     assert set(grants) == {_GH}
     assert grants[_GH]["label"] == "gh pr comment"
     assert abs(grants[_GH]["at"] - state.time.time()) < 5
+
+
+def test_the_stage_list_shows_the_current_stage_not_a_tool_phrase():
+    """update_plan used to read "Updating the plan…" on every tick."""
+    ad, clock = make()
+    ad.on_ready()
+    ad.handle_message(message(clock, "look it up"))
+    turn = ad._agent().turns[-1]
+
+    def stages(*pairs):
+        return {
+            "type": "tool_call",
+            "tool": "update_plan",
+            "args": {"items": [{"content": c, "status": s} for c, s in pairs]},
+        }
+
+    for event in (
+        stages(("Find recent coverage", "in_progress"), ("Write the post", "pending")),
+        {"type": "tool_result", "tool": "update_plan", "data": {"status": "success"}},
+        {"type": "tool_call", "tool": "run_shell_command", "args": {}},
+        stages(
+            ("Find recent coverage", "completed"), ("Write the `post`", "in_progress")
+        ),
+        {"type": "tool_result", "tool": "update_plan", "data": {"status": "success"}},
+    ):
+        ad._on_agent_event(event, turn)
+    texts = [m["text"] for m in ad.transport.sent] + [e[2] for e in ad.transport.edits]
+    assert "-# Stage 1 of 2: Find recent coverage…" in texts
+    assert "-# Stage 2 of 2: Write the ˋpostˋ…" in texts
+    assert not any("plan" in t.lower() and "Stage" not in t for t in texts)
+    assert "update_plan" not in turn.context.tools

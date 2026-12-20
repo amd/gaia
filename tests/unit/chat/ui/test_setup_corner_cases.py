@@ -217,6 +217,7 @@ def _verify(cmd, client, inference, vision=(True, None), vision_model=None):
         ),
         patch("gaia.config.GaiaConfig", config),
         patch("gaia.llm.lemonade_client.LemonadeClient", return_value=client),
+        patch("gaia.llm.lemonade_client.resolve_ctx_size", return_value=65536),
         patch("gaia.llm.lemonade_client.fit_ctx_to_free_memory", return_value=65536),
         patch(
             "gaia.llm.lemonade_manager.LemonadeManager.ensure_ready",

@@ -302,7 +302,8 @@ function useDocument(
 type View = 'preview' | 'edit';
 
 function statusOf(doc: ReturnType<typeof useDocument>, writing: boolean, live: LiveDocument | undefined): { key: MessageKey; tone: 'live' | 'warn' | 'ok' | 'quiet' } | null {
-    if (writing) return { key: 'docPane.status.writing', tone: 'live' };
+    // An append's draft is only the new part, so say it is being added, not that the file is being rewritten.
+    if (writing) return { key: live?.append ? 'docPane.status.appending' : 'docPane.status.writing', tone: 'live' };
     if (live?.status === 'stopped' && doc.loaded.state !== 'ready') return { key: 'docPane.status.stopped', tone: 'warn' };
     if (live?.status === 'declined' && doc.loaded.state !== 'ready') return { key: 'docPane.status.declined', tone: 'quiet' };
     if (doc.loaded.state === 'deleted') return { key: 'docPane.status.deleted', tone: 'warn' };

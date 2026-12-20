@@ -599,6 +599,42 @@ def test_run_text_prints_only_the_answer(stub_env, capsys):
     assert agent.console.silence_final_answer is True
 
 
+class _PlannedAgent(_StubAgent):
+    """Sketches a plan through the real headless console, as the agent does."""
+
+    def __init__(self, config):
+        super().__init__(config)
+        from gaia.agents.base.console import SilentConsole
+
+        self.console = SilentConsole()
+
+    def process_query(self, text):
+        self.console.print_plan([{"tool": "web_search", "tool_args": {}}], 0)
+        self.console.print_final_answer("pong")
+        return {"status": "success", "result": "pong"}
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_a_plan_never_shows_in_gaia_p_output(stub_env, monkeypatch, capsys, fmt):
+    monkeypatch.setattr(sys.modules["gaiapy.agent"], "GaiaAgent", _PlannedAgent)
+    assert print_mode.run("say pong", model="m1", output_format=fmt) == 0
+    captured = capsys.readouterr()
+    assert "plan" not in captured.err.lower()
+    if fmt == "text":
+        assert captured.out == "pong\n"
+    else:
+        record = json.loads(captured.out)
+        assert record["result"] == "pong"
+        assert record["num_tool_calls"] == 0
+
+
+def test_gaia_p_builds_its_agent_without_the_step_list(stub_env):
+    """No update_plan and no stage rule: a benchmark's prompt and call count stay honest."""
+    assert print_mode.run("say pong", model="m1", output_format="json") == 0
+    config = _StubAgent.instances[-1].config
+    assert not getattr(config, "step_list", False)
+
+
 def test_run_json_prints_one_parseable_object(stub_env, capsys):
     _StubAgent.result = {
         "status": "success",
@@ -1465,6 +1501,75 @@ def test_a_server_that_is_down_is_still_reported_as_not_answering(
     assert "older than" not in error
 
 
+def test_a_failure_before_the_turn_carries_gaiacpps_json_fields(
+    stub_env, monkeypatch, capsys
+):
+    """``error_kind`` and ``result``, as gaiacpp's -p record has them."""
+    _server_owner(monkeypatch, chosen=None, gaia_runs=True)
+    stub_env.return_value = (False, None)
+    assert print_mode.run("q", model="m", output_format="json") == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_kind"] == "model_unreachable"
+    assert record["result"] == record["error"]
+    assert "could not be started" in record["result"]
+
+
+def test_an_undownloaded_model_nobody_can_confirm_is_model_missing(
+    stub_env, monkeypatch, capsys
+):
+    _config(monkeypatch)
+    _Catalog.downloaded = False
+    stdin = MagicMock()
+    stdin.isatty.return_value = False
+    monkeypatch.setattr(sys, "stdin", stdin)
+    assert print_mode.run("q", model="m1", output_format="json") == 1
+    assert json.loads(capsys.readouterr().out)["error_kind"] == "model_missing"
+
+
+def test_an_empty_prompt_is_a_setup_failure(stub_env, capsys):
+    assert print_mode.run("   ", model="m", output_format="json") == 1
+    record = json.loads(capsys.readouterr().out)
+    assert record["error_kind"] == "setup"
+    assert record["result"] == "gaia -p was given an empty prompt."
+
+
+@pytest.mark.parametrize(
+    "make, kind",
+    [
+        (lambda lc, lp: lc.LemonadeServerDownError("http://x:1"), "model_unreachable"),
+        (lambda lc, lp: lc.LemonadeUnresponsiveError("busy"), "model_unreachable"),
+        (lambda lc, lp: lc.LemonadeAuthError("bad key"), "auth"),
+        (lambda lc, lp: lp.LemonadeModelNotFoundError("m"), "model_missing"),
+        (
+            lambda lc, lp: lc.LemonadeVersionError("1", "2", "Update.", url="u"),
+            "setup",
+        ),
+        (lambda lc, lp: KeyboardInterrupt(), "cancelled"),
+        (lambda lc, lp: print_mode.DownloadStopped("stopped"), "cancelled"),
+        # A plain ValueError is a bad flag or input, whatever its words say.
+        (lambda lc, lp: ValueError("connection refused"), "setup"),
+        (lambda lc, lp: RuntimeError("boom"), "setup"),
+    ],
+)
+def test_failure_kind_follows_the_failures_type(make, kind):
+    from gaia.llm import lemonade_client as lc
+    from gaia.llm.providers import lemonade as lp
+
+    assert print_mode.failure_kind(make(lc, lp)) == kind
+
+
+def test_a_failure_kind_survives_being_rewrapped_for_the_user():
+    from gaia.llm.lemonade_client import LemonadeServerDownError
+
+    try:
+        try:
+            raise LemonadeServerDownError("http://127.0.0.1:1")
+        except LemonadeServerDownError as exc:
+            raise RuntimeError("the turn could not start") from exc
+    except RuntimeError as wrapped:
+        assert print_mode.failure_kind(wrapped) == "model_unreachable"
+
+
 def test_run_reads_the_prompt_from_stdin(stub_env, monkeypatch, capsys):
     monkeypatch.setattr(sys, "stdin", _FakeStdin("piped prompt\n"))
     assert print_mode.run(print_mode.READ_STDIN, model="m") == 0
@@ -1578,7 +1683,7 @@ def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
     out, err = capsys.readouterr()
     assert json.loads(out)["is_error"] is True
     assert "set to run gaiacpp" in err
-    assert "Settings › Agent & model" in err
+    assert "Settings › Agent" in err
     assert "gaia config set flagship_agent gaiapy" in err
     assert relay == []
     downloads.assert_not_called()

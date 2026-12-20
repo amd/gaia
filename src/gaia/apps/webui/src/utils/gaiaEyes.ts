@@ -97,13 +97,13 @@ export const LONGEST_MOOD_MS = Math.max(
 );
 
 /** Live status lines that mean GAIA is thinking; any other line is a tool or the model server at work. */
-const THINKING = /^(Thinking\.\.\.|Reasoning\b|Waiting for GAIA to start this answer…)/;
+const THINKING = /^(Thinking\.\.\.|Thinking it through\b|Reasoning\b|Waiting for GAIA to start this answer…)/;
 
 /** The eyes' working state for the live status line the backend sent (in English, before translation). */
 export function eyesPhase(label: string | null | undefined, awaitingUser: boolean): EyesPhase {
     if (awaitingUser) return 'wait';
     if (!label || THINKING.test(label)) return 'think';
-    if (label.startsWith('Reading ')) return 'read';
+    if (label.startsWith('Reading ') || label === 'Going over what it found') return 'read';
     return 'tool';
 }
 

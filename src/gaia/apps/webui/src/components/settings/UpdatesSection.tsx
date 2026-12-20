@@ -76,6 +76,8 @@ export function UpdatesSection() {
     }
 
     const disabled = update.status === 'disabled';
+    // A release candidate is offered newer candidates whatever this switch says.
+    const onReleaseCandidate = isReleaseCandidate(update.currentVersion);
     const working = busy || update.status === 'checking' || update.status === 'downloading';
 
     // An unread status has no version to report, so the line skips "Running GAIA unknown".
@@ -125,11 +127,11 @@ export function UpdatesSection() {
                         <input
                             type="checkbox"
                             role="switch"
-                            checked={Boolean(update.includePrereleases)}
+                            checked={onReleaseCandidate || Boolean(update.includePrereleases)}
                             aria-describedby="updates-rc-hint"
                             aria-label={t('update.settings.rc')}
                             aria-busy={busy}
-                            disabled={disabled}
+                            disabled={disabled || onReleaseCandidate}
                             onChange={() => {
                                 if (!busy) {
                                     void run('update.action.saveRc', (b) =>
@@ -142,7 +144,6 @@ export function UpdatesSection() {
                 </label>
                 <p className="settings-hint" id="updates-rc-hint">
                     {t('update.settings.rcHint')}
-                    {isReleaseCandidate(update.currentVersion) && ` ${t('update.settings.rcHintRunning')}`}
                 </p>
 
                 {update.pinnedVersion && (

@@ -473,6 +473,26 @@ TEST(HelperEvidence, AnUnanchoredQuoteOfTheBriefANameOrANumberIsNotEvidence) {
     EXPECT_FALSE(evidenceUnconfirmed(e));
 }
 
+TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
+    Workdir w;
+    const std::string page = writeFile(
+        w.path, "minutes.html",
+        "<p id=1 class=summary>Ian did his =&gt; <a href=\"https://x/312\">w3c/<wbr>spc#312</a></p>\n"
+        "<p class=\"phone s02\"><cite>Gustavo:</cite> I can help make a connection.</p>\n"
+        "<p>We invite people to raise issues in the <a href=\"https://x\">issues list</a> for this API</p>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "- \"Ian did his => w3c/spc#312\"\n"
+        "- `\"<cite>Gustavo:</cite> I can help make a connection.\"`\n"
+        "- \"We invite people to raise issues in the issues list for this API\"\n"
+        "- \"Gustavo will chair the next three meetings\"",
+        {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 4) << e.dump();
+    EXPECT_EQ(e["matched"], 3) << e.dump();
+    ASSERT_TRUE(e.contains("unmatched"));
+    EXPECT_EQ(e["unmatched"].size(), 1u) << "a sentence in neither the markup nor the text is still caught";
+}
+
 TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
     Workdir w;
     const std::string a = writeFile(w.path, "a.md", "alpha\n");
@@ -503,6 +523,14 @@ TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
     }
     const std::string out = writeFile(w.path, "service.txt", utf16);
     const json e = checkHelperEvidence("service.txt: \"Status: Running\"", {out}, {{"file_read", {{"path", out}}, true}}, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteFromAWindows1252FileIsMatchedAgainstTheDecodedText) {
+    Workdir w;
+    const std::string out = writeFile(w.path, "menu.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e, \xE0 la carte\n");
+    const json e = checkHelperEvidence("menu.txt: \"Caf\xC3\xA9 cr\xC3\xA8me\"", {out},
+                                       {{"file_read", {{"path", out}}, true}}, "");
     EXPECT_EQ(e["matched"], 1) << e.dump();
 }
 
@@ -547,6 +575,36 @@ TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
     EXPECT_EQ(rec["evidence"]["matched"], 1) << rec.dump(2);
     EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
     EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
+}
+
+TEST(DelegateTask, AHelpersRelativePathIsCheckedInTheChatsFolder) {
+    Workdir w;
+    writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    RoutedServer server([&](const json& body) {
+        const bool read = std::any_of(body["messages"].begin(), body["messages"].end(),
+                                      [](const json& m) { return m.value("role", "") == "tool"; });
+        if (!read) return RoutedServer::Reply{call("file_read", {{"path", "notes_01.md"}})};
+        return RoutedServer::Reply{answer("notes_01.md: \"Owner: Diego Alvarez\"")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.setWorkingFolder(w.path.u8string());
+    // As the host does: the process stands in the chat's folder only while a tool runs.
+    agent.setToolRunner([&w](const ToolInfo*, const std::function<json()>& run) -> json {
+        struct Back {
+            fs::path was = fs::current_path();
+            ~Back() {
+                std::error_code ec;
+                fs::current_path(was, ec);
+            }
+        } back;
+        fs::current_path(w.path);
+        return run();
+    });
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({"notes_01.md"})}}})}});
+    const json& evidence = r["helpers"][0]["evidence"];
+    EXPECT_EQ(evidence["matched"], 1) << r.dump(2);
+    EXPECT_FALSE(evidence.value("asked_again", false)) << r.dump(2);
 }
 
 TEST(DelegateTask, AHelperStillUnconfirmedIsCountedAndTheAgentWarned) {
@@ -981,6 +1039,11 @@ TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
     Workdir w;
     std::atomic<int> n{0}, helperCalls{0}, parentCalls{0};
     RoutedServer server([&](const json& req) {
+        if (req.is_object() && req.contains("response_format") && req["response_format"].is_object() &&
+            req["response_format"].value("type", "") == "json_object" &&
+            has(text(req), "Decide if the user's request is a multi-step task")) {
+            return RoutedServer::Reply{answer(R"({"stages": null})", 0, 0)};
+        }
         if (isHelper(req)) {
             ++helperCalls;
             return RoutedServer::Reply{call("file_search", {{"pattern", "*" + std::to_string(++n) + ".txt"}}), 200, 20};

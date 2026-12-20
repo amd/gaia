@@ -88,10 +88,19 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_AGENT_MAX_STEPS": EnvVar(
         "-", "Step limit, as `--max-steps`. `GAIA_MAX_STEPS` wins when both are set"
     ),
+    "GAIA_BROWSER_PANE_DISCOVERY": EnvVar(
+        "`<gaiaHome>/run/browser-pane.json`",
+        "Path to the Electron browser-pane bridge discovery file (`url` and bearer `token`)",
+    ),
+    "GAIA_BROWSER_TRACE_LOG": EnvVar(
+        "-",
+        "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
+    ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "
         "on Windows, `:` elsewhere). A path outside is refused without an approval card. "
+        "When it leaves a chat no folder, every shell command is refused and the reply says why. "
         "Set but empty, a relative or missing entry, or full access beside it "
         '(`--full-access`, `--yolo`, `"yolo": true`) stops gaiacpp at start; a '
         "sidecar run asking for `full_access` gets a 422. `--stdio`'s full access, "
@@ -102,9 +111,11 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_AUTO_APPROVE_TOOLS": EnvVar(
         "off",
-        "`1`, `true`, `yes` or `on` runs gated tools without asking, except installs, "
-        "learned-skill changes, folders outside the allowed ones and shell commands "
-        "that change anything",
+        "`1`, `true`, `yes` or `on` runs gated tools and shell commands without asking, "
+        "except installs, learned-skill changes and folders outside the allowed ones. "
+        "A person in the Agent UI or terminal UI is no longer asked about shell "
+        "commands, including ones GAIA can't check; `--mcp` still refuses those "
+        "without `--full-access`",
     ),
     "GAIA_BASE_URL": EnvVar(
         "-", "Endpoint, as `--base-url` and `AgentConfig::baseUrl`"
@@ -184,6 +195,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "on",
         "`on` or `off`: summarize a long chat's oldest turns, or drop them. Beats `history_compaction` in GAIA's `config.json`; any other value stops the run",
     ),
+    "GAIA_DAEMON_PID": EnvVar(
+        "-",
+        "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -192,6 +207,12 @@ ENV_VARS: dict[str, EnvVar] = {
     ),
     "GAIA_LEARNING_IDLE_SECONDS": EnvVar(
         "`60`", "Daemon sidecar: quiet seconds before a skill-learning review starts"
+    ),
+    "GAIA_MCP_IDLE_SECONDS": EnvVar(
+        "`900`",
+        "Daemon sidecar: seconds a chat goes unused before the MCP servers it started "
+        "on this PC stop. The next call to one starts it again. The Python agent "
+        "reads it too",
     ),
     "GAIA_LEMONADE_EMBEDDED": EnvVar(
         "-",
@@ -263,7 +284,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "Python agent reads it",
     ),
     "GAIA_WEB_FETCH_ALLOW_PRIVATE": EnvVar(
-        "-", "`1` lets the web tools reach the local network"
+        "-",
+        "`1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC "
+        "and private network ranges; link-local addresses stay refused by the web tools, and a "
+        "shell fetch of one still asks",
     ),
     "GAIA_WEB_SEARCH_URL": EnvVar(
         "DuckDuckGo", "Comma-separated search endpoints `web_search` uses instead"

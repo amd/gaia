@@ -112,12 +112,12 @@ def test_publish_recovers_a_partial_draft_and_does_not_reupload_assets(
         },
     )
 
-    def upload(_repo, _tag, asset):
-        events.append(Path(asset).name)
-        assets.add(Path(asset).name)
+    def upload(_repo, _tag, batch):
+        events.append([Path(asset).name for asset in batch])
+        assets.update(Path(asset).name for asset in batch)
         return "uploaded"
 
-    monkeypatch.setattr(release_retry, "_upload_asset", upload)
+    monkeypatch.setattr(release_retry, "_upload_assets", upload)
     monkeypatch.setattr(
         release_retry,
         "_publish",
@@ -133,7 +133,131 @@ def test_publish_recovers_a_partial_draft_and_does_not_reupload_assets(
         prerelease=False,
     )
 
-    assert events == [second.name, "publish"]
+    assert events == [[second.name], "publish"]
+
+
+def _release_with(attached):
+    return lambda *_: {
+        "assets": [{"name": n, "state": "uploaded"} for n in sorted(attached)]
+    }
+
+
+def _files(tmp_path, *names):
+    out = []
+    for name in names:
+        path = tmp_path / name
+        path.write_text(name, encoding="utf-8")
+        out.append(path)
+    return out
+
+
+def test_publish_uploads_every_missing_asset_in_one_call(tmp_path, monkeypatch):
+    (notes,) = _files(tmp_path, "notes.md")
+    files = _files(tmp_path, "a.whl", "b.tar.gz", "c.exe", "d.json")
+    calls = []
+    attached = {"b.tar.gz"}
+    monkeypatch.setattr(release_retry, "_release_exists", lambda *_: True)
+    monkeypatch.setattr(release_retry, "_release_json", _release_with(attached))
+
+    def upload(_repo, _tag, batch):
+        calls.append([Path(asset).name for asset in batch])
+        attached.update(Path(asset).name for asset in batch)
+        return "uploaded"
+
+    monkeypatch.setattr(release_retry, "_upload_assets", upload)
+    monkeypatch.setattr(release_retry, "_publish", lambda *_: "published")
+
+    release_retry.publish_release(
+        repo="amd/gaia",
+        tag="v0.25.4",
+        title="v0.25.4",
+        notes_file=str(notes),
+        assets=[str(f) for f in files],
+        prerelease=False,
+    )
+
+    assert calls == [["a.whl", "c.exe", "d.json"]]
+
+
+def test_a_batch_cut_short_by_a_rate_limit_resends_only_what_is_missing(
+    tmp_path, monkeypatch
+):
+    (notes,) = _files(tmp_path, "notes.md")
+    files = _files(tmp_path, "a.whl", "b.whl", "c.whl")
+    calls = []
+    sleeps = []
+    attached = set()
+    monkeypatch.setattr(release_retry, "_release_exists", lambda *_: True)
+    monkeypatch.setattr(release_retry, "_release_json", _release_with(attached))
+    monkeypatch.setattr(release_retry, "_rate_reset_delay", lambda: None)
+    monkeypatch.setattr(release_retry.time, "sleep", sleeps.append)
+
+    def upload(_repo, _tag, batch):
+        names = [Path(asset).name for asset in batch]
+        calls.append(names)
+        if len(calls) == 1:
+            attached.add(names[0])  # one landed before the limit hit
+            raise release_retry.RateLimited("secondary rate limit")
+        attached.update(names)
+        return "uploaded"
+
+    monkeypatch.setattr(release_retry, "_upload_assets", upload)
+    monkeypatch.setattr(release_retry, "_publish", lambda *_: "published")
+
+    release_retry.publish_release(
+        repo="amd/gaia",
+        tag="v0.25.4",
+        title="v0.25.4",
+        notes_file=str(notes),
+        assets=[str(f) for f in files],
+        prerelease=False,
+    )
+
+    assert calls == [["a.whl", "b.whl", "c.whl"], ["b.whl", "c.whl"]]
+    assert sleeps == [15]
+
+
+def test_a_failed_upload_that_is_not_a_rate_limit_fails_loudly(tmp_path, monkeypatch):
+    notes, asset = _files(tmp_path, "notes.md", "package.whl")
+    monkeypatch.setattr(release_retry, "_release_exists", lambda *_: True)
+    monkeypatch.setattr(release_retry, "_release_json", _release_with(set()))
+
+    def upload(*_):
+        raise release_retry.ReleaseError("HTTP 422: asset is too large")
+
+    published = []
+    monkeypatch.setattr(release_retry, "_upload_assets", upload)
+    monkeypatch.setattr(release_retry, "_publish", lambda *_: published.append(1))
+
+    with pytest.raises(release_retry.ReleaseError, match="too large"):
+        release_retry.publish_release(
+            repo="amd/gaia",
+            tag="v0.25.4",
+            title="v0.25.4",
+            notes_file=str(notes),
+            assets=[str(asset)],
+            prerelease=False,
+        )
+    assert not published
+
+
+def test_an_upload_that_never_lands_stops_at_the_deadline(tmp_path, monkeypatch):
+    notes, asset = _files(tmp_path, "notes.md", "package.whl")
+    monkeypatch.setattr(release_retry, "_release_exists", lambda *_: True)
+    monkeypatch.setattr(release_retry, "_release_json", _release_with(set()))
+    monkeypatch.setattr(release_retry, "_upload_assets", lambda *_: "uploaded")
+    monkeypatch.setattr(release_retry, "_publish", lambda *_: "published")
+
+    with pytest.raises(release_retry.ReleaseError, match="package.whl"):
+        release_retry.publish_release(
+            repo="amd/gaia",
+            tag="v0.25.4",
+            title="v0.25.4",
+            notes_file=str(notes),
+            assets=[str(asset)],
+            prerelease=False,
+            max_wait_seconds=0,
+        )
 
 
 def test_publish_retries_an_asset_after_a_rate_limit(tmp_path, monkeypatch):
@@ -156,14 +280,14 @@ def test_publish_retries_an_asset_after_a_rate_limit(tmp_path, monkeypatch):
     monkeypatch.setattr(release_retry, "_rate_reset_delay", lambda: None)
     monkeypatch.setattr(release_retry.time, "sleep", sleeps.append)
 
-    def upload(_repo, _tag, path):
-        uploads.append(path)
+    def upload(_repo, _tag, batch):
+        uploads.append(list(batch))
         if len(uploads) == 1:
             raise release_retry.RateLimited("API rate limit exceeded")
-        assets.add(Path(path).name)
+        assets.update(Path(path).name for path in batch)
         return "uploaded"
 
-    monkeypatch.setattr(release_retry, "_upload_asset", upload)
+    monkeypatch.setattr(release_retry, "_upload_assets", upload)
     monkeypatch.setattr(release_retry, "_publish", lambda *_: "published")
 
     release_retry.publish_release(
@@ -175,7 +299,7 @@ def test_publish_retries_an_asset_after_a_rate_limit(tmp_path, monkeypatch):
         prerelease=False,
     )
 
-    assert uploads == [str(asset), str(asset)]
+    assert uploads == [[str(asset)], [str(asset)]]
     assert sleeps == [15]
 
 
@@ -285,7 +409,7 @@ def publish_script(tmp_path, monkeypatch):
         }
         pending = deque(steps)
 
-        def run(args):
+        def run(args, timeout=None):
             assert pending, f"Unexpected gh call: {args}"
             operation, result = pending.popleft()
             assert list(args) == commands[operation]
@@ -319,7 +443,6 @@ _UPLOADED_RELEASE = (
 _UPLOAD_AND_PUBLISH = [
     ("state", _EMPTY_RELEASE),
     ("upload", ""),
-    ("state", _UPLOADED_RELEASE),
     ("state", _UPLOADED_RELEASE),
     ("publish", ""),
 ]
@@ -457,3 +580,47 @@ def test_publish_does_not_create_with_no_wait_budget(publish_script):
         release_retry.ReleaseError, match="creation exceeded retry deadline"
     ):
         publish_script([("lookup", missing), ("lookup", missing)], max_wait_seconds=0)
+
+
+def test_a_timed_out_batch_resends_what_did_not_land(tmp_path, monkeypatch):
+    (notes,) = _files(tmp_path, "notes.md")
+    files = _files(tmp_path, "a.whl", "b.whl")
+    calls = []
+    attached = set()
+    monkeypatch.setattr(release_retry, "_release_exists", lambda *_: True)
+    monkeypatch.setattr(release_retry, "_release_json", _release_with(attached))
+
+    def upload(_repo, _tag, batch):
+        names = [Path(asset).name for asset in batch]
+        calls.append(names)
+        if len(calls) == 1:
+            attached.add(names[0])
+            raise release_retry.ReleaseError("gh release upload timed out after 900s")
+        attached.update(names)
+        return "uploaded"
+
+    monkeypatch.setattr(release_retry, "_upload_assets", upload)
+    monkeypatch.setattr(release_retry, "_publish", lambda *_: "published")
+
+    release_retry.publish_release(
+        repo="amd/gaia",
+        tag="v0.25.4",
+        title="v0.25.4",
+        notes_file=str(notes),
+        assets=[str(f) for f in files],
+        prerelease=False,
+    )
+
+    assert calls == [["a.whl", "b.whl"], ["b.whl"]]
+
+
+def test_the_upload_timeout_grows_with_the_batch(tmp_path, monkeypatch):
+    big = tmp_path / "big.bin"
+    with open(big, "wb") as f:
+        f.truncate(3 * 1024 * 1024 * 1024)  # sparse: 3 GiB on paper only
+    seen = {}
+    monkeypatch.setattr(
+        release_retry, "_run", lambda args, timeout: seen.update(timeout=timeout)
+    )
+    release_retry._upload_assets("amd/gaia", "v1", [str(big)])
+    assert seen["timeout"] == release_retry._GH_CALL_TIMEOUT_SECONDS + 3 * 1024

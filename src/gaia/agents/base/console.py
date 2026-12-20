@@ -60,6 +60,46 @@ except ImportError:
     )
 
 
+# Error handlers that never raise while encoding; any other one (strict, and
+# the surrogateescape Windows CPython gives a redirected stdout) can raise.
+_NON_RAISING_ENCODE_ERRORS = frozenset(
+    {"replace", "backslashreplace", "xmlcharrefreplace", "namereplace", "ignore"}
+)
+
+
+def _tolerate_unencodable_output() -> None:
+    """Let a non-UTF-8 stdout/stderr replace emoji instead of raising.
+
+    Embedding apps skip ``gaia.logger.configure()``, so a redirected stdout on
+    Windows keeps cp1252 and the first emoji raises UnicodeEncodeError.
+    The host's encoding is kept; only the error handler changes.
+    """
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name, None)
+        if (
+            stream is None
+            or getattr(stream, "closed", False)
+            or not hasattr(stream, "reconfigure")
+        ):
+            continue
+        encoding = (getattr(stream, "encoding", None) or "").lower().replace("_", "-")
+        if (
+            encoding.startswith("utf")
+            or getattr(stream, "errors", None) in _NON_RAISING_ENCODE_ERRORS
+        ):
+            continue
+        try:
+            stream.reconfigure(errors="replace")
+        except (OSError, ValueError, LookupError, AttributeError, TypeError) as e:
+            logger.warning(
+                "Could not make sys.%s (%s) tolerate emoji; set "
+                "PYTHONIOENCODING=utf-8 to avoid UnicodeEncodeError: %s",
+                name,
+                encoding,
+                e,
+            )
+
+
 # === Confirmation-gated tools ===
 #
 # Tools in ``Agent.confirmation_required_tools()`` must never execute without an
@@ -167,8 +207,13 @@ class Denial(NamedTuple):
 
 
 def user_denial_message(tool_name: str) -> str:
-    """Denial text for a human who was asked and said no."""
-    return f"Tool '{tool_name}' was denied by the user."
+    """Denial text for a human who was asked and said no.
+
+    Worded as the person's own choice, never as something that failed or
+    was refused: the model relays this wording, and "denied" taught it to
+    report a user's no as an error.
+    """
+    return f"Tool '{tool_name}' was declined by the user, so it did not run."
 
 
 def timeout_denial_message(tool_name: str, waited: str) -> str:
@@ -571,6 +616,12 @@ class OutputHandler(ABC):
 
     def report_speed(self, tokens: int, ms: int) -> None:
         """How fast the model is writing: *tokens* after its first, *ms* since it. Optional."""
+
+    def report_tool_output(self, lines: List[str]) -> None:
+        """The last few lines the running tool's command printed, masked. Optional."""
+
+    def report_context(self, usage: Dict[str, Any]) -> None:
+        """What a model call held, in the ``context_usage`` shape, after each call. Optional."""
 
     def restart_answer(self, message: str) -> None:
         """The reply streamed so far was cut off and the step starts over.
@@ -1250,6 +1301,9 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
     are denied otherwise (#2210) — see ``confirm_tool_execution``.
     """
 
+    #: Seconds a stopped spinner gets to clear its transient line before printing.
+    progress_clear_s: float = 0.15
+
     def __init__(self, auto_approve_gated_tools: bool = False):
         """Initialize the AgentConsole with appropriate display capabilities.
 
@@ -1257,6 +1311,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
             auto_approve_gated_tools: Run confirmation-gated tools without asking.
                 Unattended harnesses only; every approval is logged.
         """
+        _tolerate_unencodable_output()
         self.auto_approve_gated_tools = auto_approve_gated_tools
         self.rich_available = RICH_AVAILABLE
         self.console = Console() if self.rich_available else None
@@ -2026,7 +2081,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         """Stop the spinner but keep _last_progress_message so resume_progress can restart it."""
         self.progress.stop()
         if self.rich_available:
-            time.sleep(0.15)
+            time.sleep(self.progress_clear_s)
             print()
 
     def resume_progress(self) -> None:
@@ -2057,7 +2112,7 @@ class AgentConsole(TerminalConfirmationMixin, OutputHandler):
         # Ensure clean line separation after progress stops
         if self.rich_available:
             # Longer delay to ensure the transient display is FULLY cleared
-            time.sleep(0.15)
+            time.sleep(self.progress_clear_s)
             # Explicitly move to a new line
             print()  # Use print() instead of console.print() to avoid Live display conflicts
 
@@ -2391,6 +2446,7 @@ class SilentConsole(TerminalConfirmationMixin, OutputHandler):
             auto_approve_gated_tools: Run confirmation-gated tools without asking.
                 Unattended harnesses only; every approval is logged.
         """
+        _tolerate_unencodable_output()
         self.streaming_buffer = ""  # Maintain compatibility
         self.silence_final_answer = silence_final_answer
         self.auto_approve_gated_tools = auto_approve_gated_tools

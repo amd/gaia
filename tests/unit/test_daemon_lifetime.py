@@ -23,6 +23,7 @@ import pytest
 from gaia.daemon import instance as instance_mod
 from gaia.daemon import lifetime
 from gaia.daemon import server as daemon_server
+from gaia.daemon import singleton
 from gaia.daemon.errors import DaemonStartError
 
 
@@ -242,7 +243,12 @@ def test_watch_exits_once_when_the_state_file_disappears(registered, caplog):
         finally:
             watch.stop()
     assert len(calls) == 1 and "instance.json" in calls[0]
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    # Only this module's records: another test's leftover thread may log too.
+    warnings = [
+        r
+        for r in caplog.records
+        if r.levelno == logging.WARNING and r.name == "gaia.daemon.lifetime"
+    ]
     assert len(warnings) == 1
     assert str(registered) in warnings[0].getMessage()
 
@@ -533,7 +539,11 @@ def test_a_live_daemon_in_the_record_is_found(daemon_home, monkeypatch):
     assert found is not None and (found.pid, found.port) == (4321, 5555)
 
 
-def test_a_second_daemon_exits_before_binding_a_port(daemon_home, monkeypatch, caplog):
+def test_a_second_daemon_exits_before_binding_a_port(
+    daemon_home, monkeypatch, caplog, tmp_path
+):
+    # run() locks the GAIA home first; keep that off the worker's shared one.
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia-home"))
     _record(4321, port=5555)
     other = instance_mod.read_instance()
     monkeypatch.setattr(lifetime, "serving_daemon", lambda _pid: other)
@@ -555,6 +565,9 @@ def test_a_second_daemon_exits_before_binding_a_port(daemon_home, monkeypatch, c
         "another daemon (pid 4321, port 5555)" in r.getMessage() for r in caplog.records
     )
     assert instance_mod.read_instance() == other  # still the other daemon's
+    # A lock left held reads as a busy daemon to every later start in this home.
+    assert singleton._held is None
+    assert not singleton.held_elsewhere()
 
 
 # -- exit after the last app closes --------------------------------------------
@@ -750,9 +763,10 @@ def test_startup_keeps_the_daemon_for_work_after_apps_close(
     clock = mock.Mock()
     clock.job_counts.side_effect = lambda: counts
     monkeypatch.setattr(daemon_server, "_build_clock", lambda _path: clock)
-    clients = {"idle_seconds": lifetime.APPS_CLOSED_GRACE_SECONDS, "app_seen": True}
+    clients = {"app_seen": True}
     client_tracker = mock.Mock()
     client_tracker.snapshot.side_effect = lambda: clients
+    client_tracker.unused_seconds.return_value = lifetime.APPS_CLOSED_GRACE_SECONDS
     monkeypatch.setattr(
         "gaia.daemon.lemonade_clients.LemonadeClients",
         mock.Mock(return_value=client_tracker),

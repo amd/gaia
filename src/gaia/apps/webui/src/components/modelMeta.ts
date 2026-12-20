@@ -3,9 +3,10 @@
 
 /** Shared wording for a local model's state, device, size and speed. */
 
+import { Building2, Cloud, Cpu } from 'lucide-react';
 import { tEn, type Translate } from '../i18n/useT';
 import type { MessageKey } from '../i18n/registry';
-import type { LocalModelState, ModelPlacement, ProviderModel } from '../types';
+import type { LocalModelState, ModelPlacement, ProviderModel, RunModeId } from '../types';
 import { sameModelId } from '../stores/modelStore';
 
 export const STATE_LABELS: Record<LocalModelState, string> = {
@@ -13,6 +14,9 @@ export const STATE_LABELS: Record<LocalModelState, string> = {
     downloaded: 'Downloaded, ready to load',
     not_downloaded: 'Not downloaded',
 };
+
+/** The icon for each run mode, wherever one is named. */
+export const MODE_ICONS: Record<RunModeId, typeof Cpu> = { local: Cpu, gateway: Building2, cloud: Cloud };
 
 export { RANK_NOTES as RECOMMENDED_NOTES } from '../utils/modelList.core';
 

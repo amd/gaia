@@ -281,4 +281,48 @@ describe("/api/evals", () => {
     expect(e.scenarios).toEqual([expect.objectContaining({ category: "rag" })]);
     expect(e.categoriesAvailable).toEqual(["code", "rag"]);
   });
+
+  async function seedHarnesses() {
+    const db = memoryD1();
+    const cols = [...RUN, "harness"];
+    await put(db, "eval_runs", cols, [
+      [...run(1, 5), "gaiapy"],
+      [...run(2, 3), "gaiacpp"],
+      [...run(3, 1), "gaiapy"],
+    ]);
+    await put(db, "eval_scenarios", SC, [sc(1, "rag", "a", "FAIL"), sc(2, "rag", "a", "PASS"), sc(3, "rag", "a", "PASS")]);
+    await put(db, "eval_baselines", ["harness", "model", "dir", "scorecards", "eval_model", "source_run", "commit_sha", "captured_on", "checked_at"], [
+      ["gaiapy", "m", "tests/fixtures/eval_baselines/py", 27, "claude-sonnet-4-6", "https://github.com/amd/gaia/actions/runs/1", "abc", "2026-10-03", iso(0)],
+      ["gaiacpp", "m", "tests/fixtures/eval_baselines/cpp", 0, "claude-sonnet-4-6", null, null, null, iso(0)],
+    ]);
+    await put(db, "eval_issues", ["number", "title", "state", "state_reason", "created_at", "closed_at", "html_url", "runs", "prs", "checked_at"], [
+      [10, "Found on gaiacpp", "OPEN", null, iso(1), null, "https://github.com/amd/gaia/issues/10", "[2]", '[{"number":11,"state":"OPEN","url":"u","title":"fix"}]', iso(0)],
+      [9, "Fixed", "CLOSED", "COMPLETED", iso(2), iso(1), "https://github.com/amd/gaia/issues/9", "[1,3]", "[]", iso(0)],
+    ]);
+    return db;
+  }
+
+  it("compares a run only with earlier runs of the same harness and model", async () => {
+    const e = await get(await seedHarnesses(), "/api/evals", "range=30");
+    expect(e.selected).toBe(3);
+    // Run 2 (gaiacpp) is newer than run 1 but is a different agent; the previous result comes from run 1.
+    expect(e.scenarios[0]).toMatchObject({ status: "PASS", previous: "FAIL", previousRun: 1 });
+    expect(e.focus).toEqual({ harness: "gaiapy", agent_model: "m" });
+  });
+
+  it("filters by harness and says which runs have no baseline to be compared against", async () => {
+    const e = await get(await seedHarnesses(), "/api/evals", "range=30&harness=gaiacpp");
+    expect(e.runs.map((r: { run_id: number; harness: string; baselineScorecards: number }) => [r.run_id, r.harness, r.baselineScorecards])).toEqual([[2, "gaiacpp", 0]]);
+    expect(e.scenarios[0]).toMatchObject({ previous: null });
+    expect(e.baselines.map((b: { harness: string; scorecards: number }) => [b.harness, b.scorecards])).toEqual([["gaiacpp", 0], ["gaiapy", 27]]);
+  });
+
+  it("lists eval issues open first, with their fix pull requests and the harness and model they were found on", async () => {
+    const e = await get(await seedHarnesses(), "/api/evals", "range=30");
+    expect(e.issues.map((i: { number: number; state: string; configs: string[]; runs: number[] }) => [i.number, i.state, i.configs, i.runs])).toEqual([
+      [10, "OPEN", ["gaiacpp|m|Strix Halo"], [2]],
+      [9, "CLOSED", ["gaiapy|m|Strix Halo"], [1, 3]],
+    ]);
+    expect(e.issues[0].prs).toEqual([{ number: 11, state: "OPEN", url: "u", title: "fix" }]);
+  });
 });

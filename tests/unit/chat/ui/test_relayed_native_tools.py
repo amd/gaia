@@ -212,7 +212,7 @@ class TestActivityLines:
         )
 
         assert handler.events[0]["tool"] == "run_shell_command"
-        assert handler.events[0]["narration"] == "Running command: pytest -q"
+        assert handler.events[0]["narration"] == "Running tests"
         assert handler.events[-1]["summary"] == "3 passed"
         assert handler.events[-1]["success"] is True
 
@@ -550,6 +550,9 @@ class TestEveryGaiacppToolHasWords:
             "git_diff",
             "git_log",
             "git_show",
+            "browser_open",
+            "browser_snapshot",
+            "browser_wait_for_login",
         }
         unmarked = [
             tool
@@ -736,6 +739,25 @@ class TestDocumentDrafts:
             }
         ]
 
+    def test_an_appending_draft_reaches_the_ui_marked_as_an_append(self):
+        [draft] = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "more lines",
+                "target": "/home/me/plan.md",
+                "append": True,
+            }
+        ).events
+
+        assert draft == {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "more lines",
+            "target": "/home/me/plan.md",
+            "append": True,
+        }
+
     def test_a_draft_with_no_file_yet_carries_no_target(self):
         [draft] = _relay(
             {"type": "draft", "tool": "file_write", "text": "# Plan"}
@@ -814,3 +836,105 @@ def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
     offline_summary = native_result_summary("web_search", offline_data)
     assert "web_search" not in offline_summary
     assert "didn't search the web" in offline_summary
+
+
+def test_browser_wait_for_login_relays_detail_and_bare_label():
+    with_reason = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {"reason": "Sign in to GitHub"},
+        }
+    )
+    assert with_reason.events[0]["detail"] == "Waiting for sign-in in browser"
+    assert (
+        with_reason.events[0]["narration"]
+        == "Waiting for sign-in in browser: Sign in to GitHub"
+    )
+
+    with_url = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {
+                "url": "https://github.com/login",
+                "reason": "Sign in to GitHub",
+            },
+        }
+    )
+    assert (
+        with_url.events[0]["narration"]
+        == "Waiting for sign-in in browser: https://github.com/login"
+    )
+
+    bare = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {},
+        }
+    )
+    assert bare.events[0]["narration"] == "Waiting for sign-in in browser"
+
+
+class TestStepList:
+    """gaiacpp sends a multi-step ask's step list on a status line (#10965)."""
+
+    def test_the_step_list_becomes_the_chats_plan(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [
+                        {"description": "Gather prices"},
+                        {"description": "Compare trends"},
+                        {"tool": "file_read", "args": {"path": "notes.txt"}},
+                    ],
+                    "current_step": 1,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["type"] == "plan"
+        assert plan["steps"][:2] == ["Gather prices", "Compare trends"]
+        assert len(plan["steps"]) == 3
+        assert "file_read" not in plan["steps"][2]
+        assert plan["step_narrations"] == plan["steps"]
+        assert plan["current_step"] == 1
+        assert plan["stage_statuses"] == ["completed", "in_progress", "pending"]
+
+    def test_a_finished_step_list_ticks_every_stage(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [{"description": "Gather"}, {"description": "Compare"}],
+                    "current_step": 2,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["stage_statuses"] == ["completed", "completed"]
+
+    def test_a_status_with_words_still_shows_them(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "Thinking",
+                "plan": {"steps": [{"description": "Read"}], "current_step": 0},
+            }
+        )
+
+        assert [e["type"] for e in handler.events] == ["plan", "status"]
+        assert handler.events[1]["message"] == "Thinking"
+
+    def test_a_plan_with_no_steps_shows_nothing(self):
+        handler = _relay(
+            {"type": "status", "message": "", "plan": {"steps": [], "current_step": 0}}
+        )
+
+        assert handler.events == []

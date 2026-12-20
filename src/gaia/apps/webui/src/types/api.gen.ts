@@ -193,12 +193,8 @@ export interface ApiSchemas {
   LogReadResponse: LogReadResponse;
   LogSourceInfo: LogSourceInfo;
   LogSourcesResponse: LogSourcesResponse;
-  MCPServerInfo: MCPServerInfo;
-  MCPServerList: MCPServerList;
   MCPServerStatus: MCPServerStatus;
-  MCPServerTools: MCPServerTools;
   MCPStatusResponse: MCPStatusResponse;
-  MCPToolInfo: MCPToolInfo;
   MarkdownExportResponse: MarkdownExportResponse;
   McpOutputResponse: McpOutputResponse;
   MemoryActivityDay: MemoryActivityDay;
@@ -493,7 +489,7 @@ export interface ActiveRunsResponse {
  * A skill loaded in the chat, and how it came to be.
  */
 export interface ActiveSkill {
-  how: "model" | "auto" | "always";
+  how: "model" | "auto" | "always" | "user";
   name: string;
   [k: string]: unknown | undefined;
 }
@@ -501,6 +497,7 @@ export interface ActiveSkill {
  * An OpenAI-compatible provider to add: its name, API address and key.
  */
 export interface AddProviderRequest {
+  allow_server_change?: boolean;
   api_key: string;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -616,6 +613,7 @@ export interface AgentMcpsResponse {
  */
 export interface AgentStepResponse {
   active?: boolean;
+  autoApproved?: ("full_access" | "accept_edits") | null;
   autoDeclined?: boolean | null;
   commandOutput?: CommandOutputResponse | null;
   currentStep?: number | null;
@@ -633,6 +631,7 @@ export interface AgentStepResponse {
   mcpServer?: string | null;
   mcpServerLabel?: string | null;
   mcpTool?: string | null;
+  modelTitle?: boolean | null;
   narration?: string | null;
   needsModel?: string | null;
   params?: {
@@ -648,6 +647,7 @@ export interface AgentStepResponse {
   result?: string | null;
   ruleIds?: string[] | null;
   skipped?: boolean | null;
+  stageStatuses?: ("pending" | "in_progress" | "completed")[] | null;
   success?: boolean | null;
   timedOut?: boolean | null;
   timestamp?: number;
@@ -1042,6 +1042,7 @@ export interface ConfirmToolResponse {
  * Register a cloud provider in Lemonade; ``api_key`` blank keeps the current key.
  */
 export interface ConnectRequest {
+  allow_server_change?: boolean;
   api_key?: string | null;
   auth_header_name?: string | null;
   auth_header_prefix?: string | null;
@@ -1659,7 +1660,7 @@ export interface DocumentStatusResponse {
  */
 export interface IndexProgressResponse {
   done: number;
-  phase: "reading" | "embedding";
+  phase: "starting" | "reading" | "embedding";
   total: number | null;
   [k: string]: unknown | undefined;
 }
@@ -2349,6 +2350,7 @@ export interface LoadedModelInfo {
   backend_source?: string | null;
   ctx_size?: number | null;
   device?: string | null;
+  experimental?: boolean;
   model_type?: string | null;
   name?: string | null;
   recipe?: string | null;
@@ -2492,37 +2494,11 @@ export interface LogSourceInfo {
 export interface LogSourcesResponse {
   sources: LogSourceInfo[];
 }
-export interface MCPServerInfo {
-  args: string[];
-  command: string;
-  enabled: boolean;
-  env: {
-    [k: string]: string | undefined;
-  };
-  name: string;
-}
-export interface MCPServerList {
-  servers: MCPServerInfo[];
-  [k: string]: unknown | undefined;
-}
 export interface MCPServerStatus {
   connected: boolean;
   error?: string | null;
   name: string;
   tool_count: number;
-}
-/**
- * The tools an MCP server offers.
- */
-export interface MCPServerTools {
-  name: string;
-  tools: MCPToolInfo[];
-  [k: string]: unknown | undefined;
-}
-export interface MCPToolInfo {
-  description: string;
-  name: string;
-  [k: string]: unknown | undefined;
 }
 /**
  * Result of ``GET /api/mcp/status``.
@@ -4565,6 +4541,7 @@ export interface WarmUpStatus {
   device?: string | null;
   elapsed_seconds?: number | null;
   error?: string | null;
+  error_cause?: string | null;
   model?: string | null;
   prompt_tokens?: number | null;
   state: string;

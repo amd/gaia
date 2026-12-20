@@ -117,8 +117,9 @@ class LoopDirective:
 class AgentLoop:
     """Background autonomous agent loop.
 
-    Instantiated once per server process.  ``start()`` is called during
-    FastAPI lifespan startup; ``stop()`` during shutdown.
+    Instantiated once per process.  ``start()`` is called during FastAPI
+    lifespan startup; ``stop()`` during shutdown, after which a new server in
+    the same process can start it again.
     """
 
     def __init__(self):
@@ -155,6 +156,9 @@ class AgentLoop:
 
         self._db = db
         self._app_state = app_state
+        # A queue belongs to the first event loop that waits on it, and each
+        # server run has its own.
+        self._trigger_queue = asyncio.Queue()
         self._stop_event = asyncio.Event()
         self._running_lock = asyncio.Lock()
         self._loop_task = asyncio.create_task(self._loop(), name="agent-loop")
@@ -658,6 +662,7 @@ class AgentLoop:
                         ui_session_id=session_id,
                         memory_incognito=_helpers._memory_off(session, db),
                         surface="agent_ui",
+                        step_list=True,
                     )
                     with _helpers.writing_tool_registry():
                         agent = fresh_agent = GaiaAgent(config)

@@ -101,9 +101,11 @@ When the user asks only what needs a reply — "what's waiting on me?", "who am
 I keeping waiting?" — call `list_waiting_on_you` instead of a full triage pass.
 It returns the threads where someone asked the user something directly and the
 user was already in that conversation, oldest first, with how many days each
-has waited. Cold outreach and newsletters never qualify, so an empty list is
-a real answer: say no ongoing conversation is waiting on a reply. If `scan_truncated` is true, say older mail
-was not checked. Each item's `thread_id` goes straight into `get_thread` when
+has waited. Cold outreach and newsletters never qualify, and neither does a
+first ask in a thread the user never wrote in. So an empty list is not the
+answer yet: before saying nobody is waiting, scan the inbox with `list_inbox`
+for unread mail that asks the user directly for something, and report any you
+find. If `scan_truncated` is true, say older mail was not checked. Each item's `thread_id` goes straight into `get_thread` when
 the user wants to catch up on one.
 
 A full triage still decides `NEEDS_RESPONSE` itself — the detector is narrow

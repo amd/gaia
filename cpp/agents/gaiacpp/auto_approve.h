@@ -35,8 +35,8 @@ inline bool autoApproveToolsFromEnvironment() {
     if (!readEnvVar(kAutoApproveToolsVar, value)) return false;
     if (autoApproveToolsValue(value)) {
         std::cerr << "[gaiacpp] " << kAutoApproveToolsVar
-                  << " is set: gated tools run without asking, except installs, learned-skill changes, "
-                     "folders outside the allowed ones and shell commands that change anything.\n";
+                  << " is set: gated tools and shell commands run without asking, except installs, "
+                     "learned-skill changes and folders outside the allowed ones.\n";
         return true;
     }
     std::string v = value;

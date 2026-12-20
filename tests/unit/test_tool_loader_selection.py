@@ -743,6 +743,29 @@ def test_retrieval_adds_a_named_tool_and_keeps_what_it_added():
     assert loader.select("q2", reg) == ["c1", "asked", "d1"]
 
 
+def test_retrieval_brings_a_tools_companions_however_it_was_added():
+    """Scored alone, the tool that acts on a page can miss a list that opens it."""
+    tools = ["c1", "open", "click", "type"]
+    pairs = {"open": frozenset({"open", "click", "type", "not_installed"})}
+    reg = _registry(tools)
+
+    def build(scores=None, **kwargs):
+        return _loader(
+            tools, {"q": scores or {}}, core={"c1"}, companions=pairs, **kwargs
+        )[0]
+
+    everything = ["c1", "open", "click", "type"]
+    scored = build({"open": 0.9, "click": 0.1}, mode="retrieval")
+    assert scored.select("q", reg) == everything
+    named = build(mode="retrieval")
+    assert named.select("q", reg, requested_tools=["open"]) == everything
+    # What search_tools does with a hit.
+    assert build(mode="retrieval").admit_tools(["open"], reg) == everything
+    # Not the other way round, and never outside retrieval mode.
+    assert build(mode="retrieval").admit_tools(["click"], reg) == ["c1", "click"]
+    assert build(mode="jump").admit_tools(["open"], reg) == ["c1", "open"]
+
+
 def test_retrieval_with_a_dead_embedder_falls_back_to_everything():
     def boom(_text):
         raise ConnectionError("embedder down")

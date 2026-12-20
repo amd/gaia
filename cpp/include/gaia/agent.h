@@ -54,11 +54,26 @@ namespace gaia {
 /// An unclosed <think> is reasoning only when the reply opens with it.
 GAIA_API std::string stripReasoning(const std::string& text);
 
+/// Drop tool-call markup a model wrote as text (<tool_call>, <function…>, <parameter…>, their closing
+/// tags and what they hold), keeping any prose around it. Text without such markup comes back unchanged.
+GAIA_API std::string stripToolCallMarkup(const std::string& text);
+
 /// `text` as the request and answer checks read it: at most `maxBytes` (the start
-/// and the end are kept) and no unbroken run of non-space bytes longer than
-/// `maxRun`. A backtracking pattern costs the square of such a run, so the checks
-/// never see one. Cuts fall on UTF-8 character boundaries.
+/// and the end are kept) and no unbroken run of spaces, or of anything else, longer
+/// than `maxRun`. A backtracking pattern costs the square of such a run and may run
+/// out of stack on it, so the checks never see one. Cuts fall on UTF-8 character boundaries.
 GAIA_API std::string textForChecks(const std::string& text, size_t maxBytes = 64 * 1024, size_t maxRun = 256);
+
+/// Runs a tool call on behalf of an Agent (used by multi-chat hosts to guard process-wide state
+/// such as the working folder). `tool` is the resolved ToolInfo, or nullptr when the name is
+/// unknown or switched off.
+using ToolRunner = std::function<json(const ToolInfo* tool, const std::function<json()>& run)>;
+
+/// Taken before each model request (and its load) by a host that runs several agents on one
+/// model server: returns a hold on `modelId` for that request, released when destroyed, or
+/// null when `cancelled` turned true while it waited.
+using ModelGate =
+    std::function<std::shared_ptr<void>(const std::string& modelId, const std::function<bool()>& cancelled)>;
 
 /// What kind of failure a model call's exception is, as `gaiacpp -p` reports it in
 /// `error_kind`: "model_unreachable" (no answer from the server), "model_missing"
@@ -171,6 +186,13 @@ public:
     /// disconnectMcpServer() for every server.
     void disconnectAllMcp();
 
+    /// Stop the programs behind the MCP servers that run on this PC, to free their
+    /// memory while the agent is idle. Their tools stay; the next call to one starts
+    /// its server again, without anything it held only in memory. Not during a turn.
+    ///
+    /// @return the servers stopped
+    std::vector<std::string> pauseMcpServers();
+
     /// Get the tool registry (for inspection/testing).
     const ToolRegistry& tools() const { return tools_; }
 
@@ -243,7 +265,8 @@ public:
     /// Request cancellation of the current processQuery() run.
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
-    /// The flag is automatically reset at the start of the next processQuery().
+    /// The flag is automatically reset at the start of the next processQuery(),
+    /// and counts only while a turn runs: requests made between turns are not cancelled.
     void requestCancel() {
         cancelled_.store(true);
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -274,6 +297,10 @@ public:
     void setFollowupReturnedCallback(std::function<void(const std::vector<std::string>&)> cb) {
         followupReturnedCallback_ = std::move(cb);
     }
+
+    /// Called after each model call the server counted (Lemonade's x_lemonade_context) with
+    /// what it held, in the Agent UI's ``context_usage`` shape (see gaia/context_load.h).
+    void setContextCallback(std::function<void(const json&)> cb) { contextCallback_ = std::move(cb); }
 
     /// Number of queued mid-turn follow-ups waiting to be drained.
     size_t pendingFollowupCount() const;
@@ -332,6 +359,13 @@ public:
 
     /// Seconds one model request may take, asked before each request; unset = the client's own limit.
     void setRequestTimeout(std::function<int()> seconds) { requestTimeout_ = std::move(seconds); }
+
+    /// Runs each tool call through `runner`, which calls the tool it is given: a host that
+    /// shares process-wide state, such as the working folder, between agents holds it here.
+    void setToolRunner(ToolRunner runner) { toolRunner_ = std::move(runner); }
+
+    /// Waits on `gate` before each model request, so agents sharing a server don't unload each other's model.
+    void setModelGate(ModelGate gate) { modelGate_ = std::move(gate); }
 
     /// Check whether a cancel has been requested, or the running turn's run budget is spent.
     bool isCancelled() const { return cancelRequested(); }
@@ -492,6 +526,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// A rule about how to call tools, kept next to the reply format where the model reads it
+    /// last; with native tool calls (no format section) it ends the prompt instead.
+    virtual std::string toolCallRule() const { return ""; }
+
     /// What differs from one session to the next (the folder, the date). It goes
     /// after the tool list, so a model server can reuse everything before it.
     virtual std::string getSystemPromptTail() const { return ""; }
@@ -543,6 +581,16 @@ protected:
     /// multi-package project (one Cargo package of a workspace), as a note naming the command for
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
+
+    /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
+    json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
+    /// One plain reply from the model with no tools offered and thinking off: a short side answer.
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
+
+    /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
+    /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
+    /// The base agent can't tell what its tools do, so it says yes.
+    virtual bool turnMayHaveChangedFiles() const { return true; }
 
     /// Called once as a query starts, before its first model call. Override to
     /// capture what the system prompt should hold fixed for the whole query.
@@ -614,6 +662,12 @@ protected:
         if (stepLogger_) stepLogger_(line);
     }
 
+    /// The tool runner installed on this agent, if any (for helpers spawned by a tool).
+    const ToolRunner& toolRunner() const { return toolRunner_; }
+
+    /// The model gate installed on this agent, if any (for helpers and tools that call a model).
+    const ModelGate& modelGate() const { return modelGate_; }
+
 private:
     /// Unified entry point for all processQuery overloads. Owns the full
     /// conversation turn: concurrency guard, empty-input validation,
@@ -677,16 +731,26 @@ private:
     // ---- History summaries (AgentConfig::historyCompaction) ----
 
     /// Tokens of history the window leaves once the reply, system prompt and tools
-    /// (`overheadBytes`) have their room.
+    /// (`overheadBytes`) have their room. When that is little, history borrows up to an
+    /// eighth of the window from the reply, never more than is free; 0 when nothing is.
     long historyBudget(const AgentConfig& cfg, int window, size_t overheadBytes) const;
 
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
     /// history budget, down to half of it. `turnStart` (where this turn's own
     /// messages begin) moves with them; the count removed is added to `removed`.
-    /// A failed summary drops turns only when they no longer fit, and says so.
+    /// A failed summary drops turns only when they no longer fit, and says so; a chat resent
+    /// unchanged keeps them dropped until the turns after them outgrow the room.
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
+
+    /// Without a summary: drop the oldest turns until the rest fits `roomBytes`, before the request.
+    /// `raw` is the history the turn began with, its first `rawOffset` messages already folded.
+    void dropTurnsThatDoNotFit(std::vector<Message>& messages, size_t& turnStart, const std::vector<Message>& raw,
+                               size_t rawOffset, double roomBytes, size_t& removed);
+
+    /// Say, once per conversation, that the oldest turns no longer reach the model.
+    void tellHistoryDropped(int turns, long tokens);
 
     /// One summarizer call: the notes it wrote, cut to `notesCap` tokens.
     std::string writeSummaryNotes(const std::string& prompt, const AgentConfig& cfg, int notesCap);
@@ -799,11 +863,15 @@ private:
         std::make_shared<const std::vector<AddedCancelCheck>>();
     std::function<void(const json&)> stepLogger_;
     std::function<int()> requestTimeout_;
+    ToolRunner toolRunner_;
+    ModelGate modelGate_;
     RunBudget budget_;  // the running turn's (AgentConfig::maxTurnTokens / maxTurnSeconds)
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
-        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        // A stopped turn's flag stays set until the next turn starts; between turns it must not
+        // cancel a model-list or load request made outside one.
+        if ((cancelled_.load() && inFlight_.load()) || (cancelCheck_ && cancelCheck_())) return true;
         std::shared_ptr<const std::vector<AddedCancelCheck>> added;
         {
             std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);
@@ -826,6 +894,10 @@ private:
     bool acceptingFollowups_ = false;
     std::function<void(const std::string&)> followupTakenCallback_;
     std::function<void(const std::vector<std::string>&)> followupReturnedCallback_;
+    std::function<void(const json&)> contextCallback_;
+    /// Hand the call's server count to contextCallback_, when both are there.
+    void reportContext(const UsageStats& call, const std::vector<Message>& messages,
+                       const std::string& systemPrompt, const AgentConfig& cfg);
     std::shared_ptr<EventInbox> events_ = std::make_shared<EventInbox>();
     /// Append waiting events to `messages`, and to `taken`: what the running turn must answer.
     void drainEvents(std::vector<Message>& messages, std::vector<AgentEvent>& taken);
@@ -905,7 +977,8 @@ private:
         std::string block;
     };
     std::optional<FoldedPrefix> foldedPrefix_;
-    // The prefix whose summary call failed, matched like foldedPrefix_, so a host
+    // The prefix whose summary call failed, or that a window too small to summarize
+    // in has no room for (`count` == `drop`), matched like foldedPrefix_, so a host
     // that resends the whole chat each turn does not pay for the same failure every
     // turn. `drop` is where that attempt stopped sending turns, and `block` is the
     // summary (or note) that preceded them.
@@ -930,6 +1003,9 @@ private:
     // MCP clients and their configs (configs stored for reconnect)
     std::map<std::string, std::unique_ptr<MCPClient>> mcpClients_;
     std::map<std::string, json> mcpServerConfigs_;
+    std::set<std::string> pausedMcpServers_;  // stopped by pauseMcpServers(), not lost
+    // The client for `name`, its server started again if it was paused; null when unknown.
+    MCPClient* mcpClient(const std::string& name);
 
     // Cached system prompt
     mutable std::string cachedSystemPrompt_;

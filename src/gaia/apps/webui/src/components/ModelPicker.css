@@ -22,11 +22,12 @@
     min-width: 0;
 }
 
-/* Name and size on one line; the size never pushes the name out. */
+/* Name, tags and size on one line; when they don't fit, the tags wrap under the name rather than cut it. */
 .popover-item-body.is-inline {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
 }
 
 .popover-item-body.is-inline .mc-chip {
@@ -350,14 +351,16 @@
 
 .run-mode-search-wrap {
     position: sticky;
-    top: -4px;
+    inset-block-start: -4px;
     z-index: 2;
     display: flex;
     align-items: center;
-    padding: 4px 4px 6px;
-    margin: -4px -4px 2px;
+    padding-block: 4px 6px;
+    padding-inline: 4px;
+    margin-block: -4px 2px;
+    margin-inline: -4px;
     background: var(--bg-card);
-    border-bottom: 1px solid var(--border-light);
+    border-block-end: 1px solid var(--border-light);
 }
 
 .run-mode-search-icon {
@@ -370,17 +373,14 @@
 .run-mode-search {
     width: 100%;
     height: 28px;
-    padding: 0 8px 0 28px;
+    padding-block: 0;
+    padding-inline: 28px 8px;
     border: 1px solid var(--border-light);
     border-radius: var(--radius-sm);
     background: var(--bg-secondary);
     color: var(--text-primary);
     font-size: var(--fs-label);
     outline: none;
-}
-
-:root[dir="rtl"] .run-mode-search {
-    padding: 0 28px 0 8px;
 }
 
 .run-mode-search:focus {

@@ -138,3 +138,54 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         expect(screen.queryByRole('button', { name: 'Finish setup on Full-featured' })).not.toBeInTheDocument();
     });
 });
+
+describe('Test step, when the assistant never installed', () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        vi.mocked(api.getAgentPrograms).mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        vi.mocked(api.updateSettings).mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiapy' });
+    });
+
+    function notInstalled(kind?: 'transient' | 'no_release' | 'custom_build' | 'other') {
+        const handlers = { onRetry: vi.fn(), onChooseAnother: vi.fn(), onDownloadAgain: vi.fn() };
+        render(
+            <TestStep
+                run={runStatus([], {
+                    state: 'failed', tests: [passedModel], components: { agent: 'failed' },
+                    ...(kind ? { component_kinds: { agent: kind } } : {}),
+                })}
+                expected={['chat', 'agent']}
+                names={{ [QWEN.id]: QWEN.name }}
+                catalog={[QWEN]}
+                busy={false}
+                {...handlers}
+            />,
+        );
+        return { ...handlers, chat: screen.getByText(/A real chat with GAIA/).closest('li') as HTMLElement };
+    }
+
+    it('names a release with no gaiacpp instead of blaming the internet, and offers the Python agent', async () => {
+        const { chat, onRetry } = notInstalled('no_release');
+        expect(chat).toHaveTextContent("This GAIA release doesn't include Fast and light, so it couldn't be downloaded. Finish setup on Full-featured, or update GAIA.");
+        expect(chat).not.toHaveTextContent('internet');
+        await userEvent.click(finish());
+        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
+    });
+
+    it('calls a custom build what it is, never says to update GAIA, and offers the Python agent', async () => {
+        const { chat, onRetry } = notInstalled('custom_build');
+        expect(chat).toHaveTextContent('This custom build of GAIA has no Fast and light to download. Finish setup on Full-featured.');
+        expect(chat).not.toHaveTextContent('release');
+        expect(chat).not.toHaveTextContent('update GAIA');
+        await userEvent.click(finish());
+        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
+    });
+
+    it.each(['transient', undefined] as const)('keeps the internet advice for a download that failed on the network (%s)', (kind) => {
+        const { chat } = notInstalled(kind);
+        expect(chat).toHaveTextContent("GAIA couldn't download its assistant. Check your internet connection, then test again to install it.");
+        expect(screen.queryByRole('button', { name: 'Finish setup on Full-featured' })).not.toBeInTheDocument();
+    });
+});

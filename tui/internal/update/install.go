@@ -291,6 +291,10 @@ func installFile(r Release, kind Kind) (Asset, error) {
 // GAIA_RELEASE_TAG; an older one installs the latest release whatever is asked.
 const OldestScriptTag = "v0.25.1-rc3"
 
+// oldestVerifiedTag is the first final release that publishes a checksum for
+// its install script, and so the oldest one a script install can switch to.
+const oldestVerifiedTag = "v0.28.0"
+
 var oldestScriptTarget, _ = parseVersion(OldestScriptTag)
 
 // NewPlan checks that tag can be installed here, before the TUI exits for it.
@@ -306,7 +310,7 @@ func NewPlan(r Release, pin bool) (Plan, error) {
 	if kind == KindScript {
 		sums = tuiSums
 		if v, ok := parseVersion(r.Tag); ok && v.less(oldestScriptTarget) {
-			return Plan{}, fmt.Errorf("GAIA %s's install script can't be pinned to a version, so it would install the latest release instead — %s is the oldest version /update can switch to; for an older one, install it by hand from %s", r.Tag, OldestScriptTag, ReleasesPage)
+			return Plan{}, fmt.Errorf("GAIA %s's install script can't be pinned to a version, so it would install the latest release instead — %s is the oldest version /update can switch to; for an older one, install it by hand from %s", r.Tag, oldestVerifiedTag, ReleasesPage)
 		}
 	}
 	if _, ok := r.Asset(sums); !ok {
@@ -319,7 +323,7 @@ func NewPlan(r Release, pin bool) (Plan, error) {
 		// here keeps GAIA open instead of exiting it for an install that
 		// would only fail.
 		if _, ok := r.AssetFrom(installerSums, installScriptName()); !ok {
-			return Plan{}, fmt.Errorf("GAIA %s publishes no %s for %s, so its installer cannot be verified — pick another release at %s", r.Tag, installScriptName(), installerSums, ReleasesPage)
+			return Plan{}, fmt.Errorf("GAIA %s publishes no %s for %s, so its installer cannot be verified — pick %s or newer, or install %s by hand from %s", r.Tag, installScriptName(), installerSums, oldestVerifiedTag, r.Tag, ReleasesPage)
 		}
 		if _, ok := r.Asset(installerSums); !ok {
 			return Plan{}, fmt.Errorf("GAIA %s publishes no %s, so its installer cannot be verified — pick another release at %s", r.Tag, installerSums, ReleasesPage)
