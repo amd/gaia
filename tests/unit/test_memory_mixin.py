@@ -6006,19 +6006,30 @@ class TestBackgroundExtraction:
         assert not any("PYTHONHASHSEED" in p for p in prompts)
 
     def test_turn_returns_before_extraction_finishes(self, bg_host):
-        """The answer is done the moment the turn ends; extraction follows."""
+        """The answer is done the moment the turn ends; extraction follows.
+
+        Asserted directly, not by timing (#10156): extraction stays blocked on
+        its stub while the turn's own work returns, so a regression that awaits
+        extraction fails here instead of sneaking inside a time bound.
+        """
         release = threading.Event()
         bg_host.chat = self._blocking_chat(release)
         user, assistant = self._turn()
 
-        start = time.monotonic()
-        bg_host._after_process_query(user, assistant)
-        elapsed = time.monotonic() - start
+        returned = threading.Event()
 
-        assert elapsed < 1.0, f"turn blocked on extraction for {elapsed:.2f}s"
-        assert self._stored_contents(bg_host) == []
+        def after_query() -> None:
+            bg_host._after_process_query(user, assistant)
+            returned.set()
 
-        release.set()
+        worker = threading.Thread(target=after_query, daemon=True)
+        worker.start()
+        try:
+            assert returned.wait(timeout=10), "turn waited for the blocked extraction"
+            assert self._stored_contents(bg_host) == []
+        finally:
+            release.set()
+
         assert bg_host.wait_for_memory_extraction(timeout=10) is True
         assert any("Fridays" in c for c in self._stored_contents(bg_host))
 
