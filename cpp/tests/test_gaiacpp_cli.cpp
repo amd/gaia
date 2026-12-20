@@ -1116,6 +1116,37 @@ TEST_F(GaiacppCli, FullAccessWithAllowedPathsIsAUsageError) {
     EXPECT_EQ(scoped.exitCode, 0) << scoped.stderr_output;
 }
 
+TEST_F(GaiacppCli, AllowedPathsNarrowAPlainPrintWriteOutsideTheScope) {
+    bench::MockLlmServer mock;
+    const fs::path outside = dir_ / "outside.txt";
+    mock.pushResponse(withUsage(
+        toolCall("file_write", json{{"path", outside.generic_string()}, {"content", "x"}}.dump()),
+        100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
+    const std::map<std::string, std::string> env = {
+        {"GAIA_ALLOWED_PATHS", (dir_ / "work").string()}};
+
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check", env);
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    ASSERT_FALSE(fs::exists(outside)) << "plain -p escaped GAIA_ALLOWED_PATHS";
+
+    const json out = json::parse(r.stdout_output);
+    ASSERT_EQ(out["tool_calls"].size(), 1u) << out.dump();
+    EXPECT_EQ(out["tool_calls"][0]["name"], "file_write");
+    EXPECT_EQ(out["tool_calls"][0]["refused"], true) << out.dump();
+
+    const auto bodies = mock.receivedBodies();
+    ASSERT_EQ(bodies.size(), 2u);
+    const json followup = json::parse(bodies[1]);
+    const auto refusal = std::find_if(followup["messages"].begin(), followup["messages"].end(),
+                                      [](const json& message) {
+                                          return message.value("role", "") == "tool";
+                                      });
+    ASSERT_NE(refusal, followup["messages"].end()) << followup.dump();
+    EXPECT_NE(refusal->value("content", std::string()).find("GAIA_ALLOWED_PATHS"), std::string::npos)
+        << followup.dump();
+}
+
 TEST_F(GaiacppCli, AWronglyTypedSettingNamesTheFileAndTheKey) {
     bench::MockLlmServer mock;
     const auto refused = [&](const std::string& name, const json& settings, const std::string& key,

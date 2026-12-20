@@ -1019,6 +1019,42 @@ async def test_a_long_answer_arrives_whole_as_several_messages(monkeypatch):
     assert "".join(sent) == "".join(lines)
 
 
+def test_preview_uses_the_bounded_page_even_if_padding_is_discarded():
+    preview = telegram_module._preview("ok" + " " * 5000)
+    assert preview.strip() == "ok"
+    assert telegram_module.telegram_length(preview) <= TELEGRAM_MESSAGE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_blank_pages_do_not_block_the_answer(monkeypatch):
+    adapter, reply, reply_text, update = _answering(monkeypatch, [" " * 5000 + "done"])
+    await adapter._handle_message(update, None)
+    sent = _sent(reply, reply_text)
+    assert len(sent) == 1
+    assert sent[0].strip() == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["", " " * 9000], ids=["empty", "spaces"])
+async def test_empty_answer_replaces_the_placeholder(monkeypatch, answer):
+    adapter, reply, reply_text, update = _answering(monkeypatch, [answer])
+    await adapter._handle_message(update, None)
+    assert _sent(reply, reply_text) == ["The model returned no text."]
+
+
+@pytest.mark.asyncio
+async def test_reopened_fences_fit_in_utf16(monkeypatch):
+    answer = "```" + "\U0001f600" * 17 + "\n" + "a" * 9000 + "\n```"
+    adapter, reply, reply_text, update = _answering(monkeypatch, [answer])
+    await adapter._handle_message(update, None)
+    sent = _sent(reply, reply_text)
+    assert all(
+        telegram_module.telegram_length(s) <= TELEGRAM_MESSAGE_LIMIT for s in sent
+    )
+    assert all(s.count("```") == 2 for s in sent)
+    assert sum(s.count("a") for s in sent) == 9000
+
+
 @pytest.mark.asyncio
 async def test_a_split_code_block_is_closed_and_reopened(monkeypatch):
     code = "".join(f"print({i})\n" for i in range(900))
