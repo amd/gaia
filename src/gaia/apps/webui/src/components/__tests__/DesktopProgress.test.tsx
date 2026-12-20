@@ -361,3 +361,34 @@ it.each([
     expect(stepsSummary([step])).toBe('Changed ' + field.toLowerCase() + ' date');
     expect(stepsSummary([{ ...step, detail: JSON.stringify({ ...args, app: 'app:slack' }) }])).toBe('Clicked control');
 });
+
+it.each([
+    ['Volume', 'type', 'Adjusting volume', 'Adjusted volume'],
+    ['Night Light', 'toggle', 'Changing Night Light', 'Changed Night Light'],
+])('summarizes the verified %s action once across live and saved desktop steps', (name, operation, active, done) => {
+    const open = { ...reads[0], detail: '{"operation":"open","query":"Settings"}' };
+    const read = { ...reads[1], detail: JSON.stringify({ operation: 'controls', app: 'Settings', query: name }) };
+    const control = name + ' [123456abcdef]';
+    const args = { operation, app: 'app:settings', control, value: 'private' };
+    const change = { ...reads[2], detail: JSON.stringify(args) };
+    const saved = { ...change, detail: `operation: ${operation}\napp: app:systemsettings\ncontrol: ${control}\nvalue: private` };
+    const verify = { ...read, id: 3 };
+    for (const row of [change, saved]) {
+        const rows = [open, read, row, verify];
+        expect(desktopProgress(rows, false)?.label).toBe(name === 'Volume' ? 'Checking volume' : 'Checking Night Light');
+        expect(desktopProgress([read, { ...row, active: true }], false)?.label).toBe(active);
+        expect(stepsSummary(rows)).toBe(done);
+        expect(transcriptSummary(consolidateSteps(rows, false))).toBe(done);
+        expect(stepsSummary([read, { ...row, declined: true }, verify])).not.toBe(done);
+        expect(stepsSummary([read, { ...row, success: false }, verify])).not.toContain(done);
+        expect(stepsSummary([read, row, reads[5]])).not.toBe(done);
+        expect(stepsSummary([read, row, { ...row, id: 4 }, verify])).not.toBe(done);
+    }
+    for (const other of [{ app: 'Slack' }, { control: 'Private ' + control }, { control: 'Volume [private]' }]) {
+        const row = { ...change, detail: JSON.stringify({ ...args, ...other }) };
+        expect(stepsSummary([row])).not.toBe(done);
+    }
+    render(<AgentActivity isActive={false} steps={[open, read, saved, verify]} />);
+    expect(screen.getAllByText(done)).toHaveLength(1);
+    expect(screen.queryByText(/private|123456abcdef/i)).toBeNull();
+});

@@ -23,14 +23,23 @@ export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 /** Which connector an MCP call went to, as the server names it. */
 type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>;
 
+function desktopArgs(detail = ''): Record<string, unknown> {
+    if (!detail.trimStart().startsWith('{'))
+        return Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
+    try {
+        const args = JSON.parse(detail);
+        if (args && typeof args === 'object' && !Array.isArray(args)) return args;
+    } catch { /* A partial streaming call has no reliable target yet. */ }
+    return {};
+}
+
 /** Only operation names become UI labels. App content, text to type and opaque IDs stay out of them. */
 export function desktopOperation(detail = ''): string {
-    let op: unknown;
-    if (detail.trimStart().startsWith('{')) {
-        try { op = JSON.parse(detail)?.operation; } catch { return ''; }
-    } else {
-        op = argRows(detail).find(row => row.key === 'operation')?.value;
-    }
+    return operationKey(desktopArgs(detail));
+}
+
+function operationKey(args: Record<string, unknown>): string {
+    const op = args.operation;
     if (op === 'launch') return '_open';
     return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'calculate'].includes(op)
         ? '_' + op : '';
@@ -89,19 +98,57 @@ export function desktopPaused(step: AgentStep): boolean {
 // Use known app names only. Never echo typed values, window titles or control IDs.
 const desktopApps = new Map(Object.entries({
     chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
-    time: 'Clock', clock: 'Clock', settings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    time: 'Clock', clock: 'Clock', settings: 'Settings', systemsettings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
     calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
 }));
 
-function desktopAppName(detail: string) {
-    let target: unknown;
-    if (detail.trimStart().startsWith('{')) {
-        try { target = JSON.parse(detail)?.app; } catch { target = undefined; }
-    } else {
-        target = argRows(detail).find(pair => pair.key === 'app')?.value;
-    }
+function knownApp(target: unknown) {
     return typeof target === 'string'
         ? desktopApps.get(target.toLowerCase().replace(/^app:/, '').replace(/ /g, '')) : undefined;
+}
+
+function desktopAppName(detail: string) {
+    return knownApp(desktopArgs(detail).app);
+}
+
+// Never derive a headline from free-form text. Match only a known action on
+// an exact Settings control. This works for live JSON and saved argument rows.
+function settingsStep({ operation, app, query, control }: Record<string, unknown>) {
+    if (operation === 'open' && knownApp(query ?? app) === 'Settings') return 'open';
+    if (knownApp(app) !== 'Settings') return;
+    const target = operation === 'controls' ? query : control;
+    if (typeof target !== 'string') return;
+    const name = target.replace(/ \[[0-9a-f]{12}\]$/, '').toLowerCase();
+    if (name === 'volume' && (operation === 'type' || operation === 'controls')) return 'volume';
+    if (name === 'night light' && (operation === 'toggle' || operation === 'controls')) return 'nightLight';
+}
+
+function settingsLabels(target: 'volume' | 'nightLight'): ToolLabels {
+    return target === 'volume'
+        ? { label: ref('activity.volumeChanged'), activeLabel: ref('activity.volumeChanging') }
+        : { label: ref('activity.nightLightChanged'), activeLabel: ref('activity.nightLightChanging') };
+}
+
+// Fold an optional open and matching observations around exactly one change.
+// Stop on the first unrelated action, so long app runs stay cheap to render.
+function settingsSummary(rows: ActivityRow[]): ToolLabels | undefined {
+    let target: 'volume' | 'nightLight' | undefined;
+    let changed = false;
+    for (const [index, row] of rows.entries()) {
+        const args = desktopArgs(row.detail);
+        const step = settingsStep(args);
+        if (!step) return;
+        if (step === 'open') {
+            if (index > 0 || (row.count ?? 1) !== 1) return;
+            continue;
+        }
+        if (target && target !== step) return;
+        target = step;
+        if (args.operation === 'controls') continue;
+        if (changed || (row.count ?? 1) !== 1) return;
+        changed = true;
+    }
+    if (changed && target) return settingsLabels(target);
 }
 
 // A person taking over is expected. Don't turn an unrelated failure or
@@ -122,13 +169,7 @@ export function pausedDesktopRun(rows: ActivityRow[]): boolean {
 
 // Keep page content, user text and the opaque control reference out of summaries.
 function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | undefined {
-    const detail = step.detail ?? '';
-    let args: Record<string, unknown>;
-    if (detail.trimStart().startsWith('{')) {
-        try { args = JSON.parse(detail); } catch { return; }
-    } else {
-        args = Object.fromEntries(argRows(detail).map(({ key, value }) => [key, value]));
-    }
+    const args = desktopArgs(step.detail);
     // Native calls can name the app directly. Keep the dock and saved
     // transcript consistent with the query form after gaiacpp normalizes it.
     if (args.operation === 'open' && (args.query ?? args.app) === 'Google Flights')
@@ -245,6 +286,11 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: known ? action + ' · ' + known[1] : action, urgent };
     }
 
+    const observation = settingsStep(desktopArgs(last.detail));
+    if (observation === 'volume' || observation === 'nightLight') {
+        const label = observation === 'volume' ? 'activity.volumeChecking' : 'activity.nightLightChecking';
+        return { label: t(label), urgent };
+    }
     const app = desktopAppName(last.detail ?? '');
     const reviewing = !last.active && last.success === true;
     // Show only a strictly formatted date/amount from the latest observation.
@@ -284,7 +330,10 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     }
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
-        const op = desktopOperation(mcp?.detail);
+        const args = desktopArgs(mcp?.detail);
+        const op = operationKey(args);
+        const target = settingsStep(args);
+        if (target && target !== 'open' && op !== '_controls') return settingsLabels(target);
         const key = op ? 'activity.desktop' + op : 'tool.pc_app';
         return { label: ref((key + '.done') as MessageKey), activeLabel: ref((key + '.active') as MessageKey) };
     }
@@ -777,6 +826,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             return t('activity.flightCompared');
         if (last) return t(last);
         const reads = rows.filter(r => r.type === 'tool');
+        const settings = settingsSummary(reads);
+        if (settings) return say(t, settings.label);
         if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
             && reads.every(r => desktopOperation(r.detail) === '_controls' && !flightSummary(r))) {
             const app = desktopAppName(reads[0].detail ?? '');

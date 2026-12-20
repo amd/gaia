@@ -72,3 +72,11 @@ it('keeps the original position on a manual return to chat after a grid read', a
     fireEvent.click(await screen.findByRole('button', { name: 'Open chat' }));
     expect(dock).toHaveBeenLastCalledWith(false);
 });
+
+it('names the Settings action without displaying the entered value in the dock', async () => {
+    const detail = JSON.stringify({ operation: 'type', app: 'Settings', control: 'Volume [123456abcdef]', value: 'private' });
+    render(<DesktopDock {...props} steps={[{ ...step, detail }]} />);
+    const status = await screen.findByRole('status');
+    expect(status.textContent).toContain('Adjusting volume');
+    expect(status.textContent).not.toMatch(/private|123456abcdef/);
+});
