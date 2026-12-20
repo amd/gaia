@@ -283,7 +283,7 @@ describe('stepsSummary', () => {
     });
 
     it('counts repeated steps, and names failures among them', () => {
-        expect(stepsSummary([done('read_file', { count: 3 })])).toBe('Read file ×3');
+        expect(stepsSummary([{ ...done('read_file'), count: 3 } as ActivityRow])).toBe('Read file ×3');
         expect(stepsSummary([done('read_file'), tool('read_file', { success: false })])).toBe('Read file ×2 (1 failed)');
         expect(stepsSummary([tool('run_shell_command', { success: false })])).toBe('Running command failed');
     });
