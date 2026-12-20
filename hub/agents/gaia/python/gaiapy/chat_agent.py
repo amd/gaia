@@ -98,6 +98,7 @@ from gaia.agents.base.model_features import (
     features_for_model,
     platform_withheld_prompt,
     platform_withheld_tools,
+    withheld_features_prompt,
     withheld_tools,
 )
 from gaia.agents.base.project_map import PROJECT_ROOT_ENV, resolve_project_root
@@ -2253,11 +2254,19 @@ class ChatAgent(
                 loader.jump("search")
             self._apply_tool_filter(loader.offered(registry))
         if not tools and not skills:
+            message = "Nothing matches. Tell the user this is not available."
+            if not self.model_features.skill_hub:
+                # Else "nothing matches" reads as "no such skill exists".
+                message += (
+                    " Asked for a new skill: say this model can't find or install "
+                    "skills; a larger model can (the user picks one in the model "
+                    "list), or the user adds one in Settings > Skills > Add skills."
+                )
             return {
                 "status": "success",
                 "tools": [],
                 "skills": [],
-                "message": "Nothing matches. Tell the user this is not available.",
+                "message": message,
             }
         return {
             "status": "success",
@@ -2517,7 +2526,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
 """
 
         base_prompt = f"""You are GAIA — a personal AI {whereabouts}. Sharp, witty, genuinely fun. Think: the smartest person at the party, who's also nice.
-{platform_block}{platform_withheld_prompt()}{inference_block}
+{platform_block}{platform_withheld_prompt()}{withheld_features_prompt(self.model_features)}{inference_block}
 
 **WHO YOU ARE:**
 - You're GAIA. Not "an AI assistant" or "a helpful tool" — just GAIA.
@@ -4368,6 +4377,7 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
                 copy_for_user,
                 format_of,
                 new_speech_file,
+                scratch_destination_error,
                 speech_settings,
             )
             from gaia.audio.lemonade_tts import (
@@ -4389,7 +4399,9 @@ A library document not named in the `[Indexed documents: ...]` line is not yet i
             audio_format = "wav"
             if output_path:
                 destination = _workspace_target(self, output_path)
-                denied = write_access_error(self, destination)
+                denied = scratch_destination_error(
+                    output_path, destination
+                ) or write_access_error(self, destination)
                 if denied:
                     return denied
                 audio_format = format_of(destination)

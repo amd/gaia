@@ -404,6 +404,14 @@ def is_pick_ref(ref: str) -> bool:
     return bool(ref) and bool(_PICK_REF_RE.match(ref))
 
 
+def as_ref(ref: str) -> str:
+    """The ref in what the model sent: small models copy the whole line, ``g1e1 button "Go"``."""
+    first = ref.split(maxsplit=1)[0] if isinstance(ref, str) and ref.strip() else ref
+    if first and (_REF_RE.match(first) or _PICK_REF_RE.match(first)):
+        return first
+    return ref
+
+
 def ref_selector(ref: str) -> str:
     """CSS selector addressing the element stamped with ``ref``."""
     # Whitelist, not escaping: this is interpolated into a CSS selector, so

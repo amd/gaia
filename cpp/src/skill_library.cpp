@@ -703,7 +703,8 @@ std::string SkillLibrary::renderPrompt() const {
         const bool listed = std::any_of(roots_.begin(), roots_.end(), [&](const SkillRoot& r) {
             return r.label == skill.root && r.listed;
         });
-        if (!listed) continue;
+        // A skill this setup can't load is left out, as gaiapy's catalogue does: listed, the model offers it.
+        if (!listed || !unavailableReason(skill).empty()) continue;
         if (!cannotOffer(skill).empty()) continue;
         if (!any) out << kCatalogHeader << "\n";
         any = true;
@@ -774,7 +775,7 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
     list.callback = [this](const json&) -> json {
         json items = json::array();
         for (const auto& [name, s] : skills_) {
-            if (!cannotOffer(s).empty()) continue;
+            if (!cannotOffer(s).empty() || !unavailableReason(s).empty()) continue;
             items.push_back({{"name", name},
                              {"description", s.description},
                              {"root", s.root},
@@ -803,6 +804,9 @@ void SkillLibrary::registerTools(ToolRegistry& registry) {
             s = loadEffective(name, &learned);
         } catch (const std::exception& e) {
             return json{{"status", "error"}, {"error", e.what()}};
+        }
+        if (const std::string why = unavailableReason(s); !why.empty()) {
+            return json{{"status", "error"}, {"error", why}};
         }
         const std::string why = cannotOffer(s);
         if (!why.empty()) {
