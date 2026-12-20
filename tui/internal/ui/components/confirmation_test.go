@@ -804,6 +804,24 @@ func pressKey(m ConfirmationModel, key string) ConfirmationModel {
 	return updated
 }
 
+func TestSkillRewriteRequiresReadingTheEntireReplacement(t *testing.T) {
+	summary := "Replace the entire section from " + strings.Repeat("old instruction ", 100) +
+		" to " + strings.Repeat("new instruction ", 100) + "final-step"
+	m := NewConfirmationModel("r", "review_skill_suggestion", summary, "")
+	m.SetWidth(60)
+	m.SetMaxRows(12)
+	m = pressKey(m, "y")
+	if !m.Pending() || !m.unread() {
+		t.Fatal("approved a skill rewrite with unread instructions")
+	}
+	for i := 0; i < 100 && m.unread(); i++ {
+		m = pressKey(m, "pgdown")
+	}
+	if !strings.Contains(m.View(), "final-step") || pressKey(m, "y").Pending() {
+		t.Fatal("could not read and approve the complete replacement")
+	}
+}
+
 func TestLongEmailCannotBeApprovedUntilAllOfItWasShown(t *testing.T) {
 	m := NewConfirmationModel("r", "send_now", longMail(40), "").WithLiveChannel("c", "")
 	m.SetMaxRows(10)

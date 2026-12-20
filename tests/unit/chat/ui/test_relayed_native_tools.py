@@ -130,6 +130,26 @@ class TestApprovalCards:
         }
         assert "file_edit" not in json.dumps(card)
 
+    def test_skill_review_preserves_the_complete_before_and_after(self):
+        note = (
+            "Replace "
+            + "old instruction " * 200
+            + "with "
+            + "new instruction " * 100
+            + "last step?"
+        )
+        [card] = _relay(
+            _prompt(
+                "review_skill_suggestion",
+                {"id": "delta"},
+                summary=note,
+                needs_person=True,
+            )
+        ).events
+        assert card["summary"] == note
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
+
     def test_export_approval_keeps_source_and_overwrite_notice(self):
         note = "Save all indexed text from sales.pdf to copy.md? This replaces any existing destination file."
         [card] = _relay(

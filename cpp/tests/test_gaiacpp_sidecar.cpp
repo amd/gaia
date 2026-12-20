@@ -1200,6 +1200,47 @@ const json kLimitFifty = {{"skill", "morning-brief"},
                           {"replaces", "--limit 20"},
                           {"corrected_text", "--limit 50"}};
 
+TEST_F(GaiacppSidecar, LongRewriteShowsBothCompleteSectionsBeforeApplying) {
+    const fs::path home = root_ / "home";
+    writeBacklogSkill(home);
+    std::string original, replacement;
+    for (int i = 0; i < 65; ++i) {
+        original += "Read the open backlog. ";
+        replacement += "Read the issue list. ";
+    }
+    original += "Original final instruction.";
+    replacement += "Last replacement step.";
+    std::ofstream(home / "skills" / "morning-brief" / "SKILL.md", std::ios::binary)
+        << "---\nname: morning-brief\ndescription: Write the morning brief.\n---\n\n## Commands\n\n"
+        << original << "\n";
+    mock().pushResponse(toolReply("load_skill", {{"name", "morning-brief"}}));
+    mock().pushResponse(toolReply("remember_skill_lesson", {{"skill", "morning-brief"},
+                                                           {"section", "commands"},
+                                                           {"corrected_text", replacement}}));
+    mock().pushResponse(answerReply("Please review."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_LEARNING_IDLE_SECONDS", std::string("600")}}, "", {"--learning"}));
+    const json chat = {{"session_id", "chat-rewrite"}};
+    Turn first(port_, queryBody("rewrite1", "From now on replace Commands with " + replacement, chat));
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto staged = learnedRows(home, "staged");
+    ASSERT_EQ(staged.size(), 1u) << first.describe();
+    mock().pushResponse(toolReply("review_skill_suggestion", {{"id", staged.front().id}}));
+    mock().pushResponse(answerReply("Applied."));
+    Turn second(port_, queryBody("rewrite2", "Show the suggestion", chat));
+    const auto card = second.waitType("needs_confirmation");
+    ASSERT_TRUE(card.has_value()) << second.describe();
+    EXPECT_TRUE(card->value("needs_person", false));
+    EXPECT_FALSE(card->contains("always_scope"));
+    const auto summary = card->value("summary", "");
+    EXPECT_NE(summary.find(original), std::string::npos);
+    EXPECT_NE(summary.find(replacement), std::string::npos);
+    EXPECT_TRUE(learnedRows(home, "active").empty());
+    auto decided = decide("rewrite2", "allow", card->value("confirm_id", ""));
+    ASSERT_TRUE(decided && decided->status == 200);
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(learnedRows(home, "active").size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, WhileIdleACorrectionTheUserTypedBecomesASuggestionOnlyTheyCanApprove) {
     const fs::path home = root_ / "home";
     writeBacklogSkill(home);

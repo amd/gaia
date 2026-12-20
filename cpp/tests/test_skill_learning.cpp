@@ -1322,6 +1322,42 @@ TEST(SkillLearningTools, WholeSectionShowsTheExactChangeAndCanBeRevisedAndUndone
     EXPECT_EQ(skills.loadFull("morning-brief").body, kBrief);
 }
 
+TEST(SkillLearningStage, LongRewriteUsesTheFullOverlayBudgetAndRechecksTheDisplayedOriginal) {
+    Home home;
+    const std::string heading = "## Brief shape\n\n";
+    std::string original = heading;
+    while (original.size() < 2300) original += "Keep this step in the report.\n";
+    original += "Original final instruction.";
+    home.skill("morning-brief", original);
+    MemoryStore store(home.memory());
+    const auto skills = SkillLearner::library();
+    std::string body = heading;
+    while (body.size() + 20 < kMaxDeltaPayloadChars) body += "List the next item. ";
+    body.resize(kMaxDeltaPayloadChars, 'x');
+    LearningProposal proposal{"morning-brief", "brief-shape", "", body, true};
+    std::string id;
+    ASSERT_EQ(SkillLearner::stage(turn(store, body), proposal, store, skills, &id), "");
+    const auto row = store.findDelta(id);
+    ASSERT_TRUE(row);
+    EXPECT_EQ(row->payload.size(), 1u);
+    EXPECT_EQ(row->payload.at("body"), body);
+    const auto card = SkillLearner::describe(store, skills, id);
+    EXPECT_NE(card.find("Original final instruction."), std::string::npos);
+    EXPECT_NE(card.find(json(body).dump()), std::string::npos);
+    EXPECT_FALSE(SkillLearner::approve(store, skills, id, card.substr(0, 300)).empty());
+    ASSERT_EQ(SkillLearner::approve(store, skills, id, card), "");
+    auto active = store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive);
+    EXPECT_EQ(resolveSkillBody(original, active).body, body);
+
+    proposal.correctedText = "List the next item.";
+    ASSERT_EQ(SkillLearner::stage(turn(store, proposal.correctedText), proposal, store, skills, &id), "");
+    const auto second = SkillLearner::describe(store, skills, id);
+    EXPECT_NE(second.find(json(body).dump()), std::string::npos);
+    EXPECT_EQ(SkillLearner::undoAll(store, "morning-brief"), 1u);
+    EXPECT_FALSE(SkillLearner::approve(store, skills, id, second).empty());
+    EXPECT_TRUE(store.searchDeltas("morning-brief", kScopes, SkillDelta::kActive).empty());
+}
+
 TEST(SkillLearningStage, WholeSectionRejectsUnsafeHiddenStaleAndUngroundedChanges) {
     Home home;
     MemoryStore store(home.memory());
@@ -1329,7 +1365,7 @@ TEST(SkillLearningStage, WholeSectionRejectsUnsafeHiddenStaleAndUngroundedChange
     LearningProposal proposal{"morning-brief", "brief-shape", "", "Open with two items.", true};
     EXPECT_FALSE(SkillLearner::stage(turn(store, "Open with five."), proposal, store, skills).empty());
     for (const auto& text : std::vector<std::string>{"## Brief shape", "## Brief shape\nA\n## More\nB",
-             "Send $HOME", "Do\033 this", std::string(310, 'A'), "## Another heading\nDo this."}) {
+             "Send $HOME", "Do\033 this", std::string(kMaxDeltaPayloadChars + 1, 'A'), "## Another heading\nDo this."}) {
         proposal.correctedText = text;
         EXPECT_FALSE(SkillLearner::stage(turn(store, text), proposal, store, skills).empty()) << text;
     }

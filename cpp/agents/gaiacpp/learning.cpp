@@ -10,9 +10,11 @@
 #include <chrono>
 #include <filesystem>
 #include <iostream>
+#include <regex>
 #include <set>
 
 #include <gaia/security.h>
+#include <gaia/skill_overlay.h>
 
 #include "embedded_skills.h"
 #include "gaia_agent.h"
@@ -285,15 +287,23 @@ std::string unshowable(const std::string& text) {
 
 // Why the new words must not replace the old ones whoever asked, or "".
 std::string unsafeWords(const std::string& oldText, const std::string& newText, bool section = false) {
+    if (section && charCount(newText) > kMaxDeltaPayloadChars)
+        return "the replacement exceeds " + std::to_string(kMaxDeltaPayloadChars) + " characters including its heading";
     for (const std::string* side : {&oldText, &newText}) {
         if (section) {
             // JSON quoting makes newlines and literal backslashes distinguishable on a one-line card.
             std::string visible = *side;
             std::replace(visible.begin(), visible.end(), '\n', ' ');
             if (SkillLearner::onCard(visible) != visible) return "the section contains hidden characters";
-            if (charCount(json(*side).dump()) > SkillLearner::kMaxShownChars)
+            // An existing section can exceed the replacement budget. Bound
+            // what we send for review by the same byte limit as skill context.
+            if (side->size() > SkillLearner::kMaxSkillBytes)
                 return "the section is too long to show in full. Replace a snippet instead";
-            if (!MemoryStore::refusalFor(*side).empty()) return "the section may contain a credential";
+            try {
+                if (!MemoryStore::refusalFor(*side).empty()) return "the section may contain a credential";
+            } catch (const std::regex_error&) {
+                return "credential screening could not complete. Replace a shorter snippet instead";
+            }
             continue;
         }
         const std::string why = unshowable(*side);
@@ -305,6 +315,7 @@ std::string unsafeWords(const std::string& oldText, const std::string& newText, 
             return std::string("it adds '") + symbol + "', which the words it replaces did not have";
         }
     }
+    if (section) return "";  // Both sides were screened above.
     return MemoryStore::refusalFor(newText).empty() ? "" : "it holds what looks like a credential";
 }
 
@@ -352,19 +363,25 @@ std::vector<SkillDelta> activeBeside(MemoryStore& store, const SkillDelta& d, st
 
 // A section card shows exactly the current section and its replacement. Reject an edit if
 // another overlay would affect that replacement or the new markup changes adjacent sections.
-std::string sectionRefusal(MemoryStore& store, const std::string& body, const SkillDelta& d) {
+std::string sectionRefusal(MemoryStore& store, const std::string& body, const SkillDelta& d,
+                           std::string* before = nullptr) {
     const auto active = store.searchDeltas(d.baseName, GaiaAgent::learnedSkillScopes(), SkillDelta::kActive);
     const auto authored = parseSkillSections(body);
     const auto* anchor = findSkillSection(authored, d.anchorSection);
     if (!anchor || anchor->digest() != d.anchorDigest) return "the original section changed";
-    const auto oldText = textOf(d.payload, "old");
     const auto newText = textOf(d.payload, "body");
-    const auto unsafe = unsafeWords(oldText, newText, true);
-    if (!unsafe.empty()) return unsafe;
+    const auto expected = textOf(d.provenance, "previous_section_digest");
     auto sections = parseSkillSections(resolveSkillBody(body, active).body);
     for (auto& section : sections) {
         if (section.slug != d.anchorSection) continue;
-        if (section.text != oldText) return "the section has changed since this correction was proposed";
+        // Older staged suggestions stored the original section in the payload.
+        // New ones reserve the entire payload budget for the replacement.
+        const auto& oldText = section.text;
+        if (expected.empty() ? oldText != textOf(d.payload, "old") : section.digest() != expected)
+            return "the section has changed since this correction was proposed";
+        const auto unsafe = unsafeWords(oldText, newText, true);
+        if (!unsafe.empty()) return unsafe;
+        if (before) *before = oldText;
         if (squeezed(oldText) == squeezed(newText)) return "it changes nothing";
         const auto written = parseSkillSections(newText);
         if (written.size() != 1 || written.front().heading != anchor->heading || written.front().level != anchor->level)
@@ -390,7 +407,8 @@ std::string sectionRefusal(MemoryStore& store, const std::string& body, const Sk
 }
 
 // Why a waiting suggestion can't be applied as its card would show it, or "".
-std::string unapprovable(MemoryStore& store, const SkillLibrary& skills, const SkillDelta& d) {
+std::string unapprovable(MemoryStore& store, const SkillLibrary& skills, const SkillDelta& d,
+                         std::string* before = nullptr) {
     // Only what the user said may become a standing instruction; a row that claims any other origin stays inert.
     if (textOf(d.provenance, "source") != "user_instruction") return "it did not come from the user's own words";
     const bool whole = d.kind == SkillDelta::kReplaceSection && textOf(d.provenance, "operation") == "rewrite";
@@ -405,7 +423,7 @@ std::string unapprovable(MemoryStore& store, const SkillLibrary& skills, const S
     } catch (const std::exception& e) {
         return std::string("its skill can't be read: ") + e.what();
     }
-    if (whole) return sectionRefusal(store, skill.body, d);
+    if (whole) return sectionRefusal(store, skill.body, d, before);
     const std::vector<SkillDelta> beside = activeBeside(store, d, nullptr);
     const std::string fits = besideOthersRefusal(skill.body, beside, d);
     return fits.empty() ? skillDeltaRefusal(skill.body, d, beside) : fits;
@@ -659,13 +677,17 @@ std::string SkillLearner::stage(const LearningItem& item, const LearningProposal
     delta.anchorSection = section->slug;
     delta.anchorDigest = section->digest();
     const char* field = proposal.wholeSection ? "body" : "new";
-    delta.payload = {{"old", replaces}, {field, corrected}};
+    delta.payload = {{field, corrected}};
+    if (!proposal.wholeSection) delta.payload["old"] = replaces;
     // The chat's id, never its text: memory holds the lesson, not the message it came from.
     delta.provenance = {{"source", "user_instruction"},
                         {"via", kVia},
                         {"session", item.sessionId},
                         {"erase_count", item.eraseCount}};
-    if (proposal.wholeSection) delta.provenance["operation"] = "rewrite";
+    if (proposal.wholeSection) {
+        delta.provenance["operation"] = "rewrite";
+        delta.provenance["previous_section_digest"] = sectionDigest(replaces);
+    }
     delta.createdAt = "9999";  // resolves after every change already stored, as the stored row will
 
     const std::string key = supersessionKey(delta);
@@ -718,7 +740,8 @@ std::vector<SkillDelta> SkillLearner::pending(MemoryStore& store) {
 std::string SkillLearner::describe(MemoryStore& store, const SkillLibrary& skills, const std::string& id) {
     const std::optional<SkillDelta> d = waiting(store, id);
     if (!d) return "";
-    const std::string why = unapprovable(store, skills, *d);
+    std::string before;
+    const std::string why = unapprovable(store, skills, *d, &before);
     if (!why.empty()) {
         return "This suggestion for the '" + onCard(d->baseName) + "' skill can't be applied: " + why +
                ". Allowing it changes nothing.";
@@ -727,7 +750,7 @@ std::string SkillLearner::describe(MemoryStore& store, const SkillLibrary& skill
     activeBeside(store, *d, &revised);
     if (d->kind == SkillDelta::kReplaceSection) {
         return "Replace the entire '" + onCard(d->anchorSection) + "' section of '" + onCard(d->baseName) +
-               "' from " + json(textOf(d->payload, "old")).dump() + " to " + json(textOf(d->payload, "body")).dump() +
+               "' from " + json(before).dump() + " to " + json(textOf(d->payload, "body")).dump() +
                "? The skill file stays unchanged. You can undo this.";
     }
     return "Change the '" + onCard(d->baseName) + "' skill, section '" + onCard(d->anchorSection) + "': replace \"" +

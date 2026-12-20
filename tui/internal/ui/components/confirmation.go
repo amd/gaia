@@ -517,6 +517,7 @@ type ConfirmationDecidedMsg struct {
 // EXACT_SUMMARY_TOOLS in PermissionPrompt.tsx. The flagship runs them from its
 // send-email skill, so they arrive namespaced.
 var wholeTextActions = map[string]bool{
+	"review_skill_suggestion":     true,
 	"send_now":                    true,
 	"send_draft":                  true,
 	"reply_to_message":            true,

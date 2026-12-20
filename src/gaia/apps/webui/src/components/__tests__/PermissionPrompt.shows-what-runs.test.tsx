@@ -49,6 +49,12 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
+it('shows both complete sections from the native skill review', () => {
+    const summary = 'Replace ' + 'old instruction '.repeat(200) + 'with ' + 'new instruction '.repeat(100) + 'last step?';
+    show({ tool: 'review_skill_suggestion', toolArgs: { id: 'delta', _exact_text: 'partial' }, summary });
+    expect(screen.getByTestId('perm-exact-text').textContent).toBe(summary);
+});
+
 describe('a permission card shows what will run', () => {
     it('identifies the entire document sent to the chat model', () => {
         const card = show({

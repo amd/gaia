@@ -68,7 +68,7 @@ public:
     static constexpr size_t kMaxSkillBytes = 16000;
     static constexpr size_t kMaxPending = 20;
     static constexpr int kMaxFailures = 2;
-    /// The most text one side of a suggestion may hold: the approval card shows all of it.
+    /// Single-line snippet limit. Section rewrites use the skill overlay payload limit.
     static constexpr size_t kMaxShownChars = 300;
 
     /// Whether GAIA_LEARNING turns learning on ("1", "true", "yes", "on").
