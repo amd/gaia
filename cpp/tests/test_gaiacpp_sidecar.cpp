@@ -7212,6 +7212,41 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupSpokenSlackNavigationBindsOnlySingleTab) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "spoken-slack"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int n = 0;
+    for (const auto& [prompt, label] : std::vector<std::pair<std::string, std::string>>{
+            {"In Slack, click files with the mouse and tell me when it's selected.", "Files"},
+            {"Click Home in Slack with the mouse.", "Home"},
+            {"Switch to direct messages in Slack", "DMs"},
+            {"Go to Activity in Slack", "Activity"},
+            {"In Slack, don't click Home.", ""},
+            {"In Slack, click Files and download a file", ""},
+            {"Select files in Slack", ""}}) {
+        mock().pushResponse(answerReply("I could not verify that."));
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("spoken-slack-" + std::to_string(++n), prompt, opts));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (label.empty()) {
+            for (const auto& tool : tools) {
+                const auto& fn = tool.at("function");
+                if (fn.at("name") != "pc_app") continue;
+                const auto& props = fn.at("parameters").at("properties");
+                if (props.contains("app")) EXPECT_FALSE(props.at("app").contains("enum")) << prompt;
+            }
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << prompt;
+        const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("query").at("enum"), json::array({label})) << prompt;
+        EXPECT_EQ(props.at("app").at("enum"), json::array({"Slack"}));
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+        EXPECT_FALSE(props.contains("control"));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupSpokenSettingsNavigationRetainsOnlyTheNamedSection) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "spoken-nav"}, {"model", "Qwen4-35B-A3B-GGUF"}};

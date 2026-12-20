@@ -632,6 +632,53 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, NamedTabRequiresUniqueLiveOwnerAndSelectionReceipt) {
+    const std::string ref = "Files [abcdef123456]";
+    const json row = {{"address", ref}, {"name", "Files"}, {"actions", {"select", "click"}},
+        {"properties", {{"app", "slack"}, {"role", "tab"}, {"enabled", true}, {"selected", false}}}};
+    const json valid = {{"app", "app:slack"}, {"total", 1}, {"results", json::array({row})}};
+    const json clicked = {{"action", "click"}, {"address", ref}, {"confirmed", true}, {"now", "selected"}};
+    auto run = [&](json page, json receipt, int count) {
+        int calls = 0;
+        auto result = clickNamedTab("Slack", "Files", [&](const json& step) {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("operation"), "controls");
+                EXPECT_EQ(step.at("query"), "Files");
+                return page;
+            }
+            EXPECT_EQ(step.at("operation"), "click");
+            EXPECT_EQ(step.at("app"), "app:slack");
+            EXPECT_EQ(step.at("control"), ref);
+            return receipt;
+        });
+        EXPECT_EQ(count, calls);
+        return result;
+    };
+    EXPECT_EQ(run(valid, clicked, 2), clicked);
+    auto p = valid;
+    p["total"] = 2;
+    EXPECT_TRUE(run(p, clicked, 1).contains("error"));
+    p["results"].push_back(row);
+    EXPECT_TRUE(run(p, clicked, 1).contains("error"));
+    p["results"][1]["properties"]["role"] = "button";
+    EXPECT_EQ(run(p, clicked, 2), clicked);
+    p["results"][0]["properties"]["selected"] = true;
+    EXPECT_EQ(run(p, clicked, 1).at("already_selected"), true);
+    for (auto key : {"app", "enabled", "selected", "role"}) {
+        p = valid;
+        p["results"][0]["properties"].erase(key);
+        EXPECT_TRUE(run(p, clicked, 1).contains("error"));
+    }
+    p = valid;
+    p["results"][0]["address"] = "Home [abcdef123456]";
+    EXPECT_TRUE(run(p, clicked, 1).contains("error"));
+    for (auto key : {"confirmed", "address", "now", "action"}) {
+        auto receipt = clicked;
+        receipt.erase(key);
+        EXPECT_EQ(run(valid, receipt, 2).at("unconfirmed_change"), true);
+    }
+}
+
 TEST(ComputerUseAgentTest, SettingsSelectionUsesOneFreshVerifiedImageReference) {
     const std::string ref = "Apps [abcdef123456]";
     const json row = {{"address", ref}, {"name", "Apps"}, {"actions", {"click"}},

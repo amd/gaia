@@ -407,6 +407,42 @@ std::string issuedClickReference(const json& page, const std::string& app, const
     return match;
 }
 
+json clickNamedTab(const std::string& app, const std::string& tab,
+                   const std::function<json(const json&)>& dispatch) {
+    const json missing = {{"status", "error"}, {"error", "No unique enabled tab."}};
+    auto page = dispatch({{"operation", "controls"}, {"app", app}, {"query", tab}});
+    if (page.contains("error")) return page;
+    const auto owner = detail::lowerAscii(app);
+    if (!page.is_object() || page["app"] != "app:" + owner || !page["results"].is_array() ||
+        page["total"] != page["results"].size() || (page.contains("more") && page["more"] != false)) return missing;
+    static const std::regex suffix(R"( \[[0-9a-f]{12}\])");
+    std::string ref;
+    bool selected = false;
+    for (auto& row : page["results"]) {
+        if (!row.is_object() || !row["name"].is_string() || !row["properties"].is_object()) return missing;
+        const auto name = row["name"].get<std::string>();
+        auto& props = row["properties"];
+        if (detail::lowerAscii(name) != detail::lowerAscii(tab) || props["role"] != "tab") continue;
+        if (!ref.empty() || props["app"] != owner || props["enabled"] != true ||
+            !props["selected"].is_boolean() || !row["address"].is_string()) return missing;
+        ref = row["address"].get<std::string>();
+        if (ref.find(name) != 0 || !std::regex_match(ref.substr(name.size()), suffix)) return missing;
+        selected = props["selected"];
+        const auto& actions = row["actions"];
+        if (!selected && (!actions.is_array() || std::find(actions.begin(), actions.end(), "click") == actions.end()))
+            return missing;
+    }
+    if (ref.empty()) return missing;
+    if (selected) return {{"action", "controls"}, {"confirmed", true}, {"already_selected", true},
+                          {"now", "selected"}, {"address", ref}};
+    auto result = dispatch({{"operation", "click"}, {"app", page["app"]}, {"control", ref}});
+    if (result.contains("error")) return result;
+    if (!result.is_object() || result.contains("unconfirmed_change") || result["action"] != "click" ||
+        result["address"] != ref || result["confirmed"] != true || result["now"] != "selected")
+        return {{"status", "error"}, {"unconfirmed_change", true}, {"error", "Tab selection was not verified."}};
+    return result;
+}
+
 json clickSettingsSection(const std::string& label, const std::function<json(const json&)>& dispatch) {
     const auto page = dispatch({{"operation", "controls"}, {"app", "Settings"}, {"query", "visual label " + label}});
     if (page.contains("error")) return page;

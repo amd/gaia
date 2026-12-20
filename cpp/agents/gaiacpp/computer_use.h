@@ -82,6 +82,8 @@ bool desktopSettingsRequest(const std::string& request);
 bool settingsAppRequest(const std::string& request);
 
 /// One reversible selection. The worker still revalidates the screenshot at the pointer.
+json clickNamedTab(const std::string& app, const std::string& tab,
+                   const std::function<json(const json&)>& dispatch);
 json clickSettingsSection(const std::string& label, const std::function<json(const json&)>& dispatch);
 
 /// Whether this control reference was issued on a specific app's result page.

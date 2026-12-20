@@ -299,6 +299,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent };
     }
     const op = desktopOperation(last.detail);
+    if (slackTab(last.detail))
+        return { label: last.active ? t('activity.desktopClickingIn', { app: 'Slack' }) : toolRowText(last, t), urgent };
     if (op === '_click' && desktopAppName(last.detail ?? '') === 'Settings') {
         const query = desktopArgs(last.detail).query;
         if (typeof query === 'string' && query.startsWith('visual label '))
@@ -556,6 +558,12 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
 }
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
+function slackTab(detail?: string): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'click' && knownApp(args.app) === 'Slack' && !args.control
+        && typeof args.query === 'string' && /^(home|files|activity|dms)$/i.test(args.query);
+}
+
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
     const failure = tabOrderFailure(step, t) ?? desktopConnectorFailure(step, t);
     if (failure) return failure;
@@ -566,6 +574,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         // A single completed tool row bypasses the grouped summary.
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
+            if (slackTab(step.detail) && step.desktopObservation !== 'unconfirmed')
+                return t('activity.desktopChecked', { app: 'Slack' });
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {
                 const args = desktopArgs(step.detail);
@@ -1065,6 +1075,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') === 'Settings' && typeof desktopArgs(rows[0].detail).query === 'string')
+        return toolRowText(rows[0], t);
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && slackTab(rows[0].detail))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;

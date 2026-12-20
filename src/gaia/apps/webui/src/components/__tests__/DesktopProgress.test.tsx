@@ -70,6 +70,14 @@ it('summarizes a single read by app without repeating the private query', () => 
         .toBe('Inspected controls');
 });
 
+it('describes a Slack tab check without assuming it needed a click', () => {
+    const row = { ...reads[0], detail: JSON.stringify({ operation: 'click', app: 'Slack', query: 'Files' }) };
+    expect(transcriptSummary([row])).toBe('Checked Slack');
+    expect(desktopProgress([row], false)?.label).toBe('Checked Slack');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Slack');
+    expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
+});
+
 it('shows the verified region for a combined Settings lookup and click', () => {
     const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
         operation: 'click', app: 'Settings', query: 'visual label Accessibility',
