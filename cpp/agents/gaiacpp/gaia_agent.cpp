@@ -3156,8 +3156,8 @@ std::string GaiaAgent::completedToolAnswer() const {
             result.value("app", "") == "app:calculatorapp" && result.contains("display") &&
             result.at("display").is_string() && result.value("expression", "") == last.args.value("value", "") &&
             validCalculatorPlan(last.args.value("value", "")))
-            return "Calculator shows **" + result.at("display").get<std::string>() + "** for `" +
-                   last.args.value("value", "") + "`.";
+            return calculatorMoneyAnswer(last.args.at("value").get<std::string>(),
+                                         result.at("display").get<std::string>());
         if (result.is_object() && result.value("confirmed", false) &&
             result.value("app", "") == "app:calculatorapp" && result.contains("display") &&
             result.at("display").is_string() && result.value("expression", "") == (resumeRequest(turnRequest()) ?

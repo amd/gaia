@@ -672,6 +672,12 @@ TEST(ComputerUseAgentTest, CalculatorMoneyPlansPreserveAmountsAndPrecedence) {
         EXPECT_FALSE(validCalculatorPlan(text)) << text;
 }
 
+TEST(ComputerUseAgentTest, CalculatorMoneyAnswersPreserveObservedPrecision) {
+    EXPECT_EQ(calculatorMoneyAnswer("148*1.2/4", "44.4"), "**$44.40**\n\n148 × 1.2 ÷ 4 = 44.4");
+    EXPECT_EQ(calculatorMoneyAnswer("96*0.75", "72"), "**$72.00**\n\n96 × 0.75 = 72");
+    EXPECT_EQ(calculatorMoneyAnswer("1/8", "0.125"), "**$0.125**\n\n1 ÷ 8 = 0.125");
+}
+
 TEST(ComputerUseAgentTest, CalculatorChecksTheIntermediateAndFinalEquations) {
     for (const std::string mode : {"ok", "wrong digit", "wrong subtotal", "other window", "missing"}) {
         const std::vector<std::string> labels{"One","Four","Eight","Multiply by","One",

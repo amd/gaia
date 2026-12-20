@@ -88,6 +88,23 @@ bool validCalculatorPlan(const std::string& expression) {
         (add == std::string::npos || expression.find_first_of("*/", add) == std::string::npos);
 }
 
+std::string calculatorMoneyAnswer(const std::string& expression, const std::string& display) {
+    // Keep sub-cent results exact. Rounding each share can change the total.
+    std::string amount = display;
+    const auto point = amount.find('.');
+    if (point == std::string::npos) amount += ".00";
+    else if (point + 2 == amount.size()) amount += "0";
+    std::string equation;
+    for (const char c : expression) {
+        if (c == '*') equation += " × ";
+        else if (c == '/') equation += " ÷ ";
+        else if (c == '+') equation += " + ";
+        else if (c == '-') equation += " − ";
+        else equation += c;
+    }
+    return "**$" + amount + "**\n\n" + equation + " = " + display;
+}
+
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
                             const std::function<json(const json&)>& dispatch,
                             const json& priorClicks) {

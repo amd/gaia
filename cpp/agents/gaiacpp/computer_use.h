@@ -32,6 +32,7 @@ std::string calculatorExpression(const std::string& request);
 // A money question has a literal starting amount but needs the model to plan the operations.
 std::string calculatorAmount(const std::string& request);
 bool validCalculatorPlan(const std::string& expression);
+std::string calculatorMoneyAnswer(const std::string& expression, const std::string& display);
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
                             const std::function<json(const json&)>& dispatch,
                             const json& priorClicks = nullptr);
