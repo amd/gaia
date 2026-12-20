@@ -70,6 +70,8 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
     const search = step.desktopObservation === 'search' || /"flight_search"\s*:/.test(result)
         || /^Result with keys: (?:\w+, )*flight_search(?:, |$)/.test(result);
     if (args.operation === 'controls') {
+        if (typeof args.query === 'string' && /^Cheapest(?: tab)?$/i.test(args.query))
+            return 'activity.flightCheck';
         // Saved calls often retain only "Found N result(s)". Recognize the
         // same managed-grid lookups in the dock and the restored transcript.
         if (!search && typeof args.query === 'string' && (
@@ -88,6 +90,9 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
             return step.active ? 'activity.flightArrows' : 'activity.flightCheck';
         if (args.query === 'Date grid' || args.query === 'flight_search' || search) return 'activity.flightCheck';
     }
+    if (args.operation === 'select' && typeof args.control === 'string'
+        && /^Cheapest (?:\(loading\)|from [\d,]+ US dollars(?: Learn more about ranking)?) \[[0-9a-f]{12}\]$/.test(args.control))
+        return 'activity.flightCheck';
     if (args.operation !== 'click' || typeof args.control !== 'string') return;
     const control = args.control.replace(/ \[[0-9a-f]{12}\]$/, '');
     // Active scrolls can start a new group after narration. They move the

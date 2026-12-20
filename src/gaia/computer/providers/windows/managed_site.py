@@ -123,15 +123,17 @@ class ManagedSite:
             raise ComputerError("Windows could not dismiss the previous flight search.")
         return True
 
-    def refresh(self, controls, flight):
+    def refresh(self, controls, flight, *, verified_dates=()):
         """Reload the current itinerary once and verify a new Chrome document."""
         win, hwnd = controls.win, self.hwnd
         check = controls.input_guard.begin()
+        failed_url = None
 
         def owned():
             return self.owns(hwnd, win.pid(hwnd)) and controls.managed_site is self
 
         def snapshot(ui, *, before_reload=False):
+            nonlocal failed_url
             root = ui.document_root(hwnd)
             if not root:
                 return (), None
@@ -170,7 +172,33 @@ class ManagedSite:
                 == self.url
             )
             dates = (search or {}).get("dates_iso") or ()
-            if masked:
+            # An errored document can lose the year-bearing tracking control.
+            # Only a matching dated search can justify a requested F5.
+            failed_trip = (
+                before_reload
+                and search
+                and not dates
+                and search.get("results_status") == "error"
+                and flight.dates
+                and self.url == flight.url
+                and flight.matches_route(search)
+                and _matches_day_fields(search, flight.dates)
+                and not any(i.name.startswith("Track prices from ") for i, _ in rows)
+            )
+            if failed_trip:
+                url = root.GetCurrentPropertyValue(ui.U.UIA_ValueValuePropertyId)
+                failed_trip = isinstance(url, str) and urlsplit(url)[:3] == (
+                    "https",
+                    "www.google.com",
+                    "/travel/flights/search",
+                )
+                if (
+                    failed_trip
+                    and verified_dates == flight.dates
+                    and urlsplit(url).query
+                ):
+                    failed_url = url
+            if masked or failed_trip:
                 dates = flight.dates
             applied = tuple(_short_date(date.fromisoformat(d)) for d in dates)
             selected = [
@@ -185,10 +213,41 @@ class ManagedSite:
             if date_picker(rows) or any(pair != applied for pair in selected):
                 raise Refused("Close the date selection before refreshing.")
             if before_reload:
+                if failed_trip and not selected:
+                    return identity, list(flight.dates)
                 if masked and selected == [applied]:
                     return identity, list(flight.dates)
                 return identity, (
                     search.get("dates_iso") if flight.matches_route(search) else None
+                )
+            # Cheapest can omit the tracking control even after cards settle.
+            # Carry only the previously verified year across this exact reload.
+            # Never carry over a price or override a conflicting year.
+            if (
+                failed_url
+                and not dates
+                and not selected
+                and flight.matches_route(search)
+                and search.get("results_status") == "loaded"
+                and search.get("lowest_listed_round_trip_usd")
+                # The selected tab can repaint before the old Best cards go.
+                and search.get("cheapest_matches_listing") is True
+                and _matches_day_fields(search, flight.dates)
+                and root.GetCurrentPropertyValue(ui.U.UIA_ValueValuePropertyId)
+                == failed_url
+                and not any(i.name.startswith("Track prices from ") for i, _ in rows)
+                and any(
+                    i.role == "tab"
+                    and i.name.startswith("Cheapest from ")
+                    and state.get("selected") is True
+                    for i, state in rows
+                )
+            ):
+                search = dict(
+                    search,
+                    dates_iso=list(flight.dates),
+                    date_source="Previously verified year. Same search, both weekday and date fields rechecked.",
+                    note="Cheapest is selected and the listed fare matches its label. Best and Cheapest may show different flights.",
                 )
             return identity, search
 
@@ -782,6 +841,13 @@ def flight_search(rows):
     return route
 
 
+def _matches_day_fields(search, dates):
+    for key, day in zip(("departure", "return"), map(date.fromisoformat, dates)):
+        if search.get(key) != f"{_WEEKDAYS[day.weekday()]}, {_short_date(day)}":
+            return False
+    return True
+
+
 def day_step_effect(step, search):
     """A failed refresh may remove the year-bearing tracking control."""
     if step.matches(search):
@@ -798,9 +864,8 @@ def day_step_effect(step, search):
         or (search.get("from"), search.get("to")) != step.route
     ):
         return None
-    for key, day in zip(("departure", "return"), map(date.fromisoformat, step.after)):
-        if search.get(key) != f"{_WEEKDAYS[day.weekday()]}, {_short_date(day)}":
-            return None
+    if not _matches_day_fields(search, step.after):
+        return None
     # These dates come from the verified starting pair and one day step.
     # Keep them separate from dates independently read from the results.
     return {

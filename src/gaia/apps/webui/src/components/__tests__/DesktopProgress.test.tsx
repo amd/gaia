@@ -45,6 +45,12 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         detail: 'app: app:managedchrome\ncontrol: ' + control + ' [0123456789ab]\noperation: click' });
     const preview = click('$58, cheapest price, Jan 24 to Jan 28');
     expect(stepsSummary([lookup('Scroll')])).toBe('Checked the date grid');
+    for (const label of ['Cheapest (loading)', 'Cheapest from 100 US dollars Learn more about ranking']) {
+        const select = { ...click(label), detail: click(label).detail.replace('operation: click', 'operation: select') };
+        expect(desktopProgress([{ ...select, active: true }], false)?.label).toBe('Checking flights');
+        expect(stepsSummary([lookup('Cheapest'), select, lookup('Cheapest')])).toBe('Checked flights');
+        expect(stepsSummary([lookup('Cheapest'), { ...select, success: false }])).not.toBe('Checked flights');
+    }
     expect(stepsSummary([{ ...lookup('Scroll'), detail: 'operation: controls\nquery: Scroll',
         desktopObservation: 'pending' }])).toBe('Calendar prices still loading');
     for (const direction of ['right', 'left', 'up', 'down']) {

@@ -6958,6 +6958,14 @@ TEST_F(GaiacppSidecar, DesktopLookupInfersChromeOnlyForSupportedFlightSearches) 
     check(ask + " Use the browser pane.", false);
     check(ask + " Save it to a file.", false);
     check("How do I find cheap fares from Seattle to Vegas on Google Flights?", false);
+    const std::string quote = "Find a round trip on Google Flights in Chrome from Boston to Miami. "
+                              "Check what the Cheapest tab says.";
+    for (const auto& extra : {"", " Open it.", " Compare nearby dates.", " Switch to the Cheapest tab.",
+                              " Move the departure one day later.", " Then click the first flight."}) {
+        check(quote + extra, true);
+        EXPECT_EQ(modelRequests().back().dump().find("This turn is a lookup.") != std::string::npos,
+                  std::string(extra).empty()) << extra;
+    }
     json history = {{"session_id", "flight-continuation"}, {"model", "Qwen4-35B-A3B-GGUF"}, {"turns_complete", true}};
     history["turns"] = json::array({
         json::array({{{"role","user"},{"content",ask}}, {{"role","assistant"},{"content","The grid is open."}}}),

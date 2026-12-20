@@ -680,6 +680,14 @@ bool observeDesktopControls(const std::string& request) {
         R"(\b(click|press|select|activate|toggle|change|set|switch|type|fill|enter|choose|start|turn on|turn off|open it|open the menu)\b)");
     // "Click Reload. Don't select a flight" still asks for a click.
     const auto positive = std::regex_replace(text, noAction, " ");
+    // Reading the tab's caption doesn't require navigating away from the
+    // listing. Leave date changes, comparisons and explicit tab actions alone.
+    if (asksForCheapestTab(text) && text.find("google flights") != std::string::npos) {
+        static const std::regex caption(R"(\bwhat (?:does )?(?:the )?cheapest tab (?:says?|shows?|reads?|advertises?)\b)");
+        static const std::regex navigate(R"(\b(open|switch|go to|visit|navigate|choose|compare|grid|calendar|flexible|later|earlier|shift|refresh|reload|scroll|close|verify|confirm|apply|then|if)\b)");
+        if (std::regex_search(text, caption) && !std::regex_search(positive, change) &&
+            !std::regex_search(positive, navigate)) return true;
+    }
     // Moving the date window is distinct from selecting an itinerary.
     static const std::regex gridMove(R"(\b(move|shift|scroll) (the )?((departure|return) dates|date grid|grid)\b)");
     static const std::regex noMove(R"(\b(do not|don't|without|never|dont) +(click|press|move|shift|scroll|change)\w*\b)");
@@ -1001,8 +1009,11 @@ void GaiaAgent::registerTools() {
                 params.erase("_compare_nights");
                 params.erase("_keep_cheaper");
                 params.erase("_check_cheapest");
-                if (args.value("app", "") == "app:managedchrome") {
-                    if (asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
+                const bool managed = args.value("app", "") == "app:managedchrome";
+                const bool flightOpen = args.at("operation") == "open" &&
+                    detail::lowerAscii(args.value("query", "")) == "google flights";
+                if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
+                if (managed) {
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))
                         params["_keep_cheaper"] = true;
                     const auto lengths = comparedStayNights(turnRequest());

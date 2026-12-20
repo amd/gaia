@@ -222,6 +222,117 @@ def test_refresh_stalled_grid_requires_exact_document_and_selection(monkeypatch,
         assert ui.walk.call_args_list[1].kwargs["include_groups"] is False
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "ok",
+        "foreign",
+        "wrong_path",
+        "undated",
+        "wrong_route",
+        "wrong_day",
+        "missing_return",
+        "changed_after",
+        "missing_year_after",
+        "tab_ok",
+        "tab_no_prior",
+        "tab_old_cards",
+        "tab_other_url",
+        "tab_other_day",
+        "tab_conflict",
+        "tab_unselected",
+    ],
+)
+def test_refresh_failed_dated_search_requires_matching_fields_and_new_evidence(
+    monkeypatch, case
+):
+    from unittest.mock import Mock
+    from gaia.computer.providers.windows import managed_site
+
+    request = "SEA to LAS"
+    if case != "undated":
+        request += " 2027-01-23 2027-01-28"
+    flight = managed_site.flight_request(request)
+    site = ManagedSite(flight.url)
+    site.hwnd = 23
+    site.process = Mock(pid=83)
+    site.process.poll.return_value = None
+    controls = Mock(managed_site=site)
+    controls.win.pid.return_value = 83
+    controls.win.elevated.return_value = False
+    controls.win.foreground.return_value = 23
+    ui = Mock()
+    root = ui.document_root.return_value
+    root.GetRuntimeId.side_effect = [(1,), (2,)]
+    root.GetCurrentPropertyValue.return_value = {
+        "foreign": "https://example.org/travel/flights/search",
+        "wrong_path": "https://www.google.com/search",
+    }.get(case, "https://www.google.com/travel/flights/search?q=trip")
+    ui.walk.return_value = []
+    controls._com.side_effect = lambda fn, **kwargs: fn(ui)
+    before = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Portland PDX" if case == "wrong_route" else "Las Vegas LAS",
+        "departure": "Sun, Jan 24" if case == "wrong_day" else "Sat, Jan 23",
+        "return": None if case == "missing_return" else "Thu, Jan 28",
+        "results_status": "error",
+    }
+    after = dict(before, results_status="loaded", dates_iso=list(flight.dates))
+    if case == "changed_after":
+        after["dates_iso"][0] = "2027-01-24"
+    if case == "missing_year_after":
+        after.pop("dates_iso")
+    prior = ()
+    if case.startswith("tab_"):
+        after.pop("dates_iso")
+        after["lowest_listed_round_trip_usd"] = 100
+        after["cheapest_matches_listing"] = case != "tab_old_cards"
+        if case != "tab_no_prior":
+            prior = flight.dates
+        tab = SimpleNamespace(
+            role="tab", name="Cheapest from 100 US dollars", is_password=False
+        )
+        rows = [(tab, {"selected": case != "tab_unselected"}, None)]
+        if case == "tab_conflict":
+            rows.append(
+                (
+                    SimpleNamespace(
+                        role="button",
+                        name="Track prices from Seattle to Las Vegas departing 2032-01-23 and returning 2032-01-28",
+                        is_password=False,
+                    ),
+                    {},
+                    None,
+                )
+            )
+        ui.walk.side_effect = [[], rows]
+        if case == "tab_other_day":
+            after["return"] = "Fri, Jan 29"
+        if case == "tab_other_url":
+            url = root.GetCurrentPropertyValue.return_value
+            root.GetCurrentPropertyValue.side_effect = [url, url + "2"]
+    monkeypatch.setattr(
+        managed_site, "flight_search", Mock(side_effect=[before, after])
+    )
+    clock = Mock()
+    clock.monotonic.side_effect = [0, 0, 0, 8]
+    monkeypatch.setattr(managed_site, "time", clock)
+    if case == "ok":
+        assert site.refresh(controls, flight)["flight_search"] == after
+    elif case == "tab_ok":
+        result = site.refresh(controls, flight, verified_dates=prior)["flight_search"]
+        assert result["dates_iso"] == list(flight.dates)
+        assert result["lowest_listed_round_trip_usd"] == 100
+        assert "Previously verified" in result["date_source"]
+    else:
+        with pytest.raises(Refused):
+            site.refresh(controls, flight, verified_dates=prior)
+    assert controls.win.reload_flights.call_count == int(
+        case.startswith("tab_") or case in {"ok", "changed_after", "missing_year_after"}
+    )
+
+
 def test_refresh_sends_only_f5_when_focused_without_modifiers():
     import ctypes
     from ctypes import wintypes

@@ -116,15 +116,17 @@ class AppSession:
                     "Chrome opened but Windows could not bring it to the front."
                 )
 
-    def _offer_button(self, result, approval, label, page=None, *, expected_price=None):
-        """Attach fresh controls. Only the model can request a click."""
+    def _attach_flight_observation(
+        self, result, approval, label, page=None, *, expected_price=None
+    ):
+        """Attach a fresh listing or controls. Only the model can request a click."""
         search = result.get("flight_search")
         if page is None:
             try:
                 page = self.dispatch(
                     dict(operation="controls", app="app:managedchrome", query=label),
                     approval,
-                    fresh_window=label in {"Date grid", "arrow"},
+                    fresh_window=label in {"Date grid", "arrow", "flight_search"},
                 )
             except Cancelled:
                 raise
@@ -151,6 +153,18 @@ class AppSession:
             result["observation_error"] = (
                 "The fare changed. Recheck both listings before choosing."
             )
+            return
+        if label == "flight_search":
+            result["flight_search"] = current
+            if current.get("cheapest_pending"):
+                result["note"] = page.get("note", "Cheapest is still loading.")
+            elif current.get("cheapest_tab_from_usd") or current.get(
+                "cheapest_matches_listing"
+            ):
+                result["note"] = (
+                    "Listing and Cheapest label checked. For a price question, "
+                    "answer now. Opening the tab is a separate action."
+                )
             return
         if label == "arrow":
             # A new search exposes all available directions together. Keep
@@ -270,7 +284,9 @@ class AppSession:
                 direction = "previous" if changes[index] < 0 else "next"
                 label = f"{axis} {direction} day arrow"
                 if approval is not None:
-                    self._offer_button(result, approval, label, expected_price=second)
+                    self._attach_flight_observation(
+                        result, approval, label, expected_price=second
+                    )
                 if result.get("observation_error"):
                     result.pop("compared_listings", None)
                     result["note"] = (
@@ -322,7 +338,7 @@ class AppSession:
             if self.site and not os.getenv("GAIA_MANAGED_SITE_URL"):
                 self.site.url = self.flight.url
             if continuing and search.get("nights") == intermediate:
-                self._offer_button(result, approval, next_arrow)
+                self._attach_flight_observation(result, approval, next_arrow)
             elif self.check_cheapest and search.get("cheapest_pending"):
                 # In-place date changes bypass the fresh-window read below.
                 # Reobserve only the same trip, without issuing another click.
@@ -413,7 +429,7 @@ class AppSession:
                 "If another date must change, query arrow again first. Otherwise report now."
             )
             if continuing and fresh.get("nights") == intermediate:
-                self._offer_button(result, approval, next_arrow, page)
+                self._attach_flight_observation(result, approval, next_arrow, page)
 
             try:
                 previous.retire_failed(self.controls, search, check)
@@ -452,7 +468,7 @@ class AppSession:
                 raise
             self.listed.pop(control)
             result = {"confirmed": False, "address": control}
-            self._offer_button(result, approval, "arrow")
+            self._attach_flight_observation(result, approval, "arrow")
             search = result.get("flight_search")
             if (
                 not result.get("results")
@@ -492,8 +508,13 @@ class AppSession:
                 )
         grid = request.get("_grid_view")
         arrows = request.get("_day_arrows") and request.get("operation") == "open"
+        quote = (
+            request.get("_check_cheapest")
+            and request.get("operation") == "open"
+            and not self.grid_retry
+        )
         if (
-            (grid or arrows)
+            (grid or arrows or quote)
             and request.get("operation") in {"open", "refresh"}
             and result.get("app") == "app:managedchrome"
             and result.get("confirmed")
@@ -503,7 +524,8 @@ class AppSession:
         ):
             # Keep the journal's confirmation separate from the optional read.
             result = dict(result)
-            self._offer_button(result, approval, "Date grid" if grid else "arrow")
+            label = "Date grid" if grid else "arrow" if arrows else "flight_search"
+            self._attach_flight_observation(result, approval, label)
         nights = request.get("_stay_nights")
         if request.get("_compare_nights") and result.get("calendar"):
             from gaia.computer.providers.windows.managed_site import compared_stay_grid
@@ -565,6 +587,7 @@ class AppSession:
                     self.grid_retry = (
                         bool(self.pending_shifts) and flight.dates == self.initial_dates
                     )
+                    self.initial_dates = ()
                     self.pending_shifts.clear()
                     self.flight = flight
                     self.verify_dates = True
@@ -709,7 +732,11 @@ class AppSession:
                 self.listed = {k: v for k, v in self.listed.items() if v[1] != owner}
                 entry = Entry("act", address, op, None, None, False, restorable=False)
                 try:
-                    result = self.site.refresh(self.controls, self.flight)
+                    result = self.site.refresh(
+                        self.controls, self.flight, verified_dates=self.initial_dates
+                    )
+                    if self.flight.matches(result.get("flight_search")):
+                        self.verify_dates = False
                     entry.confirmed = True
                     entry.new = result
                     self.grid_pending = False
@@ -994,6 +1021,24 @@ class AppSession:
                     managed
                     and self.check_cheapest
                     and not offset
+                    and not page.get("more")
+                    and query.casefold() in {"cheapest", "cheapest tab"}
+                    and page.get("flight_search", {}).get("results_status") == "loaded"
+                ):
+                    # "The cheapest time to book" is a separate page hint.
+                    # Keep it out of the tab label and the resulting answer.
+                    tabs = [
+                        r
+                        for r in page["results"]
+                        if r.get("name", "").startswith("Cheapest from ")
+                        and "select" in r.get("actions", [])
+                    ]
+                    if tabs:
+                        page.update(results=tabs, total=len(tabs))
+                if (
+                    managed
+                    and self.check_cheapest
+                    and not offset
                     and query.casefold()
                     in {"cheapest", "cheapest tab", "flight_search"}
                     and page.get("flight_search", {}).get("cheapest_pending")
@@ -1001,9 +1046,9 @@ class AppSession:
                     # This single call already sampled the tab several times.
                     # Don't make the agent alternate between equivalent reads.
                     page["note"] = (
-                        "Cheapest is still loading after repeated checks. Do not "
-                        "poll again for these dates. Report the listed fare and "
-                        "no tab price. Continue only for other requested dates."
+                        "Cheapest is still loading after repeated checks. The "
+                        "listed fare is the only verified price for these dates. "
+                        "The price check is complete."
                     )
                 tier = gate.tier(owner)
                 if tier == TIER_VIEW:
@@ -1152,7 +1197,7 @@ class AppSession:
                 self.grid_pending = False
                 observed = bool(result.get("flight_search"))
                 if not observed:
-                    self._offer_button(result, approval, "arrow")
+                    self._attach_flight_observation(result, approval, "arrow")
                 search = result.get("flight_search")
                 if (
                     self.flight.matches(search)
@@ -1161,7 +1206,7 @@ class AppSession:
                     and search.get("dates_iso")
                 ):
                     if observed:
-                        self._offer_button(result, approval, "arrow")
+                        self._attach_flight_observation(result, approval, "arrow")
                     result["note"] = (
                         "Grid closed. Only for a requested comparison, use the matching "
                         "arrow directly (previous for earlier, next for later). Query arrow "

@@ -270,6 +270,73 @@ def test_grid_view_offers_one_verified_button_without_clicking(op, state):
 
 
 @pytest.mark.parametrize(
+    "case",
+    [
+        "lower",
+        "equal",
+        "pending",
+        "changed",
+        "wrong_route",
+        "error",
+        "reused",
+        "undated",
+        "retry",
+    ],
+)
+def test_dated_open_attaches_only_verified_fares_without_switching_tabs(case):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows.managed_site import flight_request
+
+    session = AppSession(Mock())
+    route = "SEA to LAS"
+    if case != "undated":
+        route += " 2027-01-23 2027-01-28"
+    session.flight = flight_request(route)
+    session.grid_retry = case == "retry"
+    search = {
+        "trip": "Round trip",
+        "from": "Seattle SEA",
+        "to": "Miami MIA" if case == "wrong_route" else "Las Vegas LAS",
+        "dates_iso": (
+            ["2027-01-24", "2027-01-28"]
+            if case == "changed"
+            else list(session.flight.dates)
+        ),
+        "results_status": "error" if case == "error" else "loaded",
+        "lowest_listed_round_trip_usd": 111,
+    }
+    if case == "pending":
+        search["cheapest_pending"] = True
+    elif case == "equal":
+        search["cheapest_matches_listing"] = True
+    else:
+        search["cheapest_tab_from_usd"] = 103
+    original = dict(confirmed=True, app="app:managedchrome", reused=case == "reused")
+    page = dict(flight_search=search, results=[{"actions": ["select"]}])
+    session._dispatch = Mock(side_effect=[original, page])
+    approval = object()
+    result = session.dispatch(dict(operation="open", _check_cheapest=True), approval)
+    if case in {"reused", "undated", "retry"}:
+        assert session._dispatch.call_count == 1
+    else:
+        assert session._dispatch.call_count == 2
+        read = session._dispatch.call_args
+        assert read.args == (
+            dict(operation="controls", app="app:managedchrome", query="flight_search"),
+            approval,
+        )
+        assert read.kwargs["fresh_window"]
+    if case in {"lower", "equal", "pending"}:
+        assert result["flight_search"] == search
+        assert ("loading" in result["note"]) == (case == "pending")
+    else:
+        assert "flight_search" not in result
+    assert "results" not in result and "flight_search" not in original
+    session.pc.act.assert_not_called()
+
+
+@pytest.mark.parametrize(
     "case", ["ready", "changed", "wrong_route", "failed", "reused", "undated", "grid"]
 )
 def test_new_dated_search_offers_live_arrows_without_operating_them(case):
@@ -685,7 +752,12 @@ def test_cheapest_tab_repaint_uses_consistent_listing(
                         "name": "Cheapest from Fetching results 57 US dollars Learn more about ranking",
                         "address": "control:original",
                         "actions": ["select"],
-                    }
+                    },
+                    {
+                        "name": "The cheapest time to book is usually now",
+                        "address": "control:hint",
+                        "actions": [],
+                    },
                 ]
             }
         return {"results": []}
@@ -695,7 +767,7 @@ def test_cheapest_tab_repaint_uses_consistent_listing(
         {
             "operation": "controls",
             "app": "app:managedchrome",
-            "query": "flight_search",
+            "query": "Cheapest" if frames[-1][1] == "pending" else "flight_search",
             "_turn": 1,
             "_check_cheapest": requested,
         },
@@ -711,7 +783,8 @@ def test_cheapest_tab_repaint_uses_consistent_listing(
         assert row["address"].startswith("Cheapest (loading) [")
         assert "57 US dollars" not in str(row)
         assert session.listed[row["address"]][3] == "control:original"
-        assert ("poll again" in result.get("note", "")) == requested
+        assert len(result["results"]) == (1 if requested else 2)
+        assert ("price check is complete" in result.get("note", "")) == requested
     elif frames[-1][1] == "equal":
         assert (
             search["cheapest_matches_listing"] and "cheapest_tab_from_usd" not in search
