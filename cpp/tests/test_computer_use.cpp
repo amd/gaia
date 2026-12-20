@@ -1017,6 +1017,31 @@ TEST(ComputerUseAgentTest, OmittedActionAppRequiresTheExactJustObservedReference
     }
 }
 
+TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:notepad","results":[{"address":"View [123456abcdef]"}]})");
+    for (const auto* operation : {"open", "expand", "collapse"}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", "View"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", operation}, {"app", "app:notepad"}, {"control", "View [123456abcdef]"}}));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("In Notepad, close the View menu in the Budget.txt window.");
+        const auto schema = json::parse(rig.wholeRequest(0)).at("tools");
+        ASSERT_EQ(schema.size(), 1u);
+        EXPECT_EQ(schema.at(0).at("function").at("parameters").at("properties").at("operation").at("enum"),
+                  json::array({"controls", "collapse"}));
+        const auto log = rig.starts();
+        EXPECT_EQ(contains(log, std::string("\"operation\":\"") + operation + "\""), std::string(operation) == "collapse") << log;
+    }
+}
+
 TEST(ComputerUseAgentTest, OnlyInspectTheAppJustOpenedWhenTheTargetIsOmitted) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");

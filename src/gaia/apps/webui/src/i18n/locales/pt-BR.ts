@@ -1188,6 +1188,8 @@ const messages: Messages = {
     'activity.desktopCollapsing': 'Recolhendo seção',
     'activity.desktopExpandSent': 'Expansão solicitada',
     'activity.desktopCollapseSent': 'Recolhimento solicitado',
+    'activity.notepadMenuOpened': 'Abriu o menu {menu} no Bloco de Notas',
+    'activity.notepadMenuClosed': 'Fechou o menu {menu} no Bloco de Notas',
     'activity.desktopExpandedIn': 'Seção expandida em {app}',
     'activity.desktopCollapsedIn': 'Seção recolhida em {app}',
     'activity.desktopChecked': 'Verificação de {app} concluída',

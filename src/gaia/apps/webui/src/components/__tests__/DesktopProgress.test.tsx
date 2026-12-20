@@ -137,6 +137,21 @@ it('folds a keypad sequence without claiming that the arithmetic was verified', 
     expect(stepsSummary([...rows, { ...click, active: true }])).not.toBe(summary);
 });
 
+it('names only recognized Notepad menus after a confirmed action', () => {
+    const open = { ...reads[0], detail: 'operation: open, query: Notepad', reusedWindow: true };
+    const check = { ...reads[1], detail: 'app: Notepad, operation: controls, query: private' };
+    for (const expand of [true, false]) {
+        const action = { ...reads[2], detail: JSON.stringify({ app: 'app:notepad',
+            operation: expand ? 'expand' : 'collapse', control: 'View [123456abcdef]' }),
+            desktopObservation: expand ? 'expanded' as const : 'collapsed' as const };
+        const label = (expand ? 'Opened' : 'Closed') + ' the View menu in Notepad';
+        expect(stepsSummary([open, check, action])).toBe(label);
+        expect(stepsSummary([check, { ...action, success: false }])).not.toBe(label);
+        expect(stepsSummary([check, { ...action, desktopObservation: undefined }])).not.toBe(label);
+        expect(stepsSummary([check, { ...action, detail: action.detail.replace('View', 'private') }])).not.toContain('private');
+    }
+});
+
 it('describes Calculator clicks without exposing the expression', () => {
     const row = { ...reads[0], detail: '{"operation":"calculate","value":"58*16"}' };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking Calculator buttons');

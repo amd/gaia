@@ -408,6 +408,12 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             const app = knownApp(args.app);
             const expand = op === '_expand';
             const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
+            const menu = app === 'Notepad' && typeof args.control === 'string'
+                ? /^(File|Edit|View) \[[0-9a-f]{12}\]$/.exec(args.control)?.[1] : null;
+            if (confirmed && menu) return {
+                label: ref(expand ? 'activity.notepadMenuOpened' : 'activity.notepadMenuClosed', { menu }),
+                activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
+            };
             return {
                 label: confirmed && app
                     ? ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
@@ -1066,6 +1072,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             if (app && reads.every(row => {
                 const args = desktopArgs(row.detail);
                 if (row === section) return args.operation === (section.desktopObservation === 'expanded' ? 'expand' : 'collapse');
+                if (row.reusedWindow && args.operation === 'open') return knownApp(args.query) === app;
                 return args.operation === 'find' ? knownApp(args.query) === app
                     : args.operation === 'controls' && knownApp(args.app) === app;
             })) return toolRowText(section, t);

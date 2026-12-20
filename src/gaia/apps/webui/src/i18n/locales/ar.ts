@@ -1223,6 +1223,8 @@ const messages: Messages = {
     'activity.desktopCollapsing': 'جارٍ طي القسم',
     'activity.desktopExpandSent': 'تم طلب توسيع القسم',
     'activity.desktopCollapseSent': 'تم طلب طي القسم',
+    'activity.notepadMenuOpened': 'تم فتح قائمة {menu} في المفكرة',
+    'activity.notepadMenuClosed': 'تم إغلاق قائمة {menu} في المفكرة',
     'activity.desktopExpandedIn': 'تم توسيع قسم في {app}',
     'activity.desktopCollapsedIn': 'تم طي قسم في {app}',
     'activity.desktopChecked': 'تم فحص {app}',
