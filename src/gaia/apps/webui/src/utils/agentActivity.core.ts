@@ -661,16 +661,24 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         && !r.active && !r.skipped && !r.declined && !r.refused && !r.timedOut && !r.autoDeclined
         && !desktopPaused(r) && r.success !== undefined))) {
         let last: MessageKey | undefined;
-        let priced = false;
+        let verified: MessageKey | undefined;
         for (const row of rows) {
             if (row.type !== 'tool') continue;
             last = flightSummary(row, last);
-            if (!last || (row.success === false && last !== 'activity.flightGrid')) break;
-            priced = row.success === true && row.desktopObservation === 'prices';
+            verified = undefined;
+            if (!last || (row.success === false && last !== 'activity.flightGrid'
+                && last !== 'activity.flightDepartureChanged' && last !== 'activity.flightReturnChanged')) break;
+            // After a rejected date click the final read can verify the listing.
+            // It cannot establish that the attempted change succeeded.
+            if (row.success && last === 'activity.flightCheck' && row.desktopObservation === 'search')
+                verified = 'activity.flightCheck';
+            if (row.success && last === 'activity.flightGrid' && row.desktopObservation === 'prices')
+                verified = 'activity.flightGrid';
         }
-        if (last === 'activity.flightGrid' && priced)
+        const summary = verified;
+        if (summary)
             return t.compose(say => say('activity.someFailed', {
-                text: say('activity.flightGrid'), n: failed.reduce((n, r) => n + (r.count ?? 1), 0),
+                text: say(summary), n: failed.reduce((n, r) => n + (r.count ?? 1), 0),
             }));
     }
     // A single completed task gets one headline. Preserve the regular breakdown

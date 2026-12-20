@@ -243,6 +243,17 @@ const char* computerUseNeedsLargerModel() {
            "model brings the tools back.";
 }
 
+bool needsGridObservation(const json& args, const std::string& request) {
+    // Both operations replace the page. A button from before a refresh
+    // cannot be used, even when the route and dates remain the same.
+    const auto op = args.value("operation", "");
+    if (!((op == "open" && detail::lowerAscii(args.value("query", "")) == "google flights") ||
+          (op == "refresh" && args.value("app", "") == "app:managedchrome"))) return false;
+    const auto text = detail::lowerAscii(request);
+    return text.find("date grid") != std::string::npos ||
+           (text.find("grid") != std::string::npos && requestedStayNights(text));
+}
+
 bool gridButton(const std::string& ref) {
     static const std::regex button(R"(Date grid \[[0-9a-f]{12}\])");
     return std::regex_match(ref, button);

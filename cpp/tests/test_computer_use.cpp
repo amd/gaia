@@ -1204,6 +1204,18 @@ TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAn
     }
 }
 
+TEST(ComputerUseAgentTest, RefreshingAComparisonAlsoNeedsANewGridButton) {
+    const json refresh = {{"operation", "refresh"}, {"app", "app:managedchrome"}};
+    const std::string ask = "Refresh this Google Flights search once, then open the date grid again. "
+                            "Compare five-night trips leaving February 4 through 8.";
+    EXPECT_TRUE(needsGridObservation(refresh, ask));
+    EXPECT_TRUE(needsGridObservation({{"operation", "open"}, {"query", "Google Flights"}}, ask));
+    EXPECT_TRUE(needsGridObservation(refresh, "Compare five-night trips in the grid."));
+    EXPECT_FALSE(needsGridObservation(refresh, "Refresh the flight listing."));
+    EXPECT_FALSE(needsGridObservation({{"operation", "refresh"}, {"app", "app:chrome"}}, ask));
+    EXPECT_FALSE(needsGridObservation({{"operation", "click"}, {"app", "app:managedchrome"}}, ask));
+}
+
 TEST(ComputerUseAgentTest, BareGridLabelsUseTheLastObservationInThisTurn) {
     const json button = {{"address", "Date grid [7106faeff822]"}, {"actions", {"click"}}};
     const json page = {{"app", "app:managedchrome"}, {"results", {button}},

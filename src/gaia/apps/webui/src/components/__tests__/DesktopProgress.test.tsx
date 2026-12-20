@@ -97,6 +97,16 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
         result: 'Result with keys: action, address, compared_listings, confirmed, flight_search, note' };
     const afterNarration = consolidateSteps([lookup('Cancel'), click('Cancel'), compared], false).slice(1);
     expect(stepsSummary(afterNarration)).toBe('Compared round-trip fares');
+    const recovered = [
+        { ...click('Date grid'), success: false }, lookup('Date grid'),
+        { ...click('Date grid'), desktopObservation: 'pending' as const }, click('Cancel'), compared,
+        { ...click('Return next day arrow'), success: false },
+        { ...lookup('flight_search'), desktopObservation: 'search' as const },
+    ];
+    expect(stepsSummary(recovered)).toBe('Checked flights (2 failed)');
+    expect(stepsSummary(recovered.slice(0, -1))).not.toContain('Checked flights');
+    expect(stepsSummary([...recovered, click('Save')])).not.toContain('Checked flights (2 failed)');
+    expect(stepsSummary([...recovered.slice(0, -1), lookup('flight_search')])).not.toContain('Checked flights');
     const restore = click('Departure next day arrow');
     const comparison = [lookup('Scroll'), click('Cancel'), compared, lookup('arrow')];
     // Each comparison covers a pair, but the session can cover many trips.

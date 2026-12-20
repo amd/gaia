@@ -1119,12 +1119,8 @@ void GaiaAgent::registerTools() {
                     detail::lowerAscii(args.value("query", "")) == "google flights";
                 // A comparison also needs the verified grid button. Attach the
                 // observation without imposing the view-only response policy.
-                if (flightOpen && !lookupOnly && !options_.scheduledDesktop) {
-                    const auto request = detail::lowerAscii(turnRequest());
-                    if (request.find("date grid") != std::string::npos ||
-                        (request.find("grid") != std::string::npos && requestedStayNights(request)))
-                        params["_grid_view"] = true;
-                }
+                if (!lookupOnly && !options_.scheduledDesktop && needsGridObservation(args, turnRequest()))
+                    params["_grid_view"] = true;
                 if ((managed || flightOpen) && asksForCheapestTab(turnRequest())) params["_check_cheapest"] = true;
                 if (managed) {
                     if (!gridOnly && !lookupOnly && !options_.scheduledDesktop && keepCheaperTripOpen(turnRequest()))

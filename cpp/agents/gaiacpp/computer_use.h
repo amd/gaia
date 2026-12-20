@@ -66,6 +66,7 @@ const char* computerUsePrompt();
 
 /// True only for the managed comparison button with an issued reference format.
 bool gridButton(const std::string& ref);
+bool needsGridObservation(const json& args, const std::string& request);
 
 /// Only the four day controls on a dated listing, without a reference.
 bool listingDayArrow(const std::string& direction);
