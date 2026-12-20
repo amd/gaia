@@ -2350,3 +2350,67 @@ def test_calculator_turn_refuses_ambiguous_background_and_replaced_windows():
     assert p._calculator_windows([b, a]) == [a]
     with pytest.raises(c.Refused, match="original Calculator"):
         p._calculator_windows([WindowInfo(10, 7, "calculatorapp", "Calculator")])
+
+
+def _two_documents():
+    p = ControlProvider()
+    w = p._win = FakeWin(image="C:/x/Notepad.exe")
+    w.pids[20] = 5
+    w.classes[20] = "Win"
+    w.top_windows = lambda: [10, 20]
+    w.foreground = lambda: 10
+    titles = {10: "Plan.txt - Notepad", 20: "Budget.txt - Notepad"}
+    w.text = titles.get
+    p.visible_to = lambda app: app == "notepad"
+    p._find_in = lambda window, words: [(window.hwnd, words)]
+    return p, titles
+
+
+def test_title_selection_stays_on_document_despite_focus_and_order_changes():
+    p, titles = _two_documents()
+    p.target_window("notepad", "  BUDGET.txt ")
+    assert p.find("control", "notepad File") == [(20, ["file"])]
+    p.win.top_windows = lambda: [20, 10]
+    assert p.find("control", "notepad Edit") == [(20, ["edit"])]
+    p.win.top_windows = lambda: [10]
+    with pytest.raises(c.Refused, match="visible"):
+        p.find("control", "notepad Edit")
+
+
+@pytest.mark.parametrize("change", ["title", "pid", "class", "closed", "replacement"])
+def test_target_window_refuses_changed_document_or_reused_handle(change):
+    p, titles = _two_documents()
+    p.target_window("notepad", "budget")
+    if change == "title":
+        titles[20] = "Private - Notepad"
+    elif change == "pid":
+        p.win.images[7] = p.win.images[5]
+        p.win.pids[20] = 7
+    elif change == "class":
+        p.win.classes[20] = "Dialog"
+    else:
+        del p.win.pids[20]
+        if change == "replacement":
+            titles[10] = titles[20]
+    with pytest.raises(c.Refused, match="changed"):
+        p.find("control", "notepad Edit")
+
+
+@pytest.mark.parametrize("fragment", ["", " ", "notepad", "Missing", ".txt", "x" * 161])
+def test_failed_selection_never_reuses_the_last_window(fragment):
+    p, titles = _two_documents()
+    p.target_window("notepad", "Budget")
+    with pytest.raises(c.Refused):
+        p.target_window("notepad", fragment)
+    with pytest.raises(c.Refused, match="changed"):
+        p.find("control", "notepad Edit")
+    p.target_window("notepad", "Plan")
+    assert p.find("control", "notepad Edit") == [(10, ["edit"])]
+
+
+def test_title_selection_checks_access_before_enumeration():
+    p, _ = _two_documents()
+    p.visible_to = lambda app: False
+    p.win.top_windows = lambda: pytest.fail("enumerated without permission")
+    with pytest.raises(c.AppNotGranted):
+        p.target_window("notepad", "Plan")

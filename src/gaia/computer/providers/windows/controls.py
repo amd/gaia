@@ -1868,6 +1868,7 @@ class ControlProvider(Provider):
         self.step_check = None
         self.managed_site = None
         self._calculator_turn = None
+        self.window_targets: Dict[str, Optional[WindowInfo]] = {}
         self._calculator_target = None
         self.calendar = None
         self.calendar_pending = False
@@ -2074,7 +2075,15 @@ class ControlProvider(Provider):
     def find(self, kind: str, query: str) -> List[Resource]:
         win = self.win
         self._table.prune(win.is_window)
-        windows = [self._window_info(h) for h in win.top_windows()]
+        owner, _, label = query.partition(" ")
+        handles = win.top_windows()
+        if owner in self.window_targets:
+            target = self._target_now(owner)
+            if target.hwnd not in handles:
+                raise Refused("The selected window is no longer visible.")
+            windows = [target]
+        else:
+            windows = [self._window_info(h) for h in handles]
         self.calendar = None
         self.calendar_pending = False
         self.calendar_ranges = None
@@ -2093,7 +2102,11 @@ class ControlProvider(Provider):
                 raise ComputerError(
                     "The managed window is not available yet. Check its state before continuing."
                 )
-        plan = parse_query(query, windows)
+        plan = (
+            QueryPlan(windows, _words(label), owner)
+            if owner in self.window_targets
+            else parse_query(query, windows)
+        )
         if plan.windows is None:
             fg = win.foreground()
             targets = [w for w in windows if w.hwnd == fg]
@@ -2158,6 +2171,42 @@ class ControlProvider(Provider):
             (time.perf_counter() - start) * 1000,
         )
         return out
+
+    def target_window(self, app: str, title: str) -> None:
+        """Bind an app's subsequent control lookups to one visible document."""
+        # A failed selection must not fall back to a previous window on retry.
+        self.window_targets[app] = None
+        title = title.strip().casefold()
+        if not title or len(title) > 160 or app in {"managedchrome", "calculatorapp"}:
+            raise Refused("Choose a specific document window title for this app.")
+        if not self._visible(app):
+            raise AppNotGranted(app)
+        matches = []
+        for h in self.win.top_windows():
+            if self._window_app(h) != app:
+                continue
+            info = self._window_info(h)
+            if info.app == app and title in info.title.casefold():
+                matches.append(info)
+        if len(matches) != 1:
+            raise Refused(
+                "No unique visible window matches that title. "
+                "Check the title or bring the document into view."
+            )
+        self._check_window(matches[0].hwnd)
+        self.window_targets[app] = matches[0]
+
+    def _target_now(self, app):
+        target = self.window_targets[app]
+        if (
+            target is None
+            or not self.win.is_window(target.hwnd)
+            or self._window_info(target.hwnd) != target
+        ):
+            raise Refused(
+                "The selected window or document changed. Inspect its title again."
+            )
+        return target
 
     def begin_calculator_turn(self, turn):
         """Scope keypad lookups to one window, including subsequent display reads."""
@@ -2673,6 +2722,10 @@ class ControlProvider(Provider):
             raise NotFound(
                 address, "That window has closed or changed; call pc_find again."
             )
+        if self.window_targets:
+            app = self._window_app(hwnd)
+            if app in self.window_targets and self._target_now(app).hwnd != hwnd:
+                raise Refused("This control is outside the selected window.")
         return hwnd, gen, n, ident
 
     def _locate(self, ui: _Uia, hwnd: int, gen: int, n: int, ident: Identity):

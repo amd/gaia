@@ -55,6 +55,7 @@ class AppSession:
         self.verify_dates = False
         self.pending_shifts = set()
         self.turn = None
+        self.window_provider = None
         self.check_cheapest = False
         self.grid_retry = False
         self.grid_pending = False
@@ -677,6 +678,13 @@ class AppSession:
         if "_turn" in request and self.turn != request["_turn"]:
             self.pending_shifts.clear()
             self.turn = request["_turn"]
+            if self.window_provider is not None:
+                scopes = self.window_provider.window_targets
+                self.listed = {
+                    k: v for k, v in self.listed.items() if v[1] not in scopes
+                }
+                scopes.clear()
+                self.window_provider = None
             # References from another turn could point to a different keypad.
             self.listed = {
                 k: v for k, v in self.listed.items() if v[1] != "calculatorapp"
@@ -944,6 +952,16 @@ class AppSession:
                 finally:
                     self.pc.journal.record(entry)
             if op == "controls":
+                if query.casefold().startswith("window ") and "|" in query:
+                    if sys.platform != "win32" or simulated():
+                        raise Refused("Window title selection requires Windows.")
+                    title, _, query = query[7:].partition("|")
+                    query = query.strip()
+                    self.listed = {
+                        k: v for k, v in self.listed.items() if v[1] != owner
+                    }
+                    self.window_provider = self.pc._providers_for("control")[0]
+                    self.window_provider.target_window(owner, title)
                 if query.strip().casefold() in ("visual icon", "visual label"):
                     raise Refused(
                         "Include the target in the query, for example 'visual icon navigation menu' "

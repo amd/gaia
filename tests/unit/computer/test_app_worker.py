@@ -2254,3 +2254,45 @@ def test_frozen_desktop_worker_starts_without_importing_cli(monkeypatch):
         runpy.run_path(str(entry), run_name="__main__")
     assert exit_info.value.code == 0
     serve.assert_called_once_with()
+
+
+def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypatch):
+    from gaia.computer import app_worker
+
+    app("open", query="settings", _turn=1)
+    old = app("controls", query="night light", _turn=1)["results"][0]["address"]
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    providers = Computer._providers_for
+    scopes = {}
+
+    def bind(pc, kind):
+        rows = providers(pc, kind)
+        if kind == "control":
+            monkeypatch.setattr(rows[0], "window_targets", scopes, raising=False)
+            monkeypatch.setattr(
+                rows[0],
+                "target_window",
+                lambda owner, title: scopes.update({owner: title.strip()}),
+                raising=False,
+            )
+        return rows
+
+    monkeypatch.setattr(Computer, "_providers_for", bind)
+    find = Computer.find
+
+    def lookup(pc, kind, query, **kwargs):
+        assert kind == "control"
+        assert query == "settings night light"
+        return find(pc, kind, "night light", **kwargs)
+
+    monkeypatch.setattr(Computer, "find", lookup)
+    page = app("controls", query="window Display | night light", _turn=1)
+    assert scopes == {"settings": "Display"}
+    ref = page["results"][0]["address"]
+    with pytest.raises(ComputerError, match="Find the app's controls again"):
+        app("toggle", control=old, _turn=1)
+    assert scopes
+    with pytest.raises(ComputerError, match="Find the app's controls again"):
+        app("toggle", control=ref, _turn=2)
+    assert not scopes
