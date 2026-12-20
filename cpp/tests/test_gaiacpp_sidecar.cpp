@@ -6978,6 +6978,8 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"Play a song on the web.", false},
              {"Open Paint and select the Rectangle shape with the mouse. Check that it is selected.", true},
              {"In Paint, choose the Oval shape and check it.", true},
+             {"Is Rectangle already selected in Paint? Check without clicking or changing anything.", true},
+             {"Is the tool selected in Paint? Then save the file without clicking.", false},
              {"Click the Pencil tool in Microsoft Paint.", true},
              {"Select the Rectangle shape in Paint and save a file.", false},
              {"Choose a brush for painting a wall.", false},

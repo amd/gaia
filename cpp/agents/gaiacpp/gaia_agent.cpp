@@ -656,7 +656,7 @@ bool inspectDesktopOnly(const std::string& request) {
     static const std::regex inspection(
         R"(^(?:please +)?(?:find|locate|check|inspect|look|just look|only look|just check|where|what|is|are|can you find|in [^,?]{1,60},? +(?:is|are|what|where|can you find|check))\b)");
     static const std::regex constraint(
-        R"(\b(?:(?:just|only) +(look|inspect|observe)(?! +for\b)|look only|inspect only|just check its label|without clicking(?=[.!? ]*$))\b)");
+        R"(\b(?:(?:just|only) +(look|inspect|observe)(?! +for\b)|look only|inspect only|just check its label|without clicking(?: +or +changing +anything)?(?=[.!? ]*$))\b)");
     if (!std::regex_search(text, inspection) || !std::regex_search(text, constraint)) return false;
     // Leave mixed instructions to the model. "The open Clock app" describes
     // a window, while "then open Clock" requests a change.
@@ -2940,7 +2940,7 @@ bool desktopLookupRequest(const std::string& request) {
     // Status questions often name the app without naming a UI control.
     // Require an explicit inspection limit before narrowing the available tools.
     static const std::regex appContext(
-        R"(\b(?:in|on) +(?:the +)?(?:clock|calculator|notepad|slack|claude(?: +code)?|outlook|[a-z0-9-]+ +(?:app|window))\b)");
+        R"(\b(?:in|on) +(?:the +)?(?:clock|calculator|notepad|(?:microsoft +)?paint|slack|claude(?: +code)?|outlook|[a-z0-9-]+ +(?:app|window))\b)");
     const bool inspect = inspectDesktopOnly(text);
     // A section in a desktop sidebar is a control. "Expand the section"
     // on its own could just as easily be an editing request.

@@ -30,6 +30,8 @@ func computerApp(id string) string {
 		return "Settings"
 	case "notepad":
 		return "Notepad"
+	case "paint", "mspaint", "microsoft paint", "microsoftpaint":
+		return "Paint"
 	case "calculator":
 		return "Calculator"
 	case "time", "clock":

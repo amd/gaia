@@ -24,6 +24,7 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 
 func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 	for raw, want := range map[string]string{
+		`{"operation":"controls","app":"app:mspaint","query":"visual icon private"}`:   "Check the window image in Paint",
 		`{"operation":"dismiss","app":"app:slack","control":"private [012345abcdef]"}`: "Dismiss dropdown in Slack",
 		`{"operation":"controls","app":"Clock","query":"visual icon private"}`:         "Check the window image in Clock",
 		`{"operation":"controls","app":"unknown","query":"visual label private"}`:      "Check the screen",

@@ -816,6 +816,12 @@ class AppSession:
                 for row in page["results"]
                 if row.get("name", "").casefold() == name.strip().casefold()
             ]
+            # Models sometimes echo the identifier without its app: prefix.
+            # Prefer exact display names. Only recover an already discovered
+            # address for inspection, never for launching or acting.
+            known = "app:" + name.strip().casefold()
+            if op == "controls" and not matches and known in self.apps:
+                matches = [{"address": known}]
             if len(matches) != 1 or "more" in page or "note" in page:
                 raise Refused(
                     "No unique exact app match. Use find and ask which app to open."

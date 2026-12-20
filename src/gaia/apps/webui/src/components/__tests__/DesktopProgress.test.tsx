@@ -15,6 +15,14 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('folds Paint selection and verification into one private summary', () => {
+    const find = { ...reads[0], detail: 'operation: find, query: Paint' };
+    const controls = { ...reads[1], detail: 'operation: controls, app: Microsoft Paint, query: private' };
+    const click = { ...reads[2], detail: 'operation: click, app: app:mspaint, control: private' };
+    expect(stepsSummary([find, controls, click, controls])).toBe('Clicked in Paint and checked the window');
+    expect(desktopProgress([{ ...click, active: true }], false)?.label).toBe('Clicking in Paint');
+});
+
 it('summarizes a single read by app without repeating the private query', () => {
     const row = { ...reads[0], detail: 'app: app:time, operation: controls, query: sensitive text' };
     expect(stepsSummary([row])).toBe('Checked Clock');

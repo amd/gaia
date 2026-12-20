@@ -104,6 +104,7 @@ export function desktopPaused(step: AgentStep): boolean {
 const desktopApps = new Map(Object.entries({
     chrome: 'Chrome', managedchrome: 'Chrome', googlechrome: 'Chrome', msedge: 'Edge',
     time: 'Clock', clock: 'Clock', settings: 'Settings', systemsettings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
+    paint: 'Paint', mspaint: 'Paint', microsoftpaint: 'Paint',
     calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
 }));
 

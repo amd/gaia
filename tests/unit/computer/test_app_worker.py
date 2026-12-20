@@ -276,6 +276,25 @@ def test_admin_lock_during_chat(app, monkeypatch):
         app("toggle", control=row["address"])
 
 
+def test_bare_identifier_only_recovers_known_app_for_inspection(app, monkeypatch):
+    original = Computer.find
+
+    def lookup(pc, kind, name, *args, **kwargs):
+        if kind == "app" and name.casefold() == "settings":
+            return {"results": []}
+        return original(pc, kind, name, *args, **kwargs)
+
+    assert app("open", query="Settings")["confirmed"]
+    monkeypatch.setattr(Computer, "find", lookup)
+    assert app("controls", target="SETTINGS", query="night light")["app"] == "app:settings"
+    with pytest.raises(ComputerError):
+        app("open", query="settings")
+    with pytest.raises(ComputerError):
+        app("controls", target="setting")
+    with pytest.raises(ComputerError):
+        app("launch", target="settings")
+
+
 def test_single_hop_open_and_scoped_lookup(app):
     assert app("open", query="Settings")["confirmed"]
     page = app("controls", target="Settings", query="night light")
