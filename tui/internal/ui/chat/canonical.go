@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -798,6 +799,10 @@ func toolResultSucceeded(data json.RawMessage) bool {
 	return true
 }
 
+// The desktop server's startup line otherwise becomes the first lookup's title.
+var desktopReadyStatus = regexp.MustCompile(`^Connected to MCP server 'gaia-computer' with [1-9][0-9]* tools$`)
+var stepCounterStatus = regexp.MustCompile(`^Step [0-9]+(?:/| of )[0-9]+$`)
+
 // userFacingStatus keeps only what a person watching the turn can act on, and
 // rewrites agent-loop vocabulary into it. Returns "" for noise.
 //
@@ -813,7 +818,7 @@ func userFacingStatus(raw string) string {
 		return ""
 	case strings.HasPrefix(msg, "Processing with "):
 		return ""
-	case strings.HasPrefix(msg, "Step ") && strings.Contains(msg, "/"):
+	case stepCounterStatus.MatchString(msg), desktopReadyStatus.MatchString(msg):
 		return ""
 	case strings.HasPrefix(msg, "Completed in "):
 		return ""

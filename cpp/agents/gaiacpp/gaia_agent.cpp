@@ -182,6 +182,28 @@ void GaiaAgent::startComputerUse() {
     });
 }
 
+namespace {
+
+// A read-only batch should ask exactly as often as its individual calls.
+// Do not trust the connector name alone, or assume an unfamiliar verb is safe.
+bool desktopBatchNeedsConfirm(const ToolRegistry& registry, const json& args) {
+    if (!args.is_object() || args.size() != 1 || !args.contains("steps")) return true;
+    const auto& steps = args.at("steps");
+    if (!steps.is_array() || steps.empty() || steps.size() > 20) return true;
+    for (const auto& step : steps) {
+        if (!step.is_object() || !step.contains("do") || !step.at("do").is_string()) return true;
+        const auto& verb = step.at("do").get_ref<const std::string&>();
+        if (verb != "find" && verb != "get" && verb != "wait") return true;
+        const std::string name = "pc_" + verb;
+        const auto* read = registry.findTool(std::string("mcp_") + kComputerUseServer + "_" + name);
+        if (!read || !read->enabled || read->policy != ToolPolicy::ALLOW ||
+            read->mcpServer != kComputerUseServer || read->mcpToolName != name) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
 void GaiaAgent::finishComputerUse() {
     if (!computerUseOpening_.valid()) return;
     if (computerUseOpening_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
@@ -190,12 +212,26 @@ void GaiaAgent::finishComputerUse() {
     ComputerUseOpened opened = computerUseOpening_.get();
     // A server the user set up under this name is already serving these tools.
     if (toolRegistry().hasTool(std::string("mcp_") + kComputerUseServer + "_pc_find")) return;
+    const std::string batchName = std::string("mcp_") + kComputerUseServer + "_pc_batch";
+    const bool existingBatch = toolRegistry().hasTool(batchName);
     bool on = false;
     if (opened.client) {
         try {
             on = adoptMcpClient(kComputerUseServer, opened.config, std::move(opened.client), opened.why);
         } catch (const std::exception& e) {
             opened.why = e.what();
+        }
+    }
+    // Bind the exception to this particular freshly adopted tool. A configured
+    // server, a name collision or a later replacement keeps its own policy.
+    if (on && !existingBatch) {
+        const auto* batch = toolRegistry().findTool(batchName);
+        if (batch && batch->mcpServer == kComputerUseServer && batch->mcpToolName == "pc_batch" &&
+            batch->policy == ToolPolicy::CONFIRM && !batch->needsConfirm) {
+            ToolInfo scoped = *batch;
+            scoped.needsConfirm = [this](const json& args) { return desktopBatchNeedsConfirm(tools(), args); };
+            toolRegistry().removeTool(batchName);
+            toolRegistry().registerTool(std::move(scoped));
         }
     }
     computerUseOwn_ = on;

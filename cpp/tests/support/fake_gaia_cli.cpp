@@ -98,6 +98,9 @@ int main(int argc, char** argv) {
                   {"result",
                    {{"tools", json::array({tool("pc_find", "Find things on this PC", true),
                                            tool("pc_save", "Remember how the desktop is now", true),
+                                           tool("pc_get", "Read a property", true),
+                                           tool("pc_wait", "Wait for a property", true),
+                                           tool("pc_batch", "Run desktop steps", false),
                                            tool("pc_set", "Change a property", false),
                                            tool("request_app_access", "Ask the user for an app", false)})}}}});
         } else if (method == "tools/call") {

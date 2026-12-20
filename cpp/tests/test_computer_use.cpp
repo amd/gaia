@@ -268,6 +268,57 @@ TEST(ComputerUseAgentTest, ReadsAndTheAppRequestRunUnaskedAndAChangeAsks) {
     EXPECT_FALSE(contains(changed.dump(), "called")) << "denied, so the server never saw it";
 }
 
+TEST(ComputerUseAgentTest, OnlyBuiltInReadBatchesCanRunWithoutAnApproval) {
+    Rig rig;
+    GaiaAgent agent(rig.config(), rig.options());
+    agent.finishComputerUse();
+    auto& tools = agent.toolRegistry();
+    const char* batch = "mcp_gaia-computer_pc_batch";
+    const json wait = {{"do", "wait"}, {"address", "setting:dark_mode"}, {"property", "value"},
+                       {"equals", "on"}, {"timeout_seconds", 1}};
+    const json get = {{"do", "get"}, {"address", "setting:volume"}, {"property", "value"}};
+    const json change = {{"do", "set"}, {"address", "setting:volume"}, {"property", "value"}, {"value", "35"}};
+    int prompts = 0;
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        ++prompts;
+        return ToolConfirmResult::DENY;
+    });
+    const auto run = [&](const json& steps) {
+        return tools.executeTool(batch, {{"steps", steps}}).dump();
+    };
+    EXPECT_TRUE(contains(run(json::array({wait})), "called"));
+    EXPECT_TRUE(contains(run(json::array({get, wait})), "called"));
+    EXPECT_EQ(prompts, 0);
+    for (const auto& steps : {json::array({wait, change}), json::array({change, wait}),
+                              json::array({{{"do", "act"}}}), json::array({{{"do", "restore"}}}),
+                              json::array({{{"do", "unknown"}}}), json::array({{{"do", 1}}}),
+                              json::array(), json::array({wait, nullptr})}) {
+        const auto before = prompts;
+        EXPECT_FALSE(contains(run(steps), "called")) << steps.dump();
+        EXPECT_EQ(prompts, before + 1) << steps.dump();
+    }
+    tools.setEnabled("mcp_gaia-computer_pc_wait", false);
+    EXPECT_FALSE(contains(run(json::array({wait})), "called"));
+    tools.setCallGate([](const ToolInfo&, const json&) { return "Review the destination"; });
+    EXPECT_FALSE(contains(run(json::array({get})), "called"));
+}
+
+TEST(ComputerUseAgentTest, UserConfiguredComputerServerKeepsItsOwnBatchPolicy) {
+    Rig rig;
+    GaiaAgent agent(rig.config(), rig.options(false));
+    ASSERT_TRUE(agent.connectMcpServer(kComputerUseServer,
+                                       json{{"command", FAKE_GAIA_CLI_BIN}, {"args", {"mcp", "computer"}}}));
+    int prompts = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+        ++prompts;
+        return ToolConfirmResult::DENY;
+    });
+    const json steps = json::array({{{"do", "get"}, {"address", "setting:volume"}, {"property", "value"}}});
+    const auto result = agent.toolRegistry().executeTool("mcp_gaia-computer_pc_batch", {{"steps", steps}});
+    EXPECT_FALSE(contains(result.dump(), "called"));
+    EXPECT_EQ(prompts, 1);
+}
+
 TEST(ComputerUseAgentTest, TheModelCanCallAToolOnTheFirstTurn) {
     Rig rig;
     rig.mock.pushResponse(toolCall(kFind, {{"address", "setting"}}));

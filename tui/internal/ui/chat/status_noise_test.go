@@ -13,6 +13,8 @@ func TestAgentLoopMechanicsAreNotShownToTheUser(t *testing.T) {
 		"Processing with Gemma-4-E4B-it-GGUF...", // identical every message
 		"Step 1/50",                              // a loop bound, not progress
 		"Step 12/50",
+		"Step 1 of 1000",
+		"Connected to MCP server 'gaia-computer' with 10 tools",
 		"Thinking", // the spinner already says this
 		"Completed in 1 steps",
 	} {
@@ -27,6 +29,11 @@ func TestAgentLoopMechanicsAreNotShownToTheUser(t *testing.T) {
 func TestRealWorkStillReachesTheUser(t *testing.T) {
 	for _, keep := range []string{
 		"Triaged 7/25 — Your Shop Job Claim Check",
+		"Step 2 of 3 failed",
+		"Step 1/2: waiting for your answer",
+		"Connected to MCP server 'gaia-computer' with 0 tools",
+		"Connected to MCP server 'gaia-computer' with 10 tools but a tool failed",
+		"Connected to MCP server 'mail' with 10 tools",
 		"Opening your browser to sign in to Gmail.",
 		"Gmail needs an OAuth client before I can sign you in.",
 	} {
