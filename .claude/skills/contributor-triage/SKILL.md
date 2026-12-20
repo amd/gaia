@@ -121,7 +121,7 @@ minutes per PR are too slow.
    authorship; small catch-up commits are fine, rewriting their change is not. Run `git diff
    --check` before pushing: Windows CRLF has hidden conflict markers before.
 4. **Root-cause red CI from the job log, not the job name.** Reproduces on bare `main`: not the
-   PR's fault, wait for the fix or use `--auto`. Outages count as "never ran": a review bot out
+   PR's fault, so merge it and make sure an issue or fix PR names the failure. Outages count as "never ran": a review bot out
    of quota, `API rate limit exceeded` for the GitHub App, a bad runner image, a docs-host 404.
    Re-run those in small batches (about 8, spaced a couple of minutes apart) instead of
    pushing every PR at once.
