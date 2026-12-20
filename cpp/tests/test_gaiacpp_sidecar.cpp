@@ -7136,6 +7136,8 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
     EXPECT_EQ(shiftPrompt.find("111122223333"), std::string::npos);
     EXPECT_EQ(shiftPrompt.find("abcdabcdabcd"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Scroll right"), std::string::npos);
+    EXPECT_NE(shiftPrompt.find("suggested_click"), std::string::npos);
+    EXPECT_NE(shiftPrompt.find("Only calendar rows are grid prices"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Fare [123456abcdef]"), std::string::npos);
     EXPECT_NE(shiftPrompt.find("==== SKILL: computer-use ===="), std::string::npos);
     EXPECT_NE(shiftPrompt.find("Never use references from an earlier turn"), std::string::npos);

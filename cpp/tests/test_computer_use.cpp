@@ -1054,6 +1054,59 @@ TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput)
     }
 }
 
+TEST(ComputerUseAgentTest, FlexibleGridSuggestsOneLivePanPerConfirmedAxis) {
+    const std::string ask = "Compare five-night fares in the date grid two days either side of February 8.";
+    const std::string grid = "Date grid [0123456789ab]", right = "Scroll right [0123456789ac]",
+                      down = "Scroll down [0123456789ad]";
+    const std::string cancel = "Cancel [0123456789ae]";
+    json args = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", grid}};
+    const json rows = json::array({{{"address", cancel}, {"actions", {"click"}}},
+                                   {{"address", right}, {"actions", {"click"}}},
+                                   {{"address", down}, {"actions", {"click"}}}});
+    json pending = {{"address", grid}, {"confirmed", true}, {"app", "app:managedchrome"},
+                    {"calendar_status", "loading"}, {"results", rows},
+                    {"visible_date_ranges", {{"departures", "Feb 5 to Feb 11"}, {"returns", "Feb 10 to Feb 16"}}}};
+    auto page = pending;
+    EXPECT_TRUE(guideGridComparison(args, page, ask, 0));
+    EXPECT_EQ(page.at("suggested_click").at("control"), cancel);
+    auto close = page.at("suggested_click");
+    json closed = {{"confirmed", true}, {"grid_closed", true}, {"address", cancel}, {"results", rows}};
+    EXPECT_TRUE(guideGridComparison(close, closed, ask, 1));
+    EXPECT_FALSE(closed.contains("results"));
+    EXPECT_NE(closed.at("note").get<std::string>().find("reopen"), std::string::npos);
+    page = pending;
+    EXPECT_TRUE(guideGridComparison(args, page, ask, 1));
+    EXPECT_EQ(page.at("suggested_click").at("control"), right);
+    EXPECT_FALSE(page.contains("results"));
+    for (const std::string mode : {"extra", "restricted", "duplicate", "stale", "unconfirmed", "priced"}) {
+        page = pending;
+        if (mode == "duplicate") page["results"].push_back(rows.at(1));
+        if (mode == "stale") page["address"] = down;
+        if (mode == "unconfirmed") page["confirmed"] = false;
+        if (mode == "priced") page["calendar"] = json::object();
+        guideGridComparison(args, page, mode == "restricted" ? ask + " Don't scroll." : ask,
+                            mode == "extra" ? 2 : 1);
+        EXPECT_FALSE(page.contains("suggested_click")) << mode;
+    }
+    pending["axis"] = "departure";
+    args["control"] = right;
+    pending["address"] = right;
+    page = pending;
+    EXPECT_TRUE(guideGridComparison(args, page, ask, 2));
+    EXPECT_EQ(page.at("suggested_click").at("control"), down);
+    pending["axis"] = "return";
+    args["control"] = down;
+    pending["address"] = down;
+    EXPECT_TRUE(guideGridComparison(args, pending, ask, 2));
+    EXPECT_FALSE(pending.contains("suggested_click"));
+    EXPECT_NE(pendingGridAnswer(args, pending, false).find("couldn't verify"), std::string::npos);
+    pending["calendar"] = json::object();
+    EXPECT_TRUE(pendingGridAnswer(args, pending, false).empty());
+    pending.erase("calendar");
+    pending.erase("grid_recovery_exhausted");
+    EXPECT_TRUE(pendingGridAnswer(args, pending, false).empty());
+}
+
 TEST(ComputerUseAgentTest, FlexibleComparisonUsesCurrentGridButton) {
     const std::string request = "I'm flexible two days either way. Use the Google Flights date grid to compare five night trips.";
     const json open = {{"operation", "open"}, {"query", "Google Flights"}};

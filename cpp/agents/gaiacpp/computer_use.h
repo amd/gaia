@@ -119,6 +119,9 @@ bool keepCheaperTripOpen(const std::string& request);
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request = {});
 
+// Offer a single live navigation target only for an interactive, flexible grid comparison.
+bool guideGridComparison(const json& args, json& result, const std::string& request, int previousOpens);
+
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);
 /// Resolve an ID-first reference against one clickable result on the named app.

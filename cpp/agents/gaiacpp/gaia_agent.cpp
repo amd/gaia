@@ -1143,6 +1143,16 @@ void GaiaAgent::registerTools() {
                     result["note"] = "Grid closed. Report the visible listing and tab status now. A pending label has no verified price.";
                 }
                 const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
+                if (!filtered && managed && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
+                    args.at("operation") == "click") {
+                    const int opens = static_cast<int>(std::count_if(turnToolCalls().begin(), turnToolCalls().end(),
+                        [](const auto& call) {
+                            return call.succeeded && call.name == "pc_app" && call.args.is_object() &&
+                                   call.args.value("operation", "") == "click" &&
+                                   gridButton(call.args.value("control", ""));
+                        }));
+                    guideGridComparison(args, result, turnRequest(), opens);
+                }
                 if (!filtered && !options_.scheduledDesktop && !gridOnly && !lookupOnly &&
                     args.at("operation") == "controls" && result.contains("visible_date_ranges") &&
                     !turnToolCalls().empty()) {
@@ -3091,7 +3101,11 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (app != "app:managedchrome") return {};
     if (last.args.value("operation", "") == "controls") {
         if (turnToolCalls().size() != 1 || !existingGridPrices(turnRequest())) return {};
-    } else if (!gridViewOnly(turnRequest())) return {};
+    } else if (!gridViewOnly(turnRequest())) {
+        const auto page = json::parse(last.output, nullptr, false);
+        if (!page.is_object() || !page.value("grid_recovery_exhausted", false)) return {};
+        return pendingGridAnswer(last.args, page, false);
+    }
     bool refreshed = false;
     for (const auto& call : turnToolCalls()) {
         if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return {};

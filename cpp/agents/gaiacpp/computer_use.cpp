@@ -646,8 +646,12 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
     const bool read = operation == "controls" && !refreshed &&
         args.value("app", "") == "app:managedchrome" && result.value("app", "") == "app:managedchrome" &&
         result.value("status", "") == "loading";
+    const bool exhausted = result.value("grid_recovery_exhausted", false) &&
+        args.value("app", "") == "app:managedchrome" && result.value("app", "") == "app:managedchrome" &&
+        result.value("axis", "") == "return" && args.value("control", "") == result.value("address", "") &&
+        args.value("control", "").rfind("Scroll down [", 0) == 0;
     if (!read && (operation != "click" || !result.value("confirmed", false) ||
-        result.value("calendar_status", "") != "loading" || !gridButton(args.value("control", "")))) return {};
+        result.value("calendar_status", "") != "loading" || (!exhausted && !gridButton(args.value("control", ""))))) return {};
     const auto& ranges = result.at("visible_date_ranges");
     if (!ranges.is_object()) return {};
     // The worker reads these labels from Chrome. Only speak validated dates.
@@ -657,6 +661,8 @@ std::string pendingGridAnswer(const json& args, const json& result, bool refresh
         if (!ranges.contains(key) || !ranges.at(key).is_string() ||
             !std::regex_match(ranges.at(key).get_ref<const std::string&>(), range)) return {};
     }
+    if (exhausted) return "Google Flights still hasn't shown prices after I reopened and scrolled the date grid. "
+                          "I couldn't verify the cheapest trip. I left the grid open and the trip dates unchanged.";
     if (read) return "Calendar prices are still loading. I couldn't verify any priced trips yet. I left the grid open.";
     return std::string(refreshed ? "I refreshed the search and reopened the date grid. " : "The date grid is open. ") +
            "Departures run from " + ranges.at("departures").get<std::string>() + " and returns from " +
@@ -790,6 +796,58 @@ bool keepCheaperTripOpen(const std::string& request) {
     static const std::regex conflict(R"(\b((don't|dont|do not|never|without|not) +(leave|keep|open|close|dismiss|click|change|select|touch)\w*|read[- ]only|grid only|calendar only|(grid|calendar) open|scroll)\b)");
     return std::regex_search(text, travel) && std::regex_search(text, display) &&
            !std::regex_search(text, conflict);
+}
+
+bool guideGridComparison(const json& args, json& result, const std::string& request, int previousOpens) {
+    if (args.value("operation", "") != "click" || args.value("app", "") != "app:managedchrome" ||
+        !result.is_object() || !result.value("confirmed", false) || result.contains("calendar") ||
+        result.contains("error") || result.contains("observation_error") || result.contains("not_granted") ||
+        result.contains("lookup_only") || result.contains("status") || !requestedStayNights(request)) return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex nearby(R"(\b(two|2) days? (either (side|way)|before and after)\b)");
+    static const std::regex restricted(R"(\b(scroll|pan|move|only|just|listings?|refresh|reload|once|without|stay put|do not click|don't click|leave (the |it )?grid open|do not close|don't close)\b)");
+    if (text.find("date grid") == std::string::npos || !std::regex_search(text, nearby) ||
+        std::regex_search(text, restricted)) return false;
+    const auto ref = args.value("control", "");
+    if (ref.empty() || result.value("address", "") != ref) return false;
+    static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
+    if (previousOpens == 1 && std::regex_match(ref, cancel) && !result.contains("bags_dialog") &&
+        (result.value("grid_closed", false) || result.contains("flight_search"))) {
+        result.erase("results");
+        result.erase("total");
+        result["note"] = "Grid closed. Read controls query Date grid in app:managedchrome. Verify the same "
+                         "trip and reopen the grid once. Keep dates fixed. This listing is not a grid price.";
+        return true;
+    }
+    if (result.value("calendar_status", "") != "loading" || !result.contains("visible_date_ranges")) return false;
+    // A centered seven-day grid can move one step on each axis while keeping
+    // all five dates visible. Use only controls from the just-confirmed click.
+    static const std::regex right(R"(Scroll right \[[a-f0-9]{12}\])");
+    static const std::regex down(R"(Scroll down \[[a-f0-9]{12}\])");
+    std::string direction;
+    if (gridButton(ref) && previousOpens == 0) direction = "Cancel";
+    else if (gridButton(ref) && previousOpens == 1) direction = "Scroll right";
+    else if (previousOpens == 2 && std::regex_match(ref, right) && result.value("axis", "") == "departure")
+        direction = "Scroll down";
+    else if (previousOpens == 2 && std::regex_match(ref, down) && result.value("axis", "") == "return") {
+        result.erase("results");
+        result.erase("total");
+        result["grid_recovery_exhausted"] = true;
+        result["note"] = "Still loading after reopening and moving both axes. Report incomplete grid coverage now. "
+                         "Do not change dates or quote listings as grid prices.";
+        return true;
+    } else return false;
+    auto page = result;
+    page["status"] = "loading";
+    const auto arrow = gridArrowReference(page, direction);
+    if (arrow.empty()) return false;
+    result["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", arrow}};
+    result["note"] = direction == "Cancel"
+        ? "No prices yet. Use suggested_click now to dismiss the loading grid, then reopen it once on the same trip."
+        : "Use suggested_click once now to reveal nearby fares without changing the trip. Do not poll or close it.";
+    result.erase("results");
+    result.erase("total");
+    return true;
 }
 
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
