@@ -132,7 +132,13 @@ schema, permission check or result format.
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or short section replacement for approval. The complete edit must fit on the review card. |
 
-Browser login and session management, interactive questions, bookmarks,
+To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
+`remove` in an interactive desktop chat with memory enabled. Bookmarks share
+`file_index.db` across chats. Each call needs approval. Listing shows up to
+100 bookmarks allowed in the current workspace. Removing a bookmark leaves
+the file or directory in place.
+
+Browser login and session management, interactive questions,
 CLI sign-in and timers also need workflow tests before migrating scripts
 that depend on those Python tools.
 

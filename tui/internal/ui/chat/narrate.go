@@ -160,6 +160,7 @@ var toolPhrases = map[string]toolPhrase{
 	"start_gaia_fix":               {Without: "Starting a GAIA fix"},
 	"engineering_status":           {Without: "Checking the engineering handoff"},
 	"gaia_fix_status":              {Without: "Checking the GAIA fix"},
+	"bookmark":                     {Without: "Managing saved paths"},
 	"create_table":                 {Without: "Creating a table"},
 	"insert_data":                  {Without: "Adding rows to a table"},
 	"list_tables":                  {Without: "Listing tables"},

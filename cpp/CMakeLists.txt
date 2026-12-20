@@ -332,6 +332,7 @@ add_library(gaia_core
     src/skill_overlay.cpp
     src/skill_signing.cpp
     src/database.cpp
+    src/bookmark_tool.cpp
     src/scratchpad_tools.cpp
     src/api_server.cpp
     src/egress.cpp

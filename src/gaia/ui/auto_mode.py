@@ -48,6 +48,7 @@ ALWAYS_ASKED_TOOLS = frozenset(
         # Fresh consent on every call: no grant or mode may answer it.
         "create_table",
         "insert_data",
+        "bookmark",
         "query_data",
         "list_tables",
         "drop_table",

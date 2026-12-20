@@ -175,6 +175,12 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string passed = WebTools::forwardedUrl(argOf(args, "url"));
         return passed.empty() ? one("url") : "Send " + visible(passed, Shown::Name) + " to another site: " + one("url");
     }
+    if (tool == "bookmark") {
+        if (argOf(args, "action") == "remove") return "Remove the saved bookmark for " + one("path") + "?";
+        if (argOf(args, "action") == "add")
+            return "Save a bookmark across chats for " + one("path") + "?\n" + one("label");
+        return "Read saved file and folder bookmarks into this chat?";
+    }
     if (argOf(args, "scope") == "saved") {
         const std::string table = one("table_name");
         if (tool == "drop_table") return "Permanently delete saved table " + table + " and all its rows from this PC?";

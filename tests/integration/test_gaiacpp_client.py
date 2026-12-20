@@ -179,6 +179,27 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "show my bookmarks",
+        "tool_calls": [{"name": "bookmark", "arguments": {"action": "list"}}],
+        "then": "Listed.",
+        "echo_results": True,
+    },
+    {
+        "when": "bookmark my notes",
+        "tool_calls": [
+            {
+                "name": "bookmark",
+                "arguments": {
+                    "action": "add",
+                    "path": "notes.txt",
+                    "label": "My notes",
+                },
+            }
+        ],
+        "then": "Saved.",
+        "echo_results": True,
+    },
+    {
         "when": "scratchpad totals",
         "tool_calls": [
             {
@@ -776,6 +797,45 @@ def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
         after = agent.ask("inspect temporary tables", timeout=120)
         assert after.ok and "tables" in after.answer, after.answer
         assert "expenses" not in after.answer
+
+
+def test_bookmark_interoperates_with_python_index_and_requires_consent(pc):
+    from gaia.filesystem.index import FileSystemIndexService
+
+    work, common = pc
+    (work / "notes.txt").write_text("content stays private", encoding="utf8")
+    legacy = FileSystemIndexService(
+        str(Path(common["env"]["GAIA_HOME"]) / "file_index.db")
+    )
+    legacy.add_bookmark(str(work), label="Private project")
+    common["args"] = ["--no-web", "--no-skills", "--full-access"]
+    decisions = iter(["deny", "allow", "allow"])
+    asked = []
+
+    def confirm(event):
+        asked.append(event)
+        return next(decisions)
+
+    with Session(on_confirmation=confirm, **common) as agent:
+        agent.ask("bookmark my notes", timeout=120)
+        assert len(legacy.list_bookmarks()) == 1
+        agent.clear_history()
+        turn = agent.ask("bookmark my notes", timeout=120)
+        saved = {item["path"]: item["label"] for item in legacy.list_bookmarks()}
+        assert saved[str((work / "notes.txt").resolve())] == "My notes", turn.answer
+    with Session(on_confirmation=confirm, **common) as agent:
+        turn = agent.ask("show my bookmarks", timeout=120)
+        assert (
+            "Private project" in turn.answer and "My notes" in turn.answer
+        ), turn.answer
+        assert "content stays private" not in turn.answer
+        assert len(asked) == 3
+    common["args"].append("--no-memory")
+    with Session(on_confirmation=confirm, **common) as agent:
+        assert (
+            "Private project" not in agent.ask("show my bookmarks", timeout=120).answer
+        )
+        assert len(asked) == 3
 
 
 def test_saved_scratchpad_reopens_python_tables_with_fresh_consent(pc):

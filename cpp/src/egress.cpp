@@ -617,6 +617,7 @@ std::string privateSource(const std::string& toolName) {
     static const std::map<std::string, std::string> sources = {
         {"analyze_data_file", "your spreadsheet"},
         {"run_skill_tool", "a skill tool"},
+        {"bookmark", "your file bookmarks"},
         {"query_data", "your tables"},
         {"list_tables", "your table schemas"},
         {"load_skill", "your skill instructions"},

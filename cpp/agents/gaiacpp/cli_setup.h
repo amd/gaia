@@ -90,7 +90,7 @@ inline bool isDesktopTool(const std::string& tool) {
 inline bool needsPersonToApprove(const std::string& tool, const json& args = nullptr) {
     if (tool == "transcribe_media" && args.contains("file_path") && args["file_path"].is_string() &&
         MediaTools::onlineRecording(args["file_path"].get<std::string>())) return true;
-    return isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
+    return tool == "bookmark" || isScratchpadTool(tool) || modifiesSkillLibrary(tool) || tool == "run_skill_tool" ||
            tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) ||
            isDesktopTool(tool) || isMailRead(tool) ||
            tool == "share_engineering_context" || tool == "append_engineering_context" ||

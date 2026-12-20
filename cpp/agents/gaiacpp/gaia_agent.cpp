@@ -27,6 +27,7 @@
 #include <gaia/planted_instructions.h>
 #include <gaia/process.h>
 #include <gaia/security.h>
+#include <gaia/bookmark_tool.h>
 #include <gaia/scratchpad_tools.h>
 #include <gaia/shell_guard.h>
 #include <gaia/utf8.h>
@@ -872,6 +873,13 @@ void GaiaAgent::registerTools() {
     std::function<std::string()> savedTables;
     if (options_.desktop && options_.memory && !options_.unattended) {
         const auto home = paths::gaiaHome();
+        registerBookmarkTool(toolRegistry(), [this, home] {
+            if (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))
+                throw std::runtime_error("Bookmarks require an interactive chat with memory enabled");
+            if (home.empty() || !fs::u8path(home).is_absolute())
+                throw std::runtime_error("Bookmarks require an absolute GAIA home");
+            return (fs::u8path(home) / "file_index.db").u8string();
+        }, [ws](const std::string& path) { return !ws || ws->forReading()->checkPath(path).empty(); });
         savedTables = [this, home] {
             if (memoryOff() || memoryPrivate() || (unattendedCheck_ && unattendedCheck_()))
                 throw std::runtime_error("Saved tables require an interactive chat with memory enabled");

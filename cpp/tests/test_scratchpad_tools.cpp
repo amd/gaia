@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <gaia/bookmark_tool.h>
 #include <gaia/scratchpad_tools.h>
 #include <gaia/database.h>
 #include <gaia/approval_text.h>
@@ -44,6 +45,44 @@ protected:
     }
     void TearDown() override { std::filesystem::remove_all(dir); }
 };
+
+TEST(BookmarkTest, PreservesExistingMetadataAndFiltersPathsOnEveryRead) {
+    namespace fs = std::filesystem;
+    auto root = fs::temp_directory_path() / testsupport::perProcess("gaia_bookmark_test");
+    fs::create_directories(root / "folder");
+    const auto path = fs::canonical(root / "folder").u8string();
+    const auto file = (root / "file_index.db").u8string();
+    bool visible = true;
+    ToolRegistry tools;
+    registerBookmarkTool(tools, [&] { return file; }, [&](const std::string&) { return visible; });
+    int asked = 0;
+    tools.setConfirmCallback([&](const std::string&, const json&) {
+        ++asked;
+        return ToolConfirmResult::ALWAYS_ALLOW;
+    });
+    tools.preApprove("bookmark");
+    auto call = [&](json args) { return tools.executeTool("bookmark", args); };
+    EXPECT_EQ(call({{"path", path}})["status"], "error");
+    EXPECT_EQ(call({{"action", "add"}, {"path", path}})["status"], "success");
+    Database(file).run("UPDATE bookmarks SET category = ?", std::string("project"));
+    EXPECT_EQ(call({{"action", "add"}, {"path", path}, {"label", "team's folder"}})["status"], "success");
+    EXPECT_EQ(call(json::object())["bookmarks"].at(0)["label"], "team's folder");
+    {
+        Database db(file);
+        auto q = db.prepare("SELECT category FROM bookmarks");
+        ASSERT_TRUE(q.step());
+        EXPECT_EQ(q.columnText(0), "project");
+        EXPECT_FALSE(q.step());
+    }
+    visible = false;
+    EXPECT_EQ(call(json::object())["bookmarks"], json::array());
+    EXPECT_EQ(call({{"action", "remove"}, {"path", path}})["status"], "error");
+    visible = true;
+    EXPECT_EQ(call({{"action", "remove"}, {"path", path}})["status"], "success");
+    EXPECT_EQ(call(json::object())["bookmarks"], json::array());
+    EXPECT_EQ(asked, 8);
+    fs::remove_all(root);
+}
 
 TEST_F(SavedScratchpadTest, ReopensAcrossSessionsAndNeverGrantsStandingConsent) {
     const json create = {{"scope", "saved"}, {"table_name", "sales"}, {"columns", "item TEXT UNIQUE"}};
