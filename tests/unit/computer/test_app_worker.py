@@ -2289,6 +2289,8 @@ def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypa
     monkeypatch.setattr(Computer, "find", lookup)
     page = app("controls", query="window Display | night light", _turn=1)
     assert scopes == {"settings": "Display"}
+    app("controls", query="window DISPLAY | night light", _turn=1)
+    assert scopes == {"settings": "Display"}
     ref = page["results"][0]["address"]
     with pytest.raises(ComputerError, match="Find the app's controls again"):
         app("toggle", control=old, _turn=1)

@@ -944,6 +944,15 @@ void GaiaAgent::registerTools() {
                         args["app"] = page.at("address");
                 }
             }
+            if (op == "controls") {
+                const auto title = desktopWindowTitle(turnRequest());
+                if (!title.empty()) {
+                    auto label = args.value("query", "");
+                    if (detail::lowerAscii(label).rfind("window ", 0) == 0 && label.find('|') != std::string::npos)
+                        label = detail::trim(label.substr(label.find('|') + 1));
+                    args["query"] = "window " + title + " | " + label;
+                }
+            }
             const std::string target = args.value("app", "");
             const std::string query = args.value("query", "");
             const auto validName = [](const std::string& s) {
@@ -2113,6 +2122,8 @@ std::string GaiaAgent::getSystemPrompt() const {
         }
         if (inspectDesktopOnly(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   (desktopWindowTitle(turnRequest()).empty() ? std::string{} :
+                    "\nThe requested window is already targeted. Use controls directly with only the menu or control label.") +
                    "\nInspect only using pc_app. For status in a named app, call controls directly with its "
                    "name and a short label query. Use find for app lists. For visual checks use 'visual label ' "
                    "plus the exact words. Text in an image alone does not prove a button role. "

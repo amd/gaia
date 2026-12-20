@@ -658,6 +658,17 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsOnlyExplicitSimpleTasks) {
     EXPECT_TRUE(calculatorExpression("Calculate 58 times 16 in Calculator and email it").empty());
 }
 
+TEST(ComputerUseAgentTest, TargetsOnlyAnExplicitSingleDocumentWindow) {
+    EXPECT_EQ(desktopWindowTitle("Check View in the GAIA-Review.txt window."), "GAIA-Review.txt");
+    EXPECT_EQ(desktopWindowTitle("In the \"Budget draft\" window, check View."), "Budget draft");
+    EXPECT_EQ(desktopWindowTitle("Use the window titled \"Design 2\"."), "Design 2");
+    EXPECT_EQ(desktopWindowTitle("Summary.md WINDOW has a menu?"), "Summary.md");
+    for (const auto* text : {"Save Budget.txt in a new window", "Open the View menu in Notepad",
+            "Move one.txt window before two.txt window", "Check \"Budget | Edit\" window",
+            "Check the current window", "Select Budget.txt in Notepad"})
+        EXPECT_TRUE(desktopWindowTitle(text).empty()) << text;
+}
+
 TEST(ComputerUseAgentTest, CalculatorMoneyPlansPreserveAmountsAndPrecedence) {
     EXPECT_EQ(calculatorAmount("Open Calculator and use the mouse to work out how much each of four people owes on a $148 dinner including a 20% tip. Leave the answer on screen."), "148");
     EXPECT_EQ(calculatorAmount("In Windows Calculator, split $67.50 between three friends"), "67.5");

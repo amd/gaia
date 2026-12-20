@@ -56,6 +56,7 @@ class AppSession:
         self.pending_shifts = set()
         self.turn = None
         self.window_provider = None
+        self.window_titles = {}
         self.check_cheapest = False
         self.grid_retry = False
         self.grid_pending = False
@@ -684,6 +685,7 @@ class AppSession:
                     k: v for k, v in self.listed.items() if v[1] not in scopes
                 }
                 scopes.clear()
+                self.window_titles.clear()
                 self.window_provider = None
             # References from another turn could point to a different keypad.
             self.listed = {
@@ -957,11 +959,17 @@ class AppSession:
                         raise Refused("Window title selection requires Windows.")
                     title, _, query = query[7:].partition("|")
                     query = query.strip()
-                    self.listed = {
-                        k: v for k, v in self.listed.items() if v[1] != owner
-                    }
-                    self.window_provider = self.pc._providers_for("control")[0]
-                    self.window_provider.target_window(owner, title)
+                    key = title.strip().casefold()
+                    # Repeated lookups in this turn must recheck the original
+                    # handle, never switch to a replacement with the same title.
+                    if self.window_titles.get(owner) != key:
+                        self.listed = {
+                            k: v for k, v in self.listed.items() if v[1] != owner
+                        }
+                        self.window_titles.pop(owner, None)
+                        self.window_provider = self.pc._providers_for("control")[0]
+                        self.window_provider.target_window(owner, title)
+                        self.window_titles[owner] = key
                 if query.strip().casefold() in ("visual icon", "visual label"):
                     raise Refused(
                         "Include the target in the query, for example 'visual icon navigation menu' "
