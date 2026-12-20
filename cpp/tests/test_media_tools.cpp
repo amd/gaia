@@ -167,6 +167,62 @@ TEST(MediaToolsTest, LongRecordingsUseDecodedWindowsAndPreserveSourceTimes) {
     EXPECT_EQ(recorded["segments"][1]["end"], 1.75);
 }
 
+TEST(MediaToolsTest, RetryReusesValidatedSpeechUntilBothFilesArePublished) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":0.5,"text":"Spoken."}]})");
+    Dir d;
+    const auto source = d.path / "meeting.mkv";
+    std::ofstream(source) << "fixture";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int part = 0, writes = 0;
+    bool stop = true, cleared = false;
+    json recovered;
+    opts.decodeAudio = [&](const std::string&, uint64_t, int, bool) {
+        part = 0;
+        MediaToolsOptions::AudioStream stream;
+        stream.read = [&] {
+            if (++part == 2 && stop) throw std::runtime_error("interrupted");
+            return part <= 2 ? std::string(32000, 'a') : std::string();
+        };
+        stream.checkpoint = [&](const std::string& method, const json& params) -> json {
+            if (method == "resume_audio") {
+                EXPECT_EQ(params.at("model"), "Whisper-Base");
+                EXPECT_EQ(params.at("language"), "es");
+                return part == 1 ? recovered : json(nullptr);
+            }
+            if (method == "save_audio") {
+                ++writes;
+                if (part == 1) recovered = params;
+            } else {
+                EXPECT_EQ(method, "clear_audio");
+                EXPECT_TRUE(fs::exists(d.path / "meeting.txt"));
+                EXPECT_TRUE(fs::exists(d.path / "meeting.txt.timing.json"));
+                cleared = true;
+            }
+            return nullptr;
+        };
+        return stream;
+    };
+    ToolRegistry registry;
+    MediaTools::registerAll(registry, opts);
+    registry.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args = {{"file_path", source.u8string()}, {"language", "es"}};
+    EXPECT_EQ(registry.executeTool("transcribe_media", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "meeting.txt"));
+    EXPECT_FALSE(cleared);
+    ASSERT_EQ(writes, 1);
+    stop = false;
+    const auto result = registry.executeTool("transcribe_media", args);
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(result.at("reused_chunks"), 1);
+    EXPECT_EQ(writes, 2);
+    EXPECT_TRUE(cleared);
+    std::ifstream timing(d.path / "meeting.txt.timing.json");
+    const auto saved = json::parse(timing);
+    EXPECT_EQ(saved.at("segments").at(1).at("start"), 1);
+}
+
 TEST(MediaToolsTest, DecoderFailureAndWorkspaceRefusalDoNotPublishPartialTranscripts) {
     MediaServer server("", R"({"segments":[{"start":0,"end":0.75,"text":"Speech."}]})");
     Dir d;

@@ -202,9 +202,10 @@ std::string audioMime(const std::string& ext) {
 
 // Normalize each Whisper window to the source clock. Silence is still elapsed audio.
 json transcribeChunks(const MediaToolsOptions& opts, const MediaToolsOptions::AudioStream& stream,
-                      const std::function<json(std::string)>& submit) {
+                      const std::function<json(std::string, size_t)>& submit, const json& identity) {
     json segments = json::array();
     uint64_t samples = 0;
+    size_t reused = 0, index = 0;
     for (;;) {
         if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcription cancelled");
         const auto pcm = stream.read();
@@ -214,20 +215,42 @@ json transcribeChunks(const MediaToolsOptions& opts, const MediaToolsOptions::Au
         samples += pcm.size() / 2;
         const double duration = samples / 16000.0 - offset;
         if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Transcription cancelled");
-        const json reply = submit(speech::wavHeader(static_cast<uint32_t>(pcm.size()), 16000) + pcm);
+        ++index;
+        json reply;
+        if (stream.checkpoint) reply = stream.checkpoint("resume_audio", identity);
+        const bool cached = !reply.is_null();
+        if (cached) {
+            ++reused;
+            if (index == 1) transcript::progress(opts, transcript::Stage::Decode, transcript::State::Done, "Audio ready");
+            transcript::progress(opts, transcript::Stage::Transcribe, transcript::State::Running,
+                                 "Reusing completed transcription, part " + std::to_string(index));
+        } else {
+            reply = submit(speech::wavHeader(static_cast<uint32_t>(pcm.size()), 16000) + pcm, index);
+        }
         const auto& rows = reply.at("segments");
         if (!rows.is_array()) throw std::runtime_error("Whisper returned no segment timings");
+        double previous = 0;
+        json clean = json::array();
         for (const auto& row : rows) {
             const double start = row.at("start").get<double>(), end = row.at("end").get<double>();
-            if (start < 0 || end < start || start > duration || end > duration + 1)
+            if (start < previous || end < start || start > duration || end > duration + 1 ||
+                !row.at("text").is_string() ||
+                (row.contains("speaker") && !row["speaker"].is_null() && !row["speaker"].is_string()))
                 throw std::runtime_error("Whisper returned invalid chunk timings");
+            previous = start;
             json part = {{"start", offset + start}, {"end", offset + (std::min)(duration, end)},
                          {"text", row.at("text")}};
             if (row.contains("speaker")) part["speaker"] = row.at("speaker");
+            if (!cached && stream.checkpoint) {
+                json local = {{"start", start}, {"end", end}, {"text", row.at("text")}};
+                if (row.contains("speaker")) local["speaker"] = row.at("speaker");
+                clean.push_back(std::move(local));
+            }
             segments.push_back(std::move(part));
         }
+        if (!cached && stream.checkpoint) stream.checkpoint("save_audio", {{"segments", std::move(clean)}});
     }
-    return {{"segments", std::move(segments)}, {"duration", samples / 16000.0}};
+    return {{"segments", std::move(segments)}, {"duration", samples / 16000.0}, {"reused_chunks", reused}};
 }
 
 json mediaSettings(const fs::path& path) {
@@ -1008,7 +1031,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
         t.parameters = {{"path", ToolParamType::STRING, true, "Audio file."},
                         {"language", ToolParamType::STRING, false, "ISO code, e.g. en (optional)."}};
         t.policy = ToolPolicy::ALLOW;
-        auto transcribe = [opts](const json& a, bool segments) -> json {
+        auto transcribe = [opts](const json& a, bool segments, std::function<void()>* published) -> json {
             const std::string path = paths::expandUser(a.value("path", ""));
             if (path.empty() || path.find('\0') != std::string::npos)
                 return {{"status", "error"}, {"error", "Invalid audio path"}};
@@ -1082,12 +1105,11 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 auto hold = opts->holdModel ? opts->holdModel(opts->transcribeModel) : nullptr;
                 if (opts->holdModel && !hold) throw std::runtime_error("Cancelled while waiting for transcription");
                 HttpClient http = clientFor(ep, 600);
-                size_t part = 0;
-                auto submit = [&](std::string bytes) {
+                auto submit = [&](std::string bytes, size_t part = 1) {
                     if (segments) {
-                        if (!part) progress(*opts, Stage::Decode, State::Done, "Audio ready");
+                        if (part == 1) progress(*opts, Stage::Decode, State::Done, "Audio ready");
                         progress(*opts, Stage::Transcribe, State::Running,
-                                 "Transcribing audio, part " + std::to_string(++part));
+                                 "Transcribing audio, part " + std::to_string(part));
                     }
                     std::vector<HttpMultipartPart> parts = {
                         {"file", std::move(bytes), decode ? "chunk.wav" : fs::u8path(path).filename().u8string(),
@@ -1097,7 +1119,17 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                     if (!a.value("language", "").empty()) parts.push_back({"language", a.value("language", ""), "", ""});
                     return parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
                 };
-                json r = decode ? transcribeChunks(*opts, stream, submit) : submit(std::move(data));
+                json r;
+                if (decode) {
+                    const json identity = {{"path", path}, {"model", opts->transcribeModel},
+                                           {"language", a.value("language", "")}, {"server", redactUrlCredentials(ep.baseUrl)}};
+                    r = transcribeChunks(*opts, stream, submit, identity);
+                    if (published && stream.checkpoint) {
+                        *published = [checkpoint = stream.checkpoint] { checkpoint("clear_audio", json::object()); };
+                    }
+                } else {
+                    r = submit(std::move(data));
+                }
                 hold.reset();
                 if (segments) progress(*opts, Stage::Transcribe, State::Done, "Speech transcribed");
                 if (stream.speakerSpans) {
@@ -1123,8 +1155,10 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 return {{"status", "error"}, {"error", std::string("Transcription failed: ") + e.what()}};
             }
         };
-        t.callback = [transcribe](const json& args) { return transcribe(args, false); };
-        timed = [transcribe](const json& args) { return transcribe(args, true); };
+        t.callback = [transcribe](const json& args) { return transcribe(args, false, nullptr); };
+        timed = [transcribe](const json& args, std::function<void()>& published) {
+            return transcribe(args, true, &published);
+        };
         registry.registerTool(std::move(t));
     }
     if (opts->enableAudioGeneration || timed) transcript::registerTools(registry, opts, std::move(timed));

@@ -361,6 +361,15 @@ chunks and submits them in sequence. Each timestamp includes the elapsed
 time of preceding chunks. Check words at the boundaries. A failed chunk
 stops the operation before GAIA saves the transcript.
 
+For interactive desktop runs outside private chats, each completed decoded
+chunk leaves a temporary copy of its timed text in
+`~/.gaia/transcripts/.partial/native` (under `GAIA_HOME` if configured).
+The files contain transcript text in plain JSON. They are removed after
+both outputs are saved. A future transcription removes abandoned chunks
+older than 14 days. Repeat the request with the same source, speech server,
+model and language to reuse matching audio. Public links must be approved
+and downloaded again. The result reports `reused_chunks` when any matched.
+
 The SDK and desktop daemon pass the decoder interpreter automatically.
 For direct native launches, set `GAIA_MEDIA_PYTHON` to the absolute path
 of a Python interpreter with `amd-gaia` installed.

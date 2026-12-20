@@ -181,3 +181,63 @@ def test_site_needing_downloader_never_installs_it_during_chat(decoder, monkeypa
         service.dispatch("fetch_recording", {"url": "https://example.org/video"})
     assert service.download is None
     launch.assert_not_called()
+
+
+def test_interrupted_transcription_resumes_exact_chunks_and_clears_after_publication(
+    decoder, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
+    identity = {
+        "path": "private-name.wav",
+        "model": "model-A",
+        "server": "local",
+        "language": "en",
+    }
+    rows = {"segments": [{"start": 0, "end": 0.01, "text": "Saved speech"}]}
+    service, params, launch = decoder
+    service.dispatch("decode_audio", params)
+    assert service.dispatch("resume_audio", identity) is None
+    service.dispatch("save_audio", rows)
+    service.close()
+    (path,) = (tmp_path / "home" / "transcripts" / ".partial" / "native").glob("*.json")
+    assert "private-name" not in path.read_text()
+    assert "1234" not in path.read_text()
+
+    retry = media_service.Decoder()
+    launch.return_value.stdout = io.BytesIO(b"123456")
+    retry.dispatch("decode_audio", params)
+    for field in identity:
+        assert retry.dispatch("resume_audio", {**identity, field: "changed"}) is None
+    assert retry.dispatch("resume_audio", identity) == rows
+    retry.dispatch("next_audio", {})
+    assert retry.dispatch("resume_audio", identity) is None
+    assert path.exists()
+    retry.dispatch("clear_audio", {})
+    assert not path.exists()
+
+
+def test_checkpoint_rejects_different_audio_at_the_same_position(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    cache = media_service.Recovery()
+    assert cache.resume({}, 8, "aaa") is None
+    cache.save({"segments": []})
+    assert cache.resume({}, 8, "bbb") is None
+    assert cache.resume({}, 16, "aaa") is None
+    assert cache.resume({}, 8, "aaa") == {"segments": []}
+    cache.current.write_text("not valid JSON")
+    with pytest.raises(ValueError, match="Invalid transcript recovery"):
+        cache.resume({}, 8, "aaa")
+
+
+def test_recovery_prunes_only_stale_native_files(tmp_path, monkeypatch):
+    import os
+
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    root = media_service.Recovery().root
+    stale, other = root / ("f" * 64 + ".json"), root / "notes.json"
+    for item in (stale, other):
+        item.write_text("old")
+        os.utime(item, (0, 0))
+    media_service.Recovery()
+    assert not stale.exists()
+    assert other.exists()

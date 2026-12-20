@@ -3,11 +3,16 @@
 """Fetch or decode one approved recording for gaiacpp. Optional local speaker separation."""
 
 import base64
+import hashlib
+import json
 import os
+import re
 import subprocess
 import tempfile
+import time
 from pathlib import Path
 
+from gaia.home import gaia_home
 from gaia.native_service import run_service, serve_requests
 
 # Five minutes of mono 16 kHz PCM, well under the transport's line limit.
@@ -33,6 +38,78 @@ def _ffmpeg():
     raise RuntimeError("Install FFmpeg on PATH to decode video or long recordings.")
 
 
+def _recovery_dir():
+    root = gaia_home().resolve()
+    path = root / "transcripts" / ".partial" / "native"
+    if path.resolve() != path:
+        raise ValueError("The recording recovery folder cannot be redirected")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cutoff = time.time() - 14 * 86400
+    for item in path.glob("*.json"):
+        if re.fullmatch(r"[a-f0-9]{64}\.json", item.name):
+            try:
+                if item.lstat().st_mtime < cutoff:
+                    item.unlink()
+            except FileNotFoundError:
+                continue  # Another chat finished the same recording.
+    return path
+
+
+class Recovery:
+    """Persist validated text only. The caller never chooses a cache filename."""
+
+    def __init__(self):
+        self.root = _recovery_dir()
+        self.used = set()
+        self.current = None
+
+    def resume(self, identity, position, digest):
+        key = json.dumps([identity, position, digest], sort_keys=True).encode()
+        path = self.root / (hashlib.sha256(key).hexdigest() + ".json")
+        self.current = path
+        self.used.add(path)
+        if path.is_symlink():
+            raise ValueError("Cannot read linked transcript recovery files")
+        try:
+            with path.open("rb") as f:
+                data = f.read(4 * 1024 * 1024 + 1)
+        except FileNotFoundError:
+            return None
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError(f"Transcript recovery file too large: {path}")
+        try:
+            reply = json.loads(data)
+            if not isinstance(reply, dict) or not isinstance(
+                reply.get("segments"), list
+            ):
+                raise ValueError("Expected timed speech")
+        except ValueError as exc:
+            raise ValueError(f"Invalid transcript recovery file: {path}") from exc
+        return reply
+
+    def save(self, params):
+        if self.current is None or not isinstance(params.get("segments"), list):
+            raise ValueError("No active transcription chunk to save")
+        data = json.dumps({"segments": params["segments"]}, allow_nan=False).encode()
+        if len(data) > 4 * 1024 * 1024:
+            raise ValueError("Transcription chunk exceeds the recovery limit")
+        f = tempfile.NamedTemporaryFile(dir=self.root, delete=False)
+        temporary = Path(f.name)
+        try:
+            with f:
+                f.write(data)
+            os.replace(temporary, self.current)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self.current = None
+
+    def clear(self):
+        for item in self.used:
+            item.unlink(missing_ok=True)
+        self.used.clear()
+        self.current = None
+
+
 class Decoder:
     def __init__(self):
         self.process = None
@@ -42,6 +119,9 @@ class Decoder:
         self.speakers = None
         self.finished = False
         self.download = None
+        self.recovery = None
+        self.digest = None
+        self.position = 0
 
     def _start(self, params):
         path = Path(params["path"])
@@ -97,6 +177,16 @@ class Decoder:
         )
 
     def dispatch(self, method, params):
+        if method == "resume_audio" and self.digest is not None:
+            if self.recovery is None:
+                self.recovery = Recovery()
+            return self.recovery.resume(params, self.position, self.digest)
+        if method == "save_audio" and self.recovery is not None:
+            self.recovery.save(params)
+            return {}
+        if method == "clear_audio" and self.recovery is not None and self.finished:
+            self.recovery.clear()
+            return {}
         if (
             method == "fetch_recording"
             and self.source is None
@@ -178,6 +268,8 @@ class Decoder:
                 self.process = None
                 self.finished = True
                 self._remove_download()
+            self.position += len(data)
+            self.digest = hashlib.sha256(data).hexdigest() if data else None
             return {"pcm": base64.b64encode(data).decode("ascii"), "done": done}
         except Exception:
             self.close()

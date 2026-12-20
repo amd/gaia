@@ -604,8 +604,9 @@ def test_native_recording_download_needs_fresh_approval_even_with_full_access(pc
     assert len(asked) == 1
 
 
+@pytest.mark.parametrize("resume", [False, True])
 def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(
-    pc, service_python
+    pc, service_python, monkeypatch, resume
 ):
     import shutil
 
@@ -632,6 +633,33 @@ def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(
             timeout=30,
             check=True,
         )
+        if resume:
+            from gaia.media_service import Decoder
+
+            monkeypatch.setenv("GAIA_HOME", common["env"]["GAIA_HOME"])
+            decoder = Decoder()
+            try:
+                path = str(source.resolve())
+                decoder.dispatch(
+                    "decode_audio", {"path": path, "bytes": source.stat().st_size}
+                )
+                decoder.dispatch(
+                    "resume_audio",
+                    {
+                        "path": path,
+                        "model": "Whisper-Large-v3-Turbo",
+                        "server": common["env"]["LEMONADE_BASE_URL"],
+                        "language": "",
+                    },
+                )
+                decoder.dispatch(
+                    "save_audio",
+                    {"segments": [{"start": 0, "end": 1, "text": "Restored."}]},
+                )
+                recovery = decoder.recovery.root
+                assert list(recovery.glob("*.json"))
+            finally:
+                decoder.close()
     else:
         source.write_bytes(b"fixture")
     with Session(on_confirmation=lambda _: "allow", **common) as agent:
@@ -646,7 +674,12 @@ def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(
         ]
         assert stages[:5] == [(1, 0), (1, 1), (2, 0), (2, 0), (2, 1)]
         assert stages[-1] == (3, 2)
-        assert output.read_text().splitlines() == ["This is a test."] * 2
+        assert output.read_text().splitlines() == [
+            "Restored." if resume else "This is a test.",
+            "This is a test.",
+        ]
+        if resume:
+            assert not list(recovery.glob("*.json"))
         timing = json.loads((work / "clip.txt.timing.json").read_text())
         assert timing["duration"] == pytest.approx(302, abs=0.01)
         assert [s["start"] for s in timing["segments"]] == [0, 300]

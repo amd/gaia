@@ -255,13 +255,16 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
     };
     checkOutput();
     json timing;
+    std::function<void()> published;
+    size_t reused = 0;
     if (raw) {
         const auto count = args.value("speakers", json(0));
         require(count.is_number_integer() && count >= 0 && count <= 2147483647, "Use a nonnegative speaker count");
         const auto result = timed({{"path", remote ? input : source.u8string()}, {"language", args.value("language", "")},
-                                   {"speakers", count}});
+                                   {"speakers", count}}, published);
         if (result.value("status", "") != "success") return result;
         const auto& response = result.at("response");
+        reused = response.value("reused_chunks", size_t{0});
         timing = {{"source", {{"name", source.filename().u8string()}, {"size", result.at("bytes")}}},
                   {"segments", validated(response)}, {"speakers", response.value("speakers", json::array())}};
         if (response.contains("speaker_notice")) timing["speaker_notice"] = response.at("speaker_notice");
@@ -307,6 +310,14 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
     const auto text = body.str();
     if (!raw && !refine) timing = nullptr;
     saveNew(dest.u8string(), text, timing);
+    if (reused) result["reused_chunks"] = reused;
+    if (published) {
+        try {
+            published();
+        } catch (const std::exception& e) {
+            result["cleanup_warning"] = std::string("Transcript saved but recovery files remain: ") + e.what();
+        }
+    }
     if (refine || analyze)
         progress(opts, refine ? Stage::Prepare : Stage::Analyze, State::Done, "Saved " + dest.filename().u8string(), 100);
     if (raw || analyze) {

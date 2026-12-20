@@ -64,6 +64,8 @@ struct GAIA_API MediaToolsOptions {
     struct AudioStream {
         std::function<std::string()> read;
         std::function<json()> speakerSpans;
+        // Private decoder storage for the current chunk. Empty in private chats.
+        std::function<json(const std::string&, const json&)> checkpoint;
         std::string notice;
         uint64_t downloadedBytes = 0;
     };

@@ -1375,6 +1375,12 @@ void GaiaAgent::registerTools() {
                     recording = download.at("path").get<std::string>();
                     bytes = stream.downloadedBytes = download.at("bytes").get<uint64_t>();
                 }
+                if (!memoryPrivate() && options_.desktop && !options_.unattended &&
+                    !(unattendedCheck_ && unattendedCheck_())) {
+                    stream.checkpoint = [service](const std::string& method, const json& args) {
+                        return service->request(method, args);
+                    };
+                }
                 stream.read = [service, recording, bytes, count, first = true, done = false]() mutable -> std::string {
                     if (done) return {};
                     const json reply = first

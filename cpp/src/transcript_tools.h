@@ -16,7 +16,8 @@ inline void progress(const MediaToolsOptions& opts, Stage stage, State state, co
     if (percent >= 0) fields["percent"] = percent;
     opts.recordingProgress("recording", message, fields);
 }
-using Transcribe = std::function<json(const json&)>;
+// Completed chunks are removed only after both output files have been published.
+using Transcribe = std::function<json(const json&, std::function<void()>&)>;
 void registerTools(ToolRegistry& reg, std::shared_ptr<MediaToolsOptions> opts, Transcribe timed);
 void saveNew(const std::string& path, const std::string& body, const json& timings);
 }  // namespace gaia::transcript

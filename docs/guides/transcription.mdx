@@ -37,8 +37,10 @@ percentage counts sections read. Wait for the saved report before treating
 the results as final.
 
 If you stop, check for a saved transcript. You can analyze that file again
-without sending the audio through speech recognition. An interrupted
-transcription starts from the beginning on the next attempt.
+without sending the audio through speech recognition. For long recordings, repeat the same request with the same speech server,
+model and language. GAIA decodes the audio again and reuses completed
+five-minute sections whose audio still matches. Private chats and unattended
+runs do not keep checkpoints. A single direct upload must start over.
 
 ## Supported formats
 
