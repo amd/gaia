@@ -4,16 +4,21 @@
 
     python3 util/autofix_existing_fix.py --repo amd/gaia --issue 8547
 
-Prints what it found ("PR #8548 merged", ...) or nothing, and exits 0. A GitHub
-lookup that fails, or stays rate limited past the bound, exits 1: the caller
-must not push a fix it could not check.
+Prints what it found ("PR #8548 is open and closes it", ...) or nothing, and
+exits 0. A GitHub lookup that fails, or stays rate limited past the bound, exits
+1: the caller must not push a fix it could not check.
 
 A fix exists when any of these holds:
-  * the issue is closed;
-  * a PR in this repository that links or mentions the issue is open, or merged
-    since the issue was last reopened;
+  * the issue is closed, which is what a merged closing PR does;
+  * an open PR closes it: a closing keyword or a Development-sidebar link;
+  * an open autofix/issue-N PR from this repository;
+  * an open PR whose maintainer author mentioned the issue themselves, so a
+    passing mention in someone else's comment or an outsider's PR doesn't count;
   * the issue was filed by a maintainer who has since pushed a commit to this
     repository that mentions it (a branch they are fixing it on, no PR yet).
+
+A merged PR that only mentions the issue ("Refs #N") is not a fix: it would
+block auto-fix for good.
 """
 
 from __future__ import annotations
@@ -32,6 +37,17 @@ from gh_retry import (  # noqa: E402  pylint: disable=wrong-import-position
 
 MAINTAINERS = ("OWNER", "MEMBER", "COLLABORATOR")
 MAX_WAIT_SECONDS = 900
+# PRs set to close the issue: closing keywords and Development-sidebar links. It
+# lists merged ones too, which the issue's own state already covers.
+CLOSING_PRS_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 100) { nodes { number state url } }
+    }
+  }
+}
+"""
 
 
 class LookupFailed(RuntimeError):
@@ -51,10 +67,24 @@ def _gh_json(args: Sequence[str]):
     return json.loads(done.stdout)
 
 
-def existing_fix(repo: str, issue: dict, timeline: list[dict]) -> str | None:
-    """What already fixes ``issue``, from its REST record and timeline events."""
+def existing_fix(
+    repo: str,
+    issue: dict,
+    timeline: list[dict],
+    closing_prs: Sequence[int] = (),
+    autofix_prs: Sequence[int] = (),
+) -> str | None:
+    """What already fixes ``issue``.
+
+    ``closing_prs`` are the open PRs set to close it, ``autofix_prs`` the open
+    same-repository PRs from its autofix branch.
+    """
     if issue.get("state") == "closed":
         return "the issue is closed"
+    if closing_prs:
+        return f"PR #{min(closing_prs)} is open and closes it"
+    if autofix_prs:
+        return f"PR #{min(autofix_prs)} is open from its autofix branch"
     reopened = [e["created_at"] for e in timeline if e.get("event") == "reopened"]
     since = max(reopened, default="")
     pr_prefix = f"https://github.com/{repo}/pull/".lower()
@@ -63,20 +93,18 @@ def existing_fix(repo: str, issue: dict, timeline: list[dict]) -> str | None:
     by_maintainer = issue.get("author_association") in MAINTAINERS
     for event in timeline:
         kind = event.get("event")
+        actor = (event.get("actor") or {}).get("login")
         if kind == "cross-referenced":
             source = (event.get("source") or {}).get("issue") or {}
-            pull = source.get("pull_request")
-            if not pull or not (source.get("html_url") or "").lower().startswith(
-                pr_prefix
+            if (
+                source.get("pull_request")
+                and source.get("state") == "open"
+                and (source.get("html_url") or "").lower().startswith(pr_prefix)
+                and source.get("author_association") in MAINTAINERS
+                and actor == (source.get("user") or {}).get("login")
             ):
-                continue
-            if source.get("state") == "open":
-                return f"PR #{source['number']} is open and mentions it"
-            merged = pull.get("merged_at")
-            if merged and merged > since:
-                return f"PR #{source['number']} merged and mentions it"
+                return f"PR #{source['number']} by @{actor} is open and mentions it"
         elif kind == "referenced" and by_maintainer:
-            actor = (event.get("actor") or {}).get("login")
             if (
                 actor == author
                 and (event.get("commit_url") or "").lower().startswith(commit_prefix)
@@ -95,8 +123,48 @@ def find(
     pages = gh_json(
         ["api", "--paginate", "--slurp", f"repos/{repo}/issues/{number}/timeline"]
     )
-    timeline = [event for page in pages for event in page]
-    return existing_fix(repo, issue, timeline)
+    owner, name = repo.split("/", 1)
+    linked = gh_json(
+        [
+            "api",
+            "graphql",
+            "-f",
+            f"query={CLOSING_PRS_QUERY}",
+            "-F",
+            f"owner={owner}",
+            "-F",
+            f"name={name}",
+            "-F",
+            f"number={number}",
+        ]
+    )
+    closing = linked["data"]["repository"]["issue"]["closedByPullRequestsReferences"]
+    branch = gh_json(
+        [
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--head",
+            f"autofix/issue-{number}",
+            "--state",
+            "open",
+            "--json",
+            "number,isCrossRepository",
+        ]
+    )
+    pr_prefix = f"https://github.com/{repo}/pull/".lower()
+    return existing_fix(
+        repo,
+        issue,
+        [event for page in pages for event in page],
+        closing_prs=[
+            pr["number"]
+            for pr in closing["nodes"]
+            if pr["state"] == "OPEN" and pr["url"].lower().startswith(pr_prefix)
+        ],
+        autofix_prs=[pr["number"] for pr in branch if not pr["isCrossRepository"]],
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:

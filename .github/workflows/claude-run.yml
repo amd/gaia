@@ -500,11 +500,37 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Evidence harness failed: $cause"
 
+      # The action refuses a commenter without write access by FAILING, with no log, so
+      # the refusal would read as a crash. Ask the question it asks first
+      # (src/github/validation/permissions.ts at the pinned SHA) and skip by name.
+      # Only when allowed_non_write_users is empty: '*' lets everyone through.
+      - name: Check the commenter may start Claude
+        id: actor
+        if: inputs.allowed_non_write_users == '' && !endsWith(github.actor, '[bot]')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          if ! perm=$(gh api "repos/$REPO/collaborators/$ACTOR/permission" --jq .permission); then
+            echo "::warning title=Could not read $ACTOR's access::Running the action, which checks it again itself."
+            exit 0
+          fi
+          case "$perm" in
+            admin|write) echo "allowed=true" >> "$GITHUB_OUTPUT" ;;
+            *)
+              echo "allowed=false" >> "$GITHUB_OUTPUT"
+              echo "permission=$perm" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       # --- Attempt 1 ---
       # continue-on-error: the verdict steps below decide red vs. warning per outage
       # class (not_started and no_output fail every lane).
       - name: Run Claude (attempt 1)
         id: a1
+        if: steps.actor.outputs.allowed != 'false'
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         continue-on-error: true
         with:
@@ -528,7 +554,8 @@ jobs:
         if: "!cancelled() && steps.a1.outcome == 'failure' && steps.a1.outputs.execution_file == ''"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MAX_WAIT_SECONDS: "3600"
+          # The core budget resets hourly; the reset wait adds a 5s pad.
+          MAX_WAIT_SECONDS: "3700"
         run: |
           set -uo pipefail
           # /rate_limit is not charged, so it answers on a spent budget.
@@ -793,10 +820,12 @@ jobs:
               echo "::error title=Rate limited posting Claude's comment::GitHub rate-limited all 4 tries to post to #$NUMBER. The comment Claude wrote is lost; re-run this job once the budget resets. Log: $RUN_URL"
               exit 1
             fi
-            reset=$(gh api rate_limit --jq '.resources.core | select(.remaining == 0) | .reset' 2>/dev/null || true)
+            # gh pr/issue comment posts through GraphQL, so read both budgets.
+            reset=$(gh api rate_limit --jq '[.resources.core, .resources.graphql]
+                      | map(select(.remaining == 0) | .reset) | max // empty' 2>/dev/null || true)
             wait_s=$(( 60 * attempt ))
             if [ -n "$reset" ]; then wait_s=$(( reset - $(date +%s) + 5 )); fi
-            if [ "$wait_s" -gt 3600 ]; then wait_s=3600; fi
+            if [ "$wait_s" -gt 3700 ]; then wait_s=3700; fi
             if [ "$wait_s" -lt 1 ]; then wait_s=1; fi
             echo "::warning title=Rate limited posting Claude's comment::Try $attempt to post to #$NUMBER was rate limited; trying again in ${wait_s}s."
             sleep "$wait_s"
@@ -933,9 +962,18 @@ jobs:
           echo "::error title=Claude $KIND never ran (harness outage)::$msg"
           exit 1
 
-      - name: Claude action crashed before starting — no execution log at all
-        if: "!cancelled() && steps.harness.outputs.status == 'no_output'"
+      - name: Skipped — the commenter has no write access
+        if: "!cancelled() && steps.actor.outputs.allowed == 'false'"
         env:
+          ACTOR: ${{ github.actor }}
+          PERMISSION: ${{ steps.actor.outputs.permission }}
+        run: |
+          echo "::notice title=Claude skipped::$ACTOR has $PERMISSION access, and only people with write access can start Claude from this event, so it did not run. This is by design, not an outage."
+
+      - name: Claude action crashed before starting — no execution log at all
+        if: "!cancelled() && steps.harness.outputs.status == 'no_output' && steps.actor.outputs.allowed != 'false'"
+        env:
+          A1_OUTCOME: ${{ steps.a1.outcome }}
           RATE_LIMITED: ${{ steps.ratewait.outputs.rate_limited }}
           RESET: ${{ steps.ratewait.outputs.reset }}
           KIND: ${{ github.event_name == 'pull_request_target' && (github.event.action == 'synchronize' && 're-review' || 'review') || 'reply' }}
@@ -944,9 +982,15 @@ jobs:
         run: |
           set -uo pipefail
           msg="The $KIND for $TARGET NEVER RAN, so this red says nothing about $TARGET."
-          msg="$msg No execution log survived either attempt, so the action died"
-          msg="$msg before Claude started."
-          if [ "${RATE_LIMITED:-}" = "true" ]; then
+          msg="$msg There is no execution log: Claude never started."
+          title="crashed before starting"
+          if [ "${A1_OUTCOME:-}" = "success" ]; then
+            title="was skipped by the action"
+            msg="$msg CAUSE: the action exited cleanly without running Claude, so it"
+            msg="$msg skipped this event: a fork PR with allow_fork_prs off, or no trigger."
+            msg="$msg The warning in 'Run Claude (attempt 1)' names which. WHAT TO DO: if"
+            msg="$msg this caller should run here, fix its claude-run.yml inputs."
+          elif [ "${RATE_LIMITED:-}" = "true" ]; then
             msg="$msg CAUSE: this repository's GitHub API budget was spent (it resets at"
             msg="$msg ${RESET:-an unknown time} UTC). WHAT TO DO: re-run this job after the reset."
           else
@@ -956,7 +1000,7 @@ jobs:
             msg="$msg transient. If it reproduces twice with no rate-limit line, the pinned"
             msg="$msg claude-code-action SHA is the suspect, not the budget."
           fi
-          echo "::error title=Claude $KIND crashed before starting::$msg Log: $RUN_URL"
+          echo "::error title=Claude $KIND $title::$msg Log: $RUN_URL"
           exit 1
 
       # Last, so the review has already posted. Red on purpose: a harness failure on a

@@ -306,6 +306,7 @@ FAKE_GH_LIMITS = """#!/bin/sh
 echo "$*" >> "$GH_LOG"
 case "$1 $2" in
   "api rate_limit") [ -n "$FAKE_RATE_FAIL" ] && exit 1; printf "%s" "$FAKE_RESET" ;;
+  "api repos/"*) printf "%s" "$FAKE_PERMISSION" ;;
   "pr comment"|"issue comment")
     n=$(cat "$TRIES" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$TRIES"
     if [ "$n" -le "$FAKE_LIMITED_TRIES" ]; then
@@ -328,6 +329,7 @@ def _run_with_fake_gh(step, tmp_path, extra_env):
     script.write_text(step["run"], encoding="utf-8", newline="\n")
     out = tmp_path / "gh_output"
     out.write_text("", encoding="utf-8")
+    step_env = {k: v for k, v in step.get("env", {}).items() if "${{" not in str(v)}
     env = {
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "GH_LOG": str(tmp_path / "gh.log"),
@@ -338,7 +340,7 @@ def _run_with_fake_gh(step, tmp_path, extra_env):
         "FAKE_RATE_FAIL": "",
         "FAKE_LIMITED_TRIES": "0",
         "FAKE_POST_ERROR": "HTTP 403: API rate limit exceeded for installation",
-        "MAX_WAIT_SECONDS": "3600",
+        **step_env,
         **extra_env,
     }
     proc = subprocess.run(
@@ -351,6 +353,11 @@ def _run_with_fake_gh(step, tmp_path, extra_env):
         if "=" in line
     )
     return proc, values, sleeps.read_text().split() if sleeps.exists() else []
+
+
+def test_the_post_retry_reads_the_graphql_budget(runner):
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    assert "graphql" in post["run"]
 
 
 def test_attempt_2_waits_for_the_rate_limit_check(runner):
@@ -373,6 +380,20 @@ def test_a_spent_budget_is_waited_out_before_attempt_2(runner, tmp_path):
     assert values["rate_limited"] == "true" and values["retry"] == "true"
     assert 595 <= int(sleeps[0]) <= 606
     assert "budget spent" in proc.stdout
+
+
+@needs_shell
+def test_a_full_hour_with_the_pad_still_allows_attempt_2(runner, tmp_path):
+    import time
+
+    proc, values, sleeps = _run_with_fake_gh(
+        _by_id(runner, "ratewait"),
+        tmp_path,
+        {"FAKE_RESET": str(int(time.time()) + 3600)},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["retry"] == "true"
+    assert int(sleeps[0]) >= 3600
 
 
 @needs_shell
@@ -400,6 +421,46 @@ def test_no_spent_budget_still_backs_off_for_a_secondary_limit(
     assert proc.returncode == 0
     assert values == {"rate_limited": "false", "retry": "true"}
     assert sleeps == ["60"]
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "permission,allowed", [("read", "false"), ("none", "false"), ("write", "true")]
+)
+def test_a_commenter_without_write_access_is_a_named_skip(
+    runner, tmp_path, permission, allowed
+):
+    """The action FAILS such a run with no log, which used to read as a crash."""
+    proc, values, _ = _run_with_fake_gh(
+        _by_id(runner, "actor"),
+        tmp_path,
+        {"FAKE_PERMISSION": permission, "ACTOR": "someone", "REPO": "amd/gaia"},
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert values["allowed"] == allowed
+
+
+def test_the_permission_skip_replaces_the_crash_verdict(runner):
+    check = _by_id(runner, "actor")
+    assert check["if"] == (
+        "inputs.allowed_non_write_users == '' && !endsWith(github.actor, '[bot]')"
+    )
+    assert _by_id(runner, "a1")["if"] == "steps.actor.outputs.allowed != 'false'"
+    skip = _step(runner, lambda n: "has no write access" in n)
+    assert "steps.actor.outputs.allowed == 'false'" in skip["if"]
+    assert "exit 1" not in skip["run"]
+    crash = _step(runner, lambda n: "crashed before starting" in n)
+    assert "steps.actor.outputs.allowed != 'false'" in crash["if"]
+
+
+@needs_shell
+def test_a_clean_skip_by_the_action_is_named_not_blamed_on_a_crash(runner, tmp_path):
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(runner, step, tmp_path, {"A1_OUTCOME": "success"})
+    assert proc.returncode == 1
+    assert "skipped by the action" in proc.stdout
+    assert "allow_fork_prs" in proc.stdout
+    assert "ENOENT" not in proc.stdout and "budget was spent" not in proc.stdout
 
 
 def _post_env(tmp_path, **extra):

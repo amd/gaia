@@ -4,7 +4,8 @@
 
 #8549 duplicated #8548: the bot checked at the start of its run, found nothing, and
 pushed its own PR six minutes after a maintainer's. These tests feed the check the
-timeline shapes GitHub returns (taken from #8547) and assert what counts as a fix.
+shapes GitHub returns (taken from #8547) and assert what counts as a fix, and what
+must not: a passing mention would block auto-fix for good.
 """
 
 from __future__ import annotations
@@ -25,17 +26,26 @@ BY_MAINTAINER = {**OPEN_ISSUE, "author_association": "MEMBER"}
 
 
 def pr_mention(
-    number, state="open", merged_at=None, repo=REPO, at="2026-11-19T19:03:18Z"
+    number,
+    state="open",
+    author="maint",
+    association="MEMBER",
+    mentioned_by=None,
+    merged_at=None,
 ):
+    """A PR's cross-reference to the issue, made by ``mentioned_by`` (its author)."""
     return {
         "event": "cross-referenced",
-        "created_at": at,
+        "created_at": "2026-11-19T19:03:18Z",
+        "actor": {"login": mentioned_by or author},
         "source": {
             "type": "issue",
             "issue": {
                 "number": number,
                 "state": state,
-                "html_url": f"https://github.com/{repo}/pull/{number}",
+                "html_url": f"https://github.com/{REPO}/pull/{number}",
+                "user": {"login": author},
+                "author_association": association,
                 "pull_request": {"merged_at": merged_at},
             },
         },
@@ -56,51 +66,60 @@ def reopened(at):
     return {"event": "reopened", "created_at": at}
 
 
-def test_a_closed_issue_has_a_fix():
+def test_a_closed_issue_has_a_fix_the_8549_case():
+    # #8548's merge closed #8547, so the publish-time re-check stops #8549.
     assert fix.existing_fix(REPO, {**OPEN_ISSUE, "state": "closed"}, []) == (
         "the issue is closed"
     )
 
 
-def test_an_open_pr_that_mentions_the_issue_is_a_fix():
-    assert fix.existing_fix(REPO, OPEN_ISSUE, [pr_mention(8548)]) == (
-        "PR #8548 is open and mentions it"
+def test_an_open_closing_pr_is_a_fix():
+    # Closing keywords and Development-sidebar links both arrive here.
+    assert fix.existing_fix(REPO, OPEN_ISSUE, [], closing_prs=[8548]) == (
+        "PR #8548 is open and closes it"
     )
 
 
-def test_a_merged_pr_is_a_fix_the_8549_case():
-    timeline = [
-        pr_mention(8548, state="closed", merged_at="2026-11-19T19:32:51Z"),
-        pr_mention(8549, state="closed"),
-    ]
-    assert fix.existing_fix(REPO, OPEN_ISSUE, timeline) == (
-        "PR #8548 merged and mentions it"
+def test_an_open_autofix_branch_pr_is_a_fix():
+    assert fix.existing_fix(REPO, OPEN_ISSUE, [], autofix_prs=[12]) == (
+        "PR #12 is open from its autofix branch"
+    )
+
+
+def test_a_maintainers_open_pr_that_mentions_the_issue_is_a_fix():
+    assert fix.existing_fix(REPO, OPEN_ISSUE, [pr_mention(8548)]) == (
+        "PR #8548 by @maint is open and mentions it"
     )
 
 
 @pytest.mark.parametrize(
     "event",
     [
+        # "Refs #N" in a merged PR: partial work, or the issue was reopened.
+        pr_mention(11144, state="closed", merged_at="2026-12-20T10:00:00Z"),
         pr_mention(8549, state="closed"),  # closed unmerged: a declined attempt
-        pr_mention(9, repo="someone/gaia"),  # a PR in another repository
+        # A bot's review comment naming the issue on an unrelated maintainer PR.
+        pr_mention(9001, mentioned_by="github-actions[bot]"),
+        # An outsider's fork PR that contains "#N".
+        pr_mention(9002, author="outsider", association="CONTRIBUTOR"),
         {
             "event": "cross-referenced",
+            "actor": {"login": "maint"},
             "source": {"issue": {"number": 8572, "state": "open"}},
         },  # an issue, not a PR
         commit_ref(),  # the issue author is not a maintainer
     ],
-    ids=["closed-pr", "other-repo", "issue", "non-maintainer-commit"],
+    ids=[
+        "merged-mention",
+        "closed-pr",
+        "passing-mention",
+        "fork-pr",
+        "issue",
+        "non-maintainer-commit",
+    ],
 )
 def test_what_is_not_a_fix(event):
     assert fix.existing_fix(REPO, OPEN_ISSUE, [event]) is None
-
-
-def test_a_merge_before_the_issue_was_reopened_did_not_fix_it():
-    timeline = [
-        pr_mention(8548, state="closed", merged_at="2026-11-19T19:32:51Z"),
-        reopened("2026-11-20T09:00:00Z"),
-    ]
-    assert fix.existing_fix(REPO, OPEN_ISSUE, timeline) is None
 
 
 def test_a_maintainers_pushed_commit_is_a_fix_in_progress():
@@ -122,19 +141,55 @@ def test_other_commits_are_not_a_maintainers_fix(event):
     assert fix.existing_fix(REPO, BY_MAINTAINER, timeline) is None
 
 
-def test_find_flattens_the_paginated_timeline():
+def _fake_gh(closing=(), branch=(), timeline=()):
     calls = []
 
     def gh_json(args):
         calls.append(args)
+        if args[:2] == ["api", "graphql"]:
+            nodes = [
+                {"number": n, "state": s, "url": f"https://github.com/{REPO}/pull/{n}"}
+                for n, s in closing
+            ]
+            return {
+                "data": {
+                    "repository": {
+                        "issue": {"closedByPullRequestsReferences": {"nodes": nodes}}
+                    }
+                }
+            }
+        if args[:2] == ["pr", "list"]:
+            return [{"number": n, "isCrossRepository": c} for n, c in branch]
         if args[-1].endswith("/timeline"):
-            return [[], [pr_mention(8548)]]
+            return [[], list(timeline)]
         return OPEN_ISSUE
 
-    assert fix.find(REPO, 8547, gh_json) == "PR #8548 is open and mentions it"
+    return gh_json, calls
+
+
+def test_find_counts_only_open_closing_prs():
+    # The query lists merged closing PRs too (#8547 still lists #8548).
+    gh_json, calls = _fake_gh(closing=[(8548, "MERGED"), (8600, "OPEN")])
+    assert fix.find(REPO, 8547, gh_json) == "PR #8600 is open and closes it"
+    gh_json, _ = _fake_gh(closing=[(8548, "MERGED")])
+    assert fix.find(REPO, 8547, gh_json) is None
     assert ["api", "--paginate", "--slurp", f"repos/{REPO}/issues/8547/timeline"] in (
         calls
     )
+
+
+def test_find_ignores_a_fork_branch_named_like_the_autofix_branch():
+    gh_json, calls = _fake_gh(branch=[(77, True)])
+    assert fix.find(REPO, 8547, gh_json) is None
+    gh_json, _ = _fake_gh(branch=[(78, False)])
+    assert fix.find(REPO, 8547, gh_json) == "PR #78 is open from its autofix branch"
+    pr_list = next(c for c in calls if c[:2] == ["pr", "list"])
+    assert "autofix/issue-8547" in pr_list
+
+
+def test_find_reads_the_flattened_timeline():
+    gh_json, _ = _fake_gh(timeline=[pr_mention(8548)])
+    assert fix.find(REPO, 8547, gh_json) == "PR #8548 by @maint is open and mentions it"
 
 
 def test_a_failed_lookup_exits_1_and_says_so(monkeypatch, capsys):

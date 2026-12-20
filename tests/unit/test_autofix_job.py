@@ -88,11 +88,12 @@ needs_bash = pytest.mark.skipif(
 FAKE_GH = """#!/bin/sh
 [ -n "$FAIL_GH" ] && { echo "HTTP 502" >&2; exit 1; }
 case "$1" in
-  pr) printf "%s" "$FAKE_PR" ;;
+  pr) printf "%s" "${FAKE_PR:-[]}" ;;
   issue) printf "%s" "$FAKE_LINKED" ;;
   api)
     case "$*" in
       *rate_limit*) echo '{"remaining": 4000, "reset": 0}' ;;
+      *graphql*) echo '{"data": {"repository": {"issue": {"closedByPullRequestsReferences": {"nodes": []}}}}}' ;;
       *timeline*) printf "%s" "$FAKE_TIMELINE" ;;
       *) printf "%s" "$FAKE_ISSUE" ;;
     esac ;;
@@ -299,11 +300,14 @@ def test_no_bug_label_dispatches_nothing(run_handoff, labels):
 def _open_pr_mention(number):
     return {
         "event": "cross-referenced",
+        "actor": {"login": "maint"},
         "source": {
             "issue": {
                 "number": number,
                 "state": "open",
                 "html_url": f"https://github.com/amd/gaia/pull/{number}",
+                "user": {"login": "maint"},
+                "author_association": "MEMBER",
                 "pull_request": {"merged_at": None},
             }
         },
@@ -316,7 +320,7 @@ def test_an_existing_fix_skips_the_run(run_step):
         "Skip if the issue already has a fix", timeline=[_open_pr_mention(77)]
     )
     assert result.returncode == 0, result.stderr
-    assert "fix=PR #77 is open" in outputs
+    assert "fix=PR #77 by @maint is open" in outputs
     assert "did not run" in summary
 
 
@@ -344,6 +348,50 @@ def test_publish_rechecks_with_the_same_lookup(job, publish):
         step(publish, "Push the branch and open the PR")["if"]
         == "steps.recheck.outputs.fix == ''"
     )
+
+
+@needs_bash
+def test_a_dropped_fix_says_on_the_issue_what_it_deferred_to(publish, tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(
+        '#!/bin/sh\necho "$*" >> "$GH_LOG"\n' + FAKE_GH.split("\n", 1)[1],
+        encoding="utf-8",
+    )
+    (bin_dir / "gh").chmod(0o755)
+    log, output = tmp_path / "gh.log", tmp_path / "output"
+    result = subprocess.run(
+        [
+            "bash",
+            "-e",
+            "-c",
+            step(publish, "Re-check for a fix that landed meanwhile")["run"],
+        ],
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+            "GH_LOG": str(log),
+            "FAKE_ISSUE": '{"state": "closed"}',
+            "FAKE_TIMELINE": "[[]]",
+            "ISSUE_NUMBER": "42",
+            "REPO": "amd/gaia",
+            "GITHUB_OUTPUT": str(output),
+            "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        },
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "fix=the issue is closed" in output.read_text(encoding="utf-8")
+    comment = next(
+        line
+        for line in log.read_text().splitlines()
+        if line.startswith("issue comment")
+    )
+    assert "already has one (the issue is closed)" in comment
 
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):

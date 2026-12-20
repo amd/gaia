@@ -879,6 +879,8 @@ jobs:
       # Allow non-write users (fork-PR authors, external issue reporters) to invoke
       # @claude. See file header for the security trade-off.
       allowed_non_write_users: "*"
+      # @claude on a fork PR's conversation; safe only because this job is contents: read.
+      allow_fork_prs: "true"
       comment_file: /tmp/reply.md
       # conversation-gate reads this marker to tell Claude's replies from other bot comments.
       comment_marker: "<!-- gaia-claude-reply -->"
@@ -1891,6 +1893,8 @@ jobs:
           if [ -n "$fix" ]; then
             echo "Issue #$ISSUE_NUMBER got a fix while this one was written ($fix), so it was not pushed." >> "$GITHUB_STEP_SUMMARY"
             echo "::notice title=Auto-fix not published::#$ISSUE_NUMBER already has a fix: $fix"
+            # The finished fix is dropped, so say where the issue's fix lives instead.
+            gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "An automated fix was ready, but this issue already has one ($fix), so no second PR was opened."
           fi
 
       - name: Push the branch and open the PR
