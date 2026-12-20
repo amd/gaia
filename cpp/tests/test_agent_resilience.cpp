@@ -83,20 +83,6 @@ protected:
                 return json{{"ok", false}, {"error", "disk full"}};
             },
             {});
-        toolRegistry().registerTool(
-            "bash_execute", "Return the result a shell command would",
-            [](const json& args) -> json {
-                const std::string outcome = args.value("outcome", "exit0");
-                json r{{"stdout", ""},
-                       {"stderr", outcome == "exit7" ? "boom" : ""},
-                       {"exit_code", outcome == "exit7" ? 7 : outcome == "nomatch" ? 1 : outcome == "timeout" ? -1 : 0},
-                       {"timed_out", outcome == "timeout"},
-                       {"cwd", "/task"}};
-                if (outcome == "stopped") r["cancelled"] = true;
-                if (outcome == "nomatch") r["expected_exit"] = "grep exits 1 when nothing matches";
-                return r;
-            },
-            {{"outcome", ToolParamType::STRING, true, "The result to return"}});
     }
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -2054,6 +2040,31 @@ TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
     EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
 }
 
+// A fake bash_execute; kept off ResilienceAgent so subclasses can register their own.
+class ShellResultAgent : public ResilienceAgent {
+public:
+    using ResilienceAgent::ResilienceAgent;
+
+protected:
+    void registerTools() override {
+        ResilienceAgent::registerTools();
+        toolRegistry().registerTool(
+            "bash_execute", "Return the result a shell command would",
+            [](const json& args) -> json {
+                const std::string outcome = args.value("outcome", "exit0");
+                json r{{"stdout", ""},
+                       {"stderr", outcome == "exit7" ? "boom" : ""},
+                       {"exit_code", outcome == "exit7" ? 7 : outcome == "nomatch" ? 1 : outcome == "timeout" ? -1 : 0},
+                       {"timed_out", outcome == "timeout"},
+                       {"cwd", "/task"}};
+                if (outcome == "stopped") r["cancelled"] = true;
+                if (outcome == "nomatch") r["expected_exit"] = "grep exits 1 when nothing matches";
+                return r;
+            },
+            {{"outcome", ToolParamType::STRING, true, "The result to return"}});
+    }
+};
+
 TEST(AgentResilience, AFailedShellCommandIsAFailedStepButNotAToolError) {
     struct Case {
         const char* outcome;
@@ -2064,7 +2075,7 @@ TEST(AgentResilience, AFailedShellCommandIsAFailedStepButNotAToolError) {
         bench::MockLlmServer mock;
         mock.pushResponse(call("c1", "bash_execute", json{{"outcome", c.outcome}}.dump()));
         mock.pushResponse(answer("done"));
-        ResilienceAgent agent(cfgFor(mock));
+        ShellResultAgent agent(cfgFor(mock));
         agent.initForTest();
         std::vector<json> steps;
         agent.setStepLogger([&steps](const json& step) {
