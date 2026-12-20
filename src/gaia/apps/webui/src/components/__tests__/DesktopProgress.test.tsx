@@ -15,10 +15,24 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('describes tab order without leaking filenames or assuming a move', () => {
+    const inspect = { ...reads[0], detail: 'operation: controls, app: Notepad, query: tabs' };
+    const move = { ...reads[1], detail: 'operation: reorder, app: app:notepad, control: private.txt' };
+    expect(desktopProgress([{ ...move, active: true }], false)?.label).toBe('Arranging tabs');
+    expect(stepsSummary([inspect, move])).toBe('Verified tab order');
+    const blocked = { ...move, success: false, result: 'A tab is covered or the pointer would hit another control.' };
+    expect(stepsSummary([inspect, blocked])).toBe('Tab covered · nothing moved');
+    expect(stepsSummary([inspect, { ...blocked, result: 'error: Choose two tabs in the same window.' }]))
+        .toBe('Tabs in different windows');
+    expect(stepsSummary([inspect, { ...move, success: false }])).not.toBe('Verified tab order');
+});
+
 it('shows the drawing once and preserves a failed attempt', () => {
     const inspect = { ...reads[0], detail: 'operation: controls, app: Paint, query: canvas' };
     const drag = { ...reads[1], detail: 'operation: drag, app: app:mspaint, control: private' };
     expect(desktopProgress([{ ...drag, active: true }], false)?.label).toBe('Drawing in Paint');
+    expect(desktopProgress([{ ...drag, active: true, detail: 'operation: drag, app: Notepad' }], false)?.label)
+        .toBe('Dragging');
     expect(stepsSummary([inspect, drag])).toBe('Drew a shape in Paint');
     const rejected = { ...drag, success: false, latencyMs: 0,
         result: 'Argument validation failed: Use the app: address from controls and the full control reference.' };

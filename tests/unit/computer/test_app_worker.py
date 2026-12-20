@@ -121,6 +121,40 @@ def test_uncertain_drag_stops_retries_even_with_new_points(app, monkeypatch):
     assert app("drag", control=fresh, value="25,25 75,75", _turn=2)["confirmed"]
 
 
+def test_reorder_requires_current_pair_and_consumes_both(app, monkeypatch):
+    from unittest.mock import Mock
+
+    app("open", query="Settings")
+    original = Computer.find
+
+    def find(pc, kind, query, **kwargs):
+        page = original(pc, kind, "", **kwargs)
+        page["results"] = page["results"][:2]
+        for row in page["results"]:
+            row["actions"] = ["reorder"]
+        return page
+
+    monkeypatch.setattr(Computer, "find", find)
+    monkeypatch.setattr(Computer, "needs_person", lambda *args: False)
+    act = Mock(return_value={"confirmed": True, "changed": True})
+    monkeypatch.setattr(Computer, "act", act)
+
+    def pair():
+        return [row["address"] for row in app("controls", query="tabs")["results"]]
+
+    stale, _ = pair()
+    source, anchor = pair()
+    for value in ("before " + stale, "after " + source, "outside " + anchor):
+        with pytest.raises(ComputerError):
+            app("reorder", control=source, value=value)
+    act.assert_not_called()
+    assert app("reorder", control=source, value="after " + anchor)["confirmed"]
+    assert act.call_args.args[2]["side"] == "after"
+    with pytest.raises(ComputerError):
+        app("reorder", control=anchor, value="before " + source)
+    act.assert_called_once()
+
+
 def test_slider_readback_and_expired_reference(app):
     app("open", query="Settings")
     row = app("controls", query="volume")["results"][0]

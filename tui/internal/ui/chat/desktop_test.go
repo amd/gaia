@@ -24,11 +24,12 @@ func TestDesktopApprovalDetailDoesNotRepeatHeadlineTime(t *testing.T) {
 
 func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 	for raw, want := range map[string]string{
-		`{"operation":"controls","app":"app:mspaint","query":"visual icon private"}`:         "Check the window image in Paint",
-		`{"operation":"drag","app":"app:mspaint","control":"private","value":"10,10 30,30"}`: "Draw a shape in Paint",
-		`{"operation":"dismiss","app":"app:slack","control":"private [012345abcdef]"}`:       "Dismiss dropdown in Slack",
-		`{"operation":"controls","app":"Clock","query":"visual icon private"}`:               "Check the window image in Clock",
-		`{"operation":"controls","app":"unknown","query":"visual label private"}`:            "Check the screen",
+		`{"operation":"controls","app":"app:mspaint","query":"visual icon private"}`:                   "Check the window image in Paint",
+		`{"operation":"reorder","app":"app:notepad","control":"private","value":"after confidential"}`: "Arrange tabs in Notepad",
+		`{"operation":"drag","app":"app:mspaint","control":"private","value":"10,10 30,30"}`:           "Draw a shape in Paint",
+		`{"operation":"dismiss","app":"app:slack","control":"private [012345abcdef]"}`:                 "Dismiss dropdown in Slack",
+		`{"operation":"controls","app":"Clock","query":"visual icon private"}`:                         "Check the window image in Clock",
+		`{"operation":"controls","app":"unknown","query":"visual label private"}`:                      "Check the screen",
 	} {
 		if got := toolNarration("pc_app", json.RawMessage(raw), "private"); got != want {
 			t.Errorf("got %q, want %q", got, want)

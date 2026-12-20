@@ -175,3 +175,23 @@ def test_paint_rotation_handle_and_oval_selection_box():
     draw.ellipse((a, b), outline="black", width=3)
     assert not verified(before, after, a, b, False)
     assert verified(before, after, a, b, True)
+
+
+def test_device_input_during_drag_releases_button(mouse):
+    win, guard, events = mouse
+
+    def interrupted():
+        if len(events) >= 3:
+            raise UserInterrupted("stop")
+
+    with pytest.raises(UserInterrupted):
+        g.drag(
+            win,
+            42,
+            lambda: (0, 0, 400, 400),
+            (10, 10),
+            (140, 140),
+            guard,
+            activity=interrupted,
+        )
+    assert events == [g.MOVE, g.DOWN, g.MOVE, g.UP]
