@@ -55,7 +55,7 @@ import {
     formatToolLatency, getToolLabels, isBackgroundStep, matchesStepFilter, readableListValue,
     skillName, thoughtLabel, toTimeline,
     type TimelineItem, type ToolLabels,
-    desktopPaused, desktopProgress, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
+    desktopPaused, desktopProgress, desktopSetup, pausedDesktopRun, toolRowText as desktopRowText, stepsSummary as desktopSummary,
 } from '../utils/agentActivity.core';
 import { plainTranslator, tEn, useT, type Translate } from '../i18n/useT';
 import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localizeNarration, splitToolAction } from '../utils/liveStatus';
@@ -725,11 +725,7 @@ const SUMMARY_KINDS = 3;
  */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn, answered = false): string {
     if (rows.some(row => row.tool === 'pc_app')) {
-        // Successful tool discovery is setup. Keep it in the expanded trace
-        // without replacing the desktop task headline with raw action counts.
-        const desktop = rows.filter(row => !(row.type === 'tool' && row.tool === 'search_tools'
-            && row.success === true && !row.active && !row.skipped && !row.declined
-            && !row.refused && !row.timedOut && !row.autoDeclined));
+        const desktop = rows.filter(row => !desktopSetup(row));
         if (desktop.every(row => row.type === 'thinking' || row.tool === 'pc_app'))
             return desktopSummary(desktop, t);
     }

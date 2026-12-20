@@ -4110,11 +4110,11 @@ def _skipped(event: dict) -> bool:
 def _desktop_observation(event: dict) -> Optional[str]:
     """Persist the same progress label as toolResultUpdates, without page data."""
     data = event.get("data")
-    if (
-        event.get("tool") != "pc_app"
-        or event.get("success") is False
-        or not isinstance(data, dict)
-    ):
+    if event.get("tool") != "pc_app" or not isinstance(data, dict):
+        return None
+    if data.get("unconfirmed_change") is True:
+        return "unconfirmed"
+    if event.get("success") is False:
         return None
     if data.get("calendar"):
         return "prices"
@@ -6609,6 +6609,8 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                             tool_step["needsModel"] = _needed_model(event)
                         if observation := _desktop_observation(event):
                             tool_step["desktopObservation"] = observation
+                            if observation == "unconfirmed":
+                                tool_step["success"] = False
                         # Persist the call's time, measured by the handler
                         # when it sent one, else from the step's own stamps so
                         # a reopened chat shows it instead of nothing.

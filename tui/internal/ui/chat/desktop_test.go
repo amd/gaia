@@ -159,6 +159,19 @@ func TestPendingGridReadsKeepOneOutcomeWithoutHidingClicks(t *testing.T) {
 	}
 }
 
+func TestUnconfirmedDesktopChangeHasItsOwnOutcome(t *testing.T) {
+	ok := false
+	m := ChatModel{activity: []ActivityItem{{Kind: "tool", Tool: "pc_app", Content: "Click control",
+		Done: true, Success: &ok, Detail: "failed: private"}}}
+	m.setToolOutputAt(0, event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage("{\"unconfirmed_change\":true,\"error\":\"private\"}")})
+	entry := workEntry{kind: "act", text: "Click control", items: m.activity}
+	folded := strings.Join(m.renderAct(entry, true, false, 96), " ")
+	if !strings.Contains(folded, "change not verified") || strings.Contains(folded, "private") ||
+		strings.Contains(folded, "paused") || !failedItem(m.activity[0]) {
+		t.Fatalf("unexpected folded outcome %s", folded)
+	}
+}
+
 func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	for _, tc := range []struct {
 		tool, reason string

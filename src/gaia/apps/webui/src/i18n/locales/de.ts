@@ -1013,6 +1013,8 @@ const messages: Messages = {
     'activity.desktopPermission': 'Warte auf deine Zustimmung',
     'activity.desktopFind': 'Prüfe installierte Apps',
     'activity.desktopScreen': 'Lese den Bildschirm',
+    'activity.desktopClickUnconfirmed': 'Klick nicht bestätigt',
+    'activity.desktopUnconfirmed': 'Änderung konnte nicht bestätigt werden',
     'activity.desktopPaused': 'Desktop-Steuerung wegen deiner Eingabe pausiert',
     'tool.named.done': '{what} verwendet',
     'tool.named.active': 'Verwendet {what}',

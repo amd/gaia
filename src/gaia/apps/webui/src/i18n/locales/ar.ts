@@ -1207,6 +1207,8 @@ const messages: Messages = {
     'activity.desktopPermission': 'بانتظار إذنك',
     'activity.desktopFind': 'فحص التطبيقات المثبتة',
     'activity.desktopScreen': 'قراءة الشاشة',
+    'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',
+    'activity.desktopUnconfirmed': 'تعذّر التحقق من التغيير',
     'activity.desktopPaused': 'توقف التحكم بسطح المكتب مؤقتًا بسبب نشاطك',
     'tool.named.done': 'استخدم {what}',
     'tool.named.active': 'استخدام {what}',

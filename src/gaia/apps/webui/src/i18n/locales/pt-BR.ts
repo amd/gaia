@@ -1172,6 +1172,8 @@ const messages: Messages = {
     'activity.desktopPermission': 'Aguardando sua permissão',
     'activity.desktopFind': 'Verificando apps instalados',
     'activity.desktopScreen': 'Lendo a tela',
+    'activity.desktopClickUnconfirmed': 'Clique não confirmado',
+    'activity.desktopUnconfirmed': 'Não foi possível confirmar a alteração',
     'activity.desktopPaused': 'Controle da área de trabalho pausado devido à sua atividade',
     'tool.named.done': 'Usou {what}',
     'tool.named.active': 'Usando {what}',

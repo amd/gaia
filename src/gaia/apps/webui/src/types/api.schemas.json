@@ -747,7 +747,8 @@
             "enum": [
               "prices",
               "pending",
-              "search"
+              "search",
+              "unconfirmed"
             ],
             "type": "string"
           },

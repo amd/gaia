@@ -36,6 +36,26 @@ export function desktopOperation(detail = ''): string {
         ? '_' + op : '';
 }
 
+/** Keep successful desktop setup in the trace without interrupting its headline. */
+export function desktopSetup(row: ActivityRow): boolean {
+    if (row.type !== 'tool' || !row.success || row.active || row.skipped || row.declined ||
+        row.refused || row.timedOut || row.autoDeclined) return false;
+    if (row.tool === 'search_tools') return true;
+    if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return false;
+    const detail = row.detail?.trim() ?? '';
+    if (detail.startsWith('{')) {
+        try { return JSON.parse(detail).name === 'computer-use'; } catch { return false; }
+    }
+    return detail === 'computer-use' || detail === 'name: computer-use' || skillName(row) === 'computer-use';
+}
+
+function desktopUnconfirmed(step: AgentStep): boolean {
+    return step.tool === 'pc_app' && step.success === false && !step.active && !step.skipped &&
+        !step.declined && !step.refused && !step.timedOut && !step.autoDeclined &&
+        (step.desktopObservation === 'unconfirmed' ||
+            /^(?:error: )?Desktop change not confirmed\. Check the app before continuing\.$/.test(step.result?.trim() ?? ''));
+}
+
 export function desktopPaused(step: AgentStep): boolean {
     return step.tool === 'pc_app' && step.success === false && !step.active &&
         /^(?:error: )?(?:Cannot verify the paused Calculator state\. No buttons clicked\.|The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
@@ -67,7 +87,7 @@ export function pausedDesktopRun(rows: ActivityRow[]): boolean {
         if (row.type === 'thinking') continue;
         if (paused || row.type !== 'tool' || row.active || row.skipped || row.declined
             || row.refused || row.timedOut || row.autoDeclined) return false;
-        if (row.tool === 'search_tools' && row.success === true) continue;
+        if (desktopSetup(row)) continue;
         if (row.tool !== 'pc_app') return false;
         if (desktopPaused(row)) paused = true;
         else if (row.success !== true) return false;
@@ -163,9 +183,9 @@ function flightSummary(step: AgentStep, previous?: MessageKey): MessageKey | und
 }
 
 export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Translate = tEn) {
-    const calls = rows.filter(r => r.type === 'tool');
+    const calls = rows.filter(r => r.type === 'tool' && r.tool === 'pc_app');
     const last = calls[calls.length - 1];
-    if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app')) return null;
+    if (!last || rows.some(r => r.type !== 'thinking' && r.tool !== 'pc_app' && !desktopSetup(r))) return null;
     const paused = desktopPaused(last);
     const urgent = waiting || paused || last.success === false;
     if (waiting) return { label: t('activity.desktopPermission'), urgent };
@@ -332,6 +352,8 @@ function finishedMemoryRow(step: AgentStep, bare: string | undefined, t: Transla
 
 /** The one plain line a tool row shows by default, and the live line while it runs. */
 export function toolRowText(step: AgentStep, t: Translate = tEn): string {
+    if (desktopUnconfirmed(step)) return desktopOperation(step.detail) === '_click'
+        ? t('activity.desktopClickUnconfirmed') : t('activity.desktopUnconfirmed');
     if (desktopPaused(step)) return t('activity.desktopPaused');
     if (step.tool === 'pc_app') {
         // A single completed tool row bypasses the grouped summary.
@@ -673,6 +695,11 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
 
 /** The one line a folded run of steps shows: what it did, in order. */
 export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
+    for (let i = rows.length - 1; i >= 0; i--) {
+        if (rows[i].type === 'thinking') continue;
+        if (desktopUnconfirmed(rows[i])) return toolRowText(rows[i], t);
+        break;
+    }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
     // A rejected scroll followed by a fresh read is still one grid check.
     // Preserve the failure count and the individual attempts in the details.

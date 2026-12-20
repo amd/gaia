@@ -15,6 +15,32 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('shows an unverified action once without claiming success or exposing the target', () => {
+    const result = toolResultUpdates({
+        type: 'tool_result', tool: 'pc_app', summary: 'private', data: { unconfirmed_change: true },
+    } as StreamEvent);
+    const click: ActivityRow = { ...reads[0], ...result, id: 9, detail: '{"operation":"click","control":"private"}' };
+    expect(click.success).toBe(false);
+    const rows = [...reads, click];
+    const label = 'Click not verified';
+    expect(stepsSummary([{ ...click, detail: '{"operation":"toggle"}' }])).toBe('Couldn’t verify the change');
+    expect(desktopProgress(rows, false)).toEqual({ label, urgent: true });
+    expect(stepsSummary(rows)).toBe(label);
+    expect(transcriptSummary(rows)).toBe(label);
+    const skill = { ...reads[0], tool: 'load_skill', detail: '{"name":"computer-use"}' };
+    expect(transcriptSummary([skill, ...rows])).toBe(label);
+    expect(desktopProgress([skill, ...rows], false)?.label).toBe(label);
+    expect(desktopProgress([{ ...skill, success: false }, ...rows], false)).toBeNull();
+    expect(desktopProgress([{ ...skill, detail: '{"name":"coding"}' }, ...rows], false)).toBeNull();
+    expect(stepsSummary([{ ...click, desktopObservation: undefined,
+        result: 'Desktop change not confirmed. Check the app before continuing.' }])).toBe(label);
+    expect(stepsSummary([...rows, reads[0]])).not.toBe(label);
+    expect(stepsSummary([{ ...click, declined: true }])).not.toBe(label);
+    render(<AgentActivity isActive={false} steps={rows} />);
+    expect(screen.getAllByText(label)).toHaveLength(1);
+    expect(screen.queryByText(/private/)).toBeNull();
+});
+
 it('describes Calculator clicks without exposing the expression', () => {
     const row = { ...reads[0], detail: '{"operation":"calculate","value":"58*16"}' };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking Calculator buttons');

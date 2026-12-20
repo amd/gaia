@@ -129,6 +129,10 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     };
     // A forget result names the memory its call only identified by id.
     if (event.narration) updates.narration = event.narration;
+    if (event.tool === 'pc_app' && (event.data as { unconfirmed_change?: unknown } | undefined)?.unconfirmed_change === true) {
+        updates.desktopObservation = 'unconfirmed';
+        updates.success = false;
+    }
     if (event.tool === 'pc_app' && updates.success && event.data && typeof event.data === 'object') {
         const observation = event.data as Record<string, unknown>;
         if (observation.calendar) updates.desktopObservation = 'prices';

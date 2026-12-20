@@ -669,7 +669,9 @@ func (m *ChatModel) setToolOutputAt(at int, e event.CanonicalToolResultEvent) {
 	item.End = m.workTime(m.now())
 	item.OutLines = outputLines(e.Data)
 	if item.Tool == "pc_app" && item.Success != nil && !*item.Success {
-		switch stringOf(decodeObject(e.Data)["error"]) {
+		data := decodeObject(e.Data)
+		item.DesktopUnconfirmed = data["unconfirmed_change"] == true
+		switch stringOf(data["error"]) {
 		case "Cannot verify the paused Calculator state. No buttons clicked.",
 			"The user is active. Pause until they ask to resume.",
 			"The user resumed control. Recheck the target when idle.",

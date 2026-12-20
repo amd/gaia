@@ -1209,6 +1209,8 @@ export const enMessages = {
     'activity.desktopPermission': 'Waiting for your permission',
     'activity.desktopFind': 'Checking installed apps',
     'activity.desktopScreen': 'Reading the screen',
+    'activity.desktopClickUnconfirmed': 'Click not verified',
+    'activity.desktopUnconfirmed': 'Couldn’t verify the change',
     'activity.desktopPaused': 'Desktop control paused for your input',
     'tool.named.done': 'Used {what}',
     'tool.named.active': 'Using {what}',

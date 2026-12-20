@@ -36,7 +36,7 @@ export type StageStatus = 'pending' | 'in_progress' | 'completed';
 /** A single step in the agent's execution. */
 export interface AgentStep {
     /** Live desktop context without page text, prices or control references. */
-    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending';
+    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending' | 'unconfirmed';
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
     /** Short label shown in collapsed view. */

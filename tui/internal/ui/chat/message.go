@@ -129,7 +129,8 @@ type ActivityItem struct {
 	Done     bool
 	Success  *bool
 	// DesktopPaused marks a user takeover. Success stays false for the trace.
-	DesktopPaused bool
+	DesktopPaused      bool
+	DesktopUnconfirmed bool
 	// Approval is the user's answer to a confirmation this step asked for —
 	// approvalWaiting until they answer, then "approved", "declined by you", or ""
 	// when it asked for none.

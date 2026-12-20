@@ -30,3 +30,22 @@ def test_saved_observation_retains_only_the_activity_kind(data, label):
     assert "private" not in step.model_dump_json()
     assert _desktop_observation(dict(event, success=False)) is None
     assert _desktop_observation(dict(event, tool="other")) is None
+
+
+def test_unconfirmed_change_takes_precedence_over_listing_and_survives_reload():
+    data = {"unconfirmed_change": True, "calendar": ["private"]}
+    event = dict(tool="pc_app", success=False, data=data)
+    step = AgentStepResponse(
+        id=1,
+        type="tool",
+        label="Desktop",
+        desktopObservation=_desktop_observation(event),
+    )
+    saved = step.model_dump_json()
+    assert "private" not in saved
+    assert (
+        AgentStepResponse.model_validate_json(saved).desktopObservation == "unconfirmed"
+    )
+    assert _desktop_observation(dict(event, tool="other")) is None
+    data["unconfirmed_change"] = "true"
+    assert _desktop_observation(event) is None
