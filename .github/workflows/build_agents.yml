@@ -506,7 +506,7 @@ jobs:
   agents-build-summary:
     name: Agent Binaries Summary
     runs-on: ubuntu-latest
-    needs: [build, distro-smoke]
+    needs: [build, distro-smoke, draft-contract]
     if: always() && !cancelled()
     steps:
       - name: Check results
@@ -515,7 +515,11 @@ jobs:
           echo "Build/package matrix: ${{ needs.build.result }}"
           echo "Linux distro smoke: ${{ needs.distro-smoke.result }}"
           if [[ "${{ needs.build.result }}" == "skipped" ]]; then
-            echo "Matrix skipped (draft PR — add 'ready_for_ci' label to run)"
+            if [[ "${{ needs.draft-contract.result }}" != "success" ]]; then
+              echo "::error::The draft native harness suite did not pass"
+              exit 1
+            fi
+            echo "Draft harness passed. Add 'ready_for_ci' for the full matrix."
             exit 0
           fi
           if [[ "${{ needs.build.result }}" != "success" ]]; then

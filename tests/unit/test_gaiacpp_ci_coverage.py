@@ -192,6 +192,17 @@ def test_the_contract_suite_runs_on_the_gaiacpp_each_platform_built():
     _loud(draft, step)
 
 
+def test_binary_summary_waits_for_draft_contracts_when_packaging_is_skipped():
+    job = _job("build_agents.yml", "agents-build-summary")
+    assert {"build", "distro-smoke", "draft-contract"} <= set(job["needs"])
+    step = job["steps"][_running(job, "needs.draft-contract.result")]
+    _loud(job, step)
+    script = step["run"]
+    skipped = script.index('"${{ needs.build.result }}" == "skipped"')
+    gate = script.index('"${{ needs.draft-contract.result }}" != "success"', skipped)
+    assert script.index("exit 1", gate) < script.index("exit 0", skipped)
+
+
 def test_native_contract_inputs_trigger_the_suite_and_run_all_six_modules():
     job = _job("build_agents.yml", "build")
     step = job["steps"][_running(job, CONTRACT_SUITE)]
