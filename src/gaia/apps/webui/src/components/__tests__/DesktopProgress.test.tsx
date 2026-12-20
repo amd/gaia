@@ -74,6 +74,9 @@ it('names known app searches without claiming a match or echoing arbitrary queri
     const lookup = { ...reads[0], detail: 'operation: find, query: Notepad' };
     expect(desktopProgress([{ ...lookup, active: true }], false)?.label).toBe('Looking for Notepad');
     expect(transcriptSummary([lookup])).toBe('Looked for Notepad');
+    const excel = { ...lookup, detail: JSON.stringify({ operation: 'find', query: 'excel' }) };
+    expect(desktopProgress([{ ...excel, active: true }], false)?.label).toBe('Looking for Excel');
+    expect(transcriptSummary([excel])).toBe('Looked for Excel');
     const other = { ...lookup, detail: JSON.stringify({ operation: 'find', query: 'personal project' }) };
     expect(desktopProgress([other], false)?.label).toBe('Checking installed apps');
     expect(transcriptSummary([other])).toBe('Checked apps');

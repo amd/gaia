@@ -123,6 +123,9 @@ const desktopApps = new Map(Object.entries({
     time: 'Clock', clock: 'Clock', settings: 'Settings', systemsettings: 'Settings', slack: 'Slack', claude: 'Claude', blender: 'Blender',
     paint: 'Paint', mspaint: 'Paint', microsoftpaint: 'Paint',
     calculator: 'Calculator', calculatorapp: 'Calculator', notepad: 'Notepad', outlook: 'Outlook',
+    excel: 'Excel', powerpoint: 'PowerPoint', teams: 'Teams', microsoftteams: 'Teams',
+    microsoftedge: 'Edge', firefox: 'Firefox', claudecode: 'Claude Code',
+    spotify: 'Spotify', discord: 'Discord', visualstudiocode: 'Visual Studio Code',
 }));
 
 function knownApp(target: unknown) {
