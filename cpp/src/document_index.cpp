@@ -1476,8 +1476,9 @@ MissingDocumentReader::MissingDocumentReader(const std::string& path, std::strin
       program(std::move(program_)) {}
 
 DocumentIndex::DocumentIndex(EmbedFunction embed, std::string embeddingModel,
-                             ChunkingConfig chunking)
-    : embed_(std::move(embed)), embeddingModel_(std::move(embeddingModel)), chunking_(chunking) {
+                             ChunkingConfig chunking, bool retainText)
+    : embed_(std::move(embed)), embeddingModel_(std::move(embeddingModel)), chunking_(chunking),
+      retainText_(retainText) {
     if (embed_) {
         VectorIndexOptions o;
         o.metric = Metric::InnerProduct;
@@ -1762,6 +1763,7 @@ void DocumentIndex::clear() {
     termText_.clear();
     freeTerms_.clear();
     fileChunks_.clear();
+    extracts_.clear();
     if (vectors_) vectors_->clear();
 }
 
@@ -1792,6 +1794,7 @@ std::vector<DocumentIndex::TermCount> DocumentIndex::countTermsLocked(const std:
 void DocumentIndex::removeFileLocked(const std::string& file) {
     // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
     if (fileChunks_.erase(file) == 0) return;
+    extracts_.erase(file);
     std::vector<DocumentChunk> chunks;
     std::vector<std::vector<TermCount>> tf;
     std::vector<size_t> lens;
@@ -1828,7 +1831,12 @@ void DocumentIndex::removeFileLocked(const std::string& file) {
 size_t DocumentIndex::indexFile(const std::string& path) {
     const std::string file = fs::absolute(path).lexically_normal().string();
     std::vector<DocumentChunk> fresh;
+    std::string extracted;
     for (const auto& [page, text] : extractPages(file)) {
+        if (retainText_) {
+            if (!extracted.empty()) extracted += "\n\n";
+            extracted += text;
+        }
         auto pieces = splitTextIntoChunks(text, chunking_);
         // A row cut off from its column names can't be found by them.
         const std::string heading = pieces.size() > 1 ? tableHeading(text) : "";
@@ -1877,8 +1885,27 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         fresh[j].text.shrink_to_fit();
         chunks_.push_back(std::move(fresh[j]));
     }
-    if (!fresh.empty()) fileChunks_[file] = fresh.size();
+    if (!fresh.empty()) {
+        fileChunks_[file] = fresh.size();
+        if (retainText_) extracts_[file] = {++nextRevision_, std::move(extracted)};
+    }
     return fresh.size();
+}
+
+uint64_t DocumentIndex::exportRevision(const std::string& file) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = extracts_.find(file);
+    if (it == extracts_.end()) throw std::invalid_argument("Use an exact path from list_indexed_documents");
+    return it->second.first;
+}
+
+std::string DocumentIndex::exportText(const std::string& file, uint64_t revision) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = extracts_.find(file);
+    if (it == extracts_.end() || it->second.first != revision) {
+        throw std::invalid_argument("The indexed document changed or was detached. Request a new export.");
+    }
+    return it->second.second;
 }
 
 size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::string>* failures,

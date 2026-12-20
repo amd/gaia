@@ -184,6 +184,7 @@ bool editIsInside(const std::string& target, const std::vector<std::string>& roo
 }
 
 bool acceptsEdit(const std::string& tool, const json& args, const std::vector<std::string>& roots) {
+    if (args.contains("from_document")) return false;
     if (tool != "file_write" && tool != "file_edit") return false;
     if (!args.is_object() || !args.contains("path") || !args["path"].is_string()) return false;
     return editIsInside(paths::expandUser(args["path"].get<std::string>()), roots);

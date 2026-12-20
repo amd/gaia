@@ -127,7 +127,7 @@ schema, permission check or result format.
 | Run shell commands or Python scripts | `bash_execute` | The host needs the requested interpreter. Shell approval and workspace restrictions apply. |
 | Search the web or read a page | `web_search`, `web_fetch` | Reading a page does not save a binary download. |
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
-| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Folder watches, retrieval evaluation and complete document exports need separate validation. |
+| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Folder watches and retrieval evaluation need separate validation. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or short section replacement for approval. The complete edit must fit on the review card. |
@@ -147,6 +147,14 @@ compatibility characters. Results retain the original text and source path.
 The count covers all matching passages. The tool returns up to `top_k` of
 them, with a default of five and a maximum of twenty. A phrase split between
 passages may be missed.
+
+To save a complete text copy, ask GAIA to export an indexed document.
+In an interactive session, `file_write` accepts `from_document` with the exact
+indexed path in place of `content`. Choose a different `.txt` or `.md`
+destination. Check both paths before approving. This replaces the destination
+if it exists. Export uses the indexed text, including any private passages.
+Reindex first if the source has changed on disk. If the document is removed
+or reindexed during approval, the export stops.
 
 To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
 `remove` in an interactive desktop chat with memory enabled. Bookmarks share

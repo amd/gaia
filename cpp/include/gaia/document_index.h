@@ -70,7 +70,7 @@ public:
     /// @param embed  Vector embedder, or empty for keyword-only retrieval.
     /// @param embeddingModel  Name recorded with the vectors (reported by tools).
     explicit DocumentIndex(EmbedFunction embed = {}, std::string embeddingModel = "",
-                           ChunkingConfig chunking = {});
+                           ChunkingConfig chunking = {}, bool retainText = false);
 
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
     static std::vector<std::pair<int, std::string>> extractPages(const std::string& path);
@@ -81,6 +81,11 @@ public:
 
     /// Index (or re-index) a file. Returns the number of chunks added.
     size_t indexFile(const std::string& path);
+
+    /// With retainText, authorize a particular indexed revision, then export only
+    /// that revision's extracted pages without repeating overlapping chunks.
+    uint64_t exportRevision(const std::string& file) const;
+    std::string exportText(const std::string& file, uint64_t revision) const;
 
     /// Remove a file's chunks and vectors from the index.
     void removeFile(const std::string& path);
@@ -151,6 +156,9 @@ private:
     EmbedFunction embed_;
     std::string embeddingModel_;
     ChunkingConfig chunking_;
+    bool retainText_;
+    uint64_t nextRevision_ = 0;
+    std::map<std::string, std::pair<uint64_t, std::string>> extracts_;
 
     mutable std::mutex mutex_;
     std::vector<DocumentChunk> chunks_;

@@ -377,10 +377,28 @@ def binary() -> Path:
 
 
 @pytest.fixture(scope="module")
-def model_server(tmp_path_factory):
+def export_source(tmp_path_factory):
+    source = tmp_path_factory.mktemp("indexed") / "report.txt"
+    source.write_text("Sensitive sales report")
+    return source
+
+
+@pytest.fixture(scope="module")
+def model_server(tmp_path_factory, export_source):
     folder = tmp_path_factory.mktemp("model-server")
     script, port_file = folder / "script.json", folder / "port.txt"
-    script.write_text(json.dumps(_SCRIPT), encoding="utf-8")
+    export = {
+        "when": "export the indexed sales report",
+        "tool_calls": [
+            {
+                "name": "file_write",
+                "arguments": {"from_document": str(export_source), "path": "copy.md"},
+            },
+        ],
+        "then": "Export checked.",
+        "echo_results": True,
+    }
+    script.write_text(json.dumps([*_SCRIPT, export]), encoding="utf-8")
     with open(folder / "stderr.txt", "wb") as stderr:
         proc = subprocess.Popen(
             [
@@ -624,6 +642,28 @@ def test_native_recording_download_needs_fresh_approval_even_with_full_access(pc
         reply = agent.ask("transcribe this podcast link", timeout=60)
     assert "web access" in reply.answer, reply.answer
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("mode", ["--full-access", "--accept-edits"])
+def test_document_export_requires_fresh_approval(pc, export_source, mode):
+    work, common = pc
+    common["args"].extend(
+        [mode, "--allow-dir", str(export_source.parent), "--index", str(export_source)]
+    )
+    output = work / "copy.md"
+    for decision in ("deny", "allow"):
+        asked = []
+        with Session(
+            on_confirmation=lambda event: asked.append(event) or decision, **common
+        ) as agent:
+            turn = agent.ask("export the indexed sales report", timeout=60)
+        assert [e["action"] for e in asked] == ["file_write"], turn.answer
+        assert "report.txt" in asked[0]["summary"] and "copy.md" in asked[0]["summary"]
+        assert "Sensitive sales report" not in json.dumps(turn.events)
+        if decision == "deny":
+            assert not output.exists()
+        else:
+            assert output.read_text() == export_source.read_text()
 
 
 def test_native_index_respects_folder_depth(pc):

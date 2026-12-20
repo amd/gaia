@@ -494,6 +494,87 @@ TEST(GaiaAgentTest, ToolsAreConfinedByDefault) {
     EXPECT_TRUE(agent.tools().hasTool("query_documents"));
 }
 
+TEST(GaiaAgentTest, ExportIndexedDocumentRequiresConsentWithFullFilesystemAccess) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    auto options = optionsFor(w);
+    options.fullAccess = true;
+    GaiaAgent agent(cfgFor(mock), options);
+    const auto source = w.path / "report.txt";
+    const auto output = w.path / "out" / "copy.md";
+    std::ofstream(source) << "private report";
+    agent.documents()->indexFile(source.string());
+    agent.setPreApproval([] { return true; });
+    int asked = 0;
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& args) {
+        EXPECT_TRUE(args.contains("_risk_note"));
+        ++asked;
+        return ToolConfirmResult::DENY;
+    });
+    agent.toolRegistry().executeTool("file_write", {{"from_document", source.string()}, {"path", output.u8string()}});
+    EXPECT_EQ(asked, 1);
+    EXPECT_FALSE(fs::exists(output));
+}
+
+TEST(GaiaAgentTest, ExportIndexedDocumentUsesApprovedSnapshotAndWriteBoundary) {
+    Workdir w, outside;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    const auto source = w.path / "report.txt";
+    const auto output = w.path / "out" / "copy.md";
+    std::string original;
+    for (int i = 0; i < 1400; ++i) original += "confidential passage " + std::to_string(i) + ".\n\n";
+    std::ofstream(source, std::ios::binary) << original;
+    const auto extracted = DocumentIndex::extractPages(source.string()).at(0).second;
+    ASSERT_GT(agent.documents()->indexFile(source.string()), 1u);
+    std::ofstream(source) << "New disk contents";
+    auto& registry = agent.toolRegistry();
+    agent.setPreApproval([] { return true; });
+    int asked = 0;
+    bool detach = false;
+    registry.setConfirmCallback([&](const std::string& tool, const json& args) {
+        ++asked;
+        EXPECT_EQ(tool, "file_write");
+        EXPECT_EQ(args["from_document"], source.string());
+        EXPECT_TRUE(args.contains("_risk_note"));
+        EXPECT_FALSE(args.contains("content"));
+        if (detach) agent.documents()->removeFile(source.string());
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    const json args = {{"from_document", source.string()}, {"path", output.u8string()}};
+    auto rejected = [&](json bad) {
+        const auto result = registry.executeTool("file_write", bad);
+        EXPECT_EQ(result.value("status", ""), "error") << result;
+    };
+    for (const auto& patch : {json{{"path", source.u8string()}}, json{{"content", "other"}},
+                              json{{"path", (outside.path / "out.txt").u8string()}},
+                              json{{"path", (w.path / "run.py").u8string()}}, json{{"append", true}},
+                              json{{"from_document", "report.txt"}}}) {
+        json bad = args;
+        bad.update(patch);
+        rejected(bad);
+    }
+    EXPECT_EQ(asked, 0);
+    const auto written = registry.executeTool("file_write", args);
+    ASSERT_TRUE(fs::is_regular_file(output)) << written;
+    EXPECT_EQ(asked, 1);
+    const auto text = readText(output);
+    EXPECT_EQ(text.size(), extracted.size());
+    EXPECT_TRUE(text == extracted);
+    detach = true;
+    json again = args;
+    again["path"] = (w.path / "second.txt").u8string();
+    rejected(again);
+    EXPECT_EQ(asked, 2);
+    EXPECT_FALSE(fs::exists(w.path / "second.txt"));
+    rejected(again);
+    EXPECT_EQ(asked, 2);
+    agent.documents()->indexFile(source.string());
+    registry.removeTool("query_documents");
+    rejected(again);
+    EXPECT_EQ(asked, 2);
+}
+
 TEST(GaiaAgentTest, AWriteOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     Workdir w;
     Workdir elsewhere;

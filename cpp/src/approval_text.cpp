@@ -171,6 +171,10 @@ std::string promptSummary(const std::string& tool, const json& args) {
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
     if (tool == "file_write") {
+        if (args.contains("from_document")) {
+            return "Save all indexed text from " + one("from_document") + " to " + one("path") +
+                   "? This replaces any existing destination file.";
+        }
         const auto append = args.is_object() ? args.find("append") : args.end();
         const bool adds = append != args.end() && append->is_boolean() && append->get<bool>();
         const std::string content = argOf(args, "content");

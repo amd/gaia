@@ -98,7 +98,8 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
                 return embedClient_->embeddings(options_.embeddingModel, texts);
             };
         }
-        docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel);
+        docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{},
+                                                !options_.unattended && !options_.documentsOff);
         // Code gets its own index so a document question never ranks source files.
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
     }
@@ -684,8 +685,63 @@ void GaiaAgent::registerTools() {
     // `strict` also wants nothing outside them, for the check made as the command runs.
     std::function<std::shared_ptr<const Workspace>(const std::string&, bool strict)> shellScope;
     ToolInfo shellTool;  // bash_execute as registered; wait_for_condition polls through it
+    auto write = FileIOTools::fileWrite();
+    if (docs_ && !options_.documentsOff && !options_.unattended) {
+        // Keep extracted text out of model arguments and approval events. Bind the
+        // decision to a snapshot, then use the normal confined, undoable write.
+        for (auto& param : write.parameters) {
+            if (param.name == "content") param.required = false;
+        }
+        write.parameters.push_back({"from_document", ToolParamType::STRING, false,
+            "Instead of content, export all extracted text from an exact list_indexed_documents path to .txt or .md."});
+        const auto checkExport = [this](const json& args) {
+            const auto* read = toolRegistry().findTool("query_documents");
+            if (!read || !read->enabled || read->policy != ToolPolicy::ALLOW ||
+                toolRegistry().isWithheld("query_documents") || options_.documentsOff ||
+                (unattendedCheck_ && unattendedCheck_())) {
+                throw std::invalid_argument("Document export requires interactive document access");
+            }
+            const auto dest = fs::u8path(paths::expandUser(args.at("path").get<std::string>()));
+            const auto source = fs::path(args.at("from_document").get<std::string>());
+            std::error_code ec;
+            if ((dest.extension() != ".txt" && dest.extension() != ".md") ||
+                fs::equivalent(source, dest, ec) || fs::absolute(dest, ec).lexically_normal() == source) {
+                throw std::invalid_argument("Choose a different .txt or .md destination for the export");
+            }
+        };
+        write.validateArgs = [this, schema = write.parameters, checkExport](const std::string&, const json& raw) {
+            json args = ToolRegistry::coerceArgsToSchema(schema, raw);
+            const auto error = ToolRegistry::validateArgsAgainstSchema(schema, args);
+            if (!error.empty()) throw std::invalid_argument(error);
+            if (!args.contains("from_document")) {
+                if (!args.contains("content")) throw std::invalid_argument("missing required parameter 'content'");
+                return args;
+            }
+            if (args.contains("content") || args.value("append", false) || args.value("new_line", false)) {
+                throw std::invalid_argument("Use from_document without content or append options");
+            }
+            checkExport(args);
+            args["indexed_revision"] = docs_->exportRevision(args.at("from_document").get<std::string>());
+            return args;
+        };
+        write.callback = [this, save = write.callback, checkExport](const json& args) -> json {
+            if (!args.contains("from_document")) return save(args);
+            try {
+                checkExport(args);
+                json output = {{"path", args.at("path")}};
+                output["content"] = docs_->exportText(args.at("from_document").get<std::string>(),
+                                                      args.at("indexed_revision").get<uint64_t>());
+                return save(output);
+            } catch (const std::invalid_argument& e) {
+                return {{"status", "error"}, {"error", e.what()}};
+            }
+        };
+    }
     if (options_.fullAccess) {
-        FileIOTools::registerAll(toolRegistry());
+        toolRegistry().registerTool(FileIOTools::fileRead());
+        toolRegistry().registerTool(std::move(write));
+        toolRegistry().registerTool(FileIOTools::fileEdit());
+        toolRegistry().registerTool(FileIOTools::fileSearch());
         GitTools::registerAll(toolRegistry());
         shellTool = BashTools::bashExecute(options_.shell);
         toolRegistry().registerTool(shellTool);
@@ -722,7 +778,7 @@ void GaiaAgent::registerTools() {
         });
         auto& reg = toolRegistry();
         reg.registerTool(Workspace::confineRead(FileIOTools::fileRead(), ws, {"path"}));
-        reg.registerTool(Workspace::confine(FileIOTools::fileWrite(), ws, {"path"}));
+        reg.registerTool(Workspace::confine(std::move(write), ws, {"path"}));
         reg.registerTool(Workspace::confine(FileIOTools::fileEdit(), ws, {"path"}));
         reg.registerTool(Workspace::confineRead(FileIOTools::fileSearch(), ws, {"path"}));
         reg.registerTool(Workspace::confine(GitTools::gitStatus(), ws, {"path"}));
@@ -819,7 +875,7 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
-    if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
+    installEgressGate(ws ? std::make_shared<const Workspace>(ws->roots()) : nullptr);
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
     // The pane tools cost every prompt ~7K characters, so they ship only where a pane can answer.
@@ -1602,6 +1658,10 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        if (tool.name == "file_write" && args.contains("from_document")) {
+            return "This saves the entire indexed document as text, including any private passages.";
+        }
+        if (!startRoots) return "";  // Full filesystem access retains the export gate only.
         if (sendsAttachment(tool.name)) {
             return "Allow sending the generated file to this chat if the upload settings permit it.";
         }
