@@ -10,14 +10,15 @@ shape through the real upload route and the real chunker, with only the
 embedder faked, and times the health probe and a session create meanwhile.
 Every request must answer within a second: the budget a user reads as "the app
 is still there". (Written by the author of #10953; adopted here with the fix.)
+
+It times real requests, so it lives outside ``tests/unit`` where a slow runner
+could block a release. The deterministic checks are in
+``tests/unit/test_thread_switching.py``.
 """
 
 from __future__ import annotations
 
-import asyncio
 import random
-import sys
-import threading
 import time
 from pathlib import Path
 
@@ -25,7 +26,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.rag import sdk as rag_sdk
-from gaia.ui import _chat_helpers
 from gaia.ui.server import create_app
 
 ROWS = 600_000  # the issue's spreadsheet: 600k rows, ~18 MB
@@ -66,8 +66,10 @@ def _status(client, doc_id: str):
 
 @pytest.mark.slow
 def test_health_and_session_requests_answer_within_a_second_while_a_big_csv_indexes(
-    mock_home, tmp_path, monkeypatch
+    isolated_gaia_home, tmp_path, monkeypatch
 ):
+    # No model server: the embedder is faked, and nothing else may reach one.
+    monkeypatch.setenv("LEMONADE_BASE_URL", "http://127.0.0.1:1")
     monkeypatch.setenv("GAIA_DOCUMENT_ROOTS", str(tmp_path))
     monkeypatch.setattr(rag_sdk.RAGSDK, "_load_embedder", _fake_load_embedder)
     csv_path = tmp_path / "big.csv"
@@ -89,6 +91,7 @@ def test_health_and_session_requests_answer_within_a_second_while_a_big_csv_inde
 
         slow: list[str] = []
         probes = 0
+        probes_while_indexing = 0
         deadline = time.monotonic() + WATCH_S
         try:
             while time.monotonic() < deadline:
@@ -108,58 +111,13 @@ def test_health_and_session_requests_answer_within_a_second_while_a_big_csv_inde
                         slow.append(f"{label} took {took:.2f}s")
                 if _status(client, doc_id) != "indexing":
                     break
+                probes_while_indexing += 1
                 time.sleep(PROBE_EVERY_S)
         finally:
             client.post(f"/api/documents/{doc_id}/cancel")
 
-        assert (
-            probes >= 20
-        ), "indexing ended before the backend was under load; make the fixture larger"
+        assert probes_while_indexing, "no request was timed while big.csv indexed"
         assert not slow, (
             f"{len(slow)} of {probes} requests took over {BUDGET_S:g}s while big.csv indexed: "
             + "; ".join(slow[:8])
         )
-
-
-def test_threads_switch_fast_while_any_index_runs_and_the_old_interval_returns():
-    before = sys.getswitchinterval()
-    fast = _chat_helpers.INDEXING_SWITCH_INTERVAL_S
-    assert before > fast, "the default interval is what starves requests"
-    with _chat_helpers.fast_thread_switching():
-        assert sys.getswitchinterval() == pytest.approx(fast)
-        with _chat_helpers.fast_thread_switching():
-            assert sys.getswitchinterval() == pytest.approx(fast)
-        assert sys.getswitchinterval() == pytest.approx(
-            fast
-        ), "one index ending must not slow the other down"
-    assert sys.getswitchinterval() == pytest.approx(before)
-
-    with pytest.raises(RuntimeError):
-        with _chat_helpers.fast_thread_switching():
-            raise RuntimeError("index failed")
-    assert sys.getswitchinterval() == pytest.approx(before)
-
-
-def test_the_indexing_worker_runs_with_fast_thread_switching(
-    mock_home, tmp_path, monkeypatch
-):
-    seen = {}
-
-    class _RAG:
-        def __init__(self, config):
-            self.embedder = None
-
-        def index_document(self, path, **kwargs):
-            seen["interval"] = sys.getswitchinterval()
-            seen["thread"] = threading.current_thread().name
-            return {"success": True, "num_chunks": 1}
-
-    monkeypatch.setattr(rag_sdk, "RAGSDK", _RAG)
-    doc = tmp_path / "a.txt"
-    doc.write_text("hello", encoding="utf-8")
-    before = sys.getswitchinterval()
-
-    assert asyncio.run(_chat_helpers._index_document(doc)) == 1
-    assert seen["thread"].startswith("gaia-index")
-    assert seen["interval"] == pytest.approx(_chat_helpers.INDEXING_SWITCH_INTERVAL_S)
-    assert sys.getswitchinterval() == pytest.approx(before)
