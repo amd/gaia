@@ -22,6 +22,7 @@ export const fileUnseen = (value: unknown) => unseenWith(FILE_KEPT, value);
 
 export type FileChange =
     | { kind: 'write'; text: string }
+    | { kind: 'append'; text: string }
     | { kind: 'edit'; lines: string[] };
 
 /** What a file write or edit will leave on disk, from the call's arguments; null for any other call. */
@@ -30,7 +31,8 @@ export function fileChange(args: Record<string, unknown>): FileChange | null {
         return { kind: 'edit', lines: editLines(args.old_content, args.new_content) };
     }
     if (typeof args.content === 'string' && (typeof args.file_path === 'string' || typeof args.path === 'string')) {
-        return { kind: 'write', text: args.content };
+        // An append keeps the file and adds these lines at its end: not what a write replaces.
+        return { kind: args.append === true ? 'append' : 'write', text: args.content };
     }
     return null;
 }

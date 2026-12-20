@@ -9,8 +9,9 @@ import { apiFetch } from './api';
 /** Add an OpenAI-compatible provider; it is kept only if its key lists models. */
 export async function addProvider(
     body: AddProviderBody,
+    signal?: AbortSignal,
 ): Promise<ProviderInfo & { remembered: boolean; remember_error: string | null }> {
-    return apiFetch('POST', '/providers', body);
+    return apiFetch('POST', '/providers', body, undefined, signal);
 }
 
 /** Remove a provider the user added: its registration, key and saved entry. */

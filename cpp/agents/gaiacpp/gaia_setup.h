@@ -130,7 +130,7 @@ std::string resolveGaiaModel(ModelOrder order = ModelOrder::LastPickFirst);
 
 /// Fireworks' model when --provider fireworks names none: the first of GAIA's
 /// recommended cloud models (gaia.llm.recommended_models, tui/internal/lemonade/cloud.go).
-inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/deepseek-v4p1-flash";
+inline constexpr const char* kFireworksDefaultModel = "accounts/fireworks/models/hy4-flash";
 
 /// Fireworks' own id for a model GAIA names through Lemonade ("fireworks.x" or
 /// "fireworks.accounts/fireworks/models/x"); an "accounts/fireworks/..." id as

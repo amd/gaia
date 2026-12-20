@@ -10,11 +10,12 @@ import { useDialogFocus } from '../../hooks/useDialogFocus';
 import { GeneralSettings } from './GeneralSettings';
 import { ModelSettings } from './ModelSettings';
 import { ImageSettings } from './ImageSettings';
-import { RunModeSettings } from './RunModeSettings';
+import { AgentSettings } from './AgentSettings';
 import { FeatureSettings } from './FeatureSettings';
 import { PermissionsSettings } from './PermissionsSettings';
 import { SkillsSettings } from './SkillsSettings';
 import { MemorySettings } from './MemorySettings';
+import { BrowserSettings } from './BrowserSettings';
 import { PrivacySettings } from './PrivacySettings';
 import { NotificationSettings } from './NotificationSettings';
 import { ReadAloudSettings } from './ReadAloudSettings';
@@ -51,6 +52,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
     const scroller = useRef<HTMLDivElement>(null);
 
     const isOpen = section !== null;
+    // A read that ran before the backend answered left the tab hidden; opening Settings asks again.
+    useEffect(() => { if (isOpen) void useDeviceStore.getState().refreshIfUnknown(); }, [isOpen]);
     // The next open starts with the section list, not the last search.
     useEffect(() => { if (!isOpen) setQuery(''); }, [isOpen]);
     useEscapeToClose(isOpen, close);
@@ -139,8 +142,8 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
         switch (section) {
             case 'general': return <GeneralSettings />;
             case 'setup': return <SetupSettings />;
+            case 'agent': return <AgentSettings />;
             case 'model': return <ModelSettings />;
-            case 'mode': return <RunModeSettings />;
             case 'features': return <FeatureSettings />;
             case 'images': return <ImageSettings />;
             case 'permissions': return <PermissionsSettings />;
@@ -150,6 +153,7 @@ export function SettingsDialog({ onUseSkill }: { onUseSkill: (name: string) => v
             case 'devices': return devicesAvailable ? <DevicesPane /> : null;
             case 'automations': return <AutomationsPane />;
             case 'memory': return <MemorySettings />;
+            case 'browser': return <BrowserSettings />;
             case 'notifications': return <NotificationSettings />;
             case 'voice': return <ReadAloudSettings />;
             case 'privacy': return <PrivacySettings />;

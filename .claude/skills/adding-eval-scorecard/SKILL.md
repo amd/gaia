@@ -68,7 +68,8 @@ regression. Before each run: `ps aux | grep "gaia eval" | grep -v grep | wc -l` 
 
 **Headless gotchas:**
 - `gaia_*` categories read staged fixtures, a fixture web server and hub, and a fake `gh`;
-  `python util/run_eval_lane.py --category <name>` reproduces CI's setup. A plain run
+  `python util/run_eval_lane.py --harness gaiapy --category <name>` (or
+  `--harness-binary <path-to-gaiacpp>`, as CI scores) reproduces CI's setup. A plain run
   is not comparable to CI.
 - `--model`, `--ctx-size` and `--hardware` are required by the adapter and must match the
   committed card, or the regression check compares two different things.

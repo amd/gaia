@@ -51,9 +51,12 @@ from gaia.messaging.bridge import (
     DECISION_ALLOW,
     DECISION_ALWAYS,
     DECISION_DENY,
+    PLAN_TOOL,
     AgentChannel,
     Turn,
     resolve_agent_argv,
+    split_reply,
+    stage_line,
     written_file_path,
 )
 from gaia.messaging.discord import github_watch, state
@@ -551,39 +554,8 @@ def untable(text: str) -> str:
 
 
 def split_message(text: str, limit: int = CHUNK_LIMIT) -> List[str]:
-    """Split *text* into Discord-sized chunks at line boundaries.
-
-    A chunk that ends inside a code fence closes it, and the next reopens it,
-    so the second half of a code block does not render as prose.
-    """
-    if len(text) <= limit:
-        return [text]
-    # Room for a reopened fence line and a closing one.
-    room = limit - 40
-    pieces: List[str] = []
-    for line in text.splitlines(keepends=True):
-        while len(line) > room:
-            # Cut at a space when there is one, so a link is not split in two.
-            cut = line.rfind(" ", room // 2, room) + 1 or room
-            pieces.append(line[:cut])
-            line = line[cut:]
-        pieces.append(line)
-    chunks: List[str] = []
-    current = ""
-    fence: Optional[str] = None
-    for piece in pieces:
-        if current and len(current) + len(piece) > room:
-            if fence is not None:
-                current += "```" if current.endswith("\n") else "\n```"
-            chunks.append(current)
-            current = f"{fence}\n" if fence is not None else ""
-        current += piece
-        stripped = piece.strip()
-        if stripped.startswith("```"):
-            fence = None if fence is not None else stripped[:20]
-    if current.strip():
-        chunks.append(current)
-    return chunks
+    """Split *text* into Discord-sized chunks, keeping code blocks whole."""
+    return split_reply(text if text.strip() else "-# (no answer)", limit)
 
 
 def new_pairing_code() -> str:
@@ -1561,6 +1533,12 @@ class DiscordAdapter:
             # names tools only, so nothing half-thought reaches the DM.
             if not target.reply_id:
                 self._update(target, "-# Working…")
+        elif etype == "tool_call" and event.get("tool") == PLAN_TOOL:
+            # The stage list is how the user follows the work, not a step of it.
+            target.text = ""
+            line = stage_line(event.get("args"))
+            if line:
+                self._update(target, f"-# {neutralize(line)}…")
         elif etype == "tool_call":
             tool = str(event.get("tool") or "a tool")
             if tool not in target.tools:
@@ -1569,6 +1547,8 @@ class DiscordAdapter:
             target.last_tool = tool
             self._update(target, f"-# {neutralize(tool_words(tool))}…")
             self._remember_written_file(target, tool, event.get("args"))
+        elif etype == "tool_result" and event.get("tool") == PLAN_TOOL:
+            pass
         elif etype == "tool_result":
             self._maybe_upload(target, event)
         elif etype == "needs_confirmation":
@@ -1828,11 +1808,7 @@ class DiscordAdapter:
                     self._upload(target, raw, asked=True) is not False
                 ) and delivered
             asked = []
-        chunks = (
-            []
-            if only_files and not delivered
-            else split_message(untable(answer) or "-# (no answer)")
-        )
+        chunks = [] if only_files and not delivered else split_message(untable(answer))
         for chunk in chunks:
             delivered = bool(self._send(target.channel_id, chunk)) and delivered
         # After the words, so a refusal is the last thing said about the file.

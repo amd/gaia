@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import contextvars
+import copy
 import ipaddress
 import json
 import logging
@@ -36,6 +37,7 @@ import ntpath
 import os
 import re
 import shlex
+import shutil
 import tempfile
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -2461,6 +2463,21 @@ _NEGATED_ASK = re.compile(
     r"(?:try|retry|re-?run|run|do|allow|approve|go|again|proceed)\b",
     re.IGNORECASE,
 )
+#: A message that is only a yes: one word, optionally punctuated.
+#: Acknowledgements are not approvals, so ok/sure stay out of this set.
+_BARE_YES = re.compile(r"^\s*(?:y|yes|yeah|yep)\s*[!.]?\s*$", re.IGNORECASE)
+#: A message that is only an acknowledgement: heard, not approval.
+_BARE_ACKNOWLEDGEMENT = re.compile(r"^\s*(?:ok|okay|sure)\s*[!.]?\s*$", re.IGNORECASE)
+
+
+def is_bare_yes(message: Any) -> bool:
+    """True when *message* is a single affirmative word and nothing else."""
+    return isinstance(message, str) and bool(_BARE_YES.match(message))
+
+
+def is_bare_acknowledgement(message: Any) -> bool:
+    """True when *message* only acknowledges, approving nothing."""
+    return isinstance(message, str) and bool(_BARE_ACKNOWLEDGEMENT.match(message))
 
 
 def _spaced(value: Any) -> Any:
@@ -2482,7 +2499,9 @@ def _spaced(value: Any) -> Any:
 
 
 def declined_call_key(tool_name: str, tool_args: Any) -> str:
-    """One call's identity: its tool and arguments, whitespace aside."""
+    """Identify a call by its arguments, ignoring display titles on commands and scripts."""
+    if tool_name in ("run_shell_command", "run_python") and isinstance(tool_args, dict):
+        tool_args = {k: v for k, v in tool_args.items() if k != "description"}
     return json.dumps(
         [tool_name, _spaced(tool_args)], sort_keys=True, default=str, ensure_ascii=False
     )
@@ -2497,19 +2516,39 @@ class DeclinedCalls:
 
     def __init__(self) -> None:
         self._calls: Dict[str, str] = {}
+        self._details: Dict[str, Tuple[str, Any]] = {}
 
     def __bool__(self) -> bool:
         return bool(self._calls)
 
     def record(self, tool_name: str, tool_args: Any) -> None:
         """Remember that the user said no to this exact call."""
-        self._calls[declined_call_key(tool_name, tool_args)] = render_call(
+        key = declined_call_key(tool_name, tool_args)
+        # A call declined again is the most recent one, so it goes last.
+        self._calls.pop(key, None)
+        self._details.pop(key, None)
+        self._calls[key] = render_call(
             tool_name, tool_args if isinstance(tool_args, dict) else None
         )
+        self._details[key] = (tool_name, copy.deepcopy(tool_args))
 
     def declined(self, tool_name: str, tool_args: Any) -> Optional[str]:
         """The declined call this one repeats, as it was shown, or None."""
         return self._calls.get(declined_call_key(tool_name, tool_args))
+
+    def most_recent(self) -> Optional[Tuple[str, Any, str]]:
+        """The last call declined, as (tool, args, shown), or None."""
+        if not self._details:
+            return None
+        key = next(reversed(self._details))
+        tool_name, tool_args = self._details[key]
+        return tool_name, copy.deepcopy(tool_args), self._calls[key]
+
+    def pop_exact(self, tool_name: str, tool_args: Any) -> Optional[str]:
+        """Forget one exact declined call; returns it as shown, or None."""
+        key = declined_call_key(tool_name, tool_args)
+        self._details.pop(key, None)
+        return self._calls.pop(key, None)
 
     def lift_for(self, message: str) -> List[str]:
         """Drop the calls *message* asks for again; returns them as shown.
@@ -2527,4 +2566,117 @@ class DeclinedCalls:
             for key, shown in self._calls.items()
             if retry or (shown and _ASCII_SPACE.sub(" ", shown).strip() in text)
         ]
+        for key in lifted:
+            self._details.pop(key, None)
         return [self._calls.pop(key) for key in lifted]
+
+
+#: Names a shell runs itself, so there is no executable to find on PATH.
+_NOT_A_PROGRAM = frozenset(
+    {
+        ".",
+        "alias",
+        "bg",
+        "break",
+        "cd",
+        "chdir",
+        "command",
+        "continue",
+        "declare",
+        "dirs",
+        "disown",
+        "echo",
+        "eval",
+        "exec",
+        "exit",
+        "export",
+        "false",
+        "fg",
+        "getopts",
+        "hash",
+        "help",
+        "jobs",
+        "let",
+        "local",
+        "popd",
+        "pushd",
+        "pwd",
+        "read",
+        "readonly",
+        "rem",
+        "return",
+        "set",
+        "shift",
+        "shopt",
+        "source",
+        "suspend",
+        "test",
+        "times",
+        "trap",
+        "true",
+        "type",
+        "ulimit",
+        "umask",
+        "unalias",
+        "unset",
+        "wait",
+    }
+)
+#: Programs that run another program, so the first word is not the program
+#: that would have to exist for the command to run.
+_WRAPPER_PROGRAMS = frozenset(
+    {
+        "bash",
+        "cmd",
+        "dash",
+        "env",
+        "fish",
+        "nice",
+        "nohup",
+        "powershell",
+        "pwsh",
+        "sh",
+        "sudo",
+        "time",
+        "timeout",
+        "xargs",
+        "zsh",
+    }
+)
+#: A bare program name: no path, no switch, no hyphenated cmdlet shape.
+_SIMPLE_PROGRAM = re.compile(r"^[A-Za-z][A-Za-z0-9_.]*$")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
+def absent_program(tool_name: str, tool_args: Any) -> Optional[str]:
+    """The shell program *tool_name* would run, when it demonstrably is absent.
+
+    Only a bare program name a PATH lookup cannot find, in a
+    ``run_shell_command`` call. A builtin, a wrapper (``env``, ``sudo``,
+    ``bash -c``), a path, a variable spelling, or anything a shell might
+    still run answers None, so the answer is never a guess: the command
+    is handled exactly as before.
+    """
+    if tool_name != "run_shell_command" or not isinstance(tool_args, dict):
+        return None
+    command = tool_args.get("command")
+    if not isinstance(command, str) or not command.strip():
+        return None
+    for segment in _split_segments(command):
+        tokens = _tokens(segment)
+        index = 0
+        while index < len(tokens) and (
+            tokens[index] == "&" or _ASSIGNMENT.match(tokens[index])
+        ):
+            index += 1
+        if index >= len(tokens):
+            continue
+        program = tokens[index]
+        lowered = program.lower()
+        if lowered in _NOT_A_PROGRAM or lowered in _WRAPPER_PROGRAMS:
+            continue
+        if not _SIMPLE_PROGRAM.match(program):
+            continue
+        if shutil.which(program) is None:
+            return program
+    return None

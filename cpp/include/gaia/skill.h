@@ -212,6 +212,10 @@ struct GAIA_API Skill {
     /// Unqualified names of the tools this skill provides.
     std::vector<std::string> toolNames() const;
 
+    /// What to tell the model about tools this skill declares and the native
+    /// runtime can't run. Empty for an instruction-only skill.
+    std::string missingToolsNotice() const;
+
     /// Return `<skill-name>/<tool>` — the registry key used on load.
     std::string namespacedToolName(const std::string& toolName) const;
 

@@ -46,14 +46,19 @@ Signing in is a hand-off, not something GAIA does for you:
    saved sign-in, GAIA asks you once, unless your own message names the
    address. No second sign-in until it expires.
 
+Opening a second site with a saved sign-in keeps you signed in to the first. If
+you close the window, GAIA opens a new browser for its next step and puts the
+saved sign-ins back as it opens each site.
+
 ## Tools
 
 | Tool | What it does | Needs approval |
 |---|---|---|
-| `browser_open(url)` | Open a page, return its elements | the first time a chat uses a saved sign-in for that site, and when signed in |
+| `browser_open(url?)` | Open a page and return its elements; in GAIA desktop, omit `url` to reveal the browser pane | the first time a chat uses a saved sign-in for that site, and when signed in |
 | `browser_snapshot()` | Re-read the current page | no (in the browser pane: other sites, and frames from sites not yet approved) |
 | `browser_click(ref)` | Click an element; `ref` is a snapshot ref like `g2e5`, or `p1` for an element the user [picked in the pane](/guides/agent-ui/desktop#send-page-elements-to-the-chat) | only when signed in |
 | `browser_type(ref, text, press_enter)` | Fill a field or pick an option | only when signed in |
+| `browser_upload(ref, paths)` | Upload 1 to 10 local workspace files to a file input or upload button (browser pane only; credential files and paths outside the workspace are blocked) | always |
 | `browser_login(url)` | Hand over for sign-in, then save the session | always |
 | `browser_sessions()` | List sites with a saved sign-in | no |
 | `browser_back()` | Go back a page | no |
@@ -123,6 +128,8 @@ Elements are addressed by **ref** (`e1`, `e7`) from the last snapshot, never by
 screen coordinates:
 
 ```
+To act on an element below, pass its ref to browser_click or browser_type.
+
 Page: Example Store
 URL: https://example.com/cart
 
@@ -193,7 +200,10 @@ metadata endpoints outside them (`100.100.100.200`, `168.63.129.16`,
 addresses, blocked ports and non-`http(s)` schemes stay refused. GAIA logs a warning once when it is set.
 
 Every top-level navigation is screened, not just the URL the agent names — so a
-redirect, or a link the model clicks, is checked too. Subresources are not:
+redirect, or a link the model clicks, is checked too. Each redirect is checked
+before anything is sent to it, and the browser then follows it the way it
+normally does, so a sign-in that moves between sites ends on the right page;
+after 10 redirects GAIA gives up and says so. Subresources are not checked:
 they inherit the document's origin, and validating each image would put a DNS
 lookup in front of every asset on the page. If the check itself fails, the
 navigation is refused, not let through, and the agent is told what happened.

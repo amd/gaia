@@ -16,7 +16,11 @@ import gaia.config as config_mod
 from gaia.config import GaiaConfig
 from gaia.daemon.sidecars import fetch, gaiacpp_fetch
 from gaia.daemon.sidecars import platform as plat
-from gaia.daemon.sidecars.errors import KIND_NO_RELEASE, PlatformError
+from gaia.daemon.sidecars.errors import (
+    KIND_CUSTOM_BUILD,
+    KIND_NO_RELEASE,
+    PlatformError,
+)
 from gaia.installer import init_command
 from gaia.installer.init_command import InitCommand, run_agent_refresh
 
@@ -118,15 +122,93 @@ def test_a_failed_download_is_loud_and_never_switches_to_gaiapy(
     monkeypatch.setattr(cmd, "_print_error", errors.append)
     cmd._ensure_native_flagship()
 
-    assert errors and "no gaiacpp to download" in errors[0]
-    assert "gaia config set flagship_agent gaiapy" in errors[0]
-    assert "gaia init" in errors[0]
+    # One reason, one way on: no "run gaia init again" for a release that has none.
+    assert errors == [
+        "gaiacpp could not be downloaded: this GAIA release has no gaiacpp to "
+        "download. To switch: gaia config set flagship_agent gaiapy"
+    ]
     # Setup is incomplete, and says why.
     assert cmd._agent_install_note() == cmd._native_problem
     assert cmd._agent_component_state() == "failed"
     # Nothing was switched for the user.
     assert GaiaConfig.load().flagship_agent is None
     assert fetch.saved_flagship() == "gaiacpp"
+    # Setup's row says the release has no gaiacpp, not that the network failed.
+    assert cmd._agent_problem_kind == KIND_NO_RELEASE
+
+
+def test_a_custom_build_says_so_once_with_one_way_on(pc, gaiacpp, monkeypatch):
+    _, download = gaiacpp
+    GaiaConfig.save_key("flagship_agent", "gaiacpp")
+    download.side_effect = gaiacpp_fetch.custom_build_error("0.28.1", "source")
+    errors = []
+    cmd = _cmd()
+    monkeypatch.setattr(cmd, "_print_error", errors.append)
+    cmd._ensure_native_flagship()
+
+    assert errors == [
+        "gaiacpp could not be downloaded: this is a custom build of GAIA "
+        "(0.28.1), so there is no gaiacpp to download for it. Use the "
+        "Full-featured agent. To switch: gaia config set flagship_agent gaiapy"
+    ]
+    # Not "run gaia init again" or "update GAIA": neither gets a custom build one.
+    assert "gaia init" not in errors[0] and "update GAIA" not in errors[0]
+    assert cmd._agent_problem_kind == KIND_CUSTOM_BUILD
+    assert GaiaConfig.load().flagship_agent == "gaiacpp"
+
+
+@pytest.mark.real_build_origin
+def test_a_custom_build_with_no_choice_uses_gaiapy_and_says_so(
+    pc, gaiacpp, monkeypatch
+):
+    _, download = gaiacpp
+    monkeypatch.setattr(gaiacpp_fetch, "runs_from_source", lambda: True)
+    lines = []
+    cmd = _cmd()
+    monkeypatch.setattr(cmd, "_print", lambda msg, end="\n": lines.append(msg))
+    cmd._ensure_native_flagship()
+
+    download.assert_not_called()
+    assert lines == ["   No gaiacpp for this custom build. Using Full-featured."]
+    assert GaiaConfig.load().flagship_agent is None
+
+
+@pytest.mark.real_build_origin
+def test_a_gaiacpp_built_from_the_checkout_is_named_and_not_downloaded(
+    pc, tmp_path, monkeypatch
+):
+    built = tmp_path / "cpp" / "build" / fetch.native_flagship_executable_name()
+    built.parent.mkdir(parents=True)
+    built.write_bytes(b"gaiacpp")
+    built.chmod(0o755)
+    monkeypatch.setattr(gaiacpp_fetch, "runs_from_source", lambda: True)
+    monkeypatch.setattr(fetch, "checkout_native_flagships", lambda: [built])
+    monkeypatch.setattr(fetch, "native_flagship_candidates", lambda: [built])
+    download = MagicMock()
+    monkeypatch.setattr(gaiacpp_fetch, "download", download)
+    done = []
+    cmd = _cmd()
+    monkeypatch.setattr(cmd, "_print_success", done.append)
+    cmd._ensure_native_flagship()
+
+    download.assert_not_called()
+    assert done == ["gaiacpp agent is installed, built from this checkout"]
+
+
+def test_an_unreachable_download_is_not_called_a_missing_release(
+    pc, gaiacpp, monkeypatch
+):
+    import requests
+
+    _, download = gaiacpp
+    try:
+        raise RuntimeError("could not reach github.com") from requests.ConnectionError()
+    except RuntimeError as exc:
+        download.side_effect = exc
+    cmd = _cmd()
+    monkeypatch.setattr(cmd, "_print_error", lambda *_: None)
+    cmd._ensure_native_flagship()
+    assert cmd._agent_problem_kind == "transient"
 
 
 def test_an_out_of_date_gaiacpp_stays_when_its_update_fails(pc, gaiacpp, monkeypatch):

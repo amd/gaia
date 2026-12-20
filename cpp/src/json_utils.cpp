@@ -344,6 +344,7 @@ std::optional<std::pair<json, std::string>> trailingToolCall(const std::string& 
             at = closing;
         }
         call["dropped_calls"] = dropped;
+        call["call_text"] = extractFirstJsonObject(body.substr(at));
         std::string prose = body.substr(0, at);
         const auto fence = prose.rfind("```");
         if (fence != std::string::npos && prose.find_first_not_of(kSpace, fence + 3) == std::string::npos) {
@@ -359,6 +360,15 @@ std::optional<std::pair<json, std::string>> trailingToolCall(const std::string& 
     return std::nullopt;
 }
 
+// The first object in the text that names a tool, as written.
+std::string firstCallObject(const std::string& text) {
+    for (size_t at = text.find('{'); at != std::string::npos; at = text.find('{', at + 1)) {
+        const std::string object = extractFirstJsonObject(text.substr(at));
+        if (!object.empty() && object.find("\"tool\"") != std::string::npos) return object;
+    }
+    return "";
+}
+
 struct TagToolCall {
     std::string name;
     json args = json::object();
@@ -366,6 +376,7 @@ struct TagToolCall {
     bool textArgs = false;
     std::string problem;  // set when the call is there but cannot be run
     size_t dropped = 0;   // further calls in the same reply, which are not run
+    std::string text;     // the call as written
 };
 
 bool startsWithAt(const std::string& text, size_t at, const char* what) {
@@ -476,6 +487,7 @@ std::optional<TagToolCall> tagToolCall(const std::string& reply) {
             }
         }
         if (body == std::string::npos || insideCodeFence(reply, at)) continue;
+        const bool isFirst = !first;
         if (first) {
             ++first->dropped;
         } else {
@@ -487,6 +499,7 @@ std::optional<TagToolCall> tagToolCall(const std::string& reply) {
         }
         // Resume past this call, so its own contents are not counted as another one.
         const size_t end = tagToolCallEnd(reply, body);
+        if (isFirst) first->text = reply.substr(at, end == std::string::npos ? end : end - at);
         if (end == std::string::npos) {
             lastEnd = end;
             break;
@@ -552,6 +565,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
     if (trimmed.empty() || trimmed[0] != '{') {
         if (auto call = tagToolCall(trimmed)) {
             parsed.thought = call->prose;
+            parsed.callText = call->text;
             if (!call->problem.empty()) {
                 parsed.malformedToolCall = call->problem;
                 return parsed;
@@ -568,6 +582,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             parsed.toolName = call->first.at("tool").get<std::string>();
             parsed.toolArgs = call->first.value("tool_args", json::object());
             parsed.droppedToolCalls = call->first.value("dropped_calls", size_t{0});
+            parsed.callText = call->first.value("call_text", std::string());
             return parsed;
         }
         parsed.thought = "";
@@ -597,6 +612,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
                 parsed.toolName = j["tool"].get<std::string>();
                 parsed.toolArgs = (j.contains("tool_args") && j["tool_args"].is_object())
                     ? j["tool_args"] : json::object();
+                parsed.callText = trimmed;
             }
             if (j.contains("plan")) {
                 parsed.plan = j["plan"];
@@ -625,6 +641,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             parsed.toolName = j["tool"].get<std::string>();
             parsed.toolArgs = (j.contains("tool_args") && j["tool_args"].is_object())
                 ? j["tool_args"] : json::object();
+            parsed.callText = firstCallObject(trimmed);
         }
         if (j.contains("plan")) {
             parsed.plan = j["plan"];
@@ -642,6 +659,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
     if (auto tool = quotedField(trimmed, "tool")) {
         parsed.toolName = std::move(*tool);
         parsed.toolArgs = json::object();
+        parsed.callText = trimmed.substr(trimmed.find('{') == std::string::npos ? 0 : trimmed.find('{'));
         parsed.thought = quotedField(trimmed, "thought").value_or("");
 
         // Try to extract tool_args

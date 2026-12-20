@@ -149,6 +149,18 @@ class TestDeriveNarration:
             ("fetch_page", {}, "Reading web page"),
             ("fetch_webpage", {}, "Reading web page"),
             ("get_system_info", {}, "Checking this PC"),
+            ("browser_tabs", {}, "Checking browser tabs"),
+            ("browser_wait_for_login", {}, "Waiting for sign-in in browser"),
+            (
+                "browser_wait_for_login",
+                {"reason": "Sign in to GitHub"},
+                "Waiting for sign-in in browser: Sign in to GitHub",
+            ),
+            (
+                "browser_wait_for_login",
+                {"url": "https://github.com/login", "reason": "Sign in to GitHub"},
+                "Waiting for sign-in in browser: https://github.com/login",
+            ),
             ("check_cli_setup", {}, "Checking tool setup"),
             ("install_cli", {}, "Installing tool"),
             ("search_tools", {}, "Looking up tools"),
@@ -159,18 +171,18 @@ class TestDeriveNarration:
     def test_known_shapes(self, tool, args, expected):
         assert derive_narration(tool, args) == expected
 
-    def test_shell_narration_includes_the_actual_command(self):
-        """A shell narration without the command hides the only thing that matters."""
+    def test_shell_narration_says_what_the_command_does(self):
+        """The row reads as plain words; the opened step shows the command."""
         narration = derive_narration(
             "run_shell_command", {"command": "git log --oneline -5"}
         )
-        assert narration == "Running command: git log --oneline -5"
+        assert narration == "Checking git history"
 
     @pytest.mark.parametrize(
         "tool", ["run_shell_command", "bash_exec", "terminal_run", "subprocess_call"]
     )
-    def test_every_shell_flavoured_tool_surfaces_its_command(self, tool):
-        assert "rm -rf /tmp/x" in derive_narration(tool, {"command": "rm -rf /tmp/x"})
+    def test_every_shell_flavoured_tool_says_what_its_command_does(self, tool):
+        assert derive_narration(tool, {"command": "rm -rf /tmp/x"}) == "Deleting x"
 
     def test_shell_without_a_command_says_so_rather_than_faking_one(self):
         assert derive_narration("run_shell_command", {}) == "Running a shell command"
@@ -180,7 +192,7 @@ class TestDeriveNarration:
             "run_shell_command", {"command": "cd /tmp\nls -la"}
         )
         assert "\n" not in narration
-        assert narration == "Running command: cd /tmp ls -la"
+        assert narration == "Listing files in tmp"
 
     def test_long_argument_is_clipped(self):
         narration = derive_narration("run_shell_command", {"command": "x" * 500})
@@ -775,6 +787,30 @@ class TestRelayedNarration:
 
         events = {e["type"]: e for e in _drain(handler)}
         assert events["tool_start"]["narration"] == "Reading file: a.txt"
+
+    def test_relay_preserves_detail_when_native_label_used_without_raw_narration(self):
+        from gaia.ui.sidecar import relay
+        from gaia.ui.sidecar.profiles import GAIA_PROFILE
+
+        handler = SSEOutputHandler()
+        relay._dispatch_one(
+            handler,
+            {
+                "type": "tool_call",
+                "tool": "browser_wait_for_login",
+                "args": {"reason": "Sign in to Example"},
+            },
+            GAIA_PROFILE,
+        )
+        events = {e["type"]: e for e in _drain(handler)}
+        assert (
+            events["tool_start"]["narration"]
+            == "Waiting for sign-in in browser: Sign in to Example"
+        )
+        assert (
+            events["tool_args"]["narration"]
+            == "Waiting for sign-in in browser: Sign in to Example"
+        )
 
 
 class TestReasoningOnRequest:

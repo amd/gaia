@@ -240,7 +240,7 @@ class TestFullAccessMode:
             for e in events_of(events, "status")
             if "Full access" in str(e.get("message"))
         ]
-        assert warnings and "Running command: pwd" in warnings[0]["message"]
+        assert warnings and "Checking the current folder" in warnings[0]["message"]
         assert "run_shell_command" not in warnings[0]["message"]
 
     def test_off_restores_prompting_immediately(self):
@@ -568,11 +568,11 @@ class TestATimeoutIsNotARefusal:
         assert "timed_out=True" in answer
         assert "timed out" in answer
         assert "did NOT refuse" in answer
-        assert "denied by the user" not in answer
+        assert "declined by the user" not in answer
 
     def test_a_real_deny_is_still_the_users_decision(self):
         events = drive(PermissionState(), ["deny"], agent=ReasonReportingAgent())
-        assert "denied by the user" in final_answer(events)
+        assert "declined by the user" in final_answer(events)
         assert "timed_out=False" in final_answer(events)
 
 
@@ -813,7 +813,7 @@ class TestATimeoutReachesTheAgentLoop:
         answer = final_answer(drive(PermissionState(), ["deny"], agent=agent))
 
         assert agent.first["status"] == "denied" and "timed_out" not in agent.first
-        assert "denied by the user" in answer
+        assert "declined by the user" in answer
         # A real "no" gets the "do not retry" recovery prompt.
         assert Agent._is_denial_error(agent.first["error"])
         assert agent.reroute_blocked is not None

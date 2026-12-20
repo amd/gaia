@@ -87,7 +87,10 @@ class Installed:
         if not self.gaiacpp.is_file():
             raise RuntimeError(f"GAIA_TEST_GAIACPP names {self.gaiacpp}: not a file")
         # GAIA looks here first for gaiacpp; nothing else about it is injected.
-        self.env = {**scenario.env, "GAIA_GAIACPP_PATH": str(self.gaiacpp)}
+        # In the scenario's own env, so the daemon `gaia init` starts, which
+        # runs the agent, finds it too, not only the backend.
+        scenario.env["GAIA_GAIACPP_PATH"] = str(self.gaiacpp)
+        self.env = scenario.env
         self.work = scenario.root / "work"
         self.outside = scenario.root / "outside"
         self.work.mkdir()
@@ -221,13 +224,12 @@ def _said(turn: Turn) -> str:
     return (turn.answer or turn.error or "(nothing)")[:300].replace("\n", " ")
 
 
-def test_setup_through_the_backend_with_gaiacpp_chosen_reaches_ready(installed):
-    """Setup, run by the app's own endpoint, tests a real chat on gaiacpp.
+def run_setup(installed: Installed) -> None:
+    """Setup through the app's own endpoint with gaiacpp chosen, to Ready.
 
-    First, because it is also what installs the Python agent the later checks
-    switch to, as it does on a new PC.
+    It is also what installs the GAIA agent every chat needs, as on a new PC:
+    `gaia init --profile minimal` sets up models only.
     """
-    _section("Setup through the Agent UI backend with gaiacpp chosen")
     installed.choose("gaiacpp")
     started = installed.api("POST", "/api/setup/run", json={})
     assert started.status_code == 200, started.text
@@ -242,6 +244,16 @@ def test_setup_through_the_backend_with_gaiacpp_chosen_reaches_ready(installed):
     assert status["state"] == "ready", f"{status.get('error')}\n{tests}"
     assert tests["agent"]["state"] == "passed", tests["agent"]
     assert installed.agent_program() == "gaiacpp"
+
+
+def test_setup_through_the_backend_with_gaiacpp_chosen_reaches_ready(installed):
+    """Setup, run by the app's own endpoint, tests a real chat on gaiacpp.
+
+    First, because it is also what installs the Python agent the later checks
+    switch to, as it does on a new PC.
+    """
+    _section("Setup through the Agent UI backend with gaiacpp chosen")
+    run_setup(installed)
     evidence("- PASS: setup reached Ready and its test chat ran on gaiacpp")
 
 
@@ -290,7 +302,9 @@ def test_agent_answers_reads_writes_and_respects_a_no(installed, harness):
             TURN_TIMEOUT_S,
         )
         if not turn.prompts:
-            return f"wrote without asking, or not at all: {_said(turn)}"
+            if target.is_file():
+                return f"wrote {target.name} without asking: {_said(turn)}"
+            return f"wrote nothing and never asked: {_said(turn)}"
         if not target.is_file() or word not in target.read_text("utf-8"):
             return f"{target.name} does not hold the text: {_said(turn)}"
         return None

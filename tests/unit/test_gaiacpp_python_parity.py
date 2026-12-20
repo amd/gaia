@@ -215,6 +215,22 @@ MIRRORS = [
         ),
     ),
     Mirror(
+        "chat summary: words asked for per token of notes",
+        "cpp/src/agent.cpp",
+        r"kNotesWordsShare = ([\d.]+);",
+        numbers,
+        "history_compaction.NOTES_WORDS_SHARE",
+        lambda: (history_compaction.NOTES_WORDS_SHARE,),
+    ),
+    Mirror(
+        "chat summary: shortest a shortened note line gets",
+        "cpp/src/history_summary.cpp",
+        r"kMinNoteLineTokens = (\d+);",
+        numbers,
+        "history_compaction.MIN_NOTE_LINE_TOKENS",
+        lambda: (history_compaction.MIN_NOTE_LINE_TOKENS,),
+    ),
+    Mirror(
         "chat summary: size bounds",
         "cpp/src/history_summary.cpp",
         r"int summaryCap\(long budgetTokens\)[^;]*budgetTokens / 8, (\d+, \d+)\)",
@@ -268,7 +284,7 @@ MIRRORS = [
     Mirror(
         "chat summary: notes-cut line",
         "cpp/src/history_summary.cpp",
-        r'return kept \+ ("[^"]*");',
+        r'fitNotes\(.*?const std::string cut = ("[^"]*");',
         c_text,
         "_NOTES_CUT in history_compaction.py",
         lambda: history_compaction._NOTES_CUT,
@@ -324,6 +340,22 @@ def test_the_copy_matches_what_it_was_copied_from(mirror):
         f"{mirror.file} ({mirror.name}) differs from {mirror.source}; "
         "change both together."
     )
+
+
+def test_both_harnesses_let_a_compact_model_forget():
+    """A compact model offered no forget tool answers a deletion request with a
+    false "memory cleared" while the facts stay in memory.db (#10933)."""
+    from gaia.agents.base.model_features import COMPACT, withheld_tools
+
+    deletion = frozenset({"forget", "forget_everything"})
+    cpp_withheld = string_set(
+        _source(
+            "cpp/src/model_registry.cpp",
+            r"compactWithheldTools\(\) \{.*?kWithheld = \{(.*?)\};",
+        )
+    )
+    assert not cpp_withheld & deletion, "gaiacpp withholds a forget tool on compact"
+    assert not withheld_tools(COMPACT) & deletion, "gaiapy withholds a forget tool"
 
 
 def test_the_named_mutator_differences_are_real():

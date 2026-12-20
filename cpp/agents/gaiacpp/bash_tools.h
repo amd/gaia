@@ -34,10 +34,11 @@ public:
     static void registerAll(ToolRegistry& registry);
 
     /// bash_execute: Execute a shell command.
-    /// Args: {"command": string, "timeout_ms"?: int (default 30000)}
+    /// Args: {"command": string, "timeout_ms"?: int (default 120000)}
     /// Policy: CONFIRM (user must approve each command)
     /// Returns: {"stdout": string, "stderr": string, "exit_code": int, "timed_out": bool,
-    ///           "expected_exit"?: string}
+    ///           "cwd": string, "expected_exit"?: string, "note"?: string (a timeout, or a cwd
+    ///           that is not the session's start folder)}
     /// On error: {"error": string}
     static ToolInfo bashExecute();
 
@@ -106,8 +107,8 @@ private:
     /// Uses "which" on POSIX; on Windows a PATH scan that never looks in the working folder.
     static bool isToolAvailable(const std::string& toolName);
 
-    /// Default command timeout in milliseconds.
-    static inline constexpr int DEFAULT_TIMEOUT_MS = 30000;
+    /// Default command timeout in milliseconds: room for a short loop over a few builds or commits.
+    static inline constexpr int DEFAULT_TIMEOUT_MS = 120000;
 };
 
 } // namespace gaia

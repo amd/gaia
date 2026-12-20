@@ -93,6 +93,19 @@ def entry_ctx_size(entry: Any) -> Optional[int]:
     return None
 
 
+def entry_request_window(entry: Any) -> Optional[int]:
+    """The window one request gets on a loaded ``/health`` entry, or None.
+
+    With parallel requests that is ``parallel.context_tokens``: a llama.cpp
+    started with ``-np`` and no unified KV cache splits ``ctx_size`` between
+    its slots. Otherwise the loaded window (:func:`entry_ctx_size`).
+    """
+    if not isinstance(entry, dict):
+        return None
+    per_request = _positive_int(_as_dict(entry.get("parallel")).get("context_tokens"))
+    return per_request if per_request is not None else entry_ctx_size(entry)
+
+
 def _as_dict(value: Any) -> Dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
@@ -172,7 +185,9 @@ def describe_loaded_model(
     llama.cpp backend name, or None when Lemonade did not say.
     ``backend_source`` records how it was learned: ``requested`` (the load
     named it), ``launch`` (the llama-server path), or ``lemonade_default``.
+    ``experimental`` marks a model the panel tags Experimental.
     """
+    from gaia.llm.backend_support import model_experimental
     from gaia.llm.lemonade_client import resolve_effective_ctx_size
 
     name = entry.get("model_name") or entry.get("id") or None
@@ -188,6 +203,7 @@ def describe_loaded_model(
         "backend": None,
         "backend_source": None,
         "ctx_size": None,
+        "experimental": model_experimental(name),
     }
     if is_cloud or recipe == "cloud":
         info["backend"] = "remote"

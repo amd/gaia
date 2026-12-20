@@ -13,7 +13,7 @@ export function isNetworkFailure(error: unknown): boolean {
 /**
  * Runs `check` every `intervalMs`, the next only once the last has settled, so a check that outlasts the
  * interval never runs beside another. `answered` and `failed` say whether to check again. The returned
- * function stops it.
+ * function stops it, and a check still out then is ignored.
  */
 export function pollSettled<T>(
     check: () => Promise<T>,
@@ -26,7 +26,10 @@ export function pollSettled<T>(
     const next = () => {
         timer = setTimeout(() => {
             check()
-                .then(answered, failed)
+                .then(
+                    (result) => !stopped && answered(result),
+                    (error: unknown) => !stopped && failed(error),
+                )
                 .then((again) => {
                     if (again && !stopped) next();
                 });

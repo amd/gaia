@@ -17,10 +17,12 @@ interface DeviceState {
     devices: PairedDevice[];
     loadError: string | null;
     refresh: () => Promise<void>;
+    /** Read again only if the first read never got an answer (backend not up yet); a 403 answer stands. */
+    refreshIfUnknown: () => Promise<void>;
     setStatus: (status: DeviceAccessStatus) => void;
 }
 
-export const useDeviceStore = create<DeviceState>((set) => ({
+export const useDeviceStore = create<DeviceState>((set, get) => ({
     available: null,
     status: null,
     devices: [],
@@ -38,6 +40,9 @@ export const useDeviceStore = create<DeviceState>((set) => ({
             log.api.error('Reading paired devices failed', err);
             set({ loadError: err instanceof ApiError ? err.detail || err.message : String(err) });
         }
+    },
+    refreshIfUnknown: async () => {
+        if (get().available === null) await get().refresh();
     },
     setStatus: (status) => set({ status }),
 }));

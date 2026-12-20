@@ -166,6 +166,57 @@ def test_unsupported_backend_names_lemonades_reason():
     assert "Ryzen AI NPU" in problem and "No NPU detected" in problem
 
 
+# ── The untested NPU models GAIA offers ─────────────────────────────────
+
+QWEN4_NPU = "qwen4-35b-a3b-FLM"
+
+
+def catalog(**changes):
+    entry = {
+        "id": QWEN4_NPU,
+        "recipe": "flm",
+        "labels": ["vision", "reasoning", "tool-calling", "chat"],
+        **changes,
+    }
+    return {"data": [{"id": "gemma4-it-e4b-FLM", "recipe": "flm"}, entry]}
+
+
+def test_the_check_covers_qwen4_on_the_npu():
+    from gaia.llm.lemonade_client import NPU_OPTIONAL_CHAT_MODELS
+
+    assert QWEN4_NPU in NPU_OPTIONAL_CHAT_MODELS
+
+
+def test_a_lemonade_that_lists_the_optional_npu_model_passes():
+    assert npu.optional_npu_catalog_problems(catalog()) == []
+
+
+def test_a_lemonade_that_dropped_the_optional_npu_model_fails():
+    problem = npu.optional_npu_catalog_problems(catalog(id="qwen4-renamed-FLM"))[0]
+    assert QWEN4_NPU in problem and "NPU_OPTIONAL_CHAT_MODELS" in problem
+
+
+def test_the_optional_npu_model_on_another_engine_fails():
+    problems = npu.optional_npu_catalog_problems(catalog(recipe="llamacpp"))
+    assert "not 'flm'" in problems[0]
+
+
+def test_the_optional_npu_model_without_tool_calling_fails():
+    problems = npu.optional_npu_catalog_problems(catalog(labels=["chat", "vision"]))
+    assert "tool-calling" in problems[0]
+
+
+@pytest.mark.parametrize("support,bad", [("untested", False), ("verified", True)])
+def test_the_agent_ui_must_show_the_optional_npu_model_as_untested(support, bad):
+    rows = {"models": [{"id": QWEN4_NPU, "support": support}]}
+    assert bool(npu.optional_npu_offer_problems(rows)) is bad
+
+
+def test_a_pc_the_agent_ui_offers_no_optional_npu_model_passes():
+    rows = {"models": [{"id": "gemma4-it-e4b-FLM", "support": "verified"}]}
+    assert npu.optional_npu_offer_problems(rows) == []
+
+
 # ── The Linux driver ────────────────────────────────────────────────────
 
 
@@ -325,6 +376,46 @@ def test_the_known_harmless_unload_404_is_allowed(tmp_path):
         "[Error] (Server) 404 Not Found details - Body length: 42\n",
     )
     assert npu.check_logs(tmp_path) == []
+
+
+CANCELLED = (
+    "[Warn] (WrappedServer) Non-streaming request aborted due to client "
+    "disconnect\n"
+    '[Error] (Server) Backend returned error response: {"message":"Request '
+    'cancelled by client","type":"invalid_request"}\n'
+)
+
+
+def test_a_chat_the_client_cancelled_is_allowed(tmp_path):
+    # Lemonade logs a hung-up client as a 400; the server did nothing wrong.
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        CANCELLED + "[Error] (Server) Error 400: POST /api/v1/chat/completions\n"
+        "[Error] (Server) 400 Bad Request details - Body length: 1203\n",
+    )
+    assert npu.check_logs(tmp_path) == []
+
+
+def test_a_chat_400_without_a_cancellation_is_reported(tmp_path):
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        CANCELLED + "[Info] (Server) something in between\n"
+        "[Error] (Server) Error 400: POST /api/v1/chat/completions\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 400 to POST /api/v1/chat/completions" in problem
+
+
+def test_a_cancellation_does_not_excuse_another_error(tmp_path):
+    write_log(
+        tmp_path,
+        "lemonade/lemond.log",
+        CANCELLED + "[Error] (Server) Error 500: POST /api/v1/chat/completions\n",
+    )
+    (problem,) = npu.check_logs(tmp_path)
+    assert "HTTP 500" in problem
 
 
 def test_an_httpx_unload_404_is_reported_not_allowed(tmp_path):
@@ -494,6 +585,7 @@ def _a_good_turn_over_fake_services(monkeypatch, home, logs):
     )
     monkeypatch.setattr(npu, "_get_json", lambda url, headers=None: {"owner": "gaia"})
     monkeypatch.setattr(npu, "npu_load_problems", lambda health, model: [])
+    monkeypatch.setattr(npu, "optional_npu_catalog_problems", lambda models: [])
     monkeypatch.setattr(npu, "sidecar_logs", lambda gaia_home: [gaia_home / "gaia.log"])
     monkeypatch.setattr(npu.subprocess, "Popen", lambda *args, **kwargs: object())
     monkeypatch.setattr(npu, "_stop", lambda proc: [])
