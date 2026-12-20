@@ -4596,18 +4596,33 @@ TEST(GaiaAgentTest, AnNpuModelCallWaitsForTheOneAlreadyRunning) {
     mock.pushResponse(answer("Hi."));
     AgentConfig c = cfgFor(mock);
     c.modelId = "gemma4-it-e4b-FLM";
-    std::atomic<bool> held{false};
+    GaiaAgent agent(c, optionsFor(w));
+    struct WaitProbe : SilentConsole {
+        std::atomic<bool> waiting{false};
+        void printWarning(const std::string& message) override {
+            if (message.find("NPU") != std::string::npos && message.find("waiting") != std::string::npos)
+                waiting = true;
+        }
+    };
+    auto probe = std::make_unique<WaitProbe>();
+    auto* seen = probe.get();
+    agent.setOutputHandler(std::move(probe));
+
+    // Release on observed contention. Timing the join also counts the holder's
+    // own sleep, even when the agent skips locking entirely.
+    std::atomic<bool> held{false}, done{false};
     std::thread holder([&] {
         MachineLock npu("npu");
         held = npu.acquire(5000);
-        std::this_thread::sleep_for(std::chrono::milliseconds(800));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return seen->waiting.load() || done.load(); },
+                                           "the agent to contend for the NPU"));
+        EXPECT_TRUE(mock.receivedBodies().empty());
     });
     EXPECT_TRUE(testsupport::waitUntil([&] { return held.load(); }, "the other holder to take the NPU lock"));
-    GaiaAgent agent(c, optionsFor(w));
-    const auto t0 = std::chrono::steady_clock::now();
-    agent.processQuery("hello");
+    EXPECT_NO_THROW(agent.processQuery("hello"));
+    done = true;
     holder.join();
-    EXPECT_GE(std::chrono::steady_clock::now() - t0, std::chrono::milliseconds(600));
+    EXPECT_TRUE(seen->waiting.load());
     EXPECT_EQ(mock.receivedBodies().size(), 1u);
 }
 
