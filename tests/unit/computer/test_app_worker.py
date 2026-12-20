@@ -793,7 +793,17 @@ def test_failed_activation_can_recover_without_relaunch(monkeypatch):
 
     monkeypatch.setattr(ManagedSite, "open", launch)
     request = dict(operation="open", query="Google Flights", value="SEA to LAS")
-    controls.input_guard.begin.return_value.side_effect = ComputerError("interrupted")
+    # Activity before launch must leave no browser running.
+    controls.input_guard.begin.side_effect = ComputerError("active")
+    with pytest.raises(ComputerError, match="active"):
+        session.dispatch(request, None)
+    assert session.site.process is None
+    controls.input_guard.begin.side_effect = None
+    # Input can also arrive after launch but before activation.
+    controls.input_guard.begin.return_value.side_effect = [
+        None,
+        ComputerError("interrupted"),
+    ]
     with pytest.raises(ComputerError, match="interrupted"):
         session.dispatch(request, None)
     controls.input_guard.begin.return_value.side_effect = None
@@ -813,6 +823,83 @@ def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     result = session.dispatch(request, None)
     assert result["confirmed"] and "background" in result["note"]
     assert "app:managedchrome" in session.apps
+
+
+def test_interrupted_grid_rechecks_original_trip_before_comparing_new_dates(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+    from gaia.computer.providers.windows.managed_site import ManagedSite
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc, controls = Mock(), Mock()
+    pc._providers_for.return_value = [controls]
+    controls.win.pid.return_value = 31
+    controls.win.foreground.return_value = 88
+    session = AppSession(pc)
+
+    def launch(site, win):
+        assert site.hwnd is None
+        site.hwnd = 73
+        site.process = Mock(pid=31)
+        site.process.poll.return_value = None
+
+    monkeypatch.setattr(ManagedSite, "open", launch)
+    original = {
+        "operation": "open",
+        "query": "Google Flights",
+        "value": "SEA to LAS 2027-02-06 2027-02-11",
+        "_grid_view": True,
+    }
+    later = dict(original, value="SEA to LAS 2027-02-09 2027-02-14")
+    controls.input_guard.begin.return_value.side_effect = [
+        None,
+        ComputerError("interrupted"),
+        ComputerError("still active"),
+        None,
+    ]
+    with pytest.raises(ComputerError, match="interrupted"):
+        session.dispatch(original, None)
+    window = session.site
+    for wrong in (dict(later, value="SEA to LAX"), dict(later, _grid_view=False)):
+        with pytest.raises(ComputerError, match="different managed site"):
+            session.dispatch(wrong, None)
+    controls.win.pid.return_value = 99
+    with pytest.raises(ComputerError, match="different managed site"):
+        session.dispatch(later, None)
+    controls.win.pid.return_value = 31
+    with pytest.raises(ComputerError, match="still active"):
+        session.dispatch(later, None)
+    assert "app:managedchrome" not in session.apps
+    controls.document_empty = False
+    controls.calendar_pending = False
+    controls.calendar = None
+    controls.flight_search = {
+        "from": "Seattle SEA",
+        "to": "Las Vegas LAS",
+        "trip": "Round trip",
+        "dates_iso": ["2027-02-06", "2027-02-11"],
+        "results_status": "loaded",
+    }
+    pc.find.return_value = {
+        "results": [{"address": "button1", "name": "Date grid", "actions": ["click"]}],
+        "total": 1,
+    }
+    result = session.dispatch(later, None)
+    assert session.site is window and result["resumed"] and result["reused"]
+    assert session.flight.dates == ("2027-02-06", "2027-02-11")
+    assert not session.verify_dates and "No new search ran" in result["note"]
+    assert result["flight_search"] == controls.flight_search
+    assert result["results"][0]["address"].startswith("Date grid [")
+    assert pc.find.call_count == 1
+    with pytest.raises(ComputerError, match="query Scroll"):
+        session.dispatch(later, None)
+    controls.focus_window.assert_called_once()
+    pc.act.assert_not_called()
 
 
 def test_managed_launch_focus_requires_owned_idle_window(monkeypatch):

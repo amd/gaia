@@ -114,8 +114,26 @@ class AppSession:
         self.controls.managed_site = self.site
 
     def _open_site(self, site):
+        # Launch itself can take focus. Wait before creating a window, then
+        # check again before activation if Chrome starts in the background.
+        guard = self.controls.input_guard
+        if guard:
+            guard.begin()()
         site.open(self.controls.win)
         return self._focus_site(site)
+
+    def _resume_site(self):
+        foreground = self._focus_site(self.site)
+        self.apps.add("app:managedchrome")
+        self.verify_dates = bool(self.flight)
+        result = self._opened_site(foreground)
+        result.update(reused=True, resumed=True)
+        result["note"] = (
+            "Resumed the original window. No new search ran. "
+            + ("Check the live dates before comparing fares. " if self.flight else "")
+            + result.get("note", "")
+        ).strip()
+        return result
 
     def _focus_site(self, site):
         win = self.controls.win
@@ -553,7 +571,7 @@ class AppSession:
             and request.get("operation") in {"open", "refresh"}
             and result.get("app") == "app:managedchrome"
             and result.get("confirmed")
-            and not result.get("reused")
+            and (not result.get("reused") or result.get("resumed"))
             and self.flight
             and (grid or self.flight.dates)
         ):
@@ -606,12 +624,34 @@ class AppSession:
                 if os.getenv("GAIA_MANAGED_SITE_URL"):
                     raise Refused("A different managed site is in use.")
                 if self.site.process and self.site.process.poll() is None:
+                    same_route = self.flight and self.flight.codes == flight.codes
+                    if (
+                        same_route
+                        and self.flight.dates
+                        and request.get("_grid_view") is True
+                        and "app:managedchrome" not in self.apps
+                        and self.site.hwnd
+                        and self.site.owns(
+                            self.site.hwnd, self.controls.win.pid(self.site.hwnd)
+                        )
+                    ):
+                        # Launch succeeded but activation was interrupted.
+                        # The original trip anchors the grid. A different date
+                        # range does not mean the listing itself has changed.
+                        return self._resume_site()
                     if not (
                         self.flight
                         and (not self.flight.dates or flight.dates == self.retry_dates)
                         and flight.dates
                         and self.flight.codes == flight.codes
                     ):
+                        if same_route and "app:managedchrome" in self.apps:
+                            raise Refused(
+                                "A different managed site is in use. Same route, "
+                                "different dates. No new search ran. Read controls "
+                                "in app:managedchrome with query Scroll for an open "
+                                "grid or Date grid for the listing. Verify dates."
+                            )
                         raise Refused("A different managed site is in use.")
                     # One dated follow-up for the same route. Only switch
                     # ownership after Chrome has opened the new window.
@@ -644,8 +684,7 @@ class AppSession:
                 if "app:managedchrome" not in self.apps:
                     # A prior launch created the window but failed activation.
                     # Complete registration before reporting a usable session.
-                    self._focus_site(self.site)
-                    self.apps.add("app:managedchrome")
+                    return self._resume_site()
                 if flights and flight.dates:
                     self.verify_dates = True
                 return {
