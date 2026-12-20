@@ -66,7 +66,8 @@ afterwards, since a queued merge can still fail.
 **Admin merge** (`--admin`, bypassing required checks) only when every red is a known runner
 fault or flake confirmed from the log: the review bot out of quota, a test that fails the same
 way on bare `origin/main`, a self-hosted runner that couldn't start the test binary or model
-server. A red in the PR's own area always blocks.
+server. A red in the PR's own area is handled by the "Bias to velocity" rule below, through
+the merge queue and never by `--admin`.
 
 ## The merge bar
 
@@ -75,7 +76,7 @@ first, so don't re-review what the bot cleared. Outside contributors' PRs need a
 security review first; report a vulnerability privately to the maintainer, never in a comment.
 
 - **The review approves** (`Approve` or `Approve with suggestions`, on any recent head), CI is
-  green or every red is unrelated, no conflicts: **merge**.
+  every red handled per "Bias to velocity" below, no conflicts: **merge**.
 - **Stale "Request changes":** a clean push often gets no fresh verdict. Confirm each requested
   item yourself, then add `review-override` (the verdict status otherwise stays red). If one
   is still open, leave one precise comment naming it and move on.

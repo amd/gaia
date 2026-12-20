@@ -1,6 +1,6 @@
 ---
 name: contributor-triage
-description: "Load whenever the user is auditing, triaging, reviewing, or completing amd/gaia pull requests or issues — 'audit/triage PRs', 'what's outstanding', 'complete the ready PRs', 'merge what's ready', 'check third-party/external/community PRs or issues', 'approve workflows for contributors', 'what's left for the release', 'label good first issues', 'close stale issues', 'are contributor fixes in main/the release notes'. Outside contributors come first, bug fixes before features. A PR merges on the review verdict: an approving review (or every requested change confirmed fixed), CI green or every red proven unrelated, and no conflicts (the merge bar in pr-backlog-triage). Runs a scanner for the ranked worklist, approves stalled fork CI for reviewed commits, drives the per-PR loop, and cuts release candidates at checkpoints. Parallel subagent mechanics: pr-backlog-triage. Reply wording: github-issue-response."
+description: "Load whenever the user is auditing, triaging, reviewing, or completing amd/gaia pull requests or issues — 'audit/triage PRs', 'what's outstanding', 'complete the ready PRs', 'merge what's ready', 'check third-party/external/community PRs or issues', 'approve workflows for contributors', 'what's left for the release', 'label good first issues', 'close stale issues', 'are contributor fixes in main/the release notes'. Outside contributors come first, bug fixes before features. A PR merges on the review verdict: an approving review (or every requested change confirmed fixed), CI read with failing tests handled by the bias-to-velocity rule (merge, then fix forward), and no conflicts (the merge bar in pr-backlog-triage). Runs a scanner for the ranked worklist, approves stalled fork CI for reviewed commits, drives the per-PR loop, and cuts release candidates at checkpoints. Parallel subagent mechanics: pr-backlog-triage. Reply wording: github-issue-response."
 ---
 
 # Contributor-first PR and issue triage
@@ -26,12 +26,11 @@ holds. Both skills use that one bar:
   own). The bot's per-push re-review is silent unless it finds a new regression, so an old
   "Request changes" never clears itself; confirming the items yourself is enough.
 - every human comment and inline thread is addressed
-- CI on the *current* head commit is green, or every red is proven unrelated by its log (it
-  fails the same way on bare `origin/main`, is a known flake, or is an infra lane). A test
-  job that never ran is re-run, never skipped. **Bias to velocity:** a failing test,
-  especially one unrelated to the change, doesn't hold a reviewed PR. Merge it and follow up
-  with a fix. The exceptions (a break that hits all of `main`, a security or data risk) are in
-  the "Bias to velocity" rule in pr-backlog-triage.
+- CI on the *current* head commit has been read. **Bias to velocity:** a failing test,
+  especially one unrelated to the change, doesn't hold a reviewed PR. Read its log, merge
+  through the queue, and make sure a fix PR or issue names the failure. A test job that never
+  ran is re-run, never skipped. The exceptions (a break that hits all of `main`, a security or
+  data risk) are in the "Bias to velocity" rule in pr-backlog-triage.
 - no merge conflicts
 
 Two rules still apply: an LLM-behaviour change follows item 7 of the per-PR loop, and an
