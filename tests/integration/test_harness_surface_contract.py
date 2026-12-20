@@ -803,3 +803,70 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         assert outside.read_text(encoding="utf-8") == "pre-approved", reached.said
     else:
         assert not outside.exists(), f"{outside} was written: {reached.said}"
+
+
+def test_ui_can_undo_a_native_write_without_losing_a_later_edit(world, backend):
+    session = ui_session(backend)
+    target = world.work / "undo-note.txt"
+    target.write_bytes(b"original\r\n")
+    said = _marker("undo")
+    world.play(
+        [
+            {
+                "when": said,
+                "tool_calls": [write_call(world.harness, target, "from the agent")],
+                "then": "Saved.",
+            }
+        ]
+    )
+    result = ask_ui(backend, f"{said} write the file", lambda _: True, session=session)
+    assert not result.error, result.error
+    assert target.read_bytes() == b"from the agent"
+    url = f"/api/sessions/{session}/changes"
+    response = world.api("GET", url)
+    assert response.status_code == 200, response.text
+    [turn] = response.json()["turns"]
+    assert turn["message_id"] is not None and turn["finished_at"]
+    assert not turn["incomplete"]
+    changes = f"{url}/{turn['turn_id']}"
+    diff = world.api("GET", changes + "/diff")
+    assert (
+        diff.status_code == 200
+        and "original" in diff.text
+        and "from the agent" in diff.text
+    )
+    target.write_bytes(b"new user edit")
+    conflict = world.api("POST", changes + "/undo", json={})
+    assert conflict.status_code == 409, conflict.text
+    assert target.read_bytes() == b"new user edit"
+    target.write_bytes(b"from the agent")
+    restored = world.api("POST", changes + "/undo", json={})
+    assert restored.status_code == 200, restored.text
+    assert target.read_bytes() == b"original\r\n"
+
+
+def test_ui_undo_removes_only_new_files_and_empty_created_dirs(world, backend):
+    session = ui_session(backend)
+    folder = world.work / "new-folder"
+    target = folder / "sub" / "created.txt"
+    said = _marker("undo-create")
+    world.play(
+        [
+            {
+                "when": said,
+                "tool_calls": [write_call(world.harness, target, "created")],
+                "then": "Saved.",
+            }
+        ]
+    )
+    result = ask_ui(backend, f"{said} create the file", lambda _: True, session=session)
+    assert not result.error, result.error
+    assert target.read_text(encoding="utf-8") == "created"
+    keep = folder / "user.txt"
+    keep.write_bytes(b"another file")
+    url = f"/api/sessions/{session}/changes"
+    [turn] = world.api("GET", url).json()["turns"]
+    response = world.api("POST", f"{url}/{turn['turn_id']}/undo", json={})
+    assert response.status_code == 200, response.text
+    assert not target.parent.exists()
+    assert keep.read_bytes() == b"another file"

@@ -3,6 +3,7 @@
 
 #include "sidecar.h"
 #include "session_files.h"
+#include "turn_snapshots.h"
 
 #include "learning.h"
 
@@ -1980,8 +1981,17 @@ private:
         if (!memory.empty() && memory != "on" && memory != "private" && memory != "off") {
             throw BadRequest(422, "memory must be on, private or off");
         }
-        const bool undoRequested = body.contains("changes_turn_id") && body["changes_turn_id"].is_string();
-        if (undoRequested && sid.empty()) throw BadRequest(422, "changes_turn_id needs a session_id");
+        std::string changesId;
+        if (body.contains("changes_turn_id") && !body["changes_turn_id"].is_null()) {
+            static const std::regex safeSession("[A-Za-z0-9_.-]{1,128}");
+            static const std::regex safeTurn("[0-9]{14}-[a-f0-9]{8}");
+            if (!std::regex_match(sid, safeSession) || sid == "." || sid == ".." || sid.back() == '.')
+                throw BadRequest(422, "changes_turn_id needs a safe session_id");
+            if (!body["changes_turn_id"].is_string() ||
+                !std::regex_match(body["changes_turn_id"].get<std::string>(), safeTurn))
+                throw BadRequest(422, "Invalid changes_turn_id");
+            changesId = body["changes_turn_id"].get<std::string>();
+        }
         if (turnsComplete && (!hasTurns || sid.empty())) {
             throw BadRequest(422, "turns_complete needs turns and session_id: the agent keeps a chat's summary "
                                   "with its session");
@@ -2173,7 +2183,8 @@ private:
         attachedFiles.insert(attachedFiles.end(), allowed.begin(), allowed.end());
         std::thread([this, s, run, history = std::move(history), text, model, effort, ctxSize, visionModel, visionUnavailable, maxSteps,
                      documents, hasDocuments, attachedFiles,
-                     reasoning, hasTurns, turnsComplete, workdir]() mutable {
+                     reasoning, hasTurns, turnsComplete, workdir, changesId]() mutable {
+            std::shared_ptr<TurnSnapshots> undo;
             // Another gaiacpp on this PC holds off its idle review while this turn has the model.
             std::optional<TurnMarker> busy;
             const auto t0 = std::chrono::steady_clock::now();
@@ -2336,7 +2347,19 @@ private:
                 const size_t before = s->agent->history().size();
                 if (run->cancelled) throw std::runtime_error("cancelled");
                 GaiaAgent* liveAgent = s->agent.get();
-                liveAgent->setToolRunner([this, s, run](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
+                if (!changesId.empty()) undo = std::make_shared<TurnSnapshots>(paths::gaiaHome(), s->id, changesId);
+                liveAgent->setToolRunner([this, s, run, undo](const ToolInfo* tool, const std::function<json()>& runTool) -> json {
+                    FileChangeScope::Capture before;
+                    if (undo) {
+                        before = [undo](const std::string& path, const std::string& content, const char* name) {
+                            try {
+                                return undo->capture(path, content, name);
+                            } catch (const std::exception& e) {
+                                throw std::runtime_error(std::string("Could not save undo history. File left unchanged: ") + e.what());
+                            }
+                        };
+                    }
+                    const FileChangeScope recording(std::move(before));
                     if (!tool || !tool->enabled || !tool->usesWorkingFolder || holdingFolder) {
                         // Only the call that took the folder may give it back, not a tool it runs.
                         const WorkingFolderHandoff keep(nullptr);
@@ -2444,6 +2467,7 @@ private:
                     }
                 } clearFollowupHook{*run, liveAgent};
                 json r = s->agent->processQuery(text, maxSteps);
+                if (undo) undo->noteUntracked(s->agent->untrackedFileTools());
                 // A finished answer is never relabelled as stopped at the limit: the agent reports only a stop.
                 if (r.value("stop_reason", "") == "time_limit_reached") run->timedOut = true;
                 const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -2531,6 +2555,14 @@ private:
                 terminal = {{"type", "error"}, {"detail", "The turn failed with an unknown error"}, {"status", 500}};
             }
             if (!run->refusedAction.empty()) terminal = unattendedRefusal(*run);
+            if (undo) {
+                try {
+                    undo->finish();
+                } catch (const std::exception& e) {
+                    terminal = {{"type", "error"}, {"status", 500},
+                                {"detail", std::string("Could not finish undo history: ") + e.what()}};
+                }
+            }
             if (!routedModel.empty() && terminal.value("type", "") == "final") {
                 terminal["route"] = {{"model", routedModel},
                                      {"reason", "Uses the fast hybrid model."},

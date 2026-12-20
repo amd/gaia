@@ -192,6 +192,22 @@ private:
     std::function<void()>* previous_;
 };
 
+/// Run the active host's undo recorder after file checks and before mutation.
+/// Throwing from the recorder refuses the change. Nested tools inherit the scope.
+class GAIA_API FileChangeScope {
+public:
+    // Discard the proposed change if the filesystem rejects the write.
+    using Rollback = std::function<void()>;
+    using Capture = std::function<Rollback(const std::string&, const std::string&, const char*)>;
+    explicit FileChangeScope(Capture capture);
+    ~FileChangeScope();
+    FileChangeScope(const FileChangeScope&) = delete;
+    FileChangeScope& operator=(const FileChangeScope&) = delete;
+private:
+    Capture capture_;
+    Capture* previous_;
+};
+
 /// Pre-built file I/O tool callbacks for agents.
 /// Each static method returns a ToolInfo ready for ToolRegistry::registerTool().
 ///

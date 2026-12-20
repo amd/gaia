@@ -5064,6 +5064,8 @@ TEST_F(GaiacppSidecar, AppChatWithAnEmptyDocumentListingCannotInventLibraryDocum
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<json> bad = {
+        queryBody("r-undo-id", "hi", {{"session_id", "safe"}, {"changes_turn_id", "../unsafe"}}),
+        queryBody("r-undo-session", "hi", {{"session_id", ".."}, {"changes_turn_id", "20261220101010-1234abcd"}}),
         queryBody("r-blank-1", ""),
         queryBody("r-blank-2", "   \t\r\n  "),
         queryBody("r-steps-neg", "hi", {{"max_steps", -5}}),

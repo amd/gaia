@@ -5574,6 +5574,9 @@ bool isUnder(const std::string& path, const std::string& folder) {
 std::string parentOf(const std::string& p) {
     const size_t slash = p.find_last_of('/');
     if (slash == std::string::npos) return "";
+    // A bare drive (C:) resolves against the process folder. Keep the slash
+    // so walking up to C:/ cannot mistake this checkout for an input's repo.
+    if (slash == 2 && p[1] == ':') return p.substr(0, 3);
     return slash == 0 ? "/" : p.substr(0, slash);
 }
 
@@ -7794,6 +7797,15 @@ bool GaiaAgent::mayChangeFiles(const std::vector<CallSeen>& calls) {
         }
     }
     return false;
+}
+
+std::set<std::string> GaiaAgent::untrackedFileTools() const {
+    std::set<std::string> names;
+    for (const auto& c : turnToolCalls()) {
+        if (!c.executed || c.name == "file_write" || c.name == "file_edit") continue;
+        if (mayChangeFiles({{c.name, c.args, c.output, c.succeeded}})) names.insert(c.name);
+    }
+    return names;
 }
 
 bool GaiaAgent::turnMayHaveChangedFiles() const {

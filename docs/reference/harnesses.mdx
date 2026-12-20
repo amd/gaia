@@ -100,6 +100,14 @@ The terminal uses the installed `gaia skill add` command and rejects changes
 between review and installation. Restart the chat to refresh its skill list.
 For a relayed chat, add skills in Agent UI.
 
+### Undo in Agent UI
+
+Agent UI records native `file_write` and `file_edit` changes under the
+assistant message. Review the diff before restoring. If the file changed
+again, the UI reports a conflict. Shell commands and other tools that may
+change files can leave untracked changes. The standalone terminal and print
+commands do not create these UI snapshots.
+
 ## Working on one
 
 The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
@@ -116,7 +124,7 @@ use this baseline. The CLI runs task evaluations on the native binary.
 
 A shared launcher does not establish feature parity. The native stdio path
 does not implement direct Claude access, Python developer mode or workspace
-sandboxing. Python-only skill tools, undo and some media and connector
+sandboxing. Python-only skill tools and some media and connector
 operations still need native equivalents or a tool host. Unsupported switches
 fail before a turn starts. Track feature coverage, model evaluation and
 clean-install checks in [issue #9727](https://github.com/amd/gaia/issues/9727).

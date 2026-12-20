@@ -616,8 +616,15 @@ json excerptAround(const std::string& content, int centerLine) {
 } // namespace
 
 namespace {
+thread_local FileChangeScope::Capture* t_capture = nullptr;
 thread_local std::function<void()>* t_folderRelease = nullptr;
 }  // namespace
+
+FileChangeScope::FileChangeScope(Capture capture) : capture_(std::move(capture)), previous_(t_capture) {
+    if (capture_) t_capture = &capture_;
+}
+
+FileChangeScope::~FileChangeScope() { t_capture = previous_; }
 
 WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
     : release_(std::move(release)), previous_(t_folderRelease) {
@@ -1878,16 +1885,7 @@ json FileIOTools::doFileWrite(const json& args) {
             tracker.forget(path);
         }
 
-        // Create parent directories if needed
         const fs::path filePath = fs::u8path(path);
-        if (filePath.has_parent_path()) {
-            std::error_code ec;
-            fs::create_directories(filePath.parent_path(), ec);
-            if (ec) {
-                return json{{"error", "Failed to create parent directories: " + ec.message()}};
-            }
-        }
-
         const std::string converted = keepCrlf ? lfToCrlf(given) : std::string();
         const std::string& content = keepCrlf ? converted : given;
 
@@ -1900,8 +1898,22 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
         whole += lineBreak;
         whole += content;
+        FileChangeScope::Rollback rollback;
+        if (t_capture) rollback = (*t_capture)(path, whole, "file_write");
+        if (filePath.has_parent_path()) {
+            std::error_code ec;
+            fs::create_directories(filePath.parent_path(), ec);
+            if (ec) {
+                if (rollback) rollback();
+                return json{{"error", "Failed to create parent directories: " + ec.message()}};
+            }
+        }
+
         const std::string writeError = replaceFileContents(path, whole);
-        if (!writeError.empty()) return json{{"error", writeError}};
+        if (!writeError.empty()) {
+            if (rollback) rollback();
+            return json{{"error", writeError}};
+        }
 
         tracker.recordWrite(path, whole);
 
@@ -2083,8 +2095,13 @@ json FileIOTools::doFileEdit(const json& args) {
         }
         const int replacements = 1;
 
+        FileChangeScope::Rollback rollback;
+        if (t_capture) rollback = (*t_capture)(path, content, "file_edit");
         const std::string writeError = replaceFileContents(path, content);
-        if (!writeError.empty()) return json{{"error", writeError}};
+        if (!writeError.empty()) {
+            if (rollback) rollback();
+            return json{{"error", writeError}};
+        }
 
         tracker.recordWrite(path, content);
 
