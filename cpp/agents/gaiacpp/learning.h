@@ -120,7 +120,9 @@ public:
     /// Stops every learned change to `skill` applying; rows are kept. Returns how many.
     static size_t undoAll(MemoryStore& store, const std::string& skill);
 
-    /// Words in `correctedText` that neither the user's message nor the section has.
+    /// Words in `correctedText` that neither the user nor the section has. Text the user handed over
+    /// (a long quote, labelled updates, a transcript) is not the user's; a word counts in any of its
+    /// common English forms, and one way of saying no stands for another where both negate the same word.
     static std::vector<std::string> wordsFromNowhere(const std::string& correctedText, const std::string& userMessage,
                                                      const std::string& sectionText);
 

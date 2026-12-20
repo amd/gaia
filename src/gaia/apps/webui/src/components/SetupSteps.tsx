@@ -140,10 +140,12 @@ interface ReadyProps {
     plan: SetupPlan | null;
     chatModel: string | null;
     gpu: GpuMemoryStatus | null;
+    /** The agent setup leaves in use (`gaiapy`, `gaiacpp`); null until known. */
+    agent: string | null;
 }
 
 /** What setup left on this PC: chat, vision, documents, what was skipped, and the GPU share. */
-export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
+export function ReadySummary({ plan, chatModel, gpu, agent }: ReadyProps) {
     const t = useT();
     if (!plan?.catalog) return null;
     const catalog = plan.catalog;
@@ -163,7 +165,12 @@ export function ReadySummary({ plan, chatModel, gpu }: ReadyProps) {
                 <dt>{t('setup.ready.vision')}</dt>
                 <dd>{vision?.downloaded ? <bdi>{vision.name}</bdi> : t('setup.ready.visionOff', { name: vision?.name ?? 'Gemma-4-E4B-it' })}</dd>
             </div>
-            {docs && <div><dt>{t('setup.ready.documents')}</dt><dd><bdi>{docs.name}</bdi></dd></div>}
+            {docs && (
+                <div>
+                    <dt>{t('setup.ready.documents')}</dt>
+                    <dd><bdi>{docs.name}</bdi>{agent === 'gaiacpp' && <>{' · '}{t('setup.ready.documentsWordsNote')}</>}</dd>
+                </div>
+            )}
             {skipped.length > 0 && (
                 <div><dt>{t('setup.ready.notInstalled')}</dt><dd>{skipped.map((e) => e.name).join(', ')}</dd></div>
             )}
