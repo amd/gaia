@@ -112,6 +112,7 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
         const ChunkingConfig passages{options_.chunkSize, options_.chunkSize / 5};
         docs_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, passages,
                                                 !options_.unattended && !options_.documentsOff);
+        docs_->setCapacity(options_.maxIndexedFiles, options_.maxTotalChunks);
         // Code gets its own index so a document question never ranks source files.
         code_ = std::make_unique<DocumentIndex>(embed, options_.embeddingModel, ChunkingConfig{200, 40});
     }
@@ -1087,7 +1088,8 @@ void GaiaAgent::registerTools() {
                     failures.push_back({{"file", file}, {"error", why}});
                 return {{"status", failures.empty() ? "success" : "partial"}, {"directory", root.u8string()},
                         {"added", change.added.size()}, {"updated", change.updated.size()},
-                        {"removed", change.removed.size()}, {"failed", failures}, {"watching", true}};
+                        {"removed", change.removed.size()}, {"evicted", change.evicted},
+                        {"failed", failures}, {"watching", true}};
             } catch (const std::exception& e) {
                 return {{"status", "error"}, {"error", e.what()}};
             }
@@ -2842,6 +2844,7 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
         const auto change = docs_->watchDirectory(path, [ws = workspace_](const std::string& file) {
             return ws ? ws->checkPath(file) : std::string();
         });
+        for (const auto& file : change.evicted) std::cerr << "Document index at capacity. Evicted " << file << "\n";
         for (const auto& [file, reason] : change.failed) {
             std::cerr << "Not indexed: " << file << ": " << reason << "\n";
         }
@@ -2852,6 +2855,9 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
             throw std::runtime_error("Cannot index " + path + ": " + result.value("error", "indexing failed"));
         }
         std::cerr << "Indexed " << path << " (" << result.value("chunks", 0) << " passages)\n";
+        for (const auto& file : result.value("evicted", std::vector<std::string>{})) {
+            std::cerr << "Document index at capacity. Evicted " << file << "\n";
+        }
         for (const auto& f : result.value("failed", json::array())) {
             std::cerr << "Not indexed: " << f.value("file", "") << ": " << f.value("error", "") << "\n";
         }
@@ -2873,6 +2879,7 @@ void GaiaAgent::prepareWatchedDocuments() {
     if (docs_) {
         const bool stopped = !canWatchDocuments() && docs_->clearChatWatches();
         const auto change = docs_->refreshWatched();
+        for (const auto& file : change.evicted) std::cerr << "Document index at capacity. Evicted " << file << "\n";
         for (const auto& [file, reason] : change.failed) {
             std::cerr << "Not indexed: " << file << ": " << reason << "\n";
         }

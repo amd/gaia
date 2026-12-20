@@ -1879,7 +1879,7 @@ void DocumentIndex::clear() {
     terms_.clear();
     termText_.clear();
     freeTerms_.clear();
-    fileChunks_.clear();
+    lastUsed_.clear();
     extracts_.clear();
     if (vectors_) vectors_->clear();
 }
@@ -1910,7 +1910,7 @@ std::vector<DocumentIndex::TermCount> DocumentIndex::countTermsLocked(const std:
 
 void DocumentIndex::removeFileLocked(const std::string& file) {
     // A file not yet indexed has nothing to move; scanning would make a fresh index quadratic.
-    if (fileChunks_.erase(file) == 0) return;
+    if (lastUsed_.erase(file) == 0) return;
     extracts_.erase(file);
     std::vector<DocumentChunk> chunks;
     std::vector<std::vector<TermCount>> tf;
@@ -1945,7 +1945,19 @@ void DocumentIndex::removeFileLocked(const std::string& file) {
     lengths_ = std::move(lens);
 }
 
+void DocumentIndex::setCapacity(size_t maxFiles, size_t maxTotalChunks) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!chunks_.empty()) throw std::logic_error("Set document capacity before indexing");
+    maxFiles_ = maxFiles;
+    maxTotalChunks_ = maxTotalChunks;
+}
+
 size_t DocumentIndex::indexFile(const std::string& path) {
+    std::vector<std::string> evicted;
+    return indexFile(path, evicted);
+}
+
+size_t DocumentIndex::indexFile(const std::string& path, std::vector<std::string>& evicted) {
     const std::string file = fs::absolute(path).lexically_normal().string();
     std::vector<DocumentChunk> fresh;
     std::string extracted;
@@ -1959,6 +1971,10 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         const std::string heading = pieces.size() > 1 ? tableHeading(text) : "";
         for (size_t j = 0; j < pieces.size(); ++j) {
             std::string c = j == 0 || heading.empty() ? std::move(pieces[j]) : heading + "\n" + pieces[j];
+            if (maxTotalChunks_ && fresh.size() >= maxTotalChunks_) {
+                throw std::runtime_error("Document exceeds --max-total-chunks " + std::to_string(maxTotalChunks_) +
+                                         ". Raise the limit or index a smaller document.");
+            }
             fresh.push_back({file, page, std::move(c)});
         }
     }
@@ -1993,6 +2009,15 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         }
     }
     removeFileLocked(file);
+    // Only evict after extraction and embedding validation succeed. Replacing a
+    // file frees its own space before competing with other documents.
+    while (!fresh.empty() && ((maxFiles_ && lastUsed_.size() >= maxFiles_) ||
+                              (maxTotalChunks_ && chunks_.size() > maxTotalChunks_ - fresh.size()))) {
+        const auto oldest = std::min_element(lastUsed_.begin(), lastUsed_.end(),
+                                             [](const auto& a, const auto& b) { return a.second < b.second; });
+        evicted.push_back(oldest->first);
+        removeFileLocked(evicted.back());
+    }
     for (size_t j = 0; j < fresh.size(); ++j) {
         const auto toks = tokens(fresh[j].text);
         auto tf = countTermsLocked(toks);
@@ -2003,7 +2028,7 @@ size_t DocumentIndex::indexFile(const std::string& path) {
         chunks_.push_back(std::move(fresh[j]));
     }
     if (!fresh.empty()) {
-        fileChunks_[file] = fresh.size();
+        lastUsed_[file] = ++accessOrder_;
         if (retainText_) extracts_[file] = {++nextRevision_, std::move(extracted)};
     }
     return fresh.size();
@@ -2022,6 +2047,7 @@ std::string DocumentIndex::exportText(const std::string& file, uint64_t revision
     if (it == extracts_.end() || it->second.first != revision) {
         throw std::invalid_argument("The indexed document changed or was detached. Request a new export.");
     }
+    lastUsed_.at(file) = ++accessOrder_;
     return it->second.second;
 }
 
@@ -2055,7 +2081,8 @@ std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
 }
 
 std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
-                                            const std::string& fileFilter, bool exactFile, bool expand) const {
+                                            const std::string& fileFilter, bool exactFile, bool expand,
+                                            size_t maxChunks) const {
     std::vector<std::vector<float>> queries;
     if (embed_) {
         const auto keys = expand ? documentSearchKeys(q) : std::vector<std::string>{searchForm(q)};
@@ -2182,6 +2209,11 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     hits.reserve(take);
     for (size_t r = 0; r < take; ++r) hits.push_back({chunks_[ranked[r].first], ranked[r].second.score});
     if (balance) coverage.append(hits, chunks_, k, depth, rankOffset);
+    // Only the passages the caller receives count as access. Prefer the best match.
+    if (maxChunks && hits.size() > maxChunks) hits.resize(maxChunks);
+    if (maxFiles_ || maxTotalChunks_) {
+        for (auto it = hits.rbegin(); it != hits.rend(); ++it) lastUsed_.at(it->chunk.file) = ++accessOrder_;
+    }
     return hits;
 }
 
@@ -2229,10 +2261,10 @@ void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
         folder.seen[path] = written;
         if (folder.chatOnly && !folder.preexisting.count(path)) {
             std::lock_guard<std::mutex> lock(mutex_);
-            folder.preexisting[path] = fileChunks_.count(path) != 0;
+            folder.preexisting[path] = lastUsed_.count(path) != 0;
         }
         try {
-            indexFile(path);
+            indexFile(path, change.evicted);
             folder.indexed[path] = true;
             (known ? change.updated : change.added).push_back(path);
             continue;
@@ -2353,6 +2385,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
             targets.push_back(path);
         }
         json done = json::array(), failed = json::array();
+        std::vector<std::string> evicted;
         size_t total = 0;
         for (const auto& t : targets) {
             // Each file too: a folder inside the granted one can be a junction to elsewhere.
@@ -2364,7 +2397,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 continue;
             }
             try {
-                const size_t n = indexFile(t);
+                const size_t n = indexFile(t, evicted);
                 total += n;
                 done.push_back({{"file", t}, {"chunks", n}});
             } catch (const MissingDocumentReader& e) {
@@ -2375,6 +2408,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         }
         json out = {{"status", done.empty() ? "error" : "success"}, {"indexed", done},
                     {"chunks", total}, {"retrieval", mode}};
+        if (!evicted.empty()) out["evicted"] = evicted;
         if (!failed.empty()) out["failed"] = failed;
         if (skipped.total() != 0) {
             out["skipped_files"] = skipped.total();
@@ -2450,6 +2484,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                     if (!matchesDocument(chunk.file, filter, exact) ||
                         searchLower(chunk.text).find(pattern) == std::string::npos) continue;
                     if (++count > k) continue;
+                    if (maxFiles_ || maxTotalChunks_) lastUsed_.at(chunk.file) = ++accessOrder_;
                     json item = {{"file", chunk.file}, {"text", chunk.text}};
                     if (chunk.page > 0) item["page"] = chunk.page;
                     results.push_back(std::move(item));
@@ -2458,9 +2493,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 response["count"] = count;
                 return response;
             }
-            hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true);
-            // Automatic coverage can include every passage in a collection of short files.
-            if (maxChunks && hits.size() > maxChunks) hits.resize(maxChunks);
+            hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true, maxChunks);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }

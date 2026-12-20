@@ -59,7 +59,7 @@ def test_claude_query_uses_the_native_provider(calls, tmp_path):
 
 def test_unsupported_options_are_refused(calls, capsys):
     with pytest.raises(SystemExit) as exc:
-        cli._run_flagship_chat({"query": "hi", "max_total_chunks": 50})
+        cli._run_flagship_chat({"query": "hi", "claude_model": "test"})
     assert exc.value.code == 2
-    assert "--max-total-chunks" in capsys.readouterr().err
+    assert "--claude-model" in capsys.readouterr().err
     assert calls == []

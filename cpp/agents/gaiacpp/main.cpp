@@ -158,6 +158,8 @@ struct Cli {
     std::string cwd;
     std::string mcpConfig;
     size_t chunkSize = 500;
+    size_t maxIndexedFiles = 0;
+    size_t maxTotalChunks = 0;
     size_t maxChunks = 0;  // No additional ceiling on document retrieval.
     std::string embeddingModel;
     std::string visionModel;
@@ -353,6 +355,8 @@ void printUsage() {
         "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
         "                            the settings file, it narrows that list\n"
         "  --chunk-size N            Target estimated tokens per document passage (default 500)\n"
+        "  --max-indexed-files N     Retain up to N documents (least recently used evicted first)\n"
+        "  --max-total-chunks N      Retain up to N passages across all indexed documents\n"
         "  --max-chunks N            Cap returned document passages per query (default automatic)\n"
         "  --index PATH              Index a document or folder before chatting (repeatable)\n"
         "  --watch DIR               Refresh this folder before each turn (repeatable)\n"
@@ -674,6 +678,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
         else if (a == "--chunk-size") cli.chunkSize = toPositiveInt(a, need(i, a));
+        else if (a == "--max-indexed-files") cli.maxIndexedFiles = toPositiveInt(a, need(i, a));
+        else if (a == "--max-total-chunks") cli.maxTotalChunks = toPositiveInt(a, need(i, a));
         else if (a == "--max-chunks") cli.maxChunks = toPositiveInt(a, need(i, a));
         else if (a == "--index") cli.indexPaths.push_back(need(i, a));
         else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
@@ -723,8 +729,8 @@ Cli parseArgs(int argc, char** argv) {
         usageError("--resume, --continue and --no-session-persistence need an interactive run or -p");
     }
     if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive && cli.mode != Cli::Mode::Stdio &&
-        (!cli.indexPaths.empty() || !cli.watchDirs.empty())) {
-        usageError("--index and --watch need an interactive run, --stdio or -p");
+        (!cli.indexPaths.empty() || !cli.watchDirs.empty() || cli.maxIndexedFiles || cli.maxTotalChunks)) {
+        usageError("--index, --watch, --max-indexed-files and --max-total-chunks need an interactive run, --stdio or -p");
     }
     if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
         (cli.stats || cli.trace || cli.showPrompts)) {
@@ -1494,6 +1500,8 @@ std::string readAll(std::istream& in) {
 gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
     gaia::GaiaAgent::Options o;
     o.chunkSize = cli.chunkSize;
+    o.maxIndexedFiles = cli.maxIndexedFiles;
+    o.maxTotalChunks = cli.maxTotalChunks;
     o.maxChunks = cli.maxChunks;
     o.embeddingModel = settings.embeddingModel;
     o.imageTools = !cli.noMedia;
@@ -2477,6 +2485,9 @@ int main(int argc, char** argv) {
         if (cli.mode == Cli::Mode::Interactive &&
             (!startupEnv()[gaia::Setting::SidecarTokenFile].empty() || !gaia::setting(gaia::Setting::SidecarToken).empty())) {
             if (cli.useClaude) usageError("--use-claude is not a daemon setting");
+            if (cli.stats || cli.trace || cli.showPrompts || cli.maxIndexedFiles || cli.maxTotalChunks) {
+                usageError("Terminal diagnostics and document capacity limits do not apply to the daemon.");
+            }
             if (!cli.disallowedTools.empty()) {
                 usageError("--disallowed-tools doesn't apply to the GAIA daemon's agent: set \"disallowedTools\" "
                            "in its settings file, or send disallowed_tools with each /query instead");

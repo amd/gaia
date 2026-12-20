@@ -1167,7 +1167,10 @@ def test_native_watch_refreshes_after_startup(pc):
     assert "Expired offer" not in turn.answer, turn.answer
 
 
-@pytest.mark.parametrize("flag", ["--chunk-size", "--max-chunks"])
+@pytest.mark.parametrize(
+    "flag",
+    ["--chunk-size", "--max-chunks", "--max-indexed-files", "--max-total-chunks"],
+)
 def test_native_passage_limits_reject_zero(pc, flag):
     work, common = pc
     result = subprocess.run(
@@ -1181,6 +1184,36 @@ def test_native_passage_limits_reject_zero(pc, flag):
     )
     assert result.returncode != 0
     assert f"{flag} needs a whole number above 0" in result.stderr
+
+
+@pytest.mark.parametrize("option", ["max_indexed_files", "max_total_chunks"])
+def test_native_capacity_evicts_whole_documents_through_gaiapy(pc, option):
+    import gaiapy
+
+    work, common = pc
+    reports = [work / f"region-{i}.txt" for i in range(3)]
+    for i, path in enumerate(reports):
+        path.write_text(f"Quarterly revenue was USD {1200 + i}.")
+    with gaiapy.GaiaAgent(
+        model_id=MODEL,
+        working_directory=work,
+        binary=common["binary"],
+        env=common["env"],
+        enable_memory=False,
+        enable_web=False,
+        enable_skills=False,
+        rag_documents=reports,
+        on_confirmation=lambda _: "allow",
+        **{option: 2},
+    ) as agent:
+        reply = agent.process_query(
+            "compare all regional reports", timeout=60, trace=True
+        )
+    results = [e["data"] for e in reply["trace"] if e["type"] == "tool_result"]
+    assert {Path(r["file"]).name for r in results[0]["results"]} == {
+        "region-1.txt",
+        "region-2.txt",
+    }
 
 
 @pytest.mark.parametrize("size,limit,expected", [(500, 2, 1), (50, 2, 2), (50, 3, 3)])

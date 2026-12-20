@@ -45,6 +45,8 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--index": True,
     "--chunk-size": True,
     "--max-chunks": True,
+    "--max-indexed-files": True,
+    "--max-total-chunks": True,
     "--watch": True,
     "--max-helpers": True,
     "--max-tokens": True,
@@ -541,8 +543,6 @@ def run_interactive(args, harness: str) -> int:
 #: The ``gaia chat`` flags gaiacpp has no equivalent for, by their parsed name.
 _PYTHON_CHAT_FLAGS: Dict[str, str] = {
     "claude_model": "--claude-model",
-    "max_indexed_files": "--max-indexed-files",
-    "max_total_chunks": "--max-total-chunks",
     "mcp_tool_limit": "--mcp-tool-limit",
 }
 
@@ -584,10 +584,14 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
             argv += [flag, path]
     if args.chunk_size != 500:
         argv += ["--chunk-size", str(args.chunk_size)]
-    if args.max_chunks is not None:
-        argv += ["--max-chunks", str(args.max_chunks)]
-    if args.max_steps is not None:
-        argv += ["--max-steps", str(args.max_steps)]
+    for flag, value in (
+        ("--max-chunks", args.max_chunks),
+        ("--max-indexed-files", args.max_indexed_files),
+        ("--max-total-chunks", args.max_total_chunks),
+        ("--max-steps", args.max_steps),
+    ):
+        if value is not None:
+            argv += [flag, str(value)]
     if args.no_learned_skills:
         argv.append("--no-learned-skills")
     if args.show_prompts:

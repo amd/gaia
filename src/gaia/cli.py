@@ -1621,15 +1621,13 @@ def build_parser():
     )
     chat_parser.add_argument(
         "--max-indexed-files",
-        type=int,
-        default=100,
-        help="Maximum number of files to keep indexed before LRU eviction (default: 100)",
+        type=_positive_int,
+        help="Maximum indexed documents, evicting the least recently used first",
     )
     chat_parser.add_argument(
         "--max-total-chunks",
-        type=int,
-        default=10000,
-        help="Maximum total chunks across all indexed files (default: 10000)",
+        type=_positive_int,
+        help="Maximum passages retained across documents, evicting whole files",
     )
     chat_parser.add_argument(
         "--mcp-tool-limit",
@@ -5342,6 +5340,8 @@ def main(argv=None):
     if args.action == "chat" and getattr(args, "ui", False):
         if args.show_stats or args.trace or args.show_prompts:
             parser.error("--stats, --trace and --show-prompts require terminal chat.")
+        if args.max_indexed_files is not None or args.max_total_chunks is not None:
+            parser.error("Document capacity limits require terminal chat. Drop --ui.")
         if args.chunk_size != 500 or args.max_chunks is not None:
             parser.error(
                 "--chunk-size and --max-chunks apply to terminal chat only. Drop --ui."
@@ -5359,9 +5359,6 @@ def main(argv=None):
                 file=sys.stderr,
             )
             sys.exit(1)
-        max_files = getattr(args, "max_indexed_files", 0)
-        if max_files:
-            os.environ["GAIA_MAX_INDEXED_FILES"] = str(max_files)
         _launch_agent_ui(
             port=getattr(args, "ui_port", AGENT_UI_PORT),
             base_url=getattr(args, "base_url", None),

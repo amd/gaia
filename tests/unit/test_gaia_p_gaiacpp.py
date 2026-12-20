@@ -670,7 +670,10 @@ def test_retired_alias_runs_native_chat(monkeypatch, gaiacpp, started, agent):
     assert started == [[str(gaiacpp), "--model", "m", "--resume", "a"]]
 
 
-@pytest.mark.parametrize("flag", ["--chunk-size", "--max-chunks"])
+@pytest.mark.parametrize(
+    "flag",
+    ["--chunk-size", "--max-chunks", "--max-indexed-files", "--max-total-chunks"],
+)
 def test_chat_rejects_invalid_passage_limits(monkeypatch, gaiacpp, started, flag):
     for args in ([flag, "0"], [flag, "-1"], [flag, "10", "--ui"]):
         assert _main(monkeypatch, ["chat", *args]) == 2

@@ -54,6 +54,8 @@ class GaiaAgentConfig:
 
     chunk_size: Optional[int] = None
     max_chunks: Optional[int] = None
+    max_indexed_files: Optional[int] = None
+    max_total_chunks: Optional[int] = None
 
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
@@ -78,6 +80,8 @@ class GaiaAgentConfig:
             ("--embedding-model", self.embedding_model),
             ("--chunk-size", self.chunk_size),
             ("--max-chunks", self.max_chunks),
+            ("--max-indexed-files", self.max_indexed_files),
+            ("--max-total-chunks", self.max_total_chunks),
             ("--mcp-config", self.mcp_config),
             ("--max-helpers", self.max_helpers),
             ("--skill-manifest", self.skill_manifest),

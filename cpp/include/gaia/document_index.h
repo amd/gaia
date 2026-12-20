@@ -72,6 +72,9 @@ public:
     explicit DocumentIndex(EmbedFunction embed = {}, std::string embeddingModel = "",
                            ChunkingConfig chunking = {}, bool retainText = false);
 
+    /// Configure before indexing. A zero limit leaves that dimension unbounded.
+    void setCapacity(size_t maxFiles, size_t maxTotalChunks);
+
     /// Split a file into page-tagged text. Throws with the reason a file can't be read.
     static std::vector<std::pair<int, std::string>> extractPages(const std::string& path);
 
@@ -110,9 +113,9 @@ public:
 
     /// What bringing watched folders up to date changed.
     struct WatchChange {
-        std::vector<std::string> added, updated, removed;
+        std::vector<std::string> added, updated, removed, evicted;
         std::vector<std::pair<std::string, std::string>> failed;  // file, reason
-        bool empty() const { return added.empty() && updated.empty() && removed.empty() && failed.empty(); }
+        bool empty() const { return added.empty() && updated.empty() && removed.empty() && evicted.empty() && failed.empty(); }
     };
 
     /// Watch a folder: index the supported files in it now, and from then on index what is
@@ -158,7 +161,8 @@ private:
 
     // Expand natural-language document questions only. Code search keeps the original identifiers.
     std::vector<DocumentHit> rank(const std::string& query, size_t k, const std::string& fileFilter,
-                                  bool exactFile, bool expand) const;
+                                  bool exactFile, bool expand, size_t maxChunks = 0) const;
+    size_t indexFile(const std::string& path, std::vector<std::string>& evicted);
     void removeFileLocked(const std::string& file);
     /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.
     std::vector<TermCount> countTermsLocked(const std::vector<std::string>& toks);
@@ -179,7 +183,9 @@ private:
     std::unordered_map<std::string, Term> terms_;
     std::vector<const std::string*> termText_;  // by id; null for an id in `freeTerms_`
     std::vector<uint32_t> freeTerms_;
-    std::map<std::string, size_t> fileChunks_;
+    size_t maxFiles_ = 0, maxTotalChunks_ = 0;
+    mutable uint64_t accessOrder_ = 0;
+    mutable std::map<std::string, uint64_t> lastUsed_;
     std::unique_ptr<VectorIndex> vectors_;
 
     struct WatchedFolder {

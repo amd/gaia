@@ -517,6 +517,58 @@ TEST(DocumentIndexTest, EightShortReportsFitWithoutOverridingAnExplicitLimit) {
     EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 5u);
 }
 
+TEST(DocumentIndexTest, CapacityKeepsRecentlyReadFilesAndRevokesEvictedExports) {
+    TempDir d;
+    const auto first = d.write("first.txt", "quarterly revenue");
+    const auto second = d.write("second.txt", "quarterly margin");
+    const auto third = d.write("third.txt", "quarterly expenses");
+    for (bool literal : {false, true}) {
+        DocumentIndex idx({}, "", {}, true);
+        idx.setCapacity(2, 0);
+        ToolRegistry reg;
+        idx.registerTools(reg);
+        idx.indexFile(first);
+        idx.indexFile(second);
+        const auto token = idx.exportRevision(second);
+        const auto read = reg.executeTool("query_documents", {{"query", "revenue"}, {"literal", literal},
+                                                              {"exact_file", first}});
+        ASSERT_EQ(read["results"].size(), 1u);
+        const auto added = reg.executeTool("index_document", {{"path", third}});
+        EXPECT_EQ(added["evicted"], json::array({second}));
+        EXPECT_THROW(idx.exportText(second, token), std::invalid_argument);
+        EXPECT_EQ(idx.files().count(first), 1u);
+        EXPECT_EQ(idx.files().count(third), 1u);
+        idx.indexFile(first);
+        EXPECT_EQ(idx.files().size(), 2u);
+    }
+}
+
+TEST(DocumentIndexTest, ChunkCapacityRejectsOversizeReplacementAndDoesNotReloadUnchangedWatches) {
+    TempDir d;
+    DocumentIndex idx({}, "", ChunkingConfig{20, 0}, true);
+    idx.setCapacity(0, 2);
+    const auto first = d.write("a.txt", "original");
+    idx.indexFile(first);
+    const auto revision = idx.exportRevision(first);
+    // Long, indivisible lines stay whole. Three paragraphs exceed the passage budget.
+    const auto paragraph = std::string(100, 'a');
+    d.write("a.txt", paragraph + "\n\n" + paragraph + "\n\n" + paragraph);
+    EXPECT_THROW(idx.indexFile(first), std::runtime_error);
+    EXPECT_EQ(idx.exportText(first, revision), "original");
+    idx.clear();
+    d.write("a.txt", "one");
+    d.write("b.txt", "two");
+    d.write("c.txt", "three");
+    const auto change = idx.watchDirectory(d.path.string());
+    ASSERT_EQ(change.evicted.size(), 1u);
+    EXPECT_EQ(change.evicted.front(), first);
+    EXPECT_EQ(idx.files().size(), 2u);
+    EXPECT_TRUE(idx.refreshWatched().empty());
+    d.write("d.txt", "four");
+    EXPECT_EQ(idx.refreshWatched().evicted.size(), 1u);
+    EXPECT_EQ(idx.files().size(), 2u);
+}
+
 TEST(DocumentIndexTest, HostPassageLimitAppliesToAutomaticExplicitAndLiteralQueries) {
     TempDir d;
     DocumentIndex idx;
