@@ -6,6 +6,8 @@
 // server's tools. FAKE_GAIA_COMPUTER=off answers the first request with the real server's
 // "computer use is off" error and exits, as `gaia mcp computer` does. FAKE_GAIA_LOG names a
 // file that gets each start's arguments and GAIA_COMPUTER_MCP value.
+// --desktop-app-worker uses the direct worker protocol. FAKE_GAIA_DESKTOP_REPLY
+// supplies the observation so tests never send input to the host.
 
 #include <cstdlib>
 #include <fstream>
@@ -49,7 +51,8 @@ int main(int argc, char** argv) {
     if (const std::string log = env("FAKE_GAIA_LOG"); !log.empty()) {
         std::ofstream(log, std::ios::app) << args << " | GAIA_COMPUTER_MCP=" << env("GAIA_COMPUTER_MCP") << "\n";
     }
-    if (args != "mcp computer") {
+    const bool desktop = args == "--desktop-app-worker";
+    if (!desktop && args != "mcp computer") {
         std::cerr << "fake gaia: unexpected arguments: " << args << "\n";
         return 2;
     }
@@ -59,6 +62,17 @@ int main(int argc, char** argv) {
         if (!message.is_object() || !message.contains("id")) continue;
         const json id = message["id"];
         const std::string method = message.value("method", "");
+        if (desktop) {
+            const auto page = json::parse(env("FAKE_GAIA_DESKTOP_REPLY"), nullptr, false);
+            if (method != "app.dispatch" || !page.is_object()) {
+                emit({{"jsonrpc", "2.0"}, {"id", id}, {"error", {{"code", -32601}, {"message", "unexpected desktop call"}}}});
+                return 1;
+            }
+            if (const auto log = env("FAKE_GAIA_LOG"); !log.empty())
+                std::ofstream(log, std::ios::app) << method << " " << message.at("params").dump() << "\n";
+            emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", page}});
+            continue;
+        }
         if (off) {
             emit({{"jsonrpc", "2.0"},
                   {"id", id},

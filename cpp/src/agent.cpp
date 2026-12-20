@@ -5787,6 +5787,28 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 executionState_ = AgentState::ERROR_RECOVERY;
                 lastToolFailed = true;
                 retireNote();  // it acted: the hand-back has served
+                // The text protocol executes just one action per reply. A
+                // pause must also suppress its dropped-call retry reminder.
+                const auto pause = toolPauseAnswer(toolName, toolResult);
+                if (!pause.empty() && !stopRequested()) {
+                    if (drainFollowupsOrSeal(messages, stepsTaken < stepsLimit && !cancelRequested())) {
+                        firstReplyDone = false;
+                        readsSeen.clear();
+                        continue;
+                    }
+                    if (stopRequested()) {
+                        halt(true);
+                        break;
+                    }
+                    incomplete = true;
+                    finalAnswer = pause;
+                    Message reply;
+                    reply.role = MessageRole::ASSISTANT;
+                    reply.content = finalAnswer;
+                    messages.push_back(std::move(reply));
+                    console_->printFinalAnswer(finalAnswer, totalUsage);
+                    break;
+                }
             } else {
                 toolSucceeded(toolName, sameCall);
             }

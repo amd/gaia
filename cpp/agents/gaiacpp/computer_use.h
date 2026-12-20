@@ -68,8 +68,10 @@ const char* computerUsePrompt();
 bool gridButton(const std::string& ref);
 bool needsGridObservation(const json& args, const std::string& request);
 
-/// Only the four day controls on a dated listing, without a reference.
+/// A fixed stay and a short departure range in the grid, without listing changes.
 bool gridRangeComparison(const std::string& request);
+
+/// Only the four day controls on a dated listing, without a reference.
 bool listingDayArrow(const std::string& direction);
 
 /// Check arithmetic in a two-fare draft. This does not establish a live price.

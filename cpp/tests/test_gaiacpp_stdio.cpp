@@ -388,6 +388,7 @@ struct Start {
     bool preApproveTools = false;
     bool memory = false;
     bool webTools = false;
+    bool interactiveApps = false;
     bool shell = false;
     std::function<bool()> hostAlive;
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
@@ -434,6 +435,7 @@ protected:
         GaiaAgent::Options o;
         o.skills = false;
         o.webTools = s.webTools;
+        o.interactiveApps = s.interactiveApps;
         o.documents = false;
         o.vision = false;
         o.workspaceRoots = {work_.string()};
@@ -892,6 +894,30 @@ TEST_F(GaiacppStdio, AnAutomationNothingCanDeliverSaysSoBeforeApproval) {
     EXPECT_EQ(paired.value("summary", "").find(warning), std::string::npos) << paired.dump();
     decide("allow", paired["confirm_id"]);
     ASSERT_TRUE(waitTerminal(2).is_object());
+}
+
+TEST_F(GaiacppStdio, DesktopInterruptStopsAfterOneApprovedCall) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, cli{"GAIA_COMPUTER_USE_CLI"},
+        observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    cli.set(FAKE_GAIA_CLI_BIN);
+    observation.set(R"({"status":"error","error":"The user resumed control. Recheck the target when idle."})");
+    Start options;
+    options.model = "Qwen4-35B-A3B-GGUF";
+    options.interactiveApps = true;
+    mock_.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Notepad"}}));
+    mock_.pushResponse(answer("Opened Notepad."));
+    start(options);
+    ask("Open Notepad.");
+    const auto card = waitFor("needs_confirmation");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.value("action", ""), "pc_app");
+    EXPECT_FALSE(card.value("always_scope", "").empty()) << card.dump();
+    decide("allow", card.at("confirm_id"));
+    const auto final = waitTerminal(1);
+    ASSERT_TRUE(final.is_object());
+    EXPECT_NE(final.value("answer", "").find("Paused"), std::string::npos) << final.dump();
+    EXPECT_EQ(mock_.receivedBodies().size(), 1u);
 }
 
 TEST_F(GaiacppStdio, AllowRunsTheToolOnce) {

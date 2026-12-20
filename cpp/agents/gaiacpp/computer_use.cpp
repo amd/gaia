@@ -1465,14 +1465,20 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
     if (!result.is_object()) return false;
     // The listing's day arrows change the search itself. They are not
     // substitutes for scrolling when the price matrix fails to load.
-    if (!gridOnly && !lookupOnly && result.value("app", "") == "app:managedchrome" &&
+    if (!gridOnly && !lookupOnly && result.contains("app") && result.at("app") == "app:managedchrome" &&
         result.contains("flight_search") && result.at("flight_search").is_object() &&
         gridRangeComparison(request)) {
         const auto& search = result.at("flight_search");
         if (search.contains("results_status") && search.at("results_status") == "error") {
             result.erase("results");
             result.erase("suggested_click");
-            result["note"] = "Search failed. Stop here. Report any missing dates. Do not change search dates.";
+            // Keep the worker's confirmed action and any independent error
+            // (especially a user interrupt). The comparison itself failed.
+            if (!result.contains("error") && !result.contains("not_granted") &&
+                !result.contains("observation_error")) {
+                result["status"] = "error";
+                result["error"] = "Google Flights could not load the date grid.";
+            }
             return true;
         }
         if (result.contains("results") && result.at("results").is_array()) {

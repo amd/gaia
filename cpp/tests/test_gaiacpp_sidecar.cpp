@@ -2763,6 +2763,26 @@ TEST_F(GaiacppSidecar, AChatThatSaysItCantAnswerIsRefusedInServiceWords) {
     EXPECT_FALSE(fs::exists(target));
 }
 
+TEST_F(GaiacppSidecar, ScheduledDesktopSearchErrorStopsBeforeAnotherAction) {
+    const json observation = {{"app", "app:managedchrome"}, {"flight_search", {{"results_status", "error"}}}};
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
+                                         {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+                                         {"FAKE_GAIA_DESKTOP_REPLY", observation.dump()}}));
+    const json flags = {{"can_answer_questions", false}, {"scheduled_desktop", true},
+                        {"surface", "agent_ui"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                                  {"query", "Scroll"}}));
+    mock().pushResponse(answerReply("All fares verified."));
+    Turn search(port_, queryBody("scheduled-grid-error",
+        "Use the Google Flights grid to compare five-night trips leaving February 7 through 11.", flags));
+    ASSERT_TRUE(search.waitDone(seconds(20))) << search.describe();
+    const auto final = search.waitType("final");
+    ASSERT_TRUE(final) << search.describe();
+    EXPECT_TRUE(final->value("failed", false)) << search.describe();
+    EXPECT_NE(final->value("answer", "").find("search error"), std::string::npos) << search.describe();
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
 TEST_F(GaiacppSidecar, ScheduledDesktopKeepsPartialResultsButFailsAtTheStepLimit) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"},
                                          {"GAIA_COMPUTER_USE_CLI", (work_ / "no-worker").string()}}));

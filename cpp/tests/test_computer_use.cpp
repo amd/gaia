@@ -2135,6 +2135,57 @@ TEST(ComputerUseAgentTest, RepeatedScrollChecksTheVisibleWeekInsteadOfTheTempora
     }
 }
 
+TEST(ComputerUseAgentTest, BothToolProtocolsStopOnUserInputAndFailedGridSearches) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (bool native : {false, true}) {
+        for (const std::string mode : {"input", "grid", "retry", "loading"}) {
+            SCOPED_TRACE(mode + (native ? " native" : " text"));
+            Rig rig;
+            auto options = rig.options(false);
+            options.interactiveApps = true;
+            options.webTools = true;
+            auto cfg = rig.config();
+            cfg.nativeToolCalls = native ? NativeToolCalls::Always : NativeToolCalls::Never;
+            GaiaAgent agent(cfg, options);
+            auto& tools = agent.toolRegistry();
+            ASSERT_NE(tools.findTool("pc_app"), nullptr);
+            const std::string request = "Use the Google Flights grid to compare five-night trips "
+                                        "leaving February 7 through 11. Don't book anything.";
+            testsupport::EnvGuard observation{"FAKE_GAIA_DESKTOP_REPLY"};
+            json page = {{"app", "app:managedchrome"},
+                         {"flight_search", {{"results_status", mode == "loading" ? "loading" : "error"}}}};
+            if (mode == "input") page["error"] = "The user resumed control. Recheck the target when idle.";
+            if (mode == "retry") page = {{"status", "error"}, {"error", "Could not find the window."}};
+            observation.set(page.dump());
+            tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+            const json read = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
+            const auto modelCall = native ? toolCall("pc_app", read)
+                : answer(json{{"tool", "pc_app"}, {"tool_args", read}}.dump());
+            rig.mock.pushResponse(modelCall);
+            rig.mock.pushResponse(modelCall);
+            rig.mock.pushResponse(answer("Couldn't verify the grid."));
+            const auto result = agent.processQuery(request);
+            const bool stop = mode == "input" || mode == "grid";
+            const auto log = rig.starts();
+            EXPECT_TRUE(contains(log, "--desktop-app-worker"));
+            EXPECT_TRUE(contains(log, "app.dispatch"));
+            EXPECT_TRUE(contains(log, "app:managedchrome"));
+            EXPECT_EQ(std::count(log.begin(), log.end(), '\n'), stop ? 2 : 3) << log;
+            EXPECT_EQ(rig.mock.receivedBodies().size(), stop ? 1u : 3u);
+            if (stop) {
+                EXPECT_EQ(result.at("status"), "incomplete");
+                const auto reply = result.at("result").get<std::string>();
+                EXPECT_TRUE(contains(reply, mode == "input" ? "Paused" : "search error"));
+                const auto history = agent.history();
+                ASSERT_FALSE(history.empty());
+                EXPECT_EQ(history.back().role, MessageRole::ASSISTANT);
+                EXPECT_EQ(history.back().content, reply);
+            }
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");

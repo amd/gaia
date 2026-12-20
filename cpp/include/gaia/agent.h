@@ -550,7 +550,7 @@ protected:
     /// empty to continue reasoning. Never pass untrusted tool text through here.
     virtual std::string completedToolAnswer() const { return {}; }
 
-    /// A terminal pause after a failed native tool call. Return only a trusted
+    /// A terminal pause after a failed native or prompt-JSON tool call. Return only a trusted
     /// message, or empty for normal error recovery. Never implies tool success.
     virtual std::string toolPauseAnswer(const std::string&, const json&) const { return {}; }
 

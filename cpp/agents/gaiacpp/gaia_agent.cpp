@@ -3210,8 +3210,14 @@ bool GaiaAgent::readyToSummarize() const {
 }
 
 std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& result) const {
-    if (name != "pc_app" || options_.scheduledDesktop || !result.contains("error")) return {};
+    if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
+    if (error == "Google Flights could not load the date grid." &&
+        result.contains("app") && result.at("app") == "app:managedchrome" &&
+        result.contains("flight_search") && result.at("flight_search").contains("results_status") &&
+        result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
+        return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
+    if (options_.scheduledDesktop) return {};
     if (error == "The user is active. Pause until they ask to resume." ||
         error == "The user resumed control. Recheck the target when idle." ||
         error == "User input interrupted the action. Check the current app and result before continuing. "
