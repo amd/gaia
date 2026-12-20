@@ -269,6 +269,69 @@ const std::vector<std::string>& compactWithheldTools() {
     return kWithheld;
 }
 
+const std::vector<std::string>& fullFeaturedOnlyTools() {
+    static const std::vector<std::string> kPythonOnly = {
+        "transcribe_media", "refine_transcript", "dictate_document", "text_to_speech",
+        "generate_music",   "generate_sound_effect", "browser_open", "list_inbox",
+        "search_email",     "read_email",
+    };
+    return kPythonOnly;
+}
+
+std::string skillUnavailableReason(const std::string& skillName, const std::vector<std::string>& toolsRequired,
+                                   const std::string& modelId, bool compact, bool imageModelSet) {
+    const auto has = [](const std::vector<std::string>& list, const std::string& name) {
+        return std::find(list.begin(), list.end(), name) != list.end();
+    };
+    std::vector<std::string> missing;
+    for (const auto& tool : toolsRequired) {
+        if (has(fullFeaturedOnlyTools(), tool) && !has(missing, tool)) missing.push_back(tool);
+    }
+    if (!missing.empty()) {
+        return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") +
+               ", which only GAIA's Full-featured agent (gaiapy) has. Tell the user this; they can "
+               "switch from the agent menu under the message box in the app, or with /agent in the "
+               "terminal app. Don't do the task another way.";
+    }
+    if (!compact) return "";
+    // Only image creation is a feature a compact model lacks; the rest of compactWithheldTools has a stand-in.
+    for (const auto& tool : toolsRequired) {
+        const bool imageTool = tool == "generate_image" || tool == "list_sd_models";
+        if (imageTool && !imageModelSet && !has(missing, tool)) missing.push_back(tool);
+    }
+    if (missing.empty()) return "";
+    return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") + ", which isn't offered on " +
+           modelId + ". Tell the user this needs a larger model; they can pick one in the model "
+           "list. Don't do the task another way.";
+}
+
+std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, bool imageModelSet,
+                                      bool canTranscribe, bool hasMailTools) {
+    std::vector<std::string> missing;
+    if (!hasMailTools) missing.push_back("read or send email");
+    if (!canTranscribe) missing.push_back("transcribe audio or video");
+    for (const char* f : {"save speech to a file", "turn a document into speech", "make music or sound effects",
+                          "open pages in the browser pane"}) {
+        missing.push_back(f);
+    }
+    std::string list;
+    for (size_t i = 0; i < missing.size(); ++i) {
+        list += (i == 0 ? "" : i + 1 == missing.size() ? ", or " : ", ") + missing[i];
+    }
+    std::string block = "\n\n## Not available here\nYou can't " + list +
+                        ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it from the "
+                        "agent menu under the message box in the app, or with /agent in the terminal app. "
+                        "You can't search for or install new skills from the skill library either: the user "
+                        "adds them in Settings > Skills > Add skills.";
+    if (compact && !imageModelSet) {
+        block += " The model in use, " + modelId +
+                 ", isn't offered creating pictures: that needs a larger model, which the user picks in the "
+                 "model list.";
+    }
+    return block + " Asked for one of these, say so in a sentence and stop: don't work around it with the shell, "
+                   "scripts or connector setup, and never make up a result.";
+}
+
 bool isToolCallingModel(const std::string& modelId) {
     // Unknown model — conservative. See header for the rationale.
     return knownToolCalling(modelId).value_or(false);
