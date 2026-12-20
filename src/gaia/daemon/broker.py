@@ -11,8 +11,11 @@ like the concurrent-eval failures CLAUDE.md documents.
 
 :class:`ModelSlotBroker` is the cross-process arbiter. It hands out **one lease at
 a time** — a lease is the exclusive right to occupy the model slot — so loads
-serialize instead of racing. It is deliberately backend-agnostic: it never talks
-to Lemonade itself. It only decides *who goes next*; the lease holder performs the
+serialize instead of racing. The exception is requests that one process sends
+to the model already in the slot: they may share it, up to the number of
+requests the backend serves at once (``shares``), so a model with several
+slots answers them side by side. It is deliberately backend-agnostic: it never
+talks to Lemonade itself. It only decides *who goes next*; the lease holder performs the
 actual load/inference and then releases.
 
 Design (§0.12, refined by §0.35.5):
@@ -52,7 +55,7 @@ import threading
 import time
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Callable, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from gaia.logger import get_logger
 
@@ -130,11 +133,13 @@ class LeaseCancelledError(BrokerError):
 
 @dataclass(frozen=True)
 class Lease:
-    """The exclusive right to occupy the single model slot for one model.
+    """The right to occupy the single model slot for one model.
 
     ``holder`` is the caller label (an agent_id for a sidecar, ``"host"`` for a
     host-side load) — used only for legibility in logs and status.
     ``renewable`` leases are kept alive by :meth:`ModelSlotBroker.renew`.
+    A lease with ``shares`` above one may hold the slot beside up to
+    ``shares - 1`` others for the same model and ``share_key``.
     """
 
     lease_id: str
@@ -144,6 +149,8 @@ class Lease:
     granted_at: float
     renewable: bool = False
     max_hold_s: Optional[float] = None
+    shares: int = 1
+    share_key: Optional[str] = None
 
 
 @dataclass
@@ -153,6 +160,8 @@ class _Waiter:
     holder: str
     seq: int
     enqueued_at: float
+    shares: int = 1
+    share_key: Optional[str] = None
 
 
 class ModelSlotBroker:
@@ -177,8 +186,9 @@ class ModelSlotBroker:
         self._max_hold = max_hold_s
         self._now = time_fn
         self._cv = threading.Condition()
-        self._active: Optional[Lease] = None
-        self._renewed_at = 0.0
+        # Granted leases in grant order, and when each was last renewed.
+        self._leases: Dict[str, Lease] = {}
+        self._renewed_at: Dict[str, float] = {}
         # The model presumed resident in the slot — seeded from the last granted
         # lease. Drives hot-model affinity: a waiter for THIS model needs no
         # evict+reload, so it wins a priority tie.
@@ -190,6 +200,11 @@ class ModelSlotBroker:
         self._last_activity: Optional[float] = None
 
     # -- public API -----------------------------------------------------------
+
+    @property
+    def _active(self) -> Optional[Lease]:
+        """The longest-held lease on the slot, or ``None`` when it is free."""
+        return next(iter(self._leases.values()), None)
 
     @property
     def heartbeat_ttl_s(self) -> float:
@@ -209,6 +224,8 @@ class ModelSlotBroker:
         cancel: Optional[threading.Event] = None,
         on_update: Optional[Callable[[dict], None]] = None,
         update_every_s: float = 2.0,
+        shares: int = 1,
+        share_key: Optional[str] = None,
     ) -> Lease:
         """Block until this request owns the slot, then return its :class:`Lease`.
 
@@ -233,6 +250,11 @@ class ModelSlotBroker:
             on_update: called with the request's queue status when it starts
                 waiting and every *update_every_s* after. It runs under the
                 broker lock, so it must not block.
+            shares: how many requests *model* serves at once. Above one, the
+                lease may hold the slot beside other leases for the same model
+                and *share_key*, as long as no lease there declares fewer.
+            share_key: who may share: requests from one process of the same
+                *holder*. Without one the lease holds the slot alone.
 
         Raises:
             LeaseTimeoutError: the slot did not free within *timeout*.
@@ -249,6 +271,8 @@ class ModelSlotBroker:
             raise ValueError(
                 f"max_hold_s must be a finite number > 0; got {max_hold_s!r}"
             )
+        if isinstance(shares, bool) or not isinstance(shares, int) or shares < 1:
+            raise ValueError(f"shares must be an integer >= 1; got {shares!r}")
         deadline = None if timeout is None else self._now() + timeout
         with self._cv:
             self._seq += 1
@@ -258,6 +282,8 @@ class ModelSlotBroker:
                 holder=holder,
                 seq=self._seq,
                 enqueued_at=self._now(),
+                shares=shares,
+                share_key=share_key,
             )
             self._waiters.append(waiter)
             try:
@@ -271,7 +297,9 @@ class ModelSlotBroker:
                             f"model-slot lease for '{model}' (holder '{holder}') "
                             "was cancelled by its requester while queued"
                         )
-                    if self._active is None and self._best_waiter_locked() is waiter:
+                    if self._best_waiter_locked() is waiter and self._has_room_locked(
+                        waiter
+                    ):
                         return self._grant_locked(waiter, renewable, max_hold_s)
                     if not notified_wait and on_wait is not None:
                         on_wait(self._wait_reason_locked(waiter))
@@ -315,8 +343,8 @@ class ModelSlotBroker:
         with self._cv:
             self._reclaim_if_stale_locked()
             self._check_held_locked(lease_id, holder)
-            self._renewed_at = self._now()
-            return self._expires_in_locked()
+            self._renewed_at[lease_id] = self._now()
+            return self._expires_in_locked(self._leases[lease_id])
 
     def release(self, lease_id: str, *, holder: Optional[str] = None) -> None:
         """Release the slot held by *lease_id* and wake the next waiter.
@@ -330,13 +358,14 @@ class ModelSlotBroker:
         """
         with self._cv:
             self._check_held_locked(lease_id, holder)
+            lease = self._leases.pop(lease_id)
+            self._renewed_at.pop(lease_id, None)
             logger.debug(
                 "broker: released lease %s (model '%s', holder '%s')",
                 lease_id,
-                self._active.model,
-                self._active.holder,
+                lease.model,
+                lease.holder,
             )
-            self._active = None
             self._last_activity = self._now()
             self._cv.notify_all()
 
@@ -344,20 +373,22 @@ class ModelSlotBroker:
         """Point-in-time broker state for status/observability (never blocks)."""
         with self._cv:
             now = self._now()
+            active = self._active
             return {
                 "active": (
                     {
-                        "lease_id": self._active.lease_id,
-                        "model": self._active.model,
-                        "holder": self._active.holder,
-                        "priority": self._active.priority.name.lower(),
-                        "held_for_s": max(0.0, now - self._active.granted_at),
-                        "renewable": self._active.renewable,
-                        "expires_in_s": self._expires_in_locked(),
+                        "lease_id": active.lease_id,
+                        "model": active.model,
+                        "holder": active.holder,
+                        "priority": active.priority.name.lower(),
+                        "held_for_s": max(0.0, now - active.granted_at),
+                        "renewable": active.renewable,
+                        "expires_in_s": self._expires_in_locked(active),
                     }
-                    if self._active
+                    if active
                     else None
                 ),
+                "active_count": len(self._leases),
                 "loaded_model": self._loaded_model,
                 "last_activity_s_ago": (
                     None
@@ -392,9 +423,11 @@ class ModelSlotBroker:
             granted_at=self._now(),
             renewable=renewable,
             max_hold_s=max_hold_s,
+            shares=waiter.shares,
+            share_key=waiter.share_key,
         )
-        self._active = lease
-        self._renewed_at = lease.granted_at
+        self._leases[lease.lease_id] = lease
+        self._renewed_at[lease.lease_id] = lease.granted_at
         self._last_activity = lease.granted_at
         switching = self._loaded_model is not None and self._loaded_model != lease.model
         self._loaded_model = lease.model
@@ -426,6 +459,23 @@ class ModelSlotBroker:
         if self._now() - w.enqueued_at >= AGING_S:
             priority = max(priority, int(LeasePriority.INTERACTIVE))
         return (priority, affinity, -w.seq)
+
+    def _has_room_locked(self, waiter: _Waiter) -> bool:
+        """Whether *waiter* may hold the slot beside the leases on it now."""
+        if not self._leases:
+            return True
+        if waiter.share_key is None:
+            return False
+        room = waiter.shares
+        for lease in self._leases.values():
+            if (
+                lease.model != waiter.model
+                or lease.share_key != waiter.share_key
+                or lease.holder != waiter.holder
+            ):
+                return False
+            room = min(room, lease.shares)
+        return len(self._leases) < room
 
     def _best_waiter_locked(self) -> Optional[_Waiter]:
         if not self._waiters:
@@ -463,13 +513,10 @@ class ModelSlotBroker:
         }
 
     def _check_held_locked(self, lease_id: str, holder: Optional[str]) -> None:
-        active = self._active
-        if (
-            active is not None
-            and active.lease_id == lease_id
-            and (holder is None or holder == active.holder)
-        ):
+        lease = self._leases.get(lease_id)
+        if lease is not None and (holder is None or holder == lease.holder):
             return
+        active = self._active
         # Never the active lease's id: any caller who saw it could release it.
         held = f"'{active.holder}' for '{active.model}'" if active else "nobody"
         raise LeaseNotHeldError(
@@ -479,49 +526,57 @@ class ModelSlotBroker:
             "acquire a fresh lease before using the model again."
         )
 
-    def _expires_in_locked(self) -> Optional[float]:
-        """Seconds until the active lease is reclaimed; ``None`` if it never is."""
-        if self._active is None:
-            return None
-        if self._active.renewable:
+    def _expires_in_locked(self, lease: Optional[Lease] = None) -> Optional[float]:
+        """Seconds until *lease* is reclaimed (``None`` if it never is); without
+        one, until the first lease on the slot is."""
+        if lease is None:
+            soonest = None
+            for held in self._leases.values():
+                soonest = _earliest(soonest, self._expires_in_locked(held))
+            return soonest
+        if lease.renewable:
             expires_at = min(
-                self._renewed_at + self._heartbeat_ttl,
-                self._active.granted_at + self._active.max_hold_s,
+                self._renewed_at[lease.lease_id] + self._heartbeat_ttl,
+                lease.granted_at + lease.max_hold_s,
             )
         else:
-            expires_at = self._active.granted_at + self._ttl
+            expires_at = lease.granted_at + self._ttl
         if not math.isfinite(expires_at):
             return None
         return max(0.0, expires_at - self._now())
 
     def _reclaim_if_stale_locked(self) -> None:
-        if self._active is None or self._expires_in_locked() != 0.0:
-            return
-        held_for = self._now() - self._active.granted_at
-        if not self._active.renewable:
+        for lease in list(self._leases.values()):
+            if self._expires_in_locked(lease) == 0.0:
+                self._reclaim_locked(lease)
+
+    def _reclaim_locked(self, lease: Lease) -> None:
+        held_for = self._now() - lease.granted_at
+        if not lease.renewable:
             why = (
                 f"held for {held_for:.0f}s >= TTL {self._ttl:.0f}s — the holder "
                 "likely crashed without releasing"
             )
-        elif held_for < self._active.max_hold_s:
+        elif held_for < lease.max_hold_s:
             why = (
                 f"not renewed for {self._heartbeat_ttl:.0f}s — the holder has "
                 "likely exited or hung"
             )
         else:
             why = (
-                f"held for {held_for:.0f}s, past its {self._active.max_hold_s:.0f}s "
+                f"held for {held_for:.0f}s, past its {lease.max_hold_s:.0f}s "
                 "budget — the holder is alive but its request is not finishing"
             )
         logger.warning(
             "broker: reclaiming lease %s (model '%s', holder '%s'): %s. This is "
             "a leaked lease; investigate the holder.",
-            self._active.lease_id,
-            self._active.model,
-            self._active.holder,
+            lease.lease_id,
+            lease.model,
+            lease.holder,
             why,
         )
-        self._active = None
+        del self._leases[lease.lease_id]
+        self._renewed_at.pop(lease.lease_id, None)
         self._last_activity = self._now()
         self._cv.notify_all()
 
