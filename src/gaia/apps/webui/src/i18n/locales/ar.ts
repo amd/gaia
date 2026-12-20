@@ -1198,7 +1198,7 @@ const messages: Messages = {
     'activity.flightPreview': 'تمت معاينة التواريخ',
     'activity.flightApply': 'تم تطبيق التواريخ',
     'activity.flightCheck': 'تم التحقق من الرحلات',
-    'activity.flightCompared': 'تمت مقارنة سعرَي رحلتين ذهابًا وإيابًا',
+    'activity.flightCompared': 'تمت مقارنة أسعار رحلات الذهاب والإياب',
     'activity.desktopPrices': 'مقارنة الأسعار في التقويم',
     'activity.desktopPermission': 'بانتظار إذنك',
     'activity.desktopFind': 'فحص التطبيقات المثبتة',

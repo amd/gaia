@@ -1200,7 +1200,7 @@ export const enMessages = {
     'activity.flightPreview': 'Previewed dates',
     'activity.flightApply': 'Applied dates',
     'activity.flightCheck': 'Checked flights',
-    'activity.flightCompared': 'Compared two round-trip fares',
+    'activity.flightCompared': 'Compared round-trip fares',
     'activity.desktopPrices': 'Comparing calendar prices',
     'activity.desktopPermission': 'Waiting for your permission',
     'activity.desktopFind': 'Checking installed apps',

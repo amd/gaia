@@ -20,7 +20,7 @@ it('keeps the verified fare headline after tool discovery and exposes failures',
     const comparison = { ...reads[1],
         detail: 'app: app:managedchrome\ncontrol: Return next day arrow [6612ae8571bb]\noperation: click',
         result: 'Result with keys: action, address, compared_listings, confirmed, flight_search, note' };
-    const headline = 'Compared two round-trip fares';
+    const headline = 'Compared round-trip fares';
     expect(transcriptSummary([lookup, comparison])).toBe(headline);
     expect(transcriptSummary([{ ...lookup, success: false }, comparison])).not.toBe(headline);
     expect(transcriptSummary([{ ...lookup, tool: 'write_file' }, comparison])).not.toBe(headline);
@@ -81,17 +81,20 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     const compared = { ...click('Departure previous day arrow'),
         result: 'Result with keys: action, address, compared_listings, confirmed, flight_search, note' };
     const afterNarration = consolidateSteps([lookup('Cancel'), click('Cancel'), compared], false).slice(1);
-    expect(stepsSummary(afterNarration)).toBe('Compared two round-trip fares');
+    expect(stepsSummary(afterNarration)).toBe('Compared round-trip fares');
     const restore = click('Departure next day arrow');
     const comparison = [lookup('Scroll'), click('Cancel'), compared, lookup('arrow')];
-    expect(stepsSummary(consolidateSteps([...comparison, restore], false))).toBe('Compared two round-trip fares');
-    expect(stepsSummary([...comparison, { ...restore, success: false }])).not.toBe('Compared two round-trip fares');
+    // Each comparison covers a pair, but the session can cover many trips.
+    expect(stepsSummary(consolidateSteps([...comparison, compared, restore, compared], false)))
+        .toBe('Compared round-trip fares');
+    expect(stepsSummary(consolidateSteps([...comparison, restore], false))).toBe('Compared round-trip fares');
+    expect(stepsSummary([...comparison, { ...restore, success: false }])).not.toBe('Compared round-trip fares');
     expect(stepsSummary(consolidateSteps([
         { ...lookup('arrow'), desktopObservation: 'pending' }, click('Cancel'),
         { ...click('Close dialog'), desktopObservation: 'search' }, compared,
-    ], false))).toBe('Compared two round-trip fares');
+    ], false))).toBe('Compared round-trip fares');
     expect(stepsSummary([click('Departure previous day arrow')])).toBe('Changed departure date');
-    expect(stepsSummary([{ ...compared, success: false }])).not.toBe('Compared two round-trip fares');
+    expect(stepsSummary([{ ...compared, success: false }])).not.toBe('Compared round-trip fares');
     expect(stepsSummary([...reopen.slice(0, -1), { ...click('Date grid'), desktopObservation: 'pending' }]))
         .toBe('Calendar prices still loading');
     expect(stepsSummary(consolidateSteps([lookup('Close'), lookup('Cancel'), click('Cancel')], false)))

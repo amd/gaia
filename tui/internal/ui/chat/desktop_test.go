@@ -46,7 +46,7 @@ func TestDesktopFlightProgress(t *testing.T) {
 		`{"confirmed":true,"selected":"private","applied":false}`:                                    "Previewed dates without applying them",
 		`{"calendar":{"partial":true,"lowest_first":["private"]},"status":"loading"}`:                "Read available prices while others load",
 		`{"calendar":{"lowest_first":["private","private"]}}`:                                        "Read 2 date pairs",
-		`{"confirmed":true,"compared_listings":[{},{}],"flight_search":{"results_status":"loaded"}}`: "Compared two round-trip fares",
+		`{"confirmed":true,"compared_listings":[{},{}],"flight_search":{"results_status":"loaded"}}`: "Compared round-trip fares",
 		`{"confirmed":true,"compared_listings":[{}],"flight_search":{"results_status":"loaded"}}`:    "Flight results loaded",
 		`{"flight_search":{"results_status":"error"}}`:                                               "Flight results didn't load",
 		`{"flight_search":{"results_status":"loaded"}}`:                                              "Flight results loaded",

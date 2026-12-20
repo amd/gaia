@@ -340,7 +340,7 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 				return "Flight results didn't load"
 			case "loaded":
 				if fares, ok := data["compared_listings"].([]interface{}); ok && len(fares) == 2 && data["confirmed"] == true {
-					return "Compared two round-trip fares"
+					return "Compared round-trip fares"
 				}
 				return "Flight results loaded"
 			}
