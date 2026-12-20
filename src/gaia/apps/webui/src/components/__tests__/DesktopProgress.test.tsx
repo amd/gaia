@@ -471,3 +471,15 @@ it('identifies a window image check without echoing the captured label', () => {
     expect(stepsSummary([row])).toBe('Checked Slack');
     expect(transcriptSummary([row])).not.toContain('private');
 });
+
+it('keeps a click and an earlier failed launch visible in long desktop turns', () => {
+    const action = (operation: string, query = '') => ({
+        ...reads[0], detail: JSON.stringify({ app: 'Clock', operation, query }),
+    });
+    const rows = [
+        { ...action('open'), success: false }, action('find'),
+        action('controls', 'visual icon navigation menu'), action('click'), action('controls'),
+    ];
+    expect(stepsSummary(rows)).toMatch(/opening app failed.*clicked control/i);
+    expect(stepsSummary(rows)).not.toContain('navigation menu');
+});

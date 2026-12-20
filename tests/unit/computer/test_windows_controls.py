@@ -1095,6 +1095,7 @@ def test_pending_grid_offers_cancel_and_arrows_from_one_snapshot(monkeypatch):
 
 def test_window_label_coordinates_and_partial_matches():
     from types import SimpleNamespace
+
     from gaia.computer.providers.windows import visual
 
     def word(name, x):
@@ -1118,6 +1119,7 @@ def test_window_label_coordinates_and_partial_matches():
 
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
+
     from gaia.computer.providers.windows import visual
 
     provider, _ = _provider_with(ident())
@@ -1211,8 +1213,9 @@ def test_visual_icon_invalid_coordinates_never_offer_a_click(box):
 
 
 def test_visual_icon_origin_and_pixel_change():
-    from gaia.computer.providers.windows import icons
     from PIL import Image
+
+    from gaia.computer.providers.windows import icons
 
     frame = Image.new("RGB", (500, 400), "black")
     rect = icons.bounds({"bbox_2d": [20, 25, 100, 125]}, frame.size, (-600, 20))
@@ -1243,10 +1246,12 @@ def test_icon_reader_requires_local_endpoint(monkeypatch):
 
 
 def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
-    from gaia.computer.providers.windows import icons, visual
-    from PIL import Image
     from types import SimpleNamespace
     from unittest.mock import Mock
+
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons, visual
 
     provider, _, _ = _window_ocr(monkeypatch)
     frame = Image.new("RGB", (200, 160), "black")

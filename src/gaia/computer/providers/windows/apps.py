@@ -939,6 +939,23 @@ class AppProvider(Provider):
             return self._force_quit(entry)
         raise NotSupported(f"{address} has no action {action!r}.")
 
+    def foreground_window(self, address: str) -> Optional[str]:
+        """An open request is satisfied if this exact app is already in front.
+
+        Keep explicit launch independent: it can request another instance.
+        """
+        entry = self._entry(address)
+        if not entry.exe or control_of(entry.exe, entry.key, entry.name) == TIER_NEVER:
+            return None
+        for window in self._windows():
+            if (
+                window.focused
+                and window.app == entry.exe
+                and window.state != "minimized"
+            ):
+                return f"window:{window.hwnd}"
+        return None
+
     def _launch(self, entry: AppEntry, timeout: float) -> Dict[str, Any]:
         timeout = max(1.0, min(timeout, 120.0))
         target = (

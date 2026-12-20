@@ -797,6 +797,25 @@ def test_a_timed_out_restore_stops_before_moving_more():
     gate.set()
 
 
+def test_open_reuses_only_the_exact_visible_foreground_app(monkeypatch):
+    from types import SimpleNamespace
+
+    provider = A.AppProvider()
+    entry = A.AppEntry("time", "Clock", "ClockApp", "time", None, True, 1)
+    monkeypatch.setattr(provider, "_entry", lambda address: entry)
+    window = SimpleNamespace(hwnd=10, app="time", focused=True, state="normal")
+    monkeypatch.setattr(provider, "_windows", lambda: [window])
+    assert provider.foreground_window("app:time") == "window:10"
+    window.focused = False
+    assert provider.foreground_window("app:time") is None
+    window.focused = True
+    window.state = "minimized"
+    assert provider.foreground_window("app:time") is None
+    window.state = "normal"
+    window.app = "timer"
+    assert provider.foreground_window("app:time") is None
+
+
 def test_launch_is_confirmed_only_by_the_apps_own_window():
     """An unrelated new window does not confirm a launch."""
     other = _info(hwnd=5, app="discord", focused=False)

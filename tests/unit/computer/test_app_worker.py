@@ -171,6 +171,32 @@ def test_caption_only_hint_is_limited_to_empty_first_page(monkeypatch):
         session.pc.close()
 
 
+def test_open_preserves_active_window_without_launching_again(app, monkeypatch):
+    from gaia.computer import app_worker
+
+    app("open", query="settings")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    original = Computer._providers_for
+
+    def with_active_app(pc, kind):
+        providers = original(pc, kind)
+        if kind == "app":
+            monkeypatch.setattr(
+                providers[0],
+                "foreground_window",
+                lambda address: "window:12",
+                raising=False,
+            )
+        return providers
+
+    monkeypatch.setattr(Computer, "_providers_for", with_active_app)
+    monkeypatch.setattr(Computer, "act", lambda *args: pytest.fail("re-launched"))
+    result = app("open", query="settings")
+    assert result["reused"] and result["confirmed"]
+    assert result["window"] == "window:12"
+
+
 def test_missing_label_never_returns_a_partial_action_target(app):
     app("open", query="settings")
     missing = app("controls", query="night light draft")

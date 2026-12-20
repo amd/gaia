@@ -801,6 +801,24 @@ class AppSession:
                 )
             address = matches[0]["address"]
             if op == "open":
+                if (
+                    sys.platform == "win32"
+                    and not simulated()
+                    and "launch" in matches[0].get("actions", ())
+                    and self.interrupted_launch != address
+                ):
+                    provider = self.pc._providers_for("app")[0]
+                    window = provider.foreground_window(address)
+                    if window:
+                        self.apps.add(address)
+                        return {
+                            "address": address,
+                            "window": window,
+                            "running": True,
+                            "confirmed": True,
+                            "reused": True,
+                            "detail": "Already in front. No launch needed.",
+                        }
                 result = self._launch(address)
                 self.apps.add(address)
                 return result

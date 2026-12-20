@@ -901,6 +901,19 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         }
         else kinds.push({ label, failedLabel, allFailed: failed, failures: failed ? n : 0, id, count: n, tool: failedLabel ? row.tool : undefined });
     }
+    // A setup failure plus two reads used to push the actual click into
+    // "and 2 more". Keep the click visible without hiding a failed step.
+    const click = kinds.findIndex(k => k.label.ref === 'activity.desktop_click.done');
+    if (click >= SUMMARY_KINDS) {
+        for (let i = SUMMARY_KINDS - 1; i >= 0; --i) {
+            const entry = kinds[i];
+            if (entry.failures || !['activity.desktop_find.done', 'activity.desktop_controls.done',
+                'activity.desktopChecked'].includes(entry.label.ref)) continue;
+            const [read] = kinds.splice(i, 1);
+            kinds.splice(click, 0, read);
+            break;
+        }
+    }
     // Written once per language, so a bracketed locale brackets the whole line, not each piece.
     return t.compose((sayIn) => {
         if (kinds.length === 0) return sayIn('activity.thoughtThrough');
