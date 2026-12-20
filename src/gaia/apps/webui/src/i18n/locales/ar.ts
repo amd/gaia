@@ -1191,6 +1191,8 @@ const messages: Messages = {
     'activity.desktopExisting': 'تم استخدام نافذة موجودة',
     'activity.desktopScreenFailed': 'تعذرت قراءة الشاشة · {text}',
     'activity.desktopClicksChecked': 'تم فحص {app} بعد النقرات وعددها {count}',
+    'activity.desktopClickingIn': 'جارٍ النقر في {app}',
+    'activity.desktopClickedIn': 'تم النقر في {app}',
     'activity.desktopClickedChecked': 'تم النقر في {app} وفحص النافذة',
     'activity.desktopTime': 'إجراء سطح المكتب · {duration}',
     'activity.desktopWait': 'انتظار الإذن · {duration}',

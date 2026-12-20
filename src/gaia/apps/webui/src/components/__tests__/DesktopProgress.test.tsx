@@ -150,7 +150,7 @@ it('keeps short fare lookups, previews and dismissal readable across separate tu
     expect(desktopProgress([bare], false)?.label).toBe('Closing the date grid');
     expect(desktopProgress([{ ...click('Cancel'), active: true }], false)?.label).toBe('Clicking control');
     expect(desktopProgress([{ ...bare, detail: bare.detail.replace('managedchrome', 'notepad') }], false)?.label)
-        .toBe('Clicking control');
+        .toBe('Clicking in Notepad');
     const reopen = [lookup('Cancel'), click('Cancel'), lookup('Date grid'), click('Close dialog'),
         lookup('Date grid'), click('Date grid')];
     expect(stepsSummary(consolidateSteps(reopen, false))).toBe('Checked the date grid');
@@ -544,6 +544,10 @@ it('summarizes a single visual click with follow-up checks but preserves failed 
     const click = { ...reads[2], detail: 'app: app:time\noperation: click' };
     const check = { ...reads[3], detail: 'app: Clock\noperation: controls' };
     const label = 'Clicked in Clock and checked the window';
+    expect(stepsSummary([find, icon, click])).toBe('Clicked in Clock');
+    expect(desktopProgress([{ ...click, active: true }], false)?.label).toBe('Clicking in Clock');
+    expect(stepsSummary([find, icon, { ...click, desktopObservation: 'unconfirmed' }])).not.toBe('Clicked in Clock');
+    expect(stepsSummary([find, icon, { ...click, success: false }])).not.toBe('Clicked in Clock');
     const reused = { ...find, detail: 'operation: open, query: Clock', reusedWindow: true };
     expect(stepsSummary([reused, icon, click, check])).toBe(label);
     expect(stepsSummary([{ ...reused, reusedWindow: false }, icon, click, check])).not.toBe(label);

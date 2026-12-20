@@ -1193,6 +1193,8 @@ export const enMessages = {
     'activity.desktopExisting': 'Used an existing window',
     'activity.desktopScreenFailed': 'Screen read failed · {text}',
     'activity.desktopClicksChecked': 'Checked {app} after {count} clicks',
+    'activity.desktopClickingIn': 'Clicking in {app}',
+    'activity.desktopClickedIn': 'Clicked in {app}',
     'activity.desktopClickedChecked': 'Clicked in {app} and checked the window',
     'activity.desktopTime': 'Desktop action · {duration}',
     'activity.desktopWait': 'Waiting for permission · {duration}',

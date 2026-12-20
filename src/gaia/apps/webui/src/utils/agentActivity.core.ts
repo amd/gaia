@@ -378,6 +378,13 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
                 activeLabel: ref('activity.desktopLookingFor', { app }),
             };
         }
+        if (op === '_click') {
+            const app = knownApp(args.app);
+            if (app && app !== 'Chrome' && app !== 'Settings') return {
+                label: ref('activity.desktop_click.done'),
+                activeLabel: ref('activity.desktopClickingIn', { app }),
+            };
+        }
         if (op === '_expand' || op === '_collapse') {
             const app = knownApp(args.app);
             const expand = op === '_expand';
@@ -897,6 +904,9 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     if (!performed && located && !rejected && failures === 1) {
         return t('activity.desktopScreenFailed', { text: t('activity.desktopChecked', { app }) });
     }
+    if (!checked && clicks === 1 && !failures && !rejected && app !== 'Chrome' && app !== 'Settings'
+        && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+        return t('activity.desktopClickedIn', { app });
     if (!checked) return;
     const text = performed === 'dismiss'
         ? t('activity.desktopDismissedIn', { app })
