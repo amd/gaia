@@ -196,6 +196,7 @@ def test_chrome_loaded_grid_preview_and_cancel(tmp_path, monkeypatch, dismiss, d
         return launch([*args[:-1], "--app=" + fixture.as_uri()], **kwargs)
 
     monkeypatch.setattr(managed_site, "launch_chrome", open_fixture)
+    monkeypatch.setenv("GAIA_EVAL_GOOGLE_FLIGHTS", "1")
     monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "home"))
     session = AppSession(build(_gate(), apps_only=True))

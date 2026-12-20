@@ -750,31 +750,44 @@ TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
     }
 }
 
-TEST(ComputerUseAgentTest, InspectionDoesNotOperateControlsAndResetsOnNextTurn) {
+TEST(ComputerUseAgentTest, ControlRequiresAnObservationInTheSameAppAndTurn) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");
     auto options = rig.options(false);
     options.interactiveApps = true;
     GaiaAgent agent(rig.config(), options);
+    testsupport::EnvGuard observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    observation.set(R"({"app":"app:clock","results":[{"address":"Stopwatch [abcdef123456]","actions":["click"]}]})");
     int asks = 0;
-    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json&) {
+    agent.toolRegistry().setConfirmCallback([&](const std::string&, const json& args) {
+        if (args.value("operation", "") == "controls") return ToolConfirmResult::ALLOW_ONCE;
         ++asks;
         return ToolConfirmResult::DENY;
     });
     const json click = {{"operation", "click"}, {"app", "app:clock"}, {"control", "Stopwatch [abcdef123456]"}};
     for (const auto& request : {"Open Clock and find the Stopwatch button. Just verify the label.",
-                                "Find the Print menu item", "Check the price without clicking anything"}) {
+                                "Find the Print menu item", "Click Stopwatch", "Check the price without clicking anything"}) {
         rig.mock.pushResponse(toolCall("pc_app", click));
         rig.mock.pushResponse(answer("Done."));
         agent.processQuery(request);
         EXPECT_EQ(asks, 0) << request;
     }
+    const json read = {{"operation", "controls"}, {"app", "app:clock"}, {"query", "Stopwatch"}};
+    for (const auto& app : {"app:settings", "app:clock"}) {
+        auto action = click;
+        action["app"] = app;
+        rig.mock.pushResponse(toolCall("pc_app", read));
+        rig.mock.pushResponse(toolCall("pc_app", action));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Find the Stopwatch button and click it once.");
+        EXPECT_EQ(asks, std::string(app) == "app:clock" ? 1 : 0) << app;
+    }
     rig.mock.pushResponse(toolCall("pc_app", click));
     rig.mock.pushResponse(answer("Done."));
-    agent.processQuery("Find the Stopwatch button and click it once.");
+    agent.processQuery("Click Stopwatch again.");
     EXPECT_EQ(asks, 1);
-    EXPECT_EQ(rig.starts(), "");
+    EXPECT_FALSE(contains(rig.starts(), "\"operation\":\"click\""));
 }
 
 TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {

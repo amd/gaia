@@ -668,9 +668,9 @@ CalculatorResume calculatorResume(const std::string& text, const std::vector<Mes
     return {};
 }
 
-// A status question needs only app inventory. Keep mixed requests, services,
-// package checks and ambiguous references on the ordinary selection path.
-bool desktopInventoryRequest(const std::string& request) {
+// A routing hint for loading the desktop guide and checking stale answers.
+// Never use this heuristic to grant or restrict operations.
+bool desktopInventoryHint(const std::string& request) {
     if (request.empty() || request.size() > 180) return false;
     auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex question(
@@ -689,24 +689,6 @@ bool desktopInventoryRequest(const std::string& request) {
         R"(\b(?:installed|pc|computer|desktop|machine|apps?|programs?|windows)\b)");
     return std::regex_search(text, status) &&
            (noLaunch || std::regex_search(text, context) || text.find("which of ") == 0);
-}
-
-// Treat explicit observation requests as a constraint on this turn, even if
-// the chat has a standing grant. Opening the requested app is still allowed.
-bool observeDesktopControls(const std::string& request) {
-    if (request.empty() || request.size() > 1024) return false;
-    const auto text = detail::lowerAscii(detail::trim(request));
-    static const std::regex noAction(
-        R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing)|mov(e|ing)|shift(ing)?|scroll(ing)?)\b)");
-    static const std::regex observe(
-        R"(\b((just|only) +(find|locate|verify|check|inspect|look|read|tell|show)|read[- ]only|lookup only)\b)");
-    static const std::regex lookup(
-        R"(\b(find|locate|look for|where is)\b.*\b(button|checkbox|check box|menu item|text field|toolbar)\b)");
-    static const std::regex change(
-        R"(\b(click|press|select|activate|toggle|change|set|switch|type|fill|enter|choose|start|turn on|turn off|open it|open the menu)\b)");
-    const auto positive = std::regex_replace(text, noAction, " ");
-    return (positive != text || std::regex_search(text, observe) || std::regex_search(text, lookup)) &&
-           !std::regex_search(positive, change);
 }
 
 // Each file's size and write time, so a server turned on or off shows as a change.
@@ -852,9 +834,6 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
-            if (desktopLookup_ && !options_.scheduledDesktop && op != "find" &&
-                desktopInventoryRequest(turnRequest()))
-                throw std::invalid_argument("For app inventory use find only.");
             const auto resume = resumeRequest(turnRequest()) ? calculatorResume(turnRequest(), history()) : CalculatorResume{};
             if (!resume.expression.empty() && op != "calculate")
                 throw std::invalid_argument("Use calculate to verify the paused Calculator before continuing.");
@@ -921,11 +900,23 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
-            if (observeDesktopControls(turnRequest()))
-                throw std::invalid_argument("Lookup only. Do not operate the control. Report what you found.");
             static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "type", "focus", "click"};
             if (!actions.count(op) || args.value("control", "").empty())
                 throw std::invalid_argument("Use a listed operation and the full control reference.");
+            // An app address alone is not evidence of a control. Validate before
+            // prompting, even for a standing grant. The worker rechecks live state.
+            bool observed = false;
+            for (const auto& call : turnToolCalls()) {
+                if (call.name != "pc_app" || !call.succeeded) continue;
+                const auto page = json::parse(call.output, nullptr, false);
+                if (page.contains("error") || !page.contains("app") || page.at("app") != args.at("app")) continue;
+                if (listedDesktopControl(page, args.at("control"))) {
+                    observed = true;
+                    break;
+                }
+            }
+            if (!observed)
+                throw std::invalid_argument("Inspect this app with controls first. Use a control from this turn.");
             if (op == "type" && args.value("value", "").empty())
                 throw std::invalid_argument("Type requires nonempty text in value.");
             return args;
@@ -1940,18 +1931,6 @@ std::string GaiaAgent::getSystemPrompt() const {
 )";
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
-        if (!options_.scheduledDesktop && desktopInventoryRequest(request)) {
-            // Include only discovery advice. Older bundled guides without
-            // section headings still supply their complete instructions.
-            auto guide = skills_->loadEffective("computer-use").body;
-            const auto start = guide.find("## App inventory");
-            if (start != std::string::npos) {
-                const auto end = guide.find("\n## ", start);
-                guide = guide.substr(start, end == std::string::npos ? end : end - start);
-            }
-            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
-                   safety + "\n==== SKILL: computer-use ====\n" + guide;
-        }
         if (resumeRequest(request)) {
             const auto resume = calculatorResume(request, history());
             if (!resume.expression.empty())
@@ -1968,8 +1947,7 @@ std::string GaiaAgent::getSystemPrompt() const {
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
                (resumeRequest(request) && desktopWasPaused(history()) ?
-                "\nResume the paused task. First inspect the current app with pc_app controls or find. Check which changes already happened. Use only fresh references. Never repeat a change whose outcome is uncertain." :
-                observeDesktopControls(turnRequest()) ? "\nThis turn is a lookup. Report the requested facts and stop. Do not operate controls or propose more steps." : "") +
+                "\nResume the paused task. First inspect the current app with pc_app controls or find. Check which changes already happened. Use only fresh references. Never repeat a change whose outcome is uncertain." : "") +
                (memory_ && !memoryOff() ? "\n" + memory_->promptBlock() : std::string());
     }
     return std::string("You are GAIA, an AI agent ") +
@@ -2714,7 +2692,7 @@ namespace {
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
 bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
-    if (!calculatorExpression(request).empty() || desktopInventoryRequest(request)) return true;
+    if (!calculatorExpression(request).empty() || desktopInventoryHint(request)) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
@@ -2733,21 +2711,6 @@ json GaiaAgent::nativeToolSchemas() const {
     auto schemas = Agent::nativeToolSchemas();
     if (!desktopLookup_ || options_.scheduledDesktop) return schemas;
     const auto request = detail::lowerAscii(turnRequest());
-    if (desktopInventoryRequest(request)) {
-        for (auto& schema : schemas) {
-            auto& fn = schema.at("function");
-            if (fn.at("name") != "pc_app") continue;
-            fn["description"] = "Check installed or running desktop apps.";
-            fn["parameters"] = {
-                {"type", "object"}, {"additionalProperties", false},
-                {"properties", {
-                    {"operation", {{"type", "string"}, {"enum", {"find"}}}},
-                    {"query", {{"type", "string"}, {"description", "App name or running"}}},
-                    {"offset", {{"type", "integer"}}}}},
-                {"required", {"operation", "query"}}};
-        }
-        return schemas;
-    }
     const bool calculation = resumeRequest(request) && !calculatorResume(request, history()).expression.empty();
     if (!calculation && turnToolCalls().empty() && resumeRequest(request) && desktopWasPaused(history())) {
         for (auto& schema : schemas) {
@@ -2960,7 +2923,7 @@ void GaiaAgent::onTurnStart() {
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
     if (nativeToolSelection()) {
         if (desktopLookup_ && !options_.scheduledDesktop &&
-            (!calculatorExpression(turnRequest()).empty() || desktopInventoryRequest(turnRequest()))) {
+            !calculatorExpression(turnRequest()).empty()) {
             selectedTools_ = {"pc_app"};
         } else if (desktopLookup_) {
             selectedTools_ = {"pc_app", "search_tools", "read_tool_output"};
@@ -7730,7 +7693,7 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
 
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
     if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
-        desktopInventoryRequest(turnRequest()) && !isCancelled())
+        desktopInventoryHint(turnRequest()) && !isCancelled())
         return "No app inventory was checked on this turn. Use pc_app find now. An earlier answer cannot "
                "confirm what is installed or running now.";
     if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&

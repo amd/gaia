@@ -6885,39 +6885,28 @@ TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork
     EXPECT_NE(next.dump().find("==== SKILLS ===="), std::string::npos);
 }
 
-TEST_F(GaiacppSidecar, DesktopLookupInventoryIsReadOnlyAndResetsForOtherTasks) {
+TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
-    const json chat = {{"session_id", "desktop-inventory"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     int index = 0;
-    for (const auto& item : std::vector<std::pair<std::string, bool>>{
-             {"Is Slack installed on this PC, and is it running? Just check, don't open it.", true},
-             {"Which of Slack, Clock and Notepad are running now? Don't launch anything.", true},
-             {"Is the Claude Code desktop app running? Check without launching it.", true},
-             {"Do I already have Blender on this computer? Just check.", true},
-             {"Do I have a timer app like Clock installed? Just check.", true},
-             {"Is Slack installed? If so, open it.", false},
-             {"Is this website running?", false},
-             {"Is the Windows update service running?", false},
-             {"Is Python installed on this PC?", false},
-             {"Find the button in the running app and click it.", false},
-             {"Is Slack installed? Write the answer to a file.", false}}) {
+    for (const auto& prompt : {"Is Slack installed on this PC? Just check.",
+                               "Find the Print button in Notepad. Do not click.",
+                               "Click the Print button in Notepad."}) {
         mock().pushResponse(answerReply("Ready."));
-        Turn t(port_, queryBody("inventory-" + std::to_string(++index), item.first, chat));
+        if (!index) mock().pushResponse(answerReply("Unable to confirm."));
+        const auto id = "lookup-schema-" + std::to_string(++index);
+        Turn t(port_, queryBody(id, prompt, {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
         ASSERT_TRUE(t.waitDone()) << t.describe();
         const auto request = modelRequests().back();
+        const auto system = request.at("messages").at(0).at("content").get<std::string>();
+        EXPECT_NE(system.find("## App inventory"), std::string::npos) << prompt;
+        EXPECT_NE(system.find("## Interaction"), std::string::npos) << prompt;
         const auto& tools = request.at("tools");
-        const bool inventory = tools.size() == 1 && tools.front().at("function").at("name") == "pc_app" &&
-            tools.front().at("function").at("parameters").at("properties").at("operation").value("enum", json::array()) ==
-                json::array({"find"});
-        EXPECT_EQ(inventory, item.second) << item.first;
-        if (inventory) {
-            const auto system = request.at("messages").at(0).at("content").get<std::string>();
-            EXPECT_NE(system.find("## App inventory"), std::string::npos);
-            EXPECT_EQ(system.find("## Interaction"), std::string::npos);
-        }
-        if (item.first.find("click it") != std::string::npos)
-            EXPECT_NE(request.at("messages").at(0).at("content").get<std::string>().find("## Interaction"),
-                      std::string::npos);
+        auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(app, tools.end()) << prompt;
+        EXPECT_NE(app->dump().find("click"), std::string::npos) << prompt;
+        EXPECT_NE(app->dump().find("find"), std::string::npos) << prompt;
     }
 }
 

@@ -35,6 +35,7 @@ class AppSession:
         self.apps = set()
         self.interrupted_launch = None
         self.listed = {}
+        self._eval_flights = os.getenv("GAIA_EVAL_GOOGLE_FLIGHTS") == "1"
         self.site = None
         self.flight = None
         self.verify_dates = False
@@ -50,6 +51,7 @@ class AppSession:
         if (
             sys.platform == "win32"
             and not simulated()
+            and self._eval_flights
             and os.getenv("GAIA_MANAGED_SITE_URL")
         ):
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
@@ -669,6 +671,10 @@ class AppSession:
         address = request.get("app", "")
         flights = op == "open" and query.casefold() == "google flights"
         if flights:
+            if not self._eval_flights:
+                raise Refused(
+                    "Managed flight searches are disabled outside evaluation."
+                )
             if not self.retry_dates:
                 self.grid_baseline = None
             from gaia.computer.providers.windows.managed_site import (

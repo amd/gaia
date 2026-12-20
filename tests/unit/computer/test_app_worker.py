@@ -13,6 +13,32 @@ from gaia.computer.providers.sim import sim_providers
 
 
 @pytest.fixture
+def flight_eval(monkeypatch):
+    monkeypatch.setenv("GAIA_EVAL_GOOGLE_FLIGHTS", "1")
+
+
+@pytest.mark.parametrize("flag", [None, "0", "true"])
+def test_managed_flights_disabled_by_default(monkeypatch, flag):
+    if flag is None:
+        monkeypatch.delenv("GAIA_EVAL_GOOGLE_FLIGHTS", raising=False)
+    else:
+        monkeypatch.setenv("GAIA_EVAL_GOOGLE_FLIGHTS", flag)
+    monkeypatch.setenv("GAIA_MANAGED_SITE_URL", "https://example.org")
+    monkeypatch.setattr("gaia.computer.app_worker.simulated", lambda: False)
+    session = AppSession(Computer(sim_providers(), gate=Gate()))
+    try:
+        assert session.site is None
+        with pytest.raises(ComputerError, match="disabled outside evaluation"):
+            session.dispatch(
+                dict(operation="open", query="Google Flights", value="SEA to LAS"),
+                PersonApproval("test"),
+            )
+        assert session.site is None
+    finally:
+        session.pc.close()
+
+
+@pytest.fixture
 def app(monkeypatch):
     monkeypatch.setenv("GAIA_COMPUTER_BACKEND", "sim")
     gate = Gate()
@@ -276,6 +302,7 @@ def test_managed_browser_discovery_is_scoped_to_this_session(monkeypatch):
 @pytest.mark.parametrize(
     "value", [None, 3, "SEA to SEA", "ÅAA to BOS", "LAX to NYC&x=1", "JFK to LAS\n"]
 )
+@pytest.mark.usefixtures("flight_eval")
 def test_invalid_flight_routes_are_rejected(app, value):
     with pytest.raises(ComputerError, match="distinct airport codes"):
         app("open", query="Google Flights", value=value)
@@ -477,6 +504,7 @@ def test_new_dated_search_offers_live_arrows_without_operating_them(case):
     session.pc.act.assert_not_called()
 
 
+@pytest.mark.usefixtures("flight_eval")
 def test_managed_flights_uses_requested_route_and_reuses_window(monkeypatch):
     from unittest.mock import Mock
 
@@ -845,6 +873,7 @@ def test_next_return_pan_requires_fresh_arrow_and_verified_grid(monkeypatch, pai
     assert pc.act.call_count == 2
 
 
+@pytest.mark.usefixtures("flight_eval")
 def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     from unittest.mock import Mock
 
@@ -902,6 +931,7 @@ def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     assert "app:managedchrome" in session.apps
 
 
+@pytest.mark.usefixtures("flight_eval")
 def test_interrupted_grid_rechecks_original_trip_before_comparing_new_dates(
     monkeypatch,
 ):
@@ -1430,6 +1460,7 @@ def test_loaded_departure_step_only_offers_verified_return_arrow(scenario, direc
 @pytest.mark.parametrize("back_to_start", [True, False])
 @pytest.mark.parametrize("interrupted", [True, False])
 @pytest.mark.parametrize("fixed", [True, False])
+@pytest.mark.usefixtures("flight_eval")
 def test_day_arrow_error_permits_only_the_verified_new_search(
     monkeypatch, interrupted, fixed, back_to_start
 ):
