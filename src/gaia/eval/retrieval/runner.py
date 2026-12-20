@@ -655,8 +655,8 @@ def render_markdown(results: dict) -> str:
         "",
         "## Retrieval and answers",
         "",
-        "`sdk` is RAGSDK dense search; `agent` is the chat agents' query_documents tool "
-        "(dense and keyword rankings merged by reciprocal rank fusion, adaptive cutoff). "
+        "`sdk` is RAGSDK dense search; `agent` is the Python query_documents baseline "
+        "(dense and keyword rankings merged by reciprocal rank fusion, adaptive cutoff). This does not measure gaiacpp. "
         "An answer is a *retrieval miss* when the evidence never reached the model, a "
         "*generation miss* when it did and the answer was still wrong.",
         "",

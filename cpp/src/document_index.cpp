@@ -1638,6 +1638,44 @@ std::string searchLower(const std::string& input) {
     return foldText(searchForm(input), kLowerRanges, kLowerExpansions, true);
 }
 
+// Match RAGToolsMixin's search keys. Only the original question contributes
+// keyword matches: "definition" and "guide" are hints for semantic retrieval.
+std::vector<std::string> documentSearchKeys(const std::string& question) {
+    static const std::set<std::string> stop = {
+        "what", "how", "when", "where", "who", "why", "is", "are", "was", "were", "the", "a",
+        "an", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with", "by", "from",
+        "about", "can", "could", "would", "should", "do", "does", "did", "tell", "me", "you"};
+    std::vector<std::string> keys{searchForm(question)};
+    const auto lower = searchLower(question);
+    std::istringstream words(lower);
+    std::string keywords;
+    for (std::string word; words >> word;) {
+        if (stop.count(word)) continue;
+        // Count UTF-8 code points, not bytes.
+        if (std::count_if(word.begin(), word.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; }) <= 2)
+            continue;
+        constexpr auto punctuation = "?,.:;!";
+        const auto first = word.find_first_not_of(punctuation);
+        if (first == std::string::npos) continue;
+        if (!keywords.empty()) keywords += ' ';
+        keywords += word.substr(first, word.find_last_not_of(punctuation) - first + 1);
+    }
+    if (!keywords.empty() && keywords != keys.front()) keys.push_back(std::move(keywords));
+    const bool definition = lower.rfind("what is ", 0) == 0;
+    if (definition || lower.rfind("how to ", 0) == 0) {
+        auto topic = detail::trim(keys.front().substr(definition ? 8 : 7));
+        const auto first = topic.find_first_not_of('?');
+        if (first != std::string::npos) {
+            topic = detail::trim(topic.substr(first, topic.find_last_not_of('?') - first + 1));
+            if (!topic.empty()) {
+                keys.push_back(topic + (definition ? " definition" : " steps"));
+                keys.push_back(topic + (definition ? " explanation" : " guide"));
+            }
+        }
+    }
+    return keys;
+}
+
 // The old evaluate_retrieval heuristic measures word overlap, not factual accuracy.
 // Only use passages actually returned to the caller, without filenames or hidden hits.
 json retrievalResult(const json& args, const std::string& mode, json results) {
@@ -1974,8 +2012,19 @@ size_t DocumentIndex::indexDirectory(const std::string& root, std::vector<std::s
 
 std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
                                               const std::string& fileFilter, bool exactFile) const {
-    std::vector<float> qvec;
-    if (embed_) qvec = embed_({searchForm(q)}).at(0);  // outside the lock: a network call
+    return rank(q, k, fileFilter, exactFile, false);
+}
+
+std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
+                                            const std::string& fileFilter, bool exactFile, bool expand) const {
+    std::vector<std::vector<float>> queries;
+    if (embed_) {
+        const auto keys = expand ? documentSearchKeys(q) : std::vector<std::string>{searchForm(q)};
+        queries = embed_(keys);  // outside the lock: a network call
+        if (queries.size() != keys.size())
+            throw std::runtime_error("Embedder returned " + std::to_string(queries.size()) +
+                                     " vectors for " + std::to_string(keys.size()) + " search keys");
+    }
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (chunks_.empty()) return {};
@@ -2014,16 +2063,22 @@ std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
     std::map<size_t, double> fused;
     const size_t depth = std::max<size_t>(k * 4, 20);
     for (size_t r = 0; r < bm25.size() && r < depth; ++r) fused[bm25[r].second] += 1.0 / (kRrfK + r + 1);
-    if (vectors_ && !qvec.empty()) {
-        size_t rank = 0;
-        const auto nearest = fileFilter.empty()
-            ? vectors_->search(qvec, depth)
-            : vectors_->searchFiltered(qvec, depth, [&](const std::string& id) { return allowed(std::stoul(id)); });
-        for (const auto& [id, _] : nearest) {
-            const size_t i = std::stoul(id);
-            fused[i] += 1.0 / (kRrfK + rank + 1);
-            if (++rank >= depth) break;
+    if (vectors_) {
+        // Keep the best cosine score per passage across keys. Fuse a single
+        // dense ranking so extra keys cannot outvote the keyword channel.
+        std::map<size_t, float> best;
+        for (const auto& query : queries) {
+            const auto nearest = fileFilter.empty()
+                ? vectors_->search(query, depth)
+                : vectors_->searchFiltered(query, depth, [&](const std::string& id) { return allowed(std::stoul(id)); });
+            for (const auto& [id, score] : nearest) {
+                auto it = best.emplace(std::stoul(id), score).first;
+                it->second = std::max(it->second, score);
+            }
         }
+        std::vector<std::pair<size_t, float>> dense(best.begin(), best.end());
+        std::stable_sort(dense.begin(), dense.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+        for (size_t r = 0; r < dense.size() && r < depth; ++r) fused[dense[r].first] += 1.0 / (kRrfK + r + 1);
     }
     std::vector<DocumentHit> hits;
     for (const auto& [i, s] : fused) hits.push_back({chunks_[i], s});
@@ -2296,7 +2351,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 response["count"] = count;
                 return response;
             }
-            hits = this->query(text, k, filter, exact);
+            hits = rank(text, k, filter, exact, true);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }

@@ -81,6 +81,13 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
         "-c",
         "import importlib.util; assert importlib.util.find_spec('gaiapy') is None",
     )
+    run(
+        "python",
+        "-I",
+        "-c",
+        "from gaia.eval.retrieval.harness import agent_query_tool; "
+        "assert agent_query_tool(None)('empty index')['status'] == 'no_documents'",
+    )
     assert "query_documents" in run("gaia", "chat", "--list-tools")
 
     # The Hub wheel must be importable by a fresh interpreter via its .pth

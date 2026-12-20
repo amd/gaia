@@ -191,6 +191,12 @@ The count covers all matching passages. The tool returns up to `top_k` of
 them, with a default of five and a maximum of twenty. A phrase split between
 passages may be missed.
 
+With semantic search enabled, `query_documents` embeds the original question
+and up to three variants together. For example, “What is GPU?” adds “gpu”,
+“GPU definition” and “GPU explanation”. Each passage keeps its best semantic
+score across variants. GAIA combines that ranking with keyword matches for
+the original question. Literal search and code search do not expand queries.
+
 To save a complete text copy, ask GAIA to export an indexed document.
 In an interactive session, `file_write` accepts `from_document` with the exact
 indexed path in place of `content`. Choose a different `.txt` or `.md`
@@ -349,8 +355,10 @@ It forwards flagship requests through the daemon and rejects other agent IDs.
 
 The checkout keeps a regression baseline under
 `hub/agents/gaia/python/gaia_reference/`. It is excluded from the Python
-distribution and frozen launcher. Historical tool-cost and retrieval tests
-use this baseline. The CLI runs task evaluations on the native binary.
+distribution and frozen launcher. Historical tool-cost tests use this baseline. The CLI runs task evaluations on the native binary.
+For historical comparisons, `gaia eval retrieval` reports the Python SDK and
+Python retrieval tool on the same chunks. It runs without the reference
+agent. These scores do not measure native document search.
 
 ### Speech recordings
 

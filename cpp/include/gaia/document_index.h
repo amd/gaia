@@ -153,6 +153,9 @@ private:
         uint32_t count = 0;
     };
 
+    // Expand natural-language document questions only. Code search keeps the original identifiers.
+    std::vector<DocumentHit> rank(const std::string& query, size_t k, const std::string& fileFilter,
+                                  bool exactFile, bool expand) const;
     void removeFileLocked(const std::string& file);
     /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.
     std::vector<TermCount> countTermsLocked(const std::vector<std::string>& toks);

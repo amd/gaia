@@ -497,6 +497,54 @@ TEST(DocumentIndexTest, FolderToolSaysWhatItSkippedAndFailsWhenThatIsEverything)
     EXPECT_EQ(byPath["status"], "success") << byPath.dump();
 }
 
+TEST(DocumentIndexTest, DocumentQuestionsBatchVariantsAndGiveEachPassageOneDenseRank) {
+    TempDir d;
+    using Vectors = std::vector<std::vector<float>>;
+    std::vector<std::string> last;
+    bool incomplete = false;
+    DocumentIndex idx([&](const std::vector<std::string>& keys) {
+        last = keys;
+        Vectors out;
+        for (const auto& key : keys) {
+            if (key == "Glossary" || key == "GPU definition") out.push_back({1, 0});
+            else if (key == "Other") out.push_back({0, 1});
+            else out.push_back({-0.6f, 0.8f});
+        }
+        if (incomplete) out.pop_back();
+        return out;
+    }, "test");
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto other = d.write("other.txt", "Other");
+    idx.indexFile(other);
+    idx.indexFile(d.write("glossary.txt", "Glossary"));
+    json args = {{"query", "What is GPU?"}};
+    const auto result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(last, (std::vector<std::string>{"What is GPU?", "gpu", "GPU definition", "GPU explanation"}));
+    ASSERT_EQ(result["results"].size(), 2u) << result;
+    EXPECT_EQ(result["results"][0]["text"], "Glossary");
+    EXPECT_EQ(result["results"][0]["score"], 0.0164);  // one contribution of 1 / 61
+    args["exact_file"] = other;
+    const auto filtered = reg.executeTool("query_documents", args);
+    ASSERT_EQ(filtered["results"].size(), 1u) << filtered;
+    EXPECT_EQ(filtered["results"][0]["file"], other);
+    args["query"] = "How to index the folder?";
+    reg.executeTool("query_documents", args);
+    EXPECT_EQ(last, (std::vector<std::string>{"How to index the folder?", "index folder",
+                                              "index the folder steps", "index the folder guide"}));
+    args["query"] = "folder";
+    reg.executeTool("query_documents", args);
+    EXPECT_EQ(last, (std::vector<std::string>{"folder"}));
+    idx.query("What is GPU?");
+    EXPECT_EQ(last, (std::vector<std::string>{"What is GPU?"})) << "code search uses the original query";
+
+    incomplete = true;
+    args["query"] = "What is GPU?";
+    const auto failed = reg.executeTool("query_documents", args);
+    EXPECT_EQ(failed["status"], "error") << failed;
+    EXPECT_NE(failed["error"].get<std::string>().find("3 vectors for 4 search keys"), std::string::npos);
+}
+
 TEST(DocumentIndexTest, HybridUsesTheEmbedderForQueriesToo) {
     TempDir d;
     d.write("a.txt", "zzzz zzzz zzzz");

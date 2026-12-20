@@ -92,6 +92,14 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "check the glossary with semantic search",
+        "tool_calls": [
+            {"name": "query_documents", "arguments": {"query": "What is GPU?"}}
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "find the literal invoice identifier",
         "tool_calls": [
             {
@@ -531,6 +539,8 @@ def model_server(tmp_path_factory, export_source, download_server):
                 "--catalog",
                 "--model",
                 "kokoro-v1",
+                "--model",
+                "test-embed",
                 "--model",
                 "Whisper-Large-v3-Turbo",
                 "--model",
@@ -1084,6 +1094,18 @@ def test_native_watch_refreshes_after_startup(pc):
         turn = agent.ask("find the literal invoice identifier", timeout=60)
     assert "Updated order" in turn.answer, turn.answer
     assert "Expired offer" not in turn.answer, turn.answer
+
+
+def test_native_hybrid_document_question_uses_batched_embeddings(pc):
+    work, common = pc
+    (work / "glossary.txt").write_text("Graphics processing unit.")
+    common["args"].extend(
+        ["--embedding-model", "test-embed", "--index", "glossary.txt"]
+    )
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        reply = agent.ask("check the glossary with semantic search", timeout=60)
+    assert "hybrid" in reply.answer, reply.answer
+    assert "Graphics processing unit." in reply.answer, reply.answer
 
 
 def test_native_literal_search_matches_digit_variants_but_preserves_punctuation(pc):
