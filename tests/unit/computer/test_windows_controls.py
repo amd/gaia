@@ -233,6 +233,49 @@ def test_app_is_resolved_afresh_each_time():
 # -- identity for approvals ---------------------------------------------------
 
 
+@pytest.mark.parametrize("text", ["nan", "inf", "101", "-1", "30%", "1e3", ""])
+def test_slider_invalid_values(text):
+    with pytest.raises(NotSupported):
+        c.slider_value(text, 0, 100)
+
+
+def test_slider_live_bounds_and_confirmation():
+    from unittest.mock import Mock
+
+    target = ident("Volume", c.SLIDER, (c.RANGE,))
+    assert target.actions == ["type"]
+    assert not ident("Volume", c.SLIDER, (c.RANGE,), read_only=True).actions
+    ui, provider = Mock(), Mock()
+    ui.COMError = OSError
+    slider = ui.pattern.return_value
+    slider.CurrentMinimum, slider.CurrentMaximum = 0, 100
+    slider.CurrentIsReadOnly = False
+    provider._fresh_or_refuse.return_value = (object(), target, {})
+
+    def set_value():
+        ControlProvider._perform(
+            provider, ui, 10, 1, 2, target, "type", "30", Risk.REVERSIBLE
+        )
+
+    set_value()
+    slider.SetValue.assert_called_once_with(30.0)
+    slider.CurrentMaximum = 20
+    with pytest.raises(NotSupported):
+        set_value()
+    slider.CurrentIsReadOnly = True
+    with pytest.raises(Refused):
+        set_value()
+    slider.SetValue.assert_called_once()
+    before = {"state": {"range": 70, "minimum": 0, "maximum": 100}}
+    for now in (
+        {"closed": True},
+        {"state": {"range": 29, "value": "30"}},
+        {"gone": True},
+    ):
+        assert c._judge("type", "30", before, now) is None
+    assert c._judge("type", "30", before, {"state": {"range": 30}})["confirmed"]
+
+
 def test_identity_names_the_control_itself():
     p, addr = _provider_with(ident("Next", automation_id="nextBtn", runtime_id=(4, 2)))
     assert p.identity(addr) == "button|nextBtn|Next|4.2"

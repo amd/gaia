@@ -11,12 +11,27 @@ never a new verb.
 
 from __future__ import annotations
 
+import math
+import re
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from gaia.computer.errors import NotSupported
+
+
+def slider_value(text: str, minimum: float, maximum: float) -> float:
+    """Validate an absolute slider value without guessing units or clipping."""
+    if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", text.strip()):
+        raise NotSupported("Use a numeric slider value without units.")
+    value = float(text)
+    if (
+        not all(map(math.isfinite, (minimum, maximum, value)))
+        or not minimum <= value <= maximum
+    ):
+        raise NotSupported(f"Slider value must be between {minimum} and {maximum}.")
+    return value
 
 
 class Risk(str, Enum):

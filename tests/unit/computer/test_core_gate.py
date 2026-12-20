@@ -529,7 +529,8 @@ def test_ungranted_controls_are_hidden_and_named():
     assert "settings" in out["not_granted"]
     computer.gate.grant_app("settings", APPROVAL)
     out = computer.find("control")
-    assert out["total"] == 3 and "not_granted" not in out
+    assert out["total"] == 4 and "not_granted" not in out
+    assert "control:settings/volume" in {row["address"] for row in out["results"]}
 
 
 def test_find_names_only_ungranted_apps_and_hides_their_controls():

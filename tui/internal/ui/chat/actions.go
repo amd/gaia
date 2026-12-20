@@ -149,6 +149,9 @@ func desktopCall(args json.RawMessage) callInfo {
 		}
 	case "type":
 		info.Derived = "Enter text"
+		if app == "Settings" && strings.EqualFold(desktopRef.ReplaceAllString(argValue(args, "control"), ""), "Volume") {
+			info.Derived = "Adjust volume in Settings"
+		}
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
 		info.Derived = strings.ToUpper(op[:1]) + op[1:] + " control"
 		if app != "" {

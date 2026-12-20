@@ -58,6 +58,17 @@ def app(monkeypatch):
     session.pc.close()
 
 
+def test_slider_readback_and_expired_reference(app):
+    app("open", query="Settings")
+    row = app("controls", query="volume")["results"][0]
+    assert row["actions"] == ["type"]
+    assert row["properties"]["role"] == "slider"
+    assert app("type", control=row["address"], value="30")["confirmed"]
+    with pytest.raises(ComputerError):
+        app("type", control=row["address"], value="10")
+    assert app("controls", query="volume")["results"][0]["properties"]["value"] == 30
+
+
 def test_discover_launch_interact_and_read_back(app):
     result = app("find", query="settings")
     assert result["results"][0]["address"] == "app:settings"

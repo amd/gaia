@@ -66,6 +66,7 @@ from gaia.computer.model import (
     Provider,
     Resource,
     Risk,
+    slider_value,
     split_address,
 )
 from gaia.computer.providers.windows._com import COM
@@ -266,6 +267,9 @@ class Identity:
     def actions(self) -> List[str]:
         if self.date_step:
             return ["click"]
+        if self.control_type == SLIDER and RANGE in self.patterns:
+            actions = [] if self.read_only or self.is_password else ["type"]
+            return actions + (["focus"] if self.focusable else [])
         actions = actions_for(
             self.patterns, read_only=self.read_only, focusable=self.focusable
         )
@@ -423,6 +427,12 @@ def control_properties(
         props["value"] = TOGGLE_STATES.get(int(toggle), str(toggle))
     elif ident.is_password:
         props["password"] = True
+    elif ident.control_type == SLIDER and RANGE in ident.patterns:
+        props.update(
+            value=state.get("range"),
+            minimum=state.get("minimum"),
+            maximum=state.get("maximum"),
+        )
     elif state.get("value") is not None and (
         VALUE in ident.patterns or role == "combo box"
     ):
@@ -751,6 +761,13 @@ def _judge(
     action: str, text: str, before: Dict[str, Any], now: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
     """The confirmed result once *now* shows *action* took effect, else ``None``."""
+    if action == "type" and "minimum" in (before.get("state") or {}):
+        current = (now.get("state") or {}).get("range")
+        if current is not None and math.isclose(
+            current, float(text), rel_tol=0, abs_tol=1e-7
+        ):
+            return {"confirmed": True, "now": current}
+        return None
     if now.get("closed"):
         return {"confirmed": True, "window_closed": True}
     state = now.get("state") or {}
@@ -1214,7 +1231,7 @@ def _pointer_intent(action, target):
         "click": "Click",
         "press": "Press",
         "select": "Select",
-        "type": "Fill field",
+        "type": "Adjust slider" if target.control_type == SLIDER else "Fill field",
         "expand": "Expand",
         "collapse": "Collapse",
         "toggle": "Toggle",
@@ -1528,6 +1545,9 @@ class _Uia:
             U.UIA_SelectionItemIsSelectedPropertyId,
             U.UIA_ExpandCollapseExpandCollapseStatePropertyId,
             U.UIA_RangeValueValuePropertyId,
+            U.UIA_RangeValueIsReadOnlyPropertyId,
+            U.UIA_RangeValueMinimumPropertyId,
+            U.UIA_RangeValueMaximumPropertyId,
             *self.flags.values(),
         )
         self.fp_req = self._request(
@@ -1588,7 +1608,11 @@ class _Uia:
             rect=(left, top, left + width, top + height),
             patterns=patterns,
             is_password=is_password,
-            read_only=bool(cached(U.UIA_ValueIsReadOnlyPropertyId)),
+            read_only=(
+                bool(cached(U.UIA_RangeValueIsReadOnlyPropertyId))
+                if RANGE in patterns and cached(U.UIA_ControlTypePropertyId) == SLIDER
+                else bool(cached(U.UIA_ValueIsReadOnlyPropertyId))
+            ),
             focusable=bool(cached(U.UIA_IsKeyboardFocusablePropertyId)),
             class_name=str(cached(U.UIA_ClassNamePropertyId) or ""),
             has_text=bool(value),
@@ -1610,6 +1634,9 @@ class _Uia:
             )
         if RANGE in patterns:
             state["range"] = cached(U.UIA_RangeValueValuePropertyId)
+            if ident.control_type == SLIDER:
+                state["minimum"] = cached(U.UIA_RangeValueMinimumPropertyId)
+                state["maximum"] = cached(U.UIA_RangeValueMaximumPropertyId)
         if ident.control_type == COMBOBOX and not state.get("value"):
             state["value"] = self._selected_name(el)
         return ident, state
@@ -1706,6 +1733,7 @@ class _Uia:
             ),
             SELECT: (U.UIA_SelectionItemPatternId, U.IUIAutomationSelectionItemPattern),
             VALUE: (U.UIA_ValuePatternId, U.IUIAutomationValuePattern),
+            RANGE: (U.UIA_RangeValuePatternId, U.IUIAutomationRangeValuePattern),
         }[name]
         p = el.GetCurrentPattern(pid)
         if not p:
@@ -2555,7 +2583,25 @@ class ControlProvider(Provider):
             elif action == "collapse":
                 ui.pattern(el, EXPAND).Collapse()
             elif action == "type":
-                ui.pattern(el, VALUE).SetValue(text)
+                if ident.control_type == SLIDER and RANGE in ident.patterns:
+                    if (
+                        "type" not in found.actions
+                        or RANGE not in found.patterns
+                        or found.control_type != SLIDER
+                    ):
+                        raise Refused("The slider changed. Read its controls again.")
+                    slider = ui.pattern(el, RANGE)
+                    if slider.CurrentIsReadOnly:
+                        raise Refused("The slider is read-only.")
+                    number = slider_value(
+                        text, slider.CurrentMinimum, slider.CurrentMaximum
+                    )
+                    if guard:
+                        check()
+                    ui.cancel.check()
+                    slider.SetValue(number)
+                else:
+                    ui.pattern(el, VALUE).SetValue(text)
             elif action == "focus":
                 el.SetFocus()
         except ui.COMError as e:

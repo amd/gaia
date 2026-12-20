@@ -28,6 +28,7 @@ from gaia.computer.model import (
     Provider,
     Resource,
     Risk,
+    slider_value,
     split_address,
 )
 
@@ -530,7 +531,7 @@ class SimControls(Provider):
         return any(w["app"] == "settings" for w in self.pc.state["windows"].values())
 
     def _names(self) -> List[str]:
-        return list(NO_API) + ["dark_mode"] if self._open() else []
+        return list(NO_API) + ["dark_mode", "volume"] if self._open() else []
 
     def app_of(self, address: str) -> Optional[str]:
         return "settings"
@@ -544,12 +545,13 @@ class SimControls(Provider):
             address,
             name.replace("_", " ").title(),
             {
-                "role": "switch",
+                "role": "slider" if name == "volume" else "switch",
+                **({"minimum": 0, "maximum": 100} if name == "volume" else {}),
                 "value": self.pc.state["settings"][name],
                 "window": "Settings",
             },
             [],
-            ["toggle"],
+            ["type"] if name == "volume" else ["toggle"],
         )
 
     def find(self, kind: str, query: str) -> List[Resource]:
@@ -563,8 +565,9 @@ class SimControls(Provider):
         return PropertySpec(name) if name in self.describe(address).properties else None
 
     def action_spec(self, address: str, name: str) -> Optional[ActionSpec]:
-        self.describe(address)
-        return ActionSpec("toggle") if name == "toggle" else None
+        if name not in self.describe(address).actions:
+            return None
+        return ActionSpec(name, typing=name == "type")
 
     def get(self, address: str, name: str) -> Any:
         return self.describe(address).properties[name]
@@ -572,7 +575,13 @@ class SimControls(Provider):
     def act(self, address: str, action: str, args: Dict[str, Any]) -> Dict[str, Any]:
         name = split_address(address)[1].split("/")[-1]
         settings = self.pc.state["settings"]
-        settings[name] = "off" if settings[name] == "on" else "on"
+        if name == "volume":
+            number = slider_value(str(args.get("value", "")), 0, 100)
+            if not number.is_integer():
+                raise NotSupported("Volume needs a whole number.")
+            settings[name] = int(number)
+        else:
+            settings[name] = "off" if settings[name] == "on" else "on"
         self.pc.state["events"].append(("act", address, action))
         self.pc.write_state_file()
         return {"confirmed": True, "now": settings[name]}

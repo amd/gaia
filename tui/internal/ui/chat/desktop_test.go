@@ -59,6 +59,10 @@ func TestDesktopFlightProgress(t *testing.T) {
 }
 
 func TestDesktopPreparationDetails(t *testing.T) {
+	slider := desktopCall(json.RawMessage(`{"operation":"type","app":"app:settings","control":"Volume [012345abcdef]","value":"30"}`))
+	if slider.Derived != "Adjust volume in Settings" {
+		t.Fatalf("unexpected slider label: %s", slider.Derived)
+	}
 	for tool, payload := range map[string]string{
 		"load_skill":   `{"instructions":"private","directory":"private"}`,
 		"search_tools": `{"docs":"private"}`,
