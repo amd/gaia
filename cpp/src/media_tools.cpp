@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <ctime>
 #include <filesystem>
 #include <fstream>
@@ -16,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <regex>
 #include <sstream>
 #include <stdexcept>
@@ -213,6 +215,217 @@ std::string serverMessage(const HttpError& e) {
     return e.what();
 }
 
+// Lemonade's /audio/generations extension. Keep the recipe checks, WAV
+// validation and optional exclusive copy in sync with audio_generation_tools.py.
+json audioModels(const MediaEndpoint& ep) {
+    const json catalog = parseBoundedJson(clientFor(ep, 30).get("/models").body);
+    if (!catalog.contains("data") || !catalog["data"].is_array())
+        throw std::runtime_error("Unexpected Lemonade /models response");
+    json models = json::array();
+    for (const auto& entry : catalog["data"]) {
+        if (!entry.is_object() || !entry.value("downloaded", true) || entry.value("id", "").empty()) continue;
+        const auto labels = entry.find("labels");
+        if (labels == entry.end() || !labels->is_array() ||
+            std::find(labels->begin(), labels->end(), "audio-generation") == labels->end()) continue;
+        const std::string recipe = entry.value("recipe", "");
+        if (localOnly() && !isLocalRecipe(recipe)) continue;
+        models.push_back({{"name", entry["id"]}, {"recipe", recipe}, {"labels", *labels}});
+    }
+    return models;
+}
+
+// The HTTP reader can outlive a cancelled call. It owns the partial file
+// until the last chunk callback returns. No partial file is ever advertised.
+class AudioFile {
+public:
+    explicit AudioFile(const fs::path& path) : path_(path) {
+#ifdef _WIN32
+        file_ = _wfopen(path.c_str(), L"wbx");
+#else
+        file_ = std::fopen(path.c_str(), "wbx");
+#endif
+        if (!file_) throw std::runtime_error("Could not create a new file at " + path.u8string());
+    }
+    AudioFile(const AudioFile&) = delete;
+    AudioFile& operator=(const AudioFile&) = delete;
+    ~AudioFile() {
+        if (file_) std::fclose(file_);
+        if (!complete_) {
+            std::error_code ec;
+            fs::remove(path_, ec);
+        }
+    }
+    bool write(const char* data, size_t n) {
+        if (header_.size() < 12) header_.append(data, std::min(n, 12 - header_.size()));
+        if (std::fwrite(data, 1, n, file_) != n) {
+            failed_ = true;
+            return false;
+        }
+        size_ += n;
+        return true;
+    }
+    void finish(const fs::path& publishTo = {}) {
+        const int closed = std::fclose(file_);
+        file_ = nullptr;
+        if (closed != 0 || failed_) throw std::runtime_error("Could not write the audio file");
+        if (size_ < 44 || (header_.substr(0, 4) != "RIFF" && header_.substr(0, 4) != "RF64") ||
+            header_.substr(8) != "WAVE") throw std::runtime_error("Lemonade returned invalid WAV data");
+        if (!publishTo.empty()) {
+            // Publish a validated WAV atomically without replacing any existing
+            // file. The destructor removes our private partial name.
+            fs::create_hard_link(path_, publishTo);
+            return;
+        }
+        complete_ = true;
+    }
+
+private:
+    fs::path path_;
+    std::FILE* file_ = nullptr;
+    std::string header_;
+    size_t size_ = 0;
+    bool failed_ = false;
+    bool complete_ = false;
+};
+
+fs::path audioTarget(const MediaToolsOptions& opts, const json& args, const std::string& name) {
+    if (!args.contains("save_to") || args["save_to"].is_null()) return {};
+    const auto raw = trim(args.at("save_to").get<std::string>());
+    auto target = fs::u8path(paths::expandUser(raw));
+    if (raw.find('\0') != std::string::npos || !target.is_absolute())
+        throw std::runtime_error("save_to must be an absolute folder or a new .wav path");
+    if (lowerExt(target.u8string()) != ".wav") target /= name;
+    if (opts.checkPath) {
+        const std::string why = opts.checkPath(target.u8string());
+        if (!why.empty()) throw std::runtime_error(why);
+    }
+    if (!fs::is_directory(target.parent_path())) throw std::runtime_error("The save_to folder does not exist");
+    if (fs::exists(fs::symlink_status(target))) throw std::runtime_error("save_to already exists. Choose a new name");
+    return target;
+}
+
+json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) {
+    const auto prompt = trim(args.value("prompt", ""));
+    if (prompt.empty()) throw std::runtime_error("A nonempty prompt is required");
+    const auto model = args.value("model", music ? "ACE-Step-Music" : "ThinkSound-SFX");
+    json body = {{"model", model}, {"prompt", prompt}, {"response_format", "wav"}};
+    for (const char* key : {"lyrics", "vocal_language", "duration", "steps", "cfg", "seed"}) {
+        if (args.contains(key) && !args[key].is_null()) body[key] = args[key];
+    }
+    if (body.contains("duration") && (!body["duration"].is_number() || body["duration"] <= 0))
+        throw std::runtime_error("Duration must be positive");
+    if (body.contains("steps") && (!body["steps"].is_number_integer() || body["steps"] <= 0))
+        throw std::runtime_error("Steps must be a positive integer");
+    if (body.contains("seed") && !body["seed"].is_number_integer()) throw std::runtime_error("Seed must be an integer");
+    if (!music && (body.contains("lyrics") || body.contains("vocal_language")))
+        throw std::runtime_error("Only music accepts vocals");
+    const MediaEndpoint ep = opts.chatEndpoint();
+    const std::string blocked = localOnlyRefusal(model, ep.baseUrl, [&ep](const std::string& id) {
+        return recipesInCatalog(id, clientFor(ep, 10).get("/models?show_all=true").body);
+    });
+    if (!blocked.empty()) throw std::runtime_error(blocked);
+    const json models = audioModels(ep);
+    auto found = std::find_if(models.begin(), models.end(), [&](const json& m) { return m.at("name") == model; });
+    if (found == models.end()) throw std::runtime_error("No downloaded audio generator named " + model +
+                                                       ". Call list_audio_generation_models.");
+    const std::string recipe = found->at("recipe");
+    if (music && recipe != "acestep") throw std::runtime_error("Music requires an ACE-Step model");
+    if (!music && recipe != "thinksound" && recipe != "openmoss")
+        throw std::runtime_error("Sound effects require ThinkSound or OpenMOSS");
+    if (body.contains("cfg") && (recipe != "thinksound" || !body["cfg"].is_number()))
+        throw std::runtime_error("Only ThinkSound accepts numeric cfg");
+
+    const auto dir = gaiaConfigDirPath();
+    if (dir.empty()) throw std::runtime_error("Set GAIA_HOME to save generated audio");
+    const auto cache = dir / "cache" / "audio" / "generations";
+    const std::string kind = music ? "music" : "sfx";
+    const std::string name = kind + "_" + timestampTag() + "_" + std::to_string(std::random_device{}()) + ".wav";
+    const auto target = audioTarget(opts, args, name);
+    makePrivateDir(cache.u8string());
+    const auto path = fs::canonical(cache) / name;
+    {
+        auto hold = opts.holdModel ? opts.holdModel(model) : nullptr;
+        if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the audio model");
+        auto http = clientFor(ep, 1800);
+        http.setCancelCheck(opts.cancelled);
+        auto wav = std::make_shared<AudioFile>(cache / (name + ".part"));
+        auto reply = http.postStreaming("/audio/generations", body.dump(),
+            [wav, hold](const char* data, size_t len) {
+                (void)hold;  // Keep the model reserved until the last chunk, even on cancellation.
+                return wav->write(data, len);
+            });
+        if (detail::lowerAscii(reply.header("Content-Type")).find("json") != std::string::npos)
+            throw std::runtime_error("Lemonade returned JSON instead of WAV audio");
+        wav->finish(path);
+    }
+    json result = {{"status", "success"}, {"audio_path", path.u8string()}, {"model", model},
+                   {"type", kind}, {"format", "wav"}, {"duration_requested", body.contains("duration") ? body["duration"] : json(nullptr)}};
+    if (!target.empty()) {
+        try {
+            // Recheck after inference. Another process may have changed the folder.
+            const auto checked = audioTarget(opts, args, name);
+            std::ifstream input(path, std::ios::binary);
+            AudioFile copy(checked);
+            char buffer[32768];
+            while (input.read(buffer, sizeof(buffer)) || input.gcount()) {
+                if (!copy.write(buffer, input.gcount())) throw std::runtime_error("Failed to copy the WAV");
+            }
+            if (!input.eof() || input.bad()) throw std::runtime_error("Could not read generated audio");
+            copy.finish();
+            result["saved_to"] = checked.u8string();
+        } catch (const std::exception& e) {
+            result["copy_not_saved"] = std::string(e.what()) + ". Original saved at " + path.u8string();
+        }
+    }
+    return result;
+}
+
+void registerAudioGeneration(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts) {
+    ToolInfo list;
+    list.name = "list_audio_generation_models";
+    list.description = "List downloaded Lemonade music and sound effect models.";
+    list.policy = ToolPolicy::ALLOW;
+    list.callback = [opts](const json&) -> json {
+        try {
+            return {{"status", "success"}, {"models", audioModels(opts->chatEndpoint())}};
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", e.what()}};
+        }
+    };
+    registry.registerTool(std::move(list));
+    for (bool music : {true, false}) {
+        ToolInfo tool;
+        tool.name = music ? "generate_music" : "generate_sound_effect";
+        tool.description = music ? "Create WAV music with ACE-Step. Omit lyrics for instrumental music."
+                                 : "Create a WAV sound effect with ThinkSound or OpenMOSS.";
+        tool.parameters = {
+            {"prompt", ToolParamType::STRING, true, "Describe the sound or music."},
+            {"model", ToolParamType::STRING, false, music ? "Default ACE-Step-Music." : "Default ThinkSound-SFX."},
+            {"duration", ToolParamType::NUMBER, false, "Duration in seconds."},
+            {"steps", ToolParamType::INTEGER, false, "Generation steps."},
+            {"seed", ToolParamType::INTEGER, false, "Reproducibility seed."},
+            {"save_to", ToolParamType::STRING, false, "Optional absolute directory or new .wav path for a copy."},
+        };
+        if (music) {
+            tool.parameters.push_back({"lyrics", ToolParamType::STRING, false, "Lyrics with optional verse tags."});
+            tool.parameters.push_back({"vocal_language", ToolParamType::STRING, false, "BCP-47 language tag."});
+        } else {
+            tool.parameters.push_back({"cfg", ToolParamType::NUMBER, false, "Guidance for ThinkSound only."});
+        }
+        tool.policy = ToolPolicy::CONFIRM;
+        tool.allowAlways = false;
+        tool.needsConfirm = [](const json& args) { return args.contains("save_to") && !args["save_to"].is_null(); };
+        tool.callback = [opts, music](const json& args) -> json {
+            try {
+                return generateAudio(*opts, args, music);
+            } catch (const std::exception& e) {
+                return {{"status", "error"}, {"error", std::string("Audio generation failed: ") + e.what()}};
+            }
+        };
+        registry.registerTool(std::move(tool));
+    }
+}
+
 }  // namespace
 
 ImageSettings MediaTools::loadImageSettingsFromConfig() {
@@ -372,6 +585,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
     clearImages = {};
     auto opts = std::make_shared<MediaToolsOptions>(std::move(options));
 
+    if (opts->enableAudioGeneration) registerAudioGeneration(registry, opts);
     if (!opts->transcribeModel.empty()) {
         ToolInfo t;
         t.name = "transcribe_audio";

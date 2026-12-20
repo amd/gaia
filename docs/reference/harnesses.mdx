@@ -62,7 +62,7 @@ Close it when done. Launch options include `model_id`, `base_url`,
 `working_directory`, `allowed_paths`, `rag_documents`, `watch_directories`,
 `max_steps`, `on_confirmation` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
 select models for those tools. For example, `transcribe_model="Whisper-Base"`
-enables `transcribe_audio`. Use `max_helpers=0` to disable delegation. Pass
+enables `transcribe_audio`. Set `enable_media=False` to withhold generation and transcription tools even when a model is specified. Use `max_helpers=0` to disable delegation. Pass
 `mcp_config` only for trusted server configurations since they can start local
 programs. Unknown options raise an error.
 

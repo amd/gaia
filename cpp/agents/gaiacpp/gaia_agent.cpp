@@ -1225,6 +1225,12 @@ void GaiaAgent::registerTools() {
         MediaToolsOptions m;
         m.transcribeModel = options_.transcribeModel;
         m.enableImageTools = options_.imageTools;
+        m.enableAudioGeneration = options_.audioGeneration;
+        m.cancelled = [this] { return isCancelled(); };
+        m.holdModel = [this](const std::string& model) -> std::shared_ptr<void> {
+            if (modelGate()) return modelGate()(model, [this] { return isCancelled(); });
+            return std::make_shared<int>(0);
+        };
         m.imageModel = options_.imageModel;
         m.chatEndpoint = [this] {
             const AgentConfig c = this->config();

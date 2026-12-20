@@ -1445,7 +1445,7 @@ TEST_F(GaiacppSidecar, WithoutLaunchFlagsEveryPartStaysOnAsBefore) {
     auto v = client().Get("/version");
     ASSERT_TRUE(v && v->status == 200);
     EXPECT_EQ(json::parse(v->body)["harness_settings"],
-              (json{{"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true},
+              (json{{"memory", true}, {"web", true}, {"skills", true}, {"documents", true}, {"vision", true}, {"media", true},
                     {"max_helpers", nullptr}, {"ctx_size", 32768}}))
         << v->body;
 
@@ -1476,9 +1476,9 @@ TEST_F(GaiacppSidecar, CtxSizeSetsEveryChatsWindowAndBeatsTheEnvironment) {
 TEST_F(GaiacppSidecar, VersionReportsWhatTheLaunchFlagsSet) {
     ASSERT_NO_FATAL_FAILURE(startSidecar(
         {}, "",
-        {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--max-helpers", "0", "--ctx-size",
+        {"--no-memory", "--no-web", "--no-skills", "--no-documents", "--no-vision", "--no-media", "--max-helpers", "0", "--ctx-size",
          "32768"}));
-    const json want = {{"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false},
+    const json want = {{"memory", false}, {"web", false}, {"skills", false}, {"documents", false}, {"vision", false}, {"media", false},
                        {"max_helpers", 0}, {"ctx_size", 32768}};
     for (const char* route : {"/version", "/v1/gaia/version"}) {
         auto r = client().Get(route);

@@ -398,6 +398,35 @@ def test_sdk_scopes_native_media_and_helpers(pc):
         assert {
             "generate_image",
             "get_generation_history",
+            "generate_music",
+            "generate_sound_effect",
+            "list_audio_generation_models",
             "transcribe_audio",
             "analyze_image",
         } <= tools.keys()
+
+
+def test_sdk_media_off_also_blocks_explicit_model_overrides(pc):
+    import gaiapy
+
+    work, common = pc
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        transcribe_model="Whisper-Base",
+        image_model="SDXL-Turbo",
+        enable_media=False,
+    ) as agent:
+        tools = agent.get_tools_info()
+        assert "analyze_image" in tools
+        assert not {
+            "generate_music",
+            "generate_sound_effect",
+            "list_audio_generation_models",
+            "generate_image",
+            "list_sd_models",
+            "get_generation_history",
+            "transcribe_audio",
+        }.intersection(tools)

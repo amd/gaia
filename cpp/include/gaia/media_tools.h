@@ -3,12 +3,14 @@
 //
 // Media tools over OpenAI-compatible endpoints, which Lemonade serves:
 //   transcribe_audio  POST /audio/transcriptions (Whisper)
+//   generate_music / generate_sound_effect  POST /audio/generations (Lemonade WAV)
 //   generate_image    POST /images/generations   (Stable Diffusion / TheNoise)
 //   list_sd_models    GET  /models               (downloaded image models)
 
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <string>
 
 #include "gaia/export.h"
@@ -45,6 +47,9 @@ struct GAIA_API MediaToolsOptions {
     std::function<MediaEndpoint()> audioEndpoint;  // empty: use chatEndpoint
     /// Returns a refusal for paths the agent may not read or write ("" = ok).
     std::function<std::string(const std::string&)> checkPath;
+    bool enableAudioGeneration = false;
+    std::function<std::shared_ptr<void>(const std::string&)> holdModel;
+    std::function<bool()> cancelled;
 };
 
 class GAIA_API MediaTools {

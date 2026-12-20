@@ -422,6 +422,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
+        {"list_audio_generation_models", "audio"}, {"generate_music", "audio"}, {"generate_sound_effect", "audio"},
         {"get_generation_history", "sd"}, {"transcribe_audio", "audio"},
         {"take_screenshot", "screenshot"}, {"list_skills", "skills"}, {"load_skill", "skills"},
         {"list_automations", "automations"}, {"create_automation", "automations"}, {"edit_automation", "automations"},
@@ -974,6 +975,12 @@ private:
         o.documents = !opts_.noDocuments;
         o.documentsOff = opts_.noDocuments;
         o.vision = !opts_.noVision;
+        o.audioGeneration = !opts_.noMedia;
+        o.imageTools = !opts_.noMedia;
+        if (!opts_.noMedia) {
+            o.imageModel = opts_.imageModel;
+            o.transcribeModel = opts_.transcribeModel;
+        }
         o.visionOff = opts_.noVision;
         o.fullAccess = s.fullAccess;
         o.internetOff = s.internetOff;
@@ -1693,6 +1700,8 @@ private:
         if (action == "web_fetch") return "Reading web page";
         if (action == "web_search") return "Searching the web";
         if (action == "take_screenshot") return "Taking screenshot";
+        if (action == "generate_music") return "Generating music";
+        if (action == "generate_sound_effect") return "Generating sound effect";
         if (action == "generate_image") return "Generating image";
         if (action == kPathAccessPrompt) return "Accessing a folder or file";
         std::string label = action;
@@ -1772,6 +1781,7 @@ private:
                 {"skills", !opts_.noSkills},
                 {"documents", !opts_.noDocuments},
                 {"vision", !opts_.noVision},
+                {"media", !opts_.noMedia},
                 {"max_helpers", opts_.maxHelpers >= 0 ? json(opts_.maxHelpers) : json(nullptr)},
                 {"ctx_size", opts_.ctxSize > 0 ? opts_.ctxSize : kDefaultContextSize}};
     }

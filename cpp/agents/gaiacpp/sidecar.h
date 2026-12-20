@@ -27,6 +27,8 @@ struct SidecarOptions {
     bool noSkills = false;
     bool noLearnedSkills = false;  // skills run as written, without corrections saved in memory
     bool noDocuments = false;  // no document or code search, and no embedding model
+    bool noMedia = false;
+    std::string transcribeModel, imageModel;
     bool noVision = false;     // no analyze_image; a turn that attaches an image is refused
     int ctxSize = 0;  // context window; 0 = 32768
     // The settings file's role, for every chat: a /query adds to disallowedTools, never removes.

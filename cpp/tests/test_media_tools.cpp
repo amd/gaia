@@ -6,6 +6,7 @@
 #include <gaia/media_tools.h>
 #include <gaia/tool_registry.h>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -74,6 +75,9 @@ TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
     EXPECT_FALSE(reg.hasTool("transcribe_audio"));
     EXPECT_FALSE(reg.hasTool("generate_image"));
     EXPECT_FALSE(reg.hasTool("get_generation_history"));
+    EXPECT_FALSE(reg.hasTool("generate_music"));
+    EXPECT_FALSE(reg.hasTool("generate_sound_effect"));
+    EXPECT_FALSE(reg.hasTool("list_audio_generation_models"));
 }
 
 TEST(MediaToolsTest, TranscribeUploadsTheFileAsMultipart) {
@@ -289,6 +293,144 @@ struct ImageMockServer {
     }
     std::string url() const { return "http://127.0.0.1:" + std::to_string(port) + "/api/v1"; }
 };
+
+}  // namespace
+
+namespace {
+
+class AudioGenerationTest : public ::testing::Test {
+protected:
+    Dir home;
+    ScopedEnvVar root{"GAIA_HOME", home.path.u8string()};
+    ScopedEnvVar config{"GAIA_CONFIG_DIR", ""};
+    ScopedEnvVar configFile{"GAIA_CONFIG_FILE", ""};
+    httplib::Server server;
+    std::thread worker;
+    ToolRegistry tools;
+    std::string wav = std::string("RIFF") + std::string(4, '\0') + "WAVE" + std::string(40, '\0');
+    std::string contentType = "audio/wav";
+    json sent;
+    std::string auth;
+    bool cancel = false;
+    std::atomic<int> requests{0};
+    fs::path competing;
+    std::shared_ptr<int> slot = std::make_shared<int>(0);
+
+    void SetUp() override {
+        server.Get("/api/v1/models", [](const httplib::Request&, httplib::Response& res) {
+            res.set_content(R"({"data":[
+                {"id":"ACE-Step-Music","recipe":"acestep","labels":["audio-generation"]},
+                {"id":"ThinkSound-SFX","recipe":"thinksound","labels":["audio-generation"]},
+                {"id":"other","recipe":"openmoss","labels":["audio-generation"]},
+                {"id":"missing","recipe":"acestep","labels":["audio-generation"],"downloaded":false},
+                {"id":"text","recipe":"llamacpp","labels":["llm"]}]})", "application/json");
+        });
+        server.Post("/api/v1/audio/generations", [this](const httplib::Request& req, httplib::Response& res) {
+            ++requests;
+            sent = json::parse(req.body);
+            auth = req.get_header_value("Authorization");
+            EXPECT_GT(slot.use_count(), 1);
+            for (const auto& entry : fs::directory_iterator(home.path / "cache" / "audio" / "generations")) {
+                if (entry.path().extension() == ".wav") EXPECT_GT(entry.file_size(), 0u);
+            }
+            if (!competing.empty()) std::ofstream(competing) << "other";
+            res.set_content(wav, contentType);
+        });
+        const int port = server.bind_to_any_port("127.0.0.1");
+        ASSERT_GT(port, 0);
+        worker = std::thread([this] { server.listen_after_bind(); });
+        server.wait_until_ready();
+        MediaToolsOptions opts;
+        opts.enableAudioGeneration = true;
+        opts.chatEndpoint = [port] { return MediaEndpoint{"http://127.0.0.1:" + std::to_string(port) + "/api/v1", "key"}; };
+        opts.checkPath = [this](const std::string& p) {
+            return fs::u8path(p).parent_path() == home.path ? "" : "Outside allowed folders";
+        };
+        opts.holdModel = [this](const std::string&) { return cancel ? nullptr : slot; };
+        MediaTools::registerAll(tools, opts);
+    }
+
+    void TearDown() override {
+        server.stop();
+        if (worker.joinable()) worker.join();
+    }
+
+    void approve() {
+        tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    }
+};
+
+TEST_F(AudioGenerationTest, FiltersModelsAndGeneratesMusicWithoutDownloading) {
+    auto list = tools.executeTool("list_audio_generation_models", json::object());
+    ASSERT_EQ(list.at("models").size(), 3u);
+    const auto result = tools.executeTool("generate_music",
+        {{"prompt", "strings"}, {"duration", 4.5}, {"steps", 5}, {"lyrics", "hello"}, {"vocal_language", "en"}});
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(sent.at("model"), "ACE-Step-Music");
+    EXPECT_EQ(sent.at("lyrics"), "hello");
+    EXPECT_EQ(sent.at("vocal_language"), "en");
+    EXPECT_EQ(sent.at("duration"), 4.5);
+    EXPECT_EQ(sent.at("response_format"), "wav");
+    EXPECT_EQ(auth, "Bearer key");
+    EXPECT_EQ(slot.use_count(), 1);
+    const auto path = fs::u8path(result.at("audio_path").get<std::string>());
+    EXPECT_EQ(path.parent_path(), fs::canonical(home.path / "cache" / "audio" / "generations"));
+    EXPECT_EQ(fs::file_size(path), wav.size());
+}
+
+TEST_F(AudioGenerationTest, RefusesUnsupportedRecipesArgumentsAndCancelledCallsBeforeGeneration) {
+    for (const auto& args : {json{{"model", "missing"}}, json{{"model", "other"}}, json{{"duration", -1}},
+                             json{{"cfg", 1}}, json{{"steps", 0}}}) {
+        auto a = args;
+        a["prompt"] = "music";
+        EXPECT_EQ(tools.executeTool("generate_music", a)["status"], "error");
+    }
+    EXPECT_EQ(tools.executeTool("generate_sound_effect", {{"model", "other"}, {"cfg", 2}, {"prompt", "thud"}})["status"], "error");
+    cancel = true;
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "stop"}})["status"], "error");
+    EXPECT_EQ(requests.load(), 0);
+}
+
+TEST_F(AudioGenerationTest, ConfinesAndExclusivelyCreatesApprovedCopies) {
+    const auto path = home.path / "note.wav";
+    const json args = {{"prompt", "rain"}, {"save_to", path.u8string()}, {"cfg", 2.1}, {"seed", 5}};
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(tools.executeTool("generate_sound_effect", args)["status"], "denied");
+    EXPECT_EQ(requests.load(), 0);
+    approve();
+    EXPECT_TRUE(tools.executeTool("generate_sound_effect", args).value("already_declined", false));
+    tools.forgetDeclinedCalls();  // new conversation
+    for (const std::string& bad : {std::string("relative.wav"), (home.path.parent_path() / "outside.wav").u8string()}) {
+        EXPECT_EQ(tools.executeTool("generate_sound_effect", {{"prompt", "rain"}, {"save_to", bad}})["status"], "error");
+    }
+    EXPECT_EQ(requests.load(), 0);
+    const auto result = tools.executeTool("generate_sound_effect", args);
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(result.at("saved_to"), path.u8string());
+    EXPECT_EQ(sent.at("model"), "ThinkSound-SFX");
+    EXPECT_EQ(sent.at("cfg"), 2.1);
+    EXPECT_EQ(sent.at("seed"), 5);
+    EXPECT_FALSE(sent.contains("save_to"));
+    EXPECT_EQ(fs::file_size(path), wav.size());
+    EXPECT_EQ(tools.executeTool("generate_sound_effect", args)["status"], "error");
+    EXPECT_EQ(requests.load(), 1);
+    competing = home.path / "race.wav";
+    auto raced = tools.executeTool("generate_music", {{"prompt", "harp"}, {"save_to", competing.u8string()}});
+    EXPECT_TRUE(raced.contains("copy_not_saved")) << raced;
+    EXPECT_TRUE(fs::is_regular_file(fs::u8path(raced.at("audio_path").get<std::string>())));
+    EXPECT_EQ(fs::file_size(competing), 5u);
+}
+
+TEST_F(AudioGenerationTest, RejectsBrokenResponsesAndCleansTheCache) {
+    contentType = "application/json";
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
+    contentType = "audio/wav";
+    wav.resize(18);
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
+    wav.assign(50, 'x');
+    EXPECT_EQ(tools.executeTool("generate_music", {{"prompt", "test"}})["status"], "error");
+    EXPECT_TRUE(fs::is_empty(home.path / "cache" / "audio" / "generations"));
+}
 
 }  // namespace
 

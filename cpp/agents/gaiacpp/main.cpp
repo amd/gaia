@@ -180,6 +180,7 @@ struct Cli {
     bool noMemory = false;
     bool noDocuments = false;
     bool noVision = false;
+    bool noMedia = false;
     bool noFullModelServer = false;
     bool screenshots = false;
     bool fullAccess = false;
@@ -321,6 +322,7 @@ void printUsage() {
         "  --no-memory               Don't remember or recall facts across sessions\n"
         "  --no-documents            No document search: leave out index_document, query_documents\n"
         "                            and code search, and never load the embedding model\n"
+        "  --no-media                Disable image generation, audio generation and transcription\n"
         "  --no-vision               No image reading: leave out analyze_image and refuse image\n"
         "                            attachments (for a text-only chat model)\n"
         "  --no-full-model-server    Load the chat model with one slot instead of three, which\n"
@@ -641,6 +643,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--learning") cli.learning = true;
         else if (a == "--no-memory") cli.noMemory = true;
         else if (a == "--no-documents") cli.noDocuments = true;
+        else if (a == "--no-media") cli.noMedia = true;
         else if (a == "--no-vision") cli.noVision = true;
         else if (a == "--no-full-model-server") cli.noFullModelServer = true;
         else if (a == "--screenshots") cli.screenshots = true;
@@ -1416,9 +1419,11 @@ std::string readAll(std::istream& in) {
 gaia::GaiaAgent::Options agentOptions(const Cli& cli, const Settings& settings) {
     gaia::GaiaAgent::Options o;
     o.embeddingModel = settings.embeddingModel;
-    o.transcribeModel = settings.transcribeModel;
+    o.imageTools = !cli.noMedia;
+    o.audioGeneration = !cli.noMedia;
+    if (!cli.noMedia) o.transcribeModel = settings.transcribeModel;
     o.audioBaseUrl = settings.audioBaseUrl;
-    o.imageModel = settings.imageModel;
+    if (!cli.noMedia) o.imageModel = settings.imageModel;
     o.visionModel = cli.visionModel;
     o.webTools = !cli.noWeb && !cli.bareWeb;
     o.webOff = cli.noWeb;
@@ -2395,6 +2400,11 @@ int main(int argc, char** argv) {
             }
             so.noDocuments = cli.noDocuments;
             so.noVision = cli.noVision;
+            so.noMedia = cli.noMedia;
+            if (!cli.noMedia) {
+                so.transcribeModel = cli.transcribeModel;
+                so.imageModel = cli.imageModel;
+            }
             so.ctxSize = cli.ctxSize > 0 ? cli.ctxSize : contextSizeFromEnv();
             applyRole(so, cli);
             if (const std::string& ms = startupEnv()[gaia::Setting::ConfirmTimeoutMs]; !ms.empty()) {

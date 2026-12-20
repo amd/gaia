@@ -108,7 +108,8 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
 | `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
-| `--image-model ID` | All | Adds `generate_image` with this model, such as `SDXL-Turbo` |
+| `--no-media` | All | Disable image and audio generation, model listings, image history and transcription. Image reading is controlled separately by `--no-vision`. |
+| `--image-model ID` | All | Configures `generate_image` with this model, such as `SDXL-Turbo` |
 | `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it) |
 
 ### Folders and approvals
@@ -354,7 +355,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 
 | Group | Tool | Policy | When it's there |
 |---|---|---|---|
-| Files | `file_read`, `file_search` | Free | Always |
+| Files | `file_read`, `file_search`, `list_files` | Free | Always |
 | Files | `file_write`, `file_edit` | Ask | Always |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |
@@ -371,8 +372,11 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Skills | `list_skills`, `load_skill` | Free | When a skill is installed; not with `--no-skills`, `--bare` |
 | Images | `analyze_image` | Free | Not with `--no-vision`, `--bare` |
 | Images | `take_screenshot` | Ask | Only with `--screenshots` |
-| Images | `generate_image` | Ask | Only with `--image-model` |
-| Audio | `transcribe_audio` | Free | Only with `--transcribe-model` |
+| Images | `list_sd_models`, `get_generation_history` | Free | Full tier without `--no-media` |
+| Images | `generate_image` | Ask | Full tier without `--no-media` |
+| Audio | `list_audio_generation_models` | Free | Full tier without `--no-media` |
+| Audio | `generate_music`, `generate_sound_effect` | Ask for a copy outside the cache | Full tier without `--no-media`. Uses downloaded ACE-Step, ThinkSound or OpenMOSS models and returns a WAV. |
+| Audio | `transcribe_audio` | Free | With `--transcribe-model` unless `--no-media` is set |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |
 | Command-line tools | `install_cli` | Ask, never "always", refused with nobody to ask | Always |

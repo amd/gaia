@@ -206,14 +206,14 @@ func TestFeaturesUnhostedSavesForNextLaunch(t *testing.T) {
 	}
 }
 
-// On gaiacpp, the Python-only parts say so and the embedder is not offered as a saving.
-func TestFeaturesOnTheNativeAgentMarksPythonOnlyParts(t *testing.T) {
+// Media creation is now native. Only document search uses the embedder.
+func TestFeaturesOnTheNativeAgentIncludesMedia(t *testing.T) {
 	featuresConfig(t, "")
 	m := nativeChat(t).WithAgentPrograms()
 	m.setupChecking = false
 	_, out, _ := runFeatures(t, m, "/features")
-	if !strings.Contains(out, "Not used by the Fast and light agent") {
-		t.Errorf("no Python-only part is marked:\n%s", out)
+	if strings.Contains(out, "Not used by the Fast and light agent") || !strings.Contains(out, "Create pictures") {
+		t.Errorf("expected native media controls:\n%s", out)
 	}
 	// On gaiacpp only document search loads the search model, so memory offers no such saving.
 	if strings.Contains(out, "embedder") || strings.Contains(out, "Memory uses that model too") {

@@ -40,6 +40,7 @@ class GaiaAgentConfig:
     history_file: Optional[PathLike] = None
     enable_memory: bool = True
     enable_web: bool = True
+    enable_media: bool = True
     enable_skills: bool = True
     debug: bool = False
     binary: Optional[PathLike] = None
@@ -70,6 +71,7 @@ class GaiaAgentConfig:
         for flag, enabled in (
             ("--no-memory", not self.enable_memory),
             ("--no-web", not self.enable_web),
+            ("--no-media", not self.enable_media),
             ("--no-skills", not self.enable_skills),
             ("--dev", self.debug),
         ):
