@@ -261,6 +261,6 @@ class TestToolDecorator:
             f"@tool(...) got unexpected keyword argument '{unexpected}' for tool "
             "'demo_tool'. Accepted: atomic, display_label, draft_argument, "
             "draft_target, timeout, timeout_arg, preflight, dedup_key, model_view, "
-            "registry, override."
+            "max_calls_per_turn, terminal, registry, override."
         )
         assert "demo_tool" not in _TOOL_REGISTRY

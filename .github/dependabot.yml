@@ -66,6 +66,7 @@ updates:
       - "/.claude/skills/oss-dashboard/template"
       - "/workers/website-router"
       - "/src/vscode/gaia"
+      - "/sdk/typescript"
       - "/src/gaia/apps/mobile"
     schedule:
       interval: "weekly"

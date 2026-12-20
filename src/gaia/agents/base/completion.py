@@ -416,6 +416,10 @@ _CODE_NAME = re.compile(r"^[_-]|[()=<>]|::")
 #: reads as a path only because of the slash.
 _DATE_OR_FRACTION = re.compile(r"\d{1,4}(?:/\d{1,4}){1,2}")
 
+#: A date or a fraction written with slashes (10/15, 1/2, 10/15/2026), which
+#: reads as a path only because of the slash.
+_DATE_OR_FRACTION = re.compile(r"\d{1,4}(?:/\d{1,4}){1,2}")
+
 
 def _bare_name(value: str) -> bool:
     """A single name with no extension and no folder part: `notes`, `c04033ed`."""

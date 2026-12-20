@@ -741,7 +741,7 @@ std::string Agent::composeSystemPromptFor(const AgentConfig& cfg) const {
     // a `tools` array the descriptions are already in it, so the list is names only.
     std::string toolsDesc;
     if (!willSendTools) toolsDesc = tools_.formatForPrompt();
-    else if (!cfg.compactFeatures()) toolsDesc = tools_.formatForPrompt(false);
+    else if (!cfg.compactFeatures() && cfg.proseToolList) toolsDesc = tools_.formatForPrompt(false);
     if (!toolsDesc.empty()) {
         oss << "==== AVAILABLE TOOLS ====\n" << toolsDesc << "\n";
     }
@@ -1040,6 +1040,10 @@ void Agent::reportContext(const UsageStats& call, const std::vector<Message>& me
 Agent::LlmResult Agent::callLlm(const std::vector<Message>& messages, const std::string& sysPrompt,
                                 const AgentConfig& cfg, bool allowTools,
                                 std::optional<bool> thinkingOverride) {
+    if (beforeModelRequest_) {
+        beforeModelRequest_();
+        if (cancelRequested()) throw std::runtime_error("Cancelled before the model request");
+    }
     lastReasoning_.clear();
     lastReasoningField_.clear();
     // Two agents on the NPU at once each run several times slower than in turn, and taking

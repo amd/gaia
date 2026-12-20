@@ -638,6 +638,9 @@ struct AgentConfig {
     /// for a tool-free closing answer when it runs out.
     bool stepBudgetNotices = true;
 
+    /// False leaves the prose tool list out of the system prompt when the request
+    /// carries a `tools` array, so the prompt goes out exactly as the agent wrote it.
+    bool proseToolList = true;
     /// Run budget for one processQuery() turn; 0 = no limit. Tokens are input plus output,
     /// summed over the turn's model calls (helpers' calls included), checked before each
     /// model call; the reply that crosses the budget still has its tool calls run. Seconds

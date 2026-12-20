@@ -58,6 +58,7 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/chaos_gaiacpp_hosts.py'
       # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
       - 'cpp/src/**'
       - 'cpp/include/**'
@@ -169,6 +170,7 @@ on:
       - 'cpp/include/gaia/mcp_registry.h'
       - 'cpp/tests/fixtures/thinking_probes.json'
       - 'cpp/tests/chaos/chaos_gaiacpp.py'
+      - 'cpp/tests/chaos/chaos_gaiacpp_hosts.py'
       # test_gen_cpp_doc_tables.py scans the shipped C++ and checks the docs it generates.
       - 'cpp/src/**'
       - 'cpp/include/**'

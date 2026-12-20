@@ -140,13 +140,15 @@ def test_a_large_but_valid_offset_is_just_an_empty_page(client):
 FORWARD_BODY = {"client_id": "id", "refresh_token": "token", "grant_agents": []}
 
 
-@pytest.mark.parametrize("provider", ["nonexistent-id", "a" * 5000])
+@pytest.mark.parametrize("provider", ["nonexistent-id", "a" * 5000, "%00", "a%00b"])
 def test_an_unknown_provider_is_refused_before_the_keyring(client, provider):
     with patch("keyring.get_password") as read, patch("keyring.set_password") as write:
         posted = client.post(f"/v1/connections/{provider}", json=FORWARD_BODY)
         revoked = client.delete(f"/v1/connections/{provider}")
+        looked_up = client.get(f"/v1/connections/{provider}")
     assert posted.status_code == 404
     assert revoked.status_code == 404
+    assert looked_up.status_code == 404
     assert "Unknown OAuth provider" in posted.json()["detail"]
     read.assert_not_called()
     write.assert_not_called()
