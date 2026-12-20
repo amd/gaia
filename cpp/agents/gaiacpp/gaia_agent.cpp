@@ -920,6 +920,7 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(std::move(list));
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
+    toolRegistry().registerTool(sleepTool([this] { return isCancelled(); }));
     workspace_ = ws;
     installEgressGate(ws ? std::make_shared<const Workspace>(ws->roots()) : nullptr);
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());

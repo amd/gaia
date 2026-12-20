@@ -103,6 +103,20 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "pause for a fraction of a second",
+        "tool_calls": [
+            {"name": "sleep", "arguments": {"seconds": 0.05, "reason": "allow retry"}}
+        ],
+        "then": "Wait checked.",
+        "echo_results": True,
+    },
+    {
+        "when": "pause until I cancel",
+        "tool_calls": [{"name": "sleep", "arguments": {"seconds": 300}}],
+        "then": "Wait checked.",
+        "echo_results": True,
+    },
+    {
         "when": "ask for my report color",
         "tool_calls": [
             {
@@ -823,6 +837,25 @@ def test_native_index_respects_folder_depth(pc):
         turn = agent.ask("index only direct reports", timeout=60)
     assert "current.txt" in turn.answer, turn.answer
     assert "previous.txt" not in turn.answer
+
+
+def test_native_sleep_supports_fractional_delays_and_stop(pc):
+    _, common = pc
+    with Session(**common) as agent:
+        started = time.monotonic()
+        turn = agent.ask("pause for a fraction of a second", timeout=30)
+        assert time.monotonic() - started >= 0.05
+        assert (
+            "slept_seconds" in turn.answer and "allow retry" in turn.answer
+        ), turn.answer
+    with Session(**common) as agent:
+        stopped = False
+        for event in agent.stream("pause until I cancel", timeout=15):
+            if event["type"] == "tool_call" and event["tool"] == "sleep":
+                agent.cancel()
+                stopped = True
+        assert stopped
+        assert "sleep" in agent.get_tools_info()
 
 
 def test_native_question_requires_opt_in_and_accepts_free_text(pc):

@@ -370,6 +370,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "file_edit") return "Editing " + argOf(args, "path");
     if (tool == "file_search") return "Searching files";
     if (tool == "bash_execute") return "Running " + clip(argOf(args, "command"), 120);
+    if (tool == "sleep") return "Waiting";
     if (tool == "wait_for_condition") return "Waiting until " + clip(argOf(args, "command"), 120) + " succeeds";
     if (tool == "get_shell_state") return "Checking the shell session";
     if (tool == "reset_shell_session") return "Resetting the shell session";

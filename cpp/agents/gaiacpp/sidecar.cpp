@@ -1863,6 +1863,7 @@ private:
         if (action == "file_write") return "Writing file";
         if (action == "file_edit") return "Editing file";
         if (action == "bash_execute") return "Running a shell command";
+        if (action == "sleep") return "Waiting";
         if (action == "wait_for_condition") return "Waiting for a condition";
         if (action == "download_file") return "Downloading file";
         if (action == "web_fetch") return "Reading web page";

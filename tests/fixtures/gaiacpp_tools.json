@@ -107,6 +107,7 @@
     "share_engineering_context",
     "sign_in_cli",
     "skill_status",
+    "sleep",
     "start_gaia_fix",
     "take_screenshot",
     "text_to_speech",

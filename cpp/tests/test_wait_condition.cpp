@@ -68,6 +68,33 @@ AgentConfig cfgFor(const bench::MockLlmServer& mock) {
 
 }  // namespace
 
+TEST(SleepToolTest, RejectsOutOfRangeDelaysAndMissingStopChannel) {
+    const auto timer = sleepTool([] { return false; });
+    EXPECT_EQ(timer.policy, ToolPolicy::ALLOW);
+    for (double seconds : {-1.0, 0.0, 300.001}) {
+        EXPECT_EQ(timer.callback({{"seconds", seconds}}).at("executed"), false);
+    }
+    EXPECT_EQ(sleepTool({}).callback({{"seconds", 1}}).at("status"), "error");
+}
+
+TEST(SleepToolTest, WaitsForFractionalSecondsAndReportsTheReason) {
+    const auto start = std::chrono::steady_clock::now();
+    const auto result = sleepTool([] { return false; }).callback({{"seconds", 0.02}, {"reason", "retry"}});
+    EXPECT_GE(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(20));
+    EXPECT_EQ(result.at("status"), "success");
+    EXPECT_EQ(result.at("reason"), "retry");
+    EXPECT_FALSE(result.at("finished_at").get<std::string>().empty());
+}
+
+TEST(SleepToolTest, StopInterruptsTheLongestDelayWithoutShellAccess) {
+    int polls = 0;
+    const auto timer = sleepTool([&] { return ++polls >= 2; });
+    const auto result = timer.callback({{"seconds", 300}});
+    EXPECT_EQ(result.at("status"), "cancelled");
+    EXPECT_EQ(result.at("requested_seconds"), 300);
+    EXPECT_EQ(polls, 2);
+}
+
 TEST(WaitForConditionTest, ReturnsAtOnceWhenTheConditionAlreadyHolds) {
     int calls = 0;
     ToolInfo wait = waitForConditionTool(fakeShell({exited(0)}, &calls), [] { return false; });
