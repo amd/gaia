@@ -22,11 +22,12 @@
     min-width: 0;
 }
 
-/* Name and size on one line; the size never pushes the name out. */
+/* Name, tags and size on one line; when they don't fit, the tags wrap under the name rather than cut it. */
 .popover-item-body.is-inline {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
 }
 
 .popover-item-body.is-inline .mc-chip {
@@ -347,3 +348,75 @@
 .run-mode-chip-wrap { display: inline-flex; align-items: center; gap: 2px; }
 /* The customize button is a chip with only an icon. */
 .composer-chip.run-mode-customize { padding-inline: 6px; }
+
+.run-mode-search-wrap {
+    position: sticky;
+    inset-block-start: -4px;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    padding-block: 4px 6px;
+    padding-inline: 4px;
+    margin-block: -4px 2px;
+    margin-inline: -4px;
+    background: var(--bg-card);
+    border-block-end: 1px solid var(--border-light);
+}
+
+.run-mode-search-icon {
+    position: absolute;
+    inset-inline-start: 12px;
+    color: var(--text-muted);
+    pointer-events: none;
+}
+
+.run-mode-search {
+    width: 100%;
+    height: 28px;
+    padding-block: 0;
+    padding-inline: 28px 8px;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-sm);
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font-size: var(--fs-label);
+    outline: none;
+}
+
+.run-mode-search:focus {
+    border-color: var(--accent);
+}
+
+.run-mode-search::placeholder {
+    color: var(--text-muted);
+}
+
+.popover-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.popover-heading-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 22px;
+    block-size: 22px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.popover-heading-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.popover-heading-action:disabled {
+    opacity: 0.5;
+    cursor: default;
+}

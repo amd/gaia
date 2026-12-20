@@ -8,7 +8,7 @@ import unicodedata
 import pytest
 from fastapi.testclient import TestClient
 
-pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
+pytest.importorskip("pypdf", reason="needs the [rag] extra")
 
 import gaia.ui.server as server  # noqa: E402
 from gaia.ui.server import create_app  # noqa: E402

@@ -33,15 +33,6 @@ from gaia.tool_cancellation import ToolCancelled, raise_if_cancelled
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
-    """Save/restore the global tool registry around each test."""
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.fixture(autouse=True)
 def _clear_timeout_env(monkeypatch):
     """Default to an unset GAIA_AGENT_TOOL_TIMEOUT for deterministic tests."""
     monkeypatch.delenv("GAIA_AGENT_TOOL_TIMEOUT", raising=False)
@@ -168,7 +159,7 @@ class TestPerToolOverride:
     def test_long_running_tools_opt_out_of_global_cap(self):
         """Heavy index/summarize tools keep generous timeouts, not the 180s cap.
 
-        These write to shared FAISS/DB state and can legitimately run minutes;
+        These write to shared vector-index/DB state and can legitimately run minutes;
         the default cap would abandon a valid operation mid-write.
         """
         from gaia.agents.tools.code_index_tools import CodeIndexToolsMixin

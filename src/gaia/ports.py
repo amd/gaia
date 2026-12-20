@@ -27,9 +27,14 @@ import sys
 from typing import List, Tuple
 
 from gaia.logger import get_logger
+from gaia.utils.process_tree import taskkill_exe
 
 #: The Agent UI backend's default port. Light to import, so the CLI can read it.
 AGENT_UI_PORT = 4200
+#: ``gaia api``'s default port (the OpenAI-compatible API server).
+API_SERVER_PORT = 8080
+#: The SDK ``AgentMCPServer``'s default; equals API_SERVER_PORT, so both can't run on defaults.
+AGENT_MCP_SERVER_PORT = 8080
 
 log = get_logger(__name__)
 
@@ -230,7 +235,7 @@ def terminate_pid(pid: int) -> None:
     """Terminate ``pid`` with the platform's forceful kill."""
     if sys.platform.startswith("win"):
         subprocess.run(
-            ["taskkill", "/PID", str(pid), "/F"], shell=False, check=True, timeout=5
+            [taskkill_exe(), "/PID", str(pid), "/F"], shell=False, check=True, timeout=5
         )
     else:
         subprocess.run(["kill", "-9", str(pid)], shell=False, check=True, timeout=5)

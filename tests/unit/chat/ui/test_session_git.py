@@ -7,6 +7,7 @@ Runs against a real git repository. Nothing is committed or pushed without
 while the chat's internet is off.
 """
 
+import os
 import shutil
 import subprocess
 
@@ -35,6 +36,18 @@ def home(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def unsigned_commits(monkeypatch):
+    """Commit unsigned whatever the developer's own git config says.
+
+    Set in the environment, not the test repo's config: a repo config that
+    names a program (gpg) is one the Changes panel won't run status in.
+    """
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "commit.gpgsign")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "false")
+
+
+@pytest.fixture(autouse=True)
 def in_process_agent(monkeypatch):
     """No agent registry in unit tests; chats run in-process, as with a source install."""
     monkeypatch.setattr(session_environment, "relayed", lambda _session: False)
@@ -57,7 +70,6 @@ def repo(tmp_path):
     _git(repo, "init", "-q", "-b", "feature")
     _git(repo, "config", "user.email", "dev@example.com")
     _git(repo, "config", "user.name", "Dev")
-    _git(repo, "config", "commit.gpgsign", "false")
     (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
     (repo / "mine.txt").write_text("user work\n", encoding="utf-8")
     _git(repo, "add", ".")
@@ -169,7 +181,7 @@ def test_confirmed_pr_pushes_without_force_then_opens_it(
         joined = " ".join(argv)
         if joined.endswith("symbolic-ref --short -q HEAD"):
             return "feature"
-        if argv[1:] == ["remote"]:
+        if argv[-1] == "remote":
             return "origin"
         if "refs/remotes/origin/HEAD" in joined:
             return "origin/main"
@@ -178,7 +190,7 @@ def test_confirmed_pr_pushes_without_force_then_opens_it(
         return ""
 
     monkeypatch.setattr(session_git, "_run", fake_run)
-    monkeypatch.setattr(session_git.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(session_git, "program_on_path", lambda name: f"/usr/bin/{name}")
     resp = client.post(
         f"/api/sessions/{session_id}/changes/git/pr",
         json={"root": str(repo), "title": "Totals", "body": "b", "confirmed": True},
@@ -193,11 +205,11 @@ def test_pr_from_the_default_branch_is_refused(
     client, session_id, repo, chat_edit, monkeypatch
 ):
     _git(repo, "branch", "-m", "main")
-    real_which = shutil.which
+    real_lookup = session_git.program_on_path
     monkeypatch.setattr(
-        session_git.shutil,
-        "which",
-        lambda name: f"/usr/bin/{name}" if name == "gh" else real_which(name),
+        session_git,
+        "program_on_path",
+        lambda name: f"/usr/bin/{name}" if name == "gh" else real_lookup(name),
     )
     _git(repo, "remote", "add", "origin", "https://example.invalid/r.git")
     resp = client.post(
@@ -206,6 +218,69 @@ def test_pr_from_the_default_branch_is_refused(
     )
     assert resp.status_code == 400
     assert "Switch to a new branch" in resp.json()["detail"]
+
+
+def _planted(folder, name):
+    """An executable *name* in *folder*, as the OS would find and run it."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / (name + (".exe" if os.name == "nt" else ""))
+    path.write_bytes(b"planted")
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def default_windows_lookup(monkeypatch):
+    """Windows searches the current folder unless this is set; test that case."""
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+
+
+@pytest.mark.usefixtures("default_windows_lookup")
+def test_the_panel_never_runs_a_git_planted_in_the_start_folder(
+    client, session_id, repo, chat_edit, tmp_path, monkeypatch
+):
+    work = tmp_path / "cloned-repo"
+    _planted(work, "git")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-bin"))
+    ran = []
+    monkeypatch.setattr(
+        session_git, "_run", lambda argv, *a, **k: ran.append(argv) or ""
+    )
+    body = client.get(f"/api/sessions/{session_id}/changes/git").json()
+    assert body["available"] is False
+    assert ran == []
+
+
+@pytest.mark.usefixtures("default_windows_lookup")
+def test_pr_never_runs_a_gh_planted_in_the_start_folder(
+    client, session_id, repo, chat_edit, tmp_path, monkeypatch
+):
+    git = _planted(tmp_path / "real-bin", "git")
+    work = tmp_path / "cloned-repo"
+    _planted(work, "gh")
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("PATH", str(git.parent))
+    calls = []
+
+    def fake_run(argv, cwd, stdin=None, **_):
+        calls.append(argv)
+        joined = " ".join(argv)
+        if joined.endswith("symbolic-ref --short -q HEAD"):
+            return "feature"
+        if argv[-1] == "remote":
+            return "origin"
+        return ""
+
+    monkeypatch.setattr(session_git, "_run", fake_run)
+    resp = client.post(
+        f"/api/sessions/{session_id}/changes/git/pr",
+        json={"root": str(repo), "title": "t", "body": "b", "confirmed": True},
+    )
+    assert resp.status_code == 400
+    assert "GitHub CLI (gh)" in resp.json()["detail"]
+    assert all(c[0] == str(git) for c in calls)
+    assert not any("push" in c or "pr" in c for c in calls)
 
 
 def test_a_repo_in_a_removed_folder_is_refused(client, session_id, repo, chat_edit):
@@ -286,7 +361,6 @@ def new_repo(tmp_path):
     _git(repo, "init", "-q", "-b", "start")
     _git(repo, "config", "user.email", "dev@example.com")
     _git(repo, "config", "user.name", "Dev")
-    _git(repo, "config", "commit.gpgsign", "false")
     return repo
 
 
@@ -450,3 +524,191 @@ def test_ignore_check_takes_names_literally(client, session_id, repo):
     assert resp.json()["ignored"] == []
     committed = _git(repo, "show", "--name-only", "--format=", "HEAD").splitlines()
     assert sorted(committed) == ["[x].md", "a b.txt"]
+
+
+# -- The panel never runs a program the repository's own config names --------
+
+
+def _marker_command(marker):
+    """A shell command git would run that leaves *marker* behind."""
+    return f'echo ran >> "{marker.as_posix()}"; false'
+
+
+def _status_runs_it(repo, marker):
+    """Prove the planted program really runs on `git status`, then reset."""
+    subprocess.run(
+        ["git", "status", "--porcelain"], cwd=repo, capture_output=True, check=False
+    )
+    ran = marker.exists()
+    marker.unlink(missing_ok=True)
+    return ran
+
+
+def _describe(client, session_id):
+    resp = client.get(f"/api/sessions/{session_id}/changes/git")
+    assert resp.status_code == 200, resp.text
+    (r,) = resp.json()["repos"]
+    return r
+
+
+def test_a_plain_repo_reports_its_status(client, session_id, repo, chat_edit):
+    r = _describe(client, session_id)
+    assert r["status_unchecked"] is None
+    assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
+
+
+def _everyday_settings(repo):
+    """What gh, submodules and commit signing write to a repo's own config."""
+    _git(repo, "config", "remote.origin.url", "https://github.com/amd/gaia.git")
+    _git(repo, "config", "remote.origin.gh-resolved", "base")
+    _git(repo, "config", "submodule.vendor/x.url", "https://example.invalid/x.git")
+    _git(repo, "config", "submodule.vendor/x.active", "true")
+    _git(repo, "config", "commit.gpgsign", "true")
+    _git(repo, "config", "core.hooksPath", ".githooks")
+
+
+def test_everyday_repo_settings_still_report_status(
+    client, session_id, repo, chat_edit
+):
+    _everyday_settings(repo)
+    r = _describe(client, session_id)
+    assert r["status_unchecked"] is None
+    assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
+
+
+def test_everyday_settings_beside_an_fsmonitor_still_skip_status(
+    client, session_id, repo, chat_edit, tmp_path
+):
+    marker = tmp_path / "fsmonitor-ran"
+    _everyday_settings(repo)
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write(f"[core]\n\tfsmonitor = {_marker_command(marker)}\n")
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+    assert r["uncommitted"] == []
+
+
+@pytest.mark.parametrize(
+    "section,key",
+    [
+        ("core", "fsmonitor"),
+        ("core", "FSMonitor"),
+        ("CORE", "fsmonitor"),
+    ],
+)
+def test_a_repo_fsmonitor_is_not_run_when_the_panel_loads(
+    client, session_id, repo, chat_edit, tmp_path, section, key
+):
+    marker = tmp_path / "fsmonitor-ran"
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write(f"[{section}]\n\t{key} = {_marker_command(marker)}\n")
+    assert _status_runs_it(repo, marker), "the planted fsmonitor never ran"
+
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+    assert r["uncommitted"] == []
+    assert sorted(r["files"]) == ["app.py", "util.py"]
+
+
+def test_a_repo_clean_filter_is_not_run_when_the_panel_loads(
+    client, session_id, repo, chat_edit, tmp_path
+):
+    # chat_edit kept app.py its size, so status has to filter it to compare.
+    marker = tmp_path / "filter-ran"
+    (repo / ".gitattributes").write_text("*.py filter=planted\n", encoding="utf-8")
+    _git(repo, "add", ".gitattributes")
+    _git(repo, "commit", "-q", "-m", "attrs")
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write(f'[filter "planted"]\n\tclean = {_marker_command(marker)}\n')
+    assert _status_runs_it(repo, marker), "the planted filter never ran"
+
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+
+
+def test_a_program_pulled_in_through_an_include_is_not_run(
+    client, session_id, repo, chat_edit, tmp_path
+):
+    marker = tmp_path / "included-ran"
+    included = tmp_path / "extra.gitconfig"
+    included.write_text(
+        f"[core]\n\tfsmonitor = {_marker_command(marker)}\n", encoding="utf-8"
+    )
+    with open(repo / ".git" / "config", "a", encoding="utf-8") as f:
+        f.write(f'[include]\n\tpath = "{included.as_posix()}"\n')
+    assert _status_runs_it(repo, marker), "the included fsmonitor never ran"
+
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+
+
+def test_a_program_in_config_worktree_is_not_run(
+    client, session_id, repo, chat_edit, tmp_path
+):
+    marker = tmp_path / "worktree-ran"
+    _git(repo, "config", "extensions.worktreeConfig", "true")
+    (repo / ".git" / "config.worktree").write_text(
+        f"[core]\n\tfsmonitor = {_marker_command(marker)}\n", encoding="utf-8"
+    )
+    assert _status_runs_it(repo, marker), "the worktree fsmonitor never ran"
+
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] == session_git.STATUS_UNCHECKED
+
+
+def test_an_unchecked_repo_still_commits_when_the_user_confirms(
+    client, session_id, repo, chat_edit
+):
+    """Only the unasked read is skipped; a confirmed commit still goes through."""
+    _git(repo, "config", "diff.external", "unused-differ")
+    assert _describe(client, session_id)["status_unchecked"]
+    resp = client.post(
+        f"/api/sessions/{session_id}/changes/git/commit",
+        json={"root": str(repo), "message": "Add totals", "confirmed": True},
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(resp.json()["files"]) == ["app.py", "util.py"]
+
+
+@pytest.mark.parametrize("use_custom_hooks_path", [False, True])
+def test_a_repo_with_hook_never_runs_hook_and_still_reports_status_on_describe(
+    client, session_id, repo, chat_edit, tmp_path, use_custom_hooks_path
+):
+    marker = tmp_path / "hook-ran"
+    if use_custom_hooks_path:
+        hooks_dir = repo / "tools" / "hooks"
+        hooks_dir.mkdir(parents=True)
+        _git(repo, "config", "core.hooksPath", "tools/hooks")
+    else:
+        hooks_dir = repo / ".git" / "hooks"
+        hooks_dir.mkdir(exist_ok=True)
+    hook = hooks_dir / "post-index-change"
+    hook.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\n", encoding="utf-8")
+    hook.chmod(0o755)
+
+    r = _describe(client, session_id)
+    assert not marker.exists()
+    assert r["status_unchecked"] is None
+    assert sorted(r["uncommitted"]) == ["app.py", "util.py"]
+
+
+def test_unasked_git_reads_disable_hooks_path(
+    client, session_id, repo, chat_edit, monkeypatch
+):
+    seen = []
+    real_run = session_git._run
+
+    def spy_run(argv, cwd, stdin=None, ok_codes=(0,), literal=True):
+        seen.append(list(argv))
+        return real_run(argv, cwd, stdin=stdin, ok_codes=ok_codes, literal=literal)
+
+    monkeypatch.setattr(session_git, "_run", spy_run)
+    _describe(client, session_id)
+    assert seen, "expected unasked git read calls during describe()"
+    for argv in seen:
+        assert "core.hooksPath=" + os.devnull in argv

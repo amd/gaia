@@ -255,6 +255,8 @@
 .cp-cat-documents { background: var(--accent-blue); }
 .cp-cat-messages { background: var(--accent-green); }
 .cp-cat-query { background: var(--text-secondary); }
+.cp-cat-thinking { background: var(--accent-cyan); }
+.cp-cat-other { background: var(--border); }
 .cp-cat-free { background: var(--bg-tertiary); border: 1px solid var(--border); }
 
 /* Where the time went. */

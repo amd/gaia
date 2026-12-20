@@ -256,8 +256,8 @@ func (m Model) View() string {
 	b.WriteString(titleStyle.Render("GAIA's agent didn't start") + "\n\n")
 	b.WriteString(wrap.Inherit(textStyle).Render(m.why) + "\n")
 	b.WriteString(wrap.Inherit(dimStyle).Render(
-		"Your saved agent program is "+catalog.HarnessLabel(catalog.NativeAgentBinary)+
-			" ("+catalog.NativeAgentBinary+", Beta).") + "\n")
+		"Your agent program is "+catalog.HarnessLabel(catalog.NativeAgentBinary)+
+			" ("+catalog.NativeAgentBinary+").") + "\n")
 	b.WriteString(wrap.Inherit(dimStyle).Render("Nothing has been switched; pick what to do.") + "\n\n")
 
 	if m.stage == stageDownloading {

@@ -9,6 +9,7 @@ import pytest
 
 from gaia.mcp.client.config import MCPConfig
 from gaia.mcp.client.mcp_client_manager import MCPClientManager
+from gaia.project_trust import TRUSTED, remember_folder_trust
 
 
 def _mock_home(monkeypatch, home_dir: Path):
@@ -421,6 +422,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -454,6 +456,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -486,6 +489,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -514,6 +518,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -536,6 +541,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -559,6 +565,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -573,6 +580,7 @@ class TestMCPConfig:
         global_dir = tmp_path / "global"
         local_dir.mkdir(parents=True)
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -609,6 +617,7 @@ class TestMCPConfig:
             )
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 
@@ -638,6 +647,7 @@ class TestMCPConfig:
             json.dumps({"mcpServers": {"shared": {"command": "echo", "args": ["g"]}}})
         )
 
+        remember_folder_trust(local_dir, TRUSTED)
         monkeypatch.chdir(local_dir)
         _mock_home(monkeypatch, global_dir)
 

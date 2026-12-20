@@ -1,0 +1,140 @@
+---
+title: "Releases and stability"
+description: "How GAIA ships: the stable and release-candidate channels, what a stable release has to pass, how to pin a version, and what is and is not promised"
+icon: "shield-check"
+---
+
+GAIA's `main` branch moves fast: many commits a day, and several release
+candidates a week. None of that reaches you unless you ask for it. What you install
+by default is a **stable release**, and a stable release ships only after the
+checks on this page pass and a maintainer approves it.
+
+If you are deciding whether to build on GAIA, the short version: **pin a stable
+version, read its release notes before you upgrade, and treat `main` and release
+candidates as test builds.**
+
+## Two channels
+
+| | Stable | Release candidate |
+|---|---|---|
+| Tag | `v0.27.1` | `v0.27.1-rc3` |
+| How often | A few a month | Many a week |
+| Who it is for | Everyone | People testing the next stable |
+| GitHub | The "Latest" release | Marked pre-release, never "Latest" |
+| `pip install amd-gaia` | Installs it | Skipped, unless you pass `--pre` |
+| `npm install @amd-gaia/agent-ui` | `latest` tag | `next` tag only |
+| The install script | Installs it | Only when you name one with `GAIA_RELEASE_TAG` |
+| The desktop app's updater | Offered | Off unless you turn on "Include release candidates" |
+| Human approval to publish | Required | Not required |
+
+A release candidate is how a stable release is tested, not a second product. The
+commit count and the candidate count measure testing activity, not how often the
+thing you depend on changes.
+
+## What a stable release has to pass
+
+The gate is code, not a checklist: `util/check_release_ci.py` refuses to let the
+publish workflow continue until each of these has a passing run **on the exact
+commit being tagged**.
+
+| Check | What it proves |
+|---|---|
+| Lint | Formatting, imports and static checks are clean |
+| The full unit suite | Every unit test on Linux, macOS and Windows, plus the offline integration tests, not the subset a pull request selects |
+| CLI tests on Linux | The `gaia` commands run end to end |
+| Release dry run on the candidate | The wheel, source package, npm package, desktop app, terminal app and Windows installer build, install on clean machines, and carry the right checksums and version |
+| Agent chat on a Ryzen AI NPU (Windows) | One real turn through the desktop app on the NPU's default model |
+| First setup on a fresh Strix Halo (Windows) | `gaia init` from nothing downloads the models and answers a real prompt |
+| Images on a Strix Halo (Windows) | SDXL-Turbo creates an image and Gemma reads the text on one |
+
+Then the publish workflow itself:
+
+1. Builds every installer and smoke-tests each on its own platform. A stable
+   release publishes nothing until the Windows setup passes on a clean machine.
+2. Waits for **a maintainer's approval**.
+3. Publishes, then installs the package back from PyPI to confirm it works.
+
+Release candidates are not held by the test checks above: those run and are
+reported, so a candidate with a failing test can still reach testers. A candidate's
+own builds and install smoke tests do have to pass. The NPU chat
+and the Linux Strix Halo checks are reported but do not hold a stable release today.
+
+### Agent evals
+
+GAIA also scores the agent on multi-turn scenarios with a real model on AMD
+hardware: a smoke tier on every release candidate, and the full sweep on the
+candidate nominated to become the stable release. Results are published per
+category against a committed baseline.
+
+**Evals are reported; they do not block a release.** A regression opens an issue
+and shows in the run summary, and a maintainer decides. A candidate can also skip
+them. See [Agent Eval](/reference/eval) for what is measured.
+
+## Pin a version
+
+| You use | Pin it with |
+|---|---|
+| Python | `pip install amd-gaia==0.27.1` |
+| The one-line installer | Give the script `GAIA_RELEASE_TAG=v0.27.1` (commands below) |
+| npm | `npm install @amd-gaia/gaia@<version>`. This package has its own version numbers and its own release checks and approval, publishes final versions only, and pins the exact agent binary by SHA-256 |
+| C++ (CMake FetchContent) | `GIT_TAG v0.27.1`, not `main` |
+| C++ (installed, `find_package`) | `find_package(gaia_core 0.27 REQUIRED)`: accepts any 0.27.x, refuses other minors. Only some headers are stable; see [Versions and header stability](/cpp/integration#versions-and-header-stability) |
+
+```bash
+# macOS and Linux
+curl -fsSL https://amd-gaia.ai/install.sh | GAIA_RELEASE_TAG=v0.27.1 sh
+```
+
+```powershell
+# Windows
+$env:GAIA_RELEASE_TAG='v0.27.1'; irm https://amd-gaia.ai/install.ps1 | iex
+```
+
+A pinned install stays where you put it. The desktop app downloads an update and
+asks before installing it, unless you choose **Install it automatically**.
+
+## The sidecar contract
+
+An app that embeds the agent talks to it over a versioned HTTP contract, separate
+from GAIA's own version number.
+
+- `GET /version` reports it as `major.minor`.
+- A higher **minor** only adds things; an older client keeps working.
+- A different **major** is a breaking change. The npm package checks this at
+  start-up and stops with a `VersionMismatchError` instead of running against a
+  contract it does not understand.
+
+See [Embed GAIA in your app](/guides/embed) and the
+[contract spec](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md).
+
+## Breaking changes
+
+When a release changes something you may depend on, its notes carry a
+**Breaking Changes** section saying what changed and what to do. Releases with
+none leave the section out. Read the [release notes](/releases) for every version
+between the one you have and the one you are moving to.
+
+## What is not promised
+
+Being plain about this is part of being dependable:
+
+- **GAIA is on 0.x.** A minor release (0.26 to 0.27) can change a Python API, a
+  CLI flag or a default. It will be in the release notes; it is not ruled out.
+- **There are no long-term support branches.** Fixes land in the next release,
+  not in a patch to an old one.
+- **`main` is not a release.** Pull requests are tested before they merge, but only
+  tagged stable releases pass the gate above.
+- **The default agent has fewer features.** The native `gaiacpp` harness, the
+  default agent program, has fewer features than the Python agent (`gaiapy`),
+  which stays one switch away. See [The two harnesses](/reference/harnesses).
+
+## Supported platforms
+
+Windows 10 and 11, macOS 14 or newer on Apple Silicon, and Linux. Details and
+hardware needs are in [Install](/guides/install).
+
+## Reporting a problem
+
+Bugs go to [GitHub Issues](https://github.com/amd/gaia/issues). Security problems
+go to a [private advisory](https://github.com/amd/gaia/security/advisories/new),
+not a public issue.

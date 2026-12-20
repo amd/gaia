@@ -272,3 +272,15 @@ export function isPlaceholderSha(sha256: string): boolean {
   if (!sha256) return false;
   return /^0+$/.test(sha256) || sha256.toUpperCase().includes("PENDING");
 }
+
+/** System32's taskkill by absolute path; a bare name would search the working folder first. */
+export function taskkillExe(
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (p: string) => boolean = fs.existsSync,
+): string {
+  const root = env.SystemRoot ?? env.SYSTEMROOT;
+  if (!root) throw new Error("SystemRoot is not set, so taskkill.exe cannot be located.");
+  const exe = path.win32.join(root, "System32", "taskkill.exe");
+  if (!exists(exe)) throw new Error(`taskkill.exe not found at ${exe}`);
+  return exe;
+}

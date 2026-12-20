@@ -5,7 +5,7 @@
 The RAG SDK's two external boundaries are replaced: the Lemonade client that
 loads the embedder and computes embeddings (an autospec of the real class, so
 every call is checked against the real signature), and the chat SDK that turns
-retrieved chunks into an answer. Chunking, FAISS indexing and retrieval all run
+retrieved chunks into an answer. Chunking, vector indexing and retrieval all run
 for real.
 """
 
@@ -13,6 +13,7 @@ import hashlib
 import os
 import platform
 import re
+import sys
 import threading
 import time
 from pathlib import Path
@@ -41,17 +42,6 @@ def _embed(text: str) -> list:
 def _fake_embeddings(input_texts, model=None, timeout=None):
     texts = [input_texts] if isinstance(input_texts, str) else input_texts
     return {"data": [{"index": i, "embedding": _embed(t)} for i, t in enumerate(texts)]}
-
-
-@pytest.fixture(autouse=True)
-def _restore_tool_registry():
-    """A real agent rebinds the process-global tool registry; undo it."""
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
 
 
 @pytest.fixture
@@ -92,7 +82,7 @@ def agent(tmp_path, workdir, lemonade, monkeypatch):
         chat_agent = ChatAgent(config)
         chat_agent._rag_config.cache_dir = str(tmp_path / "rag_cache")
         rag = chat_agent.rag
-        assert rag is not None, "RAG SDK failed to build — is faiss installed?"
+        assert rag is not None, "RAG SDK failed to build — is pypdf installed?"
         rag.chat = MagicMock()
         rag.chat.send.return_value = MagicMock(text="mocked answer", stats={})
         yield chat_agent
@@ -666,3 +656,97 @@ def test_system_info_reports_free_disk_space_as_macos_counts_it(agent, monkeypat
 
     assert info["disk_free_gb"] == 5.3
     assert info["disk_used_pct"] == 97.8
+
+
+def test_system_info_names_available_gpu_and_npu(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.return_value = {
+        "devices": {
+            "amd_gpu": [{"name": "Radeon 860M", "available": True}],
+            "amd_npu": {"name": "Ryzen AI NPU", "available": True},
+            "nvidia_gpu": {"name": "Unavailable GPU", "available": False},
+        }
+    }
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["cpu_model"]
+    assert "GPU/NPU" not in info.get("note", ""), info.get("note")
+    assert info["gpu_devices"] == ["Radeon 860M"]
+    assert info["npu_devices"] == ["Ryzen AI NPU"]
+
+
+def test_system_info_uses_configured_model_server(agent, lemonade):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    agent._base_url = "http://127.0.0.1:8111/api/v1"
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    with patch(
+        "gaia.llm.lemonade_client.LemonadeClient", return_value=lemonade
+    ) as client:
+        _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert client.call_args.kwargs["base_url"] == agent._base_url
+
+
+def test_system_info_reports_the_cpu_name_not_the_family_id(
+    agent, lemonade, monkeypatch
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    monkeypatch.setattr(
+        "gaiapy.chat_agent.get_processor_name", lambda: "AMD Ryzen AI 9 HX 370"
+    )
+    monkeypatch.setattr(platform, "processor", lambda: "AMD64 Family 25 Model 116")
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["cpu_model"] == "AMD Ryzen AI 9 HX 370"
+
+
+@pytest.mark.parametrize(
+    "system,cpu_model", [("Linux", "aarch64"), ("Windows", None), ("Darwin", None)]
+)
+def test_system_info_with_no_cpu_name_falls_back_only_on_linux(
+    agent, lemonade, monkeypatch, system, cpu_model
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    monkeypatch.setattr("gaiapy.chat_agent.get_processor_name", lambda: "")
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(platform, "processor", lambda: "aarch64")
+    lemonade.get_system_info.return_value = {"devices": {}}
+
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info.get("cpu_model") == cpu_model
+    assert ("CPU model could not be read." in info.get("note", "")) == (
+        cpu_model is None
+    )
+
+
+def test_system_info_distinguishes_missing_device_list_from_server_failure(
+    agent, lemonade
+):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.return_value = {}
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["gpu_devices"] == []
+    assert "not reported" in info["note"]
+    assert "unavailable" not in info["note"]
+
+
+def test_system_info_marks_devices_unknown_when_server_is_down(agent, lemonade, caplog):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    lemonade.get_system_info.side_effect = ConnectionError("server offline")
+    info = _TOOL_REGISTRY["get_system_info"]["function"]()
+
+    assert info["gpu_devices"] == []
+    assert info["npu_devices"] == []
+    assert "could not be read" in info["note"]
+    assert "server offline" in caplog.text

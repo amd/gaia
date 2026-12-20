@@ -1,6 +1,6 @@
 ---
 name: contributor-triage
-description: "Load whenever the user is auditing, triaging, reviewing, or completing amd/gaia pull requests or issues — 'audit/triage PRs', 'what's outstanding', 'complete the ready PRs', 'merge what's ready', 'check third-party/external/community PRs or issues', 'approve workflows for contributors', 'what's left for the release', 'label good first issues', 'close stale issues', 'are contributor fixes in main/the release notes'. Outside contributors come first, bug fixes before features. A PR merges only with CI green, no conflicts, every comment addressed and an independent verifier pass, unless the user asks for the express lane (pr-backlog-triage). Runs a scanner for the ranked worklist, approves stalled fork CI for reviewed commits, drives the per-PR loop, and cuts release candidates at checkpoints. Parallel subagent mechanics: pr-backlog-triage. Reply wording: github-issue-response."
+description: "Load whenever the user is auditing, triaging, reviewing, or completing amd/gaia pull requests or issues — 'audit/triage PRs', 'what's outstanding', 'complete the ready PRs', 'merge what's ready', 'check third-party/external/community PRs or issues', 'approve workflows for contributors', 'what's left for the release', 'label good first issues', 'close stale issues', 'are contributor fixes in main/the release notes'. Outside contributors come first, bug fixes before features. A PR merges on the review verdict: an approving review (or every requested change confirmed fixed), CI read with failing tests handled by the bias-to-velocity rule (merge, then fix forward), and no conflicts (the merge bar in pr-backlog-triage). Runs a scanner for the ranked worklist, approves stalled fork CI for reviewed commits, drives the per-PR loop, and cuts release candidates at checkpoints. Parallel subagent mechanics: pr-backlog-triage. Reply wording: github-issue-response."
 ---
 
 # Contributor-first PR and issue triage
@@ -18,23 +18,23 @@ personal account, not a bot. Team-filed work (a teammate's personal fork) counts
 
 ## The merge bar
 
-A PR is **ready** only when all four hold:
+A PR is **ready** when the merge bar in [`pr-backlog-triage`](../pr-backlog-triage/SKILL.md)
+holds. Both skills use that one bar:
 
-- CI is green on the *current* head commit, and the required checks actually ran. A
-  failure that also fails on bare `origin/main` isn't the PR's fault; say so, don't count it
-  as green.
+- the review bot's latest verdict approves, **or** it requested changes and you've confirmed
+  each requested item is fixed in the current diff (a commit after it proves nothing on its
+  own). The bot's per-push re-review is silent unless it finds a new regression, so an old
+  "Request changes" never clears itself; confirming the items yourself is enough.
+- every human comment and inline thread is addressed
+- CI on the *current* head commit has been read. **Bias to velocity:** a failing test,
+  especially one unrelated to the change, doesn't hold a reviewed PR. Read its log, merge
+  through the queue, and make sure a fix PR or issue names the failure. A test job that never
+  ran is re-run, never skipped. The exceptions (a break that hits all of `main`, a security or
+  data risk) are in the "Bias to velocity" rule in pr-backlog-triage.
 - no merge conflicts
-- every comment is addressed: human comments, inline threads, and the review bot's findings.
-  The bot's per-push re-review is silent unless it finds a new regression, so an old "Request
-  changes" never clears itself: the verifier confirms each finding is fixed in the current diff
-  (a commit after it proves nothing), or a full review is re-run by marking the PR ready/reopening
-- a verifier that did not touch the PR agrees
 
-The bar is strict by default and the **user** sets any waiver ("bug-only PRs, force-complete
-if comments are addressed"). A model never relaxes it on its own.
-The express lane in [`pr-backlog-triage`](../pr-backlog-triage/SKILL.md) is one such
-user-set waiver of the verifier and of unrelated CI failures, and applies only when the user
-asks for it.
+Two rules still apply: an LLM-behaviour change follows item 7 of the per-PR loop, and an
+agent that pushed code to a PR never merges it (item 8). A model never relaxes the bar further on its own.
 
 Authority: merge when the user has asked to complete PRs into `main`. Pushing a fix onto a
 PR branch is part of completing it. RC and final tags follow [`gaia-release`](../gaia-release/SKILL.md),
@@ -54,7 +54,7 @@ Read-only, ~1 minute. Third-party PRs first (bug fixes, then the rest), then mai
 then unanswered third-party issues, each PR with its blockers: conflict, mergeability still
 unknown, CI stalled awaiting approval, required checks missing (`--require` overrides the
 list), red or cancelled checks, a review-bot "request changes" verdict (a missing or
-stale approve is only a note: the verifier reads those), unresolved review threads, comments after the last commit, draft, >5k lines. "Ready
+stale approve is only a note: the merge step reads those), unresolved review threads, comments after the last commit, draft, >5k lines. "Ready
 candidate" means the cheap signals are clean: it is where reading starts, not permission to
 merge. Needs `gh` authenticated with push access; on Windows set `GH` to its full path.
 
@@ -101,7 +101,7 @@ Approving CI is not approving the PR; Step 3 still applies.
 Hand each PR (or a batch that touches the same files) to a subagent using
 [`references/pr-agent-prompt.md`](references/pr-agent-prompt.md); fan-out mechanics are in
 [`pr-backlog-triage`](../pr-backlog-triage/SKILL.md). Scale depth to risk: a docs or test-only
-PR needs the read plus green CI; a behavior change needs its tests run in the worktree; an
+PR needs the read and its CI logs read; a behavior change needs its tests run in the worktree; an
 installer, UI or init change needs a cold-state check. Whole-backlog sweeps that spend 20+
 minutes per PR are too slow.
 
@@ -110,15 +110,18 @@ minutes per PR are too slow.
 2. **Still needed?** Check `main` for the same change and the open list for a duplicate or a
    stack (`git merge-base --is-ancestor`). Merge stacked PRs bottom-up. A duplicate or
    superseded PR is closed with evidence and thanks, crediting the contributor. When a valuable
-   fix goes quiet, prefer finishing it on their branch over closing it.
+   fix goes quiet, ask the maintainer whether to finish it on their branch (Step 3) rather
+   than closing it.
 3. **Fix what's wrong on their branch.** Merge `origin/main` into it (never rebase or force-push),
-   resolving additively. Push to the head repo (`gh api repos/amd/gaia/pulls/<N> --jq
-   .head.repo.full_name`) only when `maintainerCanModify` is true; otherwise comment the
-   requested change. Confirm `.head.sha` moved, then re-approve fork runs (Step 2). Keep their
+   resolving additively. Check the head repo (`gh api repos/amd/gaia/pulls/<N> --jq
+   .head.repo.full_name`): push fixes to `amd/gaia` or a maintainer's fork. On an outside
+   contributor's fork, merging `main` in is the only push; comment the requested change
+   instead, unless the maintainer explicitly asked you to finish that PR, and then credit the
+   contributor in a comment. Confirm `.head.sha` moved, then re-approve fork runs (Step 2). Keep their
    authorship; small catch-up commits are fine, rewriting their change is not. Run `git diff
    --check` before pushing: Windows CRLF has hidden conflict markers before.
 4. **Root-cause red CI from the job log, not the job name.** Reproduces on bare `main`: not the
-   PR's fault, wait for the fix or use `--auto`. Outages count as "never ran": a review bot out
+   PR's fault, so merge it and make sure an issue or fix PR names the failure. Outages count as "never ran": a review bot out
    of quota, `API rate limit exceeded` for the GitHub App, a bad runner image, a docs-host 404.
    Re-run those in small batches (about 8, spaced a couple of minutes apart) instead of
    pushing every PR at once.
@@ -129,19 +132,19 @@ minutes per PR are too slow.
    fix removes the race, not widens the timeout.
 6. **Holds** (say the exact gap in one PR comment): an incomplete fix (a gate that approves
    wider than it showed, a half-closed leak); a security-sensitive permission or confirmation
-   change, which the user signs off even when it is sound (a suspected vulnerability is never
+   change whose fail-closed trace finds a real gap (a suspected vulnerability is never
    discussed publicly: follow [`github-issue-response`](../github-issue-response/SKILL.md)
-   and [`security-assessment`](../security-assessment/SKILL.md)); a very large PR, which you
-   take to green but don't auto-merge.
+   and [`security-assessment`](../security-assessment/SKILL.md)). When the mechanism checks
+   out it merges under the normal bar. Size alone doesn't hold a PR; massive and complex with
+   real risk does, even with green CI.
 7. **LLM-affecting diffs** (system prompt, tool docstring/schema/registration, retry or
    grounding logic, error classification): the maintainer's current policy is that flagship
    evals run on RC and release tags, not per PR. Don't hold on it, but name the categories in
    the PR comment so they are re-run on the next RC, and report them to the user. If the user
    says to gate on evals, hold instead.
-8. **Independent verifier.** A second agent that never touched the PR reviews the diff, every
-   comment, the tests and conflicts, reports only, and does not push, comment or merge. Fix
-   its notes, then have it re-check that change. Neither the fixer nor the verifier merges:
-   the orchestrating session does, after the verifier says enqueue.
+8. **Never self-merge.** An agent that pushed code to a PR doesn't merge it. A separate agent
+   that never touched the PR confirms the fix against the merge bar, and the orchestrating
+   session merges.
 9. **Merge.** Re-check the head SHA, `mergeable` and CI immediately before. After `main` moves
    `mergeable` reads `UNKNOWN` for a minute; fetching the PR over REST (`gh api
    repos/amd/gaia/pulls/<N>`) makes GitHub compute it, then re-check; never merge on UNKNOWN.
@@ -185,7 +188,7 @@ and CLAUDE.md "How You Communicate": outcome first in plain words, mechanics in 
 - Re-run the scanner at the start of every round and before tagging. New PRs land mid-triage,
   held PRs return with a new commit (re-read the diff; a plausible follow-up often fixes a
   different thing), and `main` can go red under the whole batch. If `main` is red, one agent
-  fixes that in its own PR and the rest wait or use `--auto`; never fix main-wide breakage
+  fixes that in its own PR and the rest keep merging past that red; never fix main-wide breakage
   inside an unrelated PR.
 - Before the release closes: every merged outside-contributor PR since the last release is in
   the release notes (credit by commit author, `git log <last-tag>..origin/main`, not only a
@@ -221,8 +224,8 @@ to step 1 with the next RC number.
 ## What to tell the user
 
 Open with the counts and the shortlist: merged, queued, held, and for each held PR one line
-with its concrete reason (waiting on contributor / incomplete fix / sign-off needed / waiting
-on `main`) and its URL. Outside contributors' items come first, by handle. Say what you
+with its concrete reason (waiting on contributor / incomplete fix / needs eval / security
+or data risk) and its URL. Outside contributors' items come first, by handle. Say what you
 approved CI for, and what you did not and why.
 
 ## Mistakes this skill exists to prevent

@@ -65,6 +65,16 @@ DOC = (
 )
 
 
+# The docs navbar names both pins; a bump moves only Lemonade's.
+NAV_LABEL = f'        "label": "v0.27.2 \\u00b7 Lemonade {CURRENT}",'
+NAV = (
+    '{\n  "navbar": {\n    "links": [\n      {\n'
+    f"{NAV_LABEL}\n"
+    '        "href": "https://github.com/amd/gaia/releases"\n'
+    "      }\n    ]\n  }\n}\n"
+)
+
+
 def load_checker():
     spec = importlib.util.spec_from_file_location("check_lemonade_bump", CHECKER)
     module = importlib.util.module_from_spec(spec)
@@ -114,6 +124,7 @@ def make_main_repo(root: Path) -> Path:
     for rel in BUMP_FILES:
         write(repo / rel, (REPO_ROOT / rel).read_bytes().replace(b"\r\n", b"\n"))
     write(repo / "docs" / "install.mdx", DOC)
+    write(repo / "docs" / "docs.json", NAV)
     write(
         repo / "tests" / "unit" / "test_pins.py",
         "def test_pin():\n    assert PINNED == PUBLISHED\n",
@@ -207,6 +218,7 @@ def honest_bump(repo: Path, skipped: tuple = ()) -> None:
         f"Install Lemonade v{CURRENT}",
         f"Install Lemonade v{TARGET}",
     )
+    edit(repo, "docs/docs.json", f"Lemonade {CURRENT}", f"Lemonade {TARGET}")
 
 
 def patch_from(repo: Path, tmp_path: Path, untracked_too: bool = False) -> Path:

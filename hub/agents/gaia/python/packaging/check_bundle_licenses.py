@@ -48,6 +48,14 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     (
+        "GCC Fortran runtime: libgfortran (GPL-3.0-or-later WITH GCC-exception-3.1) "
+        "or libquadmath (LGPL-2.1-or-later). The freeze lanes pin numpy>=2.5.5 "
+        "because older numpy Linux wheels vendor both; check that pin in "
+        "build_gaiapy.yml / build_core.yml held, and that faiss-cpu (which also "
+        "vendors them) did not come back",
+        re.compile(r"(?:^|[/\\])lib(?:gfortran|quadmath)[^/\\]*$"),
+    ),
+    (
         "PyMuPDF / MuPDF (AGPL-3.0)",
         re.compile(
             r"(?:^|[/\\.])(?:pymupdf|fitz)(?:[./\\]|$)|(?:^|[/\\])(?:lib)?_?mupdf",
@@ -70,13 +78,7 @@ FORBIDDEN: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: LGPL shared libraries that still ship, each dynamically linked and replaceable
 #: (LGPL's terms), pending a maintainer decision to remove them. Reported on every
 #: run so they stay visible. Add an entry only with the decision recorded in REVIEW.md.
-REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (
-        "libquadmath (LGPL-2.1-or-later): GCC quad-precision runtime vendored by the "
-        "numpy and faiss-cpu Linux wheels",
-        re.compile(r"(?:^|[/\\])libquadmath[^/\\]*$"),
-    ),
-)
+REVIEWED_LGPL: tuple[tuple[str, re.Pattern[str]], ...] = ()
 
 
 #: Licence notices every binary must carry (bundled by freeze.py from the repo root).

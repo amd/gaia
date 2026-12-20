@@ -1,6 +1,8 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
+import type { MessageKey } from '../i18n/registry';
+import type { Translate } from '../i18n/useT';
 import type { SettingsSection } from '../stores/chatStore';
 
 /** What a failed turn's card is headed with. */
@@ -34,11 +36,13 @@ const CONTEXT_RE = /context (?:window|size|length|limit)|exceeds the available c
 
 // Every tab by the English label it shows; Voice is shown as "Read aloud".
 const SECTION_LABELS: Record<string, SettingsSection> = {
-    general: 'general', setup: 'setup', 'agent & model': 'model', model: 'model', permissions: 'permissions', skills: 'skills',
+    general: 'general', setup: 'setup', agent: 'agent', 'model provider': 'model', permissions: 'permissions', skills: 'skills',
+    // Replies saved before Agent and Model provider replaced these tabs.
+    'agent & model': 'model', 'run mode': 'model', model: 'model',
     connectors: 'connectors', messaging: 'messaging', automations: 'automations', memory: 'memory',
     privacy: 'privacy', notifications: 'notifications', 'read aloud': 'voice', advanced: 'advanced', developer: 'developer', about: 'about',
 };
-const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
+const SECTION_RE = /Settings\s*(?:>|›|→)\s*(General|Setup|Agent & model|Agent|Model provider|Run mode|Model|Permissions|Skills|Connectors|Messaging|Automations|Memory|Privacy|Notifications|Read aloud|Advanced|Developer|About)\b/g;
 
 function kindOf(text: string): FailedTurnKind {
     if (MODEL_UNAVAILABLE_RE.test(text)) return 'modelUnavailable';
@@ -63,6 +67,41 @@ export function describeFailedTurn(content: string): FailedTurn {
         if (sections.includes(named.section) && named.re.test(text)) targets[named.section] = named.target;
     }
     return { kind, raw, sections, targets };
+}
+
+/** The backend's outage sentences (`relay.py`, `surface_hints.py`), each with its key; a test pins the English. */
+export const SERVER_SENTENCES: ReadonlyArray<readonly [string, MessageKey]> = [
+    ["The model server isn't answering, so GAIA can't reply yet. It normally starts again on its own, so send your message again in a moment. If it keeps happening, open Settings > Setup and press Run setup again.", 'server.engineStartFailed'],
+    ["The model server isn't answering, so GAIA couldn't reply.", 'server.serverDown'],
+    ["Send your message again and GAIA will start its model server. If it keeps happening, close GAIA and open it again.", 'server.serverDownHint'],
+    ["GAIA doesn't run this model server, so it can't start it. Start it the way you usually do, then send your message again.", 'server.otherServerDownHint'],
+];
+
+/** *text* in the app's language when it is only the backend's outage sentences, else as written. */
+export function serverMessageText(t: Translate, text: string): string {
+    const said: string[] = [];
+    let rest = text.trim();
+    while (rest) {
+        const hit = SERVER_SENTENCES.find(([english]) => rest.startsWith(english));
+        if (!hit) return text;
+        said.push(t(hit[1]));
+        rest = rest.slice(hit[0].length).trimStart();
+    }
+    return said.length ? said.join(' ') : text;
+}
+
+const WONT_HELP_RE = /trying again won't help|resending it is refused again/i;
+
+/**
+ * Whether a failed turn's own text says asking again cannot succeed (#7981):
+ * a model that is not there. Advice to fix something and send again ("won't
+ * help until it is repaired", "will fail the same way until that is fixed")
+ * keeps Try again, matching `_TURN_NOT_RETRYABLE_RE` in the chat backend,
+ * which classifies new turns; this covers rows saved before it existed.
+ */
+export function retryWontHelp(content: string): boolean {
+    const text = failedTurnDetails(content);
+    return kindOf(text) === 'modelUnavailable' || WONT_HELP_RE.test(text);
 }
 
 /** The server's own words for Details, without the wrapper the app adds. */

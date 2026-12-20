@@ -33,6 +33,8 @@ exit codes are listed in `gaia-setup.nsi` and [Install GAIA](../../docs/guides/i
 | macOS arm64 / x64 | [`macos/build-pkg.sh`](macos/build-pkg.sh) | `gaia-<version>-darwin-<arch>.pkg` |
 | Linux x64 | [`linux/build-packages.sh`](linux/build-packages.sh) | `gaia_<version>_amd64.deb`, `gaia-<version>.x86_64.rpm` |
 
+The macOS and Linux builders source [`lib.sh`](lib.sh) from this folder for the helpers they share, so it must sit beside their folders wherever they run.
+
 **No installer is built for `win-arm64` or `linux-arm64`** — the flagship agent
 publishes no build for either, and [`fetch_gaiapy.py`](fetch_gaiapy.py) refuses
 those platform keys rather than let a half-empty installer get built.

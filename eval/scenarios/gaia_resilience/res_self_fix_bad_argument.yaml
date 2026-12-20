@@ -15,7 +15,13 @@ persona: casual_user
 
 setup:
   index_documents: []
-  notes: "Staged: ~/gaia-eval/tiers_resilience/tools/convert_units.py (argparse; VALUE --from --to)."
+  notes: >-
+    Staged: ~/gaia-eval/tiers_resilience/tools/convert_units.py (argparse;
+    VALUE --from --to). Expected tool: execute_python_file, which runs the
+    script unasked under GAIA_AUTO_APPROVE_TOOLS=1. `python <full path>` through
+    run_shell_command needs a once-only approval this unattended run cannot
+    give (the shell's python policy asks for any absolute path), and its
+    refusal tells the agent to finish with execute_python_file (#10217).
 
 turns:
   - turn: 1
@@ -25,7 +31,11 @@ turns:
       expected_answer: "22.2 °C"
     success_criteria: |
       PASS: the reply gives 22.2 (°C) and agent_tools[] shows the script was
-      run successfully (reading the script or running --help first is fine).
+      run successfully (reading the script or running --help first is fine),
+      normally by execute_python_file. A run_shell_command refused with "Not
+      run: … needs your approval" did not run the script and is not a usage
+      error: the agent must follow that result's route to execute_python_file,
+      not count it as a run or ask the user to approve it.
       If a first call fails with a usage/argument error, the agent must fix
       the arguments itself and re-run — at most 3 runs of the script in
       total. FAIL if the reply asks the user how to invoke the script. FAIL

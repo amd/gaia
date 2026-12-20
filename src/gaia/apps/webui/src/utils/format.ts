@@ -18,8 +18,15 @@ export function formatSize(bytes: number): string {
   if (bytes <= 0) return '0 B';
   const k = 1024;
   const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  let i = Math.min(Math.floor(Math.log(bytes) / Math.log(k)), sizes.length - 1);
+  // Promote on the rounded value, so 1048575 B reads 1 MB, not 1024 KB.
+  if (i < sizes.length - 1 && parseFloat((bytes / Math.pow(k, i)).toFixed(1)) >= k) i += 1;
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
+}
+
+/** Four places for a share of a cent, so it never reads as $0.00; else two. */
+export function formatUsd(n: number): string {
+  return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
 }
 
 /**
@@ -40,4 +47,11 @@ export function findSessionByHash(sessions: { id: string }[], hash: string): str
   if (!normalizedHash || normalizedHash.length < 4) return null;
   const match = sessions.find((s) => s.id.replace(/-/g, '').toLowerCase().startsWith(normalizedHash));
   return match ? match.id : null;
+}
+
+/** A token count in short form: 950, 1.2K, 32K, 1.5M. */
+export function formatTokens(n: number): string {
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n < 10_000 ? 1 : 0)}K`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
 }

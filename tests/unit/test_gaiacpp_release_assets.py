@@ -221,6 +221,25 @@ def test_every_release_platform_has_a_build_leg(build_agents):
     assert promised <= built
 
 
+def test_every_build_leg_compiles_its_dependencies_release_only(build_agents):
+    triplets = REPO_ROOT / "cpp" / "triplets"
+    steps = "\n".join(s.get("run", "") for s in build_agents["jobs"]["build"]["steps"])
+    # Both vcpkg and CMake must see the overlays, or Windows gets the built-in.
+    assert '--overlay-triplets="${GITHUB_WORKSPACE}/cpp/triplets"' in steps
+    assert '-DVCPKG_OVERLAY_TRIPLETS="${GITHUB_WORKSPACE}/cpp/triplets"' in steps
+    for leg in build_agents["jobs"]["build"]["strategy"]["matrix"]["include"]:
+        name = leg["triplet"]
+        # cpp/CMakeLists.txt picks the static MSVC runtime off this suffix.
+        assert name.endswith("-static"), name
+        overlay = triplets / f"{name}.cmake"
+        assert overlay.is_file(), f"{name} has no overlay in cpp/triplets"
+        text = overlay.read_text(encoding="utf-8")
+        assert "set(VCPKG_LIBRARY_LINKAGE static)" in text, name
+        assert "set(VCPKG_BUILD_TYPE release)" in text, name
+        crt = "static" if leg["platform"].startswith("win") else "dynamic"
+        assert f"set(VCPKG_CRT_LINKAGE {crt})" in text, name
+
+
 def test_cmake_lets_a_release_set_the_version():
     cmake = (REPO_ROOT / "cpp" / "CMakeLists.txt").read_text(encoding="utf-8")
     assert 'set(GAIACPP_VERSION "${PROJECT_VERSION}" CACHE STRING' in cmake

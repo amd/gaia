@@ -13,10 +13,8 @@ sentence_transformers`` raise, which — because the old dependency guard *requi
 sentence-transformers — made every RAG indexing call fail with 0 chunks even though
 the Lemonade embedder was loaded and ready.
 
-The genuine native dep (faiss) can still raise ``RuntimeError``/``OSError`` at
-import when the build is arch-mismatched; the guard must treat that as "not
-installed" so it cannot crash every module that transitively imports RAG, while
-still surfacing a loud, actionable error at point of use.
+Vector search is plain numpy (``gaia.utils.vector_index``), so faiss is not a
+RAG dependency either; pypdf is the one the guard still checks.
 """
 
 import builtins
@@ -37,7 +35,14 @@ def _bare_sdk():
 def test_module_imports_without_optional_deps():
     """The module is importable regardless of optional-dependency health."""
     assert hasattr(sdk, "RAGSDK")
-    assert hasattr(sdk, "faiss")
+
+
+def test_rag_does_not_import_faiss():
+    """Search runs on numpy; a faiss import would bring its LGPL/GPL runtimes back."""
+    from gaia.utils.vector_index import FlatIndex
+
+    assert not hasattr(sdk, "faiss")
+    assert sdk.FlatIndex is FlatIndex
 
 
 def test_rag_does_not_import_sentence_transformers():
@@ -70,46 +75,22 @@ def test_check_dependencies_passes_when_sentence_transformers_is_broken(monkeypa
     try:
         _bare_sdk()._check_dependencies()
     except ImportError as exc:
-        # If the check raises at all (e.g. faiss genuinely missing in this env),
+        # If the check raises at all (e.g. pypdf genuinely missing in this env),
         # it must never be because of sentence-transformers.
         assert "sentence-transformers" not in str(exc).lower()
 
 
-def test_broken_faiss_reports_actionable_cause(monkeypatch):
-    """An installed-but-broken faiss surfaces the captured cause, not just 'install it'."""
-    monkeypatch.setattr(sdk, "faiss", None)
-
-    real_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "faiss":
-            raise RuntimeError("arch-mismatched faiss build (illegal instruction)")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
+def test_missing_pypdf_is_named(monkeypatch):
+    monkeypatch.setattr(sdk, "PdfReader", None)
 
     with pytest.raises(ImportError) as excinfo:
         _bare_sdk()._check_dependencies()
     msg = str(excinfo.value)
-    assert "installed but failed to load" in msg
-    assert "arch-mismatched faiss" in msg  # the captured cause is named
+    assert "pypdf" in msg
+    assert "faiss" not in msg
 
 
-def test_genuinely_missing_faiss_omits_broken_section(monkeypatch):
-    """A simply-missing dep gets install instructions, not the broken-load hint."""
-    monkeypatch.setattr(sdk, "faiss", None)
+def test_check_dependencies_passes_with_pypdf_present(monkeypatch):
+    monkeypatch.setattr(sdk, "PdfReader", object)
 
-    real_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "faiss":
-            raise ImportError("No module named 'faiss'")
-        return real_import(name, *args, **kwargs)
-
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-
-    with pytest.raises(ImportError) as excinfo:
-        _bare_sdk()._check_dependencies()
-    msg = str(excinfo.value)
-    assert "faiss-cpu" in msg
-    assert "installed but failed to load" not in msg
+    _bare_sdk()._check_dependencies()

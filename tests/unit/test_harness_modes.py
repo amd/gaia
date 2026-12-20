@@ -175,6 +175,7 @@ def test_gaiacpp_flags_for_light():
         "--no-skills",
         "--max-helpers",
         "0",
+        "--no-full-model-server",
     )
 
 

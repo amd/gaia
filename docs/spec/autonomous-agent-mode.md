@@ -211,8 +211,10 @@ AgentLoop
 - No tick runs without approved pending goals (avoids pointless LLM calls)
 - A tick that fails marks the goals it was given `failed`, with the error in their progress
   notes, and the loop goes idle — it never reruns the failure at once (#5840)
-- Ticks run the flagship in-process only. Where it is installed as a daemon sidecar (the
-  desktop app) they fail with that reason until ticks are relayed (#5840)
+- Where the flagship runs as its own program (the desktop app's sidecar, or gaiacpp), a
+  tick is relayed to it through the daemon and held to the "Background goals" chat's
+  Internet switch and folders, as the in-process run is; a relayed agent too old to be
+  held to them fails the tick with that reason rather than run without them
 
 **Startup gate:** The loop does not process triggers until after the
 initialized marker exists (`~/.gaia/chat/initialized`). On first launch,
@@ -516,7 +518,7 @@ Does this goal's description semantically match any stored permission grant?
 ```
 If yes → auto-approve. If no → show approval banner.
 
-The permission check uses the existing FAISS vector search — no separate
+The permission check uses the existing memory vector search — no separate
 rules engine is needed.
 
 ### 6.7 Observation cycle (autonomous mode only)

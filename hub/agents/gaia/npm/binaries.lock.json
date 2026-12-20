@@ -1,34 +1,34 @@
 {
   "schemaVersion": "3.0",
-  "agentVersion": "0.3.7",
+  "agentVersion": "0.3.14",
   "components": {
     "sidecar": {
-      "componentVersion": "0.3.7",
-      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.7",
+      "componentVersion": "0.3.14",
+      "baseUrl": "https://hub.amd-gaia.ai/agents/gaia/0.3.14",
       "platforms": {
         "win32-x64": {
           "filename": "gaia-agent-win32-x64.exe",
           "executable": "gaia-agent.exe",
-          "sha256": "da600a12d38c4b9f32f649bd25a71c7378dda898033eacf39efe9eaf347ac2ab",
-          "size": 168908552
+          "sha256": "6e039bf6e0cd26779dbc0cdc13df8566e09831280586f4c754c7bcd0944e69d9",
+          "size": 153117287
         },
         "darwin-arm64": {
           "filename": "gaia-agent-darwin-arm64",
           "executable": "gaia-agent",
-          "sha256": "3544f0470c2c7650008a7b13100e3952848db537621c095172a435a1c92add46",
-          "size": 155812624
+          "sha256": "3f65c816f45c011bb39c13f3365e4fab4ac241b7a3072d9fabb8bb7b62f27a92",
+          "size": 151266688
         },
         "darwin-x64": {
           "filename": "gaia-agent-darwin-x64",
           "executable": "gaia-agent",
-          "sha256": "9050fdfd7e6a0d3455fe9170cc68304f8ec1add99164527b1fbe26f9a128c10d",
-          "size": 166112128
+          "sha256": "0cdb35651263e372481f7b47d5b85708c0a47a1bbc6c41a6e13191da033b317d",
+          "size": 158793712
         },
         "linux-x64": {
           "filename": "gaia-agent-linux-x64",
           "executable": "gaia-agent",
-          "sha256": "8d578dbf48bf0d1864e1cd6030a633e66e535f82f4c3ee85dcdd61494b50e137",
-          "size": 202418104
+          "sha256": "82c3e15d7472634fa91fc89a9a74762467077cf91e8581066c7e631e614d1375",
+          "size": 181986552
         }
       }
     },

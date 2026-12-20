@@ -10,8 +10,10 @@
 #include <random>
 #include <thread>
 
+#include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "../agents/gaiacpp/wait_condition.h"
+#include "support/env.h"
 #include "support/mock_llm_server.h"
 
 using namespace gaia;
@@ -188,6 +190,24 @@ TEST(WaitForConditionTest, ADeclinedWaitDoesNotRun) {
     EXPECT_FALSE(ran);
 }
 
+TEST(WaitForConditionTest, AWorkingDirectoryInTheHomeFolderIsWhereTheProbeRuns) {
+    if (BashTools::detectShell().empty()) GTEST_SKIP() << "working_directory needs a POSIX shell";
+    testsupport::ScopedHome home;
+    std::string ran;
+    ToolInfo shell;
+    shell.name = "bash_execute";
+    shell.callback = [&ran](const json& args) {
+        ran = args.value("command", "");
+        return exited(0);
+    };
+    const json args = {{"command", "true"}, {"working_directory", "~/build"}};
+    const json r = waitForConditionTool(shell, [] { return false; }).callback(args);
+    EXPECT_EQ(r.value("condition_met", false), true) << r.dump();
+    const std::string folder = "cd '" + (home.path() / "").u8string() + "build' && true";
+    EXPECT_EQ(ran, "(" + folder + ")");
+    EXPECT_EQ(waitCommandAsRun(args), folder) << "judged from the same folder";
+}
+
 TEST(WaitForConditionTest, AWorkingDirectoryOutsideTheFoldersIsRefusedWithoutAskingTheUser) {
     Workdir w;
     Workdir elsewhere;
@@ -285,3 +305,28 @@ TEST(WaitForConditionTest, ACommandThatGoesOnlineIsRefusedOnceTheInternetIsOff) 
     EXPECT_NE(r.value("error", "").find("internet is off"), std::string::npos) << r.dump();
     EXPECT_EQ(asked, 0);
 }
+
+#ifndef _WIN32
+// A program named by a variable an earlier command exported is still judged before a wait runs it:
+// with the internet off, or with web access off, `$T` holding curl does not get a wait online.
+TEST(WaitForConditionTest, AnExportedProgramNameDoesNotLetAWaitGoOnline) {
+    for (const bool webOff : {false, true}) {
+        Workdir w;
+        bench::MockLlmServer mock;
+        GaiaAgent::Options o = optionsFor(w);
+        if (webOff) o.webOff = true;
+        else o.internetOff = std::make_shared<std::atomic<bool>>(true);
+        o.shell = BashTools::newSession(w.path.u8string());
+        GaiaAgent agent(cfgFor(mock), o);
+        agent.toolRegistry().setConfirmCallback(
+            [](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        (void)agent.toolRegistry().executeTool("bash_execute", json{{"command", "export T=curl"}});
+        const json r = agent.toolRegistry().executeTool(
+            "wait_for_condition", json{{"command", "$T -sf https://example.com/health"}, {"timeout", 5}});
+        const std::string label = webOff ? "web off" : "internet off";
+        EXPECT_EQ(r.value("status", ""), "error") << label << ": " << r.dump();
+        EXPECT_EQ(r.value("executed", true), false) << label << ": the probe ran: " << r.dump();
+        EXPECT_FALSE(r.contains("polls")) << label << ": " << r.dump();
+    }
+}
+#endif

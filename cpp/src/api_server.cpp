@@ -4,7 +4,7 @@
 // ApiServer — OpenAI-compatible HTTP server wrapping a GAIA Agent.
 
 #include "gaia/api_server.h"
-#include "lower_ascii.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <atomic>
@@ -13,6 +13,8 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <future>
 #include <iostream>
 #include <mutex>
 #include <stdexcept>
@@ -24,6 +26,7 @@
 
 #include "gaia/agent.h"
 #include "gaia/console.h"
+#include "gaia/json_utils.h"
 #include "gaia/secrets.h"
 #include "gaia/session.h"
 #include "gaia/tool_registry.h"
@@ -80,13 +83,6 @@ bool constantTimeEquals(const std::string& a, const std::string& b) {
         diff |= static_cast<unsigned char>(ca ^ cb);
     }
     return diff == 0;
-}
-
-std::string trim(const std::string& s) {
-    auto b = s.find_first_not_of(" \t\r\n");
-    if (b == std::string::npos) return "";
-    auto e = s.find_last_not_of(" \t\r\n");
-    return s.substr(b, e - b + 1);
 }
 
 // localhost, ::1, or a literal IPv4 address in 127.0.0.0/8 — never a name
@@ -190,7 +186,7 @@ Image imageFromPart(const json& part) {
                                     " bytes");
     }
     try {
-        return Image::fromBytes(std::move(bytes), mime);
+        return Image::fromBytes(std::move(bytes), mime).fitWithin();
     } catch (const std::invalid_argument& e) {
         throw RequestError(400, std::string("invalid image: ") + e.what());
     }
@@ -302,8 +298,10 @@ std::string truncateForEvent(const std::string& s, size_t max = 4096) {
 /// One streaming completion: agent-thread producer, HTTP-thread consumer.
 class StreamSession {
 public:
-    StreamSession(std::string id, int64_t created, std::string model)
-        : id_(std::move(id)), created_(created), model_(std::move(model)) {}
+    /// `holdAnswer`: an answer check may send the answer back, so reply text waits until the
+    /// reply turns out to be a step (a tool starts) and the accepted answer is sent at the end.
+    StreamSession(std::string id, int64_t created, std::string model, bool holdAnswer)
+        : id_(std::move(id)), created_(created), model_(std::move(model)), holdAnswer_(holdAnswer) {}
 
     // ---- producer side (agent thread) ----
 
@@ -314,12 +312,13 @@ public:
             if (gate_ == Gate::Hold) break;
             if (gate_ == Gate::Undecided) {
                 if (std::isspace(static_cast<unsigned char>(c))) continue;
+                turnStart_ = contentSent_.size();
                 // A JSON envelope or fenced block is a tool call / planning
                 // reply, not answer prose.
                 if (c == '{' || c == '`') { gate_ = Gate::Hold; break; }
                 gate_ = Gate::Pass;
                 atLineStart_ = false;
-                if (!contentSent_.empty()) out += "\n\n";
+                if (!contentSent_.empty() || !held_.empty()) out += "\n\n";
             } else if (atLineStart_ && c == '{') {
                 // Prose that turns into a JSON tool call: stop before the JSON.
                 gate_ = Gate::Hold;
@@ -329,7 +328,23 @@ public:
             if (c == '\n') atLineStart_ = true;
             else if (!std::isspace(static_cast<unsigned char>(c))) atLineStart_ = false;
         }
-        if (!out.empty()) pushContentLocked(out);
+        if (out.empty()) return;
+        if (holdAnswer_) held_ += out;
+        else pushContentLocked(out);
+    }
+
+    /// A tool started, so the held text was a step's preamble, not an answer.
+    void releaseHeld() {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (held_.empty()) return;
+        pushContentLocked(held_);
+        held_.clear();
+    }
+
+    /// The answer check sent the held answer back; it never reaches the client.
+    void dropHeld() {
+        std::lock_guard<std::mutex> lk(mu_);
+        held_.clear();
     }
 
     void turnEnd() {
@@ -367,12 +382,20 @@ public:
     /// What must still be sent so the streamed content ends with `answer`.
     std::string reconcile(const std::string& answer) {
         std::lock_guard<std::mutex> lk(mu_);
-        const std::string want = trim(answer);
-        const std::string sent = trim(contentSent_);
+        held_.clear();  // the result carries the accepted answer
+        const std::string want = detail::trim(answer);
+        const std::string sent = detail::trim(contentSent_);
         if (want.empty()) return "";
         if (sent.size() >= want.size() &&
             sent.compare(sent.size() - want.size(), want.size(), want) == 0) {
             return "";
+        }
+        // This reply's prose went out as it arrived and stopped where it looked like JSON.
+        size_t from = contentSent_.find_first_not_of(" \t\r\n", turnStart_);
+        if (from != std::string::npos) {
+            std::string started = contentSent_.substr(from);
+            if (want.compare(0, started.size(), started) != 0) started = detail::trim(started);
+            if (want.compare(0, started.size(), started) == 0) return want.substr(started.size());
         }
         return contentSent_.empty() ? want : "\n\n" + want;
     }
@@ -402,6 +425,9 @@ private:
     Gate gate_ = Gate::Undecided;
     bool atLineStart_ = true;
     std::string contentSent_;
+    size_t turnStart_ = 0;  // where this reply's text starts in contentSent_
+    const bool holdAnswer_;
+    std::string held_;
 };
 
 /// The agent's OutputHandler while served: forwards to the active stream, if any.
@@ -427,8 +453,13 @@ public:
     }
     void printPlan(const json& plan, int) override { emit({{"type", "plan"}, {"plan", plan}}); }
     void printToolUsage(const std::string& name) override {
-        std::lock_guard<std::mutex> lk(mu_);
-        pendingTool_ = name;
+        std::shared_ptr<StreamSession> s;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            pendingTool_ = name;
+            s = session_;
+        }
+        if (s) s->releaseHeld();
     }
     void printToolComplete() override {}
     void prettyPrintJson(const json& data, const std::string& title) override {
@@ -445,6 +476,13 @@ public:
     }
     void printError(const std::string& m) override { emit({{"type", "error"}, {"message", m}}); }
     void printWarning(const std::string& m) override { emit({{"type", "warning"}, {"message", m}}); }
+    // The review note is the model's, not the client's: only that a check runs is sent.
+    void printAnswerRetracted(const std::string&) override {
+        if (auto s = current()) {
+            s->dropHeld();
+            s->event({{"type", "answer_check"}, {"message", "Checking the answer"}});
+        }
+    }
     void printInfo(const std::string&) override {}
     void startProgress(const std::string&) override {}
     void stopProgress() override {}
@@ -477,6 +515,13 @@ private:
 // ---------------------------------------------------------------------------
 // Impl
 // ---------------------------------------------------------------------------
+
+// A connection that has shown no key holds a worker for at most kReadTimeout at
+// a time: idle, part-way through its request line and headers, or sending a
+// body that was refused. kMaxWorkers is how many can wait at once.
+constexpr size_t kWorkers = 8;
+constexpr size_t kMaxWorkers = 128;
+constexpr std::chrono::seconds kReadTimeout{5};
 
 struct ApiServer::Impl {
     Agent& agent;
@@ -584,6 +629,9 @@ struct ApiServer::Impl {
     // ---- Routes ----
 
     void setupRoutes() {
+        server.new_task_queue = [] { return new httplib::ThreadPool(kWorkers, kMaxWorkers); };
+        server.set_read_timeout(kReadTimeout);
+        server.set_keep_alive_timeout(kReadTimeout);
         server.set_payload_max_length(opts.maxRequestBytes);
         // httplib refuses an oversized body itself, with an empty reply; say why.
         server.set_error_handler([this](const httplib::Request&, httplib::Response& res) {
@@ -593,34 +641,35 @@ struct ApiServer::Impl {
                           std::to_string(opts.maxRequestBytes) + " bytes). Send a shorter conversation or smaller images.",
                       "invalid_request_error", "request_too_large");
         });
-        // A refusal sent before the body is read leaves it unread in the socket,
-        // and closing that socket resets the connection: the client loses the
-        // status it was just sent. So a request with a body is refused by its
-        // route, after httplib has read it.
+        // A POST or DELETE with a body is gated by its route, which also takes
+        // the body off the socket: closing a socket with a body unread resets
+        // the connection, and the client loses the status it was just sent.
         server.set_pre_routing_handler([this](const httplib::Request& req, httplib::Response& res) {
-            return carriesBody(req) ? httplib::Server::HandlerResponse::Unhandled : gate(req, res);
+            return gatedByRoute(req) ? httplib::Server::HandlerResponse::Unhandled : gate(req, res);
         });
 
-        server.Post("/v1/chat/completions", gated([this](const httplib::Request& req, httplib::Response& res) {
-            handleChatCompletions(req, res);
-        }));
-        server.Get("/v1/models", gated([this](const httplib::Request&, httplib::Response& res) {
+        server.Post("/v1/chat/completions",
+                    gatedBody([this](const httplib::Request& req, const std::string& body, httplib::Response& res) {
+                        handleChatCompletions(req, body, res);
+                    }));
+        server.Get("/v1/models", [this](const httplib::Request&, httplib::Response& res) {
             json data = {{"object", "list"},
                          {"data", json::array({{{"id", modelName()},
                                                 {"object", "model"},
                                                 {"created", startedAt},
                                                 {"owned_by", "gaia"}}})}};
             res.set_content(data.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
-        }));
-        server.Get("/v1/tools", gated([this](const httplib::Request&, httplib::Response& res) {
+        });
+        server.Get("/v1/tools", [this](const httplib::Request&, httplib::Response& res) {
             handleListTools(res);
-        }));
+        });
         if (opts.exposeToolRoutes) {
-            server.Post(R"(/v1/tools/([^/]+))", gated([this](const httplib::Request& req, httplib::Response& res) {
-                handleExecuteTool(req, res);
-            }));
+            server.Post(R"(/v1/tools/([^/]+))",
+                        gatedBody([this](const httplib::Request& req, const std::string& body, httplib::Response& res) {
+                            handleExecuteTool(req, body, res);
+                        }));
         }
-        server.Get("/health", gated([this](const httplib::Request&, httplib::Response& res) {
+        server.Get("/health", [this](const httplib::Request&, httplib::Response& res) {
             json body = {{"status", "ok"},
                          {"version", GAIA_CORE_VERSION},
                          {"model", modelName()},
@@ -628,13 +677,14 @@ struct ApiServer::Impl {
                          {"busy", busy.load()}};
             if (!opts.agentVersion.empty()) body["agent_version"] = opts.agentVersion;
             res.set_content(body.dump(-1, ' ', false, json::error_handler_t::replace), "application/json");
-        }));
-        server.Get("/sessions", gated([this](const httplib::Request&, httplib::Response& res) {
+        });
+        server.Get("/sessions", [this](const httplib::Request&, httplib::Response& res) {
             handleListSessions(res);
-        }));
-        server.Delete(R"(/sessions/([^/]+))", gated([this](const httplib::Request& req, httplib::Response& res) {
-            handleDeleteSession(req, res);
-        }));
+        });
+        server.Delete(R"(/sessions/([^/]+))",
+                      gatedBody([this](const httplib::Request& req, const std::string&, httplib::Response& res) {
+                          handleDeleteSession(req, res);
+                      }));
     }
 
     static bool carriesBody(const httplib::Request& req) {
@@ -643,21 +693,48 @@ struct ApiServer::Impl {
         return !length.empty() && length.find_first_not_of('0') != std::string::npos;
     }
 
-    /// Every route goes through this: the pre-routing gate let a request with
-    /// a body past, so its route applies the gate once the body has been read.
-    httplib::Server::Handler gated(httplib::Server::Handler route) {
-        return [this, route = std::move(route)](const httplib::Request& req, httplib::Response& res) {
-            if (carriesBody(req) && gate(req, res) == httplib::Server::HandlerResponse::Handled) return;
-            route(req, res);
+    /// True for the requests the pre-routing gate leaves to gatedBody().
+    static bool gatedByRoute(const httplib::Request& req) {
+        return carriesBody(req) && (req.method == "POST" || req.method == "DELETE");
+    }
+
+    using BodyRoute = std::function<void(const httplib::Request&, const std::string&, httplib::Response&)>;
+
+    /// Every POST and DELETE route goes through this: the gate runs on the
+    /// headers, so only a request it lets in has its body kept.
+    httplib::Server::HandlerWithContentReader gatedBody(BodyRoute route) {
+        return [this, route = std::move(route)](const httplib::Request& req, httplib::Response& res,
+                                                const httplib::ContentReader& read) {
+            if (gatedByRoute(req) && gate(req, res) == httplib::Server::HandlerResponse::Handled) {
+                dropBody(read, res);
+                return;
+            }
+            std::string body;
+            const bool whole = read([&body](const char* data, size_t n) {
+                body.append(data, n);
+                return true;
+            });
+            if (!whole) return;  // httplib set the status: 413 past the size limit, else 400
+            route(req, body, res);
         };
+    }
+
+    /// Read a refused request's body without keeping it, so the refusal reaches
+    /// the client; a body still arriving after kReadTimeout is left unread.
+    static void dropBody(const httplib::ContentReader& read, httplib::Response& res) {
+        const int refusal = res.status;
+        const auto deadline = std::chrono::steady_clock::now() + kReadTimeout;
+        read([deadline](const char*, size_t) { return std::chrono::steady_clock::now() < deadline; });
+        // A read that stops early sets its own status; only "too large" replaces the refusal.
+        if (res.status != 413) res.status = refusal;
     }
 
     // ---- POST /v1/chat/completions ----
 
-    void handleChatCompletions(const httplib::Request& req, httplib::Response& res) {
+    void handleChatCompletions(const httplib::Request& req, const std::string& text, httplib::Response& res) {
         json body;
         try {
-            body = json::parse(req.body);
+            body = parseBoundedJson(text);
         } catch (const std::exception& e) {
             sendError(res, 400, "Invalid JSON: " + std::string(e.what()), "invalid_request_error");
             return;
@@ -707,7 +784,7 @@ struct ApiServer::Impl {
         if (stream) {
             startStream(res, std::move(conv), includeUsage, slot);
         } else {
-            runNonStreaming(res, std::move(conv));
+            runNonStreaming(req, res, std::move(conv));
         }
     }
 
@@ -727,10 +804,15 @@ struct ApiServer::Impl {
         return UsageStats{}.toJson();
     }
 
-    void runNonStreaming(httplib::Response& res, Conversation conv) {
+    void runNonStreaming(const httplib::Request& req, httplib::Response& res, Conversation conv) {
         json result;
         try {
-            result = runAgent(conv);
+            auto run = std::async(std::launch::async, [this, &conv] { return runAgent(conv); });
+            while (run.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready) {
+                // Re-assert every pass: processQuery clears the flag when it starts.
+                if (stopping.load() || req.is_connection_closed()) agent.requestCancel();
+            }
+            result = run.get();
         } catch (const std::invalid_argument& e) {
             sendError(res, 400, e.what(), "invalid_request_error");
             return;
@@ -775,7 +857,7 @@ struct ApiServer::Impl {
     void startStream(httplib::Response& res, Conversation conv, bool includeUsage,
                      std::shared_ptr<BusySlot> slot) {
         auto session = std::make_shared<StreamSession>(generateCompletionId(), unixTimestamp(),
-                                                       modelName());
+                                                       modelName(), agent.reviewsAnswers());
         auto convPtr = std::make_shared<Conversation>(std::move(conv));
         res.set_header("Cache-Control", "no-cache");
         res.set_header("X-Accel-Buffering", "no");
@@ -885,12 +967,12 @@ struct ApiServer::Impl {
 
     // ---- POST /v1/tools/:name (opt-in) ----
 
-    void handleExecuteTool(const httplib::Request& req, httplib::Response& res) {
+    void handleExecuteTool(const httplib::Request& req, const std::string& body, httplib::Response& res) {
         std::string toolName = req.matches[1].str();
         json args = json::object();
-        if (!req.body.empty()) {
+        if (!body.empty()) {
             try {
-                args = json::parse(req.body);
+                args = parseBoundedJson(body);
             } catch (const std::exception& e) {
                 sendError(res, 400, "Invalid JSON body: " + std::string(e.what()),
                           "invalid_request_error");
@@ -920,20 +1002,14 @@ struct ApiServer::Impl {
         try {
             result = agent.toolRegistry().executeTool(toolName, args);
         } catch (const std::exception& e) {
-            // Masked as command output: the message can quote a line the tool read from a credential file.
-            const auto why = detail::maskedOrWithheld([](json v) { return redactToolOutput(std::move(v)); },
-                                                      json(std::string(e.what())));
-            sendError(res, 500,
-                      why ? "Tool execution error: " + why->get<std::string>()
-                          : std::string("The tool failed, and its error could not be checked for secrets, so it is withheld."),
+            const auto why = detail::maskedToolError(e.what());
+            sendError(res, 500, why ? "Tool execution error: " + *why : std::string(detail::kToolErrorWithheld),
                       "server_error");
             return;
         }
-        const auto masked = detail::maskedOrWithheld(
-            [&toolName](json v) { return redactToolResult(toolName, std::move(v)); }, std::move(result));
+        const auto masked = detail::maskedToolResult(toolName, std::move(result));
         if (!masked) {
-            sendError(res, 500, "The tool ran, but its output could not be checked for secrets, so it is withheld.",
-                      "server_error");
+            sendError(res, 500, detail::kToolOutputWithheld, "server_error");
             return;
         }
         res.set_content(json({{"tool", toolName}, {"result", *masked}}).dump(-1, ' ', false, json::error_handler_t::replace),
@@ -1009,6 +1085,11 @@ void ApiServer::run() {
             "ApiServer refuses to bind non-loopback host '" + o.host +
             "' without an API key: anyone on the network could run the agent's tools. "
             "Set ServerOptions::apiKey or bind 127.0.0.1.");
+    }
+    if (o.maxRequestBytes == 0) {
+        throw std::runtime_error(
+            "ApiServer needs a request size limit: ServerOptions::maxRequestBytes is 0. "
+            "Set it to the largest request body to accept, in bytes (the default is 32 MB).");
     }
 
     int port = o.port;

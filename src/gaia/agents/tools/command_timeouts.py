@@ -43,6 +43,8 @@ import subprocess
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
+from gaia.utils.process_tree import taskkill_exe
+
 logger = logging.getLogger(__name__)
 
 #: A timeout a caller may never exceed. Above this, ``run_shell_command``
@@ -704,8 +706,8 @@ def terminate_process_tree(
     try:
         if os.name == "nt":
             # taskkill /T is the only way to reach a cmd.exe's children.
-            subprocess.run(  # nosec B603 B607 - fixed argv, pid from our own Popen
-                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+            subprocess.run(  # nosec B603 - absolute System32 path, pid from our Popen
+                [taskkill_exe(), "/F", "/T", "/PID", str(process.pid)],
                 capture_output=True,
                 check=False,
                 timeout=_TREE_KILL_SECONDS,

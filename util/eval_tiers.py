@@ -19,6 +19,10 @@ Tiers (``eval/ci_tiers.json`` holds the lists and why each scenario is there):
 - ``verify``: a final ``vX.Y.Z`` tag. Nothing re-runs; ``verify-final`` checks a
   full sweep measured this commit or one of its RCs.
 - ``targeted``: a dispatch naming ``categories`` or ``scenarios`` (#5513).
+- ``memory``: nightly. The cross-chat memory scenarios in ``ci_tiers.json``'s
+  ``memory`` block.
+- ``memory-full``: weekly, and on dispatch. Every scenario in that block's
+  ``full_categories``. Both are gated by ``util/memory_eval_gate.py``.
 
 Standard library only: the jobs that call this run before any venv exists.
 """
@@ -49,9 +53,16 @@ PROTECTED_CATEGORIES = frozenset(
     {"gaia_honesty", "adversarial", "error_recovery", "gaia_resilience"}
 )
 FULL_EVAL_RE = re.compile(r"\[full eval\]", re.IGNORECASE)
-DISPATCH_TIERS = ("smoke", "full", "backlog")
+MEMORY_TIERS = ("memory", "memory-full")
+DISPATCH_TIERS = ("smoke", "full", "backlog", *MEMORY_TIERS)
+DEFAULT_HARNESS = "gaiapy"
+VALID_HARNESSES = ("gaiapy", "gaiacpp")
 #: Uploaded by a full sweep's aggregate job; verify-final looks for it.
 FULL_MARKER = "flagship-tier-full"
+#: A scenario lane job, and its step that drives the scenarios. The marker is
+#: uploaded even when every lane stopped before this step (e.g. no Claude quota).
+SCENARIO_LANE_JOB_PREFIX = "Scenario eval - "
+SCENARIO_RUN_STEP = "Run this lane's categories serially"
 
 
 class TierError(ValueError):
@@ -245,24 +256,127 @@ def check(
         problems.append(
             f"halo_model {doc.get('halo_model')!r} has no entry in baselines"
         )
-    for model, rel in baselines.items():
+    harness_baselines = doc.get("harness_baselines") or {}
+    baseline_checks: list[tuple[str, str, str]] = [
+        (DEFAULT_HARNESS, model, rel) for model, rel in baselines.items()
+    ]
+    for harness, model_map in harness_baselines.items():
+        if harness not in VALID_HARNESSES:
+            problems.append(
+                f"harness_baselines has unknown harness {harness!r}; "
+                f"expected one of {', '.join(VALID_HARNESSES)}"
+            )
+            continue
+        for model, rel in (model_map or {}).items():
+            baseline_checks.append((harness, model, rel))
+
+    for harness, model, rel in baseline_checks:
         meta_path = repo_root / rel / "meta.json"
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         except (OSError, ValueError) as exc:
-            problems.append(f"baseline for {model}: cannot read {meta_path} ({exc})")
+            problems.append(
+                f"baseline for {model} ({harness}): cannot read {meta_path} ({exc})"
+            )
             continue
         if meta.get("model") != model:
             problems.append(
-                f"baseline for {model} is {rel}, but its meta.json names "
+                f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
                 f"{meta.get('model')!r}. A run would be compared with another model."
+            )
+        meta_harness = meta.get("harness") or DEFAULT_HARNESS
+        if meta_harness != harness:
+            problems.append(
+                f"baseline for {model} ({harness}) is {rel}, but its meta.json names "
+                f"harness {meta_harness!r}. A run would be compared with another harness."
             )
         if not meta.get("eval_model"):
             problems.append(f"{meta_path} has no eval_model")
 
+    problems += memory_problems(doc, index, runnable, repo_root)
+
     if problems:
         raise TierError(f"{TIERS_FILE} is not usable: " + " | ".join(problems))
     return cov
+
+
+def memory_block(doc: dict) -> dict:
+    return doc.get("memory") or {}
+
+
+def memory_problems(doc: dict, index: dict, runnable: dict, repo_root: Path) -> list:
+    """What is wrong with the ``memory`` block, so the memory tiers can't drift."""
+    block = memory_block(doc)
+    if not block:
+        return [
+            "no `memory` block: the nightly and full memory tiers would run nothing"
+        ]
+    problems = []
+    categories = block.get("full_categories") or []
+    if not categories:
+        problems.append("memory.full_categories is empty")
+    claimed = set(runnable.values())
+    for category in categories:
+        if category not in claimed:
+            problems.append(
+                f"memory.full_categories names '{category}', which no lane runs"
+            )
+    drop = block.get("max_pass_rate_drop")
+    if (
+        not isinstance(drop, (int, float))
+        or isinstance(drop, bool)
+        or not 0 <= drop < 1
+    ):
+        problems.append("memory.max_pass_rate_drop must be a number from 0 to below 1")
+    seen = set()
+    nightly = block.get("nightly") or []
+    if not nightly:
+        problems.append("memory.nightly lists no scenarios")
+    for entry in nightly:
+        sid = entry.get("id")
+        if not entry.get("why"):
+            problems.append(f"memory.nightly: '{sid}' has no `why`")
+        if sid in seen:
+            problems.append(f"memory.nightly: '{sid}' is listed twice")
+        seen.add(sid)
+        if sid not in runnable:
+            problems.append(f"memory.nightly: '{sid}' is not a scenario CI runs")
+        elif runnable[sid] not in categories:
+            problems.append(
+                f"memory.nightly: '{sid}' is in '{runnable[sid]}', not in "
+                "memory.full_categories, so its gate has no baseline category"
+            )
+    workflow = repo_root / ".github" / "workflows" / WORKFLOW_FILE
+    text = workflow.read_text(encoding="utf-8") if workflow.is_file() else ""
+    for key in ("nightly_cron", "full_cron"):
+        cron = block.get(key)
+        if not cron:
+            problems.append(f"memory.{key} is missing")
+        elif f"cron: '{cron}'" not in text:
+            problems.append(
+                f"memory.{key} '{cron}' is not a schedule in {WORKFLOW_FILE}, so that "
+                "tier never runs on its own"
+            )
+    if block.get("nightly_cron") and block.get("nightly_cron") == block.get(
+        "full_cron"
+    ):
+        problems.append("memory.nightly_cron and memory.full_cron must differ")
+    return problems
+
+
+def scheduled_tier(doc: dict, cron: str) -> str:
+    """The tier a schedule runs: a memory cron, else the weekly backlog."""
+    if not cron:
+        raise TierError(
+            "a scheduled run with no cron (EVAL_SCHEDULE), so its tier is unknown. "
+            "The eval-gate job must pass github.event.schedule."
+        )
+    block = memory_block(doc)
+    if cron and cron == block.get("nightly_cron"):
+        return "memory"
+    if cron and cron == block.get("full_cron"):
+        return "memory-full"
+    return "backlog"
 
 
 # --- the matrix ---------------------------------------------------------------
@@ -323,15 +437,28 @@ def full_matrix(doc: dict, lanes_doc: dict, index: dict, full_lanes: list[dict])
     return include
 
 
-def resolve_model(doc: dict, requested: str) -> tuple[str, str]:
+def resolve_model(doc: dict, requested: str, harness: str = "") -> tuple[str, str]:
+    chosen_harness = harness.strip() or DEFAULT_HARNESS
+    if chosen_harness not in VALID_HARNESSES:
+        raise TierError(
+            f"unknown harness {chosen_harness!r}; expected one of {', '.join(VALID_HARNESSES)}"
+        )
     model = requested.strip() or doc["halo_model"]
-    baselines = doc["baselines"]
+    harness_baselines = doc.get("harness_baselines") or {}
+    if chosen_harness in harness_baselines:
+        baselines = harness_baselines[chosen_harness] or {}
+    elif chosen_harness == DEFAULT_HARNESS:
+        baselines = doc["baselines"]
+    else:
+        raise TierError(
+            f"harness '{chosen_harness}' has no baseline entries in {TIERS_FILE}"
+        )
     if model not in baselines:
         raise TierError(
-            f"model '{model}' has no baseline directory in {TIERS_FILE}, so its "
-            f"results could only be compared with another model's. Valid: "
-            f"{', '.join(sorted(baselines))}. To add one, give it a baseline "
-            "directory whose meta.json names it."
+            f"model '{model}' for harness '{chosen_harness}' has no baseline directory "
+            f"in {TIERS_FILE}, so its results could only be compared with another "
+            f"model's or harness's. Valid: {', '.join(sorted(baselines))}. To add "
+            "one, give it a baseline directory whose meta.json names it."
         )
     return model, baselines[model]
 
@@ -339,8 +466,14 @@ def resolve_model(doc: dict, requested: str) -> tuple[str, str]:
 def build(env: dict, doc: dict, lanes_doc: dict, index: dict, scenarios_dir: Path):
     """Everything the lanes job emits, for the tier in ``env``."""
     tier = env.get("EVAL_TIER", "").strip()
-    model, baseline = resolve_model(doc, env.get("EVAL_AGENT_MODEL", ""))
-    out = {"tier": tier, "agent_model": model, "baseline_dir": baseline}
+    harness = env.get("EVAL_HARNESS", "").strip() or DEFAULT_HARNESS
+    model, baseline = resolve_model(doc, env.get("EVAL_AGENT_MODEL", ""), harness)
+    out = {
+        "tier": tier,
+        "harness": harness,
+        "agent_model": model,
+        "baseline_dir": baseline,
+    }
     full_lanes = lanes.build_matrix(
         lanes_doc, lanes.categories_on_disk(scenarios_dir), LANES_FILE
     )
@@ -386,6 +519,32 @@ def build(env: dict, doc: dict, lanes_doc: dict, index: dict, scenarios_dir: Pat
                 "scenarios that left it (eval/ci_tiers.json)"
             ),
         }
+    if tier in MEMORY_TIERS:
+        block = memory_block(doc)
+        ids = [e["id"] for e in block.get("nightly") or []] if tier == "memory" else []
+        categories = (
+            [] if tier == "memory" else list(block.get("full_categories") or [])
+        )
+        chosen = lanes.select(
+            full_lanes, index, categories, ids, lanes_doc.get("excluded") or {}
+        )
+        include = [{**e, "memory_categories": ""} for e in chosen["include"]]
+        label = (
+            f"NIGHTLY MEMORY tier: {len(ids)} cross-chat scenarios"
+            if tier == "memory"
+            else f"FULL MEMORY tier: every scenario in {', '.join(categories)}"
+        )
+        return {
+            **out,
+            "include": include,
+            "targeted": True,
+            "outcomes": False,
+            "selection": (
+                f"{label} on {harness} and {model}, gated at "
+                f"{block.get('max_pass_rate_drop')} below the baseline pass rate; "
+                "outcomes job skipped"
+            ),
+        }
     if tier in ("smoke", "backlog"):
         include = tier_matrix(doc, index, tier)
         ids = [e["id"] for _, e in tier_entries(doc, tier)]
@@ -402,7 +561,8 @@ def build(env: dict, doc: dict, lanes_doc: dict, index: dict, scenarios_dir: Pat
             ),
         }
     raise TierError(
-        f"unknown tier {tier!r}; expected one of smoke, full, backlog, targeted, verify, none"
+        f"unknown tier {tier!r}; expected one of smoke, full, backlog, memory, "
+        "memory-full, targeted, verify, none"
     )
 
 
@@ -424,6 +584,7 @@ def decide(
     dispatch_tier: str = "",
     targeted: bool = False,
     busy: list[str] | None = None,
+    schedule_tier: str = "backlog",
 ) -> Decision:
     """Pure decision: which tier this trigger runs."""
     if event == "workflow_dispatch":
@@ -437,13 +598,17 @@ def decide(
         return Decision(tier)
     if event == "schedule":
         if busy:
+            what = {
+                "memory": "Nightly memory benchmark",
+                "memory-full": "Weekly full memory benchmark",
+            }.get(schedule_tier, "Weekly backlog")
             return Decision(
                 "none",
-                "Weekly backlog skipped: another eval_flagship run holds the Strix Halo "
-                f"pool ({', '.join(busy)}). Release evals come first; the next weekly "
-                "run measures the backlog.",
+                f"{what} skipped: another eval_flagship run holds the Strix Halo "
+                f"pool ({', '.join(busy)}). Release evals come first; the next "
+                "scheduled run measures it.",
             )
-        return Decision("backlog")
+        return Decision(schedule_tier)
     if event == "push" and ref_type == "tag":
         nominated = bool(FULL_EVAL_RE.search(tag_message)) and tag_object_type == "tag"
         if FINAL_TAG_RE.match(tag):
@@ -537,6 +702,25 @@ class Verification:
     lines: list[str]
 
 
+def _lanes_that_ran(repo: str, run_id, api) -> tuple[int, int]:
+    """How many of a run's scenario lanes ran their scenario step, of how many.
+
+    A lane whose step was skipped (it stopped earlier, e.g. no Claude account had
+    quota) scored nothing. One that failed in the step still drove scenarios.
+    """
+    jobs = api(f"repos/{repo}/actions/runs/{run_id}/jobs?per_page=100").get("jobs", [])
+    lanes_total, ran = 0, 0
+    for job in jobs:
+        steps = job.get("steps") or []
+        step = next((s for s in steps if s.get("name") == SCENARIO_RUN_STEP), None)
+        if not job.get("name", "").startswith(SCENARIO_LANE_JOB_PREFIX) or not step:
+            continue
+        lanes_total += 1
+        if step.get("conclusion") in ("success", "failure"):
+            ran += 1
+    return ran, lanes_total
+
+
 def verify_final(
     repo: str, tag: str, sha: str, rc_shas: dict, current_run: str, api=gh_api
 ) -> Verification:
@@ -544,6 +728,7 @@ def verify_final(
     candidates = [(tag, sha)] + [(rc, s) for rc, s in rc_shas.items()]
     lines = [f"## Final tag {tag}: was this release measured by a full sweep?", ""]
     found = []
+    empty = []
     measured_final = False
     looked = set()
     for name, commit in candidates:
@@ -565,17 +750,28 @@ def verify_final(
             artifacts = api(
                 f"repos/{repo}/actions/runs/{run['id']}/artifacts?name={FULL_MARKER}"
             ).get("artifacts", [])
-            if artifacts:
-                measured_final = measured_final or commit == sha
-                same = (
-                    "same commit as the final"
-                    if commit == sha
-                    else f"commit {commit[:9]}"
+            if not artifacts:
+                continue
+            ran, lanes_total = _lanes_that_ran(repo, run["id"], api)
+            if not ran:
+                why = (
+                    f"none of its {lanes_total} scenario lanes ran any scenarios"
+                    if lanes_total
+                    else f"no scenario lane job has a `{SCENARIO_RUN_STEP}` step; "
+                    "if the step was renamed, update SCENARIO_RUN_STEP in "
+                    "util/eval_tiers.py"
                 )
-                found.append(
-                    f"- {run['html_url']} ({run.get('event')}, {same}, via {name}, "
-                    f"conclusion `{run.get('conclusion')}`)"
-                )
+                empty.append(f"- {run['html_url']} (via {name}): {why}")
+                continue
+            measured_final = measured_final or commit == sha
+            same = (
+                "same commit as the final" if commit == sha else f"commit {commit[:9]}"
+            )
+            found.append(
+                f"- {run['html_url']} ({run.get('event')}, {same}, via {name}, "
+                f"conclusion `{run.get('conclusion')}`, "
+                f"{ran} of {lanes_total} scenario lanes ran)"
+            )
     if found:
         lines.append("Yes. Full-sweep runs found:")
         lines += found
@@ -586,12 +782,23 @@ def verify_final(
                 "RC's commit unchanged; if this final was built from a different commit, "
                 "its diff from the measured RC was never evaluated.",
             ]
+        if empty:
+            lines += ["", "Not counted, because they measured nothing:"] + empty
         return Verification(True, lines)
     tried = ", ".join(f"{n} ({c[:9]})" for n, c in candidates)
     lines += [
         f"**No.** No completed eval_flagship.yml run of {tried} uploaded the "
-        f"`{FULL_MARKER}` marker, so no full sweep measured this release.",
+        f"`{FULL_MARKER}` marker and ran its scenarios, so no full sweep measured "
+        "this release.",
         "",
+    ]
+    if empty:
+        lines += [
+            "These full sweeps uploaded the marker but measured nothing:",
+            *empty,
+            "",
+        ]
+    lines += [
         "The RC smoke tier is 30 scenarios, not a release verdict. Dispatch the full "
         f"sweep on the commit you are releasing: `gh workflow run {WORKFLOW_FILE} "
         f"--ref {tag} -f tier=full`, and nominate the next release's RC with "
@@ -635,7 +842,11 @@ def cmd_decide() -> int:
     if event == "push" and ref_type == "tag":
         otype, message = eval_tag_gate.read_tag(tag)
     busy = None
+    schedule_tier = "backlog"
     if event == "schedule":
+        schedule_tier = scheduled_tier(
+            _load(TIERS_FILE), os.environ.get("EVAL_SCHEDULE", "")
+        )
         busy = busy_runs(
             os.environ["GITHUB_REPOSITORY"], os.environ.get("GITHUB_RUN_ID", "")
         )
@@ -652,6 +863,7 @@ def cmd_decide() -> int:
         os.environ.get("EVAL_DISPATCH_TIER", ""),
         targeted,
         busy,
+        schedule_tier,
     )
     print(f"tier={decision.tier}")
     if decision.notice:
@@ -673,12 +885,13 @@ def cmd_matrix() -> int:
     print(f"outcomes={'true' if result['outcomes'] else 'false'}")
     print(f"selection={result['selection']}")
     print(f"tier={result['tier']}")
+    print(f"harness={result['harness']}")
     print(f"agent_model={result['agent_model']}")
     print(f"baseline_dir={result['baseline_dir']}")
     names = ", ".join(e["lane"] for e in result["include"]) or "none"
     print(
-        f"Tier {result['tier']}, model {result['agent_model']}: lanes {names}. "
-        f"{result['selection']}",
+        f"Tier {result['tier']}, harness {result['harness']}, model {result['agent_model']}: "
+        f"lanes {names}. {result['selection']}",
         file=sys.stderr,
     )
     return 0
@@ -693,6 +906,9 @@ def cmd_check() -> int:
 def cmd_scenarios(tier: str) -> int:
     doc, lanes_doc, index, scenarios_dir = _context()
     check(doc, lanes_doc, index, scenarios_dir)
+    if tier == "memory":
+        print(",".join(e["id"] for e in memory_block(doc).get("nightly") or []))
+        return 0
     print(",".join(e["id"] for _, e in tier_entries(doc, tier)))
     return 0
 
@@ -730,7 +946,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "action", choices=["decide", "matrix", "check", "scenarios", "verify-final"]
     )
-    parser.add_argument("--tier", choices=["smoke", "backlog"], default="smoke")
+    parser.add_argument(
+        "--tier", choices=["smoke", "backlog", "memory"], default="smoke"
+    )
     args = parser.parse_args(argv)
     try:
         if args.action == "decide":

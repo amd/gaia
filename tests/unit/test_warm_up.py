@@ -105,7 +105,7 @@ class _Agent(Agent):
 
     def __init__(self):  # pylint: disable=super-init-not-called
         self.chat = _Chat()
-        self.model_id = "Qwen3.6-35B-A3B-GGUF"
+        self.model_id = "Qwen4-35B-A3B-GGUF"
         self.tool_loader = None
         self.applied = []
         self._active_tool_filter = None
@@ -152,7 +152,7 @@ def test_warm_up_primes_with_the_real_prompt_and_a_one_token_budget():
         "tools": [{"name": "read_file"}],
         "max_tokens": 1,
     }
-    assert steps == ["Loading Qwen3.6-35B-A3B-GGUF and reading its instructions"]
+    assert steps == ["Loading Qwen4-35B-A3B-GGUF and reading its instructions"]
     assert "seconds" in result
 
 
@@ -241,6 +241,29 @@ def test_warm_up_leaves_memory_upkeep_pending_for_a_private_agent():
     agent.warm_up()
 
     assert _MemoryAgent.runs == 0
+    assert agent._memory_post_init_pending is True  # pylint: disable=protected-access
+
+
+def test_warm_up_leaves_memory_upkeep_pending_on_a_cloud_model():
+    from gaia.llm.inference_location import InferenceLocation
+
+    class _MemoryAgent(MemoryMixin, _Agent):
+        runs = 0
+
+        def _run_memory_post_init(self):
+            type(self).runs += 1
+
+        def _inference_location(self):
+            return InferenceLocation("fireworks", "fireworks.m", remote=True)
+
+    agent = _MemoryAgent()
+    agent._memory_post_init_pending = True  # pylint: disable=protected-access
+    steps: list = []
+
+    agent.warm_up(progress=steps.append)
+
+    assert _MemoryAgent.runs == 0
+    assert "Tidying memory" not in steps
     assert agent._memory_post_init_pending is True  # pylint: disable=protected-access
 
 

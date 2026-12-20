@@ -13,7 +13,6 @@ from contextlib import nullcontext
 
 import pytest
 
-from gaia.agents.base.tools import _TOOL_REGISTRY
 from gaia.agents.base.verification import strip_verification_scope
 from gaia.llm.lemonade_client import (
     LemonadeClient,
@@ -240,16 +239,8 @@ def test_classifies_the_flattened_wording():
 # ── the agent: one failed call, no step retries, the server named ────────
 
 
-@pytest.fixture
-def clean_registry():
-    snapshot = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(snapshot)
-
-
 @pytest.mark.parametrize("streaming", [False, True], ids=["non-streaming", "streaming"])
-def test_agent_names_the_local_server_not_the_provider(clean_registry, streaming):
+def test_agent_names_the_local_server_not_the_provider(streaming):
     agent = _make_agent(streaming)
     agent._model_service_label = lambda: "Fireworks AI"
     down = LemonadeServerDownError("127.0.0.1:13305", "Fireworks AI")
@@ -271,7 +262,7 @@ def test_agent_names_the_local_server_not_the_provider(clean_registry, streaming
     assert result["status"] == "failed"
 
 
-def test_agent_reports_other_failures_without_the_server_down_flag(clean_registry):
+def test_agent_reports_other_failures_without_the_server_down_flag():
     agent = _make_agent(False)
     _script(agent, LemonadeClientError("Cloud rate limit reached (HTTP 429)."))
     result = agent.process_query("hi", max_steps=3)

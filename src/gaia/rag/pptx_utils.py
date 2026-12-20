@@ -19,6 +19,7 @@ import tempfile
 import uuid
 
 from gaia.env import child_env
+from gaia.utils.process_tree import taskkill_exe
 
 logger = logging.getLogger(__name__)
 
@@ -283,7 +284,7 @@ def _kill_owned_powerpoint(pid_file: str) -> None:
     try:
         # The image-name filter stops a recycled PID from killing another program.
         result = subprocess.run(
-            ["taskkill", "/f", "/pid", pid, "/fi", "IMAGENAME eq POWERPNT.EXE"],
+            [taskkill_exe(), "/f", "/pid", pid, "/fi", "IMAGENAME eq POWERPNT.EXE"],
             capture_output=True,
             text=True,
             timeout=10,

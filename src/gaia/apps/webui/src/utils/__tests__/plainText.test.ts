@@ -15,6 +15,30 @@ describe('plainAnswerText', () => {
         expect(plainAnswerText(md)).toBe('Steps\n\nnote\n\nSee the docs (https://amd-gaia.ai/docs) and gaia init.');
     });
 
+    it('keeps link text and address, and drops image marks', () => {
+        expect(plainAnswerText('See [docs](https://x.test/a) or ![](p.png).')).toBe('See docs (https://x.test/a) or .');
+        expect(plainAnswerText('[same](same) and [empty]()')).toBe('same and empty');
+        expect(plainAnswerText('[IPv6](http://[::1]/)')).toBe('IPv6 (http://[::1]/)');
+        expect(plainAnswerText('[report[1].pdf](u)')).toBe('report[1].pdf (u)');
+        expect(plainAnswerText('[!](u)[x](v)')).toBe('! (u)x (v)');
+        expect(plainAnswerText('[!]()[x](v)')).toBe('!x (v)');
+    });
+
+    it('leaves malformed links alone and resolves a nested one to its inner link', () => {
+        expect(plainAnswerText('See [docs](https://x.test/a')).toBe('See [docs](https://x.test/a');
+        expect(plainAnswerText('[a [b](u)')).toBe('[a b (u)');
+    });
+
+    it('copies a bracket-heavy answer in linear time', () => {
+        const brackets = '['.repeat(100_000);
+        const started = performance.now();
+        expect(plainAnswerText(brackets)).toBe(brackets);
+        expect(plainAnswerText('[]('.repeat(33_000))).toBe('[]('.repeat(33_000));
+        const late = '['.repeat(90_000) + ']x';
+        expect(plainAnswerText(late)).toBe(late);
+        expect(performance.now() - started).toBeLessThan(1000);
+    });
+
     it('keeps code block text exactly, without fences or emphasis rewriting', () => {
         const md = 'Run:\n\n```python\nx = 2 * 3 * 4\nprint(**kw)\n```\n\n**Done**';
         expect(plainAnswerText(md)).toBe('Run:\n\nx = 2 * 3 * 4\nprint(**kw)\n\nDone');

@@ -22,6 +22,7 @@ const {
   dialog,
   ipcMain,
   powerMonitor,
+  safeStorage,
   session,
   shell,
 } = require("electron");
@@ -29,6 +30,7 @@ const path = require("path");
 const fs = require("fs");
 const os = require("os");
 const { spawn } = require("child_process");
+const { once } = require("events");
 const { pathToFileURL } = require("url");
 
 // ── Shared log path ───────────────────────────────────────────────────────────
@@ -86,7 +88,7 @@ try {
 // ── Safe mode (issue #938) ────────────────────────────────────────────────────
 // After SAFE_MODE_THRESHOLD crashes in a row, skip the log tee (the #934 crash
 // path) and ask the user what to do before any other start-up work runs.
-const _crashCount = readCount(() => os.homedir());
+const _crashCount = readCount(() => os.homedir(), app.getVersion());
 const _inSafeMode = _crashCount >= SAFE_MODE_THRESHOLD;
 
 // Services (loaded after app.whenReady)
@@ -123,6 +125,7 @@ const { createEngineInstall } = require("./services/engine-install.cjs");
 const autoUpdater = require("./services/auto-updater.cjs");
 const agentSeeder = require("./services/agent-seeder.cjs");
 const folderDialog = require("./services/folder-dialog.cjs");
+const { startTerminalService } = require("./services/terminal-manager.cjs");
 const {
   isAllowedExternalUrl,
   isInAppNavigation,
@@ -133,7 +136,9 @@ const {
 } = require("./services/link-policy.cjs");
 const { installWindowKeys } = require("./services/window-keys.cjs");
 const { installContextMenu } = require("./services/context-menu.cjs");
+const { keepSpellCheckLocal } = require("./services/spellcheck.cjs");
 const { installQuitCleanup } = require("./services/quit-cleanup.cjs");
+const { createWindowVisibility } = require("./services/window-visibility.cjs");
 const { chromiumSwitches } = require("./services/chromium-switches.cjs");
 const { titleBarKind, titleBarOptions } = require("./services/window-frame.cjs");
 const { installBackendAuth } = require("./services/ui-token.cjs");
@@ -279,6 +284,8 @@ let shutdownStarted = false;
 // Set once an update install starts quitting the app.
 let updateQuitStarted = false;
 let backendPort = DEFAULT_BACKEND_PORT;
+// The backend answered its health check and has not exited since.
+let backendAnswering = false;
 // The port of the backend this app spawned; only it is sent the API token.
 let spawnedBackendPort = null;
 let healthCheckUrl = `http://localhost:${backendPort}/api/health`;
@@ -319,6 +326,8 @@ let devServers = null;
 function paneDiscoveryFile() {
   return paneDiscoveryPath({ devQa: Boolean(devQa), userDataDir: app.getPath("userData"), gaiaDir: _GAIA_DIR });
 }
+/** @type {ReturnType<typeof startTerminalService>} */
+let terminalManager = null;
 
 /** @type {PortManager} */
 const portManager = new PortManager({
@@ -335,6 +344,14 @@ let isQuitting = false;
 function quitStarted() {
   return shutdownStarted || isQuitting || updateQuitStarted;
 }
+
+// Tells the backend when the window is in the tray or minimised, so GAIA can
+// give the models' memory back while nobody is looking at it.
+const windowVisibility = createWindowVisibility({
+  getPort: () => (backendAnswering ? backendPort : null),
+  getWindows: () => (mainWindow && !mainWindow.isDestroyed() ? [mainWindow] : []),
+  quitting: quitStarted,
+});
 
 // ── Backend Process ────────────────────────────────────────────────────────
 
@@ -366,6 +383,19 @@ function missingBackendMessage() {
   return (
     "GAIA's backend program is missing, so GAIA can't start: the app's files are incomplete. " +
     `Reinstall GAIA from https://amd-gaia.ai/#install. Looked for ${looked} and for gaia on PATH.`
+  );
+}
+
+/** The backend program is there but the OS would not run it. */
+function blockedBackendError(gaiaCmd, cause) {
+  return Object.assign(
+    new Error(
+      `GAIA's backend program could not be started (${cause.message}). ` +
+        `Security software may be blocking it: allow ${gaiaCmd}, then choose Restart GAIA. ` +
+        `If that doesn't help, reinstall GAIA from https://amd-gaia.ai/#install. Logs: ${_MAIN_LOG_PATH}`,
+      { cause }
+    ),
+    { terminal: true }
   );
 }
 
@@ -413,34 +443,47 @@ async function startBackend() {
   backendStderrTail = [];
   isIntentionalKill = false;
 
-  const child = spawn(
-    gaiaCmd,
-    ["chat", "--ui", "--ui-port", String(backendPort)],
-    {
-      cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
-      stdio: ["ignore", "pipe", "pipe"],
-      // GAIA_APP_PID: GAIA's daemon unloads its models once this app exits
-      // and no other GAIA client is using them.
-      // GAIA_BUNDLED_LEMONADE_DIR: where EmbeddedLemonade.install() finds the
-      // archive this app ships (electron-builder.yml) instead of downloading it.
-      // GAIA_BROWSER_PANE_DISCOVERY: the agent finds this app's browser pane, never another app's.
-      env: {
-        ...process.env,
-        GAIA_APP_PID: String(process.pid),
-        [PANE_DISCOVERY_ENV]: paneDiscoveryFile(),
-        // Piped stdout is block-buffered: a dying backend's last lines would never arrive.
-        PYTHONUNBUFFERED: "1",
-        ...(app.isPackaged && {
-          GAIA_BUNDLED_LEMONADE_DIR: path.join(process.resourcesPath, "vendor", "lemonade"),
-          // The daemon exits once this is deleted: a Trashed macOS app or a
-          // deleted AppImage runs no uninstall step. An AppImage's exe is a mount.
-          GAIA_APP_PATH: process.env.APPIMAGE || app.getPath("exe"),
-        }),
-      },
-      detached: false,
-      windowsHide: true, // Prevent console window flash on Windows
-    }
-  );
+  let child;
+  try {
+    child = spawn(
+      gaiaCmd,
+      ["chat", "--ui", "--ui-port", String(backendPort)],
+      {
+        cwd: os.homedir(),  // Electron's cwd is "/" on macOS when launched from Finder
+        stdio: ["ignore", "pipe", "pipe"],
+        // GAIA_APP_PID: GAIA's daemon unloads its models once this app exits
+        // and no other GAIA client is using them.
+        // GAIA_BUNDLED_LEMONADE_DIR: where EmbeddedLemonade.install() finds the
+        // archive this app ships (electron-builder.yml) instead of downloading it.
+        // GAIA_BROWSER_PANE_DISCOVERY: the agent finds this app's browser pane, never another app's.
+        env: {
+          ...process.env,
+          GAIA_APP_PID: String(process.pid),
+          [PANE_DISCOVERY_ENV]: paneDiscoveryFile(),
+          // Piped stdout is block-buffered: a dying backend's last lines would never arrive.
+          PYTHONUNBUFFERED: "1",
+          ...(app.isPackaged && {
+            GAIA_BUNDLED_LEMONADE_DIR: path.join(process.resourcesPath, "vendor", "lemonade"),
+            // The daemon exits once this is deleted: a Trashed macOS app or a
+            // deleted AppImage runs no uninstall step. An AppImage's exe is a mount.
+            GAIA_APP_PATH: process.env.APPIMAGE || app.getPath("exe"),
+          }),
+        },
+        detached: false,
+        windowsHide: true, // Prevent console window flash on Windows
+      }
+    );
+  } catch (err) {
+    // Windows throws here, with no "error" event, when a policy blocks the program.
+    spawnedBackendPort = null;
+    throw blockedBackendError(gaiaCmd, err);
+  }
+  // No pid: it never ran, so "error" comes and "exit" never does.
+  if (child.pid === undefined) {
+    const [err] = await once(child, "error");
+    spawnedBackendPort = null;
+    throw blockedBackendError(gaiaCmd, err);
+  }
 
   child.stdout.on("data", (data) => {
     const line = data.toString().trim();
@@ -483,6 +526,7 @@ async function startBackend() {
       console.error(`Backend exited with code ${code} (signal=${signal}, pid=${child.pid})`);
     }
     if (backendProcess === child) backendProcess = null;
+    if (!backendProcess) backendAnswering = false;
     // Whatever binds the port next is not ours, so it gets no token.
     if (spawnedBackendPort === childPort) spawnedBackendPort = null;
     if (trayManager && !isQuitting) trayManager.setBackendAlive(false);
@@ -565,6 +609,8 @@ async function restartBackend() {
   }
   enableBackendHealthMonitoring();
   console.log(`[main] Backend restarted on port ${backendPort} (pid=${child.pid})`);
+  backendAnswering = true;
+  windowVisibility.backendStarted();
   if (trayManager) {
     trayManager.setBackendPort(backendPort);
     trayManager.setBackendAlive(true);
@@ -904,6 +950,7 @@ function createWindow() {
     mainWindow = null;
     if (trayManager) trayManager.windowClosed();
   });
+  windowVisibility.watch(mainWindow);
 
   // Show window when ready (unless --minimized or startMinimized config)
   revealWhenReady(mainWindow, (via) => {
@@ -1015,6 +1062,19 @@ function reopenWindow() {
   return mainWindow;
 }
 
+function startTerminal() {
+  return startTerminalService({
+    ipcMain,
+    loadPty: () => require("node-pty"),
+    loadHeadless: () => require("@xterm/headless").Terminal,
+    log: (message) => console.error(`[main] ${message}`),
+    isTrustedSender: (sender) =>
+      Boolean(mainWindow) && !mainWindow.isDestroyed() && sender === mainWindow.webContents,
+    hookDir: path.join(app.getPath("userData"), "terminal"),
+    windowContents: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null),
+  });
+}
+
 function initializeServices() {
   console.log("[main] Initializing services...");
 
@@ -1071,6 +1131,8 @@ function initializeServices() {
     ipcMain,
     session: session.fromPartition(PANE_PARTITION),
     shell,
+    safeStorage,
+    isPackaged: app.isPackaged,
     userDataDir: app.getPath("userData"),
     savePathFor: saveFolderFor,
     // GAIA's backend, the bridge and GAIA's other local services: no pane page may reach any.
@@ -1079,16 +1141,24 @@ function initializeServices() {
   });
   browserPane.attach(mainWindow);
 
-  // The agent reaches the pane through this loopback bridge, in-process or from a sidecar.
+  // Before the bridge: the agent runs its commands in the terminal through it.
+  terminalManager = startTerminal();
+
+  // The agent reaches the pane and the terminal through this loopback bridge, in-process or from a sidecar.
   startPaneBridge({
     discoveryFile: paneDiscoveryFile(),
-    handlers: createPaneBridgeHandlers({ getHost: () => browserPane.getHost(), devServers, appVersion: app.getVersion() }),
+    handlers: createPaneBridgeHandlers({
+      getHost: () => browserPane.getHost(),
+      devServers,
+      appVersion: app.getVersion(),
+      getTerminals: () => (terminalManager ? terminalManager.agent : null),
+    }),
   })
     .then((bridge) => {
       paneBridge = bridge;
     })
     .catch((err) => {
-      console.error(`[main] The browser pane bridge did not start, so the agent can't use the pane: ${err.message}`);
+      console.error(`[main] The desktop bridge did not start, so the agent can't use the pane or the terminal: ${err.message}`);
     });
 
   console.log("[main] Services initialized");
@@ -1223,6 +1293,12 @@ app.whenReady().then(async () => {
   // anything that can take time, so an install runs in plain sight.
   titleDownloadSaveDialogs();
   installBackendAuth(session.defaultSession, { getPort: () => spawnedBackendPort });
+  for (const ses of [session.defaultSession, session.fromPartition(PANE_PARTITION)]) {
+    keepSpellCheckLocal(ses, {
+      platform: process.platform,
+      dictionariesDir: path.join(app.getPath("userData"), "dictionaries"),
+    });
+  }
   // Before the window: the desktop ties a window to its launcher when it appears.
   if (app.isPackaged) {
     try {
@@ -1304,10 +1380,17 @@ app.whenReady().then(async () => {
   // Start the Python backend
   if (shutdownStarted) return;
   backendStarting = startBackend();
-  backendProcess = await backendStarting;
+  let startFailure = null;
+  try {
+    backendProcess = await backendStarting;
+  } catch (err) {
+    if (!err.terminal) throw err;
+    console.error(`[main] ${err.message}`);
+    startFailure = err.message;
+  }
   // The window reads this state and shows the failure instead of waiting for a backend.
   if (backendProcess) backendSupervisor.running(backendPort);
-  else backendSupervisor.failedToStart(missingBackendMessage());
+  else backendSupervisor.failedToStart(startFailure || missingBackendMessage());
   if (shutdownStarted) {
     console.log("[main] Quit during startup — not opening the window");
     return;
@@ -1346,6 +1429,8 @@ app.whenReady().then(async () => {
     backendReady = await waitForBackend(STARTUP_TIMEOUT, () => !quitStarted());
     if (backendReady) {
       console.log("Backend API is ready on port", backendPort);
+      backendAnswering = true;
+      windowVisibility.backendStarted();
       enableBackendHealthMonitoring();
     } else {
       console.warn("Backend did not respond within timeout.");
@@ -1413,11 +1498,21 @@ function workCanBeLost() {
   return Boolean(trayManager && backendProcess);
 }
 
+function busyTerminals() {
+  return terminalManager ? terminalManager.busyCount() : 0;
+}
+
+/** The backend's running work, plus terminal tabs with a command still running. */
+async function workInProgress() {
+  const work = workCanBeLost() ? await fetchWorkInProgress(backendPort) : { answers: [], indexing: [] };
+  return { ...work, terminals: busyTerminals() };
+}
+
 /** Ask about losing work in front of the window, even when it was hidden or minimized. */
 function askAboutRunningWork(action) {
   return confirmQuit({
     action,
-    getWork: () => fetchWorkInProgress(backendPort),
+    getWork: workInProgress,
     showMessageBox: (opts) => {
       if (!mainWindow || mainWindow.isDestroyed()) return dialog.showMessageBox(opts);
       const wasMinimized = mainWindow.isMinimized();
@@ -1434,7 +1529,9 @@ function askAboutRunningWork(action) {
 
 /** Restarting into an update: the installer starts at once, so ask first. */
 function confirmUpdateRestart() {
-  return workCanBeLost() ? askAboutRunningWork(RESTART_FOR_UPDATE) : Promise.resolve(true);
+  return workCanBeLost() || busyTerminals() > 0
+    ? askAboutRunningWork(RESTART_FOR_UPDATE)
+    : Promise.resolve(true);
 }
 
 // Every quit asks first while an answer or index job would be lost; an
@@ -1442,7 +1539,7 @@ function confirmUpdateRestart() {
 const quitGuard = installQuitGuard({
   app,
   updater: electronAutoUpdater,
-  shouldAsk: () => !fatalQuitting && workCanBeLost(),
+  shouldAsk: () => !fatalQuitting && (workCanBeLost() || busyTerminals() > 0),
   confirm: () => askAboutRunningWork(QUIT),
   onQuitting: () => {
     isQuitting = true;
@@ -1499,6 +1596,11 @@ async function cleanup() {
   if (keepAwake) {
     keepAwake.destroy();
     keepAwake = null;
+  }
+
+  if (terminalManager) {
+    terminalManager.destroy();
+    terminalManager = null;
   }
 
   if (paneBridge) {

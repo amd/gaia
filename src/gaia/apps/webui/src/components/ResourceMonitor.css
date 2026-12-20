@@ -119,7 +119,7 @@
 /* Room for each stat's longest reading. */
 .kind-memory .resource-text,
 .kind-power .resource-text { min-width: 4.4em; }
-.kind-network .resource-text { min-width: 9.2em; }
+.kind-network .resource-text { min-width: 11em; }
 .kind-temp .resource-text { min-width: 6.4em; }
 .kind-speed .resource-text,
 .kind-reading .resource-text { min-width: 6em; }
@@ -183,7 +183,11 @@
 .resource-tile:hover .resource-tile-x,
 .resource-tile-x:focus-visible { opacity: 1; }
 .resource-tile-x:hover { color: var(--text-primary); background: var(--bg-active); }
-@media (hover: none) { .resource-tile-x { opacity: 0.7; } }
+/* Where the ✕ always shows, it gets its own space instead of covering the label. */
+@media (hover: none) {
+    .resource-tile-x { opacity: 0.7; }
+    .resource-tile:has(> .resource-tile-x) { padding-inline-end: 20px; }
+}
 
 .resource-actions {
     flex-shrink: 0;

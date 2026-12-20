@@ -212,7 +212,7 @@ class TestActivityLines:
         )
 
         assert handler.events[0]["tool"] == "run_shell_command"
-        assert handler.events[0]["narration"] == "Running command: pytest -q"
+        assert handler.events[0]["narration"] == "Running tests"
         assert handler.events[-1]["summary"] == "3 passed"
         assert handler.events[-1]["success"] is True
 
@@ -294,6 +294,48 @@ class TestActivityLines:
         assert result["success"] is True
         assert result["summary"] == "grep exits 1 when nothing matches (exit 1)"
 
+    def test_a_command_step_keeps_the_whole_command_and_all_its_output(self):
+        """The step's one-line detail and five-line summary are not the record."""
+        command = "cd /work/repo && " + " && ".join(
+            f"python3 -m pytest tests/test_{i}.py -x" for i in range(12)
+        )
+        stdout = "\n".join(f"line {i}" for i in range(40)) + "\n"
+        handler = _relay(
+            {"type": "tool_call", "tool": "bash_execute", "args": {"command": command}},
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "stdout": stdout,
+                    "stderr": "warning: slow\n",
+                    "exit_code": 3,
+                    "timed_out": False,
+                    "cwd": "/work/repo",
+                },
+            },
+        )
+
+        assert len(command) > 150
+        assert handler.events[-1]["command_output"] == {
+            "command": command,
+            "stdout": stdout,
+            "stderr": "warning: slow\n",
+            "return_code": 3,
+            "cwd": "/work/repo",
+        }
+
+    def test_another_tools_result_carries_no_command_output(self):
+        handler = _relay(
+            {"type": "tool_call", "tool": "file_read", "args": {"path": "a.py"}},
+            {
+                "type": "tool_result",
+                "tool": "file_read",
+                "data": {"path": "a.py", "lines": 3, "content": "x"},
+            },
+        )
+
+        assert "command_output" not in handler.events[-1]
+
     def test_a_search_result_is_named_as_its_call_was(self):
         handler = _relay(
             {
@@ -368,6 +410,31 @@ class TestActivityLines:
         assert result["data"]["status"] == "denied"
         assert result["summary"] == "Not run (declined earlier)"
         assert "file_write" not in result["summary"]
+
+    def test_a_call_gaiacpp_redirected_itself_is_not_reported_as_the_users_no(self):
+        handler = _relay(
+            {
+                "type": "tool_call",
+                "tool": "bash_execute",
+                "args": {
+                    "command": "python -c \"import pandas; pandas.read_csv('a.csv')\""
+                },
+            },
+            {
+                "type": "tool_result",
+                "tool": "bash_execute",
+                "data": {
+                    "status": "denied",
+                    "declined_by": "agent",
+                    "error": "a.csv has not been read yet: read it with file_read first.",
+                    "executed": False,
+                },
+            },
+        )
+        result = handler.events[-1]
+        assert result["data"]["status"] == "denied"
+        assert result["summary"] == "Not run: GAIA took another route"
+        assert "user" not in result["summary"].lower()
 
 
 @pytest.mark.parametrize(
@@ -474,8 +541,19 @@ class TestEveryGaiacppToolHasWords:
         assert not unlabeled, f"gaiacpp tools with no label: {unlabeled}"
 
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
-        """A gated call writes or runs something, except the two that only read."""
-        reads = {"web_fetch", "take_screenshot"}
+        """A gated call writes or runs something, except those that only read."""
+        reads = {
+            "web_fetch",
+            "take_screenshot",
+            "open_url",
+            "git_status",
+            "git_diff",
+            "git_log",
+            "git_show",
+            "browser_open",
+            "browser_snapshot",
+            "browser_wait_for_login",
+        }
         unmarked = [
             tool
             for tool in listed["gated"]
@@ -590,6 +668,55 @@ def test_index_document_path_arg_is_mapped_to_file_path():
     )
 
 
+def test_relayed_generate_image_produces_inline_media_card_and_output(
+    tmp_path, monkeypatch
+):
+    import gaia.config as gaia_config
+    from gaia.ui.generated_media import media_card
+    from gaia.ui.turn_summary import TurnLedger
+
+    monkeypatch.setattr(gaia_config, "GAIA_CONFIG_DIR", tmp_path)
+    out_dir = tmp_path / "cache" / "sd" / "images"
+    out_dir.mkdir(parents=True)
+    img = out_dir / "a_cat_SDXL-Turbo_20261128_120000_abcd1234.png"
+    img.write_bytes(b"\x89PNG\r\n\x1a\nfake")
+
+    payload = {
+        "status": "success",
+        "image_path": str(img),
+        "path": str(img),
+        "file_path": str(img),
+        "prompt": "a cat",
+        "model": "SDXL-Turbo",
+        "size": "512x512",
+        "steps": 4,
+        "display_message": f"Saved {img}",
+    }
+    handler = _relay(
+        {"type": "tool_call", "tool": "generate_image", "args": {"prompt": "a cat"}},
+        {"type": "tool_result", "tool": "generate_image", "data": payload},
+    )
+    result = handler.events[-1]
+    assert result["tool"] == "generate_image"
+    assert result["success"] is True
+
+    card = media_card(result, {"prompt": "a cat"})
+    assert card is not None
+    assert card["render"] == "image"
+    assert card["data"]["src"] == f"/api/media/image/{img.name}"
+    assert card["data"]["path"] == str(img.resolve())
+    assert card["data"]["caption"] == "a cat"
+
+    ledger = TurnLedger()
+    ledger.tool_started("generate_image")
+    ledger.tool_args({"prompt": "a cat"})
+    ledger.tool_result(payload, True)
+    summary = ledger.summary(location=None)
+    assert summary["outputs"] == [
+        {"kind": "image", "name": img.name, "path": str(img), "detail": "a cat"}
+    ]
+
+
 class TestDocumentDrafts:
     """The document pane fills from a ``file_write`` while gaiacpp's model writes it."""
 
@@ -611,6 +738,25 @@ class TestDocumentDrafts:
                 "target": "/home/me/plan.md",
             }
         ]
+
+    def test_an_appending_draft_reaches_the_ui_marked_as_an_append(self):
+        [draft] = _relay(
+            {
+                "type": "draft",
+                "tool": "file_write",
+                "text": "more lines",
+                "target": "/home/me/plan.md",
+                "append": True,
+            }
+        ).events
+
+        assert draft == {
+            "type": "draft",
+            "tool": "write_file",
+            "text": "more lines",
+            "target": "/home/me/plan.md",
+            "append": True,
+        }
 
     def test_a_draft_with_no_file_yet_carries_no_target(self):
         [draft] = _relay(
@@ -690,3 +836,105 @@ def test_web_search_relays_as_search_web_with_plain_summary_and_errors():
     offline_summary = native_result_summary("web_search", offline_data)
     assert "web_search" not in offline_summary
     assert "didn't search the web" in offline_summary
+
+
+def test_browser_wait_for_login_relays_detail_and_bare_label():
+    with_reason = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {"reason": "Sign in to GitHub"},
+        }
+    )
+    assert with_reason.events[0]["detail"] == "Waiting for sign-in in browser"
+    assert (
+        with_reason.events[0]["narration"]
+        == "Waiting for sign-in in browser: Sign in to GitHub"
+    )
+
+    with_url = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {
+                "url": "https://github.com/login",
+                "reason": "Sign in to GitHub",
+            },
+        }
+    )
+    assert (
+        with_url.events[0]["narration"]
+        == "Waiting for sign-in in browser: https://github.com/login"
+    )
+
+    bare = _relay(
+        {
+            "type": "tool_call",
+            "tool": "browser_wait_for_login",
+            "args": {},
+        }
+    )
+    assert bare.events[0]["narration"] == "Waiting for sign-in in browser"
+
+
+class TestStepList:
+    """gaiacpp sends a multi-step ask's step list on a status line (#10965)."""
+
+    def test_the_step_list_becomes_the_chats_plan(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [
+                        {"description": "Gather prices"},
+                        {"description": "Compare trends"},
+                        {"tool": "file_read", "args": {"path": "notes.txt"}},
+                    ],
+                    "current_step": 1,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["type"] == "plan"
+        assert plan["steps"][:2] == ["Gather prices", "Compare trends"]
+        assert len(plan["steps"]) == 3
+        assert "file_read" not in plan["steps"][2]
+        assert plan["step_narrations"] == plan["steps"]
+        assert plan["current_step"] == 1
+        assert plan["stage_statuses"] == ["completed", "in_progress", "pending"]
+
+    def test_a_finished_step_list_ticks_every_stage(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "",
+                "plan": {
+                    "steps": [{"description": "Gather"}, {"description": "Compare"}],
+                    "current_step": 2,
+                },
+            }
+        )
+
+        [plan] = handler.events
+        assert plan["stage_statuses"] == ["completed", "completed"]
+
+    def test_a_status_with_words_still_shows_them(self):
+        handler = _relay(
+            {
+                "type": "status",
+                "message": "Thinking",
+                "plan": {"steps": [{"description": "Read"}], "current_step": 0},
+            }
+        )
+
+        assert [e["type"] for e in handler.events] == ["plan", "status"]
+        assert handler.events[1]["message"] == "Thinking"
+
+    def test_a_plan_with_no_steps_shows_nothing(self):
+        handler = _relay(
+            {"type": "status", "message": "", "plan": {"steps": [], "current_step": 0}}
+        )
+
+        assert handler.events == []

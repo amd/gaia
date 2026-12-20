@@ -63,7 +63,8 @@ runs:
     # uv-managed standalone CPython (python-build-standalone) needs the full redist — not just a
     # stray vcruntime140.dll — or it fails to launch via an SxS/activation error and uv reports
     # "Querying Python ... exit code: 0xc0e90002". Gate on the redist's registry key (the DLL
-    # existing is NOT proof the redist is installed), and install it when the key is absent.
+    # existing is NOT proof the redist is installed), and install it when the key is absent or
+    # older than 14.40: binaries built with VS 17.10+ crash at start on an older runtime.
     - name: Ensure Visual C++ Redistributable (Windows)
       if: runner.os == 'Windows'
       shell: powershell
@@ -71,16 +72,19 @@ runs:
         $ErrorActionPreference = "Stop"
         $ProgressPreference = "SilentlyContinue"
         $regPath = "HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64"
+        $minMinor = 40
         $installed = $false
         if (Test-Path $regPath) {
           $props = Get-ItemProperty $regPath
-          if ($props.Installed -eq 1) {
+          if ($props.Installed -eq 1 -and [int]$props.Major -eq 14 -and [int]$props.Minor -ge $minMinor) {
             $installed = $true
             Write-Host "VC++ 2015-2022 x64 redistributable already registered (version $($props.Version)); skipping install."
+          } elseif ($props.Installed -eq 1) {
+            Write-Host "VC++ x64 redistributable $($props.Version) is older than 14.$minMinor, which binaries built with VS 17.10+ need; installing the current one..."
           }
         }
         if (-not $installed) {
-          Write-Host "VC++ 2015-2022 x64 redistributable not registered; installing..."
+          Write-Host "VC++ 2015-2022 x64 redistributable not registered or too old; installing..."
           $url = "https://aka.ms/vs/17/release/vc_redist.x64.exe"
           $installer = Join-Path $env:RUNNER_TEMP "vc_redist.x64.exe"
           Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing

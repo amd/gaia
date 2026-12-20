@@ -320,12 +320,18 @@ def test_workflow_wires_failure_notice_and_dry_run_guards():
     assert "github.event.inputs.dry_run != 'true'" in guard
     assert report.get("continue-on-error") is not True
 
-    run = report["run"]
-    assert 'gh issue create --repo "$GITHUB_REPOSITORY"' in run
-    assert "$WORKFLOW" in run and "$NIGHT" in run
-    assert "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" in run
-    assert "::error::" in run
-    assert "exit 1" in run
+    assert report["uses"] == "./.github/actions/auto-issue"
+    w = report["with"]
+    assert w["mode"] == "report" and w["key"] == "claude-audit-not-started"
+    assert "steps.pick.outputs.workflow" in w["body"]
+    assert "steps.pick.outputs.night" in w["body"]
+    assert "/actions/runs/${{ github.run_id }}" in w["body"]
+
+    resolve = by_name["Close the missed-audit issue once a night starts"]
+    assert resolve["if"] == "steps.start.outcome == 'success'"
+    assert resolve["with"]["mode"] == "resolve"
+    assert resolve["with"]["key"] == w["key"]
+    assert resolve["with"]["legacy-title-prefix"] == w["legacy-title-prefix"]
 
 
 @pytest.mark.skipif(
@@ -480,6 +486,5 @@ def test_failure_issue_does_not_claim_the_audit_failed():
     workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["dispatch"]["steps"]
     report = next(s for s in steps if s.get("name") == "Report missed audit")
-    assert "not confirmed" in report["run"]
-    assert "may still be running" in report["run"]
-    assert "${{" not in report["run"]
+    assert "not confirmed" in report["with"]["title"]
+    assert "may still be running" in report["with"]["body"]

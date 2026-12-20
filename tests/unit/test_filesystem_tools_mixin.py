@@ -114,9 +114,24 @@ class TestFormatSize:
     def test_kilobytes(self):
         assert _format_size(5 * 1024) == "5.0 KB"
 
-    def test_one_byte_below_mb(self):
-        result = _format_size(1024 * 1024 - 1)
-        assert "KB" in result
+    def test_just_below_mb_rounds_up_to_mb(self):
+        assert _format_size(1024 * 1024 - 1) == "1.0 MB"
+
+    def test_last_value_that_stays_kb(self):
+        assert _format_size(1048524) == "1023.9 KB"
+
+    def test_just_below_gb_rounds_up_to_gb(self):
+        assert _format_size(1024**3 - 1) == "1.0 GB"
+        assert _format_size(1024**3 - 1, gb_decimals=2) == "1.00 GB"
+
+    def test_terabytes(self):
+        assert _format_size(1024**4) == "1.0 TB"
+        assert _format_size(1024**4 - 1, gb_decimals=2) == "1.00 TB"
+
+    def test_mid_range_values_unchanged(self):
+        assert _format_size(1536) == "1.5 KB"
+        assert _format_size(2_500_000) == "2.4 MB"
+        assert _format_size(int(2.5 * 1024**3), gb_decimals=2) == "2.50 GB"
 
     def test_exactly_1mb(self):
         assert _format_size(1024 * 1024) == "1.0 MB"
@@ -1097,6 +1112,18 @@ class TestBookmark:
         assert "Notes" in result
         assert str(f.resolve()) in result
 
+    def test_no_action_and_no_path_lists(self):
+        assert "No bookmarks" in self.bookmark()
+
+    def test_a_path_without_an_action_asks_which_one(self, tmp_path):
+        """Listing would silently drop the path a caller meant to save."""
+        f = tmp_path / "plan.md"
+        f.write_text("plan")
+        result = self.bookmark(path=str(f), label="Plan")
+        assert result["status"] == "error"
+        assert "action='add'" in result["error"]
+        assert "No bookmarks" in self.bookmark(action="list")
+
     def test_add_bookmark_no_path_error(self):
         """Adding a bookmark without a path returns error."""
         result = self.bookmark(action="add", path=None)
@@ -1656,6 +1683,7 @@ class TestGetSearchRootsDirect:
             patch("pathlib.Path.home", return_value=Path(home)),
             patch("os.scandir", scandir),
         ):
+            kwargs.setdefault("scope", "smart")
             result = tools["find_files"](query=query, **kwargs)
         outside = [w for w in walked if Path(here) not in (w, *w.parents)]
         return result, outside

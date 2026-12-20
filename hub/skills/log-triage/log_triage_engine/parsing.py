@@ -131,6 +131,14 @@ _TS_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
         ),
     ),
     (
+        # Hadoop/HDFS: "081109 203518" (yyMMdd HHmmss), 20xx years only.
+        "yymmdd",
+        re.compile(
+            r"(?P<yy>\d{2})(?P<mo>[01]\d)(?P<d>[0-3]\d) (?P<h>[0-2]\d)(?P<mi>[0-5]\d)"
+            r"(?P<s>[0-6]\d)(?![\d:.])"
+        ),
+    ),
+    (
         "clf",
         re.compile(
             r"(?P<d>\d{1,2})/(?P<mon>[A-Za-z]{3})/(?P<y>\d{4}):(?P<h>\d{2}):(?P<mi>\d{2})"
@@ -265,7 +273,10 @@ def _build(m: "re.Match[str]", kind: str, year_hint: int) -> Optional[TsMatch]:
         else:
             mo = int(g["mo"])
         d = int(g["d"])
-        y = int(g["y"]) if g.get("y") else year_hint
+        if g.get("yy"):
+            y = 2000 + int(g["yy"])
+        else:
+            y = int(g["y"]) if g.get("y") else year_hint
         h = int(g["h"])
         mi = int(g["mi"])
         s = int(g["s"]) if g.get("s") else 0

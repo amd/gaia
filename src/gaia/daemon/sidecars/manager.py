@@ -63,8 +63,9 @@ from gaia.daemon.sidecars.errors import (
     VersionMismatchError,
 )
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
-from gaia.harnesses import HarnessUnavailableError
+from gaia.harnesses import HarnessUnavailableError, require_runnable
 from gaia.logger import get_logger
+from gaia.utils.process_tree import taskkill_exe
 from gaia.utils.terminal import (
     background_popen_kwargs,
     windows_hidden_popen_kwargs,
@@ -225,6 +226,10 @@ class AgentSidecarManager:
         # True while the spawned program has no dev/user variant (gaiacpp), so a
         # re-ensure's mode cannot conflict with it.
         self.mode_agnostic = False
+        # The flagship program to start instead of the saved choice; set per ensure.
+        self.requested_program: Optional[str] = None
+        # The flagship program the running process is ("gaiapy"/"gaiacpp"); None for other agents.
+        self.program: Optional[str] = None
         # Per-session caller-auth token handed to the sidecar on spawn (#1706).
         # Generated once per manager instance; the proxy replays it as a bearer
         # token on every request. Delivered via a 0600 file (#2149).
@@ -248,6 +253,8 @@ class AgentSidecarManager:
         self._keychain_secret_path: Optional[Path] = None
         # LEMONADE_BASE_URL and GAIA_LEMONADE_EMBEDDED as the sidecar got them.
         self._spawned_lemonade: Tuple[Optional[str], Optional[str]] = (None, None)
+        # The user's own Lemonade whose saved key gaiacpp was handed, if any.
+        self._handed_external_key_for: Optional[str] = None
 
     @property
     def mode(self) -> str:
@@ -261,10 +268,22 @@ class AgentSidecarManager:
 
     @property
     def uses_ignored_lemonade(self) -> bool:
-        """It was spawned with a ``LEMONADE_BASE_URL`` GAIA now ignores."""
-        from gaia.llm.lemonade_choice import is_ignored_env_value
+        """It was spawned with a ``LEMONADE_BASE_URL`` GAIA now ignores, or
+        handed the key of a server that is no longer the one GAIA uses."""
+        from gaia.llm.lemonade_choice import (
+            LemonadeChoiceError,
+            external_lemonade_url,
+            is_ignored_env_value,
+        )
 
-        return is_ignored_env_value(*self._spawned_lemonade)
+        if is_ignored_env_value(*self._spawned_lemonade):
+            return True
+        if self._handed_external_key_for is None:
+            return False
+        try:
+            return external_lemonade_url() != self._handed_external_key_for
+        except LemonadeChoiceError:
+            return True
 
     @property
     def is_running(self) -> bool:
@@ -359,22 +378,22 @@ class AgentSidecarManager:
         except IntegrityError as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Or switch back to the Python "
-                f"agent in Settings › Agent & model. Sidecar logs: {self.log_dir}."
+                f"agent in Settings › Agent. Sidecar logs: {self.log_dir}."
             ) from e
         if binary is None:
             looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
             raise SidecarSpawnError(
-                "Cannot start the GAIA agent: gaiacpp is chosen as the agent but "
-                f"it is not installed on this PC (looked in: {looked}). Download "
-                "it in Settings › Agent & model, or switch back to the Python "
-                f"agent there. Sidecar logs: {self.log_dir}."
+                "Cannot start the GAIA agent: it is gaiacpp, which is not "
+                f"installed on this PC (looked in: {looked}). Download it in "
+                "Settings › Agent or run `gaia init`, or switch to the "
+                f"Python agent there. Sidecar logs: {self.log_dir}."
             )
         try:
             self.installed_binary_version = fetch.native_flagship_version(binary)
         except PlatformError as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e}. Switch back to the Python "
-                f"agent in Settings › Agent & model. Sidecar logs: {self.log_dir}."
+                f"agent in Settings › Agent. Sidecar logs: {self.log_dir}."
             ) from e
         # A binary of its own: the dev-mode source launch does not apply to it.
         self.resolved_mode = "user"
@@ -414,19 +433,61 @@ class AgentSidecarManager:
                 self.installed_binary_version,
                 ", ".join(left_on),
             )
-        return argv, {}
+        env = self._external_lemonade_key_env()
+        return argv, ({"env": env} if env else {})
+
+    def _external_lemonade_key_env(self) -> dict:
+        """The saved key of the user's own Lemonade, for gaiacpp to send it.
+
+        gaiacpp can't read GAIA's credential store, and sends
+        ``LEMONADE_API_KEY`` only to a loopback server or the one
+        ``LEMONADE_BASE_URL`` names, so the address goes with the key.
+        """
+        from gaia.llm.lemonade_choice import (
+            LemonadeChoiceError,
+            external_api_key,
+            external_lemonade_url,
+            external_mode_active,
+        )
+
+        self._handed_external_key_for = None
+        own_export = os.environ.get("GAIA_LEMONADE_EMBEDDED", "").strip() == "1"
+        if os.environ.get("LEMONADE_API_KEY", "").strip() and not own_export:
+            return {}  # the user's own key wins, as in resolve_lemonade_api_key
+        try:
+            if not external_mode_active():
+                return {}
+            url = external_lemonade_url()
+            key = external_api_key(url)
+        except LemonadeChoiceError as e:
+            raise SidecarSpawnError(
+                f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
+            ) from e
+        if not key:
+            return {}
+        self._handed_external_key_for = url
+        return {
+            "LEMONADE_BASE_URL": url,
+            "LEMONADE_API_KEY": key,
+            "GAIA_LEMONADE_EMBEDDED": "",
+        }
 
     def build_spawn_command(self, *, port: int):
         if port == RESERVED_PORT:
             raise ValueError(f"port {RESERVED_PORT} is reserved and must never be used")
         if self.spec.agent_id == fetch.FLAGSHIP_AGENT_ID:
             try:
-                harness = fetch.chosen_flagship()
+                harness = (
+                    require_runnable(self.requested_program)
+                    if self.requested_program
+                    else fetch.chosen_flagship()
+                )
             except HarnessUnavailableError as e:
                 raise SidecarSpawnError(
                     f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}.",
                     kind=KIND_HARNESS_UNAVAILABLE,
                 ) from e
+            self.program = harness
             if harness == fetch.NATIVE_FLAGSHIP:
                 return self._native_flagship_command(port)
             if harness != fetch.PYTHON_FLAGSHIP:
@@ -434,7 +495,7 @@ class AgentSidecarManager:
                 raise SidecarSpawnError(
                     f"Cannot start the GAIA agent: this version of GAIA has no way to "
                     f"start {harness} yet. Choose another agent program in Settings › "
-                    f"Agent & model. Sidecar logs: {self.log_dir}.",
+                    f"Agent. Sidecar logs: {self.log_dir}.",
                     kind=KIND_HARNESS_UNAVAILABLE,
                 )
         if self.mode == "user":
@@ -562,6 +623,20 @@ class AgentSidecarManager:
                 f"`gaia daemon start-agent {self.spec.agent_id}` and check the "
                 f"sidecar log at {self._log_path or self.log_dir}."
             )
+
+    def active_runs(self, timeout: float = _READINESS_TIMEOUT) -> Optional[int]:
+        """Turns the sidecar is running or holding for an answer; ``None`` when it doesn't say.
+
+        Read from ``/health``, so it counts every caller's turns, the Agent
+        UI's direct ones too. Raises as :meth:`check_responsive` does.
+        """
+        self.check_responsive(timeout)
+        r = self._http_get(f"{self.base_url}/health", timeout=timeout)
+        try:
+            count = r.json().get("active_runs")
+        except ValueError:
+            return None
+        return count if isinstance(count, int) else None
 
     def _open_log(self, port: int):
         # Redirect the sidecar's stdout+stderr to a per-port file. A plain PIPE
@@ -1118,7 +1193,7 @@ class AgentSidecarManager:
                     proc.kill()
                 else:
                     subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        [taskkill_exe(), "/PID", str(proc.pid), "/T", "/F"],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         check=False,
@@ -1126,8 +1201,10 @@ class AgentSidecarManager:
                     )
             else:
                 os.killpg(proc.pid, sig)
-        except (ProcessLookupError, OSError):
+        except ProcessLookupError:
             pass
+        except OSError as e:
+            logger.warning("Could not signal sidecar pid %s: %s", proc.pid, e)
 
     def _wait_tree_gone(self, proc: subprocess.Popen, timeout: float) -> bool:
         """Wait for the leader AND (POSIX) every group member to exit."""

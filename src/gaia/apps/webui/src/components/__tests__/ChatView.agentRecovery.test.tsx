@@ -100,13 +100,29 @@ describe('an open chat whose agent could not start', () => {
     it('offers both fixes under the failed turn', async () => {
         render(<ChatView sessionId={SESSION.id} />);
 
-        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, your GAIA agent, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         const turn = document.querySelector('[data-message-id="42"]')!;
         expect(turn.querySelector('.agent-recovery')).not.toBeNull();
         expect(api.updateSettings).not.toHaveBeenCalled();
         expect(sends).toEqual([]);
+    });
+
+    it('still offers the recovery card for an agent failure whose model fix is fixable', async () => {
+        // A memory failure the backend now leaves retryable unknown: the card
+        // gates on canTryAgain, so a saved not-retryable flag would hide it.
+        server = [{
+            ...agentDown, failure: 'agent_failed',
+            content: "The model couldn't load: out of memory. Close apps that use a lot of memory, then try again.",
+            agentSteps: undefined,
+        }];
+        useChatStore.setState({ messages: [...server] });
+        render(<ChatView sessionId={SESSION.id} />);
+
+        expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
+        const turn = document.querySelector('[data-message-id="42"]')!;
+        expect(turn.querySelector('.agent-recovery')).not.toBeNull();
     });
 
     it('shows the card instead of the generic failure, its Try again and its model server log', async () => {
@@ -144,7 +160,7 @@ describe('an open chat whose agent could not start', () => {
         mockedApi.getStartScreen.mockResolvedValue({ ...MISSING, skills_error: null, agent_problem: null });
         render(<ChatView sessionId={SESSION.id} />);
 
-        expect(await screen.findByText(/This chat is running on Fast and light \(Beta\)\./)).toBeInTheDocument();
+        expect(await screen.findByText(/This chat is running on Fast and light\./)).toBeInTheDocument();
         expect(document.querySelectorAll('.native-agent-notice')).toHaveLength(1);
         expect(document.querySelector('.agent-recovery')).toBeNull();
     });
@@ -200,7 +216,7 @@ describe('an open chat whose agent could not start', () => {
         fireEvent.change(box, { target: { value: QUESTION } });
         fireEvent.keyDown(box, { key: 'Enter' });
 
-        expect(await screen.findByText(/This chat is running on Fast and light \(Beta\)\./)).toBeInTheDocument();
+        expect(await screen.findByText(/This chat is running on Fast and light\./)).toBeInTheDocument();
         expect(document.querySelectorAll('.native-agent-notice')).toHaveLength(1);
         // After the 300ms getMessages refetch returns rows without `failed`, the notice still stays up.
         await new Promise((r) => setTimeout(r, 400));

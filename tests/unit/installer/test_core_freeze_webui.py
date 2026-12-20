@@ -69,7 +69,7 @@ def test_freeze_accepts_a_webui_build(tmp_path, monkeypatch):
     dist.mkdir()
     (dist / "index.html").write_text('<div id="root"></div>', encoding="utf-8")
     monkeypatch.setattr(freeze, "WEBUI_DIST", dist)
-    # Skip the module checks: the test env need not hold fastapi/faiss/etc.
+    # Skip the module checks: the test env need not hold fastapi/pypdf/etc.
     monkeypatch.setattr(freeze, "COLLECT_SUBMODULES", [])
     monkeypatch.setattr(freeze, "COLLECT_ALL", [])
     monkeypatch.setattr(

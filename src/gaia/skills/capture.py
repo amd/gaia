@@ -910,7 +910,7 @@ def _grants_a_binary(skill: Skill) -> bool:
         return True
 
 
-def code_is_deferred(skill: Skill) -> bool:
+def code_is_deferred(skill: Skill, *, scripts: bool = False) -> bool:
     """True when this skill's executable reach must NOT be granted yet.
 
     A captured skill whose ``code_trusted`` is still false gets its
@@ -923,8 +923,11 @@ def code_is_deferred(skill: Skill) -> bool:
     still ask for ``shell:execute:gh``, and an ALLOW-tier subcommand runs with
     no prompt on the premise that loading the skill was the consent — which is
     exactly the premise a pasted or fetched skill breaks.
+
+    With *scripts*, a bundled ``scripts/`` folder counts as reach too: it is
+    asked before the agent may run the skill's scripts.
     """
-    if not skill.gaia.tools and not _grants_a_binary(skill):
+    if not scripts and not skill.gaia.tools and not _grants_a_binary(skill):
         return False
     from gaia.skills.manager import ROOT_CLAUDE_PROJECT
 

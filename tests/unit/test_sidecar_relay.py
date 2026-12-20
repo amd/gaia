@@ -47,6 +47,7 @@ class _FakeHandler:
         self.active_relay_response = None
         self.done_calls = 0
         self.relay_question = None
+        self.relay_confirmation = None
         self.step_away_result = False
         self.retake_result = True
 
@@ -56,8 +57,11 @@ class _FakeHandler:
     def set_relay_question(self, request_id):
         self.relay_question = request_id
 
-    def set_relay_confirmation(self, *_args):
-        pass
+    def set_relay_confirmation(self, confirm_id, *_args):
+        self.relay_confirmation = confirm_id
+
+    def relay_confirmation_pending(self, confirm_id=None):
+        return confirm_id == self.relay_confirmation
 
     def record_tool_started(self, tool_name):
         self.turn_ledger.tool_started(tool_name)
@@ -285,6 +289,28 @@ class TestCanonicalEventShapes:
         relay.relay_query(handler, proxy, query="q", context=[])
         assert handler.events[0] == {"type": "status", "message": "Thinking..."}
 
+    def test_turns_leaving_the_models_view_are_relayed_as_history_cut(self):
+        handler = _FakeHandler()
+        notice = "Summarized 3 earlier turns so this conversation can keep going."
+        proxy = _ScriptedProxy(
+            _events(
+                {
+                    "type": "status",
+                    "message": notice,
+                    "history_cut": {"turns": 3, "tokens": 5200},
+                },
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        assert handler.events[0] == {
+            "type": "status",
+            "status": "history_cut",
+            "message": notice,
+            "turns": 3,
+            "tokens": 5200,
+        }
+
     def test_token_with_truthy_delta_emits_chunk(self):
         handler = _FakeHandler()
         proxy = _ScriptedProxy(
@@ -394,6 +420,51 @@ class TestCanonicalEventShapes:
         assert result_event["summary"]
         assert result_event["summary"] != "Done"
         assert "render" not in result_event
+
+    def test_tool_result_carries_the_calls_measured_time(self, monkeypatch):
+        from gaia.ui import sse_handler
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        # The call starts at 100 s; every later reading is 2.5 s on.
+        ticks = [100.0, 102.5]
+        monkeypatch.setattr(
+            sse_handler.time,
+            "monotonic",
+            lambda: ticks.pop(0) if len(ticks) > 1 else ticks[0],
+        )
+        handler = SSEOutputHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {"type": "tool_call", "tool": "pre_scan_inbox", "args": {}},
+                {"type": "tool_result", "tool": "pre_scan_inbox", "data": {"k": 1}},
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        events = []
+        while not handler.event_queue.empty():
+            events.append(handler.event_queue.get_nowait())
+        results = [e for e in events if e and e.get("type") == "tool_result"]
+        assert len(results) == 1
+        assert results[0]["latency_ms"] == 2500.0
+
+    def test_a_result_with_no_call_before_it_gets_no_made_up_time(self):
+        from gaia.ui.sse_handler import SSEOutputHandler
+
+        handler = SSEOutputHandler()
+        proxy = _ScriptedProxy(
+            _events(
+                {"type": "tool_result", "tool": "pre_scan_inbox", "data": {"k": 1}},
+                {"type": "final", "answer": "done"},
+            )
+        )
+        relay.relay_query(handler, proxy, query="q", context=[])
+        events = []
+        while not handler.event_queue.empty():
+            events.append(handler.event_queue.get_nowait())
+        results = [e for e in events if e and e.get("type") == "tool_result"]
+        assert len(results) == 1
+        assert "latency_ms" not in results[0]
 
     def test_tool_result_with_render_key_passthrough(self):
         handler = _FakeHandler()
@@ -538,11 +609,8 @@ class TestCanonicalEventShapes:
         assert len(handler.events) == 1
         content = handler.events[0]["content"]
         assert handler.events[0]["type"] == "agent_error"
-        assert content.startswith(
-            raw_detail
-        ), "the original error text must be preserved verbatim at the front"
-        assert content != raw_detail, "no hint was appended"
-        assert relay.GAIA_PROFILE.lemonade_hint in content
+        assert content.startswith(relay.SERVER_DOWN_MESSAGE)
+        assert "HTTPConnectionPool" not in content, "the socket error goes to the log"
 
     def test_timeout_shaped_error_detail_gains_actionable_hint_appended(self):
         raw_detail = (
@@ -749,9 +817,39 @@ class TestSidecarHTTPErrorDetail:
         agent_errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert len(agent_errors) == 1
         assert agent_errors[0]["content"] == (
-            f"{detail}{relay.GAIA_PROFILE.lemonade_hint} {APP_SERVER_DOWN_HINT}"
+            f"{relay.SERVER_DOWN_MESSAGE} {APP_SERVER_DOWN_HINT}"
         )
         assert "gaia " not in agent_errors[0]["content"]
+
+    def test_gaiacpp_server_down_reads_as_one_plain_sentence(self, monkeypatch, caplog):
+        """#9786: no URL or socket error in the card; both go to the log."""
+        monkeypatch.setattr(
+            "gaia.llm.lemonade_launcher.gaia_runs_lemonade", lambda *a: True
+        )
+        detail = (
+            "The model server at http://127.0.0.1:56150/api/v1 did not answer: "
+            "GET http://127.0.0.1:56150/api/v1/health failed: could not connect "
+            "(connection refused, host unreachable, or no response within the 10s "
+            "connect timeout). Check that the service is running and reachable."
+        )
+        handler = _FakeHandler()
+        proxy = _ScriptedProxy(_events({"type": "error", "detail": detail}))
+        with caplog.at_level("WARNING"):
+            relay.relay_query(handler, proxy, query="q", context=[])
+        content = handler.events[0]["content"]
+        assert content == f"{relay.SERVER_DOWN_MESSAGE} {APP_SERVER_DOWN_HINT}"
+        assert "127.0.0.1" not in content and "connect timeout" not in content
+        assert "/api/v1/health" in caplog.text
+
+    def test_a_tool_refused_connection_is_not_a_server_outage(self):
+        """A web fetch that was refused says what it said, not that GAIA's server is down."""
+        for detail in (
+            "fetch_page failed: https://example.com refused: connection refused",
+            "GET http://localhost:8080/api/v1/items failed: could not connect",
+        ):
+            content = relay._augment_error_detail(detail)
+            assert relay.SERVER_DOWN_MESSAGE not in content, detail
+            assert content.startswith(detail)
 
     def test_a_server_that_could_not_start_gets_the_outage_wording(self):
         """Its raw reason goes to the log; the daemon starts it again on resend."""
@@ -794,9 +892,7 @@ class TestSidecarHTTPErrorDetail:
         )
         detail = "local LLM triage failed: connection refused"
         content = relay._augment_error_detail(detail)
-        assert content == (
-            f"{detail}{relay.GAIA_PROFILE.lemonade_hint} {APP_OTHER_SERVER_DOWN_HINT}"
-        )
+        assert content == f"{relay.SERVER_DOWN_MESSAGE} {APP_OTHER_SERVER_DOWN_HINT}"
         assert "gaia init" not in content
 
     def _assert_left_alone(self, detail):

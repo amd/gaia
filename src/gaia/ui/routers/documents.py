@@ -21,7 +21,7 @@ import tempfile
 import unicodedata
 import uuid
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -45,7 +45,9 @@ from ..models import (
     IndexFolderRequest,
     IndexFolderResponse,
     SkippedReason,
+    WireModel,
 )
+from ..security import refuse_on_device_listener
 from ..session_environment import path_error_reason
 from ..utils import (
     ALLOWED_EXTENSIONS,
@@ -56,6 +58,7 @@ from ..utils import (
     doc_to_response,
     document_copies_dir,
     ensure_document_path_allowed,
+    forget_document_cache,
     harden_served_file,
     managed_documents_dir,
     safe_open_document,
@@ -66,6 +69,38 @@ from .harness import refuse_documents_when_off
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["documents"])
+
+
+class IndexProgressResponse(WireModel):
+    """How far a running index has got."""
+
+    phase: Literal["starting", "reading", "embedding"]
+    done: int
+    total: Optional[int]
+
+
+class DocumentStatusResponse(WireModel):
+    """A document's indexing status."""
+
+    id: str
+    indexing_status: str
+    chunk_count: int
+    is_active: bool
+    progress: Optional[IndexProgressResponse]
+
+
+class DocumentCancelResponse(WireModel):
+    """Confirmation that a document's indexing was cancelled."""
+
+    cancelled: bool
+    id: str
+
+
+class DocumentDeleteResponse(WireModel):
+    """Confirmation that a document was removed from the library."""
+
+    deleted: bool
+
 
 # ── Blob upload configuration ────────────────────────────────────────────────
 
@@ -204,7 +239,10 @@ async def list_documents(db: ChatDatabase = Depends(get_db)):
 @router.post(
     "/api/documents/upload-path",
     response_model=DocumentResponse,
-    dependencies=[Depends(refuse_documents_when_off)],
+    dependencies=[
+        Depends(refuse_on_device_listener),
+        Depends(refuse_documents_when_off),
+    ],
 )
 async def upload_by_path(
     request: DocumentUploadRequest,
@@ -273,7 +311,7 @@ async def upload_by_path(
                         exc_info=True,
                     )
                     chunk_count = 0
-                    index_error = str(e)
+                    index_error = _failure_text(e)
                     error_kind = getattr(e, "kind", None)
 
                 if chunk_count == 0:
@@ -363,7 +401,7 @@ async def upload_by_path(
                     db.update_document_status(
                         doc_id,
                         "failed",
-                        last_error=str(e),
+                        last_error=_failure_text(e),
                         error_kind=getattr(e, "kind", None),
                     )
                     logger.error(
@@ -598,7 +636,11 @@ async def upload_document_blob(
     return doc_to_response(doc)
 
 
-@router.get("/api/documents/{doc_id}/status")
+@router.get(
+    "/api/documents/{doc_id}/status",
+    response_model=DocumentStatusResponse,
+    response_model_exclude_unset=True,
+)
 async def get_document_status(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
@@ -625,7 +667,17 @@ _INLINE_MEDIA_TYPES = {
 }
 
 
-@router.get("/api/documents/{doc_id}/file")
+@router.get(
+    "/api/documents/{doc_id}/file",
+    response_class=FileResponse,
+    responses={
+        200: {
+            "content": {"application/octet-stream": {}},
+            "description": "The document's file, in its own media type.",
+        }
+    },
+    dependencies=[Depends(refuse_on_device_listener)],
+)
 async def get_document_file(doc_id: str, db: ChatDatabase = Depends(get_db)):
     """Serve a library document's file inline, so a citation can open it at its page."""
     doc = db.get_document(doc_id)
@@ -664,7 +716,11 @@ async def get_document_file(doc_id: str, db: ChatDatabase = Depends(get_db)):
     return harden_served_file(response, path.name)
 
 
-@router.post("/api/documents/{doc_id}/cancel")
+@router.post(
+    "/api/documents/{doc_id}/cancel",
+    response_model=DocumentCancelResponse,
+    response_model_exclude_unset=True,
+)
 async def cancel_indexing(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
@@ -728,7 +784,7 @@ async def reindex_document(
             progress_key=doc_id,
         )
     except Exception as exc:
-        error_msg = str(exc)
+        error_msg = _failure_text(exc)
         db.update_document_status(
             doc_id,
             "failed",
@@ -755,7 +811,11 @@ async def reindex_document(
     return doc_to_response(updated)
 
 
-@router.delete("/api/documents/{doc_id}")
+@router.delete(
+    "/api/documents/{doc_id}",
+    response_model=DocumentDeleteResponse,
+    response_model_exclude_unset=True,
+)
 async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     """Remove a document from the library.
 
@@ -780,6 +840,17 @@ async def delete_document(doc_id: str, db: ChatDatabase = Depends(get_db)):
     if filepath and _is_server_owned(filepath):
         _cleanup_temp(Path(filepath))
 
+    # Its extracted text, chunks and vectors would otherwise outlive it.
+    try:
+        await asyncio.to_thread(forget_document_cache, doc["file_hash"])
+    except (OSError, ValueError) as e:
+        logger.error(
+            "Deleted document %s, but its search cache could not be removed: %s. "
+            "Delete GAIA's cache/rag folder to remove it.",
+            doc_id,
+            e,
+        )
+
     return {"deleted": True}
 
 
@@ -788,7 +859,19 @@ _SERVER_OUT = {
     "document once it is back.",
     "model_server_busy": "GAIA's model server was too busy to add this "
     "document. Retry it.",
+    "model_server_failed": "GAIA's model server stopped while reading this "
+    "document. Retry it.",
 }
+
+
+def _failure_text(error: BaseException) -> str:
+    """A failed row's reason: one plain sentence when the model server failed.
+
+    The server's raw error (often its JSON body) belongs in the log, not the UI.
+    """
+    if isinstance(error, ModelServerIndexError) and error.kind in _SERVER_OUT:
+        return _SERVER_OUT[error.kind]
+    return str(error)
 
 
 def _waiting_for_server(
@@ -826,7 +909,7 @@ def _waiting_for_server(
     db.update_document_status(
         doc["id"],
         "failed",
-        last_error=_SERVER_OUT.get(error.kind, str(error)),
+        last_error=_failure_text(error),
         error_kind=error.kind,
     )
     return doc_to_response(db.get_document(doc["id"]))
@@ -856,7 +939,7 @@ def _record_failed_document(
     db.update_document_status(
         doc["id"],
         "failed",
-        last_error=str(error),
+        last_error=_failure_text(error),
         error_kind=getattr(error, "kind", None),
     )
 
@@ -864,7 +947,10 @@ def _record_failed_document(
 @router.post(
     "/api/documents/index-folder",
     response_model=IndexFolderResponse,
-    dependencies=[Depends(refuse_documents_when_off)],
+    dependencies=[
+        Depends(refuse_on_device_listener),
+        Depends(refuse_documents_when_off),
+    ],
 )
 async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(get_db)):
     """Index all supported documents in a folder.
@@ -997,7 +1083,7 @@ async def index_folder(request: IndexFolderRequest, db: ChatDatabase = Depends(g
                 )
                 indexed_docs.append(doc_to_response(doc))
             except Exception as e:
-                error_msg = f"{filepath.name}: {e}"
+                error_msg = f"{filepath.name}: {_failure_text(e)}"
                 logger.warning("Failed to index %s: %s", filepath, e)
                 errors.append(error_msg)
                 failures.append(

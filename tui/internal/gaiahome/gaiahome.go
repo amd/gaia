@@ -8,9 +8,25 @@ package gaiahome
 
 import (
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 )
+
+// Dir is GAIA's home folder. It mirrors gaia.home.gaia_home: GAIA_HOME, then
+// GAIA_CONFIG_DIR, then ~/.gaia. Empty when no home directory can be found.
+func Dir() string {
+	for _, name := range []string{"GAIA_HOME", "GAIA_CONFIG_DIR"} {
+		if dir := strings.TrimSpace(os.Getenv(name)); dir != "" {
+			return ExpandPath(dir)
+		}
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".gaia")
+}
 
 // ExpandPath expands leading ~ and environment variables in raw using the
 // current process environment and OS rules, mirroring Python's

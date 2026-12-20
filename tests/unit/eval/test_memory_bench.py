@@ -10,7 +10,6 @@ bench's own machinery: scenario validation, the simulated clock, the gate.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import textwrap
 from datetime import datetime, timedelta
@@ -25,14 +24,6 @@ from gaia.eval.memory.clock import simulated_time
 from gaia.eval.memory.harness import CheckResult, ScriptedChat
 from gaia.eval.memory.scenario import ScenarioError, load_scenario, load_scenarios
 
-#: A replay needs faiss for vector search, and a strict replay fails on memory's
-#: "vector search disabled" warning; skip visibly rather than fail or mis-pass.
-requires_faiss = pytest.mark.skipif(
-    importlib.util.find_spec("faiss") is None,
-    reason="faiss-cpu is not installed; the memory bench replay needs it for "
-    "vector search (pip install faiss-cpu). The Unit Tests workflow installs it.",
-)
-
 BASELINE = (
     Path(__file__).resolve().parents[2]
     / "fixtures"
@@ -42,7 +33,6 @@ BASELINE = (
 )
 
 
-@requires_faiss
 def test_the_pr_suite_holds_its_baseline():
     """A check the baseline passes must still pass.
 
@@ -60,6 +50,20 @@ def test_the_pr_suite_holds_its_baseline():
         "memory regressed against tests/fixtures/eval_baselines/memory-bench/"
         f"pr.json: {gated.regressions}"
     )
+
+
+def test_the_lesson_plan_lab_safety_fact_stays_shown():
+    """Regression: growing the stable-prompt instructions must not shrink the
+    personal-memory budget enough to push an older preference out of the
+    fitted prompt (the lab-safety lesson-plan fact sits deep in its pool)."""
+    result = runner.run_suite("pr", only=["alex_three_months_of_life"])
+    lesson = [
+        c for c in result.checks if c["probe"] == "lesson_plan" and c["check"] == "seen"
+    ]
+    assert lesson, "lesson_plan seen checks did not run"
+    assert all(c["passed"] for c in lesson), [
+        c["key"] for c in lesson if not c["passed"]
+    ]
 
 
 def test_every_scenario_loads():
@@ -225,7 +229,6 @@ def test_a_failed_check_is_named_in_the_report():
     assert "`maya/home/unseen:Calgary`" in runner.render_report(result)
 
 
-@requires_faiss
 def test_a_scripting_slip_fails_the_replay_instead_of_passing_quietly(tmp_path):
     """Production logs a failed extraction and carries on; the bench must not."""
     from gaia.eval.memory.harness import HashEmbedder, Replay
@@ -246,11 +249,10 @@ def test_a_scripting_slip_fails_the_replay_instead_of_passing_quietly(tmp_path):
     )
     with pytest.raises(RuntimeError, match="strict replay") as raised:
         replay.run()
-    # The slip itself, not some other warning (a missing faiss, say), failed it.
+    # The slip itself, not some other warning, failed it.
     assert "no current memory matches it" in str(raised.value)
 
 
-@requires_faiss
 def test_a_scripted_update_matching_two_memories_fails_the_replay(tmp_path):
     """A loose ``update_of`` must not quietly pick one of several memories."""
     from gaia.eval.memory.harness import HashEmbedder, Replay

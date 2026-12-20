@@ -1015,7 +1015,7 @@ class TestTimedTranscripts:
         [
             ("fireworks.deepseek-v4p1-flash", 4),
             ("Gemma-4-E4B-it-GGUF", 1),
-            ("Qwen3.6-35B-A3B-GGUF", 1),
+            ("Qwen4-35B-A3B-GGUF", 1),
             (None, 1),
         ],
     )

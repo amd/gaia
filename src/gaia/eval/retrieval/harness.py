@@ -228,7 +228,7 @@ class BenchIndex:
                 f"No document indexed under {self.workdir}: {failures[:3]}"
             )
         self._locate()
-        faiss_bytes = int(rag.index.ntotal) * int(rag.index.d) * 4
+        vector_bytes = int(rag.index.ntotal) * int(rag.index.d) * 4
         per_file_bytes = sum(
             int(ix.ntotal) * int(ix.d) * 4 for ix in rag.file_indices.values()
         )
@@ -247,7 +247,7 @@ class BenchIndex:
             "rss_peak_mb": round(rss.peak_rss / 2**20, 1),
             "rss_end_mb": round(rss.end_rss / 2**20, 1),
             "rss_growth_mb": round((rss.peak_rss - rss.start_rss) / 2**20, 1),
-            "vectors_global_mb": round(faiss_bytes / 2**20, 2),
+            "vectors_global_mb": round(vector_bytes / 2**20, 2),
             "vectors_per_file_mb": round(per_file_bytes / 2**20, 2),
             "chunk_text_mb": round(
                 sum(len(c.encode("utf-8")) for c in rag.chunks) / 2**20, 2

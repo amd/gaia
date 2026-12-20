@@ -18,37 +18,6 @@ from gaia.logger import get_logger
 load_env()
 
 
-def first_text_block(blocks, model):
-    """Return the text of the first text block in an Anthropic content list.
-
-    Thinking-enabled models (the default judge among them) answer with
-    ``[thinking, text]``, so block zero has no ``.text``.
-
-    Args:
-        blocks: The ``content`` list of an Anthropic ``Message``.
-        model (str): Model that produced the response, for the error message.
-
-    Returns:
-        str: The first text block's text.
-
-    Raises:
-        ValueError: No block in the response carried text.
-    """
-    for block in blocks:
-        text = getattr(block, "text", None)
-        if text is not None:
-            return text
-
-    block_types = [getattr(block, "type", type(block).__name__) for block in blocks]
-    raise ValueError(
-        f"No text block in the response from model '{model}' "
-        f"(block types received: {block_types}).\n"
-        "A text reply is required to score with. Pass a model that returns one "
-        "to ClaudeClient(model=...), or check DEFAULT_EVAL_MODEL in "
-        "src/gaia/eval/config.py."
-    )
-
-
 class ClaudeClient:
     log = get_logger(__name__)
 

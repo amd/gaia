@@ -101,9 +101,10 @@ def test_cryptography_is_capped_below_49_on_intel_mac_only(platform: str) -> Non
     """cryptography 49+ ships no macOS x86_64 wheel and its sdist needs Rust.
 
     48.0.1 is the last release with a universal2 wheel, so Intel Macs are
-    capped there. Every other platform stays uncapped: 49 and 50 fix published
-    advisories. The marker is allowed because this is a core requirement;
-    ``gaia init`` only parses the extras' markers.
+    capped there. Every other platform stays uncapped with a floor of 49, the
+    first release that fixes the published advisories. The marker is allowed
+    because this is a core requirement; ``gaia init`` only parses the extras'
+    markers.
     """
     env = _PLATFORMS[platform]
     applies = [
@@ -114,9 +115,13 @@ def test_cryptography_is_capped_below_49_on_intel_mac_only(platform: str) -> Non
     assert len(applies) == 1, f"{platform}: {applies}"
     where, req = applies[0]
     assert where == "install_requires", f"{platform}: '{req}' is in {where}"
-    assert req.specifier.contains(Version("48.0.1")), f"{platform}: '{req}'"
-    capped = req.specifier.contains(Version("50.0.2")) is False
-    assert capped == (platform == "darwin-x64"), f"{platform}: '{req}'"
+    intel_mac = platform == "darwin-x64"
+    assert (
+        req.specifier.contains(Version("48.0.1")) == intel_mac
+    ), f"{platform}: '{req}'"
+    assert (
+        req.specifier.contains(Version("50.0.2")) != intel_mac
+    ), f"{platform}: '{req}'"
 
 
 def test_extras_carry_no_platform_markers() -> None:

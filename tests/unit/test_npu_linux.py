@@ -59,6 +59,8 @@ def _no_fix_installed(monkeypatch):
 @pytest.fixture
 def linux(monkeypatch):
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
+    # The reported NPU is this PC's; TestWhoseNpu exercises the real check.
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
 
 
 @pytest.fixture
@@ -98,6 +100,63 @@ class TestWhichLemonadeTheChecksSpeakFor:
         info["devices"]["amd_npu"]["available"] = False
         assert not npu_linux.applies_to(info)
         assert npu_linux.check(info) == []
+
+
+class TestWhoseNpu:
+    """rc5: a Strix Halo's Lemonade reached from another Linux PC, by address or
+    through a port forwarded to localhost, had its NPU judged by this PC."""
+
+    @pytest.fixture
+    def here(self, monkeypatch):
+        """This PC as the test sets it: its Lemonade and its sysfs NPU."""
+        from gaia.llm import lemonade_choice
+
+        monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
+        state = {"mode": "external", "base_url": None, "bound": []}
+        monkeypatch.setattr(
+            lemonade_choice,
+            "describe",
+            lambda: {"mode": state["mode"], "base_url": state["base_url"]},
+        )
+        monkeypatch.setattr(
+            npu_linux,
+            "bound_devices",
+            lambda root: state["bound"] if root == Path("/") else [],
+        )
+        monkeypatch.setattr(npu_linux, "_probe", lambda: [npu_linux._driver_problem()])
+        npu_linux.forget()
+        yield state
+        npu_linux.forget()
+
+    XDNA = [("accel0", Path("/sys/class/accel/accel0/device"))]
+
+    @pytest.mark.parametrize(
+        "url",
+        ["http://192.168.1.50:8000/api/v1", "http://halo.local:13305/api/v1"],
+    )
+    def test_a_server_on_another_pc_by_address(self, here, url):
+        here["base_url"] = url
+        here["bound"] = self.XDNA
+        assert not npu_linux.applies_to(linux_system_info())
+        assert npu_linux.check(linux_system_info()) == []
+
+    @pytest.mark.parametrize(
+        "url", ["http://127.0.0.1:13305/api/v1", "http://localhost:8000/api/v1"]
+    )
+    def test_a_port_forwarded_from_another_pc(self, here, url):
+        # It reports an NPU this PC has no amdxdna device for: not this PC's.
+        here["base_url"] = url
+        assert not npu_linux.applies_to(linux_system_info())
+        assert npu_linux.check(linux_system_info()) == []
+
+    @pytest.mark.parametrize(
+        "mode, url",
+        [("gaia", None), ("external", "http://127.0.0.1:13305/api/v1")],
+    )
+    def test_this_pcs_own_npu_is_still_checked(self, here, mode, url):
+        here.update(mode=mode, base_url=url, bound=self.XDNA)
+        assert npu_linux.applies_to(linux_system_info())
+        assert [p.code for p in npu_linux.check(linux_system_info())] == ["driver"]
 
 
 class TestHostProblems:
@@ -435,7 +494,7 @@ def test_setup_does_not_call_the_npu_model_a_fit(not_set_up):
     assert "locked-memory limit" in fit["fit_reason"]
     # Picking it is refused like any NPU model that can't run, not offered as a memory risk.
     assert fit["fit_code"] == "npu"
-    assert npu_chat_models_that_fit(capacity) == []
+    assert npu_chat_models_that_fit(capacity, experimental=False) == []
 
 
 def test_a_set_up_linux_npu_is_offered(linux, monkeypatch):
@@ -449,7 +508,10 @@ def test_a_set_up_linux_npu_is_offered(linux, monkeypatch):
 
     capacity = capacity_from_system_info(linux_system_info())
     assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
-    assert npu_chat_models_that_fit(capacity) == [NPU_DEFAULT_MODEL_NAME]
+    assert (
+        npu_chat_models_that_fit(capacity, experimental=False)[0]
+        == NPU_DEFAULT_MODEL_NAME
+    )
 
 
 def test_recipe_reason_says_what_is_missing(not_set_up):
@@ -700,6 +762,54 @@ class TestMemlockFix:
         assert e.value.code == "not_linux"
 
 
+def _full_plan(**over):
+    """A complete plan, as ``build_plan`` returns it; *over* sets what a test checks."""
+    plan = {
+        "profile": "gaia",
+        "lemonade": {"mode": "gaia", "url": None, "reachable": False},
+        "chat_model": {
+            "id": "Gemma-4-E4B-it-GGUF",
+            "user_set": False,
+            "size_gb": None,
+            "downloaded": None,
+        },
+        "recommended_model": None,
+        "decided_after_server": True,
+        "memory_gb": None,
+        "memory_source": None,
+        "capacity_gb": None,
+        "disk": {"path": None, "free_gb": None, "source": None},
+        "download_gb": None,
+        "disk_warning": None,
+        "skipped_models": [],
+        "options": [],
+        "models": [],
+        "catalog": [],
+        "components": [],
+        "backends": [],
+        "npu": {"present": False, "ready": False, "problems": []},
+        "system": {
+            "gaia_build": {
+                "version": "0.0.0",
+                "kind": "source",
+                "rc": None,
+                "commit": None,
+            },
+            "gaia_version": "0.0.0",
+            "gaia_home": "/home/gaia",
+            "agent_version": None,
+            "lemonade_version": None,
+            "os": None,
+            "processor": None,
+            "physical_memory": None,
+            "devices": [],
+        },
+        "vision_model": None,
+    }
+    plan.update(over)
+    return plan
+
+
 class TestSetupEndpoints:
     @pytest.fixture
     def client(self, monkeypatch):
@@ -708,7 +818,11 @@ class TestSetupEndpoints:
 
         from gaia.ui.routers import setup as setup_router
 
-        monkeypatch.setattr(setup_router, "build_plan", lambda **_: {"npu": "plan"})
+        monkeypatch.setattr(
+            setup_router,
+            "build_plan",
+            lambda **_: _full_plan(recommended_model="npu-plan"),
+        )
         app = FastAPI()
         app.include_router(setup_router.router)
         self.app = app
@@ -720,7 +834,7 @@ class TestSetupEndpoints:
         applied = MagicMock()
         monkeypatch.setattr(npu_linux, "apply_memlock_fix", applied)
         r = client.post("/api/setup/npu/memlock-fix", headers=self.UI)
-        assert r.status_code == 200 and r.json() == {"npu": "plan"}
+        assert r.status_code == 200 and r.json()["recommended_model"] == "npu-plan"
         applied.assert_called_once()
 
     def test_a_dismissed_prompt_is_a_409_with_its_code(self, client, monkeypatch):
@@ -887,3 +1001,36 @@ class TestInitOffersTheFix:
         cmd = self.init(monkeypatch)
         assert not cmd._offer_memlock_fix(list(MEMLOCK))
         assert cmd.printed == ["closed, nothing changed"]
+
+
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:13305/api/v1", "http://192.168.1.50:8000/api/v1"]
+)
+def test_a_strix_halo_on_another_pc_is_offered_its_npu_model(monkeypatch, url):
+    """rc5: GAIA on a Linux PC with no NPU driver, reaching a Strix Halo's Lemonade
+    by address or through a forwarded local port, refused its NPU models."""
+    from gaia.installer.model_choice import memory_fit
+    from gaia.llm import lemonade_choice
+    from gaia.llm.lemonade_client import (
+        NPU_DEFAULT_MODEL_NAME,
+        npu_chat_models_that_fit,
+    )
+    from gaia.llm.model_fit import capacity_from_system_info
+    from gaia.ui.setup_plan import _npu_status
+
+    monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
+    monkeypatch.setattr(
+        lemonade_choice, "describe", lambda: {"mode": "external", "base_url": url}
+    )
+    monkeypatch.setattr(npu_linux, "bound_devices", lambda root: [])
+    # What this PC's own checks find: no driver. They must not be asked.
+    monkeypatch.setattr(npu_linux, "_probe", lambda: [npu_linux._driver_problem()])
+    npu_linux.forget()
+
+    capacity = capacity_from_system_info(linux_system_info())
+    assert memory_fit(NPU_DEFAULT_MODEL_NAME, 9.1, capacity)["fits"] is True
+    assert (
+        npu_chat_models_that_fit(capacity, experimental=False)[0]
+        == NPU_DEFAULT_MODEL_NAME
+    )
+    assert _npu_status(capacity) == {"present": True, "ready": True, "problems": []}

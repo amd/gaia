@@ -3,8 +3,8 @@
 """Several accounts per OAuth connector: the account index and its operations.
 
 Each account's refresh token lives in its own keyring slot. The keyring cannot
-list its entries, so ``~/.gaia/connectors/accounts.json`` (next to
-``grants.json``, no secrets) records which slots exist::
+list its entries, so ``~/.gaia/connectors/accounts.json`` (per OS user like the keyring,
+whatever ``GAIA_HOME`` says; no secrets) records which slots exist::
 
     {"version": 1,
      "connectors": {
@@ -60,6 +60,11 @@ from gaia.connectors.store import (
     save_connection,
 )
 from gaia.daemon.lock import try_lock, unlock
+from gaia.utils.file_lock import (
+    READ_RENAME_SECONDS,
+    read_bytes_retrying,
+    replace_retrying,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -113,7 +118,7 @@ def slot_for(account_id: str) -> str:
 
 
 def index_path() -> Path:
-    # Beside grants.json and the account locks: per user, like the keyring.
+    # Beside the account locks: per OS user like the keyring, not per GAIA_HOME.
     return _refresh_lock.default_gaia_home() / "connectors" / "accounts.json"
 
 
@@ -153,7 +158,8 @@ def _load_index() -> Dict[str, Any]:
     if not path.exists():
         return {"version": _INDEX_VERSION, "connectors": {}}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        text = read_bytes_retrying(path, wait=READ_RENAME_SECONDS).decode("utf-8")
+        data = json.loads(text)
     except (OSError, json.JSONDecodeError) as e:
         raise ConnectorsError(
             f"The connected-account list at {path} could not be read ({e}). "
@@ -177,7 +183,7 @@ def _save_index(data: Dict[str, Any]) -> None:
             json.dump(data, f, sort_keys=True, indent=2)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
         if sys.platform != "win32":
             os.chmod(path, 0o600)
     except BaseException:

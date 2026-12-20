@@ -19,6 +19,12 @@ import (
 	"github.com/amd/gaia/tui/internal/update"
 )
 
+// launchTime is process start, stamped by Execute as its first act and
+// handed to the launch paths for the first chat's ready-time clock. Zero on
+// a path that drives rootCmd directly (tests): the ready line then falls
+// back to the restore turn, as before.
+var launchTime time.Time
+
 // dev is developer mode: the loopback control API is on (auto-assigned port
 // unless --control-port picks one), diagnostics go to the session log, and an
 // agent the TUI spawns logs at DEBUG. The screen is the same one every user
@@ -101,7 +107,7 @@ var mockAgent string
 var agentProgram string
 
 // agentChoice is the agent program asked for: the flag, else GAIA_TUI_AGENT,
-// else the saved flagship_agent, else none, which leaves it to the catalog.
+// else the saved flagship_agent, else the default (catalog.DefaultFlagshipChoice).
 // A saved value GAIA does not know is an error, never read as no choice.
 func agentChoice() (ui.AgentChoice, error) {
 	if strings.TrimSpace(agentProgram) != "" {
@@ -280,7 +286,7 @@ var rootCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := ui.RunFlagship(dev, mockAgent, choice, ctrl, fullAccess, fromSaved, useClaude, claudeModelArg(), trace, resume); err != nil {
+		if err := ui.RunFlagship(dev, mockAgent, choice, ctrl, fullAccess, fromSaved, useClaude, claudeModelArg(), trace, resume, launchTime); err != nil {
 			return err
 		}
 		// An install the user asked for in /update runs now, after the TUI
@@ -317,7 +323,7 @@ func init() {
 
 	daemon.SavedFlagshipHarness = func() (string, error) {
 		saved, err := preflight.ReadFlagshipAgent()
-		return saved.Choice, err
+		return saved.Effective(), err
 	}
 
 	rootCmd.Flags().StringVar(&resumeArg, "resume", "",
@@ -397,7 +403,8 @@ func init() {
 			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" ("+
 			catalog.HarnessLabel(catalog.PythonAgentChoice)+", the Python agent), or a path to either. Unset runs "+
 			"the one saved with /agent ("+preflight.FlagshipAgentKey+" in config.json), else "+
-			catalog.PythonAgentBinary+" ("+catalog.HarnessLabel(catalog.PythonAgentChoice)+"); "+
+			catalog.NativeAgentBinary+" ("+catalog.HarnessLabel(catalog.NativeAgentBinary)+") on a PC a GAIA release builds it for, "+
+			"else "+catalog.PythonAgentBinary+"; "+
 			"a named one that is missing is an error. Overrides "+catalog.AgentEnv)
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+
@@ -450,6 +457,7 @@ func init() {
 // "unknown command". Both spellings work; only the first argument is
 // considered, so an agent named "tui" is unaffected.
 func Execute() error {
+	launchTime = time.Now()
 	rootCmd.Use = binaryName(os.Args[0])
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "tui" {

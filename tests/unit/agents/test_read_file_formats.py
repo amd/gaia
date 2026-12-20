@@ -438,3 +438,33 @@ def test_a_page_with_no_text_says_so(read_file, tmp_path):
 
     assert result["status"] == "success" and not result["content"].strip()
     assert "nothing is left" in result["markup"]
+
+
+# ------------------------------------------- libraries run_python really has
+
+
+class _HasRunPython:
+    _tools_registry = {"run_python": {}}
+
+
+def test_run_python_is_named_only_with_a_library_it_can_import(monkeypatch):
+    """pandas was suggested to a run_python that had no pandas."""
+    monkeypatch.setattr(document_text.importlib.util, "find_spec", lambda name: None)
+
+    note = other_routes(_HasRunPython(), "book.xlsx", ranges=True)
+
+    assert "run_python" not in note
+    assert "pandas" not in note
+
+
+def test_only_the_libraries_it_can_import_are_named(monkeypatch):
+    monkeypatch.setattr(
+        document_text.importlib.util,
+        "find_spec",
+        lambda name: object() if name == "openpyxl" else None,
+    )
+
+    note = other_routes(_HasRunPython(), "book.xlsx", ranges=True)
+
+    assert "openpyxl" in note
+    assert "pandas" not in note

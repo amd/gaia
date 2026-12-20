@@ -9,7 +9,7 @@ import pytest
 
 from gaia.cli import handle_mcp_stop
 
-_SLEEP = "import time; time.sleep(60)"
+_SLEEP = "import time; print('ready', flush=True); time.sleep(60)"
 
 
 @pytest.fixture
@@ -23,14 +23,19 @@ def spawn():
     procs = []
 
     def _spawn(*extra):
-        p = subprocess.Popen([sys.executable, "-c", _SLEEP, *extra])
+        p = subprocess.Popen(
+            [sys.executable, "-c", _SLEEP, *extra], stdout=subprocess.PIPE, text=True
+        )
         procs.append(p)
+        # Popen can return before Linux fills in /proc/<pid>/cmdline.
+        assert p.stdout.readline().strip() == "ready"
         return p
 
     yield _spawn
     for p in procs:
         p.kill()
         p.wait()
+        p.stdout.close()
 
 
 @pytest.mark.parametrize("bad", ["-1", "0"])

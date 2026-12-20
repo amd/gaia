@@ -17,6 +17,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Set
 
+from gaia.folder_note import (  # noqa: F401  # pylint: disable=unused-import
+    with_folder_note,
+    without_folder_note,
+)
 from gaia.logger import get_logger
 from gaia.security import AllowedPathsEnvError, env_allowed_paths
 
@@ -67,39 +71,6 @@ def within(child: str, parent: str) -> bool:
 
 def load(db: ChatDatabase, session_id: str) -> Dict[str, Any]:
     return db.get_session_environment(session_id)
-
-
-_NOTE_OPENINGS = (
-    "[This chat is working in the folder ",
-    "[This chat is working in these folders: ",
-)
-
-
-def with_folder_note(message: str, folders: List[str]) -> str:
-    """*message* as sent to the chat's agent, led by a note naming *folders*."""
-    # A granted folder only widens the scope; the model must also be told it.
-    if not folders:
-        return message
-    if len(folders) == 1:
-        note = (
-            f"[This chat is working in the folder {folders[0]}. When the user "
-            'says "this folder" or "here", they mean it.]'
-        )
-    else:
-        note = (
-            f"[This chat is working in these folders: {', '.join(folders)}. "
-            'When the user says "this folder" or "here", they mean these.]'
-        )
-    return f"{note}\n\n{message}"
-
-
-def without_folder_note(message: str) -> str:
-    """*message* without the note :func:`with_folder_note` leads it with."""
-    if message.startswith(_NOTE_OPENINGS):
-        _note, sep, rest = message.partition("]\n\n")
-        if sep:
-            return rest
-    return message
 
 
 def apply_to_agent(agent: Any, env: Dict[str, Any]) -> bool:
@@ -167,6 +138,48 @@ def takes_folders(agent_type: Optional[str]) -> bool:
         logger.error("Could not start the %s agent to check folders: %s", agent_type, e)
         raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
     return scope_supported(profile, handle.api_version)
+
+
+def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
+    """Why a relayed chat's agent can't take Workspace mode, or None when it can.
+
+    Asked of the running sidecar's contract, as :func:`takes_folders` asks it.
+
+    Raises:
+        EnvironmentChangeError: The relayed agent could not be started to ask.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    from ._chat_helpers import _native_flagship_chosen
+    from .sidecar import daemon_client
+    from .sidecar.profiles import workspace_supported
+
+    agent_type = agent_type or "chat"
+    profile = profile_for(agent_type)
+    if profile is None or profile.min_workspace_api_version is None:
+        return (
+            "Workspace access isn't available for this chat's agent. Use Ask or "
+            "Full access."
+        )
+    try:
+        handle = daemon_client.acquire_handle(profile.agent_id)
+    except SidecarError as e:
+        logger.error(
+            "Could not start the %s agent to check Workspace: %s", agent_type, e
+        )
+        raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
+    if workspace_supported(profile, handle.api_version):
+        return None
+    if _native_flagship_chosen():
+        return (
+            "Workspace access isn't available for the native (C++) GAIA agent "
+            "yet. Switch to the Python agent in Settings › Agent, or use "
+            "Ask or Full access."
+        )
+    return (
+        "The installed GAIA agent is too old for Workspace access. Update GAIA "
+        "to the latest version, or use Ask or Full access."
+    )
 
 
 def folders_refusal(agent_type: Optional[str]) -> str:
@@ -284,6 +297,8 @@ def forget_session(session_id: str) -> None:
     with _approved_guard:
         _approved_paths.pop(session_id, None)
         _approved_this_turn.pop(session_id, None)
+    with _switch_locks_guard:
+        _switch_locks.pop(session_id, None)
 
 
 def begin_turn(session_id: str) -> List[str]:
@@ -336,7 +351,11 @@ def describe(db: ChatDatabase, session: Dict[str, Any]) -> Dict[str, Any]:
     Raises:
         AllowedPathsEnvError: When ``GAIA_ALLOWED_PATHS`` holds an invalid value.
     """
-    from ._chat_helpers import _effective_scope, _managed_documents_dir
+    from ._chat_helpers import (
+        _effective_scope,
+        _managed_documents_dir,
+        default_working_dir,
+    )
 
     session_id = session["id"]
     env = load(db, session_id)
@@ -360,7 +379,7 @@ def describe(db: ChatDatabase, session: Dict[str, Any]) -> Dict[str, Any]:
         if d.get("filepath")
     }
     doc_paths = set(doc_names)
-    cwd = _norm(os.getcwd())
+    cwd = _norm(str(default_working_dir()))
     from_env = {_norm(str(p)) for p in _env_scope_entries()}
     approved = {_norm(p) for p in _approved(session_id)}
     entries: Dict[str, Dict[str, Any]] = {}
@@ -488,6 +507,8 @@ def grant_folder(db: ChatDatabase, session_id: str, path: str) -> None:
                 validator.release_path(w)
         validator.add_allowed_path(str(target))
     logger.info("Chat %s may now use %s", session_id, target)
+    _update_workspace(session_id, folders)
+    _widen_running_relay_workspace(session_id, folders)
 
 
 def remove_folder(db: ChatDatabase, session_id: str, path: str) -> None:
@@ -509,6 +530,48 @@ def remove_folder(db: ChatDatabase, session_id: str, path: str) -> None:
     if validator is not None:
         validator.withhold_path(target)
     logger.info("Chat %s may no longer use %s", session_id, target)
+    _update_workspace(session_id, folders)
+
+
+def _update_workspace(session_id: str, folders: List[str]) -> None:
+    """Workspace access covers the chat's folders from the agent's next step."""
+    from . import permissions
+
+    perms = permissions.get(session_id)
+    if perms is not None:
+        perms.set_workspace_roots(folders)
+
+
+def _widen_running_relay_workspace(session_id: str, folders: List[str]) -> None:
+    """Give a relayed turn running in Workspace the folder just added.
+
+    Only ever a widening: a relayed chat can't have a folder taken away
+    (:func:`_require_enforceable`).
+
+    Raises:
+        RelayedSwitchError: The running agent couldn't be told; the folder is
+            covered from the next message.
+    """
+    from gaia.daemon.sidecars.errors import SidecarError
+
+    from . import permissions
+    from ._chat_helpers import _active_sse_handlers
+
+    perms = permissions.get(session_id)
+    if perms is None or perms.mode != permissions.MODE_WORKSPACE:
+        return
+    handler = _active_sse_handlers.get(session_id)
+    proxy = getattr(handler, "active_relay_proxy", None)
+    sidecar_session = getattr(handler, "active_relay_workspace_session", None)
+    if proxy is None or sidecar_session is None:
+        return
+    try:
+        proxy.set_workspace(sidecar_session, list(folders))
+    except SidecarError as exc:
+        raise RelayedSwitchError(
+            f"The folder is added, but the running agent couldn't be told "
+            f"({exc}), so Workspace covers it from the next message."
+        ) from exc
 
 
 _switch_locks: Dict[str, threading.Lock] = {}

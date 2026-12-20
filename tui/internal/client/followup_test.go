@@ -179,7 +179,7 @@ func TestAnOlderPeerIsNeverSentAFollowUp(t *testing.T) {
 	// Naming the floor and the fix is the difference between "broken" and
 	// "update the agent" — and the sentence has to end with where the message
 	// went, because the user is still holding it.
-	for _, want := range []string{"2.15", "gaia hub", "queued"} {
+	for _, want := range []string{"2.15", "gaia init", "queued"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not mention %q: %v", want, err)
 		}

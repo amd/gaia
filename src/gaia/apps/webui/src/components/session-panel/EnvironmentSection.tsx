@@ -10,7 +10,7 @@
 import { RadioGroup } from '../RadioGroup';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
-    ChevronRight, Cloud, Cpu, File, Folder, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck,
+    ChevronRight, Cpu, File, Folder, FolderLock, FolderPlus, Gauge, GitBranch, Globe, Info, Mail, Monitor, ShieldAlert, ShieldCheck, ShieldHalf,
     Smartphone, X,
 } from 'lucide-react';
 import * as api from '../../services/api';
@@ -26,13 +26,13 @@ import { useSessionEnvironment } from '../../hooks/useSessionEnvironment';
 import { useTurnEnd } from '../../hooks/useTurnEnd';
 import { announcePermissionMode, usePermissionModeEvents } from '../../utils/permissionModeEvents';
 import { requestMobileAccess, useMobileAccessState } from '../../utils/mobileAccessEvents';
-import { MODES } from '../PermissionModeChip';
-import { formatWindow } from '../modelMeta';
+import { MODES, pendingNoteKey, commandsAskNote, useOfferedModes } from '../PermissionModeChip';
+import { MODE_ICONS, formatWindow } from '../modelMeta';
 import { LocalStatusError } from '../LocalStatusError';
 import { PanelSection } from './PanelSection';
 import { Switch } from './Switch';
 import { useAppear } from './appear';
-import type { ContextUsage, LocalModelStatus, PermissionMode, TunnelStatus } from '../../types';
+import type { CommandsAskReason, ContextUsage, LocalModelStatus, PermissionMode, TunnelStatus } from '../../types';
 import type { ScopeEntry, ScopeSource, SessionGit } from '../../types/sessionPanel';
 import type { MessageKey } from '../../i18n/registry';
 import { useT } from '../../i18n/useT';
@@ -277,13 +277,16 @@ function RunsOn({ sessionId, busy, usage }: { sessionId: string; busy: boolean; 
     }, [warming, load]);
 
     if (remote) {
+        const RemoteIcon = MODE_ICONS[place?.gateway ? 'gateway' : 'cloud'];
         return (
             <>
                 <Row
                     className="is-remote"
-                    icon={<Cloud size={ICON} />}
-                    label={t('env.cloudPlace', { name: place?.label ?? '' })}
-                    info={place?.description ? { text: place.description, label: t('env.aboutCloud') } : undefined}
+                    icon={<RemoteIcon size={ICON} />}
+                    label={place?.gateway ? t('runMode.gateway') : t('env.cloudPlace', { name: place?.label ?? '' })}
+                    info={place?.description
+                        ? { text: place.description, label: t(place.gateway ? 'runMode.aboutGateway' : 'env.aboutCloud') }
+                        : undefined}
                 />
                 {chatModel && (
                     <Row icon={<Cpu size={ICON} />} label={<span dir="ltr">{displayModelName(chatModel)}</span>} title={chatModel} />
@@ -578,6 +581,7 @@ function PhoneAccess() {
 function Permission({ sessionId }: { sessionId: string }) {
     const t = useT();
     const [mode, setMode] = useState<PermissionMode | null>(null);
+    const [commandsAsk, setCommandsAsk] = useState<MessageKey | null>(null);
     const [confirming, setConfirming] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const promptWaiting = useNotificationStore((s) => selectSessionPermissionPrompt(sessionId)(s) !== null);
@@ -587,34 +591,43 @@ function Permission({ sessionId }: { sessionId: string }) {
         Promise.resolve()
             .then(() => api.getPermissions(sessionId))
             .then((p) => {
-                if (live) setMode(expectShape(p, (r) => typeof r.mode === 'string', 'permission mode').mode);
+                if (!live) return;
+                setMode(expectShape(p, (r) => typeof r.mode === 'string', 'permission mode').mode);
+                setCommandsAsk(commandsAskNote(p));
             })
             .catch((err) => { if (live) setError(requestErrorText(err)); });
         return () => { live = false; };
     }, [sessionId]);
-    usePermissionModeEvents(sessionId, setMode);
+    usePermissionModeEvents(sessionId, useCallback((next: PermissionMode, reason: CommandsAskReason | null) => {
+        setMode(next);
+        setCommandsAsk(commandsAskNote({ mode: next, commands_ask: reason }));
+    }, []));
 
     const save = async (next: PermissionMode) => {
         setConfirming(false);
         setError(null);
         try {
-            const saved = (await api.setPermissionMode(sessionId, next)).mode;
-            setMode(saved);
-            announcePermissionMode(sessionId, saved);
+            const view = await api.setPermissionMode(sessionId, next);
+            setMode(view.mode);
+            setCommandsAsk(commandsAskNote(view));
+            announcePermissionMode(sessionId, view.mode, view.commands_ask ?? null);
         } catch (err) {
             setError(requestErrorText(err));
         }
     };
 
     const note = MODES.find((m) => m.mode === mode)?.note;
+    const offered = useOfferedModes(mode);
     return (
         <Row
-            icon={mode === 'full_access' ? <ShieldAlert size={ICON} /> : <ShieldCheck size={ICON} />}
+            className="sp-row-permission"
+            icon={mode === 'full_access' ? <ShieldAlert size={ICON} /> : mode === 'auto' ? <ShieldHalf size={ICON} /> : mode === 'workspace' ? <FolderLock size={ICON} /> : <ShieldCheck size={ICON} />}
             label={t('env.permissionShort')}
             info={note ? { text: t(note), label: t('env.aboutPermission') } : undefined}
             below={(
                 <>
-                    {mode === 'full_access' && promptWaiting && <span className="sp-quiet" role="status">{t('perm.fullPendingNote')}</span>}
+                    {pendingNoteKey(mode) && promptWaiting && <span className="sp-quiet" role="status">{t(pendingNoteKey(mode)!)}</span>}
+                    {mode === 'workspace' && commandsAsk && <span className="sp-quiet" role="status">{t(commandsAsk)}</span>}
                     {confirming && (
                         <span className="sp-confirm" role="alert">
                             {t('env.fullAccessWarn')}
@@ -629,17 +642,18 @@ function Permission({ sessionId }: { sessionId: string }) {
             )}
         >
             <RadioGroup className="sp-segmented" aria-label={t('env.permission')}>
-                {MODES.map((m) => (
+                {offered.map((m) => (
                     <button
                         key={m.mode}
                         type="button"
                         role="radio"
+                        title={t(m.mode === 'ask' ? 'env.ask' : m.mode === 'auto' ? 'env.auto' : m.label)}
                         aria-checked={mode === m.mode}
                         className={`${mode === m.mode ? 'is-selected' : ''}${m.mode === 'full_access' ? ' is-risky' : ''}`}
                         // Full access only turns on from "Turn it on", so a double-click can't confirm it.
                         onClick={() => (m.mode === 'full_access' ? setConfirming(true) : void save(m.mode))}
                     >
-                        {m.mode === 'ask' ? t('env.ask') : t(m.label)}
+                        {m.mode === 'ask' ? t('env.ask') : m.mode === 'auto' ? t('env.auto') : t(m.label)}
                     </button>
                 ))}
             </RadioGroup>

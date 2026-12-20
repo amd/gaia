@@ -94,6 +94,19 @@ def _same_model(a: Optional[str], b: Optional[str]) -> bool:
     return bool(a and b) and bare(a) == bare(b)
 
 
+class TokenizerUnsupported(RuntimeError):
+    """Lemonade's backend for the loaded model has no tokenizer (FastFlowLM on the NPU)."""
+
+
+#: ``(base_url, model)`` pairs whose ``/tokenize`` said ``unsupported_operation``.
+_NO_TOKENIZER: set = set()
+
+
+def _model_key(base_url: str, model: Optional[str]) -> Tuple[str, str]:
+    name = (model or "").lower()
+    return base_url, name[5:] if name.startswith("user.") else name
+
+
 class ModelTokenCounter:
     """Counts tokens with the loaded model's own tokenizer, via Lemonade.
 
@@ -127,6 +140,8 @@ class ModelTokenCounter:
                 raise TimeoutError("the time to count tokens ran out")
             extra["timeout"] = min(10.0, left)
         resp = self._client.post(self._url, json={"content": text}, **extra)
+        if resp.status_code == 400 and _error_type(resp) == "unsupported_operation":
+            raise TokenizerUnsupported(_error_message(resp))
         resp.raise_for_status()
         tokens = resp.json().get("tokens")
         if not isinstance(tokens, list):
@@ -137,6 +152,23 @@ class ModelTokenCounter:
 
     def close(self) -> None:
         self._client.close()
+
+
+def _error_body(resp: Any) -> Dict[str, Any]:
+    try:
+        body = resp.json()
+    except ValueError:
+        return {}
+    error = body.get("error") if isinstance(body, dict) else None
+    return error if isinstance(error, dict) else {}
+
+
+def _error_type(resp: Any) -> Optional[str]:
+    return _error_body(resp).get("type")
+
+
+def _error_message(resp: Any) -> str:
+    return str(_error_body(resp).get("message") or "Tokenization not supported")
 
 
 def measure_context(
@@ -179,9 +211,20 @@ def measure_context(
         return estimate(
             f"{model_id} is not loaded now, so its tokenizer cannot be asked."
         )
+    no_tokenizer = (
+        f"{loaded}'s backend has no tokenizer, so its context is an estimate."
+    )
+    if _model_key(base_url, loaded) in _NO_TOKENIZER:
+        return estimate(no_tokenizer)
     counter = ModelTokenCounter(base_url, headers, deadline)
     try:
         usage = context_usage(agent, turns, count=counter)
+    except TokenizerUnsupported as exc:
+        logger.info(
+            "context: %s at %s: %s; estimating from now on", loaded, base_url, exc
+        )
+        _NO_TOKENIZER.add(_model_key(base_url, loaded))
+        return estimate(no_tokenizer)
     except Exception as exc:  # pylint: disable=broad-except
         logger.warning("context: Lemonade /tokenize failed at %s: %s", base_url, exc)
         return estimate(f"The model server could not tokenize: {exc}")
@@ -215,9 +258,28 @@ def context_categories(usage: Dict[str, Any]) -> List[Dict[str, Any]]:
     ]
     if usage.get("query"):
         rows.append(("query", "Your message", usage["query"]))
+    if usage.get("thinking"):
+        rows.append(("thinking", "Thinking", usage["thinking"]))
+    if usage.get("other"):
+        # Counted by the server, not itemized by GAIA: chat formatting and the like.
+        rows.append(("other", "Chat formatting and other", usage["other"]))
     return [
         {"key": key, "label": label, "tokens": tokens} for key, label, tokens in rows
     ]
+
+
+def with_categories(usage: Dict[str, Any]) -> Dict[str, Any]:
+    """*usage* with the panel's ``categories``, when it has the parts for them.
+
+    A report streamed during a turn then fills the panel's rows as the fetched
+    one does.
+    """
+    if "categories" in usage:
+        return usage
+    try:
+        return {**usage, "categories": context_categories(usage)}
+    except (KeyError, TypeError):
+        return usage
 
 
 def tools_by_load(agent: Any) -> Dict[str, List[str]]:
@@ -245,7 +307,7 @@ def context_state(agent: Any) -> Optional[Dict[str, Any]]:
 
     The agent reports it through an optional ``context_state()`` method:
     ``put_away`` counts tool results already used and swapped for a re-read
-    handle; ``summarized`` counts older turns folded into a rolling summary
+    handle; ``summarized`` counts older turns folded into the chat summary
     (``tokens`` before, ``summary_tokens`` after). Either may be None.
     """
     report = getattr(agent, "context_state", None)
@@ -718,8 +780,8 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
             ctx_size=loaded.get("ctx_size"),
         )
     requirement = find_model_requirement(model_id)
-    if requirement is not None and requirement.size_gb:
-        out["weights_gb"] = requirement.size_gb
+    if requirement is not None and requirement.loaded_gb:
+        out["weights_gb"] = requirement.loaded_gb
         if requirement.kv_bytes_per_token and out["ctx_size"]:
             from gaia.llm.model_fit import kv_cache_gb
 
@@ -734,5 +796,5 @@ def model_now(model_id: Optional[str]) -> Dict[str, Any]:
         logger.warning("context: free memory unknown: %s", exc)
         free = None
     if free is not None:
-        out["free_gb"] = round(free.free_gb, 1)
+        out["free_gb"] = round(free.total_free_gb, 1)
     return out

@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -42,11 +43,18 @@ struct GAIA_API Automation {
     bool repeats() const { return everySeconds > 0; }
 };
 
+/// The approval card's note on a reminder while Discord isn't paired; the Agent UI
+/// translates it by this exact text (webui components/riskNote.ts).
+inline constexpr const char* kUndeliveredNote =
+    "Nothing will deliver this yet: automations reach you only through Discord, which isn't connected.";
+
 class GAIA_API AutomationStore {
 public:
     static constexpr int kMaxAutomations = 25;
     static constexpr std::int64_t kMinIntervalSeconds = 5 * 60;
     static constexpr std::int64_t kMaxDelaySeconds = 366LL * 86400LL;
+    /// The most of a `prompt` or `check` an approval card shows; the rest is counted.
+    static constexpr size_t kConfirmShownBytes = 300;
     static constexpr int kCheckTimeoutSeconds = 60;
     static constexpr size_t kMaxCheckOutputChars = 4000;
 
@@ -105,8 +113,10 @@ public:
     /// Validates a trigger's read-only check command; throws std::invalid_argument on refusal.
     static void validateCheckCommand(const std::string& command);
 
-    /// Validates and runs a trigger's check command once (argv only, no shell, 60s timeout).
-    static CheckResult runCheck(const std::string& command);
+    /// Validates and runs a trigger's check command once (argv only, no shell). Past `timeout`
+    /// (60 s by default) its whole process group is killed and the check fails, naming the wait.
+    static CheckResult runCheck(const std::string& command,
+                                std::chrono::milliseconds timeout = std::chrono::seconds(kCheckTimeoutSeconds));
 
     /// Override how trigger trial checks run (used in unit tests).
     void setCheckRunner(CheckRunner runner);
@@ -116,6 +126,8 @@ public:
     static std::string formatShortWhen(double epoch, double nowEpoch);
 
     /// Plain-language approval summary for sidecar confirmation cards; empty for non-automation tools.
+    /// It shows what the automation will run (`prompt`, `check`, clipped to kConfirmShownBytes), and
+    /// every model-supplied part goes through visible(), so hidden characters read as [U+XXXX].
     static std::string confirmSummary(const std::string& tool, const json& args);
 
     /// confirmSummary, with an automation id in `ref` shown as that automation's name.
@@ -135,6 +147,9 @@ public:
     /// Registers list_automations, create_automation, edit_automation,
     /// pause_automation, resume_automation, remove_automation.
     void registerTools(ToolRegistry& registry);
+
+    /// Whether anything can deliver an automation now: Discord is paired.
+    bool delivers() const;
 
 private:
     std::string resolvePath() const;

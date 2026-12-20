@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Every GAIA process caps OpenBLAS's pool before numpy or faiss loads (#7291).
+"""Every GAIA process caps OpenBLAS's pool before numpy loads (#7291).
 
 Uncapped, OpenBLAS commits a buffer per hardware thread at load: ~5 GB per
 process on a 32-thread PC, and a dozen GAIA processes exhausted the commit limit.
@@ -41,7 +41,7 @@ ENTRY_MODULES = [
     ("gaiapy.server", False),
 ]
 
-# Records the environment at the moment numpy or faiss is first looked up, then
+# Records the environment at the moment numpy is first looked up, then
 # starts the entry point and imports numpy, as the process would later.
 _PROBE = textwrap.dedent("""
     import importlib, json, os, sys
@@ -50,7 +50,7 @@ _PROBE = textwrap.dedent("""
 
     class Probe:
         def find_spec(self, name, path=None, target=None):
-            if name in ("numpy", "faiss") and name not in seen:
+            if name == "numpy" and name not in seen:
                 seen[name] = os.environ.get("OPENBLAS_NUM_THREADS")
             return None
 

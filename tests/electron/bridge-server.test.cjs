@@ -233,7 +233,7 @@ describe("parsing", () => {
     ["evaluate", { tabId: null, script: "x", frames: "main", allowedOrigins: [] }, /"args" is required/],
     ["logs", { ...requests.logs, limit: 0 }, /"limit"/],
     ["screenshot", { ...requests.screenshot, maxWidth: 99999 }, /"maxWidth"/],
-    ["tabs", { sessionId: "c", op: "close", tabId: "tab-1" }, /"op" must be one of list, open, select/],
+    ["tabs", { sessionId: "c", op: "close", tabId: "tab-1" }, /"op" must be one of list, open, select, show/],
     ["navigate", { sessionId: "c", tabId: 3, to: "back", allowedOrigins: [] }, /"tabId"/],
     ["origin", { tabId: null }, /"sessionId"/],
   ])("a bad %s body names what is wrong", (op, body, message) => {
@@ -275,6 +275,21 @@ describe("parsing", () => {
     const handlers = createHandlers({ getHost: () => null, devServers: { list: () => [] }, appVersion: "x" });
     await expect(handlers.attach({ sessionId: "chat-1" })).resolves.toEqual({ status: "not_in_desktop" });
     await expect(handlers.evaluate({ sessionId: "chat-1", tabId: null })).rejects.toMatchObject({ code: "no_page" });
+  });
+
+  test("act scroll parses integer deltaY in [-5000, 5000] with null target, and refuses bad values", () => {
+    const base = { sessionId: "chat-1", tabId: null, target: null, allowedOrigins: [] };
+    expect(parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 500 } }).req).toMatchObject({
+      action: { kind: "scroll", deltaY: 500 },
+      target: null,
+    });
+    expect(parseRequest("act", { ...base, action: { kind: "scroll", deltaY: -5000 } }).req.action.deltaY).toBe(-5000);
+    expect(parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 5000 } }).req.action.deltaY).toBe(5000);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 5001 } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: -5001 } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: 12.5 } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll", deltaY: "300" } })).toThrow(/"deltaY"/);
+    expect(() => parseRequest("act", { ...base, action: { kind: "scroll" } })).toThrow(/"deltaY"/);
   });
 });
 
@@ -377,6 +392,95 @@ describe("agent ops", () => {
       data: { url: "https://evil.example/landing", origin: "https://evil.example" },
     });
     expect(redirect.preventDefault).toHaveBeenCalled();
+  });
+
+  test("an in-scope redirect that aborts loadURL with ERR_ABORTED (-3) settles and succeeds", async () => {
+    const { host } = makeHost();
+    const id = host.activeTabId;
+    host.navigate(id, "https://www.reddit.com/r/Bitcoin/");
+    const wc = host.tabs.get(id).view.webContents;
+    const held = holdLoad(wc);
+    const op = host.agentNavigate("chat-1", id, "https://www.reddit.com/r/cryptocurrency/", ["https://www.reddit.com"]);
+    // Simulate canonical-case redirect aborting the original loadURL while the replacement load finishes.
+    wc.isLoading = jest.fn(() => true);
+    wc.getURL = jest.fn(() => "https://www.reddit.com/r/CryptoCurrency/");
+    wc.getTitle = jest.fn(() => "r/CryptoCurrency");
+    held.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'https://www.reddit.com/r/CryptoCurrency/'"), { errno: -3 }));
+    setImmediate(() => {
+      wc.isLoading = jest.fn(() => false);
+      wc.emit("did-stop-loading");
+    });
+    await expect(op).resolves.toMatchObject({
+      tabId: id,
+      url: "https://www.reddit.com/r/CryptoCurrency/",
+      title: "r/CryptoCurrency",
+    });
+  });
+
+  test("trace-log records bridge actions as JSONL without writing raw typed text, and skips ok tabs/list", async () => {
+    const traceFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gaia-trace-")), "browser-actions.jsonl");
+    tempDirs.push(path.dirname(traceFile));
+    const prev = process.env.GAIA_BROWSER_TRACE_LOG;
+    process.env.GAIA_BROWSER_TRACE_LOG = traceFile;
+    try {
+      const ctx = await running({
+        act: async () => ({ tabId: "tab-1", url: "https://example.com/login", title: "Login" }),
+        tabs: async (req) => {
+          if (req.sessionId === "bad-session") {
+            throw new BridgeError("not_in_desktop", "Switched chats.");
+          }
+          return { tabs: [], activeTabId: null };
+        },
+      });
+      try {
+        // Read-only tabs/list success should not spam the trace log.
+        const listOk = await post(ctx.bridge.port, "tabs", { sessionId: "chat-trace", op: "list" }, ctx.auth);
+        expect(listOk.status).toBe(200);
+        expect(fs.existsSync(traceFile)).toBe(false);
+
+        // Failed tabs/list IS still traced.
+        const listFail = await post(ctx.bridge.port, "tabs", { sessionId: "bad-session", op: "list" }, ctx.auth);
+        expect(listFail.status).toBe(409);
+
+        const res = await post(
+          ctx.bridge.port,
+          "act",
+          {
+            sessionId: "chat-trace",
+            tabId: null,
+            action: { kind: "fill", text: "super-secret-value", pressEnter: false, label: "Typing" },
+            target: { frameId: null, selector: '[data-gaia-ref="g1e2"]' },
+            allowedOrigins: ["https://example.com"],
+          },
+          ctx.auth
+        );
+        expect(res.status).toBe(200);
+        const lines = fs.readFileSync(traceFile, "utf8").trim().split("\n");
+        expect(lines).toHaveLength(2);
+        expect(JSON.parse(lines[0])).toMatchObject({
+          source: "electron",
+          op: "tabs",
+          actionKind: "list",
+          ok: false,
+          errorCode: "not_in_desktop",
+        });
+        const rec = JSON.parse(lines[1]);
+        expect(rec).toMatchObject({
+          source: "electron",
+          op: "act",
+          sessionId: "chat-trace",
+          actionKind: "fill",
+          textLen: "super-secret-value".length,
+          ok: true,
+        });
+        expect(lines[1]).not.toContain("super-secret-value");
+      } finally {
+        await ctx.bridge.close();
+      }
+    } finally {
+      if (prev === undefined) delete process.env.GAIA_BROWSER_TRACE_LOG;
+      else process.env.GAIA_BROWSER_TRACE_LOG = prev;
+    }
   });
 
   test("outside an op the user browses anywhere", () => {
@@ -542,6 +646,311 @@ describe("agent ops", () => {
     expect(err.message).not.toMatch(/secret-path|Title of/);
   });
 
+  test("tabs show reveals the pane, publishes state, and refuses another chat", async () => {
+    const { host, published } = makeHost();
+    const beforeCount = published.length;
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "1.0.0" });
+    const parsed = parseRequest("tabs", { sessionId: "chat-1", op: "show" });
+    const res = await handlers.tabs(parsed.req);
+    expect(host.deps.onShowRequest).toHaveBeenCalledWith("chat-1");
+    expect(published.length).toBeGreaterThan(beforeCount);
+    expect(res.tabs.length).toBeGreaterThanOrEqual(1);
+    expect(res.activeTabId).toBeTruthy();
+
+    await expect(handlers.tabs(parseRequest("tabs", { sessionId: "other-chat", op: "show" }).req)).rejects.toMatchObject({
+      code: "not_in_desktop",
+    });
+  });
+
+  test("tabs pause_for_login forwards reason, selects tab, hides cursor, and clears loginReason on resume", async () => {
+    const { host, deps, published } = makeHost();
+    const first = host.activeTabId;
+    host.navigate(first, "https://app.example.com/login");
+    const second = host.openTab("https://app.example.com/other");
+    expect(host.activeTabId).toBe(second);
+
+    const firstTab = host.tabs.get(first);
+    firstTab.cursor = { hide: jest.fn(() => Promise.resolve()), setStatus: jest.fn(() => Promise.resolve()), onNavigationStarted: jest.fn(), dispose: jest.fn(() => Promise.resolve()) };
+    firstTab.state.agentBusy = true;
+    firstTab.state.agentActing = true;
+
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "1.0.0" });
+    const parsed = parseRequest("tabs", { sessionId: "chat-1", op: "pause_for_login", tabId: first, reason: "  Sign in with your GitHub account  " });
+    const res = await handlers.tabs(parsed.req);
+
+    expect(deps.onShowRequest).toHaveBeenCalledWith("chat-1");
+    expect(host.activeTabId).toBe(first);
+    expect(firstTab.cursor.hide).toHaveBeenCalledWith({ immediate: true });
+    expect(res).toEqual({
+      tabId: first,
+      url: "https://app.example.com/login",
+      title: "New tab",
+      control: "user",
+      pauseReason: "login",
+      loginReason: "Sign in with your GitHub account",
+    });
+    const stateTab = published[published.length - 1].tabs.find((t) => t.id === first);
+    expect(stateTab).toMatchObject({
+      control: "user",
+      pauseReason: "login",
+      loginReason: "Sign in with your GitHub account",
+      agentBusy: false,
+      agentActing: false,
+    });
+    expect(host.listTabs("chat-1").tabs.find((t) => t.id === first)).toMatchObject({
+      control: "user",
+      pauseReason: "login",
+      loginReason: "Sign in with your GitHub account",
+    });
+
+    host.setControl(first, "shared");
+    expect(host.listTabs("chat-1").tabs.find((t) => t.id === first)).toMatchObject({ pauseReason: null, loginReason: null });
+    host.setControl(first, "user");
+    expect(host.listTabs("chat-1").tabs.find((t) => t.id === first)).toMatchObject({ pauseReason: "user", loginReason: null });
+  });
+
+  test("tabs pause_for_login shows closed pane before refusing no_page and rejects blank tabs immediately", async () => {
+    const window = new BrowserWindow();
+    const deps = {
+      window,
+      session: fakeSession(),
+      publish: jest.fn(),
+      blockedPorts: () => [4321],
+      recentStore: { load: () => new Map(), save: () => {} },
+      goneChats: new Set(),
+      onToggleRequest: jest.fn(),
+      onShowRequest: jest.fn(),
+      openExternal: jest.fn(),
+      createCdp: jest.fn(fakeCdp),
+    };
+    const host = new PaneHost(deps);
+    host.setView("chat-1", false);
+
+    // No tabs yet: onShowRequest still fires to open the closed pane before no_page.
+    expect(() => host.agentPauseForLogin("chat-1", null, "Sign in")).toThrow(/no tab in the browser pane/i);
+    expect(deps.onShowRequest).toHaveBeenCalledWith("chat-1");
+
+    // Blank tab (url === null) is refused immediately.
+    deps.onShowRequest.mockClear();
+    const blankId = host.openTab(null);
+    expect(() => host.agentPauseForLogin("chat-1", blankId, "Sign in")).toThrow(/blank tab/i);
+    expect(deps.onShowRequest).toHaveBeenCalledWith("chat-1");
+    expect(host.listTabs("chat-1").tabs[0].control).toBe("shared");
+
+    // about:blank tab is also refused immediately.
+    const aboutBlankId = host.openTab("about:blank");
+    expect(() => host.agentPauseForLogin("chat-1", aboutBlankId, "Sign in")).toThrow(/blank tab/i);
+
+    // Invalid reason fails at parseRequest boundary.
+    expect(() => parseRequest("tabs", { sessionId: "chat-1", op: "pause_for_login", reason: 123 })).toThrow(/"reason"/);
+    expect(() => parseRequest("tabs", { sessionId: "chat-1", op: "pause_for_login", reason: "x".repeat(501) })).toThrow(/"reason"/);
+
+    // act upload parsing: accepts 1..10 absolute paths, rejects empty/relative/NUL/>10.
+    const uploadReq = parseRequest("act", {
+      sessionId: "chat-1",
+      tabId: null,
+      target: { frameId: null, selector: '[data-gaia-ref="g1e9"]' },
+      action: { kind: "upload", files: ["/tmp/screenshot.png"] },
+      allowedOrigins: ["https://chrome.google.com"],
+    });
+    expect(uploadReq.req.action).toEqual({ kind: "upload", files: ["/tmp/screenshot.png"] });
+    expect(() => parseRequest("act", {
+      sessionId: "chat-1", tabId: null, target: { frameId: null, selector: "#f" },
+      action: { kind: "upload", files: [] }, allowedOrigins: ["https://example.com"],
+    })).toThrow(/action\.files/);
+    expect(() => parseRequest("act", {
+      sessionId: "chat-1", tabId: null, target: { frameId: null, selector: "#f" },
+      action: { kind: "upload", files: ["relative/file.png"] }, allowedOrigins: ["https://example.com"],
+    })).toThrow(/absolute file path/);
+    expect(() => parseRequest("act", {
+      sessionId: "chat-1", tabId: null, target: { frameId: null, selector: "#f" },
+      action: { kind: "upload", files: ["/tmp/bad\0.png"] }, allowedOrigins: ["https://example.com"],
+    })).toThrow(/absolute file path/);
+  });
+
+  test("CDP auth-host detach skips initial attach on auth URLs, handles attach races, ignores subframe redirects, and surfaces Google rejected notice", async () => {
+    // 1. TabCdp constructed with suspendedForAuth skips debugger.attach().
+    const authWc = new (require("electron").WebContentsView)().webContents;
+    const preSuspended = new TabCdp(authWc, quiet, { suspendedForAuth: true });
+    await preSuspended.ready;
+    expect(authWc.debugger.attach).not.toHaveBeenCalled();
+    expect(preSuspended.suspendedForAuth).toBe(true);
+    expect(preSuspended.detachReason).toBe("sign-in");
+    await expect(preSuspended.send("Runtime.evaluate")).rejects.toThrow(/does not inspect sign-in pages/);
+
+    // 2. TabCdp.attach() racing suspendForAuth() never clobbers detachReason="sign-in".
+    const raceWc = new (require("electron").WebContentsView)().webContents;
+    let rejectEnable;
+    raceWc.debugger.sendCommand.mockImplementationOnce(
+      () => new Promise((_res, rej) => { rejectEnable = rej; })
+    );
+    raceWc.debugger.isAttached = jest.fn(() => true);
+    raceWc.debugger.detach = jest.fn(() => {
+      raceWc.debugger.emit("detach", {}, "canceled_by_user");
+    });
+    const racingCdp = new TabCdp(raceWc, quiet);
+    racingCdp.suspendForAuth();
+    rejectEnable(new Error("Detached while pending"));
+    await racingCdp.ready;
+    expect(racingCdp.suspendedForAuth).toBe(true);
+    expect(racingCdp.attached).toBe(false);
+    expect(racingCdp.detachReason).toBe("sign-in");
+    await expect(racingCdp.send("Page.captureScreenshot")).rejects.toThrow(/does not inspect sign-in pages/);
+
+    // 3. openTab/loadURL to an auth host passes { suspendedForAuth: true } so CDP never attaches before navigation.
+    const { host, published } = makeHost();
+    const authTabId = host.openTab("https://accounts.google.com/v3/signin/identifier");
+    expect(host.deps.createCdp).toHaveBeenLastCalledWith(
+      host.tabs.get(authTabId).view.webContents,
+      { suspendedForAuth: true }
+    );
+
+    // 4. Subframe will-redirect / will-navigate (e.g. Google One Tap iframe) must NOT suspend main-frame CDP.
+    const appTabId = host.openTab("https://example.com/");
+    const appTab = host.tabs.get(appTabId);
+    appTab.cdp.suspendForAuth = jest.fn();
+    const appWc = appTab.view.webContents;
+    appWc.emit("will-redirect", { url: "https://accounts.google.com/gsi/iframe/select", isMainFrame: false, preventDefault: jest.fn() });
+    appWc.emit("will-navigate", { url: "https://accounts.google.com/gsi/status", preventDefault: jest.fn() }, "https://accounts.google.com/gsi/status", false, false);
+    expect(appTab.cdp.suspendForAuth).not.toHaveBeenCalled();
+
+    // Main-frame redirect to an auth host DOES suspend CDP.
+    appWc.emit("will-redirect", { url: "https://accounts.google.com/o/oauth2/auth", isMainFrame: true, preventDefault: jest.fn() });
+    expect(appTab.cdp.suspendForAuth).toHaveBeenCalledTimes(1);
+
+    // 5. Navigating to accounts.google.com/v3/signin/rejected sets auth-blocked notice, cleared on next main-frame navigation.
+    appWc.emit("did-navigate", {}, "https://accounts.google.com/v3/signin/rejected?hl=en");
+    expect(published[published.length - 1].tabs.find((t) => t.id === appTabId).notice).toEqual({
+      kind: "auth-blocked",
+      url: "https://accounts.google.com/v3/signin/rejected?hl=en",
+    });
+    appWc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://example.com/login" });
+    expect(published[published.length - 1].tabs.find((t) => t.id === appTabId).notice).toBeNull();
+  });
+
+  test("CDP auth-host suspension resumes on did-navigate, main-frame did-navigate-in-page, and non-auth agentAct, while staying suspended on auth hosts", async () => {
+    const { host } = makeHost();
+
+    // 1. Server-side OAuth redirect: will-redirect suspends on accounts.google.com,
+    //    then did-navigate lands on a non-auth URL without another did-start-navigation.
+    const appTabId = host.openTab("https://chrome.google.com/webstore/devconsole/123/edit");
+    const appTab = host.tabs.get(appTabId);
+    const appWc = appTab.view.webContents;
+    appTab.cdp.suspendedForAuth = false;
+    appTab.cdp.suspendForAuth = jest.fn(() => { appTab.cdp.suspendedForAuth = true; });
+    appTab.cdp.resumeAfterAuth = jest.fn(() => { appTab.cdp.suspendedForAuth = false; });
+
+    appWc.emit("will-redirect", { url: "https://accounts.google.com/o/oauth2/auth", isMainFrame: true, preventDefault: jest.fn() });
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // Staying on an auth host keeps CDP suspended.
+    appWc.emit("did-navigate", {}, "https://accounts.google.com/v3/signin/challenge/pwd");
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+
+    // Landing on a non-auth page via did-navigate resumes CDP.
+    appWc.emit("did-navigate", {}, "https://chrome.google.com/webstore/devconsole/123/edit");
+    expect(appTab.cdp.resumeAfterAuth).toHaveBeenCalledTimes(1);
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+
+    // 2. Subframe did-navigate-in-page never resumes while main frame is suspended;
+    //    main-frame did-navigate-in-page to a non-auth URL resumes.
+    appTab.cdp.suspendForAuth();
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appWc.emit("did-navigate-in-page", {}, "https://chrome.google.com/subframe", false);
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+
+    appWc.emit("did-navigate-in-page", {}, "https://chrome.google.com/webstore/devconsole/123/edit", true);
+    expect(appTab.cdp.resumeAfterAuth).toHaveBeenCalledTimes(1);
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+
+    // 3. Stale suspendedForAuth on a non-auth page reconciles before agentAct dispatches CDP.
+    appTab.cdp.suspendForAuth();
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appTab.cdp.send = jest.fn(async () => ({}));
+    appWc.getURL = jest.fn(() => "https://chrome.google.com/webstore/devconsole/123/edit");
+    appWc.mainFrame.executeJavaScript = jest.fn(async () => ({ fail: "gone" }));
+    await expect(
+      host.agentAct("chat-1", appTabId, { kind: "click" }, { selector: "#missing", frameId: null }, ["https://chrome.google.com"])
+    ).rejects.toThrow(/not on the page/);
+    expect(appTab.cdp.resumeAfterAuth).toHaveBeenCalledTimes(1);
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+
+    // 4. Security invariant: agentAct on an auth host never calls resumeAfterAuth.
+    appTab.cdp.suspendForAuth();
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appWc.getURL = jest.fn(() => "https://accounts.google.com/v3/signin/identifier");
+    await expect(
+      host.agentAct("chat-1", appTabId, { kind: "click" }, { selector: "#btn", frameId: null }, ["https://accounts.google.com"])
+    ).rejects.toThrow();
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // 5. Security invariant: did-start-navigation to a non-auth URL while on an auth host
+    //    must NOT resume CDP before did-navigate commits.
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appWc.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false, url: "https://chrome.google.com/webstore/devconsole/123/edit" });
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // 6. Security invariant: while an auth navigation is in flight (will-redirect fired,
+    //    wc.getURL() still shows prior non-auth page, wc.isLoading() === true), neither
+    //    did-navigate-in-page nor agentAct/agentEvaluate may resume CDP.
+    appWc.emit("did-navigate", {}, "https://chrome.google.com/webstore/devconsole/123/edit");
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+    appTab.cdp.resumeAfterAuth.mockClear();
+    appWc.getURL = jest.fn(() => "https://chrome.google.com/webstore/devconsole/123/edit");
+    appWc.isLoading = jest.fn(() => true);
+    appWc.emit("will-redirect", { url: "https://accounts.google.com/o/oauth2/auth", isMainFrame: true, preventDefault: jest.fn() });
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    appWc.emit("did-navigate-in-page", {}, "https://chrome.google.com/webstore/devconsole/123/edit#step2", true);
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    appWc.mainFrame.executeJavaScript = jest.fn(async () => ({ ok: true }));
+    await host.agentEvaluate("chat-1", appTabId, "() => ({ ok: true })", null, "main", ["https://chrome.google.com"]);
+    expect(appTab.cdp.resumeAfterAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(true);
+
+    // 7. Aborted auth navigation recovers cleanly on did-stop-loading when still on non-auth URL.
+    appWc.isLoading = jest.fn(() => false);
+    appWc.emit("did-stop-loading");
+    expect(appTab.cdp.resumeAfterAuth).toHaveBeenCalledTimes(1);
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+
+    // 8. A defaultPrevented will-navigate to an auth host does not suspend CDP.
+    appTab.cdp.suspendForAuth.mockClear();
+    appWc.emit("will-navigate", { url: "https://accounts.google.com/o/oauth2/auth", isMainFrame: true, defaultPrevented: true });
+    expect(appTab.cdp.suspendForAuth).not.toHaveBeenCalled();
+    expect(appTab.cdp.suspendedForAuth).toBe(false);
+  });
+
+  test("releaseDialogs and busy linger hide the agent cursor so Observing page never sticks", async () => {
+    const { host } = makeHost();
+    const id = host.activeTabId;
+    host.navigate(id, "http://127.0.0.1:5000/");
+    const tab = host.tabs.get(id);
+    const hide = jest.fn(() => Promise.resolve());
+    tab.cursor = {
+      hide,
+      setStatus: jest.fn(() => Promise.resolve()),
+      onNavigationStarted: jest.fn(),
+      dispose: jest.fn(() => Promise.resolve()),
+    };
+
+    host.releaseDialogs("chat-1");
+    expect(hide).toHaveBeenCalledTimes(1);
+
+    hide.mockClear();
+    const wc = tab.view.webContents;
+    wc.mainFrame.executeJavaScript.mockResolvedValue({ ok: true });
+    await host.agentEvaluate("chat-1", id, "() => ({ ok: true })", null, "main", ["http://127.0.0.1:5000"]);
+    await new Promise((r) => setTimeout(r, 1600));
+    expect(hide).toHaveBeenCalledTimes(1);
+  });
+
   test("the agent can't open a name that resolves to one of GAIA's own ports", async () => {
     const { host } = makeHost();
     host.deps.lookup = jest.fn(async () => [{ address: "127.0.0.1" }]);
@@ -680,6 +1089,25 @@ describe("the browser's own view of the page's frames", () => {
     await expect(cdp.landingOrigin(150, 10)).resolves.toBe(PAGE);
   });
 
+  test("a point on a scrolled page adds layout viewport scroll offsets and ignores pointer-events:none", async () => {
+    const { cdp } = await browserSees({
+      frames: { main: tree("M", `${PAGE}/`) },
+      hits: { main: (x, y) => ({ backendNodeId: 5, frameId: "M", at: [x, y] }) },
+    });
+    const send = cdp.wc.debugger.sendCommand.getMockImplementation();
+    cdp.wc.debugger.sendCommand.mockImplementation((method, params = {}, sid) =>
+      method === "Page.getLayoutMetrics"
+        ? Promise.resolve({ cssLayoutViewport: { pageX: 20, pageY: 1200, clientWidth: 600, clientHeight: 800 } })
+        : send(method, params, sid)
+    );
+    await expect(cdp.landingOrigin(160, 320)).resolves.toBe(PAGE);
+    const located = cdp.wc.debugger.sendCommand.mock.calls.filter(([m]) => m === "DOM.getNodeForLocation");
+    expect(located.at(-1)).toEqual([
+      "DOM.getNodeForLocation",
+      expect.objectContaining({ x: 180, y: 1520, ignorePointerEventsNone: true }),
+    ]);
+  });
+
   test("a point in a data: frame has no site", async () => {
     const { cdp } = await browserSees({
       frames: { main: tree("M", `${PAGE}/`, [tree("D", "data:text/html,x", [], "M")]) },
@@ -719,5 +1147,104 @@ describe("the browser's own view of the page's frames", () => {
     expect(wc.debugger.sendCommand).toHaveBeenCalledWith("Target.setAutoAttach", expect.objectContaining({ autoAttach: true, flatten: true }));
     wc.debugger.emit("message", {}, "Runtime.consoleAPICalled", { type: "error", args: [{ type: "string", value: "from a frame" }] }, "s9");
     expect(cdp.logs({ kind: "console", afterSeq: 0, errorsOnly: false, pattern: null, limit: 50 }).entries).toEqual([]);
+  });
+});
+
+describe("the terminal op", () => {
+  const requests = fixture("requests.json");
+
+  /** The handlers with a fake host (which chat the window shows) and fake terminals. */
+  function terminalHandlers({ shown = "chat-1", terminals = undefined } = {}) {
+    const host = {
+      attachSession: (id) => (id === shown ? { status: "attached", tabId: null, paneVisible: false } : { status: "not_in_desktop" }),
+      requireSession: (id) => {
+        if (id !== shown) throw new BridgeError("not_in_desktop", "The user switched GAIA desktop to another chat.");
+      },
+    };
+    const calls = [];
+    const fake = terminals ?? {
+      status: (id) => ({ enabled: true, liveRun: null, id }),
+      run: (id, spec) => (calls.push(["run", id, spec]), { runId: "t9" }),
+      read: async (id, runId, waitMs) => (calls.push(["read", id, runId, waitMs]), { output: "", exitCode: 0, running: false, stopped: false, lastLine: "" }),
+      input: (id, runId, data) => (calls.push(["input", id, runId, data]), { typed: true }),
+      stop: async (id, runId) => (calls.push(["stop", id, runId]), { output: "", exitCode: null, running: false, stopped: true, lastLine: "" }),
+      reveal: (id) => (calls.push(["reveal", id]), { revealed: true }),
+    };
+    const handlers = createHandlers({ getHost: () => host, devServers: { list: () => [] }, appVersion: "x", getTerminals: () => fake });
+    const call = (key, over = {}) => handlers.terminal(parseRequest("terminal", { ...requests[key], ...over }).req);
+    return { handlers, calls, call };
+  }
+
+  test("status says whether this chat is the one open in the window", async () => {
+    const { call } = terminalHandlers();
+    await expect(call("terminal_status")).resolves.toMatchObject({ enabled: true, attached: true });
+    await expect(call("terminal_status", { sessionId: "chat-2" })).resolves.toMatchObject({ attached: false });
+  });
+
+  test("a chat starts a command only while it is the chat open in the window", async () => {
+    const { call, calls } = terminalHandlers({ shown: "chat-2" });
+    await expect(call("terminal_run")).rejects.toMatchObject({ code: "not_in_desktop" });
+    expect(calls).toEqual([]);
+  });
+
+  test("it follows the command it started after the user switched chats", async () => {
+    const { call, calls } = terminalHandlers({ shown: "chat-2" });
+    await call("terminal_read");
+    await call("terminal_input");
+    await call("terminal_stop");
+    expect(calls.map((c) => c[0])).toEqual(["read", "input", "stop"]);
+  });
+
+  test("passes on exactly the spec the agent sent", async () => {
+    const { call, calls } = terminalHandlers();
+    await expect(call("terminal_run")).resolves.toEqual({ runId: "t9" });
+    expect(calls).toEqual([["run", "chat-1", requests.terminal_run.spec]]);
+  });
+
+  test("the terminal's own refusals keep their codes; anything else is internal", async () => {
+    const refusing = (code) => ({ status: () => ({}), run: () => { throw Object.assign(new Error(`no: ${code}`), { code }); } });
+    for (const code of ["terminal_busy", "terminal_off", "no_such_run", "secret_prompt", "bad_request"]) {
+      const { call } = terminalHandlers({ terminals: refusing(code) });
+      await expect(call("terminal_run")).rejects.toMatchObject({ code, message: `no: ${code}` });
+    }
+    const { call } = terminalHandlers({ terminals: refusing("EPERM") });
+    await expect(call("terminal_run")).rejects.toThrow("no: EPERM");
+    await expect(call("terminal_run")).rejects.not.toBeInstanceOf(BridgeError);
+  });
+
+  test("a desktop app with no terminal says so", async () => {
+    const handlers = createHandlers({ getHost: () => null, devServers: { list: () => [] }, appVersion: "x" });
+    await expect(handlers.terminal(parseRequest("terminal", requests.terminal_status).req)).rejects.toMatchObject({ code: "terminal_off" });
+  });
+
+  test.each([
+    [{ op: "remove" }, /"op" must be one of status, run, read, input, stop, reveal/],
+    [{ op: "read", runId: "t1", waitMs: 60000 }, /"waitMs"/],
+    [{ op: "read", runId: 3, waitMs: 1 }, /"runId"/],
+    [{ op: "input", runId: "t1", data: "y".repeat(2002) }, /"data"/],
+    [{ op: "input", runId: "t1" }, /"data"/],
+    [{ op: "run", spec: null }, /"spec" must be an object/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, args: [1] } }, /"args"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, args: Array(257).fill("a") } }, /"args"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, env: { "BAD NAME": "x" } } }, /"env" entry/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, env: { A: 1 } } }, /"env" entry/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, pathPrepend: "C:/x" } }, /"pathPrepend"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, pathAbsoluteOnly: "yes" } }, /"pathAbsoluteOnly"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, timeoutSeconds: Infinity } }, /"timeoutSeconds"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, timeoutSeconds: "300" } }, /"timeoutSeconds"/],
+    [{ op: "run", spec: { ...requests.terminal_run.spec, display: undefined } }, /"display"/],
+  ])("a bad terminal body names what is wrong (%#)", (over, message) => {
+    expect(() => parseRequest("terminal", { sessionId: "chat-1", ...over })).toThrow(message);
+  });
+
+  test("a terminal call from a web page, without the token, or for another host is refused before any handler", async () => {
+    const run = jest.fn();
+    const ctx = await running({ terminal: run });
+    const body = requests.terminal_run;
+    expect((await post(ctx.bridge.port, "terminal", body)).status).toBe(401);
+    expect((await post(ctx.bridge.port, "terminal", body, { ...ctx.auth, origin: "https://evil.example" })).status).toBe(403);
+    expect((await post(ctx.bridge.port, "terminal", body, { ...ctx.auth, host: "evil.example" })).status).toBe(403);
+    expect(run).not.toHaveBeenCalled();
+    await ctx.bridge.close();
   });
 });

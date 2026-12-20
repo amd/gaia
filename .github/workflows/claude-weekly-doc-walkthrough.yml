@@ -92,7 +92,9 @@
 #   console script is the property this workflow exists to prove. If the policy
 #   ever does block it, the fix is a runner allowlist entry, not a call-shape
 #   change here.
-#   A `.cmd` shim via path_to_claude_code_executable does work on this runner.
+#   A `.cmd` shim via path_to_claude_code_executable worked then; it stopped once
+#   the CLI shipped as a native binary (spawn ... claude.cmd EINVAL, every run since
+#   at least 2026-11-11). The action now gets the native claude.exe.
 # - Runs 37310122629 / 39252387512 (Oct 2026): two runner-side faults. The
 #   xsj-aimlab-stxp images have no Git for Windows at all -- only WSL's bash.exe
 #   launcher, which the action cannot use -- so "Ensure bash" failed every guide
@@ -344,18 +346,24 @@ jobs:
       - name: Install Claude Code (npm — the action's own installer refuses Windows)
         uses: ./.github/actions/install-claude-cli
 
+      # The native claude.exe, not npm's claude.cmd shim: the action's SDK spawns the
+      # path without a shell, and Node refuses to spawn a .cmd that way (EINVAL).
       - name: Point claude-code-action at the installed CLI
         id: claude_cli
         shell: powershell
         run: |
           $npmPrefix = (npm prefix -g).Trim()
-          $claude = Join-Path $npmPrefix "claude.cmd"
+          $claude = Join-Path $npmPrefix "node_modules\@anthropic-ai\claude-code\bin\claude.exe"
           if (-not (Test-Path $claude)) {
-            Write-Host "::error::Claude Code installed but no claude.cmd under $npmPrefix -- cannot point the action at it."
+            Write-Host "::error::Claude Code installed but no native claude.exe at $claude -- cannot point the action at it. WHERE TO LOOK: the npm install output above; the package's postinstall places this binary."
             exit 1
           }
           Write-Host "Claude Code CLI at $claude"
           & $claude --version
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::$claude does not run (exit $LASTEXITCODE)."
+            exit 1
+          }
           # Add-Content, not `Out-File -Encoding utf8`: on Windows PowerShell 5.1 that
           # writes a BOM mid-file, and the runner then rejects the NEXT step's append
           # with "Unable to process file command 'output'".
@@ -479,7 +487,7 @@ jobs:
       - name: "Executor: walk ${{ matrix.doc.path }}"
         id: executor
         continue-on-error: true
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           anthropic_api_key: ${{ needs.discover.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.discover.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -626,7 +634,7 @@ jobs:
         id: judge
         if: always()
         continue-on-error: true
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           anthropic_api_key: ${{ needs.discover.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.discover.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -965,7 +973,7 @@ jobs:
       - name: Synthesize and file one issue per defect
         id: claude
         continue-on-error: true
-        uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c  # v1.0.290
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
           anthropic_api_key: ${{ needs.discover.outputs.claude_account == 'none' && secrets.ANTHROPIC_API_KEY || '' }}
           claude_code_oauth_token: ${{ needs.discover.outputs.claude_account == 'secondary' && secrets.CLAUDE_CODE_OAUTH_TOKEN_SECONDARY || secrets.CLAUDE_CODE_OAUTH_TOKEN }}

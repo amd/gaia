@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.gateway import GATEWAY_PROVIDER, GATEWAY_SECRET_NAME
 from gaia.llm.lemonade_client import (
     LemonadeClient,
@@ -51,9 +52,25 @@ _SECRET_NAMES = {
     GATEWAY_PROVIDER: GATEWAY_SECRET_NAME,
 }
 
+#: The built-in providers. :func:`known_providers` adds the ones the user added.
 PROVIDERS = tuple(_SECRET_NAMES)
 
 _LABELS = {"fireworks": "Fireworks AI", GATEWAY_PROVIDER: "AMD LLM Gateway"}
+
+
+def known_providers() -> tuple:
+    """Every cloud provider GAIA keeps keys for: built in, then user-added."""
+    from gaia.llm import cloud_providers
+
+    return (*PROVIDERS, *cloud_providers.provider_ids())
+
+
+def label_for(provider: str) -> str:
+    """The provider's name as people know it."""
+    from gaia.llm import cloud_providers
+
+    return _LABELS.get(provider) or cloud_providers.name_of(provider) or provider
+
 
 _TIMEOUT = 60
 
@@ -67,11 +84,15 @@ class CloudKeyBlockedError(CloudKeyError, CloudDisabledError):
 
 
 def _check(provider: str) -> str:
-    if provider not in _SECRET_NAMES:
-        raise CloudKeyError(
-            f"Unknown cloud provider {provider!r}. Known: {', '.join(PROVIDERS)}."
-        )
-    return _SECRET_NAMES[provider]
+    if provider in _SECRET_NAMES:
+        return _SECRET_NAMES[provider]
+    from gaia.llm import cloud_providers
+
+    if cloud_providers.is_added(provider):
+        return f"cloud_provider_{provider}_api_key"
+    raise CloudKeyError(
+        f"Unknown cloud provider {provider!r}. Known: {', '.join(known_providers())}."
+    )
 
 
 def env_var_for(provider: str) -> str:
@@ -148,7 +169,10 @@ def ensure_authenticated(
     *recall* replaces :func:`recall_key` for reading the kept key, so a caller
     that must not block on the credential store can bound the read.
     """
-    from gaia.llm.lemonade_choice import is_users_server
+    from gaia.llm.lemonade_choice import (
+        is_users_server,
+        provider_allowed_on_users_server,
+    )
 
     _check(provider)
     if cloud_blocked():
@@ -158,7 +182,7 @@ def ensure_authenticated(
         base_url = client.credential_base_url()
     except LemonadeClientError as e:
         raise CloudKeyError(str(e)) from e
-    if is_users_server(base_url):
+    if is_users_server(base_url) and not provider_allowed_on_users_server(provider):
         # Use the provider as the user's server has it; never hand it a key.
         entry = _provider_entry(base_url, provider)
         if provider_usable(entry):
@@ -278,9 +302,10 @@ def reconnect_provider(provider: str, client: Optional[LemonadeClient] = None) -
 
     A restarted Lemonade forgets its cloud providers as well as their keys, and
     :func:`ensure_authenticated` keys only a provider that is still registered.
-    Fireworks is registered again, only on a Lemonade GAIA runs itself and only
-    when GAIA holds a key for it (saved, else in GAIA's environment); the
-    gateway's address is the user's, so it is not.
+    Fireworks and providers the user added are registered again, only on a
+    Lemonade GAIA runs itself and only when GAIA holds a key for it (saved,
+    else in GAIA's environment); the gateway's address lives in Lemonade, so
+    it is not.
     True when the provider is usable afterwards.
     """
     from gaia.llm.lemonade_launcher import gaia_runs_lemonade
@@ -288,7 +313,8 @@ def reconnect_provider(provider: str, client: Optional[LemonadeClient] = None) -
     _check(provider)
     if cloud_blocked():
         raise CloudKeyBlockedError(local_only_key_message(provider))
-    if provider != "fireworks":
+    registration = registration_for(provider)
+    if registration is None:
         return (
             ensure_authenticated(provider, client=client)
             if client
@@ -306,8 +332,21 @@ def reconnect_provider(provider: str, client: Optional[LemonadeClient] = None) -
     if gaia_runs_lemonade(base_url) and _provider_entry(base_url, provider) is None:
         if not key():
             return False
-        _request(base_url, "POST", "install", _fireworks_registration())
+        _request(base_url, "POST", "install", registration)
     return ensure_authenticated(provider, client=client, recall=key)
+
+
+def registration_for(provider: str) -> Optional[Dict[str, Any]]:
+    """Lemonade's ``POST /install`` body for a provider GAIA knows the address of.
+
+    None for the AMD gateway, whose address is the user's and lives in Lemonade.
+    """
+    from gaia.llm import cloud_providers
+
+    if provider == "fireworks":
+        return _fireworks_registration()
+    entry = cloud_providers.find(provider)
+    return cloud_providers.registration(entry) if entry else None
 
 
 def _fireworks_registration() -> Dict[str, Any]:
@@ -365,7 +404,7 @@ def drop_runtime_keys() -> List[str]:
     else:
         base_url = resolve_lemonade_base_url(None)
     dropped = []
-    for provider in PROVIDERS:
+    for provider in known_providers():
         entry = _provider_entry(base_url, provider)
         if entry and entry.get("runtime_key_set"):
             _request(base_url, "DELETE", f"cloud/auth/{provider}")
@@ -390,11 +429,27 @@ def users_server_provider_message(base_url: str, provider: str) -> str:
     server = match[0] if match else base_url
     return (
         f"Your Lemonade Server at {server} has no working "
-        f"{_LABELS.get(provider, provider)} provider, "
-        "and GAIA does not change your server's setup: it doesn't register "
-        "providers or hand your server keys. Set the provider up on your server "
-        f"yourself (its key goes in {env_var_for(provider)} where your server "
-        f"runs), or {SWITCH_BACK_HINT}."
+        f"{label_for(provider)} provider, "
+        "and GAIA does not change your server's setup unless you let it. "
+        f"Connect {label_for(provider)} in Settings > Model provider and allow "
+        "GAIA to add it there, set it up on your server yourself (its key goes "
+        f"in {env_var_for(provider)} where your server runs), or "
+        f"{SWITCH_BACK_HINT}."
+    )
+
+
+def users_server_ask_message(
+    base_url: str, provider: str, name: Optional[str] = None
+) -> str:
+    """The question before GAIA sets *provider* up on the user's own server."""
+    from gaia.llm.lemonade_choice import users_server_route
+
+    match = users_server_route(base_url)
+    server = match[0] if match else base_url
+    return (
+        f"Your Lemonade Server at {server} doesn't have {name or label_for(provider)} "
+        "set up. GAIA can add it there and keep its key, and changes nothing "
+        "else on your server."
     )
 
 
@@ -429,7 +484,9 @@ def _request(
             allow_redirects=False,
         )
     except requests.RequestException as e:
-        raise CloudKeyError(f"Lemonade is not reachable at {base_url}: {e}") from e
+        raise CloudKeyError(
+            f"Lemonade is not reachable at {redact_url_userinfo(base_url)}: {e}"
+        ) from e
     if response.status_code >= 400:
         # The body can echo the request; it is never included.
         raise CloudKeyError(
@@ -462,9 +519,12 @@ __all__ = [
     "env_key",
     "env_var_for",
     "forget_key",
+    "known_providers",
+    "label_for",
     "provider_lost",
     "recall_key",
     "reconnect_provider",
+    "registration_for",
     "remember_key",
     "users_lemonade_url",
 ]

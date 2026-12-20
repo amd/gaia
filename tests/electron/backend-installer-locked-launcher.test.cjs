@@ -8,6 +8,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
@@ -68,6 +69,7 @@ function loadInstaller(platform, pipResults, fsOverrides = {}) {
     process: { platform, arch: "x64", env: {}, pid: 1 },
     Buffer,
     require: (name) => {
+      if (name === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), name), context);
       if (name === "fs") return fakeFs;
       if (name === "os") return { ...os, homedir: () => home };
       if (name === "child_process") return {

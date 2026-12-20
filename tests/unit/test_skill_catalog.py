@@ -67,6 +67,21 @@ def starter_pack(tmp_path_factory):
     return manager.discover()
 
 
+#: Characters the bundled skills' catalogue may take. Every chat's first turn
+#: sends it, on both harnesses, so its size is time to the first token.
+#: Raising it needs a reason in the PR; a cut lowers it to the new size.
+CATALOG_BUDGET_CHARS = 10_500
+
+
+def test_the_bundled_catalogue_stays_within_its_budget(starter_pack):
+    size = len(render_catalog(starter_pack))
+    assert size <= CATALOG_BUDGET_CHARS, (
+        f"The bundled skills' catalogue grew to {size} characters, past its budget "
+        f"of {CATALOG_BUDGET_CHARS}. Shorten a description, or raise the budget "
+        "with a reason in the PR."
+    )
+
+
 def test_every_installed_skill_is_listed_with_its_description(starter_pack):
     catalog = render_catalog(starter_pack)
     assert catalog.startswith(CATALOG_HEADER)
@@ -127,6 +142,15 @@ def test_header_says_to_load_every_matching_skill_not_just_one():
     assert "load each one before starting" in header
     assert "partway" in header
     assert len(CATALOG_HEADER) // 4 < 150
+
+
+def test_header_says_an_unloaded_skill_is_no_reason_to_refuse():
+    """Told only that an unloaded skill's commands "wait for approval", a model
+    refused to run gh at all on a Full-access session where gh was signed in."""
+    header = " ".join(CATALOG_HEADER.split())
+    assert "Never refuse its commands as unloaded or missing" in header
+    assert "load the skill and check" in header
+    assert "waits for the user's approval" not in header
 
 
 def test_pairs_render_on_both_sides_of_the_pair(tmp_path):

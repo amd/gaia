@@ -166,16 +166,9 @@ func TestResolveExecutableRefusesANonExecutableFile(t *testing.T) {
 	}
 }
 
-// The flagship installs with `gaia init`; every other agent keeps the
-// agent-scoped command, which `gaia init` cannot stand in for.
-func TestInstallCommandNamesInitOnlyForTheFlagship(t *testing.T) {
-	cases := map[string]string{
-		FlagshipID: "gaia init",
-		"<id>":     "gaia hub install <id>",
-	}
-	for id, want := range cases {
-		if got := InstallCommand(id); got != want {
-			t.Errorf("InstallCommand(%q) = %q, want %q", id, got, want)
-		}
+// GAIA ships one agent and setup installs it, so no remedy names `gaia hub`.
+func TestInstallCommandIsSetup(t *testing.T) {
+	if InstallCommand != "gaia init" {
+		t.Errorf("InstallCommand = %q, want %q", InstallCommand, "gaia init")
 	}
 }

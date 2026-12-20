@@ -39,7 +39,7 @@ def rag(tmp_path: Path) -> RAGSDK:
     """A RAGSDK instance scoped to tmp_path with heavy ML deps stubbed out.
 
     Same pattern as test_pptx_extraction.py — stubs sentence-transformers,
-    faiss, VLM, and chat/LLM initialization.
+    the vector index, VLM, and chat/LLM initialization.
     """
     config = RAGConfig(
         cache_dir=str(tmp_path / ".gaia"),

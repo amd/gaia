@@ -29,6 +29,9 @@ def test_a_cloud_model_without_a_working_key_stops_the_turn(monkeypatch):
     monkeypatch.setattr(
         "gaia.llm.cloud_keys.reconnect_provider", lambda provider: False
     )
+    monkeypatch.setattr(
+        "gaia.llm.cloud_keys.provider_found_no_models", lambda provider: False
+    )
     sse = _SSE()
 
     assert _replay_cloud_key_for_relay(sse, CLOUD_MODEL) is False
@@ -58,7 +61,7 @@ def test_a_local_model_is_not_checked(monkeypatch):
         raise AssertionError("a local model has no cloud key to check")
 
     monkeypatch.setattr("gaia.llm.cloud_keys.reconnect_provider", unexpected)
-    assert _replay_cloud_key_for_relay(_SSE(), "Qwen3.6-35B-A3B-GGUF") is True
+    assert _replay_cloud_key_for_relay(_SSE(), "Qwen4-35B-A3B-GGUF") is True
 
 
 def test_both_modes_say_the_same_thing(monkeypatch):
@@ -70,6 +73,9 @@ def test_both_modes_say_the_same_thing(monkeypatch):
 
     monkeypatch.setattr(
         "gaia.llm.cloud_keys.reconnect_provider", lambda provider: False
+    )
+    monkeypatch.setattr(
+        "gaia.llm.cloud_keys.provider_found_no_models", lambda provider: False
     )
     monkeypatch.setattr("gaia.llm.local_only.cloud_blocked", lambda: False)
     sse = _SSE()

@@ -121,7 +121,13 @@ gaia eval agent --save-baseline
 
 This writes `eval/results/baseline.json`, which git ignores. To keep a baseline
 for CI, copy it to a path you commit and pass that path as the first argument to
-`--compare`.
+`--compare`:
+
+```bash
+mkdir -p eval/baselines
+cp eval/results/baseline.json eval/baselines/scorecard.json
+git add eval/baselines/scorecard.json
+```
 
 ### 2. Compare Against Baseline
 
@@ -197,9 +203,11 @@ jobs:
             --budget 1.50 \
             --timeout 300
 
-          # Compare against committed baseline
+          # Compare against committed baseline (first path) — a fresh
+          # runner has no eval/results/baseline.json
           gaia eval agent \
-            --compare "$(ls -dt eval/results/eval-*/ | head -1)scorecard.json"
+            --compare eval/baselines/scorecard.json \
+            "$(ls -dt eval/results/eval-*/ | head -1)scorecard.json"
 
       - name: Upload results
         if: always()

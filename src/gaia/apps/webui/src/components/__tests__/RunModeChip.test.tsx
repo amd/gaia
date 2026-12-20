@@ -8,13 +8,16 @@ import { RunModeChip } from '../RunModeChip';
 import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
+import * as providersApi from '../../services/providersApi';
 import type { ActiveModel, ProviderInfo, ProviderModel, Session } from '../../types';
 
 import { openModeMenu, runModesView } from '../../test/runModes';
 
 vi.mock('../../services/api');
+vi.mock('../../services/providersApi');
 
 const mockedApi = vi.mocked(api);
+const mockedProvidersApi = vi.mocked(providersApi);
 
 const LOCAL_ACTIVE: ActiveModel = {
     provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
@@ -84,10 +87,10 @@ describe('RunModeChip', () => {
         expect(chip.getAttribute('title')).toBe('Gemma-4-E4B-it-GGUF · Runs on this PC');
     });
 
-    it('has a customize button that opens Settings on Run mode', () => {
+    it('has a customize button that opens Settings on Model provider', () => {
         render(<RunModeChip />);
         fireEvent.click(screen.getByRole('button', { name: 'Customize run modes' }));
-        expect(useChatStore.getState().settingsSection).toBe('mode');
+        expect(useChatStore.getState().settingsSection).toBe('model');
     });
 
     it('does not claim Local when the backend cannot tell where chat runs', () => {
@@ -227,6 +230,34 @@ describe('RunModeChip', () => {
 
         await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
         expect(screen.getByRole('button', { name: 'Cloud' })).toBeInTheDocument();
+    });
+
+    it('offers the AMD gateway on a network that reaches it, and opens its settings to connect', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, FIREWORKS, { ...AMD_UNCONNECTED, network: { reachable: true, detail: null } }],
+            active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        // Its own entry, beside Local and Cloud, never a group under Cloud.
+        expect(within(dialog).getByRole('option', { name: /^AMD LLM Gateway/ })).toHaveTextContent("AMD's network");
+        expect(within(dialog).getByRole('group', { name: 'Cloud' })).not.toHaveTextContent('AMD LLM Gateway');
+        expect(mockedApi.listProviderModels).not.toHaveBeenCalledWith('amd');
+        fireEvent.click(within(dialog).getByText('Connect AMD LLM Gateway in Settings'));
+        expect(useChatStore.getState().settingsSection).toBe('model');
+        expect(useChatStore.getState().settingsProvider).toBe('amd');
+    });
+
+    it('leaves the AMD gateway out when this network cannot reach it', async () => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, FIREWORKS, { ...AMD_UNCONNECTED, network: { reachable: false, detail: 'no route' } }],
+            active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        await within(dialog).findByText('Fireworks AI');
+        expect(within(dialog).queryByText('AMD LLM Gateway')).not.toBeInTheDocument();
+        expect(within(dialog).getAllByRole('option', { name: /^(Local|Cloud)/ })).toHaveLength(2);
     });
 
     it('lists models from connected providers only', async () => {
@@ -447,6 +478,24 @@ describe('RunModeChip', () => {
         const tags = rows.map((r) => r.querySelector('.mc-chip')?.textContent ?? null);
         expect(tags).toEqual(['Verified', 'Verified', 'Verified', 'Verified', 'Untested', null]);
         expect(rows[4].querySelector('.mc-chip')).toHaveClass('is-untested');
+    });
+
+    it('tags an untested model on an untested backend once, as Untested backend', async () => {
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [
+                    model('Gemma-4-E4B-it-GGUF', { support: 'verified' }),
+                    model('qwen4-35b-a3b-FLM', { display_name: 'Qwen4 35B A3B NPU', support: 'untested', backend_untested: true, recipe: 'flm' }),
+                ]
+                : [],
+        }));
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        const row = await within(dialog).findByRole('option', { name: /^Qwen4 35B A3B NPU/ });
+        const chips = Array.from(row.querySelectorAll('.mc-chip'));
+        expect(chips.map((c) => c.textContent)).toEqual(['Untested backend']);
+        expect(chips[0]).toHaveClass('is-untested-backend');
     });
 
     it('caps the list to the room the main column leaves it, so its last row can be scrolled to', async () => {
@@ -671,11 +720,11 @@ describe('RunModeChip', () => {
         await waitFor(() => expect(mockedApi.listProviders.mock.calls.length).toBe(reads + 1));
     });
 
-    it('opens Run mode settings from the menu', async () => {
+    it('opens Model provider settings from the menu', async () => {
         render(<RunModeChip />);
         const dialog = await openPicker();
         fireEvent.click(within(dialog).getByRole('button', { name: /^Customize…/ }));
-        expect(useChatStore.getState().settingsSection).toBe('mode');
+        expect(useChatStore.getState().settingsSection).toBe('model');
     });
 
     it('"Add your key" opens settings on that provider', async () => {
@@ -752,7 +801,10 @@ describe('RunModeChip keyboard', () => {
         await waitFor(() => expect(option(dialog, /^Local/)).toHaveFocus());
 
         // Local's models open under it; the downloading row is skipped.
+        // ArrowUp on the first row goes back to the search box, and ArrowDown returns.
         await user.keyboard('{ArrowRight}{ArrowUp}');
+        expect(within(dialog).getByRole('searchbox', { name: 'Search models' })).toHaveFocus();
+        await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Local/)).toHaveFocus();
         await user.keyboard('{ArrowDown}');
         expect(option(dialog, /^Gemma-4-E4B-it-GGUF/)).toHaveFocus();
@@ -927,7 +979,7 @@ describe('RunModeChip in Arabic', () => {
                 })]
                 : [model('fireworks.accounts/fireworks/models/kimi-k2', {
                     rank: 1,
-                    note: 'best overall, fastest',
+                    note: 'fastest',
                     price: { input_per_million: 0.3, output_per_million: 1.2, cached_input_per_million: 0, source: 'test' },
                 })],
         }));
@@ -940,7 +992,7 @@ describe('RunModeChip in Arabic', () => {
         const cloudBubble = await screen.findByRole('tooltip');
         expect(cloudBubble.querySelector('bdi[dir="ltr"]')).toHaveTextContent('kimi-k2');
         expect(cloudBubble).toHaveTextContent('#1');
-        expect(cloudBubble).toHaveTextContent('الأفضل إجمالًا والأسرع');
+        expect(cloudBubble).toHaveTextContent('الأسرع');
         expect(cloudBubble).toHaveTextContent('للإدخال');
         expect(cloudBubble).toHaveTextContent('للإخراج');
         expect(cloudBubble.querySelector('.info-bubble-id')).toHaveAttribute('dir', 'ltr');
@@ -956,5 +1008,137 @@ describe('RunModeChip in Arabic', () => {
         expect(localBubble).toHaveTextContent('أضفته بنفسك');
         const ltrBdis = Array.from(localBubble.querySelectorAll('bdi[dir="ltr"]')).map((el) => el.textContent);
         expect(ltrBdis).toEqual(expect.arrayContaining(['6 GB', '42 tok/s']));
+    });
+});
+
+describe('RunModeChip search', () => {
+    const VENICE: ProviderInfo = {
+        id: 'venice', name: 'Venice', remote: true, custom: true, models_discovered: true,
+        privacy_notice: 'Your chats go to Venice.',
+    };
+
+    beforeEach(() => {
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, FIREWORKS, VENICE],
+            active: LOCAL_ACTIVE,
+            lemonade_error: null,
+        });
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [model('Gemma-4-E4B-it-GGUF'), model('Qwen3-8B-GGUF')]
+                : id === 'fireworks'
+                    ? [model('fireworks.glm-5p3-flash', { rank: 1 }), model('fireworks.llama-unranked')]
+                    : [model('venice.deepseek-v4-1-flash-1214', { display_name: 'deepseek-v4-1-flash-1214' })],
+        }));
+    });
+
+    it('filters models across Local and Cloud, auto-expands matching modes, and uncollapses Fireworks', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, '1214');
+
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('option', { name: /^Gemma-4-E4B-it-GGUF/ })).not.toBeInTheDocument();
+
+        await user.clear(search);
+        await user.type(search, 'unranked');
+        expect(within(dialog).getByRole('option', { name: /llama-unranked/ })).toBeInTheDocument();
+    });
+
+    it('filters by provider name', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, 'venice');
+
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
+        expect(within(dialog).queryByRole('option', { name: /glm-5p3-flash/ })).not.toBeInTheDocument();
+    });
+
+    it('shows a no-match message when nothing matches and clears on reopen', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, 'definitely-not-a-model');
+        expect(within(dialog).getByText('No models match.')).toBeInTheDocument();
+
+        await user.keyboard('{Escape}');
+        const reopened = await openPicker();
+        expect(within(reopened).getByRole('searchbox', { name: 'Search models' })).toHaveValue('');
+    });
+
+    it('moves focus to the first matching model option on ArrowDown from search', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, '1214');
+        await user.keyboard('{ArrowDown}');
+
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toHaveFocus();
+    });
+
+    it('keeps expand controls inert while searching and returns to the search box on ArrowUp', async () => {
+        const user = userEvent.setup();
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+
+        const search = within(dialog).getByRole('searchbox', { name: 'Search models' });
+        await user.type(search, '1214');
+        expect(within(dialog).getByRole('button', { name: 'Show Cloud models' })).toBeDisabled();
+
+        // The menu opens with every mode expanded; ArrowLeft on Cloud must not close it unseen.
+        await user.keyboard('{ArrowDown}');
+        await user.keyboard('{ArrowUp}');
+        expect(within(dialog).getByRole('option', { name: /^Cloud/ })).toHaveFocus();
+        await user.keyboard('{ArrowLeft}');
+        await user.keyboard('{ArrowUp}');
+        expect(search).toHaveFocus();
+
+        await user.clear(search);
+        expect(within(dialog).getByRole('button', { name: 'Show Cloud models' })).toHaveAttribute('aria-expanded', 'true');
+        expect(within(dialog).getByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
+    });
+});
+
+describe('RunModeChip refresh cloud provider', () => {
+    it('refreshes a connected cloud provider from its menu heading', async () => {
+        const venice: ProviderInfo = {
+            id: 'venice', name: 'Venice', remote: true, custom: true, models_discovered: true,
+            privacy_notice: 'Sent to Venice.',
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, venice], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [model('Gemma-4-E4B-it-GGUF')]
+                : [model('venice.deepseek-v4-1-flash-1017', { display_name: 'deepseek-v4-1-flash-1017' })],
+        }));
+        mockedProvidersApi.refreshProviderModels.mockResolvedValue({
+            provider: 'venice',
+            models: [
+                model('venice.deepseek-v4-1-flash-1017', { display_name: 'deepseek-v4-1-flash-1017' }),
+                model('venice.deepseek-v4-1-flash-1214', { display_name: 'deepseek-v4-1-flash-1214' }),
+            ],
+        });
+
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        expect(await within(dialog).findByRole('option', { name: /deepseek-v4-1-flash-1017/ })).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh Venice models' }));
+        await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('venice'));
+        expect(await within(dialog).findByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
     });
 });

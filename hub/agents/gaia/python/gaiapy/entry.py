@@ -36,6 +36,9 @@ from typing import List, Optional
 #: the split is unambiguous.
 HTTP_SELECTORS = ("--serve", "--host", "--port")
 
+#: argv spellings that select one headless run, as ``gaia -p`` does.
+PRINT_SELECTORS = ("-p", "--print")
+
 TRANSPORT_HELP = """\
 gaia-agent serves two transports from one binary, chosen by argv:
 
@@ -57,6 +60,34 @@ def selects_http(argv: List[str]) -> bool:
         for arg in argv
         for flag in HTTP_SELECTORS
     )
+
+
+def selects_print(argv: List[str]) -> bool:
+    """Whether *argv* asks for one headless run (``gaiapy -p``)."""
+    return any(arg in PRINT_SELECTORS or arg.startswith("--print=") for arg in argv)
+
+
+def print_main(argv: List[str]) -> int:
+    """``gaiapy -p``: ``gaia -p`` on the Python agent, flags and all."""
+    import importlib.util
+
+    # The amd-gaia pin allows one from before `gaia -p --harness`.
+    if importlib.util.find_spec("gaia.harness_cli") is None:
+        fix = (
+            "Update GAIA, which brings a gaia-agent that has it."
+            if getattr(sys, "frozen", False)
+            else "Update the amd-gaia package."
+        )
+        print(
+            f"gaiapy -p needs a newer amd-gaia than the one this agent has. {fix}",
+            file=sys.stderr,
+            flush=True,
+        )
+        return 1
+    from gaia.cli import main as gaia_main
+
+    gaia_main([*argv, "--harness", "gaiapy"])
+    return 0
 
 
 def _configure_logging() -> None:
@@ -131,6 +162,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         apply_login_path()
     args = list(sys.argv[1:] if argv is None else argv)
+
+    if selects_print(args):
+        return print_main(args)
 
     if selects_http(args):
         # Imported here, not at module scope: this is the branch that may use

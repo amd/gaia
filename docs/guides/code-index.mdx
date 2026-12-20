@@ -12,7 +12,7 @@ icon: "folder-magnifying-glass"
   **Looking for the API?** See the [Code Index SDK Reference](/sdk/sdks/code-index) for `CodeIndexSDK`, `CodeIndexConfig`, and `CodeIndexToolsMixin`.
 </Note>
 
-GAIA's Code Index gives you fast semantic search over a repository without sending source to the cloud. It parses files into symbol-level chunks, embeds them via Lemonade Server on your GPU (CPU fallback), and stores them in a local FAISS index for sub-second queries.
+GAIA's Code Index gives you fast semantic search over a repository without sending source to the cloud. It parses files into symbol-level chunks, embeds them via Lemonade Server on your GPU (CPU fallback), and searches them exactly, in memory, for sub-second queries.
 
 The index is exposed two ways:
 
@@ -27,17 +27,14 @@ The index is exposed two ways:
 |--------|---------|
 | **Languages parsed** | Python (AST), JavaScript, TypeScript, Go, Rust, Java, C, C++, Verilog, SystemVerilog, VHDL |
 | **Embeddings** | Local GPU (CPU fallback) via Lemonade Server (`user.embeddinggemma-300m-GGUF` — EmbeddingGemma 300M, 768-dim — by default) |
-| **Vector store** | FAISS `IndexFlatL2` |
+| **Vector store** | Exact L2 search in numpy (`gaia.utils.vector_index.FlatIndex`) |
 | **Cache** | `~/.gaia/code_index/<repo-hash>/` (atomic writes; incremental on file-hash) |
 | **Privacy** | All processing local; sensitive files (`.env`, `.pem`, `.key`, …) auto-excluded |
 
 ## Setup
 
-Install the `[rag]` extras (FAISS + numpy live there):
-
-```bash
-uv pip install -e '.[rag]'
-```
+The code index needs nothing beyond GAIA's core install: vector search runs on
+numpy, a core dependency.
 
 Embeddings are generated locally by Lemonade. If you haven't installed it yet, `gaia init` installs the server and pulls the model — `gaia daemon` starts and supervises it from there.
 
@@ -49,7 +46,7 @@ Embeddings are generated locally by Lemonade. If you haven't installed it yet, `
 The embedder is `user.embeddinggemma-300m-GGUF` (EmbeddingGemma 300M). A cached index (under `~/.gaia/code_index/`) records the model it was built with, so an index built before v0.22.0 with `nomic-embed-text-v2-moe-GGUF` fails loudly with a model-mismatch error naming both models. Re-index to rebuild it with EmbeddingGemma.
 </Note>
 
-GAIA checks for FAISS and numpy before it reads or embeds repository files. If either is missing, it stops with:
+GAIA checks for numpy before it reads or embeds repository files. If it is missing, it stops with:
 
 ```
 code_index dependencies missing. Install with: pip install -e '.[rag]'
@@ -61,7 +58,7 @@ The [`coding` skill](https://github.com/amd/gaia/blob/main/hub/skills/coding/SKI
 
 | Tool | Description |
 |------|-------------|
-| `index_codebase` | Build / refresh the FAISS index |
+| `index_codebase` | Build / refresh the vector index |
 | `search_code_index` | Semantic search over indexed chunks |
 | `get_index_status` | Report current index state |
 | `clear_code_index` | Remove the cached index |
@@ -126,14 +123,23 @@ See the [Code Index SDK Reference](/sdk/sdks/code-index) for the full `CodeIndex
 ~/.gaia/code_index/
 └── <repo-hash>/
     ├── metadata.json    # version, embedding_model, file_hashes, chunk dicts
-    └── index.faiss      # FAISS IndexFlatL2 vectors
+    └── index.npy        # chunk vectors, one float32 row per chunk
 ```
+
+An `index.faiss` written by an earlier GAIA is converted to `index.npy`
+the first time it loads: the vectors are copied as they are, nothing is
+re-embedded, and the old file is removed. If it fails its checksum or cannot be
+read, the load raises and the file is left in place; re-index to rebuild it.
+When an older GAIA re-indexes the same cache, its new `index.faiss` matches the
+metadata and the stale `index.npy` does not, so the `index.faiss` is converted
+again. If the cache can't be written, the loaded index is still searched and the
+next save converts it.
 
 Both files are written atomically (temp file + rename), and the metadata records a SHA-256 of the index file it was written with. If the two ever stop matching (an interrupted write, or a file copied from another index), `search()` raises `CodeIndexCacheError` and `get_status()` reports `indexed: False` with the reason. Re-index to rebuild. The cache is keyed by the resolved repo path. If you switch embedding models the metadata mismatch is detected and `search()` raises a `ValueError` naming both models until you re-index (call `index_repository()`, or `clear_index()` first).
 
 ## Privacy
 
-All processing is local. No source code is sent to external services. Sensitive filenames are skipped automatically: `.env`, `.env.*`, `.htpasswd`, SSH private keys (`id_rsa`, `id_ed25519`, …), and any `*.pem`, `*.key`, `*.pfx`, `*.p12`, `*.jks`, `*.keystore`.
+All processing is local. No source code is sent to external services. Sensitive filenames are skipped automatically: every file the file tools refuse to read (`.env`, `credentials.json`, `secrets.json`, `service_account.json`, SSH private keys such as `id_rsa` and `id_ed25519`, and any `*.pem`, `*.key`, `*.crt`, `*.pfx`, `*.p12`, `*.jks`, `*.keystore`), plus `.env.*` and `.htpasswd`. A symlink that leads out of the repository is not indexed, and search never returns a credential file an older index still holds.
 
 ## Testing
 

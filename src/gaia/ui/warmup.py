@@ -82,6 +82,8 @@ class PrefixWarmer:
         self._finished: Optional[float] = None
         self._result: Dict[str, Any] = {}
         self._error: Optional[str] = None
+        #: The failure's named cause (``model_server_down``), so the UI can word it.
+        self._error_cause: Optional[str] = None
         self._phase: Optional[str] = None
         self._target: Dict[str, Optional[str]] = {}
         self._busy: Callable[[], bool] = lambda: False
@@ -135,6 +137,7 @@ class PrefixWarmer:
             self._finished = None
             self._result = {}
             self._error = None
+            self._error_cause = None
             self._phase = None
             self._target = {}
             self._turn_models = []
@@ -173,7 +176,10 @@ class PrefixWarmer:
                 exc,
                 exc_info=True,
             )
-            self._finish(FAILED, {}, str(exc))
+            cause = getattr(exc, "failure", None)
+            self._finish(
+                FAILED, {}, str(exc), cause if isinstance(cause, str) else None
+            )
             return
         if result is None:
             self._finish(SKIPPED, {}, None)
@@ -225,11 +231,18 @@ class PrefixWarmer:
                 self.cancel.set()
                 return
 
-    def _finish(self, state: str, result: Dict[str, Any], error: Optional[str]):
+    def _finish(
+        self,
+        state: str,
+        result: Dict[str, Any],
+        error: Optional[str],
+        cause: Optional[str] = None,
+    ):
         with self._lock:
             self._state = state
             self._result = result
             self._error = error
+            self._error_cause = cause
             self._finished = time.monotonic()
             self._done.set()
 
@@ -258,6 +271,7 @@ class PrefixWarmer:
                 "prompt_tokens": self._result.get("prompt_tokens"),
                 "cached_tokens": self._result.get("cached_tokens"),
                 "error": self._error,
+                "error_cause": self._error_cause,
                 "model": self._target.get("model"),
                 "device": self._target.get("device"),
             }

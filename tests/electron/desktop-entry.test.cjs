@@ -22,8 +22,8 @@ function yamlValue(key) {
 test("the window's app_id matches the installed .desktop file and its StartupWMClass", () => {
   expect(pkg.desktopName).toMatch(/\.desktop$/);
   const appId = pkg.desktopName.replace(/\.desktop$/, "");
-  // Without linux.syncDesktopName, the .desktop file is named after executableName.
-  expect(builder).not.toMatch(/^\s*syncDesktopName:/m);
-  expect(yamlValue("executableName")).toBe(appId);
+  // linux.syncDesktopName names the .desktop file after desktopName; without it the
+  // file takes executableName, which is gaia-ui while the id stays gaia-desktop.
+  expect(yamlValue("syncDesktopName")).toBe("true");
   expect(yamlValue("StartupWMClass")).toBe(appId);
 });

@@ -7,10 +7,12 @@ import re
 import unicodedata
 from typing import Dict, List, Optional, Tuple
 
+from gaia.utils.markdown_text import strip_markdown_links
+
 SNIPPET_BEFORE = 20  # the sidebar shows ~30 chars; keep the hit in view
 SNIPPET_AFTER = 80
-# Longer messages are cleaned only around the hit: the markdown regexes
-# backtrack on huge lines, base64 or minified code, and stall the search.
+# Longer messages are cleaned only around the hit: the remaining markdown
+# patterns backtrack on huge lines, base64 or minified code, and stall the search.
 WHOLE_TEXT_MAX = 4000
 WINDOW = 300  # context kept on each side of the hit
 WINDOW_SNAP = 300  # how much further to look for a line break or space to cut at
@@ -50,7 +52,6 @@ _TABLE_RULE = re.compile(
 _LINE_MARKS = re.compile(
     r"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+|\d+[.)][ \t]+)", re.M
 )
-_LINK = re.compile(r"!?\[([^\]]*)\]\([^)\s]*\)")
 _EMPHASIS = re.compile(r"(\*{1,3}|(?<!\w)_{1,3})(?=\S)(.+?)(?<=\S)\1(?!\w)")
 
 
@@ -58,7 +59,7 @@ def plain_text(text: str) -> str:
     """Strip markdown syntax so a snippet shows words, not ``|``, ``**`` or ``1.``."""
     text = _TABLE_RULE.sub("", text)
     text = _LINE_MARKS.sub("", text)
-    text = _LINK.sub(r"\1", text)
+    text = strip_markdown_links(text, target_allows_whitespace=False)
     text = _EMPHASIS.sub(r"\2", text)
     text = text.replace("```", " ").replace("`", "")
     return re.sub(r"\s*\|\s*", " ", text)

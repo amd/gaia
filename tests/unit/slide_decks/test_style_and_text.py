@@ -186,23 +186,6 @@ def test_prefs_validation_names_each_problem():
     assert "density" in joined and "colour" in joined and "primary" in joined
 
 
-def test_prefs_round_trip_through_a_text_store():
-    store = {}
-    saved = style.update_prefs(
-        {}, {"density": "minimal", "colors": {"primary": "1F4E79"}}
-    )
-    store[style.PREFS_MEMORY_KEY] = (
-        "User likes: " + style.prefs_to_text(saved) + " (from feedback)"
-    )
-    loaded = style.prefs_from_text(store[style.PREFS_MEMORY_KEY])
-    assert loaded == saved
-    assert style.prefs_from_text("nothing here") is None
-    updated = style.update_prefs(loaded, {"speaker_notes": False})
-    assert updated["density"] == "minimal" and updated["speaker_notes"] is False
-    with pytest.raises(style.PrefsError):
-        style.update_prefs(loaded, {"density": "very"})
-
-
 @pytest.mark.parametrize(
     "feedback, expected",
     [
@@ -228,24 +211,7 @@ def test_feedback_preferences_validate():
     )
 
 
-# ---------------------------------------------------------------- asking
-
-
-def test_no_question_when_nothing_material_is_ambiguous():
-    assert style.clarifying_question() is None
-    assert style.clarifying_question(external_audience=False) is None
-    assert (
-        style.clarifying_question(external_audience=True, branding_known=True) is None
-    )
-
-
-def test_one_question_with_choices_default_and_short_timeout():
-    q = style.clarifying_question(external_audience=True)
-    assert q and 3 <= len(q["choices"]) <= 4
-    assert q["default_if_no_response"] in q["choices"]
-    assert 0 < q["timeout_seconds"] <= style.MAX_QUESTION_TIMEOUT_S
-    c = style.clarifying_question(conflicts=["10 slides", "5 slides"])
-    assert c["default_if_no_response"] == "10 slides" and c["timeout_seconds"] <= 60
+# ---------------------------------------------------------------- after delivery
 
 
 def test_style_offer_suggests_other_themes_density_and_notes():

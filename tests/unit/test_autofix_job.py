@@ -37,11 +37,17 @@ def prompt(job):
 
 def test_an_open_fix_pr_stops_every_step_that_could_push(job):
     steps = job["steps"]
-    assert steps[0].get("id") == "existing"
-    assert "--state open" in steps[0]["run"]
-    assert "autofix/issue-$ISSUE_NUMBER" in steps[0]["run"]
-    for s in steps[1:]:
-        if s["name"] in ("Check the auto-fix outcome", "Notify on auto-fix failure"):
+    # The egress block runs first, before anything that reads outside text.
+    assert steps[0]["name"] == "Block network egress outside the allowlist"
+    assert steps[1].get("id") == "existing"
+    assert "--state open" in steps[1]["run"]
+    assert "autofix/issue-$ISSUE_NUMBER" in steps[1]["run"]
+    for s in steps[2:]:
+        if s["name"] in (
+            "Check that Claude followed no injection",
+            "Check the auto-fix outcome",
+            "Notify on auto-fix failure",
+        ):
             continue
         if s["name"] in ("Package the fix", "Upload the fix"):
             # Only reachable through the outcome step, which needs Claude to have run.
@@ -99,7 +105,9 @@ def run_step(job, tmp_path):
     summary = tmp_path / "summary.md"
     output = tmp_path / "output"
 
-    def run(name, content=None, open_pr="", linked="", fail_gh=False, exec_file=""):
+    def run(
+        name, content=None, open_pr="", linked="", fail_gh=False, exec_file="", cwd=ROOT
+    ):
         if content is not None:
             outcome.write_text(content, encoding="utf-8")
         env = {
@@ -111,6 +119,7 @@ def run_step(job, tmp_path):
             "ISSUE_NUMBER": "42",
             "REPO": "amd/gaia",
             "OUTCOME_FILE": str(outcome),
+            "HANDOVER_DIR": str(tmp_path / "handover"),
             "EXEC_FILE": exec_file,
             "GITHUB_STEP_SUMMARY": str(summary),
             "GITHUB_OUTPUT": str(output),
@@ -118,7 +127,7 @@ def run_step(job, tmp_path):
         result = subprocess.run(
             ["bash", "-e", "-c", step(job, name)["run"]],
             env=env,
-            cwd=ROOT,
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=30,
@@ -297,7 +306,10 @@ def test_a_failing_lookup_stops_the_run_before_it_can_push(run_step):
 
 def test_a_stalled_fix_is_handed_to_a_maintainer(job):
     notify = step(job, "Notify on auto-fix failure")
-    assert notify["if"] == "failure() || steps.outcome.outputs.outcome == 'FAILED'"
+    assert notify["if"] == (
+        "(failure() || steps.outcome.outputs.outcome == 'FAILED')"
+        " && steps.exfil.outputs.flagged != 'true'"
+    )
     assert step(job, "Check the auto-fix outcome")["id"] == "outcome"
     assert job["permissions"]["issues"] == "write"
 
@@ -555,8 +567,9 @@ def test_the_prompt_never_asks_the_agent_to_push_or_open_the_pr(job):
     assert "git push origin" not in text
     assert "gh pr create \\" not in text
     assert "do NOT push or run `gh pr create`" in text
-    for name in ("pr-title.txt", "pr-body.md", "draft", "issue-comment.md"):
+    for name in ("pr-title.txt", "pr-body.md", "issue-comment.md"):
         assert f"/tmp/autofix/{name}" in text
+    assert "/tmp/autofix/draft" not in text
 
 
 def test_packaging_reads_what_the_prompt_writes(job):
@@ -645,11 +658,10 @@ def run_publish(publish, tmp_path):
     fix.mkdir()
     log, comment = tmp_path / "gh.log", tmp_path / "comment.md"
 
-    def run(draft="no", open_pr="", closed_pr=""):
+    def run(open_pr="", closed_pr=""):
         for name, value in (
             ("pr-title.txt", "fix(app): guard a\n"),
             ("pr-body.md", "Fixes it.\n\nCloses #42\n"),
-            ("draft", f"{draft}\n"),
             ("issue-comment.md", "**What was fixed:** a.\n"),
         ):
             (fix / name).write_text(value, encoding="utf-8")
@@ -706,13 +718,6 @@ def test_publish_pushes_opens_the_pr_and_links_it_on_the_issue(run_publish):
 
 
 @needs_bash
-def test_publish_opens_a_draft_when_asked(run_publish):
-    result, _, calls, _ = run_publish(draft="yes")
-    assert result.returncode == 0, result.stderr
-    assert "--draft" in next(c for c in calls.splitlines() if c.startswith("pr create"))
-
-
-@needs_bash
 def test_publish_pushes_nothing_when_a_fix_pr_opened_meanwhile(run_publish):
     result, pushed, calls, _ = run_publish(open_pr="55")
     assert result.returncode == 0
@@ -764,3 +769,67 @@ def test_publish_rerun_never_reopens_a_closed_fix(run_publish, tmp_path):
     assert result.returncode == 1
     assert "#88" in result.stdout and "not reopened" in result.stdout
     assert "pr create" not in calls
+
+
+# --- Claude commits a fix but forgets the outcome file ---------------------------
+
+
+@pytest.fixture
+def fix_repo(tmp_path):
+    """A scratch repo; ``branch=True`` adds a committed autofix/issue-42 branch."""
+
+    def make(branch=True, title=True):
+        repo = tmp_path / "scratch"
+        repo.mkdir()
+        run = lambda *a: subprocess.run(  # noqa: E731
+            ["git", *a], cwd=repo, check=True, capture_output=True
+        )
+        run("init", "-q", "-b", "main")
+        run(
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@x",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        )
+        if branch:
+            run("branch", "autofix/issue-42")
+        if title:
+            (tmp_path / "handover").mkdir()
+            (tmp_path / "handover" / "pr-title.txt").write_text(
+                "fix(x): y\n", encoding="utf-8"
+            )
+        return repo
+
+    return make
+
+
+@needs_bash
+def test_a_committed_fix_without_an_outcome_file_is_outcome_a(run_step, fix_repo):
+    result, summary, outputs = run_step("Check the auto-fix outcome", cwd=fix_repo())
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "outcome=A" in outputs
+    assert "no outcome file" in summary
+
+
+@needs_bash
+@pytest.mark.parametrize("branch, title", [(False, True), (True, False)])
+def test_half_a_handover_is_not_taken_as_a_fix(run_step, fix_repo, branch, title):
+    repo = fix_repo(branch=branch, title=title)
+    result, _, outputs = run_step("Check the auto-fix outcome", cwd=repo)
+    assert result.returncode == 1
+    assert "without an outcome" in result.stdout
+    assert "outcome=A" not in outputs
+
+
+@needs_bash
+def test_a_stated_outcome_beats_a_leftover_branch(run_step, fix_repo):
+    result, _, outputs = run_step(
+        "Check the auto-fix outcome", "Outcome: C\nDuplicate.\n", cwd=fix_repo()
+    )
+    assert result.returncode == 0
+    assert "outcome=C" in outputs

@@ -281,7 +281,6 @@ def test_a_document_another_handle_has_locked_is_not_handed_to_rag(doc):
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows mandatory locks")
 def test_a_partial_lock_the_probe_misses_is_raised_through_real_rag(tmp_path):
     """read(1) fills an 8 KB buffer, so a lock at offset 50000 passes the probe."""
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     import msvcrt
 
     from gaia.rag.sdk import RAGSDK, RAGConfig

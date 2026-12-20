@@ -6,9 +6,14 @@ package speech
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 	"regexp"
 	"strconv"
 )
+
+// maxSampleRate bounds a header-supplied rate well above any real audio rate
+// (768 kHz) so the 32-bit WAV fields cannot overflow.
+const maxSampleRate = 768000
 
 var (
 	reL16  = regexp.MustCompile(`(?i)^audio/l16\b`)
@@ -27,7 +32,7 @@ func PCMRate(contentType string) (int, error) {
 			"audio/l16;rate=<hz>. Update Lemonade Server", contentType)
 	}
 	rate, err := strconv.Atoi(m[1])
-	if err != nil || rate <= 0 {
+	if err != nil || rate <= 0 || rate > maxSampleRate {
 		return 0, fmt.Errorf("Lemonade returned an unusable sample rate in %q", contentType)
 	}
 	return rate, nil
@@ -37,6 +42,12 @@ func PCMRate(contentType string) (int, error) {
 func WAV(pcm []byte, rate int) ([]byte, error) {
 	if len(pcm)%2 != 0 {
 		return nil, fmt.Errorf("Lemonade returned %d bytes of 16-bit audio, an odd count, so the audio is truncated", len(pcm))
+	}
+	if rate <= 0 || rate > maxSampleRate {
+		return nil, fmt.Errorf("sample rate %d Hz is outside 1..%d Hz", rate, maxSampleRate)
+	}
+	if int64(len(pcm)) > math.MaxUint32-36 {
+		return nil, fmt.Errorf("%d bytes of audio is too long for a WAV file", len(pcm))
 	}
 	const channels, bits = 1, 16
 	blockAlign := channels * bits / 8

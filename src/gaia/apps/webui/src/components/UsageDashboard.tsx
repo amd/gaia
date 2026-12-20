@@ -11,6 +11,7 @@ import * as api from '../services/api';
 import { useChatStore } from '../stores/chatStore';
 import { displayModelName } from '../stores/modelStore';
 import type { RateCard, UsageReport, UsageSpeedSeries, UsageTimeSplit, UsageTokens } from '../types';
+import { formatUsd } from '../utils/format';
 import { log } from '../utils/logger';
 import './UsageDashboard.css';
 
@@ -21,11 +22,6 @@ export function formatTokens(n: number): string {
     if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
     if (n >= 1e3) return `${(n / 1e3).toFixed(1)}K`;
     return String(Math.round(n));
-}
-
-/** Four places for a share of a cent, so it never reads as $0.00; else two. */
-export function formatUsd(n: number): string {
-    return n > 0 && n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`;
 }
 
 export interface Savings {
@@ -66,6 +62,21 @@ export function runs(dates: string[], all: string[]): string[][] {
         else out.push([date]);
     }
     return out;
+}
+
+/**
+ * Which centred labels of width *width* fit left to right between *from* and *to*
+ * without touching each other: the indices of those to draw.
+ */
+export function spacedLabels(centres: number[], width: number, from: number, to: number, gap = 4): number[] {
+    const keep: number[] = [];
+    let edge = from;
+    centres.forEach((c, i) => {
+        if (c - width / 2 < edge + gap || c + width / 2 > to) return;
+        keep.push(i);
+        edge = c + width / 2;
+    });
+    return keep;
 }
 
 function dayLabel(t: Translate, iso: string): string {
@@ -128,6 +139,15 @@ function SpeedChart({ report, series, t }: { report: UsageReport; series: UsageS
     const y = (v: number) => H - B - (v / top) * (H - B - T);
     const slower = [...new Set(series.flatMap((s) => s.days.filter((p) => p.slower).map((p) => p.date)))];
     const band = Math.max(6, (W - L - R) / Math.max(1, dates.length - 1));
+    const bands = runs(slower, dates).map((run) => ({
+        key: run[0],
+        x0: x(run[0]) - band / 2,
+        x1: x(run[run.length - 1]) + band / 2,
+    }));
+    // Close stretches on a long range would stack their labels, and one at the start would cover the unit.
+    const glyph = 5.6;
+    const unitEnd = L + t('usage.rateUnit').length * glyph;
+    const labelled = new Set(spacedLabels(bands.map((b) => (b.x0 + b.x1) / 2), t('usage.speed.slower').length * glyph, unitEnd, W));
     return (
         <svg className="usage-chart" viewBox={`0 0 ${W} ${H}`} role="img" aria-label={t('usage.speed')}>
             {[0, 0.5, 1].map((f) => (
@@ -136,16 +156,14 @@ function SpeedChart({ report, series, t }: { report: UsageReport; series: UsageS
                     <text x={L - 6} y={y(top * f) + 3} textAnchor="end">{Math.round(top * f)}</text>
                 </g>
             ))}
-            {runs(slower, dates).map((run) => {
-                const x0 = x(run[0]) - band / 2;
-                const x1 = x(run[run.length - 1]) + band / 2;
-                return (
-                    <g key={run[0]}>
-                        <rect className="usage-slower" x={x0} y={T} width={x1 - x0} height={H - B - T} />
-                        <text className="usage-slower-label" x={(x0 + x1) / 2} y={T - 5} textAnchor="middle">{t('usage.speed.slower')}</text>
-                    </g>
-                );
-            })}
+            {bands.map(({ key, x0, x1 }, i) => (
+                <g key={key}>
+                    <rect className="usage-slower" x={x0} y={T} width={x1 - x0} height={H - B - T}>
+                        <title>{t('usage.speed.slower')}</title>
+                    </rect>
+                    {labelled.has(i) && <text className="usage-slower-label" x={(x0 + x1) / 2} y={T - 5} textAnchor="middle">{t('usage.speed.slower')}</text>}
+                </g>
+            ))}
             {series.map((s, i) => {
                 const tone = SERIES_TONES[i % SERIES_TONES.length];
                 // Days without answers break the line rather than bridging the gap.
@@ -441,7 +459,7 @@ export function UsageDashboard() {
                                                     {m.local
                                                         ? card && t('usage.table.saved', { usd: `${m.tokens_reuse_unknown > 0 ? '≥ ' : ''}${formatUsd(localSavings(m, card).usd)}` })
                                                         : m.unpriced === m.answers
-                                                            ? t('usage.table.unpriced')
+                                                            ? null
                                                             : <bdi dir="ltr">{`${m.unpriced > 0 ? '≥ ' : ''}${formatUsd(m.usd ?? 0)}`}</bdi>}
                                                 </td>
                                             </tr>

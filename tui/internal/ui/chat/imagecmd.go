@@ -166,7 +166,7 @@ func showImageSettings(base, chatModel string, api setupapi.API) tea.Msg {
 // gaiacpp reads neither, so the note stays for it.
 var forcedFeatureTier = func() string {
 	agent, err := preflight.ReadFlagshipAgent()
-	if err != nil || agent.Choice == preflight.FlagshipAgentNative || !preflight.ReadDeveloperMode().Enabled {
+	if err != nil || agent.Effective() == preflight.FlagshipAgentNative || !preflight.ReadDeveloperMode().Enabled {
 		return ""
 	}
 	return preflight.ReadFeatureTier().Tier

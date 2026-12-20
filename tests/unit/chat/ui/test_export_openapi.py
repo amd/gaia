@@ -40,3 +40,32 @@ def test_write_then_check_round_trips(tmp_path, monkeypatch):
 
     assert export_openapi.main([]) == 0
     assert export_openapi.main(["--check"]) == 0
+
+
+def test_upload_fields_drop_binary_format_beside_content_media_type():
+    # FastAPI 0.165.1 adds format: binary to upload fields; 0.165.0 does not.
+    schemas = {
+        "Upload": {
+            "properties": {
+                "file": {
+                    "type": "string",
+                    "format": "binary",
+                    "contentMediaType": "application/octet-stream",
+                },
+                "files": {
+                    "type": "array",
+                    "items": {
+                        "type": "string",
+                        "format": "binary",
+                        "contentMediaType": "application/octet-stream",
+                    },
+                },
+                "other": {"type": "string", "format": "binary"},
+            }
+        }
+    }
+    export_openapi._drop_binary_format(schemas)
+    props = schemas["Upload"]["properties"]
+    assert "format" not in props["file"]
+    assert "format" not in props["files"]["items"]
+    assert props["other"]["format"] == "binary"

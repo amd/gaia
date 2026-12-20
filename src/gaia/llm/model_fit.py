@@ -42,11 +42,18 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from gaia.llm.display_adapters import iter_display_adapters
+from gaia.logger import get_logger
+
+logger = get_logger(__name__)
 
 #: Multiplier on the weights' size for runtime buffers that scale with the model.
 MEMORY_OVERHEAD_FACTOR = 1.05
 #: Fixed headroom for compute buffers and a small KV cache.
 MEMORY_OVERHEAD_GB = 1.0
+#: What a Loom model holds beyond the weights, as a share of its download:
+#: loom-serve's draft head, memory pool and KV cache. Qwen4-35B-A3B-Loom
+#: (38.2 GB) held 48.4 GB through agent tasks on a Strix Halo.
+LOOM_RUNTIME_FRACTION = 0.2
 #: Share of RAM WDDM lets an integrated GPU use beyond its BIOS carve-out.
 WINDOWS_IGPU_SHARED_RAM_FRACTION = 0.5
 #: ``MachineCapacity.memory_source`` when no GPU holds the model.
@@ -104,6 +111,9 @@ class MachineCapacity:
     #: An AMD APU's BIOS carve-out: RAM reserved for the GPU that no other app
     #: can use; 0 without one.
     carve_out_gb: float = 0.0
+    #: Lemonade's name for the GPU whose memory ``memory_gb`` is, or ``None``
+    #: when the pool is system RAM or Lemonade named no device.
+    gpu_name: Optional[str] = None
 
     @property
     def on_gpu(self) -> bool:
@@ -187,6 +197,15 @@ def required_memory_gb(size_gb: float, kv_cache_gb: float = 0.0) -> float:
     is larger than the shared margin allows for.
     """
     return size_gb * MEMORY_OVERHEAD_FACTOR + MEMORY_OVERHEAD_GB + kv_cache_gb
+
+
+def runtime_extra_gb(recipe: Optional[str], size_gb: float) -> float:
+    """Memory an engine holds beyond what :func:`required_memory_gb` charges.
+
+    Loom takes no window from GAIA and sizes its own cache and pool, so its
+    download size alone undercounts it.
+    """
+    return size_gb * LOOM_RUNTIME_FRACTION if recipe == "loom" else 0.0
 
 
 def kv_cache_gb(kv_bytes_per_token: int, ctx_size: int) -> float:
@@ -282,6 +301,61 @@ def _gpu_entries(devices: Dict[str, Any]) -> List[Tuple[str, bool, Dict[str, Any
     return out
 
 
+def _load_entries(
+    entries: List[Tuple[str, bool, Dict[str, Any]]],
+) -> List[Tuple[str, bool, Dict[str, Any]]]:
+    """The GPUs llama.cpp loads a model on: the discrete ones, else the integrated.
+
+    llama.cpp's default device selection adds integrated GPUs only when it
+    finds no discrete one (``llama_model_load_from_file`` in ``src/llama.cpp``).
+    """
+    discrete = [e for e in entries if not e[1]]
+    return discrete or entries
+
+
+def _device_name(gpu: Dict[str, Any]) -> Optional[str]:
+    name = gpu.get("name")
+    return (name.strip() or None) if isinstance(name, str) else None
+
+
+def gpu_count(devices: Dict[str, Any]) -> int:
+    """How many GPUs Lemonade's ``devices`` list as usable."""
+    return len(_gpu_entries(devices))
+
+
+@dataclass(frozen=True)
+class GpuDevice:
+    """One GPU Lemonade reports, with its own memory."""
+
+    #: Lemonade's name for it, or ``None`` when it gave none.
+    name: Optional[str]
+    vendor: str
+    integrated: bool
+    #: GB it can load into (an AMD iGPU's carve-out plus shared RAM), or
+    #: ``None`` when Lemonade did not report it.
+    memory_gb: Optional[float]
+
+
+def reported_gpus(info: Dict[str, Any]) -> List[GpuDevice]:
+    """Every available GPU in Lemonade's ``/system-info``, in report order.
+
+    Raises :class:`ModelFitError` where :func:`capacity_from_system_info`
+    would: an AMD iGPU reported with no ``Physical Memory`` to size it by.
+    """
+    if not isinstance(info, dict):
+        raise ModelFitError("Lemonade /system-info did not return an object")
+    physical = _physical_memory_gb(info)
+    gpus = []
+    for vendor, integrated, gpu in _gpu_entries(info.get("devices") or {}):
+        if vendor == "AMD" and integrated:
+            split = _igpu_memory(gpu, physical)
+            memory = split.carve_out_gb + split.shared_gb if split else None
+        else:
+            memory = _num(gpu.get("vram_gb")) or None
+        gpus.append(GpuDevice(_device_name(gpu), vendor, integrated, memory))
+    return gpus
+
+
 _MEMORY_SIZE_VALUE = "HardwareInformation.qwMemorySize"
 
 
@@ -362,23 +436,30 @@ def windows_shared_gb(physical_gb: float, carve_out_gb: float) -> float:
 
 def _gpu_pool(
     devices: Dict[str, Any], physical_gb: float
-) -> Optional[Tuple[float, str, float]]:
-    """The memory llama.cpp loads into, or ``None`` when no GPU is reported.
+) -> Optional[Tuple[float, str, float, Optional[str]]]:
+    """The memory llama.cpp loads into, as ``(GB, source, carve-out GB, GPU
+    name)``, or ``None`` when no GPU is reported.
 
-    Raises :class:`ModelFitError` when a GPU is reported without its memory:
-    judging such a PC on system RAM would call an 82 GB model a fit for a
-    24 GB graphics card.
+    On a PC with an integrated and a discrete GPU this is the discrete one's,
+    where llama.cpp loads. Raises :class:`ModelFitError` when that GPU is
+    reported without its memory: judging such a PC on system RAM would call
+    an 82 GB model a fit for a 24 GB graphics card.
     """
-    entries = _gpu_entries(devices)
+    entries = _load_entries(_gpu_entries(devices))
     for vendor, integrated, gpu in entries:
         if vendor != "AMD" or not integrated:
             continue
         split = _igpu_memory(gpu, physical_gb)
         if split is not None:
-            return split.carve_out_gb + split.shared_gb, "AMD iGPU", split.carve_out_gb
+            return (
+                split.carve_out_gb + split.shared_gb,
+                "AMD iGPU",
+                split.carve_out_gb,
+                _device_name(gpu),
+            )
     for vendor, _, gpu in entries:
         if _num(gpu.get("vram_gb")):
-            return _num(gpu.get("vram_gb")), f"{vendor} GPU", 0.0
+            return _num(gpu.get("vram_gb")), f"{vendor} GPU", 0.0, _device_name(gpu)
     if entries:
         names = ", ".join(str(g.get("name") or vendor) for vendor, _, g in entries)
         raise ModelFitError(
@@ -406,7 +487,7 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
                 "'Physical Memory', so GAIA cannot tell which models fit. "
                 "Update Lemonade (`gaia init`) and retry."
             )
-        pool = (ram, SYSTEM_RAM, 0.0)
+        pool = (ram, SYSTEM_RAM, 0.0, None)
     from gaia.llm import npu_linux
 
     disk, _ = model_store_free_gb(info)
@@ -421,6 +502,7 @@ def capacity_from_system_info(info: Dict[str, Any]) -> MachineCapacity:
         npu_setup_matters=bool(npu_gb) and npu_linux.applies_to(info),
         installed_ram_gb=_installed_ram_gb(info, ram),
         carve_out_gb=pool[2],
+        gpu_name=pool[3],
     )
 
 
@@ -573,6 +655,12 @@ class OsMemory:
     ram_available_gb: float
     swap_free_gb: float = 0.0
     gpus: Tuple[GpuMemoryUse, ...] = ()
+    #: Windows: (GPU name, GB of its own memory in use by every program).
+    windows_gpu_used: Tuple[Tuple[str, float], ...] = ()
+    #: Windows: (GPU name, GB of shared system RAM it has in use by every program).
+    windows_gpu_shared_used: Tuple[Tuple[str, float], ...] = ()
+    #: Windows: what it can still hand out, graphics memory included; None elsewhere.
+    commit_room_gb: Optional[float] = None
 
 
 @dataclass(frozen=True)
@@ -583,6 +671,15 @@ class FreeMemory:
     free_gb: float
     #: Counting free swap: past this, the load runs the machine out of memory.
     limit_gb: float
+    #: Free too, but held back from ``free_gb`` for other apps.
+    kept_gb: float = 0.0
+    #: Graphics memory already in use on the GPU the model loads on.
+    gpu_in_use_gb: float = 0.0
+
+    @property
+    def total_free_gb(self) -> float:
+        """What is free, as shown to a person."""
+        return self.free_gb + self.kept_gb
 
 
 def _amdgpu_cards(drm: Path = Path("/sys/class/drm")) -> Tuple[GpuMemoryUse, ...]:
@@ -618,6 +715,77 @@ def _amdgpu_cards(drm: Path = Path("/sys/class/drm")) -> Tuple[GpuMemoryUse, ...
     return tuple(cards)
 
 
+def _windows_gpu_used(shared: bool = False) -> Tuple[Tuple[str, float], ...]:
+    """Each Windows GPU's own (or, with *shared*, shared) memory in use; empty
+    elsewhere."""
+    if sys.platform != "win32":
+        return ()
+    from gaia.llm import windows_gpu
+
+    probe = (
+        windows_gpu.gpu_shared_memory_in_use
+        if shared
+        else windows_gpu.gpu_memory_in_use
+    )
+    try:
+        return probe()
+    except (windows_gpu.ResourceProbeError, OSError) as e:
+        # A VM or a Remote Desktop session has no GPU counters.
+        logger.warning(
+            "Cannot read how much %s GPU memory is in use (%s); judging models "
+            "as if it were free.",
+            "shared" if shared else "dedicated",
+            e,
+        )
+        return ()
+
+
+def _windows_commit_room() -> Optional[float]:
+    """GB Windows can still hand out; None elsewhere."""
+    if sys.platform != "win32":
+        return None
+    from gaia.llm.windows_commit import WindowsCommitError, commit_room_gb
+
+    try:
+        return commit_room_gb()
+    except (WindowsCommitError, OSError) as e:
+        logger.warning(
+            "Cannot read how much memory Windows can still hand out (%s); judging "
+            "models by free RAM and GPU memory alone.",
+            e,
+        )
+        return None
+
+
+def _within_commit(free: FreeMemory, os_memory: OsMemory) -> FreeMemory:
+    """*free*, with windows sized to what Windows can hand out less
+    ``APP_RESERVE_MIN_GB`` for other apps, which fail too once it runs out.
+
+    ``limit_gb`` stays: how far the paging file really grows is Windows' call,
+    so this makes a window smaller and never refuses a model.
+    """
+    if os_memory.commit_room_gb is None:
+        return free
+    room = max(0.0, os_memory.commit_room_gb)
+    usable = min(free.free_gb, max(0.0, room - APP_RESERVE_MIN_GB))
+    return replace(free, free_gb=usable, kept_gb=min(free.free_gb, room) - usable)
+
+
+def _windows_used_on(readings: Tuple[Tuple[str, float], ...], name: Any) -> float:
+    """GB in use on the GPU called *name*; 0 when no reading is surely its own."""
+    used = [gb for gpu, gb in readings if not name or gpu == name]
+    if len(used) == 1:
+        return used[0]
+    if readings:
+        logger.warning(
+            "No GPU memory reading is surely %r's (readings: %s); judging "
+            "models as if its memory were free.",
+            name,
+            ", ".join(gpu for gpu, _ in readings),
+        )
+    return 0.0
+
+
 def read_os_memory() -> OsMemory:
     """This machine's memory, as the OS reports it now."""
     import psutil
@@ -628,6 +796,9 @@ def read_os_memory() -> OsMemory:
         ram_available_gb=ram.available / 1e9,
         swap_free_gb=psutil.swap_memory().free / 1e9,
         gpus=_amdgpu_cards(),
+        windows_gpu_used=_windows_gpu_used(),
+        windows_gpu_shared_used=_windows_gpu_used(shared=True),
+        commit_room_gb=_windows_commit_room(),
     )
 
 
@@ -665,7 +836,7 @@ def npu_free_memory(info: Dict[str, Any], os_memory: OsMemory) -> FreeMemory:
     if not isinstance(info, dict):
         raise ModelFitError("Lemonade /system-info did not return an object")
     ram = os_memory.ram_available_gb
-    return FreeMemory(ram, ram + os_memory.swap_free_gb)
+    return _within_commit(FreeMemory(ram, ram + os_memory.swap_free_gb), os_memory)
 
 
 def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemory]:
@@ -676,11 +847,19 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
     records. Running out of VRAM there fails the load in Lemonade, not the app.
     Raises :class:`ModelFitError` when ``/system-info`` is unusable.
     """
+    free = _pool_free_memory(info, os_memory)
+    return None if free is None else _within_commit(free, os_memory)
+
+
+def _pool_free_memory(
+    info: Dict[str, Any], os_memory: OsMemory
+) -> Optional[FreeMemory]:
+    """:func:`free_memory` before Windows' overall limit."""
     if not isinstance(info, dict):
         raise ModelFitError("Lemonade /system-info did not return an object")
     ram = os_memory.ram_available_gb
     swap = os_memory.swap_free_gb
-    entries = _gpu_entries(info.get("devices") or {})
+    entries = _load_entries(_gpu_entries(info.get("devices") or {}))
     if not entries:
         if _physical_memory_gb(info) <= 0:
             raise ModelFitError(
@@ -702,20 +881,29 @@ def free_memory(info: Dict[str, Any], os_memory: OsMemory) -> Optional[FreeMemor
             return FreeMemory(
                 carve_out + min(gtt, ram), carve_out + min(gtt, ram + swap)
             )
-        # No per-GPU report (Windows): the BIOS carve-out is outside the RAM the
-        # OS reports, and only GPU work uses it.
+        # Windows: the BIOS carve-out is outside the RAM the OS reports, and
+        # beyond it the GPU gets only its shared budget of RAM, which other
+        # programs' shared GPU memory uses up too.
+        name = gpu.get("name")
+        used = _windows_used_on(os_memory.windows_gpu_used, name)
+        shared_used = _windows_used_on(os_memory.windows_gpu_shared_used, name)
         carve_out = _num(gpu.get("vram_gb"))
         if carve_out:
-            return FreeMemory(carve_out + ram, carve_out + ram + swap)
-        carve_out = _windows_adapter_memory_gb(gpu.get("name"))
-        physical = _physical_memory_gb(info)
-        if not carve_out or physical <= 0:
-            # Unknown, like a discrete card's: judging on RAM alone would
-            # shrink or refuse a model the GPU holds.
-            return None
-        shared = _windows_shared_gb(physical, carve_out)
+            shared = _num(gpu.get("virtual_mem_gb"))
+        else:
+            carve_out = _windows_adapter_memory_gb(name)
+            physical = _physical_memory_gb(info)
+            if not carve_out or physical <= 0:
+                # Unknown, like a discrete card's: judging on RAM alone would
+                # shrink or refuse a model the GPU holds.
+                return None
+            shared = _windows_shared_gb(physical, carve_out)
+        left = max(0.0, carve_out - used)
+        shared = max(0.0, shared - shared_used)
         return FreeMemory(
-            carve_out + min(shared, ram), carve_out + min(shared, ram + swap)
+            left + min(shared, ram),
+            left + min(shared, ram + swap),
+            gpu_in_use_gb=used + shared_used,
         )
     for vendor, _, gpu in entries:
         vram = _num(gpu.get("vram_gb"))
@@ -757,14 +945,24 @@ def context_for_free_memory(
 
 
 def check_free_memory(
-    size_gb: float, kv_cache_gb: float, limit_gb: float
+    size_gb: float, kv_cache_gb: float, limit_gb: float, gpu_in_use_gb: float = 0.0
 ) -> FitVerdict:
-    """Whether loading a model now leaves the machine with memory to spare."""
+    """Whether loading a model now leaves the machine with memory to spare.
+
+    *gpu_in_use_gb*, the graphics memory other programs already hold, is named
+    in the refusal so the user knows what to close.
+    """
     need = required_memory_gb(size_gb, kv_cache_gb)
     if need > limit_gb:
+        held = (
+            f" ({gpu_in_use_gb:.1f} GB of graphics memory is already in use by "
+            "other programs)"
+            if gpu_in_use_gb >= 1.0
+            else ""
+        )
         return FitVerdict(
             False,
             f"it needs about {need:.1f} GB and only {max(limit_gb, 0.0):.1f} GB "
-            "is free",
+            f"is free{held}",
         )
     return FitVerdict(True)

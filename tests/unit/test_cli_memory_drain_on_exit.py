@@ -166,7 +166,7 @@ def test_one_shot_chat_runs_the_flagship(chat_agent_stubs, drain):
         "chat",
         query="hi",
         model="stub-model",
-        device="cpu",
+        device="gpu",
         base_url="http://stub.invalid/api/v1",
         no_lemonade_check=True,
     )

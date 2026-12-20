@@ -88,6 +88,24 @@ def test_bare_pattern_leaves_floors_and_non_pins_alone(line):
     assert _bare().search(line) is None, f"wrongly matched: {line!r}"
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "(a Strix Halo or a Radeon gfx120X GPU, Lemonade 2026.50.10 or later) and",
+        "| A GPU Lemonade runs Loom on; needs Lemonade 2026.50.10+ |",
+        "Loom needs Lemonade **2026.50.10** or newer.",
+    ],
+)
+def test_bare_pattern_reads_a_two_digit_patch_floor_whole(line):
+    """A floor must not be cut to "2026.50.1" and then read as a stale pin."""
+    assert _bare().search(line) is None, f"wrongly matched: {line!r}"
+
+
+def test_bare_pattern_reads_a_two_digit_patch_pin_whole():
+    match = _bare().search("Embedded Lemonade 2026.50.10 running on http://localhost")
+    assert match is not None and match.group("version") == "2026.50.10"
+
+
 def test_bare_pattern_defers_v_prefixed_versions_to_the_v_pattern():
     """``v``-prefixed pins are checked everywhere, so the bare one must skip them."""
     line = "Install Lemonade Server v11.8.1:"
@@ -152,6 +170,25 @@ def test_source_comments_are_left_out_on_purpose():
     ), "src/ is scanned; see the note in SCAN_PATHS for why that flags only floors"
 
 
+def test_no_go_file_names_a_lemonade_version_the_gate_checks():
+    """The automated bump may not edit Go, so a pin there fails every bump (#9791).
+
+    The gate still scans Go so a real pin can't hide; keep versions out of Go
+    test data and comments, or write them as floors ("v2026.50.3+").
+    """
+    patterns = [re.compile(pat) for pat, _desc in build_lemonade_patterns(PIN)]
+    found = [
+        f"{path.relative_to(REPO_ROOT).as_posix()}:{number}: {line.strip()}"
+        for path in sorted(_scanned_files())
+        if path.suffix == ".go"
+        for number, line in enumerate(
+            path.read_text(encoding="utf-8").splitlines(), start=1
+        )
+        if any(pattern.search(line) for pattern in patterns)
+    ]
+    assert not found, "Lemonade versions in Go files:\n" + "\n".join(found)
+
+
 # -- a "+" suffix is a floor, with or without the v -------------------------
 
 
@@ -174,6 +211,13 @@ def test_a_v_prefixed_floor_is_left_alone():
     """
     line = "- **Software:** [Lemonade Server](https://lemonade-server.ai) v10.2.0+"
     assert _v_pattern().search(line) is None
+
+
+def test_a_v_prefixed_two_digit_patch_floor_is_left_alone():
+    """A "v2026.50.10+" floor must not be cut to "v2026.50.1" and read as a pin."""
+    assert _v_pattern().search("Loom needs Lemonade Server v2026.50.10+") is None
+    match = _v_pattern().search("Install Lemonade Server v2026.50.10:")
+    assert match is not None and match.group("version") == "2026.50.10"
 
 
 def test_a_v_prefixed_pin_is_still_caught():

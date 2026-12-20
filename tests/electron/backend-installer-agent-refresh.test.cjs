@@ -4,14 +4,18 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(__dirname, "../../src/gaia/apps/webui/services/backend-installer.cjs");
 
-function load(previousState, { flagship = false, env = {}, appVersion = "0.25.0", exitCode = 0, stderr = "" } = {}) {
+function load(
+  previousState,
+  { flagship = false, sentinel = "/fixture/.gaia/agents/gaia/.installed", env = {}, appVersion = "0.25.0", exitCode = 0, stderr = "" } = {},
+) {
   const files = new Map();
   if (previousState) files.set("/fixture/.gaia/electron-install-state.json", JSON.stringify(previousState));
-  if (flagship) files.set("/fixture/.gaia/agents/gaia/.installed", "{}");
+  if (flagship) files.set(sentinel, "{}");
   const spawn = jest.fn(() => {
     const child = new EventEmitter();
     child.stdout = new EventEmitter();
@@ -56,6 +60,7 @@ function load(previousState, { flagship = false, env = {}, appVersion = "0.25.0"
     process: { platform: "linux", arch: "x64", env },
     setTimeout, clearTimeout, queueMicrotask, URL,
     require: (n) => {
+      if (n === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), n), context);
       if (n === "fs") return fakeFs;
       if (n === "path") return path.posix;
       if (n === "os") return { ...require("os"), homedir: () => "/fixture" };
@@ -96,6 +101,25 @@ describe("the agent update after an app update", () => {
       { flagship: true, exitCode: 1, stderr: "Error: disk full" },
     );
     await expect(installer.ensureBackend({ isPackaged: false })).rejects.toThrow("disk full");
+  });
+
+  test("with GAIA_HOME set, the agent installed there is updated; the app's own state stays in ~/.gaia", async () => {
+    const { installer, state, spawn } = load(
+      { state: "failed", stage: "agent-refresh", version: "0.25.0" },
+      { flagship: true, sentinel: "/srv/gaia/agents/gaia/.installed", env: { GAIA_HOME: "/srv/gaia" } },
+    );
+    await installer.ensureBackend({ isPackaged: false });
+    expect(spawn).toHaveBeenCalledWith(expect.anything(), ["init", "--agent-only"], expect.anything());
+    expect(state()).toMatchObject({ state: "ready" });
+  });
+
+  test("an agent in ~/.gaia is not the one a GAIA_HOME install runs", async () => {
+    const { installer, spawn } = load(
+      { state: "failed", stage: "agent-refresh", version: "0.25.0" },
+      { flagship: true, env: { GAIA_HOME: "/srv/gaia" } },
+    );
+    await installer.ensureBackend({ isPackaged: false });
+    expect(spawn).not.toHaveBeenCalledWith(expect.anything(), ["init", "--agent-only"], expect.anything());
   });
 });
 

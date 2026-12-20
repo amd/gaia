@@ -29,7 +29,8 @@ _PACKAGE = "@modelcontextprotocol/server-memory@2026.8.31"
 
 # Logs "start", "installs" for *install_s*, logs "installed", then answers
 # JSON-RPC until its input closes. With a "broken" file beside it, the first
-# run exits at once, as npx does on a package missing its command.
+# run exits after FAKE_BROKEN_EXIT_S (at once by default), as npx does on a
+# package missing its command.
 _FAKE_NPX = textwrap.dedent("""
     import json, os, sys, time
     here = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +42,7 @@ _FAKE_NPX = textwrap.dedent("""
     broken = os.path.join(here, "broken")
     if os.path.exists(broken):
         os.remove(broken)
+        time.sleep(float(os.environ.get("FAKE_BROKEN_EXIT_S", "0")))
         sys.exit(1)
     time.sleep(float(os.environ.get("FAKE_INSTALL_S", "0")))
     note("installed")
@@ -139,6 +141,59 @@ def test_a_server_that_dies_on_its_first_npx_start_is_started_once_more(npx):
     client = MCPClient.from_config(
         "mcp-memory", {"command": str(npx), "args": ["-y", _PACKAGE], "timeout": 20}
     )
+    try:
+        assert client.connect(), client.last_error
+        assert _log(npx).count("start") == 2
+    finally:
+        client.disconnect()
+
+
+def _client_for(npx):
+    return MCPClient.from_config(
+        "mcp-memory", {"command": str(npx), "args": ["-y", _PACKAGE], "timeout": 20}
+    )
+
+
+def test_a_first_npx_start_dead_before_initialize_is_started_once_more(
+    npx, monkeypatch
+):
+    # Outlives connect()'s startup check, so the death is first seen here.
+    monkeypatch.setenv("FAKE_BROKEN_EXIT_S", "1.0")
+    (npx.parent / "broken").write_text("")
+    original = StdioTransport.send_request
+    calls = []
+
+    def send_after_the_exit(self, method, *args, **kwargs):
+        if not calls:
+            self._process.wait(timeout=20)
+        calls.append(method)
+        return original(self, method, *args, **kwargs)
+
+    monkeypatch.setattr(StdioTransport, "send_request", send_after_the_exit)
+    client = _client_for(npx)
+    try:
+        assert client.connect(), client.last_error
+        assert _log(npx).count("start") == 2
+    finally:
+        client.disconnect()
+
+
+def test_a_first_npx_start_that_dies_before_the_write_is_started_once_more(
+    npx, monkeypatch
+):
+    monkeypatch.setenv("FAKE_BROKEN_EXIT_S", "1.0")
+    (npx.parent / "broken").write_text("")
+    original = StdioTransport._write
+    calls = []
+
+    def write_after_the_exit(self, proc, *args, **kwargs):
+        if not calls:
+            proc.wait(timeout=20)
+        calls.append(proc)
+        return original(self, proc, *args, **kwargs)
+
+    monkeypatch.setattr(StdioTransport, "_write", write_after_the_exit)
+    client = _client_for(npx)
     try:
         assert client.connect(), client.last_error
         assert _log(npx).count("start") == 2

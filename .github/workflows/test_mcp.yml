@@ -231,11 +231,9 @@ jobs:
     name: MCP Test Summary
     runs-on: ubuntu-latest
     needs: [test-mcp-windows, test-mcp-linux]
-    # Run always except when workflow or any dependency is cancelled
-    if: >-
-      ${{ always() && !cancelled() &&
-          needs.test-mcp-windows.result != 'cancelled' &&
-          needs.test-mcp-linux.result != 'cancelled' }}
+    # Skip only a cancelled run (its replacement reports). A lane cancelled or timed
+    # out inside a live run must fail here, not leave this check skipped.
+    if: ${{ !cancelled() }}
     steps:
       - name: Check test results
         run: |

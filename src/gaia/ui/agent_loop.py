@@ -25,6 +25,7 @@ Design notes:
 """
 
 import asyncio
+import functools
 import logging
 import os
 import sqlite3
@@ -38,7 +39,8 @@ from gaia.llm.hybrid import is_hybrid_model
 from gaia.ui import spending
 from gaia.ui.agent_threads import run_in_own_thread, wait_until_off_the_model
 from gaia.ui.run_manager import run_manager
-from gaia.ui.session_environment import apply_environment
+from gaia.ui.session_environment import apply_environment, held_internet_off
+from gaia.ui.session_environment import load as load_environment
 from gaia.ui.turn_queue import turn_queue
 
 logger = logging.getLogger(__name__)
@@ -115,8 +117,9 @@ class LoopDirective:
 class AgentLoop:
     """Background autonomous agent loop.
 
-    Instantiated once per server process.  ``start()`` is called during
-    FastAPI lifespan startup; ``stop()`` during shutdown.
+    Instantiated once per process.  ``start()`` is called during FastAPI
+    lifespan startup; ``stop()`` during shutdown, after which a new server in
+    the same process can start it again.
     """
 
     def __init__(self):
@@ -153,6 +156,9 @@ class AgentLoop:
 
         self._db = db
         self._app_state = app_state
+        # A queue belongs to the first event loop that waits on it, and each
+        # server run has its own.
+        self._trigger_queue = asyncio.Queue()
         self._stop_event = asyncio.Event()
         self._running_lock = asyncio.Lock()
         self._loop_task = asyncio.create_task(self._loop(), name="agent-loop")
@@ -568,6 +574,11 @@ class AgentLoop:
                     model_id = db.get_setting("custom_model") or session.get("model")
                     if not _may_spend(model_id):
                         return
+                    # The goal's chat sets what the agent may reach, as in process.
+                    rag_paths, lib_paths = _helpers._resolve_rag_paths(
+                        db, session.get("document_ids", [])
+                    )
+                    env = load_environment(db, session_id)
                     try:
                         answer = _helpers.relay_one_prompt(
                             sse_handler,
@@ -577,6 +588,16 @@ class AgentLoop:
                             memory=_helpers._memory_mode(session, db),
                             max_steps=None,
                             stats=result_holder["stats"],
+                            allowed_paths=_helpers._with_attachments(
+                                _helpers._compute_allowed_paths(rag_paths + lib_paths),
+                                _helpers._chat_upload_paths(db, session_id, []),
+                            ),
+                            folders=env["folders"],
+                            withheld=env["withheld"],
+                            internet_off=env["internet_off"],
+                            hold_internet_off=functools.partial(
+                                held_internet_off, db, session_id
+                            ),
                         )
                     finally:
                         result_holder["route"] = getattr(
@@ -641,6 +662,7 @@ class AgentLoop:
                         ui_session_id=session_id,
                         memory_incognito=_helpers._memory_off(session, db),
                         surface="agent_ui",
+                        step_list=True,
                     )
                     with _helpers.writing_tool_registry():
                         agent = fresh_agent = GaiaAgent(config)

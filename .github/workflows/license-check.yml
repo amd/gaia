@@ -56,7 +56,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          prune-cache: true
       - name: Install everything GAIA ships
         shell: bash
         # Every user-facing extra, the agents, and the flagship binary's script
@@ -92,6 +94,7 @@ jobs:
         run: |
           python util/check_licenses.py npm \
             src/gaia/apps/webui/package-lock.json \
+            src/gaia/apps/mobile/package-lock.json \
             hub/agents/gaia/npm/package-lock.json \
             --production-only src/vscode/gaia/package-lock.json
 

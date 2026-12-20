@@ -5,7 +5,7 @@
 **Date:** 2026-04-01
 **Scope:** Unified "second brain" memory system -- semantic recall, extraction, consolidation, temporal awareness
 **Files:** 3 new (`memory_store.py`, `memory.py`, `discovery.py`), 1 edit (`agent.py`)
-**Dependencies:** stdlib (`sqlite3`, `threading`, `json`, `re`, `uuid`), required (`faiss-cpu`, `numpy`)
+**Dependencies:** stdlib (`sqlite3`, `threading`, `json`, `re`, `uuid`), required (`numpy`)
 
 ---
 
@@ -142,7 +142,9 @@ CREATE TABLE knowledge (
     -- Vector embedding
     embedding   BLOB,                -- float32 vector (user.embeddinggemma-300m-GGUF, 768-dim). NULL = not yet embedded.
     -- Fact lineage (Zep-inspired)
-    superseded_by TEXT               -- ID of newer knowledge item that replaced this one. NULL = current/active.
+    superseded_by TEXT,              -- ID of newer knowledge item that replaced this one. NULL = current/active.
+    -- Fact group (v9)
+    fact_id     TEXT                 -- Shared by rows that state one fact; forgotten and flagged together. NULL = on its own.
 );
 
 CREATE INDEX idx_knowledge_due ON knowledge(due_at)
@@ -221,7 +223,7 @@ CREATE TABLE IF NOT EXISTS procedures (
     provenance      TEXT,                       -- JSON {source:'synthesized', from_sessions:[...]}
     version         TEXT NOT NULL DEFAULT '1.0.0',
     enabled         INTEGER NOT NULL DEFAULT 1, -- disable without delete (blocks recall)
-    embedding       BLOB,                       -- over when_to_use; its OWN FAISS index
+    embedding       BLOB,                       -- over when_to_use; its OWN vector index
     superseded_by   TEXT,                       -- set on supersede (higher success rate)
     created_at      TEXT NOT NULL,
     last_used_at    TEXT
@@ -404,7 +406,16 @@ The `meta` table records the embedder that produced the stored vectors (`MemoryS
 
 `store()` looks for an entry with >80% word overlap (Szymkiewicz-Simpson coefficient) in the same category + context + entity, then merges only a true duplicate: one fact's words, in order and ignoring filler like "the", "is" and "my", must start the other's. A restatement or a refinement ("... is Elena" -> "... is Elena Petrova") updates the existing entry, keeps the fuller wording and the max confidence, and updates `updated_at`. A swapped, inserted or reordered word ("mother" -> "mother-in-law", "18" -> "19", "is" -> "is not") is a different fact and gets its own entry, so dedup never overwrites one fact with another. Context scoping means "deploy process" in `work` won't collide with `personal`. The overlap ignores the same filler, so "I am allergic to mango" and "User is allergic to mango" are one fact. Entity scoping treats no tag, a bare label (`user`, `health`), a `user:` tag and a tag that names the user (`person:user`, `person:me`) as the user, one subject; any other `type:name` tag (`person:Sam`, `app:slack`, `project:x`) is its own subject and matches only itself. So `remember` saving a fact with a tag and extraction saving it without one leave one entry, and a sensitive entry stays sensitive.
 
-A sensitive fact has one row per context, and no copy of it is stored unflagged. A write that repeats a sensitive entry merges into it whatever its category; in another context it is stored sensitive. Saving a fact as sensitive takes over the unflagged copies in its context, keeping the fullest wording among them, and flags the copies in others. A rewording too loose to merge (it holds 75% of the sensitive entry's content words, such as "User has a mango allergy") keeps its own row and takes the flag; a one-word fact ("I have diabetes") flags only a short restatement, not every entry that mentions the word. Forgetting an entry also forgets its copies: the same words bar filler and bracketed asides, or, when either is sensitive, a looser rewording that does not negate it.
+A sensitive fact is one fact group, and no row of it is stored unflagged. Rows that state one fact share `knowledge.fact_id` (schema v9), so forgetting a row or changing its `sensitive` flag reaches the group without comparing wording again.
+
+**Identity is the fact's distinctive words, not its sentence shape.** Common verbs, time and frequency words, amounts and words for family are set aside; what is left (the drug, the condition, the figure) identifies the fact. A row is a copy of a sensitive fact only when it has the same distinctive words, exact figures and people, and no contradicting number. A row that says more ("Takes sertraline and lithium" next to "Takes sertraline"), says less, or shares only a figure ("Rent is 92,000 euros" next to "Salary is 92,000 euros") is hidden but never grouped or merged with it: a sensitive fact has no Undo, so forgetting one must never take another. "I take magnesium every morning" shares only the frame with "Takes 20mg of fluoxetine every morning" and is never touched. Entity tags and sources don't separate rows, since extraction tags the user's own facts `medication:fluoxetine`; only a `person:` tag naming someone else does.
+
+- **One check, at the write.** `store()`, `update()`, `seed_bulk()`, `replace_by_source()` and the v9 migration all end in `_settle_sensitive_locked`: a plain row that states a sensitive fact is flagged and joins its group, and a row saved or marked sensitive does the same to the rows that already state it. A row stating two facts is a copy of neither, so it joins no group. An edit, or a dedup merge into a fuller wording, that no longer states the fact leaves the group.
+- **Close is hidden, not grouped.** A row that denies the fact, involves a relative the fact doesn't, may be about something else ("a report on diabetes research" next to "I have diabetes"), talks about the word rather than stating the fact ("Fluoxetine is spelled with an x": spelling, pronunciation, a definition, research), says more or less than a sensitive row, or shares only its figure is flagged but kept out of the group: hidden from the prompt, listed and forgotten on its own. Hiding by mistake can be undone; forgetting by mistake cannot.
+- **The turn.** `remember` and `update_memory` record the sensitive rows they save or flag. The turn's extraction checks each proposed memory against those rows, and against any flagged since the turn was said: one that adds nothing is not stored, a copy is stored sensitive, and one that shares a distinctive word or figure with the row is stored sensitive on its own.
+- **Its own text.** A memory whose text carries a note that it is sensitive ("(private health info, marked sensitive)", "Confidential.", "(do not share)") is stored sensitive, whoever writes it. A memory that only uses the word ("sensitive teeth", "confidential computing", "do not share my screen") is not one: the note must be a clause of its own that says nothing else.
+
+Forgetting an entry forgets its group and its true copies, never a row that only contains the fact. The Memory page says how many rows went, and its Undo restores every one of them for a plain fact.
 
 ### Fact Conflict & Consolidation
 
@@ -454,7 +465,7 @@ RRF score = 0.6 / (60 + rank_vector) + 0.4 / (60 + rank_bm25)
 ### Search Steps
 
 1. Embed query via Lemonade (`user.embeddinggemma-300m-GGUF`, 768-dim)
-2. FAISS cosine search on normalized embeddings (IndexFlatIP): top-K x 4 candidates (oversample)
+2. Vector cosine search on normalized embeddings (exact inner product): top-K x 4 candidates (oversample)
 3. FTS5 BM25 search: top-K x 4 candidates (oversample)
 4. Deduplicate by ID, apply RRF weights
 5. Return the top-K results by fused score
@@ -514,14 +525,14 @@ Embedding is not optional. If the Lemonade embedding service is unavailable:
 
 This is a deliberate design choice. Silent degradation to keyword-only *search* produces inconsistent result quality, masks configuration problems, and makes performance benchmarking unreliable. The user should always know when the system is not fully operational -- which is why memory switches off loudly rather than running at half strength.
 
-**Storing is not embedding.** `store()` writes the row; embedding is a separate step (`store_embedding()` + the FAISS add). A row stored without one is not lost: `_backfill_embeddings()` picks it up at the next agent start. That separation is what lets `gaia memory bootstrap --chat-only` onboard a user on a machine that has no embedding backend at all.
+**Storing is not embedding.** `store()` writes the row; embedding is a separate step (`store_embedding()` + the vector-index add). A row stored without one is not lost: `_backfill_embeddings()` picks it up at the next agent start. That separation is what lets `gaia memory bootstrap --chat-only` onboard a user on a machine that has no embedding backend at all.
 
-### FAISS Index Lifecycle
+### Vector Index Lifecycle
 
 - Built on `init_memory()` from stored BLOBs
 - Incrementally updated: add on `store()`, remove on `delete()`, replace on `update()`
 - Background backfill on startup: embed up to 100 items missing embeddings per init
-- Full rebuild via `_rebuild_faiss_index()` (also available as dashboard action)
+- Full rebuild via `_rebuild_vector_index()` (also available as dashboard action)
 
 ### New MemoryStore Methods (Hybrid Search)
 
@@ -534,7 +545,7 @@ search_hybrid(query_embedding: np.ndarray, query_text: str,
     # time_from/time_to: ISO 8601 strings for temporal filtering
     # Filters on created_at (when the knowledge was first stored)
     # The LLM converts "last week" to concrete dates using current time from dynamic context
-_rebuild_faiss_index() -> None
+_rebuild_vector_index() -> None
 _get_items_without_embeddings(limit=100) -> List[Dict]
 ```
 
@@ -844,7 +855,7 @@ init_memory()
   1. Open/create DB, apply schema migrations
   2. Validate Lemonade embedding service connectivity  [HARD REQUIREMENT]
   3. Backfill embeddings for items missing them
-  4. Rebuild FAISS index from stored embeddings
+  4. Rebuild the vector index from stored embeddings
   5. apply_confidence_decay()                          [30-day decay]
   6. Generate session UUID
 
@@ -864,7 +875,7 @@ Memory is split into two parts to allow LLM inference engines to reuse their KV-
 
 ### Stable Prefix
 
-`get_memory_system_prompt()` -- collected via `Agent._get_mixin_prompts()` and, as a `VOLATILE_PROMPT_FRAGMENTS` entry, sent in `Agent.session_context` at the start of the session's first user message. Contains nothing time-sensitive (no timestamps, no due dates). Stays frozen for the entire session so KV-cache can be reused: rendered once after the first turn's upkeep, and re-rendered only on a context switch, a session reset, or a `forget`/`update_memory` of an item it shows. Memories stored mid-session reach the model through the dynamic suffix.
+`get_memory_system_prompt()` -- collected via `Agent._get_mixin_prompts()` and, as a `VOLATILE_PROMPT_FRAGMENTS` entry, sent in `Agent.session_context` at the start of the session's first user message. Contains nothing time-sensitive (no timestamps, no due dates). Stays frozen for the entire session so KV-cache can be reused: rendered once after the first turn's upkeep, and re-rendered only on a context switch, a session reset, or a `forget`/`update_memory` of an item it shows. Later sessions in the same process with the same memory context, project (lesson workspace), chat model and local date reuse the rendered text for up to an hour (`SHARED_STABLE_TTL_S`), as long as every memory in it is unchanged and any line a fresh render no longer has is the exact line of a memory only pushed out by the size cap, so a new chat keeps the cached prompt. Memories stored since reach the model through the dynamic suffix.
 
 ```python
 def get_memory_system_prompt(self) -> str:
@@ -1278,8 +1289,11 @@ Different areas of your life produce different knowledge. Without scoping, the s
 
 - `init_memory(context="work")` sets the active context at startup
 - `set_memory_context("personal")` switches mid-session
-- A default (`global`) session reads every context: `global` means "unscoped",
-  not "a context named global". An agent that set its own context reads that
+- A default (`global`) session reads every context except another
+  workspace's (`workspace:<root>`): `global` means "unscoped", not "a context
+  named global". Inside a project, facts, notes, skills and errors the
+  extractor picks up are filed under that project's `workspace:<root>`
+  unless it tags them `"scope": "user"`. An agent that set its own context reads that
   context plus `global`.
 - `remember()` always files under the active context; the model cannot pass a label
 - `recall()` searches across all contexts by default, filterable with `context=`
@@ -1294,13 +1308,13 @@ Some knowledge is private -- email addresses, API tokens, health information, fi
 | Where | sensitive=0 (default) | sensitive=1 |
 |---|---|---|
 | Session context (start of the first user message) | Included | Never included |
-| `recall()` results | Returned | Returned for any filtered call; a bare `recall()` skips them |
+| `recall()` results | Returned | Returned only when the user's own message this turn asks for them |
 | Tool history `args` | Full args logged | Args redacted to keys only |
 | Dashboard | Normal display | Badge, content blurred until clicked |
 
-The LLM can still access sensitive data via `recall()` -- it just won't be broadcast in the session context at the start of the first user message, where it could leak into logs or debugging output.
+The LLM reaches sensitive data through `recall()` only when the user's own message this turn asks for it: it names sensitive, private, secret, password or PIN, asks to forget or delete something, or asks directly for their own fact in a search ("what's my ...", "when's my ...", "do you remember my ..."), which returns the sensitive rows that search matches while listings and the past-conversation sensitive filter still withhold under that tier alone. A filter alone no longer brings sensitive rows back, so text read from a file or page can't have the model read them out. Every call that holds rows back, listing or searching, says how many matching rows it held back (`sensitive_withheld`), counted without returning their content. Allergies and dietary restrictions save as ordinary facts unless the user asked to keep them private, so they reach the stable prompt and later food suggestions. `search_past_conversations` holds back, the same way, past turns that repeat a current sensitive memory.
 
-The one exception is a **filterless** `recall()`. That is the browse an unprompted greeting makes, and on a cloud-backed session everything it returns is sent to the provider, so it holds sensitive rows back. Any filter -- a `query`, a `category`, an `entity`, a time bound -- returns them as before (#3673).
+The flag belongs to the fact, not the row: setting or clearing it on one row does the same to every row of its fact group (see [Dedup](#dedup)), except that a row whose text carries a note that it is sensitive stays flagged ("sensitive skin" is not such a note, so clearing it sticks), and `remember` reads any `sensitive` value other than a plain no as yes. The Memory page offers no Undo after forgetting a sensitive fact: only its word stems are kept, so it could come back only from the browser's copy, as a new row.
 
 ---
 
@@ -1901,7 +1915,7 @@ async def consolidate_sessions() -> Dict:
 
 @router.post("/api/memory/rebuild-embeddings")
 async def rebuild_embeddings() -> Dict:
-    """Rebuild FAISS index and backfill missing embeddings."""
+    """Rebuild the vector index and backfill missing embeddings."""
 
 @router.post("/api/memory/rebuild-fts")
 async def rebuild_fts() -> Dict:
@@ -2091,7 +2105,7 @@ class MemoryStore:
                       category=None, context=None, entity=None,
                       include_sensitive=False, top_k=5,
                       time_from: str = None, time_to: str = None) -> List[Dict]
-    def _rebuild_faiss_index(self) -> None
+    def _rebuild_vector_index(self) -> None
     def _get_items_without_embeddings(self, limit=100) -> List[Dict]
 
     # --- Consolidation ---
@@ -2135,7 +2149,7 @@ class MemoryStore:
 ### Key Behaviors
 
 - **Deduplication:** `store()` merges only a restatement or a refinement of an entry in the same category + context + subject (see [Dedup](#dedup)), keeping the fuller wording and max confidence and updating `updated_at`. A changed value is a new entry that consolidation retires via `superseded_by`; it never overwrites the old one.
-- **Hybrid search:** Vector (FAISS cosine) + BM25 (FTS5) fused via RRF. Both components always run — no degradation to keyword-only. Active items only (`superseded_by IS NULL`). FTS5 uses AND semantics with OR expansion on zero results. Query sanitized; input capped at 500 chars.
+- **Hybrid search:** Vector (exact cosine) + BM25 (FTS5) fused via RRF. Both components always run — no degradation to keyword-only. Active items only (`superseded_by IS NULL`). FTS5 uses AND semantics with OR expansion on zero results. Query sanitized; input capped at 500 chars.
 - **Confidence:** 0.0-1.0 scale. +0.02 on recall with use_count increment (atomic SQL-side arithmetic), decays x0.9 for items unused >30 days. Clamped to [0.0, 1.0] on storage.
 - **Thread safety:** All DB operations protected by `threading.Lock`.
 - **Timestamps:** All timestamps use `datetime.now().astimezone().isoformat()` -- local time with UTC offset.
@@ -2161,7 +2175,7 @@ class MemoryMixin:
 
     def init_memory(self, db_path: Path = None, context: str = "global") -> None
         """Initialize memory store with an active context scope.
-        Validates Lemonade connectivity, backfills embeddings, rebuilds FAISS index, runs confidence decay. Reconciliation, bounded consolidation, skill synthesis, and pruning are deferred to the first query (in that order); synthesis is started on a background thread rather than run inline, so no distillation call precedes the first answer."""
+        Validates Lemonade connectivity, backfills embeddings, rebuilds the vector index, runs confidence decay. Reconciliation, bounded consolidation, skill synthesis, and pruning are deferred to the first query (in that order); synthesis is started on a background thread rather than run inline, so no distillation call precedes the first answer."""
     @property
     def memory_store(self) -> MemoryStore
     @property
@@ -2438,7 +2452,7 @@ The memory architecture is designed to support the full AI PC assistant vision. 
 | **Contact Management** | People as entities with accumulated facts. `recall(entity="person:X")` returns full profile. | `entity` pattern |
 | **Knowledge Graph** | `entity` tags are today's primitive. Full KG with typed relations (`person:X ->works_on-> project:Y`) is a future layer that adds a `relations` table. | `entity` -> future `relations` table |
 | **Learning Loop** | Tool history and knowledge confidence data can feed model fine-tuning or GRPO reinforcement once a training pipeline exists. | `tool_history`, `confidence` |
-| **ColBERT / Late-Interaction Retrieval** | If personal-scale knowledge grows beyond single-vector retrieval quality, the embedding BLOB column and FAISS index can be swapped for a ColBERT index. | `embedding` column |
+| **ColBERT / Late-Interaction Retrieval** | If personal-scale knowledge grows beyond single-vector retrieval quality, the embedding BLOB column and vector index can be swapped for a ColBERT index. | `embedding` column |
 | **Cloud Sync** | `memory.db` can be synced via file-level replication (e.g., Syncthing, OneDrive). True multi-device merge requires conflict resolution on the knowledge table. | All tables |
 | **Encrypted at rest** | AES-256-GCM encryption of `memory.db`. Required for multi-user accounts and enterprise. Zero schema changes — encryption is at the SQLite level (SQLCipher or custom VFS). | All tables |
 | **Multi-modal memory** | Images, screenshots, diagrams, voice memos stored as knowledge items. Multi-modal embeddings (CLIP/SigLIP) for cross-modal search ("find the whiteboard photo about the architecture"). | `embedding` (multi-modal), `metadata` (file refs) |

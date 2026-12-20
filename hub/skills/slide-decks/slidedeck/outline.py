@@ -2008,12 +2008,3 @@ def normalize_outline(outline: Any, base_dir: Optional[Path] = None) -> Dict[str
         "warnings": warnings,
         "slides": slides,
     }
-
-
-def expected_chart_slides(
-    normalized: Dict[str, Any],
-) -> List[Tuple[int, Dict[str, Any]]]:
-    """``(outline index, chart spec)`` for every chart slide, for round-trip checks."""
-    return [
-        (s["index"], s["chart"]) for s in normalized["slides"] if s["type"] == "chart"
-    ]

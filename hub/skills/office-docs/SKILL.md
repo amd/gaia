@@ -61,7 +61,8 @@ is right.
   `office-docs/verify_workbook(file_path=...)`, fix every error it names,
   rebuild and call it again until `ok` is true. Report numbers from its
   `computed_values`. When it returns `next` instead (LibreOffice is not
-  installed, so nothing was recalculated), compute the same figures with
+  installed, or the workbook reads data from outside itself, so nothing was
+  recalculated), compute the same figures with
   pandas in `run_python`, report those, and say the workbook's formulas were
   not recalculated. Word or PowerPoint file: call
   `office-docs/verify_document(file_path=...)`; an error means the file is

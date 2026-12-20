@@ -22,7 +22,7 @@ from gaia.llm.lemonade_client import (
 
 BASE = "http://localhost:13305/api/v1"
 CATALOG = [
-    {"id": "Qwen3.6-35B-A3B-GGUF", "recipe": "llamacpp", "downloaded": True},
+    {"id": "Qwen4-35B-A3B-GGUF", "recipe": "llamacpp", "downloaded": True},
     {"id": "gemma4-it-e2b-FLM", "recipe": "flm", "downloaded": True},
 ]
 
@@ -43,7 +43,7 @@ def _sent_load(client, model, **kwargs):
 
 
 def test_a_llamacpp_chat_load_names_its_slot_count(client):
-    sent = _sent_load(client, "Qwen3.6-35B-A3B-GGUF", ctx_size=262144)
+    sent = _sent_load(client, "Qwen4-35B-A3B-GGUF", ctx_size=262144)
     assert sent["llamacpp_args"] == CHAT_LLAMACPP_ARGS
     assert "--parallel 3" in sent["llamacpp_args"]
     assert sent["ctx_size"] == 262144
@@ -53,9 +53,9 @@ def test_a_llamacpp_chat_load_names_its_slot_count(client):
     "model, kwargs",
     [
         # The caller's own flags win: the embedders tune their batch sizes.
-        ("Qwen3.6-35B-A3B-GGUF", {"ctx_size": 8192, "llamacpp_args": "-ub 2048"}),
+        ("Qwen4-35B-A3B-GGUF", {"ctx_size": 8192, "llamacpp_args": "-ub 2048"}),
         # Not a chat load: no context size was asked for.
-        ("Qwen3.6-35B-A3B-GGUF", {}),
+        ("Qwen4-35B-A3B-GGUF", {}),
         # Not llama.cpp.
         ("gemma4-it-e2b-FLM", {"ctx_size": 32768}),
     ],
@@ -71,7 +71,7 @@ def test_an_unreadable_catalog_loads_without_the_chat_flags(client, caplog):
         with patch.object(
             client, "_post_load_with_transient_retry", return_value={}
         ) as post:
-            client.load_model("Qwen3.6-35B-A3B-GGUF", ctx_size=65536, prompt=False)
+            client.load_model("Qwen4-35B-A3B-GGUF", ctx_size=65536, prompt=False)
     assert "llamacpp_args" not in post.call_args.args[1]
     assert "Could not read the model catalog" in caplog.text
 
@@ -79,4 +79,4 @@ def test_an_unreadable_catalog_loads_without_the_chat_flags(client, caplog):
 def test_an_auth_failure_on_the_catalog_still_fails_the_load(client):
     with patch.object(client, "_model_recipe", side_effect=LemonadeAuthError("401")):
         with pytest.raises(LemonadeAuthError):
-            client.load_model("Qwen3.6-35B-A3B-GGUF", ctx_size=65536, prompt=False)
+            client.load_model("Qwen4-35B-A3B-GGUF", ctx_size=65536, prompt=False)

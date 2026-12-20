@@ -41,6 +41,13 @@ RISK_NOTE_ARG = "_risk_note"
 #: pre-approves tools still asks about it, and never shows the marker itself.
 NEEDS_PERSON_ARG = "_needs_person"
 
+#: Prompt argument carrying what a re-run card says (#9855): the call that was
+#: declined and the one now stopped. Display only. The console lifts it onto
+#: the permission request and never shows it as an argument of the call. Like a
+#: risk note, the call is approved once or not at all, so no "always" is
+#: offered and none can cover it.
+RERUN_QUESTION_ARG = "_rerun_question"
+
 #: Display-only prompt argument carrying the literal text a person is approving,
 #: such as a whole email. Every front-end shows it in full, never shortened.
 EXACT_TEXT_ARG = "_exact_text"
@@ -414,6 +421,21 @@ CODE_RISK_NOTE = (
 )
 
 
+#: The line a prompt shows for a tool gated for what it reads or where it goes,
+#: not for what it changes on disk.
+TOOL_NOTES = {
+    "take_screenshot": "Captures everything on your screens, on every monitor.",
+    "read_clipboard": "Reads whatever you last copied, such as a password.",
+    "write_clipboard": "Replaces what you paste next.",
+    "list_windows": "Reads the titles of your open windows and running programs.",
+    "open_url": "Opens the page in your own browser, signed in as you.",
+    "search_documentation": (
+        "Downloads and runs a documentation tool, and sends your query to "
+        "context7.com."
+    ),
+}
+
+
 def plain_risk_note(risk: Optional[str]) -> str:
     """One plain sentence for *risk* on a command prompt, or "" when none is due."""
     return _PLAIN_NOTES.get(risk or "", "")
@@ -426,9 +448,11 @@ __all__ = [
     "EXACT_TEXT_ARG",
     "NEEDS_PERSON_ARG",
     "READ",
+    "RERUN_QUESTION_ARG",
     "RISK_NOTE_ARG",
     "SCRIPT_ARG",
     "SHELL_TOOLS",
+    "TOOL_NOTES",
     "WRITE",
     "call_risk",
     "plain_risk_note",

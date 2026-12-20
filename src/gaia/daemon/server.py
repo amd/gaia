@@ -251,7 +251,7 @@ def _build_deregister(
         # finishing a model call, and pulling the server out from under it
         # would turn a clean shutdown into a wave of connection errors in the
         # logs. The supervisor reaps only a system server THIS daemon started;
-        # GAIA's own embedded server is stopped whoever started it.
+        # GAIA's own embedded server is stopped unless another live daemon owns it.
         lemonade.shutdown()
         install_supervisor(None)
         try:
@@ -284,6 +284,15 @@ def run(host: str = HOST) -> None:
     from gaia.logger import configure
 
     configure()
+    from gaia.daemon.singleton import hold_daemon_home
+
+    # First, before anything is touched: a second daemon for this GAIA home
+    # would take over the first one's Lemonade Server and stop it on exit.
+    try:
+        home_lock = hold_daemon_home()
+    except DaemonStartError as e:
+        logger.error("daemon: %s", e)
+        raise
     import uvicorn
 
     from gaia.login_path import apply_login_path
@@ -295,20 +304,36 @@ def run(host: str = HOST) -> None:
     from gaia.daemon.custody.auth import CustodyAuth
     from gaia.daemon.custody.store import CustodyStore
     from gaia.daemon.lifetime import (
+        APPS_CLOSED_GRACE_SECONDS,
         DaemonIdle,
         LifetimeWatch,
         app_path_from_env,
         exit_with_pid_from_env,
         idle_exit_seconds_from_env,
+        serving_daemon,
     )
     from gaia.daemon.migrate import run_migrations
-    from gaia.daemon.paths import custody_db_path, scheduler_db_path
+    from gaia.daemon.paths import custody_db_path, host_dir, scheduler_db_path
     from gaia.daemon.retired_agents import clean_up_retired_agents
     from gaia.daemon.sidecars.spec import builtin_specs
 
     exit_with_pid = exit_with_pid_from_env()
     app_path = app_path_from_env()
     idle_limit = idle_exit_seconds_from_env()
+
+    pid = os.getpid()
+    # One daemon per home: a second would run the same agents and jobs, and
+    # once it overwrote instance.json nothing could reach or stop the first.
+    other = serving_daemon(pid)
+    if other is not None:
+        logger.warning(
+            "daemon: another daemon (pid %s, port %s) already serves %s; exiting",
+            other.pid,
+            other.port,
+            host_dir(),
+        )
+        home_lock.release()
+        return
 
     # One-time versioned state migration (§0.10 step 0). Runs before the port is
     # bound so a corrupt/unknown-newer custody schema refuses loudly (MigrationError
@@ -321,7 +346,6 @@ def run(host: str = HOST) -> None:
 
     port = _find_free_port(host)
     token = secrets.token_urlsafe(32)
-    pid = os.getpid()
     started_at = time.time()
 
     from gaia.daemon.forward import ConnectionForwarder
@@ -372,9 +396,12 @@ def run(host: str = HOST) -> None:
 
     # GAIA's own private, self-contained Lemonade instance (#3121), which the
     # daemon starts at boot and stops at shutdown.
-    from gaia.daemon.lemonade import EmbeddedLemonadeOwner
+    from gaia.daemon.lemonade import EmbeddedLemonadeOwner, restore_cloud_keys
+    from gaia.utils.end_with_me import end_with_me
 
-    lemonade_owner = EmbeddedLemonadeOwner(owner_pid=pid)
+    lemonade_owner = EmbeddedLemonadeOwner(
+        owner_pid=pid, restore_keys=restore_cloud_keys, tie=end_with_me
+    )
 
     # The front ends using it: unload its models when the last app closes, and
     # stop it after the configured idle time with nobody connected.
@@ -382,12 +409,16 @@ def run(host: str = HOST) -> None:
     from gaia.daemon.relay import RelayTurns
 
     relay_turns = RelayTurns()
+
     # An idle sidecar does not hold the models; a turn relayed to one does.
+    def _relaying() -> bool:
+        return relay_turns.count > 0
+
     lemonade_clients = LemonadeClients(
         lemonade_owner,
-        busy=lambda: relay_turns.count > 0,
+        busy=_relaying,
         agent_pids=registry.process_ids,
-        stop_agents=registry.stop_idle,
+        stop_agents=lambda: registry.stop_idle(busy=_relaying),
     )
 
     # The machine's model server. The daemon owns the process: front-ends ask
@@ -411,22 +442,50 @@ def run(host: str = HOST) -> None:
         return math.inf if ago is None else ago
 
     idle = DaemonIdle(
-        clients_idle=lambda: lemonade_clients.snapshot()["idle_seconds"],
+        clients_idle=lambda: lemonade_clients.unused_seconds(idle_limit),
         slots_idle=_slots_idle,
         jobs_pending=lambda: bool(clock.job_counts()["pending"]),
         limit=idle_limit,
     )
 
+    def _work_without_apps() -> bool:
+        """Work this daemon does with no app open: jobs, automations, Discord."""
+        if clock.job_counts()["pending"]:
+            return True
+        from gaia.automations import store as automations
+        from gaia.messaging.discord import state as discord
+
+        # The daemon's clock runs automations, and the Discord bridge relays
+        # chats to its agents, while no app is open.
+        return discord.is_running() or any(
+            not item.paused for item in automations.snapshot()
+        )
+
+    idle_after_apps = DaemonIdle(
+        clients_idle=lambda: lemonade_clients.unused_seconds(APPS_CLOSED_GRACE_SECONDS),
+        slots_idle=_slots_idle,
+        jobs_pending=_work_without_apps,
+        limit=APPS_CLOSED_GRACE_SECONDS,
+    )
+
+    def _apps_closed() -> Optional[float]:
+        if not lemonade_clients.snapshot()["app_seen"]:
+            return None
+        return idle_after_apps()
+
     # Exit once nothing can find this daemon (its home or instance.json is
-    # gone), the GAIA_DAEMON_EXIT_WITH_PID process has exited, the app that
-    # started it was deleted, or, outside the default home, nothing has used it
-    # for the idle limit.
+    # gone, or records another daemon), the GAIA_DAEMON_EXIT_WITH_PID process
+    # has exited, the app that started it was deleted, the last GAIA app it
+    # served closed and nothing else uses it, or, outside the default home,
+    # nothing has used it for the idle limit.
     lifetime = LifetimeWatch(
         _exit_on_own,
         exit_with_pid=exit_with_pid,
         idle=idle,
         idle_limit=idle_limit,
         app_path=app_path,
+        own_pid=pid,
+        apps_closed=_apps_closed,
     )
 
     _register = _build_register(
@@ -486,7 +545,10 @@ def run(host: str = HOST) -> None:
     app.state.server = server
 
     logger.info("daemon: starting on http://%s:%s (pid=%s)", host, port, pid)
-    server.run()
+    try:
+        server.run()
+    finally:
+        home_lock.release()
 
 
 if __name__ == "__main__":  # pragma: no cover - exercised via `python -m gaia.daemon`

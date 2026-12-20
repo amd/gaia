@@ -129,7 +129,7 @@ def test_a_pull_outlasts_the_servers_silent_hash_check(client):
     response = MagicMock(status_code=200)
     response.iter_lines.return_value = [b"event: complete", b'data: {"percent": 100}']
     with patch("gaia.llm.lemonade_client.requests.post", return_value=response) as post:
-        list(client.pull_model_stream("Qwen3.6-35B-A3B-GGUF"))
+        list(client.pull_model_stream("Qwen4-35B-A3B-GGUF"))
     _connect, idle = post.call_args.kwargs["timeout"]
     assert idle >= 15 * 60
 

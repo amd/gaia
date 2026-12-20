@@ -119,7 +119,7 @@ class _Recall(MemoryMixin):
     def _embed_text(self, text):
         return np.ones(_DIM, dtype=np.float32)
 
-    def _faiss_search(self, query_vec, top_k):
+    def _vector_search(self, query_vec, top_k):
         return [(kid, 0.9) for kid in self._ids[:top_k]]
 
 

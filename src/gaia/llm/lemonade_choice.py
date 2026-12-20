@@ -31,9 +31,10 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
+from gaia.credential_shapes import redact_url_userinfo
 from gaia.logger import get_logger
 
 log = get_logger(__name__)
@@ -69,7 +70,7 @@ def unreachable_server_message(url: str) -> str:
         else SWITCH_BACK_HINT
     )
     return (
-        f"Lemonade Server at {url} not reachable. "
+        f"Lemonade Server at {redact_url_userinfo(url)} not reachable. "
         f"Start Lemonade on that host, or {switch_back}."
     )
 
@@ -340,7 +341,7 @@ class ProbeResult:
 
     def to_dict(self) -> dict:
         return {
-            "url": self.url,
+            "url": redact_url_userinfo(self.url),
             "status": self.status,
             "version": self.version,
             "minimum": self.minimum,
@@ -354,20 +355,20 @@ class ProbeResult:
         own is a next step. Before a switch GAIA still runs its own, so it isn't.
         """
         if self.status == OK:
-            return f"Lemonade Server v{self.version} is running at {self.url}."
+            return f"Lemonade Server v{self.version} is running at {redact_url_userinfo(self.url)}."
         if self.status == NEEDS_KEY:
             return (
-                f"The Lemonade Server at {self.url} needs an API key. Enter the "
+                f"The Lemonade Server at {redact_url_userinfo(self.url)} needs an API key. Enter the "
                 "key it was started with (its LEMONADE_API_KEY)."
             )
         if self.status == BAD_KEY:
             return (
-                f"The Lemonade Server at {self.url} rejected the API key. Check "
+                f"The Lemonade Server at {redact_url_userinfo(self.url)} rejected the API key. Check "
                 "the key it was started with (its LEMONADE_API_KEY)."
             )
         if self.status == TOO_OLD:
             return (
-                f"The Lemonade Server at {self.url} is v{self.version}; GAIA needs "
+                f"The Lemonade Server at {redact_url_userinfo(self.url)} is v{self.version}; GAIA needs "
                 f"v{self.minimum} or newer. Upgrade it from "
                 "https://lemonade-server.ai"
                 + (", or " + SWITCH_BACK_HINT if in_use else "")
@@ -375,12 +376,12 @@ class ProbeResult:
             )
         if self.status == NOT_LEMONADE:
             return (
-                f"Something answers at {self.url}, but it is not a Lemonade "
+                f"Something answers at {redact_url_userinfo(self.url)}, but it is not a Lemonade "
                 f"Server ({self.detail}). Check the address and port."
             )
         next_step = SWITCH_BACK_HINT if in_use else "check the address and port"
         return (
-            f"No Lemonade Server is answering at {self.url}: {self.detail}. "
+            f"No Lemonade Server is answering at {redact_url_userinfo(self.url)}: {self.detail}. "
             f"Start it, or {next_step}."
         )
 
@@ -415,7 +416,9 @@ def probe(
             f"{base}/health", headers=headers, timeout=timeout, allow_redirects=False
         )
     except requests.exceptions.RequestException as e:
-        log.debug("Lemonade probe of %s/health failed: %r", base, e)
+        log.debug(
+            "Lemonade probe of %s/health failed: %r", redact_url_userinfo(base), e
+        )
         return ProbeResult(
             base,
             UNREACHABLE,
@@ -566,11 +569,12 @@ def use_external(url: str, api_key: Optional[str] = None) -> ProbeResult:
     result = probe(base, key)
     if not result.usable:
         raise LemonadeChoiceError(result.message(), result.status)
+    cfg = GaiaConfig.load()
     if key:
         _store_key(key)
-    else:
+    elif cfg.lemonade_api_key_stored:
+        # Only touch the keyring when a key is saved: a locked one can block forever.
         _forget_key()
-    cfg = GaiaConfig.load()
     cfg.lemonade_mode = MODE_EXTERNAL
     cfg.lemonade_base_url = base
     cfg.lemonade_api_key_stored = bool(key)
@@ -702,7 +706,7 @@ def users_server_route(url: str) -> Optional[Tuple[str, str]]:
 def users_server_unchanged_message(saved_url: str, action: str) -> str:
     """The refusal: GAIA won't change the user's server, and what to do."""
     return (
-        f"GAIA is set to use your Lemonade Server at {saved_url}, and it does not "
+        f"GAIA is set to use your Lemonade Server at {redact_url_userinfo(saved_url)}, and it does not "
         f"change that server's setup, so it did not {action}. Do it on your server "
         f"yourself, or {SWITCH_BACK_HINT}."
     )
@@ -737,6 +741,8 @@ def setup_change_refusal(
         return None
     saved, route = match
     route = route.split("?", 1)[0]
+    if _allowed_provider_change(route, method, payload, _consented(saved)):
+        return None
     if route.startswith("cloud/auth"):
         return users_server_unchanged_message(saved, _SETUP_ROUTES["cloud/auth"])
     if route in _SETUP_ROUTES:
@@ -746,6 +752,89 @@ def setup_change_refusal(
     if route == "load" and isinstance(payload, dict) and payload.get("save_options"):
         return users_server_unchanged_message(saved, "save model load options")
     return None
+
+
+def _allowed_provider_change(
+    route: str, method: str, payload: Optional[dict], allowed: List[str]
+) -> bool:
+    """A cloud provider registration or key the user let GAIA manage on their server."""
+    if not allowed:
+        return False
+    if method.upper() == "DELETE" and route.startswith("cloud/auth/"):
+        return route[len("cloud/auth/") :] in allowed
+    if not isinstance(payload, dict) or payload.get("provider") not in allowed:
+        return False
+    if route == "cloud/auth":
+        return True
+    return route in ("install", "uninstall") and payload.get("backend") == "cloud"
+
+
+def users_server_key(url: str) -> Optional[str]:
+    """The address a yes is saved under: ``scheme://host:port``, loopback spellings as one."""
+    identity = _server_identity(url or "")
+    if identity is None:
+        return None
+    scheme, host, port, _path = identity
+    return f"{scheme}://{host}:{port}"
+
+
+def _saved_server_key() -> str:
+    """The saved own server's key; raises when GAIA isn't set to use one."""
+    saved = external_lemonade_url()
+    key = users_server_key(saved or "")
+    if key is None:
+        raise LemonadeChoiceError(
+            "GAIA is not set to use your own Lemonade Server, so there is no "
+            "server to save a yes for. Choose yours under Settings > Agent & "
+            "model, or run `gaia lemonade connect <address>`."
+        )
+    return key
+
+
+def _consented(saved_url: Optional[str] = None) -> List[str]:
+    """Providers the user let GAIA set up on their saved server; none for any other."""
+    if saved_url is None:
+        if not external_mode_active():
+            return []
+        saved_url = external_lemonade_url() or ""
+    key = users_server_key(saved_url)
+    return list(_config().users_server_providers.get(key, [])) if key else []
+
+
+def provider_allowed_on_users_server(provider: str) -> bool:
+    """True once the user let GAIA set *provider* up on the own server saved now."""
+    return provider in _consented()
+
+
+def allow_provider_on_users_server(provider: str) -> None:
+    """Remember the user's yes: GAIA may register *provider* on this server only."""
+    from gaia.config import GaiaConfig
+
+    key = _saved_server_key()
+
+    def add(config) -> None:
+        ids = config.users_server_providers.get(key, [])
+        if provider not in ids:
+            config.users_server_providers = {
+                **config.users_server_providers,
+                key: [*ids, provider],
+            }
+
+    GaiaConfig.update(add)
+
+
+def forget_provider_on_users_server(provider: str) -> None:
+    """Take back the user's yes for *provider* on the saved server."""
+    from gaia.config import GaiaConfig
+
+    key = _saved_server_key()
+
+    def drop(config) -> None:
+        ids = [p for p in config.users_server_providers.get(key, []) if p != provider]
+        rest = {k: v for k, v in config.users_server_providers.items() if k != key}
+        config.users_server_providers = {**rest, key: ids} if ids else rest
+
+    GaiaConfig.update(drop)
 
 
 def is_users_server(url: str) -> bool:
@@ -758,7 +847,7 @@ def external_down_message(url: str) -> str:
     from gaia.llm.lemonade_launcher import describe_start_hint
 
     return (
-        f"Your Lemonade Server at {url} is not answering, and GAIA does not "
+        f"Your Lemonade Server at {redact_url_userinfo(url)} is not answering, and GAIA does not "
         "start it or its own while set to use yours. Start it "
         f"({describe_start_hint().instruction}), or {SWITCH_BACK_HINT}."
     )

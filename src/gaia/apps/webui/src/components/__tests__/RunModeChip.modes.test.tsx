@@ -1,7 +1,7 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Switching between Local and Cloud from the composer, and what stands in the way. */
+/** Switching between Local, AMD LLM Gateway and Cloud from the composer, and what stands in the way. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -67,10 +67,10 @@ describe('RunModeChip modes', () => {
         render(<RunModeChip />);
         const dialog = await openMenu();
         expect(within(dialog).getAllByRole('option')).toHaveLength(2);
-        expect(mode(dialog, /^Local/)).toHaveTextContent('Everything runs on this PC.');
+        expect(mode(dialog, /^Local/)).toHaveTextContent('On this PC');
         expect(mode(dialog, /^Local/)).toHaveTextContent(GEMMA);
         expect(mode(dialog, /^Local/)).toHaveAttribute('aria-selected', 'true');
-        expect(mode(dialog, /^Cloud/)).toHaveTextContent('Chat runs in the cloud. Everything else stays on this PC.');
+        expect(mode(dialog, /^Cloud/)).toHaveTextContent('Third-party providers');
         expect(mode(dialog, /^Cloud/)).toHaveTextContent('kimi-k2');
     });
 
@@ -131,7 +131,7 @@ describe('RunModeChip modes', () => {
         serve([model(GEMMA)], [], { ...FIREWORKS, models_discovered: false });
         render(<RunModeChip />);
         const dialog = await openMenu();
-        expect(mode(dialog, /^Cloud/)).toHaveTextContent('Needs a Fireworks AI key');
+        expect(mode(dialog, /^Cloud/)).toHaveTextContent('Not connected');
 
         fireEvent.click(mode(dialog, /^Cloud/));
         expect(mockedApi.selectModel).not.toHaveBeenCalled();
@@ -229,5 +229,101 @@ describe('RunModeChip modes', () => {
         await waitFor(() => expect(within(dialog).getAllByRole('alert').some((a) => /has no working key/.test(a.textContent ?? ''))).toBe(true));
         expect(screen.getByRole('button', { name: 'Local' })).toBeInTheDocument();
         expect(useModelStore.getState().active).toEqual(LOCAL_ACTIVE);
+    });
+
+    describe('AMD LLM Gateway', () => {
+        const GW = 'amd.DeepSeek-V4.1-Flash';
+        const GW_OTHER = 'amd.Gemma-4-31B';
+        const GLM = 'fireworks.glm-5p3-flash';
+        const GATEWAY: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: true,
+            privacy_notice: 'Sent to the gateway.', network: { reachable: true, detail: null },
+        };
+        const GATEWAY_ACTIVE: ActiveModel = {
+            provider: 'amd', model: GW_OTHER, label: 'Gemma', remote: true, is_default: false, provider_name: 'AMD LLM Gateway',
+        };
+
+        function serveAll(gateway: ProviderInfo = GATEWAY) {
+            mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, FIREWORKS, gateway], active: LOCAL_ACTIVE, lemonade_error: null });
+            mockedApi.listProviderModels.mockImplementation(async (id) => ({
+                provider: id,
+                models: id === 'local' ? [model(GEMMA)]
+                    : id === 'amd' ? [model(GW, { rank: 1 }), model(GW_OTHER, { rank: 2 })]
+                    : [model(KIMI, { rank: 1 }), model(GLM, { rank: 2 })],
+            }));
+        }
+
+        it('is its own entry between Local and Cloud, with only its own models', async () => {
+            serveAll();
+            render(<RunModeChip />);
+            const dialog = await openMenu();
+            const names = within(dialog).getAllByRole('option').map((o) => (o.textContent ?? '').trim());
+            expect(names).toHaveLength(3);
+            expect(names[0]).toMatch(/^Local/);
+            expect(names[1]).toMatch(/^AMD LLM Gateway/);
+            expect(names[2]).toMatch(/^Cloud/);
+            expect(mode(dialog, /^AMD LLM Gateway/)).toHaveTextContent("AMD's network");
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Show AMD LLM Gateway models' }));
+            fireEvent.click(within(dialog).getByRole('button', { name: 'Show Cloud models' }));
+            const [gateway] = within(dialog).getAllByRole('group', { name: 'AMD LLM Gateway' });
+            expect(within(gateway).getByRole('option', { name: /^DeepSeek|^amd\.DeepSeek/ })).toBeInTheDocument();
+            const cloud = within(dialog).getByRole('group', { name: 'Cloud' });
+            expect(cloud).not.toHaveTextContent('AMD LLM Gateway');
+            expect(cloud).not.toHaveTextContent(/DeepSeek-V4\.1|Gemma-4-31B/);
+        });
+
+        it('is left out when this network cannot reach it', async () => {
+            serveAll({ ...GATEWAY, models_discovered: false, network: { reachable: false, detail: 'no route' } });
+            render(<RunModeChip />);
+            const dialog = await openMenu();
+            expect(within(dialog).queryByRole('option', { name: /^AMD LLM Gateway/ })).not.toBeInTheDocument();
+            expect(within(dialog).getAllByRole('option')).toHaveLength(2);
+        });
+
+        it('stays listed while it is the one in use, even off AMD’s network', async () => {
+            serveAll({ ...GATEWAY, models_discovered: false, network: { reachable: false, detail: 'no route' } });
+            useModelStore.setState({ active: GATEWAY_ACTIVE });
+            mockedApi.getRunModes.mockResolvedValue(runModesView('gateway', { local: GEMMA, gateway: GW_OTHER, cloud: KIMI }));
+            render(<RunModeChip />);
+            fireEvent.click(screen.getByRole('button', { name: /^AMD LLM Gateway/ }));
+            const dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
+            const own = await within(dialog).findByRole('option', { name: /^AMD LLM Gateway/ });
+            expect(own).toHaveAttribute('aria-selected', 'true');
+        });
+
+        it('names the chip by who answers: the gateway, or Cloud for a third party', async () => {
+            serveAll();
+            useModelStore.setState({ active: GATEWAY_ACTIVE });
+            const { unmount } = render(<RunModeChip />);
+            expect(screen.getByRole('button', { name: /^AMD LLM Gateway/ })).toBeInTheDocument();
+            expect(screen.queryByRole('button', { name: /^Cloud/ })).not.toBeInTheDocument();
+            unmount();
+            useModelStore.setState({ active: CLOUD_ACTIVE });
+            render(<RunModeChip />);
+            expect(screen.getByRole('button', { name: /^Cloud/ })).toBeInTheDocument();
+        });
+
+        it('switching between the gateway and Cloud reopens each on its own model', async () => {
+            serveAll();
+            useModelStore.setState({ active: GATEWAY_ACTIVE });
+            mockedApi.getRunModes.mockResolvedValue(runModesView('gateway', { local: GEMMA, gateway: GW_OTHER, cloud: GLM }));
+            mockedApi.selectModel.mockResolvedValue({ ...CLOUD_ACTIVE, model: GLM });
+            const { unmount } = render(<RunModeChip />);
+            fireEvent.click(screen.getByRole('button', { name: /^AMD LLM Gateway/ }));
+            let dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
+            expect(await within(dialog).findByRole('option', { name: /^Cloud/ })).toHaveTextContent('glm-5p3-flash');
+            fireEvent.click(mode(dialog, /^Cloud/));
+            await waitFor(() => expect(mockedApi.selectModel).toHaveBeenCalledWith(GLM));
+            unmount();
+
+            useModelStore.setState({ active: { ...CLOUD_ACTIVE, model: GLM } });
+            mockedApi.getRunModes.mockResolvedValue(runModesView('cloud', { local: GEMMA, gateway: GW_OTHER, cloud: GLM }));
+            mockedApi.selectModel.mockResolvedValue(GATEWAY_ACTIVE);
+            render(<RunModeChip />);
+            fireEvent.click(screen.getByRole('button', { name: /^Cloud/ }));
+            dialog = await screen.findByRole('dialog', { name: 'Choose where GAIA runs' });
+            fireEvent.click(await within(dialog).findByRole('option', { name: /^AMD LLM Gateway/ }));
+            await waitFor(() => expect(mockedApi.selectModel).toHaveBeenLastCalledWith(GW_OTHER));
+        });
     });
 });

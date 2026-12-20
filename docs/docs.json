@@ -5,7 +5,7 @@
   "metadata": {
     "og:site_name": "GAIA SDK",
     "og:title": "Build AI PC agents",
-    "og:description": "Open-source Python & C++ SDK. Build free, private, AMD-accelerated AI PC agents.",
+    "og:description": "AMD GAIA: open-source agent framework with Python and C++ SDKs. Build, run and embed private AI agents that run locally.",
     "og:image": "https://amd-gaia.ai/docs/assets/logo/dark.png",
     "twitter:card": "summary_large_image",
     "twitter:title": "Build AI PC agents",
@@ -45,6 +45,7 @@
             "pages": [
               "guides/agent-ui",
               "guides/agent-ui/getting-started",
+              "guides/agent-ui/features",
               "guides/agent-ui/chat",
               "guides/agent-ui/documents",
               "guides/agent-ui/control",
@@ -54,33 +55,12 @@
             ]
           },
           {
-            "group": "C++ Framework",
-            "pages": [
-              "cpp/setup",
-              "cpp/quickstart",
-              "cpp/overview",
-              "cpp/integration",
-              "cpp/testing",
-              "cpp/api-reference",
-              "cpp/security",
-              {
-                "group": "User Guides",
-                "pages": [
-                  "cpp/gaia-agent",
-                  "cpp/health-agent",
-                  "cpp/wifi-agent",
-                  "cpp/process-agent",
-                  "cpp/custom-agent"
-                ]
-              }
-            ]
-          },
-          {
             "group": "Python Framework",
             "pages": [
               "guides/install",
               "setup",
               "quickstart",
+              "guides/mobile",
               "guides/tui",
               "guides/memory",
               {
@@ -134,7 +114,8 @@
                       "guides/starter-skills",
                       "guides/building-skills",
                       "guides/custom-agent",
-                      "guides/composing-skills"
+                      "guides/composing-skills",
+                      "guides/embed"
                     ]
                   },
                   {
@@ -161,6 +142,7 @@
                   "connectors/discord",
                   "connectors/notion",
                   "connectors/brave-search",
+                  "connectors/cloudish",
                   "security/connections",
                   "security/connectors"
                 ]
@@ -278,6 +260,31 @@
                 ]
               }
             ]
+          },
+          {
+            "group": "C++ Framework",
+            "pages": [
+              "cpp/setup",
+              "cpp/quickstart",
+              "cpp/overview",
+              "cpp/integration",
+              "cpp/testing",
+              "cpp/api-reference",
+              "cpp/security",
+              {
+                "group": "User Guides",
+                "pages": [
+                  "cpp/gaia-agent",
+                  "cpp/gaiacpp-reference",
+                  "cpp/gaiacpp-architecture",
+                  "cpp/gaiacpp-recipes",
+                  "cpp/health-agent",
+                  "cpp/wifi-agent",
+                  "cpp/process-agent",
+                  "cpp/custom-agent"
+                ]
+              }
+            ]
           }
         ]
       },
@@ -335,6 +342,12 @@
             ]
           },
           {
+            "group": "C++ (gaiacpp)",
+            "pages": [
+              "spec/gaiacpp-wire-protocol"
+            ]
+          },
+          {
             "group": "Design",
             "pages": [
               "spec/gaia-design-language"
@@ -384,6 +397,7 @@
             "group": "Help",
             "pages": [
               "glossary",
+              "reference/compare",
               "reference/faq",
               "reference/install-troubleshooting",
               "reference/troubleshooting"
@@ -397,6 +411,7 @@
           {
             "group": "Integrations",
             "pages": [
+              "integrations/claude-code",
               "integrations/vscode",
               "integrations/mcp",
               "integrations/n8n",
@@ -429,6 +444,7 @@
               "plans/gaia-ui-redesign",
               "plans/session-panel-context",
               "plans/app-help-in-chat",
+              "plans/desktop-terminal",
               "plans/voice",
               "plans/phone-calls",
               "plans/security-model",
@@ -450,6 +466,7 @@
               "plans/skill-format",
               "plans/skill-synthesis",
               "plans/adaptive-skills",
+              "plans/gaiacpp-learning",
               "spec/harness-engineering-mode",
               "plans/adaptive-memory",
               "plans/adaptive-recovery"
@@ -460,6 +477,7 @@
             "pages": [
               "plans/browser-use",
               "plans/deep-research",
+              "plans/watch-along",
               "plans/cua",
               "plans/docker-containers",
               "plans/mcp-docs",
@@ -469,7 +487,8 @@
               "plans/nightly-benchmarks",
               "plans/eval-hillclimbing",
               "plans/release-train",
-              "plans/release-eval-hardening"
+              "plans/release-eval-hardening",
+              "plans/kv-cache-offload"
             ]
           },
           {
@@ -487,6 +506,10 @@
             "group": "Release Notes",
             "pages": [
               "releases/index",
+              "releases/v0.28.2",
+              "releases/v0.28.1",
+              "releases/v0.28.0",
+              "releases/v0.27.2",
               "releases/v0.27.1",
               "releases/v0.27.0",
               "releases/v0.26.1",
@@ -525,6 +548,12 @@
               "releases/v0.15.1",
               "releases/v0.15.0"
             ]
+          },
+          {
+            "group": "How GAIA ships",
+            "pages": [
+              "reference/stability"
+            ]
           }
         ]
       }
@@ -557,7 +586,7 @@
   "navbar": {
     "links": [
       {
-        "label": "v0.27.1 \u00b7 Lemonade 2026.48.3",
+        "label": "v0.28.2 \u00b7 Lemonade 2026.51.5",
         "href": "https://github.com/amd/gaia/releases"
       },
       {
@@ -588,7 +617,7 @@
       "twitter": "https://twitter.com/amd",
       "linkedin": "https://linkedin.com/company/amd"
     },
-    "copyright": "Copyright \u00a9 2024-2026 Advanced Micro Devices, Inc."
+    "copyright": "Copyright © 2024-2026 Advanced Micro Devices, Inc."
   },
   "redirects": [
     {

@@ -263,6 +263,34 @@ def test_evidence_is_requested_only_by_pull_request_target_callers():
             ), f"{path.name} job {name!r} requests evidence outside {EVENT_GATE}"
 
 
+def _fork_pr_callers() -> list[tuple[str, str, dict]]:
+    return [
+        (path.name, name, job)
+        for path, wf in _all_workflows()
+        for name, job in (wf.get("jobs") or {}).items()
+        if str((job.get("with") or {}).get("allow_fork_prs", "")).lower() == "true"
+    ]
+
+
+def test_fork_prs_are_allowed_only_for_read_only_jobs():
+    # With write access, the action pushes a branch built from the fork's commits.
+    for wf_name, name, job in _fork_pr_callers():
+        perms = job.get("permissions")
+        assert isinstance(perms, dict), f"{wf_name} job {name!r} has no permissions"
+        assert perms.get("contents") == "read", (
+            f"{wf_name} job {name!r} allows fork PRs with contents: "
+            f"{perms.get('contents')!r}; only contents: read jobs may."
+        )
+
+
+def test_pr_review_runs_on_fork_prs():
+    # The action skips forks by default; without this, half the PRs get no review.
+    callers = {
+        name for wf_name, name, _ in _fork_pr_callers() if wf_name == "claude.yml"
+    }
+    assert {"pr-review", "pr-rereview"} <= callers
+
+
 # --- the guard catches violations (mutated copies, never the live file) -----
 
 INJECTED = "injected step"

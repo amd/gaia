@@ -16,6 +16,8 @@ import { cantRunHere, catalogOf, isNpu, pickChat, recommendedSelection, type Sel
 export async function applyTestedBackend(): Promise<void> {
     const server = await api.getModelServer();
     if (!server.reachable) return;
+    // A saved untested backend is the user's to keep even if Experimental backends is later turned off.
+    if (server.preferred_backend_tested === false) return;
     const vulkan = (server.available_backends ?? []).some((b) => b.name === 'vulkan');
     if (vulkan && (server.preferred_backend ?? server.default_backend) !== 'vulkan') {
         await api.setModelServerBackend('vulkan');
@@ -52,7 +54,7 @@ export function BackendChoice({ plan, selection, onSelection, disabled = false, 
     const recommended = recommendedSelection(plan).defaultChat;
     const gpuChat = recommended && !catalog.find((e) => e.id === recommended && isNpu(e))
         ? recommended
-        : catalog.find((e) => e.chat_choice && e.gaia_model && e.support === 'verified' && !isNpu(e))?.id;
+        : catalog.find((e) => e.chat_choice && e.gaia_model && e.support === 'verified' && !e.experimental && !isNpu(e))?.id;
 
     const choose = (id: 'gpu' | 'npu') => {
         if (id === 'npu' && npuModel && !onNpu) onSelection(pickChat(selection, catalog, npuModel.id));

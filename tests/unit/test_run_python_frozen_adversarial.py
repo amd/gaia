@@ -296,7 +296,7 @@ def test_huge_output_is_truncated_and_still_a_success(
         ["--json-events"],
         ["--json-events", "--dev"],
         ["--dev", "--json-events", "--full-access"],
-        ["--model", "Qwen3.6-35B-A3B-GGUF", "--json-events"],
+        ["--model", "Qwen4-35B-A3B-GGUF", "--json-events"],
         ["--model=x.py"],
         ["--history-file", "C:/Users/me/run me.py", "--json-events"],
         ["--use-claude", "--claude-model", "claude-opus-5"],

@@ -485,8 +485,10 @@ the entry.
 An MCP server you wrote into `mcp_servers.json` yourself, whose name is not a
 catalog connector id, is **on for the flagship (`installed:gaia`) until you
 turn it off**. Writing the entry was your opt-in, so a server set up before
-an upgrade keeps working, and a project-local `./mcp_servers.json` works
-without a second step. Other agents still need an explicit activation.
+an upgrade keeps working. A project-local `./mcp_servers.json` works the same
+way once you trust its folder (`gaia project trust add`); in a folder you have
+not trusted it is skipped with a warning, because its entries start programs.
+Other agents still need an explicit activation.
 
 | | Catalog connector (`mcp-github`, …) | Server you added |
 |---|---|---|
@@ -599,6 +601,11 @@ the previous user's tool-visibility decisions.
 | `~/.gaia/connectors/grants.json` | Per-agent scope grants. Mode 0600. |
 | `~/.gaia/connectors/activations.json` | Per-agent tool-visibility activations. Mode 0600. |
 | OS keychain `gaia.connections` | Encrypted refresh tokens + MCP API keys. |
+
+With `GAIA_HOME` (or `GAIA_CONFIG_DIR`) set, `grants.json` and `activations.json`
+live under that folder's `connectors/` instead, so a run with its own GAIA home never changes
+your connector settings. The vault and the account list stay in
+`~/.gaia/connectors/`, per OS user like the keychain that unlocks them.
 
 ## Adding a new OAuth provider
 

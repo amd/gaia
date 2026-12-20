@@ -6,7 +6,7 @@ Unit tests for CodeIndexSDK core functionality.
 
 Tests cover: indexing, search, cache persistence, atomic writes,
 embedding batch sync, and embedding model version detection.
-All external dependencies (FAISS, Lemonade embedder, git, filesystem)
+All external dependencies (Lemonade embedder, git, filesystem)
 are mocked so tests run without any hardware or network.
 """
 
@@ -15,6 +15,8 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+
+from gaia.utils.vector_index import FlatIndex
 
 try:
     from gaia.code_index.sdk import (
@@ -68,11 +70,6 @@ class TestIndexRepository:
         sdk = make_sdk(tmp_path)
         _write_py(tmp_path, "a.py", "def foo(): pass\n")
 
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
-
         with (
             patch.object(sdk, "_load_embedder") as mock_embedder,
             patch.object(sdk, "_encode_texts_with_sync") as mock_encode,
@@ -104,11 +101,6 @@ class TestIndexRepository:
         skip_if_unavailable()
         sdk = make_sdk(tmp_path)
 
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
-
         with (
             patch.object(sdk, "_load_embedder"),
             patch.object(sdk, "_encode_texts_with_sync") as mock_encode,
@@ -139,11 +131,6 @@ class TestIndexRepository:
 
         sdk = make_sdk(tmp_path, max_file_size_mb=2)
         _write_py(tmp_path, "big.py", big_content)
-
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
 
         with (
             patch.object(sdk, "_load_embedder"),
@@ -191,15 +178,11 @@ class TestSearch:
         Previously returned [] silently, hiding the misconfiguration.
         """
         skip_if_unavailable()
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
 
         sdk = make_sdk(tmp_path, embedding_model="model-B")
         # Plant an in-memory index built with a different model.
-        sdk._faiss_index = MagicMock()
-        sdk._faiss_index.ntotal = 1
+        sdk._vector_index = MagicMock()
+        sdk._vector_index.ntotal = 1
         sdk._metadata = {
             "embedding_model": "model-A",
             "chunks": [],
@@ -215,14 +198,10 @@ class TestSearch:
         errors, making "Lemonade down" indistinguishable from "no matches".
         """
         skip_if_unavailable()
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
 
         sdk = make_sdk(tmp_path)
-        sdk._faiss_index = MagicMock()
-        sdk._faiss_index.ntotal = 1
+        sdk._vector_index = MagicMock()
+        sdk._vector_index.ntotal = 1
         sdk._metadata = {
             "embedding_model": sdk.config.embedding_model,
             "chunks": [],
@@ -241,11 +220,7 @@ class TestSearch:
         skip_if_unavailable()
         sdk = make_sdk(tmp_path)
 
-        try:
-            import faiss  # noqa: F401
-            import numpy as np
-        except ImportError:
-            pytest.skip("faiss/numpy not installed")
+        import numpy as np
 
         from gaia.code_index.sdk import CodeChunk
 
@@ -262,7 +237,7 @@ class TestSearch:
         fake_index.ntotal = 1
         fake_index.search.return_value = (np.array([[0.1]]), np.array([[0]]))
 
-        sdk._faiss_index = fake_index
+        sdk._vector_index = fake_index
         sdk._metadata = {
             "embedding_model": sdk.config.embedding_model,
             "chunks": [sdk._chunk_to_dict(fake_chunk)],
@@ -294,13 +269,9 @@ class TestCachePersistence:
         skip_if_unavailable()
         sdk = make_sdk(tmp_path)
 
-        try:
-            import faiss
-            import numpy as np
-        except ImportError:
-            pytest.skip("faiss/numpy not installed")
+        import numpy as np
 
-        index = faiss.IndexFlatL2(4)
+        index = FlatIndex(4)
         index.add(np.zeros((1, 4), dtype="float32"))
         meta = {"model": "test-model", "chunks": []}
 
@@ -320,20 +291,16 @@ class TestCachePersistence:
         skip_if_unavailable()
         sdk = make_sdk(tmp_path)
 
-        try:
-            import faiss
-            import numpy as np
-        except ImportError:
-            pytest.skip("faiss/numpy not installed")
+        import numpy as np
 
-        index1 = faiss.IndexFlatL2(4)
+        index1 = FlatIndex(4)
         index1.add(np.zeros((1, 4), dtype="float32"))
         sdk._save_atomic(index1, {"model": "test-model", "chunks": []})
         assert sdk._index_path.exists()
         assert sdk._meta_path.exists()
 
         # Second save over the same, already-existing cache files.
-        index2 = faiss.IndexFlatL2(4)
+        index2 = FlatIndex(4)
         index2.add(np.ones((2, 4), dtype="float32"))
         sdk._save_atomic(index2, {"model": "test-model", "chunks": [1, 2]})
 
@@ -354,7 +321,7 @@ class TestCachePersistence:
             ),
             encoding="utf-8",
         )
-        # _load_metadata also requires the FAISS index file to exist
+        # _load_metadata also requires the index file to exist
         sdk._index_path.touch()
         meta = sdk._load_metadata()
         assert meta is not None
@@ -511,33 +478,11 @@ class TestEmbeddingModelVersion:
 
 
 class TestFailLoudly:
-    def test_index_repository_checks_faiss_before_embedding(
+    def test_index_repository_reads_no_files_when_numpy_is_missing(
         self, tmp_path, monkeypatch
     ):
-        """A missing FAISS install must fail before any Lemonade work starts."""
-        skip_if_unavailable()
-        sdk = make_sdk(tmp_path)
-        _write_py(tmp_path, "module.py", "def answer(): return 42\n")
-
-        def missing_faiss(name, *args, **kwargs):
-            if name == "faiss":
-                raise ImportError("No module named 'faiss'")
-            return real_import(name, *args, **kwargs)
-
-        real_import = __import__
-        monkeypatch.setattr("builtins.__import__", missing_faiss)
-
-        with patch.object(sdk, "_load_embedder") as load_embedder:
-            with pytest.raises(ImportError, match="code_index dependencies missing"):
-                sdk.index_repository()
-
-        load_embedder.assert_not_called()
-
-    @pytest.mark.parametrize("missing", ["faiss", "numpy"])
-    def test_index_repository_reads_no_files_when_a_dependency_is_missing(
-        self, tmp_path, monkeypatch, missing
-    ):
-        """Neither dependency may be skipped, and the check precedes file discovery."""
+        """The dependency check precedes file discovery and any embedding."""
+        missing = "numpy"
         skip_if_unavailable()
         sdk = make_sdk(tmp_path)
         _write_py(tmp_path, "module.py", "def answer(): return 42\n")
@@ -561,9 +506,8 @@ class TestFailLoudly:
         load_embedder.assert_not_called()
 
     def test_dependency_check_passes_when_both_are_installed(self):
-        """No false positive: an install with FAISS and numpy is not rejected."""
+        """No false positive: an install with numpy is not rejected."""
         skip_if_unavailable()
-        pytest.importorskip("faiss")
         pytest.importorskip("numpy")
         from gaia.code_index.sdk import _check_dependencies
 
@@ -592,13 +536,9 @@ class TestFailLoudly:
         with pytest.raises(RuntimeError, match=r"Lemonade Server"):
             sdk._load_embedder()
 
-    def test_ensure_index_loaded_raises_on_corrupt_faiss(self, tmp_path):
-        """A corrupt FAISS file must raise — silent False would mask cache rot."""
+    def test_ensure_index_loaded_raises_on_corrupt_index(self, tmp_path):
+        """A corrupt index file must raise — silent False would mask cache rot."""
         skip_if_unavailable()
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
 
         sdk = make_sdk(tmp_path)
         # Plant valid metadata + a deliberately-corrupt index file.
@@ -615,9 +555,9 @@ class TestFailLoudly:
             ),
             encoding="utf-8",
         )
-        sdk._index_path.write_bytes(b"not a real faiss index")
+        sdk._index_path.write_bytes(b"not a real index")
 
-        with pytest.raises(RuntimeError, match=r"FAISS index"):
+        with pytest.raises(RuntimeError, match=r"code index"):
             sdk._ensure_index_loaded()
 
 
@@ -688,15 +628,11 @@ class TestBatchEmbeddingRace:
         genuine "no matches" result.
         """
         skip_if_unavailable()
-        try:
-            import faiss  # noqa: F401
-            import numpy as np
-        except ImportError:
-            pytest.skip("faiss/numpy not installed")
+        import numpy as np
 
         sdk = make_sdk(tmp_path)
-        sdk._faiss_index = MagicMock()
-        sdk._faiss_index.ntotal = 1
+        sdk._vector_index = MagicMock()
+        sdk._vector_index.ntotal = 1
         sdk._metadata = {"embedding_model": sdk.config.embedding_model, "chunks": []}
 
         mock_enc = self._mock_embedder_with_data(np, n_per_call=0)
@@ -742,10 +678,6 @@ class TestBatchEmbeddingRace:
         own, before reporting anything: many minutes on a large repo.
         """
         skip_if_unavailable()
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
 
         sdk = make_sdk(tmp_path)
         for n in range(60):
@@ -829,11 +761,6 @@ class TestDroppedChunksAreRetriedNextIndex:
         sdk = make_sdk(tmp_path)
         _write_py(tmp_path, "kept.py", "def kept(): pass\n")
         _write_py(tmp_path, "hole.py", "def hole(): pass\n")
-
-        try:
-            import faiss  # noqa: F401
-        except ImportError:
-            pytest.skip("faiss not installed")
 
         import numpy as np
 

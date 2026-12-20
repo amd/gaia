@@ -27,14 +27,6 @@ CALL_DEADLINE_S = 5.0
 
 
 @pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.fixture(autouse=True)
 def _short_budget(monkeypatch):
     monkeypatch.setattr(rag_tools, "INDEX_FOREGROUND_BUDGET_S", 0.2, raising=False)
 
@@ -497,7 +489,6 @@ def test_a_background_failure_is_reported_until_indexed_again(
 
 @pytest.fixture
 def sdk(tmp_path):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         rag = RAGSDK(
             RAGConfig(cache_dir=str(tmp_path / "cache"), allowed_paths=[str(tmp_path)])

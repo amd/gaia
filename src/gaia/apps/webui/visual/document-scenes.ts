@@ -142,6 +142,32 @@ export async function withDocument(page: Page, scene: DocumentScene = {}): Promi
     };
 }
 
+/** A turn that drafts *path*, has the write declined, and keeps working. Same shape as `holdOnDraft`. */
+export function declineDraft([path, text]: [string, string]): void {
+    const realFetch = window.fetch.bind(window);
+    window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (!url.includes('/api/chat/send')) return realFetch(input, init);
+        const events = [
+            { type: 'status', status: 'working', phase: 'tool_call', message: 'Writing action-items.md' },
+            { type: 'tool_start', tool: 'write_file' },
+            { type: 'draft', tool: 'write_file', text, target: path },
+            // As the sidecar relays a gaiacpp decline: the outcome rides in data.
+            { type: 'tool_result', tool: 'write_file', success: false, title: 'Write file', summary: 'Declined by user', data: { status: 'denied', summary: 'Declined by user' } },
+            { type: 'status', status: 'working', phase: 'thinking', message: 'Thinking' },
+        ];
+        const encoder = new TextEncoder();
+        const body = new ReadableStream<Uint8Array>({
+            start(controller) {
+                for (const event of events) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}
+
+`));
+            },
+        });
+        return new Response(body, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+}
+
 /** A turn caught while GAIA is still writing the document: the draft so far, and nothing after it. */
 export function holdOnDraft([path, text]: [string, string]): void {
     const realFetch = window.fetch.bind(window);

@@ -11,7 +11,7 @@ run with exactly one terminal event.
 What these pin, and the bug each one caught:
 
 * **One-shot teardown** — ``/query`` without a ``session_id`` built an agent that
-  nothing ever closed, so a host issuing one-shot queries accumulated a RAG/FAISS
+  nothing ever closed, so a host issuing one-shot queries accumulated a RAG/vector
   index, a scratchpad DB handle and an HTTP session per request until the process
   died.
 * **Duplicate run_id** — the run table took the newer run over the older one, so
@@ -1712,7 +1712,7 @@ def test_a_headless_caller_is_pointed_at_the_endpoint_not_the_tui(built, monkeyp
     "surface,expected",
     [
         ("tui", "in the TUI provider settings"),
-        ("agent_ui", "under Settings > Agent & model"),
+        ("agent_ui", "under Settings > Model provider"),
     ],
 )
 def test_a_front_end_that_names_itself_gets_its_own_advice(

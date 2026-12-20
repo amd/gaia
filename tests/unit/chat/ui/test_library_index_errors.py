@@ -439,7 +439,7 @@ class TestIndexDocumentKinds:
 
         empty = tmp_path / "empty.txt"
         empty.write_bytes(b"")
-        # The empty-file check runs before faiss/pypdf are touched.
+        # The empty-file check runs before pypdf is touched.
         with patch("gaia.rag.sdk.RAGSDK._check_dependencies"):
             rag = RAGSDK(RAGConfig(allowed_paths=[str(tmp_path)], show_stats=False))
             result = rag.index_document(str(empty))
@@ -469,7 +469,11 @@ class TestIndexDocumentKinds:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "unreachable, busy, kind",
-        [(True, False, "model_server_down"), (False, True, "model_server_busy")],
+        [
+            (True, False, "model_server_down"),
+            (False, True, "model_server_busy"),
+            (False, False, "model_server_failed"),
+        ],
     )
     async def test_a_model_server_failure_is_not_blamed_on_the_file(
         self, unreachable, busy, kind
@@ -504,7 +508,84 @@ def _drop_while(client, index, name="lantern.md", body=b"# Lantern"):
         )
 
 
-@pytest.mark.parametrize("kind", ["model_server_down", "model_server_busy"])
+_EMBEDDER_500 = (
+    "The embedding model user.embeddinggemma-300m-GGUF failed: Error generating "
+    'embeddings: Request failed with status 500: {"error":{"code":500,"details":'
+    '{"backend":"llama-server","response":{"error":{"code":500,"message":'
+    '"decode() failed: vk::Queue::submit: ErrorDeviceLost"}}}}}'
+)
+
+
+class TestEmbedderServerError:
+    """An embedder 500 reads as one plain sentence; the raw JSON stays in the log."""
+
+    def _rag_answering(self, error):
+        rag = MagicMock()
+        rag.index_document.return_value = {
+            "success": False,
+            "error": error,
+            "error_type": "embedding_unavailable",
+            "lemonade_unreachable": False,
+            "embedder_busy": False,
+        }
+        return rag
+
+    def test_folder_add_names_the_server_not_its_json(self, home, client, caplog):
+        folder = home / "orders"
+        folder.mkdir()
+        (folder / "orders_big.csv").write_text("id,total\n1,2\n")
+        rag = self._rag_answering(_EMBEDDER_500)
+
+        with (
+            patch("gaia.rag.sdk.RAGSDK", return_value=rag),
+            patch("gaia.rag.sdk.RAGConfig"),
+            caplog.at_level("WARNING"),
+        ):
+            body = client.post(
+                "/api/documents/index-folder",
+                json={"folder_path": str(folder), "recursive": False},
+            ).json()
+
+        assert (body["indexed"], body["failed"]) == (0, 1)
+        assert body["failures"] == [
+            {"file": "orders_big.csv", "kind": "model_server_failed"}
+        ]
+        assert '{"error"' not in body["errors"][0]
+        assert body["errors"][0].startswith("orders_big.csv: ")
+        row = client.get("/api/documents").json()["documents"][0]
+        assert row["indexing_status"] == "failed"
+        assert row["error_kind"] == "model_server_failed"
+        assert "status 500" not in row["last_error"]
+        assert "ErrorDeviceLost" in caplog.text
+
+    def test_a_file_the_parser_rejects_keeps_its_own_reason(self, home, client):
+        folder = home / "mixed"
+        folder.mkdir()
+        (folder / "broken.pdf").write_bytes(b"%PDF-1.4 truncated")
+        rag = MagicMock()
+        rag.index_document.return_value = {
+            "success": False,
+            "error": "Could not read PDF: broken.pdf",
+            "pdf_status": "corrupted",
+        }
+
+        with (
+            patch("gaia.rag.sdk.RAGSDK", return_value=rag),
+            patch("gaia.rag.sdk.RAGConfig"),
+        ):
+            body = client.post(
+                "/api/documents/index-folder",
+                json={"folder_path": str(folder), "recursive": False},
+            ).json()
+
+        assert body["failures"] == [{"file": "broken.pdf", "kind": "corrupted"}]
+        row = client.get("/api/documents").json()["documents"][0]
+        assert "Could not read PDF" in row["last_error"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["model_server_down", "model_server_busy", "model_server_failed"]
+)
 def test_a_file_dropped_while_the_model_server_is_out_waits_in_the_library(
     client, kind
 ):

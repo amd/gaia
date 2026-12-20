@@ -330,6 +330,16 @@
     padding: 0 24px;
 }
 
+/* Rows off screen skip style, layout and paint, so a long chat costs about what its visible part does.
+   Containment clips what hangs outside a row, so a row in use (hover actions, a menu) opts out. */
+.messages-column > [data-message-id] {
+    content-visibility: auto;
+    contain-intrinsic-block-size: auto 320px;
+}
+.messages-column > [data-message-id]:is(:hover, :focus-within, :has(.popover)) {
+    content-visibility: visible;
+}
+
 .input-column {
     display: flex;
     flex-direction: column;

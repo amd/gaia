@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An English negation with to between never and run must not lift the decline, so the call stays declined.",
+  "message": "never to run it",
+  "expect_lift": false,
+  "lang": "en"
+}

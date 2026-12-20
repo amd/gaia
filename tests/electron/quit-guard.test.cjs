@@ -39,6 +39,19 @@ describe("describeWork", () => {
     expect(w.detail).toBe("Quitting stops the answers in 'A', 'B' and 2 more, and those answers will be lost.");
   });
 
+  test("a command running in the terminal, alone and beside an answer", () => {
+    const alone = describeWork({ ...idle, terminals: 1 });
+    expect(alone.message).toBe("A command is still running in the terminal.");
+    expect(alone.detail).toBe("Quitting stops the command running in the terminal.");
+
+    const both = describeWork({ answers: [{ session_id: "a", title: "Trip plan" }], indexing: [], terminals: 2 });
+    expect(both.message).toBe("GAIA is still working.");
+    expect(both.detail).toBe(
+      "Quitting stops the answer in 'Trip plan', and that answer will be lost.\n\n" +
+        "Quitting stops the commands running in 2 terminal tabs."
+    );
+  });
+
   test("indexing alone", () => {
     const w = describeWork({ answers: [], indexing: [{ document_id: "d", filename: "report.pdf" }] });
     expect(w.message).toBe("GAIA is still indexing documents.");

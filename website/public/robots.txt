@@ -1,4 +1,6 @@
 User-agent: *
+Content-Signal: search=yes, ai-input=yes
 Allow: /
 
 Sitemap: https://amd-gaia.ai/sitemap.xml
+Sitemap: https://amd-gaia.ai/docs/sitemap.xml

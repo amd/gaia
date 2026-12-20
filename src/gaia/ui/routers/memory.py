@@ -3,7 +3,6 @@
 
 """Memory Dashboard REST API for GAIA Agent UI."""
 
-import importlib
 import json
 import logging
 import os
@@ -38,6 +37,8 @@ from gaia.ui.memory_settings import MEMORY_ENABLED_KEY, memory_enabled
 
 from ..database import ChatDatabase
 from ..dependencies import get_db
+from ..models import WireModel
+from ..security import refuse_on_device_listener
 from ..security import require_ui_header as _require_ui_header
 
 logger = logging.getLogger(__name__)
@@ -223,6 +224,260 @@ class KnowledgeUpdate(BaseModel):
 
 
 # ---------------------------------------------------------------------------
+# Response models
+# ---------------------------------------------------------------------------
+
+
+class MemoryEmbeddingCoverage(WireModel):
+    """Share of active knowledge rows that have an embedding."""
+
+    total_items: int
+    with_embedding: int
+    without_embedding: int
+    coverage_pct: float
+
+
+class MemoryKnowledgeStats(WireModel):
+    """Knowledge-table aggregates for the dashboard header."""
+
+    total: int
+    total_retrievals: int
+    by_category: Dict[str, int]
+    by_context: Dict[str, int]
+    sensitive_count: int
+    entity_count: int
+    avg_confidence: float
+    oldest: Optional[str]
+    newest: Optional[str]
+
+
+class MemoryConversationStats(WireModel):
+    """Conversation-table aggregates."""
+
+    total_turns: int
+    total_sessions: int
+    first_session: Optional[str]
+    last_session: Optional[str]
+
+
+class MemoryToolStats(WireModel):
+    """Tool-history aggregates."""
+
+    total_calls: int
+    unique_tools: int
+    overall_success_rate: float
+    total_errors: int
+    denied_calls: int
+
+
+class MemoryTemporalStats(WireModel):
+    """Counts of time-sensitive knowledge rows."""
+
+    upcoming_count: int
+    overdue_count: int
+
+
+class MemoryProcedureStats(WireModel):
+    """Procedural-memory aggregates."""
+
+    total: int
+    active: int
+    last_recalled: Optional[str]
+
+
+class MemoryStatsResponse(WireModel):
+    """Memory dashboard header stats."""
+
+    knowledge: MemoryKnowledgeStats
+    conversations: MemoryConversationStats
+    tools: MemoryToolStats
+    temporal: MemoryTemporalStats
+    procedures: MemoryProcedureStats
+    db_size_bytes: int
+    embedding: Optional[MemoryEmbeddingCoverage]
+    embedding_error: Optional[str] = None
+
+
+class MemoryActivityDay(WireModel):
+    """One day of the activity chart."""
+
+    date: str
+    conversations: int
+    tool_calls: int
+    knowledge_added: int
+    errors: int
+
+
+class MemoryKnowledgeItem(WireModel):
+    """One knowledge row (the embedding BLOB is never sent)."""
+
+    id: str
+    category: str
+    content: str
+    domain: Optional[str]
+    source: str
+    confidence: float
+    metadata: Any  # free-form per-row JSON, None when absent or corrupt
+    use_count: int
+    context: str
+    sensitive: bool
+    entity: Optional[str]
+    created_at: str
+    updated_at: str
+    last_used: Optional[str]
+    due_at: Optional[str]
+    reminded_at: Optional[str]
+    superseded_by: Optional[str]
+
+
+class MemoryKnowledgePage(WireModel):
+    """A page of knowledge rows."""
+
+    items: List[MemoryKnowledgeItem]
+    total: int
+    offset: int
+    limit: int
+
+
+class MemoryKnowledgeWriteResponse(WireModel):
+    """Result of creating, editing or deleting a knowledge row."""
+
+    status: Literal["created", "updated", "deleted"]
+    knowledge_id: str
+    embedded: Optional[bool] = None
+    embed_error: Optional[str] = None
+    knowledge_ids: Optional[List[str]] = None
+
+
+class MemoryEntity(WireModel):
+    """An entity with how many rows mention it."""
+
+    entity: str
+    count: int
+    last_updated: str
+
+
+class MemoryToolSummary(WireModel):
+    """Per-tool performance stats."""
+
+    tool_name: str
+    total_calls: int
+    success_count: int
+    failure_count: int
+    denied_count: int
+    success_rate: float
+    avg_duration_ms: Optional[int]
+    last_used: str
+    last_error: Optional[str]
+
+
+class MemorySession(WireModel):
+    """A conversation session summary."""
+
+    session_id: str
+    turn_count: int
+    started_at: str
+    last_activity: str
+    first_message: str
+
+
+class MemoryConversationTurn(WireModel):
+    """One stored conversation turn."""
+
+    id: int
+    session_id: str
+    role: str
+    content: str
+    context: Optional[str]
+    timestamp: str
+
+
+class MemoryConsolidateResponse(WireModel):
+    """Counts from a consolidation run."""
+
+    consolidated: int
+    windows: int
+    extracted_items: int
+
+
+class MemoryRebuildEmbeddingsResponse(WireModel):
+    """Counts from an embedding backfill."""
+
+    backfilled: int
+    total_without: int
+
+
+class MemoryReconcileResponse(WireModel):
+    """Counts from a reconciliation run."""
+
+    pairs_checked: int
+    reinforced: int
+    contradicted: int
+    weakened: int
+    neutral: int
+
+
+class MemoryRebuildFtsResponse(WireModel):
+    """Result of an FTS rebuild."""
+
+    status: Literal["rebuilt"]
+
+
+class MemoryClearCounts(WireModel):
+    """Rows deleted per table."""
+
+    knowledge: int
+    tool_history: int
+    conversations: int
+
+
+class MemoryPruneResponse(WireModel):
+    """Rows pruned per table, and conversation turns kept for pending summaries."""
+
+    tool_history_deleted: int
+    conversations_deleted: int
+    knowledge_deleted: int
+    conversations_retained: int
+
+
+class MemorySystemContextRefresh(WireModel):
+    """Result of a system-context refresh; ``error`` only when discovery failed."""
+
+    stored: int
+    skipped: Optional[bool] = None
+    reason: Optional[str] = None
+    error: Optional[str] = None
+
+
+class MemoryReinitializeResponse(WireModel):
+    """Result of wiping memory and re-running discovery."""
+
+    cleared: MemoryClearCounts
+    system_context: MemorySystemContextRefresh
+
+
+class MemoryCommitResponse(WireModel):
+    """How many approved items were stored."""
+
+    stored: int
+
+
+class MemorySettingsResponse(WireModel):
+    """Memory feature settings."""
+
+    memory_enabled: bool
+    mcp_memory_enabled: bool
+    system_discovery_consent: bool
+
+
+class MemorySettingsUpdateResponse(MemorySettingsResponse):
+    """Settings after an update, plus the consent-triggered refresh outcome."""
+
+    system_context_refresh: Optional[MemorySystemContextRefresh] = None
+    system_context_error: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
 # MemoryStore access
 # ---------------------------------------------------------------------------
 
@@ -237,7 +492,7 @@ _store_lock = threading.Lock()
 # ---------------------------------------------------------------------------
 # Agent-provided operation callbacks
 # ---------------------------------------------------------------------------
-# Operations that require a live LLM + FAISS (consolidation, reconciliation)
+# Operations that require a live LLM + vector index (consolidation, reconciliation)
 # cannot run from the standalone MemoryStore.  When a ChatAgent with
 # MemoryMixin is active it registers its methods here so the dashboard can
 # trigger them.  Set to None when no agent is running (→ 503).
@@ -281,32 +536,14 @@ def close_store() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Which agent's memory the page serves
+# Which agent the page serves
 # ---------------------------------------------------------------------------
 #
-# gaiacpp keeps its own store (memory-cpp.db) and serves it from its sidecar.
-# While it is the agent, the page reads and changes that store, never this one.
+# Both agents keep one memory (memory.db), so the page always reads it here.
+# Goals run with either agent: gaiacpp through its set_loop_state tool.
 
 _GAIACPP = "gaiacpp"
 _GAIAPY = "gaiapy"
-_GAIACPP_CATEGORIES = ("fact", "preference", "error", "skill", "note", "reminder")
-# The most rows one GET /memory returns.
-_GAIACPP_ROW_LIMIT = 1000
-_GAIACPP_SUPPORT_KEYS = (
-    "due_dates",
-    "sources",
-    "sensitive_toggle",
-    "recategorize",
-    "goals",
-    "profile",
-    "advanced",
-)
-# Goals live in goals.db independently of memory-cpp.db and run via gaiacpp's set_loop_state.
-_GAIACPP_SUPPORTED_FEATURES = frozenset({"goals"})
-_GAIACPP_TOO_OLD = (
-    "This gaiacpp is too old to change its memory from the app. Update gaiacpp "
-    "under Settings › Agent & model, then try again."
-)
 
 
 def _memory_agent() -> str:
@@ -318,349 +555,13 @@ def _memory_agent() -> str:
     return _GAIAPY
 
 
-def _gaiacpp_memory():
-    """A proxy onto gaiacpp's memory while it is the agent, else ``None``.
-
-    ``None`` means the Python store. A gaiacpp that can't be started is a 503,
-    never a quiet switch to the Python store.
-    """
-    if _memory_agent() != _GAIACPP:
-        return None
-    from gaia.daemon.sidecars.errors import SidecarError
-    from gaia.ui.sidecar import daemon_client
-    from gaia.ui.sidecar.profiles import GAIA_PROFILE
-
-    try:
-        return daemon_client.acquire_handle(GAIA_PROFILE.agent_id).proxy()
-    except SidecarError as exc:
-        logger.warning("[memory router] gaiacpp could not be started: %s", exc)
-        raise HTTPException(
-            status_code=503,
-            detail=(
-                "gaiacpp, the agent this PC is set to use, could not be started, "
-                "so its memory can't be shown or changed. "
-                "Open Memory again in a moment. If it still fails, restart GAIA, "
-                "or switch agent under Settings › Agent & model."
-            ),
-        ) from exc
-
-
-def _python_memory_only(thing: str):
-    """Route dependency: 409 while gaiacpp is the agent, whose store has no *thing*."""
-
-    def _guard() -> None:
-        if _memory_agent() == _GAIACPP:
-            raise HTTPException(
-                status_code=409,
-                detail=(
-                    "This works on the Python agent's memory. gaiacpp, the agent "
-                    "this PC is set to use, keeps its own memory, which has no "
-                    f"{thing}. Switch agent under Settings › Agent & model to "
-                    "use it."
-                ),
-            )
-
-    return Depends(_guard)
-
-
-def _gaiacpp_call(doing: str, call: Callable[[], Dict]) -> Dict:
-    """Run one sidecar call; its own 404/422 reason passes through unchanged."""
-    from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
-
-    try:
-        return call()
-    except SidecarHTTPError as exc:
-        if exc.status_code in (404, 422):
-            raise HTTPException(exc.status_code, exc.detail) from exc
-        raise HTTPException(502, f"gaiacpp could not {doing}: {exc}") from exc
-    except SidecarError as exc:
-        raise HTTPException(502, f"gaiacpp could not {doing}: {exc}") from exc
-
-
-def _gaiacpp_capabilities(reply: Dict) -> List[str]:
-    """What this gaiacpp's memory routes can do; empty from one that only lists."""
-    store = reply.get("store")
-    caps = store.get("capabilities") if isinstance(store, dict) else None
-    return [c for c in caps if isinstance(c, str)] if isinstance(caps, list) else []
-
-
-def _gaiacpp_require(proxy, capability: str) -> None:
-    reply = _gaiacpp_call("list its memory", lambda: proxy.memory(limit=1))
-    if capability not in _gaiacpp_capabilities(reply):
-        raise HTTPException(status_code=409, detail=_GAIACPP_TOO_OLD)
-
-
-def _gaiacpp_row(item: Dict) -> Dict:
-    """One gaiacpp memory in the Python store's row shape; what it lacks is None."""
-    return {
-        "id": item["id"],
-        "category": item["category"],
-        "content": item["content"],
-        "domain": None,
-        "source": None,
-        "confidence": None,
-        "metadata": None,
-        "use_count": None,
-        "context": item.get("context") or "global",
-        "sensitive": bool(item.get("sensitive")),
-        "entity": item.get("entity"),
-        "created_at": item.get("created_at"),
-        "updated_at": item.get("updated_at"),
-        "last_used": None,
-        "due_at": None,
-        "reminded_at": None,
-        "superseded_by": None,
-    }
-
-
-def _gaiacpp_listing(
-    proxy, *, search: Optional[str] = None, category: Optional[str] = None
-) -> Dict:
-    """gaiacpp's memories as rows, plus how many it holds and whether some are missing."""
-    reply = _gaiacpp_call(
-        "list its memory",
-        lambda: proxy.memory(q=search, category=category, limit=_GAIACPP_ROW_LIMIT),
-    )
-    if reply.get("available") is False:
-        return {"rows": [], "store_total": 0, "truncated": False}
-    items = reply.get("items")
-    total = reply.get("total")
-    if not isinstance(items, list) or not isinstance(total, int):
-        raise HTTPException(
-            502,
-            "gaiacpp could not list its memory: its reply has no 'items' list "
-            "and 'total' count.",
-        )
-    try:
-        rows = [_gaiacpp_row(item) for item in items]
-    except (KeyError, TypeError) as exc:
-        raise HTTPException(
-            502,
-            f"gaiacpp could not list its memory: a memory in its reply is "
-            f"missing {exc}.",
-        ) from exc
-    searched_there = "search" in _gaiacpp_capabilities(reply)
-    if searched_there and (search or category):
-        truncated = len(items) >= _GAIACPP_ROW_LIMIT
-    else:
-        truncated = total > len(items)
-    if search and not searched_there:
-        # An older gaiacpp ignores q, so match the keywords here.
-        words = search.lower().split()
-        rows = [r for r in rows if all(w in r["content"].lower() for w in words)]
-    if category:
-        rows = [r for r in rows if r["category"] == category]
-    return {"rows": rows, "store_total": total, "truncated": truncated}
-
-
-def _gaiacpp_time(field: str, value: str) -> datetime:
-    try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise HTTPException(
-            502, f"gaiacpp returned a {field} that is not a date: {value!r}"
-        ) from exc
-    # A time without a zone is this PC's local time.
-    return parsed.astimezone()
-
-
-def _gaiacpp_knowledge(
-    proxy,
-    *,
-    category: Optional[List[str]],
-    context: Optional[str],
-    entity: Optional[str],
-    sensitive: Optional[bool],
-    search: Optional[str],
-    sort_by: str,
-    order: str,
-    offset: int,
-    limit: int,
-    time_from: Optional[str],
-    time_to: Optional[str],
-    about_user: bool,
-) -> Dict:
-    """The knowledge list from gaiacpp's store; filtered, sorted and paged here."""
-    listing = _gaiacpp_listing(
-        proxy,
-        search=search,
-        category=category[0] if category and len(category) == 1 else None,
-    )
-    rows = listing["rows"]
-    if category:
-        rows = [r for r in rows if r["category"] in category]
-    if about_user:
-        # `error` rows are the agent's own lessons; the rest is about the user.
-        rows = [r for r in rows if r["category"] != "error"]
-    if context is not None:
-        rows = [r for r in rows if r["context"] == context]
-    if entity is not None:
-        rows = [r for r in rows if r["entity"] == entity]
-    if sensitive is not None:
-        rows = [r for r in rows if r["sensitive"] == sensitive]
-    if time_from is not None or time_to is not None:
-        low = _gaiacpp_time("time_from", time_from) if time_from else None
-        high = _gaiacpp_time("time_to", time_to) if time_to else None
-        kept = []
-        for row in rows:
-            created = _gaiacpp_time("created_at", str(row["created_at"]))
-            if (low is None or created >= low) and (high is None or created <= high):
-                kept.append(row)
-        rows = kept
-    # Newest first breaks ties, and orders a column gaiacpp doesn't have.
-    rows.sort(key=lambda r: r["updated_at"] or "", reverse=True)
-    rows.sort(
-        key=lambda r: (r[sort_by] is not None, r[sort_by]), reverse=order == "desc"
-    )
-    return {
-        "items": rows[offset : offset + limit],
-        "total": len(rows),
-        "offset": offset,
-        "limit": limit,
-        "truncated": listing["truncated"],
-        "store_total": listing["store_total"],
-    }
-
-
-def _gaiacpp_stats(proxy) -> Dict:
-    """``get_stats``'s shape for gaiacpp's store; what it doesn't track is None."""
-    listing = _gaiacpp_listing(proxy)
-    rows, truncated = listing["rows"], listing["truncated"]
-    by_category: Dict[str, int] = {}
-    by_context: Dict[str, int] = {}
-    for row in rows:
-        by_category[row["category"]] = by_category.get(row["category"], 0) + 1
-        by_context[row["context"]] = by_context.get(row["context"], 0) + 1
-    created = [r["created_at"] for r in rows if r["created_at"]]
-    return {
-        "agent": _GAIACPP,
-        # Counts below `total` cover the rows listed: all of them unless truncated.
-        "truncated": truncated,
-        "knowledge": {
-            "total": listing["store_total"],
-            "total_retrievals": None,
-            "by_category": by_category,
-            "by_context": by_context,
-            "sensitive_count": sum(1 for r in rows if r["sensitive"]),
-            "entity_count": (
-                None if truncated else len({r["entity"] for r in rows if r["entity"]})
-            ),
-            "avg_confidence": None,
-            "oldest": None if truncated or not created else min(created),
-            "newest": max(created) if created else None,
-        },
-        "conversations": {
-            "total_turns": None,
-            "total_sessions": None,
-            "first_session": None,
-            "last_session": None,
-        },
-        "tools": {
-            "total_calls": None,
-            "unique_tools": None,
-            "overall_success_rate": None,
-            "total_errors": None,
-            "denied_calls": None,
-        },
-        "temporal": {"upcoming_count": None, "overdue_count": None},
-        "procedures": {"total": None, "active": None, "last_recalled": None},
-        "embedding": None,
-        "db_size_bytes": None,
-    }
-
-
-def _gaiacpp_create(proxy, body: "KnowledgeCreate") -> Dict:
-    if body.due_at is not None:
-        raise HTTPException(
-            422,
-            "gaiacpp, the agent this PC is set to use, can't keep a due date on "
-            "a memory. Save it without one, or switch agent under Settings › "
-            "Agent & model.",
-        )
-    if body.category not in _GAIACPP_CATEGORIES:
-        raise HTTPException(
-            422,
-            f"gaiacpp, the agent this PC is set to use, has no '{body.category}' "
-            f"memories. Save it as one of: {', '.join(_GAIACPP_CATEGORIES)}.",
-        )
-    if body.domain is not None:
-        raise HTTPException(
-            422,
-            "gaiacpp, the agent this PC is set to use, can't keep a domain on a "
-            "memory. Save it without one.",
-        )
-    _gaiacpp_require(proxy, "create")
-    reply = _gaiacpp_call(
-        "save the memory",
-        lambda: proxy.create_memory(
-            body.content,
-            category=body.category,
-            sensitive=body.sensitive,
-            entity=body.entity,
-            context=body.context if body.context != "global" else None,
-        ),
-    )
-    return {"status": "created", "knowledge_id": reply.get("id")}
-
-
-def _gaiacpp_edit(proxy, knowledge_id: str, changes: Dict[str, Any]) -> Dict:
-    other = sorted(k for k in changes if k != "content")
-    if other:
-        raise HTTPException(
-            422,
-            "gaiacpp, the agent this PC is set to use, can only change a "
-            f"memory's text. It can't change: {', '.join(other)}.",
-        )
-    _gaiacpp_require(proxy, "edit")
-    _gaiacpp_call(
-        "change the memory",
-        lambda: proxy.update_memory(knowledge_id, changes["content"]),
-    )
-    return {"status": "updated", "knowledge_id": knowledge_id}
-
-
-def _gaiacpp_delete(proxy, knowledge_id: str) -> Dict:
-    _gaiacpp_require(proxy, "delete")
-    _gaiacpp_call("delete the memory", lambda: proxy.delete_memory(knowledge_id))
-    return {"status": "deleted", "knowledge_id": knowledge_id}
-
-
-def _gaiacpp_item(proxy, knowledge_id: str) -> Dict:
-    listing = _gaiacpp_listing(proxy)
-    for row in listing["rows"]:
-        if row["id"] == knowledge_id:
-            return row
-    if listing["truncated"]:
-        raise HTTPException(
-            404,
-            f"Knowledge entry {knowledge_id} is not among the newest "
-            f"{_GAIACPP_ROW_LIMIT} memories gaiacpp lists (it holds "
-            f"{listing['store_total']}); older ones can't be fetched by id.",
-        )
-    raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
-
-
 @router.get("/api/memory/store")
 def memory_store_info() -> Dict:
-    """Which agent's memory the page shows and what that store can do.
+    """The selected agent, and whether it runs goals (both do).
 
     Reads the saved choice only; it never starts or asks an agent.
     """
-    from gaia.daemon.sidecars import fetch
-
-    if _memory_agent() == _GAIACPP:
-        return {
-            "agent": _GAIACPP,
-            "other_available": True,
-            "supports": {
-                key: key in _GAIACPP_SUPPORTED_FEATURES for key in _GAIACPP_SUPPORT_KEYS
-            },
-        }
-    return {
-        "agent": _GAIAPY,
-        "other_available": fetch.native_flagship() is not None,
-        "supports": {key: True for key in _GAIACPP_SUPPORT_KEYS},
-    }
+    return {"agent": _memory_agent(), "supports": {"goals": True}}
 
 
 # ---------------------------------------------------------------------------
@@ -668,16 +569,17 @@ def memory_store_info() -> Dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/stats")
+@router.get(
+    "/api/memory/stats",
+    response_model=MemoryStatsResponse,
+    response_model_exclude_unset=True,
+)
 def memory_stats() -> Dict:
     """Aggregate stats for dashboard header cards.
 
     Includes embedding coverage, or ``embedding: null`` and an
     ``embedding_error`` when it could not be read.
     """
-    gaiacpp = _gaiacpp_memory()
-    if gaiacpp is not None:
-        return _gaiacpp_stats(gaiacpp)
     store = _get_store()
     stats = store.get_stats()
 
@@ -695,7 +597,9 @@ def memory_stats() -> Dict:
 
 
 @router.get(
-    "/api/memory/activity", dependencies=[_python_memory_only("activity timeline")]
+    "/api/memory/activity",
+    response_model=List[MemoryActivityDay],
+    response_model_exclude_unset=True,
 )
 def memory_activity(days: int = Query(30, ge=1, le=365)) -> List[Dict]:
     """Daily activity timeline for the activity chart."""
@@ -707,7 +611,11 @@ def memory_activity(days: int = Query(30, ge=1, le=365)) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/knowledge")
+@router.get(
+    "/api/memory/knowledge",
+    response_model=MemoryKnowledgePage,
+    response_model_exclude_unset=True,
+)
 def list_knowledge(
     category: Optional[List[str]] = Query(None),
     context: Optional[str] = None,
@@ -774,23 +682,6 @@ def list_knowledge(
     if sensitive is None and not include_sensitive:
         effective_sensitive = False
 
-    gaiacpp = _gaiacpp_memory()
-    if gaiacpp is not None:
-        return _gaiacpp_knowledge(
-            gaiacpp,
-            category=category,
-            context=context,
-            entity=entity,
-            sensitive=effective_sensitive,
-            search=search,
-            sort_by=sort_by,
-            order=order,
-            offset=offset,
-            limit=limit,
-            time_from=time_from,
-            time_to=time_to,
-            about_user=about_user,
-        )
     return _get_store().get_all_knowledge(
         category=category,
         context=context,
@@ -859,15 +750,20 @@ def _embed_row(store, knowledge_id: str) -> Dict[str, Any]:
     return {"embedded": True}
 
 
-@router.post("/api/memory/knowledge")
-def create_knowledge(body: KnowledgeCreate) -> Dict:
-    """Create a knowledge entry from the dashboard and embed it.
+def _hide_titles_if_private(store: Any, knowledge_id: str, db: ChatDatabase) -> None:
+    """Rename chats GAIA named after *knowledge_id* once it is sensitive."""
+    item = store.get_item(knowledge_id)
+    if item is not None and item.get("sensitive"):
+        db.hide_private_titles(store.private_fact_matcher())
 
-    gaiacpp's store has no embeddings, so its reply carries no ``embedded``.
-    """
-    gaiacpp = _gaiacpp_memory()
-    if gaiacpp is not None:
-        return _gaiacpp_create(gaiacpp, body)
+
+@router.post(
+    "/api/memory/knowledge",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def create_knowledge(body: KnowledgeCreate, db: ChatDatabase = Depends(get_db)) -> Dict:
+    """Create a knowledge entry from the dashboard and embed it."""
     store = _get_store()
     try:
         knowledge_id = store.store(
@@ -884,6 +780,7 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
         )
     except MemoryContentError as exc:
         raise HTTPException(422, str(exc)) from exc
+    _hide_titles_if_private(store, knowledge_id, db)
     return {
         "status": "created",
         "knowledge_id": knowledge_id,
@@ -891,15 +788,18 @@ def create_knowledge(body: KnowledgeCreate) -> Dict:
     }
 
 
-@router.put("/api/memory/knowledge/{knowledge_id}")
-def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
+@router.put(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def edit_knowledge(
+    knowledge_id: str, body: KnowledgeUpdate, db: ChatDatabase = Depends(get_db)
+) -> Dict:
     """Edit a knowledge entry from the dashboard; re-embed changed content."""
     kwargs = {k: v for k, v in body.model_dump().items() if v is not None}
     if not kwargs:
         raise HTTPException(400, "No fields to update")
-    gaiacpp = _gaiacpp_memory()
-    if gaiacpp is not None:
-        return _gaiacpp_edit(gaiacpp, knowledge_id, kwargs)
     store = _get_store()
     # Category capped by KnowledgeUpdate.
     try:
@@ -908,6 +808,7 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
         raise HTTPException(422, str(exc)) from exc
     if not success:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
+    _hide_titles_if_private(store, knowledge_id, db)
     result: Dict[str, Any] = {"status": "updated", "knowledge_id": knowledge_id}
     # A content change cleared the old vector; other edits keep it.
     if "content" in kwargs:
@@ -915,37 +816,71 @@ def edit_knowledge(knowledge_id: str, body: KnowledgeUpdate) -> Dict:
     return result
 
 
-@router.delete("/api/memory/knowledge/{knowledge_id}")
-def delete_knowledge(knowledge_id: str) -> Dict:
+#: What the page sends back to re-create a forgotten row.
+_RESTORABLE_FIELDS = ("content", "category", "domain", "context", "entity", "due_at")
+
+
+@router.delete(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeWriteResponse,
+    response_model_exclude_unset=True,
+)
+def delete_knowledge(knowledge_id: str, db: ChatDatabase = Depends(get_db)) -> Dict:
     """Delete an entry; one about the user is also recorded as forgotten.
 
     Forgotten, it is not learned again from old chats. A tool lesson or
     session summary is the agent's own record, so deleting it forgets nothing.
-    gaiacpp's store keeps no forgotten record: the one entry is deleted.
+    A sensitive fact also stops naming chats: their auto titles are reset.
     """
-    gaiacpp = _gaiacpp_memory()
-    if gaiacpp is not None:
-        return _gaiacpp_delete(gaiacpp, knowledge_id)
     store = _get_store()
     item = store.get_item(knowledge_id)
     if item is None:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
+    sensitive = bool(item.get("sensitive"))
+    copies: List[Dict[str, Any]] = []
     if is_about_user(item):
         # Copies of the same fact go too, or the deleted fact is still recalled.
-        deleted = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        # Read before the forget: Undo needs their text when none is sensitive.
+        copies = [
+            row
+            for kid in store.copies_of(knowledge_id)
+            if (row := store.get_item(kid)) is not None
+        ]
+        gone = store.forget_with_copies(knowledge_id, allow_privileged=True)
+        deleted = gone.ids if gone else []
+        sensitive = sensitive or bool(gone and gone.sensitive)
     elif store.delete(knowledge_id, allow_privileged=True):
         deleted = [knowledge_id]
     else:
         deleted = []
     if not deleted:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
-    result: Dict[str, Any] = {"status": "deleted", "knowledge_id": knowledge_id}
+    if sensitive:
+        db.hide_private_titles(store.private_fact_matcher())
+    # "sensitive" covers the copies too; the page offers no undo when set.
+    result: Dict[str, Any] = {
+        "status": "deleted",
+        "knowledge_id": knowledge_id,
+        "sensitive": sensitive,
+    }
     if len(deleted) > 1:
         result["knowledge_ids"] = deleted
+        if not sensitive:
+            # What Undo needs to put every row back; never a sensitive row's text.
+            erased = set(deleted)
+            result["copies"] = [
+                {key: row.get(key) for key in _RESTORABLE_FIELDS}
+                for row in copies
+                if row["id"] in erased
+            ]
     return result
 
 
-@router.get("/api/memory/knowledge/{knowledge_id}")
+@router.get(
+    "/api/memory/knowledge/{knowledge_id}",
+    response_model=MemoryKnowledgeItem,
+    response_model_exclude_unset=True,
+)
 def get_knowledge_item(knowledge_id: str) -> Dict:
     """Fetch one knowledge entry by ID, including superseded rows.
 
@@ -953,9 +888,6 @@ def get_knowledge_item(knowledge_id: str) -> Dict:
     intentionally does not, so eval and the dashboard can verify the
     supersession chain (``superseded_by`` field) for adversarial scenarios.
     """
-    gaiacpp = _gaiacpp_memory()
-    if gaiacpp is not None:
-        return _gaiacpp_item(gaiacpp, knowledge_id)
     item = _get_store().get_item(knowledge_id)
     if item is None:
         raise HTTPException(404, f"Knowledge entry {knowledge_id} not found")
@@ -997,7 +929,7 @@ def _require_memory_admin() -> None:
 
 
 @router.post(
-    "/api/memory/admin/clear", dependencies=[_python_memory_only("eval reset tools")]
+    "/api/memory/admin/clear", dependencies=[Depends(refuse_on_device_listener)]
 )
 def admin_clear(body: AdminClearRequest) -> Dict:
     """Wipe memory for an eval scenario reset.  Eval-only.
@@ -1024,7 +956,7 @@ def admin_clear(body: AdminClearRequest) -> Dict:
 
 
 @router.post(
-    "/api/memory/admin/seed", dependencies=[_python_memory_only("eval reset tools")]
+    "/api/memory/admin/seed", dependencies=[Depends(refuse_on_device_listener)]
 )
 def admin_seed(body: AdminSeedRequest) -> Dict:
     """Bulk-insert knowledge items, bypassing dedup.  Eval-only.
@@ -1060,17 +992,15 @@ def admin_seed(body: AdminSeedRequest) -> Dict:
 
 @router.get(
     "/api/memory/entities",
-    dependencies=[_python_memory_only("list of the people and things it knows")],
+    response_model=List[MemoryEntity],
+    response_model_exclude_unset=True,
 )
 def list_entities(limit: int = Query(100, ge=1, le=500)) -> List[Dict]:
     """List all unique entities with their knowledge counts."""
     return _get_store().get_entities(limit=limit)
 
 
-@router.get(
-    "/api/memory/entities/{entity}",
-    dependencies=[_python_memory_only("list of the people and things it knows")],
-)
+@router.get("/api/memory/entities/{entity}")
 def get_entity(entity: str, limit: int = Query(20, ge=1, le=200)) -> List[Dict]:
     """Get all knowledge linked to a specific entity."""
     return _get_store().get_by_entity(entity, limit=limit)
@@ -1081,7 +1011,11 @@ def get_entity(entity: str, limit: int = Query(20, ge=1, le=200)) -> List[Dict]:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/tools", dependencies=[_python_memory_only("tool history")])
+@router.get(
+    "/api/memory/tools",
+    response_model=List[MemoryToolSummary],
+    response_model_exclude_unset=True,
+)
 def tool_summary() -> List[Dict]:
     """Per-tool performance stats."""
     return _get_store().get_tool_summary()
@@ -1093,7 +1027,9 @@ def tool_summary() -> List[Dict]:
 
 
 @router.get(
-    "/api/memory/conversations", dependencies=[_python_memory_only("conversation log")]
+    "/api/memory/conversations",
+    response_model=List[MemorySession],
+    response_model_exclude_unset=True,
 )
 def list_sessions(limit: int = Query(20, ge=1, le=100)) -> List[Dict]:
     """List conversation sessions with timestamps and turn counts."""
@@ -1102,7 +1038,8 @@ def list_sessions(limit: int = Query(20, ge=1, le=100)) -> List[Dict]:
 
 @router.get(
     "/api/memory/conversations/search",
-    dependencies=[_python_memory_only("conversation log")],
+    response_model=List[MemoryConversationTurn],
+    response_model_exclude_unset=True,
 )
 def search_conversations(
     query: str = Query(..., min_length=1, max_length=500),
@@ -1114,7 +1051,8 @@ def search_conversations(
 
 @router.get(
     "/api/memory/conversations/{session_id}",
-    dependencies=[_python_memory_only("conversation log")],
+    response_model=List[MemoryConversationTurn],
+    response_model_exclude_unset=True,
 )
 def get_session(
     session_id: str,
@@ -1129,7 +1067,11 @@ def get_session(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/api/memory/upcoming", dependencies=[_python_memory_only("due dates")])
+@router.get(
+    "/api/memory/upcoming",
+    response_model=List[MemoryKnowledgeItem],
+    response_model_exclude_unset=True,
+)
 def upcoming_items(
     days: int = Query(7, ge=1, le=90),
     include_sensitive: bool = Query(
@@ -1153,7 +1095,8 @@ def upcoming_items(
 
 @router.post(
     "/api/memory/consolidate",
-    dependencies=[_python_memory_only("conversation log to consolidate")],
+    response_model=MemoryConsolidateResponse,
+    response_model_exclude_unset=True,
 )
 def trigger_consolidation(
     max_sessions: int = Query(5, ge=1, le=50),
@@ -1180,7 +1123,9 @@ def trigger_consolidation(
 
 
 @router.post(
-    "/api/memory/rebuild-embeddings", dependencies=[_python_memory_only("embeddings")]
+    "/api/memory/rebuild-embeddings",
+    response_model=MemoryRebuildEmbeddingsResponse,
+    response_model_exclude_unset=True,
 )
 def rebuild_embeddings() -> Dict:
     """Trigger embedding backfill for items missing embeddings.
@@ -1206,19 +1151,20 @@ def rebuild_embeddings() -> Dict:
 
 @router.post(
     "/api/memory/reconcile",
-    dependencies=[_python_memory_only("embeddings to compare memories with")],
+    response_model=MemoryReconcileResponse,
+    response_model_exclude_unset=True,
 )
 def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
     """Manually trigger background memory reconciliation.
 
     Compares knowledge entries for contradictions and reinforcements using
-    FAISS similarity search + LLM classification.  Works standalone — no
+    vector similarity search + LLM classification.  Works standalone — no
     active ChatAgent session required. Both paths run
     ``gaia.agents.base.memory.reconcile_memories``, so they agree.
 
     Returns ``{pairs_checked, reinforced, contradicted, weakened, neutral}``.
     """
-    # If an active agent session is available, prefer it (uses cached FAISS index)
+    # If an active agent session is available, prefer it (uses its cached index)
     if _reconcile_fn is not None:
         try:
             return _reconcile_fn(max_pairs=max_pairs)
@@ -1229,11 +1175,6 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
                 f"Agent reconciliation failed: {type(exc).__name__}: {exc}. "
                 "Check the GAIA server log for the traceback.",
             ) from exc
-
-    try:
-        importlib.import_module("faiss")
-    except ImportError:
-        raise HTTPException(503, "faiss not installed — run: pip install faiss-cpu")
 
     try:
         from gaia.agents.base.memory import (
@@ -1280,7 +1221,9 @@ def trigger_reconciliation(max_pairs: int = Query(20, ge=1, le=100)) -> Dict:
 
 
 @router.get(
-    "/api/memory/embedding-coverage", dependencies=[_python_memory_only("embeddings")]
+    "/api/memory/embedding-coverage",
+    response_model=MemoryEmbeddingCoverage,
+    response_model_exclude_unset=True,
 )
 def embedding_coverage() -> Dict:
     """Return embedding status for all knowledge items.
@@ -1300,7 +1243,8 @@ def embedding_coverage() -> Dict:
 
 @router.post(
     "/api/memory/rebuild-fts",
-    dependencies=[_python_memory_only("search index to rebuild")],
+    response_model=MemoryRebuildFtsResponse,
+    response_model_exclude_unset=True,
 )
 def rebuild_fts() -> Dict:
     """Rebuild all FTS5 indexes from source tables.
@@ -1317,7 +1261,8 @@ def rebuild_fts() -> Dict:
 
 @router.post(
     "/api/memory/prune",
-    dependencies=[_python_memory_only("tool history or conversation log to prune")],
+    response_model=MemoryPruneResponse,
+    response_model_exclude_unset=True,
 )
 def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
     """Prune old tool history, conversations, and low-confidence knowledge.
@@ -1333,10 +1278,9 @@ def prune_memory(days: int = Query(90, ge=7, le=365)) -> Dict:
 
 @router.delete(
     "/api/memory/all",
-    dependencies=[
-        Depends(_require_ui_header),
-        _python_memory_only("erase-everything action"),
-    ],
+    dependencies=[Depends(_require_ui_header)],
+    response_model=MemoryClearCounts,
+    response_model_exclude_unset=True,
 )
 def clear_all_memory() -> Dict:
     """Permanently delete all knowledge, tool history, and conversation data.
@@ -1356,10 +1300,9 @@ def clear_all_memory() -> Dict:
 
 @router.post(
     "/api/memory/reinitialize",
-    dependencies=[
-        Depends(_require_ui_header),
-        _python_memory_only("start-over action"),
-    ],
+    dependencies=[Depends(_require_ui_header), Depends(refuse_on_device_listener)],
+    response_model=MemoryReinitializeResponse,
+    response_model_exclude_unset=True,
 )
 def reinitialize_memory() -> Dict:
     """Wipe all memory and re-run initialization from scratch.
@@ -1451,7 +1394,9 @@ def _do_system_context_refresh() -> Dict:
 
 @router.post(
     "/api/memory/refresh-system-context",
-    dependencies=[_python_memory_only("facts about this PC")],
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemorySystemContextRefresh,
+    response_model_exclude_unset=True,
 )
 def refresh_system_context() -> Dict:
     """Re-collect OS, hardware, installed apps, and version facts.
@@ -1593,8 +1538,7 @@ def _downloaded_on_this_pc(model_id: str) -> bool:
 
 
 @router.get(
-    "/api/memory/stream-discovery",
-    dependencies=[_python_memory_only("profile discovery")],
+    "/api/memory/stream-discovery", dependencies=[Depends(refuse_on_device_listener)]
 )
 def stream_discovery():
     """Stream system discovery findings as SSE.
@@ -1705,8 +1649,7 @@ def stream_discovery():
 
 
 @router.get(
-    "/api/memory/stream-inference",
-    dependencies=[_python_memory_only("profile discovery")],
+    "/api/memory/stream-inference", dependencies=[Depends(refuse_on_device_listener)]
 )
 def stream_inference(include_browser: bool = Query(False)):
     """Stream LLM-assisted profile inference as SSE.
@@ -1927,7 +1870,7 @@ def stream_inference(include_browser: bool = Query(False)):
                         "message": (
                             "Profile inference runs only on a local model, and "
                             f"'{model}' isn't downloaded on this PC. Download it "
-                            "under Settings > Agent & model > Manage downloads and disk "
+                            "under Settings > Model provider > Manage downloads and disk "
                             "space, then try again."
                         ),
                     }
@@ -2065,7 +2008,9 @@ class InferenceCommit(BaseModel):
 
 @router.post(
     "/api/memory/commit-discovery",
-    dependencies=[_python_memory_only("profile discovery")],
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryCommitResponse,
+    response_model_exclude_unset=True,
 )
 def commit_discovery(body: DiscoveryCommit) -> Dict:
     """Store approved discovery findings. Returns ``{stored: int}``.
@@ -2108,7 +2053,9 @@ def commit_discovery(body: DiscoveryCommit) -> Dict:
 
 @router.post(
     "/api/memory/commit-inference",
-    dependencies=[_python_memory_only("profile discovery")],
+    dependencies=[Depends(refuse_on_device_listener)],
+    response_model=MemoryCommitResponse,
+    response_model_exclude_unset=True,
 )
 def commit_inference(body: InferenceCommit) -> Dict:
     """Store approved inference insights, replacing old inferred entries.
@@ -2317,7 +2264,11 @@ def set_embedder(body: EmbedderBody) -> Dict[str, Any]:
     return {**_embedder_view(), "changed": changed}
 
 
-@router.get("/api/memory/settings")
+@router.get(
+    "/api/memory/settings",
+    response_model=MemorySettingsResponse,
+    response_model_exclude_unset=True,
+)
 def get_memory_settings(db: ChatDatabase = Depends(get_db)) -> Dict:
     """Return memory-related feature settings.
 
@@ -2330,7 +2281,12 @@ def get_memory_settings(db: ChatDatabase = Depends(get_db)) -> Dict:
     return _get_memory_settings_dict(db)
 
 
-@router.put("/api/memory/settings", dependencies=[Depends(_require_ui_header)])
+@router.put(
+    "/api/memory/settings",
+    dependencies=[Depends(_require_ui_header)],
+    response_model=MemorySettingsUpdateResponse,
+    response_model_exclude_unset=True,
+)
 def update_memory_settings(
     body: MemorySettingsBody,
     db: ChatDatabase = Depends(get_db),

@@ -11,7 +11,6 @@ import pytest
 from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
 
 from gaia.agents.base.completion import CompletionEvidence
-from gaia.agents.base.tools import _TOOL_REGISTRY
 
 REQUEST = "Write answers.md"
 
@@ -50,15 +49,7 @@ def _plan_after_writing(agent, report):
     return agent._build_self_check_plan()
 
 
-@pytest.fixture
-def registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-def test_a_mistyped_copy_of_the_chat_folder_is_raised(folders, registry):
+def test_a_mistyped_copy_of_the_chat_folder_is_raised(folders):
     """Built the way the Agent UI and the sidecar build it: the chat's folder
     is not the folder the process runs in."""
     chat, slip, _process = folders
@@ -74,7 +65,7 @@ def test_a_mistyped_copy_of_the_chat_folder_is_raised(folders, registry):
     assert str(slip).lower() in finding.lower() and str(chat) in finding
 
 
-def test_a_file_in_the_chat_folder_is_not_raised(folders, registry):
+def test_a_file_in_the_chat_folder_is_not_raised(folders):
     chat, slip, _process = folders
     agent = _agent(str(chat), [chat, slip])
 
@@ -82,7 +73,7 @@ def test_a_file_in_the_chat_folder_is_not_raised(folders, registry):
 
 
 def test_without_a_chat_folder_the_process_folder_is_the_working_folder(
-    tmp_path, monkeypatch, registry
+    tmp_path, monkeypatch
 ):
     process = tmp_path / "runs" / "knowledgework-20261119-071118" / "kw-research"
     slip = tmp_path / "runs" / "knowledgework-20261119" / "kw-research"

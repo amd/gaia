@@ -19,7 +19,7 @@ import os
 import sys
 import tempfile
 import webbrowser
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -28,12 +28,16 @@ from gaia.credential_shapes import redact_file_content
 from gaia.logger import route_console_logging_to_stderr
 from gaia.mcp.ports import AGENT_UI_MCP_PORT
 from gaia.mcp.servers.agent_ui_control import (
+    LOCAL_TOKEN_FILE,
     REMOTE_TOKEN_ENV,
     RemoteBindError,
     TurnRegistry,
+    guarded_loopback_app,
+    is_loopback_host,
+    local_bearer_token,
+    print_token_hint,
     remote_app,
     remote_token,
-    transport_security_settings,
 )
 from gaia.ports import AGENT_UI_PORT
 from gaia.ui.api_token import UITokenError, auth_headers
@@ -54,6 +58,21 @@ logger = logging.getLogger(__name__)
 DEFAULT_BACKEND = f"http://localhost:{AGENT_UI_PORT}"
 
 
+_screenshot_dir: Optional[str] = None
+
+
+def _private_screenshot_dir() -> str:
+    """This process's own owner-only folder for screenshots, made on first use.
+
+    A fixed folder in the shared temp directory could be made in advance by
+    another account on the PC, which could then read the captures.
+    """
+    global _screenshot_dir
+    if _screenshot_dir is None or not os.path.isdir(_screenshot_dir):
+        _screenshot_dir = tempfile.mkdtemp(prefix="gaia_screenshots_")
+    return _screenshot_dir
+
+
 def _screenshot_window_titles(backend_url: str) -> List[str]:
     """Fallback browser window title substrings matching *backend_url*."""
     parsed = urlsplit(backend_url)
@@ -72,6 +91,20 @@ def _screenshot_window_titles(backend_url: str) -> List[str]:
 # reads the token per request, since the backend may create it after we start.
 MCP_DEFAULT_PORT = AGENT_UI_MCP_PORT
 MCP_DEFAULT_HOST = "localhost"
+
+
+def _detail_text(detail: Any) -> str:
+    """FastAPI's ``detail`` as text: a 422 sends a list, some routes an object."""
+    if isinstance(detail, list):
+        return "; ".join(_detail_text(item) for item in detail)
+    if isinstance(detail, dict):
+        text = detail.get("msg") or detail.get("message")
+        if not text:
+            return json.dumps(detail, default=str)
+        # loc starts with where the value was sent, like "body".
+        field = ".".join(str(part) for part in (detail.get("loc") or [])[1:])
+        return f"{field}: {text}" if field else str(text)
+    return str(detail or "")
 
 
 def _normalize_error(
@@ -97,7 +130,9 @@ def _normalize_error(
         if resp is not None:
             try:
                 body = resp.json()
-                detail = body.get("detail", "") if isinstance(body, dict) else ""
+                detail = _detail_text(
+                    body.get("detail") if isinstance(body, dict) else ""
+                )
             except (ValueError, KeyError):
                 detail = resp.text[:200] if resp.text else ""
         if not detail:
@@ -139,43 +174,6 @@ def _api(
 #: Indexing a large PDF takes minutes; a shorter wait made the driver retry,
 #: and every retry re-embedded the document from scratch.
 INDEX_DOCUMENT_TIMEOUT_S = 900
-
-
-# Keep in sync with gaia.ui._chat_helpers (not imported here: gaia.ui pulls the
-# optional [ui] FastAPI stack, and this bridge must stay importable without it).
-_EVAL_PROVIDER_ENV = "GAIA_EVAL_AGENT_PROVIDER"
-
-
-def _model_pin() -> Dict[str, Any]:
-    """The ``model`` entry for /api/chat/send, provider-aware.
-
-    Default (env unset): pin GAIA's canonical chat LLM so the UI backend can't
-    fall back to its installer-time ``default_model_name`` (currently
-    ``Qwen3.5-4B-GGUF``) and force Lemonade to swap models on every call.
-    Without this, an eval scenario that defaults the session ends up thrashing
-    Lemonade between Qwen↔Gemma for each turn, which routinely blew the
-    per-scenario 930s budget (rag_quality ``negation_handling`` was the
-    canary). Pin is harmless for users who haven't customised their default —
-    the agent layer was already going to dispatch to Gemma anyway.
-
-    ``GAIA_EVAL_AGENT_PROVIDER=claude``: NO Lemonade pin — the backend's
-    provider opt-in (``use_claude=True``) is authoritative, and pinning Gemma
-    here would force Lemonade model resolution on a run that must never touch
-    Lemonade. Any other value raises, mirroring the backend — never a silent
-    Lemonade fallback.
-    """
-    provider = os.environ.get(_EVAL_PROVIDER_ENV, "").strip().lower()
-    if provider and provider != "claude":
-        raise ValueError(
-            f"{_EVAL_PROVIDER_ENV}={provider!r} is not a supported eval agent "
-            "provider. Valid values: claude (or unset the variable for the "
-            "default Lemonade backend). Refusing to guess a backend."
-        )
-    if provider == "claude":
-        return {}
-    from gaia.llm.lemonade_client import DEFAULT_MODEL_NAME
-
-    return {"model": DEFAULT_MODEL_NAME}
 
 
 #: Longest card text a transcript carries; a full 100-item list fits.
@@ -239,7 +237,6 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
         "session_id": session_id,
         "message": message,
         "stream": True,
-        **_model_pin(),
     }
 
     try:
@@ -355,8 +352,8 @@ def _stream_chat(base_url: str, session_id: str, message: str) -> Dict[str, Any]
                 f"{json.dumps(event.get('args') or {}, default=str)[:200]}"
             )
 
-        elif etype == "user_input_request":
-            event_log.append(f"[question to user] {event.get('message', '')[:500]}")
+        elif etype == "needs_input":
+            event_log.append(f"[question to user] {event.get('question', '')[:500]}")
 
         elif etype == "done":
             stats = event.get("stats")
@@ -672,8 +669,9 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
         steps, tool_calls and agent_elapsed_s come from the agent's answer
         event; tokens_in, tokens_out, tokens_per_second and
-        time_to_first_token_s from the done event (the final model call --
-        the numbers the UI footer shows); turn_output_tokens and
+        time_to_first_token_s from the done event (the numbers the UI footer
+        shows; time_to_first_token_s is the turn's first model call);
+        turn_output_tokens and
         turn_input_tokens sum the whole turn. wall_s is measured here. A
         value nobody reported is null, never a made-up zero.
         """
@@ -903,9 +901,7 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
 
             # Save as compressed JPEG
             if not output_path:
-                tmp_dir = os.path.join(tempfile.gettempdir(), "gaia_screenshots")
-                os.makedirs(tmp_dir, exist_ok=True)
-                output_path = os.path.join(tmp_dir, "screenshot.jpg")
+                output_path = os.path.join(_private_screenshot_dir(), "screenshot.jpg")
 
             img.save(output_path, format="JPEG", quality=quality, optimize=True)
             final_w, final_h = img.size
@@ -1209,36 +1205,43 @@ def create_agent_ui_mcp(backend_url: str = DEFAULT_BACKEND) -> "MCPServer":
     return mcp
 
 
-def http_bind_token(host: str, allow_remote: bool) -> Optional[str]:
-    """Check an HTTP bind up front; the bearer token a remote bind needs.
+def http_bind_token(host: str, allow_remote: bool) -> Tuple[str, str]:
+    """Check an HTTP bind up front; the bearer token it requires, and its source.
 
-    Raises :class:`RemoteBindError` for a non-loopback host without
-    ``--allow-remote`` and a token in ``GAIA_AGENT_UI_MCP_TOKEN``.
+    Every HTTP bind needs a token, since any local process can reach loopback.
+    A loopback bind uses ``GAIA_AGENT_UI_MCP_TOKEN`` when set, else a token
+    GAIA generates owner-only in its home folder. A non-loopback bind raises
+    :class:`RemoteBindError` unless ``--allow-remote`` is given and that
+    variable holds the token.
     """
-    return remote_token(host, allow_remote, os.environ.get(REMOTE_TOKEN_ENV))
+    if is_loopback_host(host):
+        return local_bearer_token(REMOTE_TOKEN_ENV, LOCAL_TOKEN_FILE)
+    return (
+        remote_token(host, allow_remote, os.environ.get(REMOTE_TOKEN_ENV)),
+        f"${REMOTE_TOKEN_ENV}",
+    )
 
 
-def run_http(
-    mcp: "MCPServer", host: str, port: int, token: Optional[str] = None
-) -> None:
-    """Serve over streamable HTTP, refusing any request a web page sends.
+def run_http(mcp: "MCPServer", host: str, port: int, token: str) -> None:
+    """Serve over streamable HTTP, token-guarded, refusing any web page.
 
     This server can answer permission prompts, so the SDK's default -- which
-    trusts any ``http://localhost:*`` origin -- is too loose, and a
-    non-loopback bind is served only with a bearer token.
+    trusts any ``http://localhost:*`` origin and any local caller -- is too
+    loose. A non-loopback bind additionally drops the Host pin, because LAN
+    clients address the machine by its own name.
     """
-    if token:
-        import uvicorn
+    import uvicorn
 
+    if not token:
+        raise RemoteBindError(
+            "Refusing to serve HTTP without a bearer token: any local process "
+            "could drive the Agent UI. Get one from http_bind_token()."
+        )
+    # Not mcp.run(): its own uvicorn can't arm the listener guard.
+    if is_loopback_host(host):
+        uvicorn.run(guarded_loopback_app(mcp, host, token), host=host, port=port)
+    else:
         uvicorn.run(remote_app(mcp, host, token), host=host, port=port)
-        return
-    remote_token(host, False, None)  # loopback only without a token
-    mcp.run(
-        transport="streamable-http",
-        host=host,
-        port=port,
-        transport_security=transport_security_settings(host),
-    )
 
 
 def main():
@@ -1274,10 +1277,10 @@ def main():
     )
     args = parser.parse_args()
 
-    token = None
+    token = source = None
     if not args.stdio:
         try:
-            token = http_bind_token(args.host, args.allow_remote)
+            token, source = http_bind_token(args.host, args.allow_remote)
         except RemoteBindError as e:
             print(f"Error: {e}", file=sys.stderr)
             raise SystemExit(2) from e
@@ -1293,6 +1296,7 @@ def main():
         print("\n🚀 GAIA Agent UI MCP Server")
         print(f"   Backend: {args.backend}")
         print(f"   MCP: http://{args.host}:{args.port}/mcp")
+        print_token_hint(source)
         try:
             tool_count = len(
                 mcp._tool_manager._tools

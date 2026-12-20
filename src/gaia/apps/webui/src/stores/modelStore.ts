@@ -8,13 +8,15 @@ import { create } from 'zustand';
 import * as api from '../services/api';
 import { useChatStore } from './chatStore';
 import { log } from '../utils/logger';
+import { distinctLabels, sameModelId, shortModelName } from '../utils/modelList.core';
 import { tEn, useT, type Translate } from '../i18n/useT';
+import { GATEWAY_PROVIDER } from '../utils/providerText';
 import type { ActiveModel, Session, WarmUpStatus } from '../types';
 import type { RestoreFailure } from '../utils/restoreNotice';
 
 /** Why a pick's load failed: the backend's own reason, or a translated one when GAIA lost track. */
 export interface PickLoadError {
-    key?: 'banner.pickLoad.noReason' | 'banner.pickLoad.lostTrack' | 'banner.pickLoad.startFailed';
+    key?: 'banner.pickLoad.noReason' | 'banner.pickLoad.lostTrack' | 'banner.pickLoad.startFailed' | 'banner.pickLoad.serverStopped';
     reason: string;
 }
 
@@ -103,7 +105,9 @@ function watchPickLoad(model: string, set: (s: Partial<ModelState>) => void): vo
             set({ pickLoad: { model, seconds: isPickWarmUp(w, model) ? seconds : 0, error: null } });
             setTimeout(() => { void poll().catch(fail); }, PICK_LOAD_POLL_MS);
         } else if (w.state === 'failed' && isPickWarmUp(w, model)) {
-            const error: PickLoadError = w.error ? { reason: w.error } : { key: 'banner.pickLoad.noReason', reason: '' };
+            const error: PickLoadError = w.error_cause === 'model_server_down'
+                ? { key: 'banner.pickLoad.serverStopped', reason: w.error ?? '' }
+                : w.error ? { reason: w.error } : { key: 'banner.pickLoad.noReason', reason: '' };
             set({ pickLoad: { model, seconds, error } });
         } else {
             set({ pickLoad: null });
@@ -282,13 +286,6 @@ export function useModelNames(): Record<string, string> {
     return useModelStore((s) => s.names);
 }
 
-/** Same local model: Lemonade lists a registered `user.X` as `X`, in any case. */
-export function sameModelId(a: string | null | undefined, b: string | null | undefined): boolean {
-    if (!a || !b) return false;
-    const bare = (id: string) => id.toLowerCase().replace(/^user\./, '');
-    return bare(a) === bare(b);
-}
-
 /** The friendly name the backend gave a model, else its short id. */
 export function displayModelName(model: string): string {
     const state = useModelStore.getState();
@@ -300,7 +297,7 @@ export function displayModelName(model: string): string {
 /** The backend's answer to where a session's chat is answered (`inference_remote: null` = unknown). */
 export type InferenceLocation = Pick<
     Session,
-    'inference_remote' | 'inference_provider_name' | 'inference_description' | 'effective_model'
+    'inference_remote' | 'inference_provider' | 'inference_provider_name' | 'inference_description' | 'effective_model'
 >;
 
 /**
@@ -317,6 +314,8 @@ export function selectInferenceLocation(
 /** Where new turns are answered, for the place-of-inference indicators. */
 export interface InferencePlace {
     remote: boolean;
+    /** Chat runs on the AMD LLM Gateway: remote, but never shown as Cloud. */
+    gateway?: boolean;
     /** "Local" or the cloud provider's name. */
     label: string;
     /** The backend's full sentence, when it applies to the picked model. */
@@ -348,6 +347,7 @@ export function inferencePlace(
     if (active?.remote && !(pickIsStale && location?.inference_remote !== undefined)) {
         return {
             remote: true,
+            ...(active.provider === GATEWAY_PROVIDER ? { gateway: true } : {}),
             label: active.provider_name || 'a cloud provider',
             description: null,
         };
@@ -355,6 +355,7 @@ export function inferencePlace(
     if (location?.inference_remote === true) {
         return {
             remote: true,
+            ...(location.inference_provider === GATEWAY_PROVIDER ? { gateway: true } : {}),
             label: location.inference_provider_name || 'a cloud provider',
             description: location.inference_description ?? null,
         };
@@ -393,40 +394,11 @@ export function selectChipModel(
     return session?.effective_model || active?.model || null;
 }
 
-/** The model id without its cloud provider prefix ("fireworks." or "amd."). */
-function stripProviderPrefix(model: string): string {
-    return /^(fireworks|amd)\./.test(model) ? model.slice(model.indexOf('.') + 1) : model;
-}
+export { sameModelId, shortModelName };
 
-/** The model name without its provider prefix or catalogue path. */
-export function shortModelName(model: string): string {
-    const withoutProvider = stripProviderPrefix(model);
-    return withoutProvider.slice(withoutProvider.lastIndexOf('/') + 1);
-}
-
-/**
- * A label per model for one list, keyed by id. Names already unique are kept;
- * models that would share one show as much of their id as tells them apart.
- */
+/** A label per model for one list, keyed by id; see `distinctLabels`. */
 export function distinctModelLabels(models: Array<{ id: string; display_name?: string | null }>): Record<string, string> {
-    const labels: Record<string, string> = {};
-    for (const m of models) labels[m.id] = m.display_name || displayModelName(m.id);
-    const byLabel = new Map<string, string[]>();
-    for (const m of models) byLabel.set(labels[m.id], [...(byLabel.get(labels[m.id]) ?? []), m.id]);
-    for (const ids of byLabel.values()) {
-        if (ids.length < 2) continue;
-        const paths = ids.map((id) => stripProviderPrefix(id).split('/'));
-        let tails = ids;
-        for (let n = 1; n <= Math.max(...paths.map((p) => p.length)); n++) {
-            const candidate = paths.map((p) => p.slice(-n).join('/'));
-            if (new Set(candidate).size === candidate.length) { tails = candidate; break; }
-        }
-        ids.forEach((id, i) => { labels[id] = tails[i]; });
-    }
-    return labels;
+    return distinctLabels(models, displayModelName);
 }
 
-/** A cloud provider's name as people know it; an unknown id is shown as given. */
-export function cloudProviderName(provider: string): string {
-    return provider === 'fireworks' ? 'Fireworks AI' : provider === 'amd' ? 'AMD LLM Gateway' : provider;
-}
+export { cloudProviderName } from '../utils/contextPanel.core';

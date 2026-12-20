@@ -8,11 +8,14 @@ import { AgentRecovery } from './AgentRecovery';
 import { BrowserPaneToggle } from './browser-pane/BrowserPane';
 import { Composer } from './Composer';
 import { FolderChip } from './FolderChip';
+import { InternetChip } from './InternetChip';
 import { RunModeChip } from './RunModeChip';
 import { NpuBackdrop } from './NpuBackdrop';
 import { PermissionModeChip } from './PermissionModeChip';
 import { PrivateChip } from './PrivateChip';
 import { readSkillsForResearch, researchNeedsSkills, ResearchChip, useResearchMode, withResearch } from './ResearchChip';
+import { hasGaiaBrowserCommand } from '../utils/builtinCommands';
+import { browserPaneApi, useBrowserPaneStore } from '../stores/browserPaneStore';
 import { TryChips } from './TryChips';
 import { useAttachments } from '../hooks/useAttachments';
 import { useWarmUp, type WarmUpProgress } from '../hooks/useWarmUp';
@@ -30,7 +33,7 @@ import { deviceLabel } from '../utils/modelLabels';
 import type { AgentProblem, StartScreen } from '../types';
 import './NewChat.css';
 import { useSavedDraft } from '../hooks/useSavedDraft';
-import { NEW_CHAT_DRAFT_KEY } from '../utils/savedDraft';
+import { NEW_CHAT_DRAFT_KEY, writeSavedDraft } from '../utils/savedDraft';
 import { ref, type MessageKey } from '../i18n/registry';
 import { tEn, useT, type Translate } from '../i18n/useT';
 import { visibleName } from './CalendarApproval';
@@ -303,14 +306,17 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
         } catch (err) {
             // Nothing was sent, so every message goes back in the box.
             const held = heldRef.current.splice(0);
-            setText([draft || message, ...held].join('\n\n'));
+            const unsent = [draft || message, ...held].join('\n\n');
+            setText(unsent);
+            // Left meanwhile: the next New chat box reads it from the saved draft.
+            if (!live.current) writeSavedDraft(NEW_CHAT_DRAFT_KEY, unsent);
             if (err instanceof FlagshipMissing) setAgentRefused(true);
             else setError(requestErrorText(err));
         } finally {
             sendingRef.current = false;
             setSending(false);
         }
-    }, [attachments, onSend]);
+    }, [attachments, onSend, t]);
 
     const readingSkillsRef = useRef(false);
     const submit = useCallback(async () => {
@@ -320,6 +326,9 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
             return;
         }
         const typed = text.trim();
+        if (browserPaneApi() && hasGaiaBrowserCommand(typed)) {
+            useBrowserPaneStore.getState().setOpen(true);
+        }
         if (readingSkillsRef.current) return;
         if (researchNeedsSkills(typed, null)) {
             readingSkillsRef.current = true;
@@ -415,7 +424,7 @@ export function NewChat({ onSend, initialText = '', focusRequest = 0, clearAttac
                         autoFocus
                         inputRef={inputRef}
                         placeholder={researchMode ? t('composer.researchPlaceholder') : undefined}
-                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
+                        leftControls={<><PermissionModeChip sessionId={null} /><PrivateChip disabled={sending} /><InternetChip disabled={sending} /><ResearchChip sessionId={null} disabled={sending} compact /></>}
                         rightControls={<RunModeChip />}
                     />
                 </div>

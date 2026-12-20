@@ -4,6 +4,7 @@
 
 import json
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -35,6 +36,22 @@ def test_default_dir_is_gaia_home_not_cwd(gaia_home, work_cwd):
     assert manager.session_dir == gaia_home / "sessions"
     assert (gaia_home / "sessions" / "session_1.json").is_file()
     assert list(work_cwd.iterdir()) == []
+
+
+def test_a_save_waits_for_a_reader_to_let_go(tmp_path):
+    """Windows refuses to rename over a chat another program is reading."""
+    manager = SessionManager(session_dir=str(tmp_path), auto_cleanup=False)
+    session = manager.create_session("session_1")
+    assert manager.save_session(session)
+    path = tmp_path / "session_1.json"
+    reader = open(path, "rb")  # pylint: disable=consider-using-with
+    threading.Timer(0.2, reader.close).start()
+
+    session.chat_history = [{"role": "user", "content": "hello"}]
+    assert manager.save_session(session)
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["chat_history"] == session.chat_history
 
 
 @pytest.mark.usefixtures("work_cwd")
@@ -161,17 +178,6 @@ def test_existing_path_permissions_file_is_left_alone(gaia_home):
     assert legacy.read_text(encoding="utf-8") == '{"/docs": {"allowed": true}}'
 
 
-@pytest.fixture
-def isolated_tool_registry():
-    from gaia.agents.base.tools import _TOOL_REGISTRY
-
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
-@pytest.mark.usefixtures("isolated_tool_registry")
 def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkeypatch):
     from unittest.mock import patch
 
@@ -195,4 +201,28 @@ def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkey
             )
         )
 
+    assert path.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.usefixtures("gaia_home")
+def test_a_gaiacpp_session_is_named_not_called_corrupt():
+    manager = SessionManager(auto_cleanup=False)
+    sid = "session-20261211-101010"
+    path = manager.session_dir / f"{sid}.json"
+    saved = {
+        "version": 1,
+        "id": sid,
+        "timestamp": "2026-12-11T10:10:10Z",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    before = path.read_text(encoding="utf-8")
+
+    with pytest.raises(SessionCorruptError) as raised:
+        manager.load_session(sid)
+
+    message = str(raised.value)
+    assert str(path) in message
+    assert "native agent (gaiacpp)" in message
+    assert "corrupt" not in message and "delete" not in message
     assert path.read_text(encoding="utf-8") == before

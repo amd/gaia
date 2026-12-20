@@ -149,12 +149,20 @@ describe('HarnessNotice', () => {
         expect(notice()).toBeNull();
     });
 
-    it('a failed read shows nothing and logs why', async () => {
+    it('a failed read says so instead of showing nothing', async () => {
         const warn = vi.spyOn(log.ui, 'warn').mockImplementation(() => {});
+        mockedApi.getHarness.mockRejectedValue(new api.ApiError('boom', 500, 'boom', null));
+        render(<HarnessNotice ready />);
+        expect(await screen.findByRole('alert')).toHaveTextContent("GAIA couldn't check which Features mode this PC can run. Open Settings to see what's on.");
+        expect(warn).toHaveBeenCalled();
+    });
+
+    it('a failed read that is a network error says so in the UI words', async () => {
+        vi.spyOn(log.ui, 'warn').mockImplementation(() => {});
         mockedApi.getHarness.mockRejectedValue(new TypeError('Failed to fetch'));
         render(<HarnessNotice ready />);
-        await waitFor(() => expect(warn).toHaveBeenCalled());
-        expect(notice()).toBeNull();
+        expect(await screen.findByRole('alert')).toBeInTheDocument();
+        expect(screen.getByRole('alert')).not.toHaveTextContent('Failed to fetch');
     });
 
     it('waits for the setup check, then reads once however often it re-runs', async () => {

@@ -24,6 +24,7 @@ from urllib.parse import unquote, urlsplit
 from gaia.daemon.sidecars import fetch
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
+    KIND_CUSTOM_BUILD,
     KIND_NO_RELEASE,
     IntegrityError,
     PlatformError,
@@ -52,6 +53,13 @@ _TIMEOUT = (10, 60)
 _CHUNK = 1 << 16
 
 _PART_PREFIX = "gaiacpp-part-"
+
+#: How to build gaiacpp yourself (docs/cpp/gaia-agent.mdx); for the log, not the message.
+BUILD_COMMAND = (
+    "cd cpp && cmake -B build -DCMAKE_BUILD_TYPE=Release && "
+    "cmake --build build --target gaiacpp"
+)
+BUILD_DOCS_URL = "https://amd-gaia.ai/docs/cpp/gaia-agent"
 
 Progress = Callable[[int, Optional[int]], None]
 
@@ -108,8 +116,48 @@ def installed_version(binary: Path) -> str:
     return printed
 
 
+def runs_from_source() -> bool:
+    """True when GAIA runs from a checkout, which has no gaiacpp to download.
+
+    Known without asking any server. A checkout's code is not any release's,
+    so a release's gaiacpp is never fetched for it, even one of the same
+    number; ``GAIA_GAIACPP_ASSETS_URL`` still names a folder to use.
+    """
+    from gaia.version import runs_from_checkout
+
+    return not os.environ.get(ASSETS_URL_ENV, "").strip() and runs_from_checkout()
+
+
+def custom_build_error(version: str, origin: str) -> PlatformError:
+    """No gaiacpp download for a custom build of GAIA; *origin* is ``source`` or ``local``."""
+    logger.warning(
+        "gaiacpp: GAIA %s is a custom build (%s), so no release's gaiacpp is "
+        "downloaded for it. Build it from this checkout's cpp/ (%s; see %s), set "
+        "%s to your build, or set flagship_agent to gaiapy.",
+        version,
+        origin,
+        BUILD_COMMAND,
+        BUILD_DOCS_URL,
+        fetch.NATIVE_FLAGSHIP_PATH_ENV,
+    )
+    return PlatformError(
+        f"this is a custom build of GAIA ({version}), so there is no gaiacpp to "
+        "download for it. Use the Full-featured agent.",
+        kind=KIND_CUSTOM_BUILD,
+    )
+
+
+def _refuse_on_source() -> None:
+    if runs_from_source():
+        from gaia.version import __version__
+
+        raise custom_build_error(__version__, "source")
+
+
 def release_version() -> Optional[str]:
-    """The version this GAIA release's gaiacpp prints; ``None`` on a development build."""
+    """The version this GAIA release's gaiacpp prints; ``None`` on a development or custom build."""
+    if runs_from_source():
+        return None
     try:
         return stamped_version(release_tag())
     except PlatformError:
@@ -196,8 +244,14 @@ def _local_path(url: str) -> Path:
 def _no_gaiacpp(url: str) -> PlatformError:
     # The address stays in the log: this message is shown in Settings.
     logger.warning("gaiacpp: %s is not there", url)
+    from gaia.version import build_info
+
+    # A wheel of your own; a checkout never asks (``runs_from_source``).
+    build = build_info()
+    if build["kind"] == "local":
+        return custom_build_error(build["version"], "local")
     return PlatformError(
-        "this GAIA release has no gaiacpp to download. Use the Python "
+        "this GAIA release has no gaiacpp to download. Use the Full-featured "
         "agent, or update GAIA.",
         kind=KIND_NO_RELEASE,
     )
@@ -261,6 +315,7 @@ def download_info(
     session=None, *, core_version: Optional[str] = None
 ) -> NativeDownload:
     """What this release offers for this PC: URL, checksum and size."""
+    _refuse_on_source()
     tag = release_tag(core_version)
     name = asset_name()
     base = assets_base_url(tag)

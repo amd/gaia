@@ -145,8 +145,10 @@ def test_a_hostile_search_query_only_searches(flagship, query):
 
 @pytest.fixture
 def compact_flagship(monkeypatch, request):
-    """The flagship on the compact tier Gemma E4B gets (conftest forces full)."""
+    """The flagship on the compact tier Gemma E4B gets (conftest forces full),
+    on the jump loader, the one whose full list must still leave them out."""
     monkeypatch.setenv(TIER_ENV, "compact")
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
     return request.getfixturevalue("flagship")
 
 

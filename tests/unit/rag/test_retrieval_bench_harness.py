@@ -1,9 +1,9 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""The retrieval benchmark over a real RAGSDK + FAISS index, with a stand-in embedder.
+"""The retrieval benchmark over a real RAGSDK + vector index, with a stand-in embedder.
 
 Everything but the embedding call is production code: the chunker, the cache,
-FAISS, the agent's ``query_documents`` tool. The hashed bag-of-words encoder
+the vector index, the agent's ``query_documents`` tool. The hashed bag-of-words encoder
 makes retrieval deterministic, so these tests pin the harness's scoring, not
 model quality.
 """
@@ -15,12 +15,10 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
 
-pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
-
-from gaia.eval.retrieval import hard_cases, harness, runner  # noqa: E402
-from gaia.eval.retrieval.corpus import Dataset, Document, Question  # noqa: E402
-from gaia.eval.retrieval.locate import DocText, locate_chunks  # noqa: E402
-from gaia.rag.sdk import RAGSDK, RAGConfig  # noqa: E402
+from gaia.eval.retrieval import corpus, hard_cases, harness, runner
+from gaia.eval.retrieval.corpus import Dataset, Document, Question
+from gaia.eval.retrieval.locate import DocText, locate_chunks
+from gaia.rag.sdk import RAGSDK, RAGConfig
 
 DIM = 512
 
@@ -282,6 +280,32 @@ def test_both_pipelines_find_the_labelled_evidence(dataset, tmp_path):
         assert result.sdk_rank is not None and result.sdk_rank <= 5, q.id
         assert result.sdk_doc_rank == 1, q.id
         assert result.agent_rank is not None, q.id
+
+
+@pytest.mark.parametrize("name", ["repo_docs", "technical_docs"])
+def test_every_answer_key_quote_is_found_on_its_page(name, tmp_path):
+    """A stale answer-key quote fails here, on a PR, not on the release tag.
+
+    Indexes the real labelled corpus with the stand-in embedder and resolves
+    every evidence label against the production extraction and chunker. The
+    technical documents are downloaded files, so the check is skipped (with
+    the command to populate the cache) where they are not cached.
+    """
+
+    try:
+        ds = corpus.load_labelled(name, offline=True)
+    except (FileNotFoundError, corpus.sources.SourceError) as e:
+        pytest.skip(
+            f"corpus not cached (set GAIA_RETRIEVAL_CACHE or fetch it once): {e}"
+        )
+    bench = harness.index_dataset(ds, tmp_path / "work")
+    broken = []
+    for q in ds.questions:
+        try:
+            bench.evidence_for(q)
+        except harness.LabelError as e:
+            broken.append(str(e))
+    assert not broken, broken
 
 
 def test_a_label_quote_missing_from_the_document_fails_loudly(dataset, tmp_path):

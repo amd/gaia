@@ -37,7 +37,6 @@ class RecordingEmbedder:
 
 
 def _make(tmp_path, **overrides):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     config = RAGConfig(
         cache_dir=str(tmp_path / "cache"),
         allowed_paths=[str(tmp_path)],
@@ -74,7 +73,6 @@ def test_default_chunk_size_fits_the_cap():
 
 
 def test_embedder_loads_with_the_ubatch_the_cap_is_derived_from(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(RAGConfig(cache_dir=str(tmp_path)))
     client = Mock()
@@ -225,7 +223,6 @@ def test_long_query_is_cut_with_a_warning(tmp_path):
 
 
 def test_chunk_size_above_cap_warns_at_startup(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"), patch("gaia.rag.sdk.get_logger") as get_logger:
         RAGSDK(RAGConfig(cache_dir=str(tmp_path), chunk_size=1024))
     assert "chunk_size=1024" in get_logger.return_value.warning.call_args.args[0]

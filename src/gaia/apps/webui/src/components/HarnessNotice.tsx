@@ -38,7 +38,8 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
     const [saving, setSaving] = useState(false);
     const inFlight = useRef(false);
 
-    // Advisory: a failed read shows nothing rather than an error.
+    // A failed read is said in the notice, not only logged: the user sees why the
+    // mode notice is missing and where to look.
     const load = useCallback(async () => {
         try {
             setView((await api.getHarness()) ?? null);
@@ -46,8 +47,9 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
         } catch (err) {
             log.ui.warn('Could not read Features for the mode notice', err);
             setView(null);
+            setError(isNetworkError(err) ? requestErrorText(err, t) : t('harnessNotice.readFailed'));
         }
-    }, []);
+    }, [t]);
     // A setup re-check flips `ready` off and on; one read per mount.
     const started = useRef(false);
     useEffect(() => {
@@ -101,7 +103,21 @@ export function HarnessNotice({ ready }: { ready: boolean }) {
         }
     });
 
-    if (!view || !shown) return null;
+    if (!view) {
+        // The read failed: say so, with the way to Features. Nothing to say about a mode.
+        if (!error) return null;
+        return (
+            <div className="app-notice harness-notice" role="status">
+                <span className="harness-notice-text">
+                    <span className="harness-notice-error" role="alert">{error}</span>
+                </span>
+                <button type="button" className="link-btn harness-notice-settings" onClick={() => openSettings('features')}>
+                    {t('settings.title')}
+                </button>
+            </div>
+        );
+    }
+    if (!shown) return null;
 
     const mode = ref(`features.mode.${view.mode}.name`);
     const off = offText(view, t);

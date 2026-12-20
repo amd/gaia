@@ -226,6 +226,119 @@ def test_posting_defers_to_the_named_outage_step(runner):
     assert post["env"]["HARNESS_STATUS"] == "${{ steps.harness.outputs.status }}"
 
 
+def _run_verdict_body(runner, step, tmp_path, extra_env):
+    """Execute a named verdict step body with the job env it relies on."""
+    script = tmp_path / "verdict.sh"
+    script.write_text(step["run"], encoding="utf-8", newline="\n")
+    env = {
+        "PATH": os.environ["PATH"],
+        "QUOTA_RE": runner["jobs"]["run"]["env"]["QUOTA_RE"],
+        "TURNS": "1",
+        "COST": "0",
+        "MODELS": "claude-opus-5",
+        "DETAIL": "",
+        "KIND": "review",
+        "TARGET": "PR #1",
+        "RUN_URL": "https://example.invalid/run",
+    }
+    env.update(extra_env)
+    env = {key: value for key, value in env.items() if value is not None}
+    return subprocess.run(
+        [BASH, script.as_posix()], env=env, capture_output=True, text=True, check=False
+    )
+
+
+@needs_shell
+def test_not_started_fails_every_caller_regardless_of_require_comment(
+    runner, claude, tmp_path
+):
+    """Never-started is a harness outage on every lane, not legitimate silence.
+
+    pr-review passes require_comment true and the other claude-run.yml
+    callers pass false or omit it. The old gate let those lanes warn and
+    exit 0 on the same refusal payload, so a green check did not mean
+    the model ran.
+    """
+    caller_values = {
+        str(job["with"].get("require_comment", False)).lower()
+        for job in claude["jobs"].values()
+        if job.get("uses") == "./.github/workflows/claude-run.yml"
+    }
+    assert caller_values == {"true", "false"}
+    step = _step(runner, lambda n: "never reached a model" in n)
+    for value in sorted(caller_values):
+        proc = _run_verdict_body(runner, step, tmp_path, {"REQUIRE_COMMENT": value})
+        assert proc.returncode == 1, proc.stdout + proc.stderr
+        assert "::error" in proc.stdout
+        assert "NEVER RAN" in proc.stdout
+    assert "REQUIRE_COMMENT" not in step.get("env", {})
+    assert "REQUIRE_COMMENT" not in step["run"]
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "require_comment,expected_rc,marker",
+    [("true", 1, "::error"), ("false", 0, "::warning")],
+)
+def test_no_output_stays_gated_on_require_comment(
+    runner, tmp_path, require_comment, expected_rc, marker
+):
+    """No execution log stays caller-gated: only a mandatory review goes red."""
+    step = _step(runner, lambda n: "crashed before starting" in n)
+    proc = _run_verdict_body(
+        runner, step, tmp_path, {"REQUIRE_COMMENT": require_comment}
+    )
+    assert proc.returncode == expected_rc, proc.stdout + proc.stderr
+    assert marker in proc.stdout
+
+
+@needs_shell
+@pytest.mark.parametrize("require_comment", ["true", "false"])
+def test_errored_after_starting_is_not_failed_by_the_startup_verdict(
+    runner, tmp_path, require_comment
+):
+    """A run that reached the model already started, so this verdict warns only."""
+    step = _step(runner, lambda n: "errored after reaching" in n)
+    proc = _run_verdict_body(
+        runner, step, tmp_path, {"REQUIRE_COMMENT": require_comment}
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "::warning" in proc.stdout
+    assert "REACHED the model" in proc.stdout
+
+
+@needs_shell
+@pytest.mark.parametrize(
+    "harness_status,needle",
+    [
+        ("ok", "silence is a valid outcome"),
+        ("not_started", "named step below"),
+    ],
+)
+def test_posting_passes_legitimate_silence_and_defers_outages(
+    runner, tmp_path, harness_status, needle
+):
+    """Completed-run silence passes here; a never-started run fails at its named step."""
+    post = _step(runner, lambda n: n == "Post Claude's comment")
+    proc = _run_verdict_body(
+        runner,
+        post,
+        tmp_path,
+        {
+            "COMMENT_FILE": (tmp_path / "missing.md").as_posix(),
+            "REQUIRE_COMMENT": "false",
+            "HARNESS_STATUS": harness_status,
+            "REVIEWED_SHA": "",
+            "IS_PR": "true",
+            "COMMENT_MARKER": "",
+            "NUMBER": "1",
+        },
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert needle in proc.stdout
+    assert "::error" not in proc.stdout
+
+
 @needs_shell
 @pytest.mark.parametrize(
     "name,records,expected",

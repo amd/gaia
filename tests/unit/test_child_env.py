@@ -421,3 +421,27 @@ class TestFrozenLoaderPaths:
             "/opt/y",
             "C:/vs/lib",
         )
+
+
+@pytest.mark.parametrize(
+    "name", ["PYTHONHOME", "pythonhome", "UV_INTERNAL__PYTHONHOME"]
+)
+def test_segment_env_drops_gaias_python_home(monkeypatch, name):
+    """GAIA's interpreter home would load the wrong stdlib into any Python a command runs."""
+    monkeypatch.setenv(name, r"C:\uv\python\cpython-3.14")
+    env = _segment_env({})
+    assert not any(k.upper() == name.upper() for k in env)
+    # Only the command's own copy: os.environ keeps GAIA's.
+    assert os.environ.get(name) == r"C:\uv\python\cpython-3.14"
+
+
+def test_segment_env_keeps_a_python_home_the_command_sets(monkeypatch):
+    monkeypatch.setenv("PYTHONHOME", r"C:\inherited")
+    assert _segment_env({"PYTHONHOME": r"C:\mine"})["PYTHONHOME"] == r"C:\mine"
+
+
+def test_segment_env_keeps_other_python_settings(monkeypatch):
+    monkeypatch.setenv("PYTHONHOME", r"C:\inherited")
+    monkeypatch.setenv("PYTHONPATH", r"C:\libs")
+    env = _segment_env({})
+    assert env["PYTHONPATH"] == r"C:\libs"

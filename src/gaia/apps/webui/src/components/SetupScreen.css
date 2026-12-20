@@ -262,6 +262,54 @@ button.setup-rail-step:hover {
     font-size: 14px;
 }
 
+.setup-card-lines {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    color: var(--text-secondary);
+    font-size: 14px;
+}
+
+.setup-card-lines p {
+    margin: 0;
+}
+
+.setup-card-more > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    list-style: none;
+    color: var(--text-secondary);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.setup-card-more > summary::-webkit-details-marker {
+    display: none;
+}
+
+.setup-card-more > summary:hover {
+    color: var(--text-primary);
+}
+
+.setup-card-chevron {
+    flex-shrink: 0;
+    transition: transform var(--duration-fast) var(--ease);
+}
+
+.setup-card-more[open] > summary .setup-card-chevron {
+    transform: rotate(90deg);
+}
+
+[dir='rtl'] .setup-card-more:not([open]) > summary .setup-card-chevron {
+    transform: rotate(180deg);
+}
+
+.setup-card-more > .setup-reasons {
+    margin-block: 8px 0;
+    padding-inline-start: 22px;
+}
+
 .setup-agent-line {
     color: var(--text-secondary);
     font-size: 14px;
@@ -441,15 +489,6 @@ button.setup-rail-step:hover {
     display: flex;
     flex-direction: column;
     gap: 12px;
-}
-
-.setup-key-steps {
-    display: flex;
-    flex-direction: column;
-    gap: 4px;
-    padding-inline-start: 20px;
-    color: var(--text-primary);
-    font-size: 14px;
 }
 
 .setup-ok {

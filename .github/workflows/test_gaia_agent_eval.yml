@@ -48,16 +48,10 @@
 # refresh disabled memory for exactly that failure; here it would silently
 # hollow out gaia_memory instead, which is worse).
 #
-# TWO TAGS ARE ALWAYS EXCLUDED on this runner:
+# ONE TAG IS ALWAYS EXCLUDED on this runner:
 #   - `live`: real-service canaries stay off CI until the starter skills are
-#     published to the real hub (eval plan phase 5) — a red weekly caused by
+#     published to the real hub (eval plan phase 5). A red weekly caused by
 #     unpublished skills would be harness noise, not signal.
-#   - `local_blocked_win_shim`: the fake-gh fixture is a .cmd shim, and the
-#     hardened argv path (shell=False) cannot resolve .cmd on Windows
-#     (CreateProcess ignores PATHEXT). This pool is Windows, so those
-#     scenarios cannot produce a measurement here; they need a Linux eval
-#     runner (tracked in the validation report, finding #4). Excluding them
-#     is what keeps the unconditional integrity gate meaningful for the rest.
 #
 # Self-hosted: needs a running Lemonade Server on AMD hardware + the Agent UI
 # backend, so it runs on the ephemeral devlab-dispatch Strix Halo pool. THIS
@@ -135,6 +129,12 @@ permissions:
   contents: read
 
 env:
+  # Retry a dropped npm registry connection 5 times; abandon a stalled one
+  # after 60s, not npm's 5 minutes.
+  npm_config_fetch_retries: '5'
+  npm_config_fetch_retry_mintimeout: '10000'
+  npm_config_fetch_retry_maxtimeout: '60000'
+  npm_config_fetch_timeout: '60000'
   # `inputs.*` (not github.event.inputs.*) so values propagate for BOTH
   # workflow_dispatch AND workflow_call.
   # gaia_email is not in this serial default (its budget is unsized here);
@@ -222,12 +222,14 @@ jobs:
     # (b) the local Haiku validation: gaia scenarios average FEWER doc-indexing
     # turns than rag_quality but go up to 20 turns. Ceiling basis: 20
     # min/scenario.
-    #   PR subset: ~14 scenarios (gaia_core t1_basic+t2_compound = 5,
-    #     gaia_shell 4 of 6 after the win-shim exclusion, gaia_tool_selection
-    #     5) x 20 -> 280 -> eval step 300
-    #   FULL: ~95 scenarios (99 - 2 win_shim - 2 live) x 20 -> 1900 -> eval
-    #     step 1980 (33h — self-hosted jobs may run up to 5 days; the serial
-    #     slot cost is real and is why the full serial run is dispatch only)
+    #   PR subset: 26 scenarios (gaia_core t1_basic+t2_compound = 5,
+    #     gaia_shell 14 with its t1_basic+t2_compound+security filter,
+    #     gaia_tool_selection 7) x 20 -> 520 at the ceiling basis
+    #   FULL: 246 scenarios (248 in the 16 default gaia_* categories - 2
+    #     tagged live) x 20 -> 4920 at the ceiling basis. The standing step
+    #     timeouts below (300 / 1980) predate the corpus growth behind these
+    #     counts and are unchanged here: re-deriving them needs fresh
+    #     per-scenario timings on this pool, not this arithmetic alone.
     #   setup (venv + node + lemonade start with its own 15-min cap +
     #     embeddings preflight + fixture staging)                    -> 40
     #   collect + integrity + gates + compare + summary + upload     -> 20
@@ -441,6 +443,20 @@ jobs:
             -RedirectStandardError (Join-Path $PWD "eval-out\fixtures.err.log") `
             -NoNewWindow -PassThru
 
+          # The provider fault proxy fronts Lemonade for the gaia_resilience
+          # scenarios, which arm it per scenario (src/gaia/eval/provider_fault.py).
+          # Forwarding is transparent until armed, so pointing the backend at
+          # it changes nothing for the other scenarios in this run.
+          $lemonadeUpstream = $env:LEMONADE_BASE_URL
+          $env:LEMONADE_BASE_URL = "http://127.0.0.1:13306"
+          $env:GAIA_PROVIDER_FAULT_URL = "http://127.0.0.1:13306"
+          $providerFault = Start-Process -FilePath $env:VENV_PY `
+            -ArgumentList "src/gaia/eval/provider_fault.py","--port","13306","--upstream","$lemonadeUpstream" `
+            -WorkingDirectory $PWD `
+            -RedirectStandardOutput (Join-Path $PWD "eval-out\provider-fault.log") `
+            -RedirectStandardError (Join-Path $PWD "eval-out\provider-fault.err.log") `
+            -NoNewWindow -PassThru
+
           # The github-triage scenarios are written against the staged fake gh.
           # Without it first on PATH the agent runs the runner's real gh, and
           # auto-approved writes are aimed at real GitHub.
@@ -455,12 +471,24 @@ jobs:
             -RedirectStandardError $errLog `
             -NoNewWindow -PassThru
           if ($backupToken) { $env:CLAUDE_CODE_OAUTH_TOKEN_BACKUP = $backupToken }
-          if (-not $backend -or -not $fixture) {
-            Write-Host "::error::Could not start gaia.ui.server / serve_fixtures.py - the venv install is broken."
+          if (-not $backend -or -not $fixture -or -not $providerFault) {
+            Write-Host "::error::Could not start gaia.ui.server / serve_fixtures.py / provider_fault.py - the venv install is broken."
             exit 1
           }
 
           try {
+            # The proxy must answer before the backend talks Lemonade through it.
+            $faultReady = $false
+            foreach ($attempt in 1..12) {
+              if ($providerFault.HasExited) { break }
+              try { Invoke-RestMethod -Uri "http://127.0.0.1:13306/__provider_fault__/state" -TimeoutSec 5 | Out-Null; $faultReady = $true; break }
+              catch { Start-Sleep -Seconds 5 }
+            }
+            if (-not $faultReady) {
+              Write-Host "::error::Provider fault proxy not serving on port 13306 (see eval-out\provider-fault.err.log); the gaia_resilience provider fault scenarios depend on it."
+              Get-Content (Join-Path $PWD "eval-out\provider-fault.err.log") -ErrorAction SilentlyContinue
+              exit 1
+            }
             Write-Host "Waiting ~10 min for the GAIA UI backend on $env:BACKEND_URL (pid $($backend.Id))..."
             $ready = $false
             foreach ($attempt in 1..120) {
@@ -554,7 +582,7 @@ jobs:
               $evalArgs = @('eval','agent','--agent-type','gaia','--category',$category,
                             '--backend',"$env:BACKEND_URL",'--model',"$env:EVAL_MODEL",
                             '--budget','5.00','--iterations',"$env:EVAL_ITERATIONS",
-                            '--exclude-tag','live','--exclude-tag','local_blocked_win_shim') + $run.extra
+                            '--exclude-tag','live') + $run.extra
               & $env:VENV_GAIA @evalArgs 2>&1 |
                 ForEach-Object { Write-Host "$_"; "$_" } |
                 Out-File -FilePath "eval-out\$category.log" -Encoding utf8
@@ -595,7 +623,7 @@ jobs:
           finally {
             # Persistent runner: never leave the stub registered for the next job.
             & $env:VENV_PY tests/fixtures/gaia/mcp_stub/stage_mcp_stub.py remove
-            foreach ($proc in @($backend, $fixture)) {
+            foreach ($proc in @($backend, $fixture, $providerFault)) {
               if ($proc -and -not $proc.HasExited) {
                 Write-Host "Stopping pid $($proc.Id)..."
                 Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue

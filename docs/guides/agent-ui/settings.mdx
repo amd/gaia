@@ -5,22 +5,51 @@ description: "Every Settings tab and where each option is explained, plus logs a
 icon: "gear"
 ---
 
-Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). The tabs below are in the app's order.
+Open Settings from the gear at the bottom of the sidebar, or with `Ctrl+,` (`⌘,` on macOS). To find a setting by name, type in **Search settings** above the tabs: it also knows other names ("dark mode" finds Appearance) and forgives a typo. If something goes wrong, start with the logs: **Settings → Advanced → Logs → View logs**.
 
 <Frame>
   <img src="/images/agent-ui/settings.png" alt="Settings, open on the General tab, with every tab listed on the left" />
 </Frame>
 
+To use GAIA from your phone, see the [Phone App](/guides/mobile) guide.
+
 ## Settings
 
-### General
+The tabs are listed here in the app's order. Each links to the page that explains it.
 
-Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version).
+| Tab | What's there | Where it's explained |
+|---|---|---|
+| **General** | Language, appearance, colors, resource stats, shortcuts; in the desktop app the tray switches and updates | [The tray](/guides/agent-ui/desktop#the-tray-icon), [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version) |
+| **Setup** | What setup chose, and **Run setup again** | [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail) |
+| **Agent** | The agent program, the model in use, context size and thinking level | [The model in use](/guides/agent-ui/control#the-model-in-use) |
+| **Model provider** | Where chat runs (Local, AMD LLM Gateway, Cloud), models on this PC, cloud providers and keys, this month's cloud spend | [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs), [Choose a model](/guides/agent-ui/control#choose-a-model) |
+| **Features** | How much of GAIA runs: Automatic, Light, Balanced or Full | [Features](/guides/features) |
+| **Image creation** | The model, size and steps GAIA uses to make pictures | Below |
+| **Permissions** | Every chat in Auto, Workspace or Full access, the answers kept for every chat, and **New chats start in** | [Permissions](/guides/agent-ui/control#permissions) |
+| **Skills** | What GAIA can load and where each skill came from | [Skills](/guides/agent-ui/extend#skills) |
+| **Connectors** | Your accounts and services | [Connectors](/guides/agent-ui/extend#connectors) |
+| **Messaging** | Discord | [Discord](/guides/agent-ui/extend#discord) |
+| **Phones and tablets** | Phones paired with the [GAIA phone app](/guides/mobile); shown only when phone pairing is on | [Phone App](/guides/mobile) |
+| **Automations** | Reminders, summaries, alerts and triggers | [Automations](/guides/agent-ui/extend#automations) |
+| **Memory** | Turn memory on or off, and **Summarize long chats** | [Memory](/guides/agent-ui/extend#memory) |
+| **Notifications** | A banner, a badge or nothing for each event, and keeping the PC awake | [Notifications](/guides/agent-ui/control#notifications) |
+| **Read aloud** | The voice, the speed, and whether every reply is read | [Read aloud](/guides/agent-ui/chat#read-aloud) |
+| **Privacy** | Local only, where your data is kept, the troubleshooting report, undo history, **Delete all chats** and **Delete chats older than** | [Privacy](/guides/agent-ui/control#privacy) |
+| **Advanced** | Model server status, logs, the model server and llama.cpp backend, custom model ID | [The model server](#the-model-server), [Logs](#logs) |
+| **Developer** | **Developer mode**, who fixes things, tools for small models, dynamic tools, MCP servers | [Improve GAIA while using it](/guides/harness-engineering) |
+| **About** | The version with **Copy version**; links to what's new, the documentation, the issue tracker and the license | Below |
+
+<AccordionGroup>
+
+<Accordion title="General">
+
+Language, appearance (Light, Dark, Match system), colors, **Show resource usage in chats** and **Choose stats** (which stats the strip shows, and °C or °F), shortcuts, and in the desktop app the [tray switches](/guides/agent-ui/desktop#the-tray-icon) and [updates](/guides/agent-ui/desktop#updates-and-installing-a-specific-version). Going back to an earlier version is under **General → Updates** (**Install a specific version…**, or **Go back to GAIA** a version).
 
 **Language** switches the app's labels between **English**, **العربية
-(Arabic)**, **Português do Brasil** and **Español Latino Americano**. On first
-launch GAIA picks the PC's language when it has it, so any Spanish system
-(es-MX, es-AR, es-ES and so on) starts in Latin American Spanish. In Arabic the
+(Arabic)**, **Português do Brasil**, **Español Latino Americano** and
+**Deutsch**. On first launch GAIA picks the PC's language when it has it, so any
+Spanish system (es-MX, es-AR, es-ES and so on) starts in Latin American Spanish,
+and any German one (de-DE, de-AT, de-CH) in German. In Arabic the
 whole layout reads right to left, with the sidebar on the right, and each label
 keeps its English in brackets, such as "محادثة جديدة (New chat)", set smaller
 and lighter so the Arabic leads. It changes the app, not the language GAIA
@@ -38,27 +67,45 @@ Basalt and lichen, Graphite and gold, Dusk), or **Custom** to choose your own
 accent and background tint. Each works in light and dark, and with custom
 colors the text shades adjust on their own so everything stays readable.
 
-### Setup
+</Accordion>
+
+<Accordion title="Setup">
 
 **Settings → Setup** lists everything setup chose, each with a link to where
 you change it, and **Run setup again** goes through it once more. Your
-models, keys and chats stay. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
+models, keys and chats stay. **Models on this PC** counts the same chat models
+as the **Downloaded** group in **Model provider**, and **Other downloads** names
+the rest of setup's own models that are on this PC. See [Setup in detail](/guides/agent-ui/getting-started#setup-in-detail).
 
-### Agent & model
+</Accordion>
 
-The model in use, context size, the models on this PC, cloud providers and keys, and this month's cloud spend. See [Choose a model](/guides/agent-ui/control#choose-a-model).
+<Accordion title="Model provider">
 
-**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Full-featured** (the default), or **Fast and light** (beta). Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: its memory is separate from Full-featured's (what one remembered, the other doesn't see), file changes can't be undone from the chat, document search matches words and not meaning, it can't create images, transcribe audio or turn a document into speech, and the context meter doesn't show how full the conversation is. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
+Where chat runs, the models on this PC, cloud providers and keys, and this month's cloud spend. See [Choose a model](/guides/agent-ui/control#choose-a-model).
+
+At the top, one card per mode: **Local** (on this PC), **AMD LLM Gateway** (AMD's network; shown only when this PC reaches it, or while chat runs on it) and **Cloud** (third-party providers). Each mode remembers its own chat model. **Use Local**, **Use AMD LLM Gateway** or **Use Cloud** switches the mode, and **Reset to defaults** puts the mode back on its recommended model. Each card also lists what serves every other capability, with **Change** where you can pick another model. Each card's **Chat** picker sets that mode's chat model; the run-mode chip in the composer switches it too. See [Choose where GAIA runs](/guides/agent-ui/control#choose-where-gaia-runs) and [Switching models](/guides/agent-ui/control#switching-models).
+
+</Accordion>
+
+<Accordion title="Agent">
+
+The agent program, the model in use, its context size and thinking level. Pick the model itself under **Model provider**.
+
+**Agent**, at the top, picks the program that runs GAIA, each shown with its download size: **Fast and light** (the default where this PC has a gaiacpp build), or **Full-featured**, which has every tool and feature. Each row names its program after it in small type, `gaiapy` or `gaiacpp`, as the CLI and these docs call them. **Compare the two** opens their strengths and lists what changes on Fast and light: file changes can't be undone from the chat, document search matches words and not meaning, it can't transcribe audio, turn a document into speech, make music, read your mail or use pages in the browser pane, and the context meter shows how full the conversation is only on a Lemonade Server that counts each request. A gaiacpp that isn't on this PC has a **Download** button on its row; its row can't be picked until then. Download shows a progress bar in the card and switches to gaiacpp when it's in; a failed download says so in the card with **Retry**, and the agent stays as it was. A switch applies from the next message in every chat; GAIA restarts the agent for it. Where this release offers no gaiacpp, its row says **Not installed** and the reason is shown under it. A custom build of GAIA, run from source, never downloads one: a gaiacpp built from its `cpp/` is used and tagged **Built from this checkout**. While GAIA is answering in a chat, a switch waits: finish or stop the answer first.
 
 A gaiacpp from another GAIA release than this one, such as a copy an older installer left on the PC, is tagged **Out of date**, with both versions under its row and an **Update** button that downloads this release's copy into `~/.gaia/bin`. It still runs and can still be picked; updating never switches the agent in use. A development build of GAIA has no release to compare with, so it flags nothing, and a build named by `GAIA_GAIACPP_PATH` is never flagged.
 
-While gaiacpp is the agent, the message box shows a **Fast and light · Beta** chip beside the run-mode chip; click it to come back here. The default agent shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)** with a **Beta** tag, the same tag this card shows.
+The terminal UI shares the agent with the Agent UI, and a terminal session on Full-featured restarts it on gaiapy. When the program running differs from the one picked here, the card says which one is answering; picking your choice again switches back. A switch never cuts off an answer: while the terminal is answering, it is refused with a note saying so, and you can switch once that answer finishes.
 
-If gaiacpp is the chosen agent and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
+While gaiacpp is the agent, the message box shows a **Fast and light** chip beside the run-mode chip; click it to come back here. Full-featured shows no chip. Once a chat has answered, its panel's **Agent info** names the agent that answered: **Runs on Full-featured (gaiapy)**, or **Runs on Fast and light (gaiacpp)**.
 
-When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light (Beta) and offers **Use Full-featured** and **Open Settings › Agent & model**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+Setup and each GAIA update download gaiacpp when it is the agent, so it is normally already here. If gaiacpp is the agent (chosen, or the default you never changed) and can't start, because its file is missing or fails its check, the new-chat screen says so and offers two buttons: **Download gaiacpp again**, with the same progress bar, and **Use Full-featured**, which saves gaiapy as your choice. GAIA never switches agents by itself, and a message you had typed stays in the box. In a chat you already have open, the same two buttons appear under the reply that failed, and once either one works GAIA sends that message again, as **Try again** does. Where this release has no gaiacpp to download, the screen gives that reason in place of the download button.
 
-### Features
+When the Fast and light agent itself fails (it can't start, it crashes, or its connection closes without a final answer), with gaiacpp itself in place, a note under the failed answer says the chat is running on Fast and light and offers **Use Full-featured** and **Open Settings › Agent**. A failure the agent didn't cause, such as a model that won't load, a model server that's down or a missing key, keeps its own fix and gets no note. The switch happens only when you press the button, and is refused while another chat is still answering. A failure on Full-featured gets no such note.
+
+</Accordion>
+
+<Accordion title="Features">
 
 How much of GAIA runs: **Automatic** (the default; GAIA picks for this PC and
 says why), **Light** (chat, files, code and the web), **Balanced** (adds memory,
@@ -69,61 +116,96 @@ shows **Customized from** its mode and a **Reset** button. Changes apply from
 your next message in any chat, and GAIA restarts the agent for them; while a
 chat is answering, they are refused until it finishes. Turning image reading
 off can move chat to a text-only build of the model, and the page says so. The
-terminal UI shares the setting (`/features`). See [Features](/guides/features). The first time GAIA picks less than Full, a notice on the chat screen says so once and offers **Use everything**. The mode GAIA suggests for this PC carries a **Recommended** tag with the reason: the PC's memory, or the chat model.
+terminal UI shares the setting (`/features`). See [Features](/guides/features). When an earlier launch ran Full and Automatic now picks Light or Balanced, a one-time notice on the chat screen offers **Use everything**. A first launch on Light or Balanced has no notice; this page shows which parts are off. The mode GAIA suggests for this PC carries a **Recommended** tag with the reason: the PC's memory, or the chat model.
 
-### Image creation
+</Accordion>
+
+<Accordion title="Image creation">
 
 The model GAIA makes pictures with, the size and the number of steps (more
 steps add detail and time). The models are the image models downloaded in
 Lemonade, plus the older SD models that download the first time you use them;
 each offers only the sizes it handles well. **Automatic** keeps the model's own
 size or steps. Asking for a size or a model in the chat still overrides these.
+When the chosen model isn't downloaded yet, the section says so and offers
+**Download now**, showing the progress; if the download fails it shows why and
+offers **Download again**.
 On a chat model too small to be offered image creation (Gemma 4 E4B), the
-section says so and links to **Settings → Agent & model**. A created image shows in the
+section says so and links to **Settings → Model provider**. A created image shows in the
 chat, and the activity line reads "Created an image". The
 [terminal app](/guides/tui) uses the same settings.
 
-### Permissions
+</Accordion>
 
-Every chat with full access or "always allow" answers, and **Start new chats in full access**. See [Permissions](/guides/agent-ui/control#permissions).
+<Accordion title="Permissions">
 
-### Skills
+Every chat in Auto, Workspace or Full access or with "always allow" answers, the answers kept for every chat, and **New chats start in**: Ask, Auto or Full access. See [Permissions](/guides/agent-ui/control#permissions).
 
-What GAIA can load and where each skill came from. See [Skills](/guides/agent-ui/extend#skills).
+</Accordion>
 
-### Connectors
+<Accordion title="Skills">
+
+What GAIA can load and where each skill came from, with **Try it**, **Add skills** and **Remove** for a skill you added. See [Skills](/guides/agent-ui/extend#skills).
+
+</Accordion>
+
+<Accordion title="Connectors">
 
 Your accounts and services. See [Connectors](/guides/agent-ui/extend#connectors).
 
-### Messaging
+</Accordion>
+
+<Accordion title="Messaging">
 
 Discord. See [Discord](/guides/agent-ui/extend#discord).
 
-### Automations
+</Accordion>
 
-Reminders, summaries, alerts and triggers. See [Automations](/guides/agent-ui/extend#automations).
+<Accordion title="Phones and tablets">
 
-### Memory
+The phones paired with the GAIA phone app. The tab shows only on the PC when phone pairing is on. See the [Phone App](/guides/mobile) guide.
+
+</Accordion>
+
+<Accordion title="Automations">
+
+Reminders, summaries, alerts and triggers, each with pause, resume and remove. See [Automations](/guides/agent-ui/extend#automations).
+
+</Accordion>
+
+<Accordion title="Memory">
 
 Turn memory on or off. See [Memory](/guides/agent-ui/extend#memory).
 
-### Notifications
+**Summarize long chats** is on by default: once a chat outgrows what the model can read at once, GAIA condenses its oldest messages into a short note instead of dropping them from the model's view. Turn it off to drop them as before. It applies in every mode, Light included. `GAIA_HISTORY_COMPACTION` (`on` or `off`) overrides it. See [Long chats](/guides/agent-ui/chat#long-chats-are-summarized).
+
+</Accordion>
+
+<Accordion title="Notifications">
 
 A banner, a badge or nothing for each event, and keeping the PC awake. See [Notifications](/guides/agent-ui/control#notifications).
 
-### Read aloud
+</Accordion>
+
+<Accordion title="Read aloud">
 
 The voice, the speed, and whether every reply is read. See [Read aloud](/guides/agent-ui/chat#read-aloud). On macOS this tab only says read aloud isn't offered there yet; a voice or auto-read saved earlier is kept.
 
-### Privacy
+</Accordion>
 
-Local only, where your data is kept, **Delete all chats** and undo history. See [Privacy](/guides/agent-ui/control#privacy).
+<Accordion title="Privacy">
 
-### Advanced
+local only, where your data is kept, the **Troubleshooting report** (what GAIA saw when a model failed, saved on this PC and never sent anywhere until you attach it), **Undo history**, **Delete all chats** and **Delete chats older than** a number of days. See [Privacy](/guides/agent-ui/control#privacy).
 
-The model server and llama.cpp backend, custom model ID, logs and roll back. The model server is covered [below](#the-model-server).
+</Accordion>
 
-### Developer
+<Accordion title="Advanced">
+
+Model server status, logs, the model server and llama.cpp backend, and custom model ID. See [The model server](#the-model-server) and [Logs](#logs).
+
+</Accordion>
+
+<Accordion title="Developer">
 
 **Developer mode**, with an info bubble that says what it does: GAIA can investigate a bug or an improvement in its own code. It runs only when the chat model is DeepSeek on Fireworks with the Full-featured agent, and the pane says which of the two is holding it back. It applies from your next message. See [Improve GAIA while using it](/guides/harness-engineering). Dynamic tools and the state of your MCP servers are here too.
 
@@ -131,15 +213,25 @@ The model server and llama.cpp backend, custom model ID, logs and roll back. The
 
 **Tools for small models** forces one tool set for every chat model: all tools, or the smaller set compact models normally get. It is for comparing the two. Small models have not passed GAIA's tests with the extra tools, so expect mistakes with **All tools**. **Follow the model** puts it back. It can be set, and it applies, only while developer mode is on. `GAIA_FEATURE_TIER` overrides the saved choice.
 
-### About
+</Accordion>
 
-The version, with **Copy version**, and links to what's new, the documentation and the issue tracker.
+<Accordion title="About">
+
+the version, with **Copy version**, and links to **What's new**, **Documentation**, **Report a problem** and **License**. A line under the links leads to the troubleshooting report in Privacy.
+
+</Accordion>
+
+</AccordionGroup>
 
 ## The model server
 
-Local chat runs on Lemonade Server. Most people never need this section: GAIA installs, starts and stops its own.
+GAIA installs, starts and stops its own model server (Lemonade), so most people never open this section. To see what is running, or to point GAIA at a server you run yourself, go to **Settings → Advanced → Model server settings**.
 
 ### When GAIA's model server runs
+
+GAIA starts its own model server when you open the app and frees its memory when you stop using GAIA.
+
+<Accordion title="When GAIA's model server runs, in full">
 
 Local chat runs on GAIA's own Lemonade Server, the one `gaia init` installs.
 GAIA manages it for you, and it gives its memory back when you stop using GAIA:
@@ -147,6 +239,7 @@ GAIA manages it for you, and it gives its memory back when you stop using GAIA:
 | When | What happens |
 |---|---|
 | You open the app (desktop, `npx @amd-gaia/agent-ui`, or `gaia-cli`) | GAIA's background service starts the server if it is not running |
+| The desktop app has sat in the tray or minimised, unused, for 15 minutes | Every model is unloaded, so the memory is free again. The app, the server and your chats stay as they are, and your next message loads the model again |
 | You close the last GAIA app | Every model is unloaded and the agent processes it used are stopped, so your memory is free again. The server itself stays up for a quick next launch |
 | Another GAIA app or command is still using it, an agent is still answering, or a request is in flight | Nothing is unloaded until it is done |
 | No GAIA process has held it, and it has served no request, for 15 minutes | The server stops entirely |
@@ -176,18 +269,46 @@ gaia config set lemonade_idle_timeout_minutes 30
 
 The new value applies within seconds; no restart is needed.
 
+GAIA doesn't load a model when it opens. The model loads when you pick it, or
+with your first message, and the chat says "Loading … into memory" while it
+waits. Once loaded, GAIA keeps it loaded while its window is on screen, so every
+message after that answers at once. A desktop app that sits in the tray or minimised gives that
+memory back after 15 minutes without a request. Your next message loads the
+model again, which takes about as long as the first message after a start.
+Change the wait, or keep the models loaded with `0`:
+
+```bash
+gaia config set hidden_idle_unload_minutes 30
+```
+
+Only the desktop app does this. A window that is merely behind another
+window counts as on screen, and so does GAIA open in a browser tab or in
+`gaia-cli`: those keep their models for as long as they run. A scheduled run or
+a phone on mobile access counts as a request, so it restarts the wait.
+
+The models that speak, transcribe, and make pictures or sounds are freed sooner:
+each one unloads after 5 minutes without use, even with the window open. The next
+time you use one, it takes a few seconds longer while it loads. No setting turns
+this off; the settings above are for the chat model and the server.
+
 None of this applies to a Lemonade Server you run yourself and point GAIA at
 with `LEMONADE_BASE_URL`: GAIA never unloads its models or stops it.
 
+</Accordion>
+
 ### Which server and which GPU backend
+
+**Settings → Advanced** shows which server is running and what each loaded model runs on, and switches to a model server you already run.
+
+<Accordion title="Which server and which GPU backend, in full">
 
 **Settings → Advanced → Model server** shows what is actually running:
 
 - **Server**: GAIA's own Lemonade or yours (another Lemonade on this PC, or one
   on another machine), with its version.
 - **Address**: the URL and port GAIA talks to.
-- **Chat model** and **Runs on**: the loaded model and its llama.cpp backend
-  (Vulkan, ROCm, CPU), NPU, or *Remote (cloud)*. "Lemonade's default" means the
+- **Chat model** and **Runs on**: the loaded model and the backend it runs on
+  (Vulkan for the GPU), NPU, or *Remote (cloud)*. "Lemonade's default" means the
   load did not name a backend and Lemonade picked it. *unknown* means this
   Lemonade does not report it.
 - **Context window** and the **Embedding model** with its backend.
@@ -203,13 +324,21 @@ so you can switch it to Vulkan. The choice applies the next time the chat model
 loads; **Reload chat model now** applies it at once. The embedding model keeps
 its own backend.
 
+**Experimental backends**, below it, is off by default. Turned on (GAIA asks first),
+the list also offers the backends GAIA hasn't tested, such as ROCm and the CPU, and
+every model picker offers models on Lemonade engines GAIA hasn't tested, such as gufo
+and Loom (Qwen4-35B-A3B-Loom is shown either way, tagged **Experimental**), and Qwen4 35B A3B NPU on a PC whose NPU holds it. Each is tagged **Untested backend**. **Reading images** also lists downloaded models Lemonade labels `vision`, tagged **Untested**. Turning it off hides them again; a
+backend or model you already chose keeps working. See
+[Try backends GAIA hasn't tested](/guides/install#try-backends-gaia-hasnt-tested).
+
 The same setting from a terminal:
 
 ```bash
-gaia config set llamacpp_backend vulkan   # vulkan | auto
+gaia config set llamacpp_backend vulkan
+gaia config set experimental_backends true  # then rocm, metal and cpu are accepted too
 ```
 
-**Change model** opens Settings → Agent & model. To use a different server, enter its
+**Change model** opens Settings → Model provider. To use a different server, enter its
 address under **Settings → Advanced → Model server** (see [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run)).
 
 **Settings → Advanced → Model server** switches between GAIA's own Lemonade
@@ -217,16 +346,24 @@ Server and one you already run: enter its address (and its API key, if it needs
 one) and choose **Use this server**. Chats already open move to it with their
 next message. The setup screen offers a Lemonade it finds
 running the first time. When the server you chose isn't answering, setup says
-how to start it and how to switch to GAIA's own instead. GAIA never changes
-your server's setup: connecting a cloud provider uses the one your server already has, and says so if it has none. **Use
+how to start it and how to switch to GAIA's own instead. Connecting a cloud provider
+uses the one your server already has; when it has none, GAIA asks before adding it
+there, and changes nothing else on your server. **Use
 GAIA's own** is refused, with nothing changed, when GAIA's own server isn't
 installed; `gaia init --gaia-lemonade` installs it and switches. See
 [Use a Lemonade you already run](/guides/install#use-a-lemonade-you-already-run).
 
+</Accordion>
+
 ## Logs
 
-Every log GAIA keeps is readable in the app, so you can see what went wrong
-and share it without a terminal. Open them from:
+Every log GAIA keeps is readable in the app, so you can see what went wrong and share it without a terminal. Press **View logs** under **Settings → Advanced → Logs**, or **Model server log** under a reply that failed on a local model. **Save all logs** writes one file to attach to a bug report.
+
+<AccordionGroup>
+
+<Accordion title="Where to open the logs, and the tabs in the viewer">
+
+Open them from:
 
 - **Settings → Advanced → Logs**, with **View logs** and **Save all logs**;
 - the **Model server log** button in the sidebar's model popover (click
@@ -245,6 +382,10 @@ The viewer has a tab for each part of GAIA:
 | **Desktop app** | The window, the installer and updates |
 | **Other** | The rest of `~/.gaia/logs`, such as the terminal app's log |
 
+</Accordion>
+
+<Accordion title="Filtering, copying and saving">
+
 Warnings are yellow and errors red; **Warnings and errors only** hides the
 rest. With **Follow new lines** on, new lines appear every two seconds and the
 view stays on the newest unless you scroll up. **Copy** and **Save to file**
@@ -252,7 +393,9 @@ take the lines shown. **Save all logs** writes every log, with this PC's
 details, into one file to attach to a bug report (the same bundle as
 `gaia diagnostics`).
 
-Where the model server's lines come from:
+</Accordion>
+
+<Accordion title="Where the model server's lines come from, and what is removed">
 
 | Server | Source |
 |---|---|
@@ -265,157 +408,193 @@ on screen and in a saved file. A line can still quote your chat, such as a
 prompt the backend printed, so read it before you share it. Logs aren't
 available over mobile access.
 
+</Accordion>
+
+</AccordionGroup>
+
 ## Troubleshooting
 
+Start with the logs: open **Settings → Advanced → Logs → View logs**, turn on **Warnings and errors only**, and read the last lines. Pick the entry below that matches what you see.
+
 <AccordionGroup>
-  <Accordion title="Lemonade Server not running">
-    You shouldn't have to start the model server yourself — `gaia daemon` starts and supervises it. So the question is why that didn't happen.
 
-    ```bash
-    gaia daemon status            # the daemon reports the model server it supervises
-    gaia daemon start             # if no daemon is running
-    gaia daemon logs --lines 100  # daemon up but no model server — the reason is here
-    ```
+<Accordion title="Lemonade Server not running">
 
-    The usual cause is that GAIA isn't set up yet. The app shows its setup steps in that case; `gaia init` from a terminal does the same.
-  </Accordion>
+You shouldn't have to start the model server yourself: GAIA's background service starts and supervises it. When it isn't answering, **Settings → Advanced** shows **Model server** as **Not answering** and chats wait until it is back. It normally starts on its own, so this often clears in a moment.
 
-  <Accordion title="A model won't load, or a reply says it couldn't reach the local LLM">
-    Open the [logs](#logs): press **Model server log** under the failed reply, or in the sidebar's model popover. Turn on **Warnings and errors only** to find the line that explains it, such as a backend that exited, a device that was busy, or memory that ran out; the **GAIA** tab shows the same failure from GAIA's side. To report it, use **Save all logs** and attach the file.
-  </Accordion>
+If the status says **Not Installed**, or the app says "Models on this PC aren't set up yet", GAIA isn't set up yet. Press **Set up local models** and setup installs it. If it stays down, open the **Background service** tab in the [logs](#logs) to see why.
 
-  <Accordion title="Mobile access says ngrok is required">
-    Mobile access reaches this PC from your phone through [ngrok](https://ngrok.com/download), which you install once. The dialog links to ngrok's download page; install it, then press **Retry**. ngrok also needs a free account's authtoken:
+If you also use a terminal, the same checks are:
 
-    ```bash
-    ngrok config add-authtoken <YOUR_TOKEN>
-    ```
+```bash
+gaia daemon status            # the daemon reports the model server it supervises
+gaia daemon start             # if no daemon is running
+gaia daemon logs --lines 100  # daemon up but no model server — the reason is here
+```
 
-    Copy the token from [your ngrok dashboard](https://dashboard.ngrok.com/get-started/your-authtoken).
-  </Accordion>
+</Accordion>
 
-  <Accordion title="No model loaded">
-    ```bash
-    gaia download --agent chat
-    ```
-  </Accordion>
+<Accordion title="A model won't load, or a reply says it couldn't reach the local LLM">
 
-  <Accordion title="Port 4200 already in use">
-    ```bash
-    # npm CLI
-    gaia-ui --port 8080
+Open the [logs](#logs): press **Model server log** under the failed reply, or in the sidebar's model popover. Turn on **Warnings and errors only** to find the line that explains it, such as a backend that exited, a device that was busy, or memory that ran out; the **GAIA** tab shows the same failure from GAIA's side. To report it, use **Save all logs** and attach the file.
 
-    # Python CLI
-    gaia --ui --ui-port 8080
-    ```
-  </Accordion>
+</Accordion>
 
-  <Accordion title="Database locked error">
-    Close any other GAIA Agent UI or CLI instances. Only one writer at a time is supported.
-  </Accordion>
+<Accordion title="Mobile access says ngrok is required">
 
-  <Accordion title="Document indexing fails">
-    - The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it
-    - Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)
-    - A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy is marked **Failed** with **Retry**
-    - Keep file size under 100MB
-    - For PDF image extraction, download the VLM model: `gaia download --agent chat`
-    - Two large documents index at a time and the rest wait their turn; small files (under 20 MB) have their own two slots, so they never wait behind big ones. A document that keeps making progress indexes to the end however long it takes. One that makes no progress for 10 minutes stops with an error that says so; to allow longer stalls, set `GAIA_INDEX_TIMEOUT` (seconds without progress) before GAIA starts, e.g. `export GAIA_INDEX_TIMEOUT=1200`
-  </Accordion>
+Mobile access reaches this PC from your phone through [ngrok](https://ngrok.com/download), a free helper app you install once. The dialog says "Needs ngrok" and links to ngrok's download page with **Get ngrok**; install it, then press **Retry**. ngrok also needs a free account's authtoken. If it is missing, the dialog shows ngrok's own steps for adding it, which are this command:
 
-  <Accordion title="GAIA can only read documents under ...">
-    Documents can only be read from an allowed root. By default that is your
-    home directory — a path elsewhere on disk is rejected with HTTP 403.
-    GAIA gives the same answer whether or not a file exists there, so it can't
-    be used to probe the rest of the disk: if the path might be mistyped, check
-    it first. A missing file inside an allowed root says it doesn't exist.
-    Dropping the file onto the Document library works from anywhere: GAIA
-    keeps its own copy (up to 20 MB).
+```bash
+ngrok config add-authtoken <YOUR_TOKEN>
+```
 
-    This bites on service accounts and CI runners, whose home
-    (`C:\Windows\System32\config\systemprofile`) is not where their files live.
-    Add the extra directory before starting the server:
+Copy the token from [your ngrok dashboard](https://dashboard.ngrok.com/get-started/your-authtoken).
 
-    ```bash
-    # POSIX — separate multiple roots with ':'
-    export GAIA_DOCUMENT_ROOTS=/srv/corpus
-    ```
-    ```powershell
-    # Windows — separate multiple roots with ';'
-    $env:GAIA_DOCUMENT_ROOTS = "C:\actions-runner\_work\gaia\gaia\eval\corpus"
-    ```
+</Accordion>
 
-    Each entry must be an absolute path to a directory that exists; a relative
-    or missing one fails the request with HTTP 500 rather than being ignored.
-    The containment check still applies — declaring a root widens access to
-    that root only, never to its parent, and a symlink escaping it is still
-    rejected.
+<Accordion title="No model loaded">
 
-    Two limits worth knowing before you set this:
+When you send a message and no chat model is on this PC, GAIA shows **Chatting needs a model**. Press **Download and continue**: your message waits and is sent when the download finishes. To pick a different model first, open **Settings → Model provider**.
 
-    - A declared root is **browsable and previewable, but not searchable**.
-      File search and "open in file manager" still only look at your home
-      directory, so files under a declared root are reachable by path but will
-      not turn up by name.
-    - The roots apply to **every client of the backend**, including one
-      reaching it over the tunnel feature. Declare only what you would be
-      comfortable serving remotely.
-  </Accordion>
+If you also use a terminal:
 
-  <Accordion title="First-run network egress to huggingface.co">
-    The first time you index a document, Lemonade Server pulls the embedding
-    model (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,
-    cached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.
+```bash
+gaia download --agent chat
+```
 
-    If your environment blocks `huggingface.co`, pre-seed the cache on a
-    machine with internet access and copy it to the target machine, or set
-    `HF_HOME` to point at a pre-populated cache directory before launching
-    the UI.
-  </Accordion>
+</Accordion>
 
-  <Accordion title="Frontend shows JSON instead of the UI">
-    The Agent UI frontend has not been built.
+<Accordion title="Port 4200 already in use">
 
-    **npm install (`gaia-ui`):** This is handled automatically — `gaia-ui` tells the Python server where to find the pre-built frontend. If you still see this error, try reinstalling: `npm install -g @amd-gaia/agent-ui@latest` Then restart with `gaia-ui`.
+```bash
+# npm CLI
+gaia-ui --port 8080
 
-    **Source/dev installs (git clone):** Run `gaia init` to build it automatically, or manually (from the repo root):
+# Python CLI
+gaia --ui --ui-port 8080
+```
 
-    ```bash
-    cd src/gaia/apps/webui && npm install && npm run build
-    ```
+</Accordion>
 
-    Then restart `gaia chat --ui`.
+<Accordion title="Database locked error">
 
-    **pip/PyPI installs (without gaia-ui):** Use the [npm install path](/guides/agent-ui/getting-started#other-ways-to-install) — the pip package does not include frontend source files.
-  </Accordion>
+Close any other GAIA Agent UI or CLI instances. Only one writer at a time is supported.
 
-  <Accordion title="LLM response times out or fails">
-    When a reply comes back empty, GAIA checks Lemonade Server before saying why. "The model returned an empty answer" means the server is fine: send the message again or pick another model. A message naming Lemonade means the server isn't responding (it says how to start it), it rejected GAIA's API key (check `LEMONADE_API_KEY`), or the model isn't loaded.
+</Accordion>
 
-    Slow or timed-out replies can also come from your MCP server configuration. Misconfigured or unreachable MCP servers cause the agent to wait up to 10 seconds per server before responding.
+<Accordion title="Document indexing fails">
 
-    Check your config:
+- The reason shows under the document in the library. A damaged, password-protected or scanned (no text) PDF is marked **Can't be read**: retrying won't help until you re-export the file, remove the password or run OCR on it
+- Ensure the file is a supported format and does not need a password to open (PDFs with only permission restrictions index fine)
+- A document added while GAIA's model server is stopped stays in the library marked **Waiting**, and GAIA indexes it by itself once the server is back. One added while the server was too busy, or stopped partway through reading it, is marked **Failed** with **Retry**
+- Keep file size under 100MB
+- For PDF image extraction, download the VLM model: `gaia download --agent chat`
+- Two large documents index at a time and the rest wait their turn; small files (under 20 MB) have their own two slots, so they never wait behind big ones. A document that keeps making progress indexes to the end however long it takes. One that makes no progress for 10 minutes stops with an error that says so; to allow longer stalls, set `GAIA_INDEX_TIMEOUT` (seconds without progress) before GAIA starts, e.g. `export GAIA_INDEX_TIMEOUT=1200`
 
-    ```bash
-    # macOS / Linux
-    cat ~/.gaia/mcp_servers.json
+</Accordion>
 
-    # Windows (PowerShell)
-    Get-Content "$env:USERPROFILE\.gaia\mcp_servers.json"
-    ```
+<Accordion title="GAIA can only read documents under ...">
 
-    If it contains servers you don't recognize or aren't running, either remove them or reset the file:
+Documents can only be read from an allowed root. By default that is your
+home directory — a path elsewhere on disk is rejected with HTTP 403.
+GAIA gives the same answer whether or not a file exists there, so it can't
+be used to probe the rest of the disk: if the path might be mistyped, check
+it first. A missing file inside an allowed root says it doesn't exist.
+Dropping the file onto the Document library works from anywhere: GAIA
+keeps its own copy (up to 20 MB).
 
-    ```json
-    { "mcpServers": {} }
-    ```
+This bites on service accounts and CI runners, whose home
+(`C:\Windows\System32\config\systemprofile`) is not where their files live.
+Add the extra directory before starting the server:
 
-    You can also manage MCP servers through the Agent UI settings panel or with the CLI:
+```bash
+# POSIX — separate multiple roots with ':'
+export GAIA_DOCUMENT_ROOTS=/srv/corpus
+```
+```powershell
+# Windows — separate multiple roots with ';'
+$env:GAIA_DOCUMENT_ROOTS = "C:\actions-runner\_work\gaia\gaia\eval\corpus"
+```
 
-    ```bash
-    gaia mcp status
-    ```
-  </Accordion>
+Each entry must be an absolute path to a directory that exists; a relative
+or missing one fails the request with HTTP 500 rather than being ignored.
+The containment check still applies — declaring a root widens access to
+that root only, never to its parent, and a symlink escaping it is still
+rejected.
+
+Two limits worth knowing before you set this:
+
+- A declared root is **browsable and previewable, but not searchable**.
+  File search and "open in file manager" still only look at your home
+  directory, so files under a declared root are reachable by path but will
+  not turn up by name.
+- The roots apply to **every client of the backend**, including one
+  reaching it over the tunnel feature. Declare only what you would be
+  comfortable serving remotely.
+
+</Accordion>
+
+<Accordion title="First-run network egress to huggingface.co">
+
+The first time you index a document, Lemonade Server pulls the embedding
+model (`user.embeddinggemma-300m-GGUF`, ~334 MB) from `huggingface.co`,
+cached under `~/.cache/huggingface/hub/`. Subsequent runs are offline.
+
+If your environment blocks `huggingface.co`, pre-seed the cache on a
+machine with internet access and copy it to the target machine, or set
+`HF_HOME` to point at a pre-populated cache directory before launching
+the UI.
+
+</Accordion>
+
+<Accordion title="Frontend shows JSON instead of the UI">
+
+The Agent UI frontend has not been built.
+
+**npm install (`gaia-ui`):** This is handled automatically — `gaia-ui` tells the Python server where to find the pre-built frontend. If you still see this error, try reinstalling: `npm install -g @amd-gaia/agent-ui@latest` Then restart with `gaia-ui`.
+
+**Source/dev installs (git clone):** Run `gaia init` to build it automatically, or manually (from the repo root):
+
+```bash
+cd src/gaia/apps/webui && npm install && npm run build
+```
+
+Then restart `gaia chat --ui`.
+
+**pip/PyPI installs (without gaia-ui):** Use the [npm install path](/guides/agent-ui/getting-started#other-ways-to-install) — the pip package does not include frontend source files.
+
+</Accordion>
+
+<Accordion title="LLM response times out or fails">
+
+When a reply comes back empty, GAIA checks Lemonade Server before saying why. "The model returned an empty answer" means the server is fine: send the message again or pick another model. A message naming Lemonade means the server isn't responding (it says how to start it), it rejected GAIA's API key (check `LEMONADE_API_KEY`), or the model isn't loaded.
+
+Slow or timed-out replies can also come from your MCP server configuration. Misconfigured or unreachable MCP servers cause the agent to wait up to 10 seconds per server before responding.
+
+Check your config:
+
+```bash
+# macOS / Linux
+cat ~/.gaia/mcp_servers.json
+
+# Windows (PowerShell)
+Get-Content "$env:USERPROFILE\.gaia\mcp_servers.json"
+```
+
+If it contains servers you don't recognize or aren't running, either remove them or reset the file:
+
+```json
+{ "mcpServers": {} }
+```
+
+You can also manage MCP servers through the Agent UI settings panel or with the CLI:
+
+```bash
+gaia mcp status
+```
+
+</Accordion>
+
 </AccordionGroup>
 
 More fixes are in the [troubleshooting reference](/reference/troubleshooting).

@@ -1,0 +1,23 @@
+{
+  "devices": {
+    "amd_gpu": [
+      {
+        "available": true,
+        "family": "gfx1151",
+        "integrated": true,
+        "name": "AMD Radeon 8060S Graphics",
+        "vram_gb": 0.5,
+        "virtual_mem_gb": 62.5
+      },
+      {
+        "available": true,
+        "family": "gfx1100",
+        "integrated": false,
+        "name": "AMD Radeon RX 7900 XTX",
+        "vram_gb": 24.0
+      }
+    ],
+    "amd_npu": { "available": true, "family": "XDNA2", "tops_max_int": 58 },
+    "cpu": { "available": true, "cores": 16, "threads": 32 }
+  }
+}

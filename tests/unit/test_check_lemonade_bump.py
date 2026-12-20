@@ -55,6 +55,7 @@ def test_an_honest_bump_is_applied(main_repo, tmp_path):
     assert result.returncode == 0, result.stderr
     assert f'"{TARGET}"' in read(main_repo / "src/gaia/version.py")
     assert git(main_repo, "diff", "--cached", "--name-only").split() == [
+        "docs/docs.json",
         "docs/install.mdx",
         INSTALLER,
         EMBEDDED,
@@ -366,6 +367,18 @@ MALICIOUS = {
         ),
         "changes a line that is not a pin",
     ),
+    "the navbar's GAIA version": (
+        lambda r: edit(r, "docs/docs.json", '"v0.27.2 ', '"v9.9.9 '),
+        "changes more than the navbar's Lemonade version",
+    ),
+    "another line of docs.json": (
+        lambda r: edit(r, "docs/docs.json", "github.com/amd/gaia", "example.com/x"),
+        "changes more than the navbar's Lemonade version",
+    ),
+    "the navbar past the target": (
+        lambda r: edit(r, "docs/docs.json", f"Lemonade {TARGET}", "Lemonade 2099.1.1"),
+        "changes more than the navbar's Lemonade version",
+    ),
     "a comment after the appended tags": (
         lambda r: edit(r, TAGS, f"v{TARGET}\n", f"v{TARGET}\n# pinned by hand\n"),
         "must gain one or more vX.Y.Z tags",
@@ -385,7 +398,7 @@ def test_a_patch_beyond_a_bump_is_rejected(main_repo, tmp_path, attack):
 
 
 @pytest.mark.parametrize(
-    "left_alone", [INSTALLER, EMBEDDED, "src/gaia/version.py", TAGS]
+    "left_alone", [INSTALLER, EMBEDDED, "src/gaia/version.py", TAGS, "docs/docs.json"]
 )
 def test_a_bump_that_leaves_a_pinned_file_alone_is_rejected(
     main_repo, tmp_path, left_alone

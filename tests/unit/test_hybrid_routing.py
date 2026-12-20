@@ -510,7 +510,7 @@ def test_local_only_allows_an_all_local_hybrid(monkeypatch):
     router = HybridRouter(
         HybridSettings(
             cheap_model="Gemma-4-E4B-it-GGUF",
-            strong_model="Qwen3.6-35B-A3B-GGUF",
+            strong_model="Qwen4-35B-A3B-GGUF",
             classifier_model="Gemma-4-E4B-it-GGUF",
         ),
         client_factory=lambda m, u: client,

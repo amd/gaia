@@ -274,7 +274,9 @@ class TestStaticRegressionGuard:
         """
         import re
 
-        src = (Path(__file__).parents[4] / "src/gaia/ui/_chat_helpers.py").read_text()
+        src = (Path(__file__).parents[4] / "src/gaia/ui/_chat_helpers.py").read_text(
+            encoding="utf-8"
+        )
         # Matches the old antipattern: create_agent(... model_id=model_id ...) as a
         # DIRECT kwarg (not inside a nested call like _build_create_kwargs).
         # [^()]* stops at any parenthesis so nested helper calls aren't matched.
@@ -295,7 +297,9 @@ class TestStaticRegressionGuard:
         """
         import re
 
-        src = (Path(__file__).parents[4] / "src/gaia/ui/_chat_helpers.py").read_text()
+        src = (Path(__file__).parents[4] / "src/gaia/ui/_chat_helpers.py").read_text(
+            encoding="utf-8"
+        )
         match = re.search(r"_store_agent\([^()]*_effective_model", src, re.DOTALL)
         assert not match, (
             "Cache regression (#842): _store_agent must not receive _effective_model(...) "

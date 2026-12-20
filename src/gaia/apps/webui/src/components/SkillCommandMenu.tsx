@@ -4,6 +4,8 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { SkillCommands } from '../hooks/useSkillCommands';
 import { useT } from '../i18n/useT';
+import { builtinCommandDef } from '../utils/builtinCommands';
+import { GaiaBrowserIcon } from './browser-pane/GaiaBrowserIcon';
 
 export const SKILL_MENU_ID = 'composer-skill-menu';
 
@@ -81,7 +83,7 @@ export function SkillCommandMenu({ menu, onPick }: SkillCommandMenuProps) {
 
     // Before paint, so the highlighted row is never drawn scrolled out of the list.
     useLayoutEffect(() => {
-        if (rows > 0) document.getElementById(skillOptionId(menu.selected))?.scrollIntoView?.({ block: 'nearest' });
+        if (rows > 0) document.getElementById(skillOptionId(menu.selected))?.scrollIntoView?.({ block: 'nearest', behavior: 'instant' });
     }, [menu.selected, rows, placement]);
 
     if (!menu.open) return null;
@@ -114,7 +116,12 @@ export function SkillCommandMenu({ menu, onPick }: SkillCommandMenuProps) {
                         onMouseEnter={() => menu.select(i)}
                         onClick={() => onPick(skill.name)}
                     >
-                        <span className="skill-menu-name" dir="ltr">/{skill.name}</span>
+                        <span className="skill-menu-name" dir="ltr">
+                            {builtinCommandDef(skill.name)?.icon === 'gaia-browser' && (
+                                <GaiaBrowserIcon size={14} className="skill-menu-icon" />
+                            )}
+                            /{skill.name}
+                        </span>
                         <span className="skill-menu-desc" dir="auto">{firstSentence(skill.description)}</span>
                     </li>
                 ))}

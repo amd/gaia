@@ -35,14 +35,21 @@ export function authenticate(request: Request, env: Env): Publisher {
     );
   }
 
-  let tokens: Record<string, RawPublisher>;
+  let tokens: unknown;
   try {
-    tokens = JSON.parse(env.PUBLISH_TOKENS) as Record<string, RawPublisher>;
+    tokens = JSON.parse(env.PUBLISH_TOKENS);
   } catch (e) {
     throw new HttpError(
       500,
       "server_misconfigured",
       `PUBLISH_TOKENS is not valid JSON: ${(e as Error).message}.`
+    );
+  }
+  if (typeof tokens !== "object" || tokens === null || Array.isArray(tokens)) {
+    throw new HttpError(
+      500,
+      "server_misconfigured",
+      "PUBLISH_TOKENS must be a JSON object mapping each token to its publisher."
     );
   }
 
@@ -56,8 +63,12 @@ export function authenticate(request: Request, env: Env): Publisher {
     );
   }
 
-  const record = tokens[match[1]];
-  if (!record) {
+  // Own keys only: a bearer value like "constructor" must not reach Object.prototype.
+  const token = match[1];
+  const record = Object.hasOwn(tokens, token)
+    ? (tokens as Record<string, RawPublisher>)[token]
+    : undefined;
+  if (!record || typeof record !== "object") {
     throw new HttpError(401, "unauthorized", "Invalid publish token.");
   }
 
@@ -74,6 +85,45 @@ export function authenticate(request: Request, env: Env): Publisher {
       : [];
 
   return { publisher: record.publisher, authors };
+}
+
+/**
+ * Compare two secrets in time independent of where they first differ.
+ *
+ * Both sides are hashed first so the byte loop always runs over 32 bytes,
+ * whatever the inputs' lengths.
+ */
+export async function constantTimeEqual(a: string, b: string): Promise<boolean> {
+  const enc = new TextEncoder();
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(a)),
+    crypto.subtle.digest("SHA-256", enc.encode(b)),
+  ]);
+  const x = new Uint8Array(da);
+  const y = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+/**
+ * Check the maintainer-only REINDEX_TOKEN on a request, or throw.
+ *
+ * @throws HttpError 500 if REINDEX_TOKEN is unset (deploy error, never allow-all)
+ * @throws HttpError 401 if the bearer token is missing or wrong
+ */
+export async function authenticateReindex(request: Request, env: Env): Promise<void> {
+  if (!env.REINDEX_TOKEN) {
+    throw new HttpError(
+      500,
+      "config_error",
+      "REINDEX_TOKEN is not set. Run `wrangler secret put REINDEX_TOKEN`."
+    );
+  }
+  const header = request.headers.get("Authorization") ?? "";
+  if (!(await constantTimeEqual(header, `Bearer ${env.REINDEX_TOKEN}`))) {
+    throw new HttpError(401, "unauthorized", "Missing or invalid reindex token.");
+  }
 }
 
 /**

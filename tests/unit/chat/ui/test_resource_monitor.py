@@ -577,6 +577,29 @@ def test_an_optional_part_reopens_after_one_failed_read(caplog):
     assert "0xc0000bba" in retry.getMessage()
 
 
+def test_a_reopened_rate_counter_waits_for_the_next_poll():
+    opened = []
+    reads = []
+
+    def start():
+        opened.append(len(opened))
+        return opened[-1]
+
+    def read(state):
+        reads.append(state)
+        if len(reads) == 2:
+            raise rm.ResourceProbeError("counter unavailable")
+        return [rm.DeviceSample(GPU, "Radeon", "gpu", 42.0)]
+
+    part = rm.OptionalPart("GPU and NPU", start, skip_reopened_read=True)
+    assert part.read(read)[0].percent == 42.0  # Initial query was primed at start.
+    assert part.read(read) == []  # Failed read closes the query.
+    assert part.read(read) == []  # Reopen primes it; no misleading 0% sample.
+    assert opened == [0, 1] and reads == [0, 0]
+    assert part.read(read)[0].percent == 42.0
+    assert reads == [0, 0, 1] and part.error is None
+
+
 def test_an_optional_part_gives_up_only_after_failures_in_a_row(caplog):
     n = rm.OptionalPart.MAX_FAILURES
     glitch = OSError("glitch")

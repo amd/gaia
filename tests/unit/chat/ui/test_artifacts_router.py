@@ -12,7 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from gaia.agents.base import file_snapshots as fs
-from gaia.ui import artifacts
+from gaia.ui import artifacts, session_environment
 from gaia.ui.routers import artifacts as artifacts_router
 from gaia.ui.server import create_app
 
@@ -121,6 +121,239 @@ def test_another_chats_document_is_not_served(client, session_id, home):
     other_chat = client.post("/api/sessions", json={}).json()["id"]
 
     assert _read(client, other_chat, plan).status_code == 404
+
+
+def test_a_document_in_a_folder_granted_outside_home_opens_and_saves(
+    client, session_id, tmp_path, monkeypatch
+):
+    # The OS temp dir sits inside the real home on Windows runners.
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    granted = tmp_path / "external-drive"
+    granted.mkdir()
+    plan = granted / "plan.md"
+    _wrote(client, session_id, plan)
+
+    session_environment.grant_folder(client.app.state.db, session_id, str(granted))
+    read = _read(client, session_id, plan)
+    assert read.status_code == 200, read.text
+    saved = _save(
+        client, session_id, plan, "# Plan\n\nEdited.\n", read.json()["version"]
+    )
+    assert saved.status_code == 200, saved.text
+    assert plan.read_text(encoding="utf-8") == "# Plan\n\nEdited.\n"
+
+
+@pytest.fixture
+def outside(tmp_path, monkeypatch):
+    """A folder outside home, the document roots and every folder of the chat."""
+    # The OS temp dir sits inside the real home on Windows runners.
+    user_home = tmp_path / "user-home"
+    user_home.mkdir()
+    monkeypatch.setenv("HOME", str(user_home))
+    monkeypatch.setenv("USERPROFILE", str(user_home))
+    folder = tmp_path / "work"
+    folder.mkdir()
+    return folder
+
+
+def _link_folder(link, target):
+    """Make *link* a folder link to *target*: a junction on Windows."""
+    try:
+        link.symlink_to(target, target_is_directory=True)
+        return
+    except OSError as e:
+        if os.name != "nt":
+            pytest.skip(f"cannot create folder links here: {e}")
+    import _winapi  # pylint: disable=import-outside-toplevel
+
+    _winapi.CreateJunction(str(target), str(link))
+
+
+def test_a_document_the_chat_wrote_outside_its_folders_opens_and_saves(
+    client, session_id, outside
+):
+    plan = outside / "colors.txt"
+    _wrote(client, session_id, plan, "red\n")
+
+    items = client.get(_url(session_id)).json()["items"]
+    assert [i["name"] for i in items] == ["colors.txt"]
+    read = _read(client, session_id, plan)
+    assert read.status_code == 200, read.text
+    assert read.json()["content"] == "red\n"
+    saved = _save(client, session_id, plan, "red\nblue\n", read.json()["version"])
+    assert saved.status_code == 200, saved.text
+    assert plan.read_text(encoding="utf-8") == "red\nblue\n"
+
+
+def _running_turn_wrote(monkeypatch, *paths):
+    """A running turn whose write tools have finished writing *paths*."""
+    monkeypatch.setattr(
+        "gaia.ui._chat_helpers.active_turn_written_files",
+        lambda _sid: [str(p) for p in paths],
+    )
+
+
+def test_a_document_a_running_turn_wrote_outside_its_folders_opens(
+    client, session_id, outside, monkeypatch
+):
+    notes = outside / "notes.txt"
+    rec = fs.TurnRecorder(session_id, "t-running", fs.snapshots_root())
+    rec.capture(notes, "write_file")
+    notes.write_text("one\n", encoding="utf-8")
+    _running_turn_wrote(monkeypatch, notes)
+
+    (item,) = client.get(_url(session_id)).json()["items"]
+
+    assert item["name"] == "notes.txt"
+    assert _read(client, session_id, notes).json()["content"] == "one\n"
+
+
+@pytest.mark.parametrize("where", ["outside", "home"])
+def test_a_file_only_snapshotted_is_never_served(
+    client, session_id, outside, home, where
+):
+    folder = outside if where == "outside" else home
+    secret = folder / "secret.md"
+    secret.write_text("private notes", encoding="utf-8")
+    rec = fs.TurnRecorder(session_id, "t-script", fs.snapshots_root())
+    rec.capture(secret, "execute_python_file")
+
+    def refused():
+        assert client.get(_url(session_id)).json()["items"] == []
+        resp = _read(client, session_id, secret)
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["status"] == "not_in_chat"
+        assert _save(client, session_id, secret, "x", "0" * 64).status_code == 404
+        events = client.get(_url(session_id, "/events"), params={"path": str(secret)})
+        assert events.status_code == 404
+
+    refused()  # while the turn runs
+    rec.finish()
+    refused()  # and once it ended without changing the file
+    assert secret.read_text(encoding="utf-8") == "private notes"
+
+
+def test_a_file_only_snapshotted_that_changes_counts_once_the_turn_ends(
+    client, session_id, outside
+):
+    out = outside / "report.md"
+    out.write_text("old\n", encoding="utf-8")
+    rec = fs.TurnRecorder(session_id, "t-script", fs.snapshots_root())
+    rec.capture(out, "execute_python_file")
+    out.write_text("new\n", encoding="utf-8")
+
+    assert _read(client, session_id, out).status_code == 404
+    rec.finish()
+    assert _read(client, session_id, out).json()["content"] == "new\n"
+
+
+def test_a_revoked_grant_keeps_what_the_chat_wrote_and_nothing_else(
+    client, session_id, outside
+):
+    db = client.app.state.db
+    session_environment.grant_folder(db, session_id, str(outside))
+    plan = outside / "plan.md"
+    _wrote(client, session_id, plan)
+    secret = outside / "secret.md"
+    secret.write_text("private notes", encoding="utf-8")
+    rec = fs.TurnRecorder(session_id, "t-script", fs.snapshots_root())
+    rec.capture(secret, "execute_python_file")
+    rec.finish()
+
+    db.set_session_environment(session_id, folders=[], withheld=[], internet_off=False)
+
+    assert [i["name"] for i in client.get(_url(session_id)).json()["items"]] == [
+        "plan.md"
+    ]
+    assert _read(client, session_id, plan).status_code == 200
+    assert _read(client, session_id, secret).status_code == 404
+
+
+def test_another_spelling_of_a_recorded_path_opens_only_that_file(
+    client, session_id, outside
+):
+    folder = outside / "Long Folder Name"
+    folder.mkdir()
+    plan = folder / "Plan.md"
+    _wrote(client, session_id, plan, "mine\n")
+    other = folder / "PLAN.MD"
+    cased = _read(client, session_id, other)
+
+    if os.name == "nt":
+        # The same file on a case-insensitive disk: what the chat wrote, nothing else.
+        assert cased.status_code == 200
+        assert cased.json()["name"] == "Plan.md"
+        assert cased.json()["content"] == "mine\n"
+        import ctypes  # pylint: disable=import-outside-toplevel
+
+        buf = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(str(plan), buf, len(buf))
+        if not buf.value or buf.value.lower() == str(plan).lower():
+            pytest.skip("8.3 short names are off on this volume")
+        short = _read(client, session_id, buf.value)
+        assert short.status_code == 404
+        assert short.json()["detail"]["status"] == "not_in_chat"
+    else:
+        assert cased.status_code == 404
+
+
+def test_outside_its_folders_only_what_the_chat_wrote_is_served(
+    client, session_id, outside
+):
+    _wrote(client, session_id, outside / "colors.txt")
+    secret = outside / "secret.md"
+    secret.write_text("private notes", encoding="utf-8")
+    traversal = outside / "colors.txt" / ".." / "secret.md"
+
+    for path in (secret, traversal):
+        resp = _read(client, session_id, path)
+        assert resp.status_code == 404
+        assert resp.json()["detail"]["status"] == "not_in_chat"
+        assert _save(client, session_id, path, "x", "0" * 64).status_code == 404
+    events = client.get(_url(session_id, "/events"), params={"path": str(secret)})
+    assert events.status_code == 404
+    assert secret.read_text(encoding="utf-8") == "private notes"
+
+
+def test_another_chat_cannot_open_a_document_written_outside_its_folders(
+    client, session_id, outside
+):
+    plan = outside / "colors.txt"
+    _wrote(client, session_id, plan)
+    other_chat = client.post("/api/sessions", json={}).json()["id"]
+
+    assert client.get(_url(other_chat)).json()["items"] == []
+    assert _read(client, other_chat, plan).status_code == 404
+
+
+def test_a_folder_link_outside_its_folders_is_refused_and_not_offered(
+    client, session_id, outside, tmp_path
+):
+    private = tmp_path / "private"
+    private.mkdir()
+    (private / "plan.md").write_text("private notes", encoding="utf-8")
+    link = outside / "linked"
+    _link_folder(link, private)
+    through = link / "plan.md"
+    db = client.app.state.db
+    db.add_message(
+        session_id,
+        "assistant",
+        "done",
+        turn_summary={
+            "files": [{"path": str(through), "name": "plan.md", "openable": True}],
+            "outputs": [],
+        },
+    )
+
+    resp = _read(client, session_id, through)
+
+    assert resp.status_code == 403
+    assert resp.json()["detail"]["status"] == "outside"
+    assert client.get(_url(session_id)).json()["items"] == []
 
 
 def test_a_script_is_never_a_document(client, session_id, home):
@@ -330,13 +563,14 @@ def test_a_turn_that_starts_mid_save_still_records_the_edit(
 
 
 def test_undo_asks_before_discarding_what_the_user_typed_during_the_turn(
-    client, session_id, home
+    client, session_id, home, monkeypatch
 ):
     plan = home / "plan.md"
     plan.write_text("# Plan\n", encoding="utf-8")
     rec = fs.TurnRecorder(session_id, "t-shared", fs.snapshots_root())
     rec.capture(plan, "edit_file")
     plan.write_text("# Plan\n\nGAIA's part.\n", encoding="utf-8")
+    _running_turn_wrote(monkeypatch, plan)
     base = _read(client, session_id, plan).json()["version"]
     saved = _during_a_turn(
         client,
@@ -587,11 +821,14 @@ def test_a_hard_linked_document_is_shown_but_not_saved(client, session_id, home)
     assert _save(client, session_id, plan, "x", body["version"]).status_code == 422
 
 
-def test_a_document_being_written_by_a_running_turn_is_listed(client, session_id, home):
+def test_a_document_being_written_by_a_running_turn_is_listed(
+    client, session_id, home, monkeypatch
+):
     target = home / "draft.md"
     rec = fs.TurnRecorder(session_id, "t-running", fs.snapshots_root())
     rec.capture(target, "write_file")
     target.write_text("# Draft\n", encoding="utf-8")
+    _running_turn_wrote(monkeypatch, target)
 
     (item,) = client.get(_url(session_id)).json()["items"]
 

@@ -268,6 +268,28 @@ def test_settings_marks_models_that_leave_other_apps_little_memory():
     assert not any(m["tight"] for m in out)
 
 
+def test_settings_charges_a_loom_model_what_it_holds():
+    """45 GB holds Qwen4's 38.2 GB Loom download, not the ~49 GB it runs in."""
+    pool = MachineCapacity(memory_gb=45.0, memory_source="AMD iGPU", disk_free_gb=500.0)
+    models = [
+        {
+            "id": "Qwen4-35B-A3B-Loom",
+            "recipe": "loom",
+            "downloaded": False,
+            "size_gb": 38.2,
+        }
+    ]
+    (row,) = annotate_local_models(
+        models,
+        health={"all_models_loaded": []},
+        system_info=system_info(npu=False),
+        capacity=pool,
+        preferred_backend=None,
+        speeds={},
+    )
+    assert row["fits"] is False and "needs about" in row["unavailable_reason"]
+
+
 @pytest.mark.parametrize(
     "state,offered",
     [("installed", True), ("installable", True), ("unsupported", False)],
@@ -357,7 +379,8 @@ def test_a_running_model_is_never_hidden_by_the_estimate():
     "model_id,name",
     [
         (DEFAULT_MODEL_NAME, "Gemma 4 E4B"),
-        (LARGE_DEFAULT_MODEL_NAME, "Qwen3.6 35B A3B"),
+        (LARGE_DEFAULT_MODEL_NAME, "Qwen4 35B A3B"),
+        ("Qwen3.6-35B-A3B-GGUF", "Qwen3.6 35B A3B"),
         ("gemma4-it-e2b-FLM", "Gemma 4 E2B"),
         ("Qwen3-30B-A3B-Instruct-2507-GGUF", "Qwen3 30B A3B 2507"),
         ("user.Phi-4-mini-instruct-GGUF", "Phi 4 mini"),
@@ -392,7 +415,7 @@ def test_measured_speed_is_the_median_of_recent_turns():
 
 def test_context_options_stop_at_what_fits():
     big = context_range(LARGE_DEFAULT_MODEL_NAME, _cap(128))
-    assert big["options"] == [65536, 131072, 262144]
+    assert big["options"] == [65536, 131072, 262144, 524288, 1048576]
     assert big["options"][-1] == big["max_fit"] == big["automatic"]
     mid = context_range(LARGE_DEFAULT_MODEL_NAME, _cap(32, "AMD GPU"))
     assert mid["options"][-1] == mid["max_fit"] < 262144
@@ -401,8 +424,8 @@ def test_context_options_stop_at_what_fits():
 
 
 def test_a_model_without_a_window_range_offers_only_its_floor():
-    span = context_range(DEFAULT_MODEL_NAME, _cap(128))
-    assert span["options"] == [65536]
+    span = context_range("Qwen3-8B-GGUF", _cap(128))
+    assert span["options"] == [16384]
 
 
 def test_an_unknown_model_cannot_be_sized():
@@ -500,7 +523,7 @@ def test_config_rejects_a_malformed_context_sizes():
     # Looked up at call time: test_cli_config reloads gaia.config, replacing the class.
     with pytest.raises(config_mod.GaiaConfigError, match="context_sizes"):
         config_mod.GaiaConfig.load()
-    with pytest.raises(config_mod.GaiaConfigError, match="Settings › Agent & model"):
+    with pytest.raises(config_mod.GaiaConfigError, match="Settings › Agent"):
         config_mod.GaiaConfig().set("context_sizes", "{}")
 
 
@@ -559,7 +582,7 @@ def test_chosen_size_reaches_lemonades_load_request(halo_lemonade):
 @responses.activate
 def test_load_refuses_a_saved_size_this_pc_cannot_hold(halo_lemonade):
     config_mod.GAIA_CONFIG_FILE.write_text(
-        json.dumps({"context_sizes": {LARGE_DEFAULT_MODEL_NAME: 1048576}}),
+        json.dumps({"context_sizes": {LARGE_DEFAULT_MODEL_NAME: 4194304}}),
         encoding="utf-8",
     )
     with pytest.raises(LemonadeClientError, match="does not fit this PC"):
@@ -584,7 +607,7 @@ def test_a_saved_size_is_not_loaded_unchecked_when_memory_is_unreadable(monkeypa
             LemonadeClientError, match="can't read this PC's memory"
         ) as e:
             resolve_ctx_size(LARGE_DEFAULT_MODEL_NAME, base_url=BASE)
-        assert "Choose Automatic in Settings › Agent & model" in str(e.value)
+        assert "Choose Automatic in Settings › Agent" in str(e.value)
         assert _load_bodies() == []
     finally:
         lc._CAPACITY_CACHE.clear()

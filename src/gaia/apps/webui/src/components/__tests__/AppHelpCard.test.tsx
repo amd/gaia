@@ -156,7 +156,7 @@ describe('open buttons', () => {
 
     it('jump to a setting on the provider view that holds it', () => {
         show({ open: 'settings.model.cloud_keys' });
-        fireEvent.click(button('Open Settings › Agent & model')!);
+        fireEvent.click(button('Open Settings › Model provider')!);
         expect(useChatStore.getState().settingsJump?.target).toBe('[data-settings-target="cloud-key"]');
         expect(useChatStore.getState().settingsProvider).toBe('fireworks');
     });
@@ -165,6 +165,13 @@ describe('open buttons', () => {
         show({ open: 'settings.memory' });
         fireEvent.click(button('Open Settings › Memory')!);
         expect(useChatStore.getState().settingsSection).toBe('memory');
+        expect(useChatStore.getState().settingsJump).toBeNull();
+    });
+
+    it('opens Browser settings from the help card', () => {
+        show({ open: 'settings.browser' });
+        fireEvent.click(button('Open Settings › Browser')!);
+        expect(useChatStore.getState().settingsSection).toBe('browser');
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
 
@@ -178,7 +185,7 @@ describe('open buttons', () => {
         show({ open: 'page.documents' }, { open: 'page.schedules' });
         fireEvent.click(button('Open Document library')!);
         expect(useChatStore.getState().showDocLibrary).toBe(true);
-        fireEvent.click(button('Open Scheduled tasks')!);
+        fireEvent.click(button('Open Scheduled')!);
         expect(useChatStore.getState().showSchedules).toBe(true);
     });
 
@@ -204,7 +211,7 @@ describe('device settings', () => {
         act(() => useChatStore.setState({ setLocale }));
         show({ setting: 'language' });
         const radios = screen.getAllByRole('radio');
-        expect(radios).toHaveLength(4);
+        expect(radios).toHaveLength(5);
         expect(radios[0]).toHaveAttribute('aria-checked', 'true');
         fireEvent.click(radios[1]);
         expect(setLocale).toHaveBeenCalledWith('ar');
@@ -212,6 +219,8 @@ describe('device settings', () => {
         expect(setLocale).toHaveBeenCalledWith('pt-BR');
         fireEvent.click(radios[3]);
         expect(setLocale).toHaveBeenCalledWith('es-419');
+        fireEvent.click(radios[4]);
+        expect(setLocale).toHaveBeenCalledWith('de');
     });
 
     it('resource usage follows the resource monitor store', () => {

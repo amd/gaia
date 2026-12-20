@@ -3,6 +3,9 @@
 
 #include <gtest/gtest.h>
 
+#include "support/env.h"
+
+#include <gaia/model_registry.h>
 #include <gaia/skill_library.h>
 #include <gaia/tool_registry.h>
 
@@ -11,6 +14,13 @@
 #include <fstream>
 #include <random>
 #include <string>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -51,6 +61,31 @@ private:
 };
 
 }  // namespace
+
+TEST(SkillLibraryTest, UserRootTrimsAndExpandsVariables) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::EnvGuard rootVar("GAIA_CPP_9763_SKILLS_HOME");
+    const fs::path dir = fs::temp_directory_path() / "gaia-9763-skills-home";
+    rootVar.set(dir.string());
+    home.set("  ${GAIA_CPP_9763_SKILLS_HOME}  ");
+    EXPECT_EQ(fs::path(SkillLibrary::userRoot()), dir / "skills");
+    bool seen = false;
+    for (const auto& r : SkillLibrary::defaultRoots()) {
+        if (r.label != "user") continue;
+        EXPECT_EQ(fs::path(r.path), dir / "skills");
+        seen = true;
+    }
+    EXPECT_TRUE(seen) << "defaultRoots has no user root";
+}
+
+TEST(SkillLibraryTest, UserRootExpandsTilde) {
+    testsupport::EnvGuard home("GAIA_HOME");
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
+    home.set("  ~/gaia-9763-skills-home  ");
+    const fs::path expected = fs::path(userHome) / "gaia-9763-skills-home" / "skills";
+    EXPECT_EQ(fs::path(SkillLibrary::userRoot()), expected);
+}
 
 TEST(SkillLibraryTest, EarlierRootShadowsAndIsReported) {
     TempTree t;
@@ -118,6 +153,89 @@ TEST(SkillLibraryTest, CatalogListsOnlyListedRootsAndNoBodies) {
     EXPECT_EQ(prompt.find("SECRET-BODY-TEXT"), std::string::npos) << "bodies load on demand";
 }
 
+TEST(SkillLibraryTest, TheCatalogLeavesOutASkillWhoseToolIsWithheld) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tool) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Needs " + tool + ".\nmetadata:\n  gaia:\n    tools_required:\n"
+              "      - " + tool + "\n---\n\nCall it.\n");
+    };
+    skill("image-gen", "generate_image");
+    skill("notes", "remember");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("generate_image", "Draw.", [](const json&) { return json{}; });
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+    EXPECT_NE(lib.renderPrompt().find("- image-gen:"), std::string::npos) << "offered tools keep the skill listed";
+
+    reg.withholdTools({"generate_image"});
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("image-gen"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- notes: Needs remember."), std::string::npos) << prompt;
+    const json listed = reg.executeTool("list_skills", json::object())["skills"];
+    ASSERT_EQ(listed.size(), 1u) << listed.dump();
+    EXPECT_EQ(listed[0]["name"], "notes");
+}
+
+// A compact model is never offered a skill that needs a tool its tier withholds, or one it can run none
+// of the tools for: it improvised one, calling create_automation to make a table. A memory-off chat
+// keeps skills that only save to memory as an extra, as the Python agent does.
+TEST(SkillLibraryTest, ASkillThisModelCannotRunIsNeitherListedNorLoaded) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::vector<std::string>& tools) {
+        std::string req;
+        for (const auto& tool : tools) req += "      - " + tool + "\n";
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: A skill.\nmetadata:\n  gaia:\n    tools_required:\n" + req +
+                  "---\n\nCall them.\n");
+    };
+    skill("data-explore", {"create_table", "query_data"});
+    skill("file-ops", {"file_read", "get_file_info"});
+    skill("notes", {"remember"});
+    skill("env-check", {"env_inspect"});
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    reg.registerTool("file_read", "Read.", [](const json&) { return json{}; });
+    reg.registerTool("remember", "Remember.", [](const json&) { return json{}; });
+    reg.registerTool("env_inspect", "Inspect.", [](const json&) { return json{}; });
+
+    const auto listedNames = [&] {
+        std::set<std::string> names;
+        const json listed = reg.executeTool("list_skills", json::object());
+        for (const auto& s : listed["skills"]) names.insert(s["name"].get<std::string>());
+        return names;
+    };
+    const std::set<std::string> all{"data-explore", "file-ops", "notes", "env-check"};
+    EXPECT_EQ(listedNames(), all) << "a full model reads which tools are missing";
+
+    // A private or memory-off chat switches remember off; the skill still loads and reports without it.
+    reg.setEnabled("remember", false);
+    EXPECT_EQ(listedNames(), all);
+    EXPECT_NE(lib.renderPrompt().find("- notes:"), std::string::npos);
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "notes"}})["status"], "success");
+
+    lib.setCompact(true);
+    reg.setEnabled("env_inspect", false);
+    EXPECT_EQ(listedNames(), (std::set<std::string>{"file-ops", "notes"}))
+        << "it can still run file_read, and memory off is not the tier";
+    const std::string prompt = lib.renderPrompt();
+    EXPECT_EQ(prompt.find("data-explore"), std::string::npos) << prompt;
+    EXPECT_EQ(prompt.find("env-check"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("file-ops"), std::string::npos) << prompt;
+    EXPECT_NE(prompt.find("- notes:"), std::string::npos) << prompt;
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "notes"}})["status"], "success");
+    const json tier = reg.executeTool("load_skill", json{{"name", "env-check"}});
+    EXPECT_EQ(tier["status"], "error") << tier.dump();
+    EXPECT_NE(tier.value("error", "").find("env_inspect"), std::string::npos) << tier.dump();
+    const json none = reg.executeTool("load_skill", json{{"name", "data-explore"}});
+    EXPECT_EQ(none["status"], "error") << none.dump();
+    EXPECT_NE(none.value("error", "").find("create_table, query_data"), std::string::npos) << none.dump();
+    EXPECT_NE(none.value("error", "").find("don't call another tool"), std::string::npos) << none.dump();
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "file-ops"}})["status"], "success");
+}
+
 TEST(SkillLibraryTest, NoSkillsMeansNoCatalog) {
     TempTree t;
     SkillLibrary lib({t.root("user", "missing-dir")});
@@ -145,6 +263,144 @@ TEST(SkillLibraryTest, LoadSkillToolReturnsInstructions) {
 
     json listed = reg.executeTool("list_skills", json::object());
     EXPECT_EQ(listed["skills"].size(), 2u);
+}
+
+TEST(SkillLibraryTest, LoadSkillRefusesASkillTheAgentCantRun) {
+    TempTree t;
+    t.raw("user", "image-gen",
+          "---\nname: image-gen\ndescription: Make a picture.\nmetadata:\n  gaia:\n"
+          "    tools_required:\n      - generate_image\n---\n\nCall generate_image.\n");
+    t.skill("user", "data-explore", "Explore a CSV.", "Step 1: profile the columns.");
+    SkillLibrary lib({t.root("user", "user")});
+    lib.setAvailabilityCheck([](const Skill& s) {
+        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", true, false);
+    });
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    json refused = reg.executeTool("load_skill", json{{"name", "image-gen"}});
+    EXPECT_EQ(refused["status"], "error");
+    const std::string why = refused["error"].get<std::string>();
+    EXPECT_NE(why.find("needs generate_image, which isn't offered on Qwen3.5-4B-GGUF"), std::string::npos) << why;
+    EXPECT_NE(why.find("larger model"), std::string::npos) << why;
+    EXPECT_FALSE(refused.contains("instructions")) << "no instructions the model can't follow";
+
+    EXPECT_EQ(reg.executeTool("load_skill", json{{"name", "data-explore"}})["status"], "success");
+}
+
+TEST(SkillLibraryTest, CatalogLeavesOutASkillTheAgentCantRun) {
+    TempTree t;
+    t.raw("user", "image-gen",
+          "---\nname: image-gen\ndescription: Make a picture.\nmetadata:\n  gaia:\n"
+          "    tools_required:\n      - generate_image\n---\n\nCall generate_image.\n");
+    t.skill("user", "data-explore", "Explore a CSV.", "Step 1: profile the columns.");
+    SkillLibrary lib({t.root("user", "user")});
+    EXPECT_NE(lib.renderPrompt().find("image-gen"), std::string::npos);
+    lib.setAvailabilityCheck([](const Skill& s) {
+        return skillUnavailableReason(s.name, s.gaia.toolsRequired, "Qwen3.5-4B-GGUF", true, false);
+    });
+    const std::string catalog = lib.renderPrompt();
+    EXPECT_EQ(catalog.find("image-gen"), std::string::npos) << catalog;
+    EXPECT_NE(catalog.find("data-explore"), std::string::npos) << catalog;
+}
+
+TEST(SkillUnavailableReasonTest, CompactWithholdsOnlyTheFeatureTools) {
+    // check-in's real tools_required: update_memory is withheld only because remember stands in for it.
+    EXPECT_EQ(skillUnavailableReason("check-in", {"recall", "search_past_conversations", "remember", "update_memory"},
+                                     "Qwen3.5-2B-GGUF", true, false),
+              "");
+    EXPECT_EQ(skillUnavailableReason("code-search", {"search_code", "git_log"}, "Qwen3.5-2B-GGUF", true, false), "");
+    EXPECT_NE(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true, false), "");
+    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen4-35B-A3B-GGUF", false, false), "");
+    EXPECT_EQ(skillUnavailableReason("image-gen", {"generate_image"}, "Qwen3.5-2B-GGUF", true, true), "")
+        << "a chosen image model gives a compact model the image tools back";
+}
+
+TEST(SkillUnavailableReasonTest, PythonOnlyToolsPointToFullFeaturedOnAnyModel) {
+    for (const bool compact : {true, false}) {
+        const std::string why =
+            skillUnavailableReason("transcribe-meeting", {"transcribe_media", "remember"}, "m", compact, false);
+        EXPECT_NE(why.find("needs transcribe_media, which only GAIA's Full-featured agent (gaiapy) has"),
+                  std::string::npos)
+            << why;
+        EXPECT_NE(why.find("agent menu under the message box"), std::string::npos) << why;
+    }
+    for (const char* tool : {"dictate_document", "generate_music", "browser_open", "list_inbox"}) {
+        EXPECT_NE(skillUnavailableReason("s", {tool}, "m", false, false), "") << tool;
+    }
+}
+
+TEST(SkillUnavailableReasonTest, PromptNamesWhatThisSetupCantDo) {
+    const std::string full = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false);
+    EXPECT_NE(full.find("read or send email"), std::string::npos) << full;
+    EXPECT_NE(full.find("Full-featured agent (gaiapy)"), std::string::npos) << full;
+    EXPECT_EQ(full.find("creating pictures"), std::string::npos) << full;
+    EXPECT_NE(full.find("install new skills from the skill library"), std::string::npos) << full;
+    EXPECT_NE(full.find("Settings > Skills > Add skills"), std::string::npos) << full;
+    const std::string compact = unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", true, false);
+    EXPECT_NE(compact.find("Qwen3.5-2B-GGUF, isn't offered creating pictures"), std::string::npos) << compact;
+    EXPECT_NE(compact.find("larger model"), std::string::npos) << compact;
+    EXPECT_EQ(unavailableFeaturesPrompt("Qwen3.5-2B-GGUF", true, true).find("creating pictures"), std::string::npos);
+    const std::string equipped = unavailableFeaturesPrompt("Qwen4-35B-A3B-GGUF", false, false, true, true);
+    EXPECT_EQ(equipped.find("transcribe"), std::string::npos) << "a transcription model is set: " << equipped;
+    EXPECT_EQ(equipped.find("email"), std::string::npos) << "a mail server is connected: " << equipped;
+    EXPECT_NE(equipped.find("You can't save speech to a file, "), std::string::npos) << equipped;
+    EXPECT_NE(full.find("You can't read or send email, transcribe audio or video, save speech to a file"),
+              std::string::npos)
+        << full;
+}
+
+TEST(SkillLibraryTest, AToolSkillSaysItsToolsAreMissingBeforeItsInstructions) {
+    TempTree t;
+    t.raw("user", "triage",
+          "---\nname: triage\ndescription: Triage a log.\nmetadata:\n  gaia:\n    tools:\n"
+          "      - name: triage_logs\n        description: Count the errors.\n---\n\n"
+          "Call triage_logs first.\n");
+    t.skill("user", "plain", "No tools.", "Just read the file.");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+
+    const auto expectNoticeFirst = [](const std::string& text) {
+        const size_t notice = text.find("do not exist in this agent: triage_logs.");
+        const size_t body = text.find("Call triage_logs first.");
+        ASSERT_NE(notice, std::string::npos) << text;
+        ASSERT_NE(body, std::string::npos) << text;
+        EXPECT_LT(notice, body);
+    };
+    expectNoticeFirst(reg.executeTool("load_skill", json{{"name", "triage"}})["instructions"].get<std::string>());
+    ASSERT_TRUE(lib.loadSkill("triage"));
+    expectNoticeFirst(lib.renderPrompt());
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "plain"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ASkillSaysWhichBuiltInToolsItNeedsAndThisAgentLacks) {
+    TempTree t;
+    const auto skill = [&](const std::string& name, const std::string& tools) {
+        t.raw("user", name,
+              "---\nname: " + name + "\ndescription: Test.\nmetadata:\n  gaia:\n    tools_required:\n" + tools +
+                  "---\n\nCall the tools.\n");
+    };
+    skill("meeting", "      - transcribe_media\n      - remember\n      - read_file\n");
+    skill("notes", "      - remember\n      - read_file\n");
+    SkillLibrary lib({t.root("user", "user")});
+    ToolRegistry reg;
+    lib.registerTools(reg);
+    // Registered after the library, as the agent does it.
+    reg.registerTool("remember", "Remember a fact.", [](const json&) { return json{}; });
+
+    const std::string told =
+        reg.executeTool("load_skill", json{{"name", "meeting"}})["instructions"].get<std::string>();
+    const size_t notice = told.find("do not exist in this agent: transcribe_media.");
+    ASSERT_NE(notice, std::string::npos) << told;
+    EXPECT_LT(notice, told.find("Call the tools."));
+    ASSERT_TRUE(lib.loadSkill("meeting"));
+    EXPECT_NE(lib.renderPrompt().find("do not exist in this agent: transcribe_media."), std::string::npos);
+
+    const json plain = reg.executeTool("load_skill", json{{"name", "notes"}});
+    EXPECT_EQ(plain["instructions"].get<std::string>().find("do not exist"), std::string::npos);
 }
 
 TEST(SkillLibraryTest, LoaderSeamPutsBodyInPrompt) {
@@ -191,6 +447,34 @@ TEST(SkillLibraryTest, RealHubSkillsParse) {
     }
 }
 
+TEST(SkillLibraryTest, RealHubSkillsKeepTheirWholeDescriptionInTheCatalog) {
+    // A description cut short loses its "Use for ..." trigger, so the skill is never loaded.
+    const fs::path hub = fs::path(GAIA_CPP_SOURCE_DIR) / ".." / "hub" / "skills";
+    if (!fs::is_directory(hub)) GTEST_SKIP() << "hub/skills not present in this checkout";
+    SkillLibrary lib({SkillRoot{"agent-bundled", hub.string(), true, false}});
+    const std::string prompt = lib.renderPrompt();
+    for (const auto& [name, skill] : lib.skills()) {
+        std::string oneLine = skill.description;
+        for (char& c : oneLine) {
+            if (c == '\n' || c == '\r') c = ' ';
+        }
+        EXPECT_NE(prompt.find("- " + name + ": " + oneLine + "\n"), std::string::npos) << name;
+    }
+}
+
+TEST(SkillLibraryTest, CatalogDescriptionIsCappedLikePython) {
+    TempTree t;
+    std::string longDescription;
+    for (int i = 0; i < 100; ++i) longDescription += "word ";
+    t.skill("user", "verbose", longDescription, "Body.");
+    SkillLibrary lib({t.root("user", "user")});
+    const std::string prompt = lib.renderPrompt();
+    const size_t start = prompt.find("- verbose: ");
+    ASSERT_NE(start, std::string::npos);
+    const std::string line = prompt.substr(start, prompt.find('\n', start) - start);
+    EXPECT_EQ(line, "- verbose: " + longDescription.substr(0, 480) + "…");
+}
+
 TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     TempTree t;
     t.skill("src", "data-explore", "Explore a CSV.", "Version one.");
@@ -210,6 +494,40 @@ TEST(SkillLibraryTest, InstallValidatesCopiesAndReplaces) {
     EXPECT_FALSE(SkillLibrary::removeInstalled("data-explore", dest));
     EXPECT_THROW(SkillLibrary::removeInstalled("../etc", dest), SkillError);
 }
+
+#ifdef _WIN32
+TEST(SkillLibraryTest, InstallAndRemoveUnderANonAsciiUserProfile) {
+    testsupport::EnvGuard gaia("GAIA_HOME");
+    testsupport::EnvGuard config("GAIA_CONFIG_DIR");
+    testsupport::EnvGuard profile("USERPROFILE");
+    gaia.clear();
+    config.clear();
+    TempTree t;
+    const fs::path profilePath = t.path() / fs::u8path("perfil-\xD0\x96");
+    fs::create_directories(profilePath);
+    testsupport::setEnvWide(L"USERPROFILE", profilePath.u8string());
+
+    const fs::path userSkills = profilePath / ".gaia" / "skills";
+    EXPECT_EQ(fs::u8path(SkillLibrary::userRoot()), userSkills);
+
+    const fs::path sourceDir = t.path() / "src" / "data-explore";
+    fs::create_directories(sourceDir);
+    std::ofstream(sourceDir / "SKILL.md")
+        << "---\nname: data-explore\ndescription: Explore a CSV.\n---\n\nVersion one.\n";
+
+    const std::string where =
+        SkillLibrary::installFromFolder(sourceDir.u8string(), SkillLibrary::userRoot(), true);
+    EXPECT_EQ(fs::u8path(where), userSkills / "data-explore");
+    EXPECT_TRUE(fs::is_regular_file(userSkills / "data-explore" / "SKILL.md"));
+
+    SkillLibrary lib({SkillRoot{"user", SkillLibrary::userRoot(), true, false}});
+    ASSERT_EQ(lib.skills().count("data-explore"), 1u);
+    EXPECT_NE(lib.loadFull("data-explore").body.find("Version one."), std::string::npos);
+
+    EXPECT_TRUE(SkillLibrary::removeInstalled("data-explore", SkillLibrary::userRoot()));
+    EXPECT_FALSE(fs::exists(userSkills / "data-explore"));
+}
+#endif
 
 TEST(SkillLibraryTest, AHubInstallRefusesANameThatIsNotPlain) {
     // Refused before any request: the name reaches the unpack command line.
@@ -272,4 +590,289 @@ TEST(SkillLibraryTest, InstallRefusesInvalidSkills) {
     EXPECT_THROW(SkillLibrary::installFromFolder((t.path() / "nowhere").string(),
                                                  (t.path() / "dest").string()),
                  SkillError);
+}
+
+#ifdef _WIN32
+// The bundled skills ship beside gaiacpp.exe, so the root follows the running
+// executable's folder (GetModuleFileNameW), not the process's current folder.
+TEST(SkillLibraryTest, BundledRootIsBesideTheExecutableNotTheWorkingFolder) {
+    wchar_t exe[MAX_PATH];
+    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    ASSERT_GT(n, 0u);
+    ASSERT_LT(n, static_cast<DWORD>(MAX_PATH));
+    const fs::path expected = fs::path(std::wstring(exe, n)).parent_path() / "skills";
+
+    const fs::path before = fs::current_path();
+    const fs::path elsewhere = fs::temp_directory_path() /
+                               ("gaia-skill-exe-cwd-" + std::to_string(GetCurrentProcessId()));
+    fs::create_directories(elsewhere);
+    fs::current_path(elsewhere);
+    const std::vector<SkillRoot> roots = SkillLibrary::defaultRoots();
+    fs::current_path(before);
+    std::error_code ec;
+    fs::remove_all(elsewhere, ec);
+
+    bool seen = false;
+    for (const auto& root : roots) {
+        if (root.label != "agent-bundled") continue;
+        seen = true;
+        EXPECT_EQ(fs::path(root.path), expected) << "the bundled root follows the executable, not the working folder";
+        EXPECT_TRUE(root.listed);
+        EXPECT_FALSE(root.readOnly);
+    }
+    EXPECT_TRUE(seen) << "defaultRoots has no agent-bundled root";
+}
+#endif
+
+namespace {
+
+void writeTextFile(const fs::path& file, const std::string& content) {
+    fs::create_directories(file.parent_path());
+    std::ofstream out(file, std::ios::binary);
+    out << content;
+}
+
+fs::path setupClaudePluginsHome(const fs::path& base) {
+    const fs::path home = base / "home";
+    const fs::path cache = home / ".claude" / "plugins" / "cache" / "market";
+    const fs::path garden = cache / "garden-kit" / "1.0.0";
+    writeTextFile(garden / "skills" / "plant-care" / "SKILL.md",
+                  "---\nname: plant-care\ndescription: Care for a houseplant.\n---\n\nPLANT-CARE-BODY\n");
+    const fs::path old = cache / "old-tools" / "0.1.0";
+    writeTextFile(old / "skills" / "legacy" / "SKILL.md",
+                  "---\nname: legacy\ndescription: Old reports.\n---\n\nLEGACY-BODY\n");
+    const fs::path solo = cache / "solo" / "2.0.0";
+    writeTextFile(solo / "SKILL.md", "---\nname: solo\ndescription: One skill.\n---\n\nSOLO-BODY\n");
+    writeTextFile(solo / ".claude-plugin" / "plugin.json", R"({"name": "solo", "skills": ["./"]})");
+
+    const json registry = {
+        {"version", 2},
+        {"plugins",
+         {{"garden-kit@market", json::array({{{"scope", "user"}, {"installPath", garden.u8string()}}})},
+          {"old-tools@market", json::array({{{"scope", "user"}, {"installPath", old.u8string()}}})},
+          {"solo@market", json::array({{{"scope", "user"}, {"installPath", solo.u8string()}}})}}}};
+    writeTextFile(home / ".claude" / "plugins" / "installed_plugins.json", registry.dump(2));
+    writeTextFile(home / ".claude" / "settings.json",
+                  R"({"enabledPlugins": {"garden-kit@market": true, "old-tools@market": false}})");
+    writeTextFile(home / ".claude" / "skills" / "notes" / "SKILL.md",
+                  "---\nname: notes\ndescription: Take notes.\n---\n\nNOTES-BODY\n");
+    return home;
+}
+
+}  // namespace
+
+TEST(SkillLibraryTest, EnabledClaudePluginsAreNamedAndLoadLikeClaudeCode) {
+    TempTree t;
+    const fs::path home = setupClaudePluginsHome(t.path());
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+
+    std::vector<SkillRoot> roots;
+    roots.push_back({"claude-import", (home / ".claude" / "skills").u8string(), false, true});
+    for (auto& r : SkillLibrary::claudePluginSkillRoots()) roots.push_back(std::move(r));
+
+    SkillLibrary lib(std::move(roots));
+    ASSERT_TRUE(lib.failures().empty()) << lib.failures()[0];
+    ASSERT_EQ(lib.skills().size(), 3u);
+    EXPECT_EQ(lib.skills().count("garden-kit:plant-care"), 1u);
+    EXPECT_EQ(lib.skills().count("solo:solo"), 1u);
+    EXPECT_EQ(lib.skills().count("notes"), 1u);
+    EXPECT_EQ(lib.skills().count("old-tools:legacy"), 0u);
+
+    const Skill& plant = lib.skills().at("garden-kit:plant-care");
+    EXPECT_EQ(plant.root, "claude-import");
+    EXPECT_TRUE(plant.readOnly);
+
+    const Skill loaded = lib.loadFull("garden-kit:plant-care");
+    EXPECT_EQ(loaded.name, "garden-kit:plant-care");
+    EXPECT_NE(loaded.body.find("PLANT-CARE-BODY"), std::string::npos);
+
+    const Skill solo = lib.loadFull("solo:solo");
+    EXPECT_EQ(solo.name, "solo:solo");
+    EXPECT_NE(solo.body.find("SOLO-BODY"), std::string::npos);
+
+    // Manifest skill-set loads still refuse Claude imports, while explicit user activation loads them.
+    EXPECT_FALSE(lib.loadSkill("garden-kit:plant-care"));
+    const Skill activated = lib.activateSkill("garden-kit:plant-care");
+    EXPECT_EQ(activated.name, "garden-kit:plant-care");
+    EXPECT_TRUE(lib.isLoaded("garden-kit:plant-care"));
+    EXPECT_NE(lib.renderPrompt().find("PLANT-CARE-BODY"), std::string::npos);
+}
+
+TEST(SkillLibraryTest, ProjectSettingsOverrideClaudePluginsAndBrokenJsonFailsSafe) {
+    TempTree t;
+    const fs::path home = setupClaudePluginsHome(t.path());
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+
+    const fs::path project = t.path() / "project";
+    writeTextFile(project / ".claude" / "settings.json",
+                  R"({"enabledPlugins": {"garden-kit@market": false, "old-tools@market": true}})");
+
+    SkillLibrary first(SkillLibrary::claudePluginSkillRoots(project.u8string()));
+    EXPECT_EQ(first.skills().count("garden-kit:plant-care"), 0u);
+    EXPECT_EQ(first.skills().count("old-tools:legacy"), 1u);
+
+    writeTextFile(project / ".claude" / "settings.local.json",
+                  R"({"enabledPlugins": {"garden-kit@market": true}})");
+    SkillLibrary second(SkillLibrary::claudePluginSkillRoots(project.u8string()));
+    EXPECT_EQ(second.skills().count("garden-kit:plant-care"), 1u);
+    EXPECT_EQ(second.skills().count("old-tools:legacy"), 1u);
+
+    writeTextFile(project / ".claude" / "settings.local.json", "[");
+    EXPECT_TRUE(SkillLibrary::claudePluginSkillRoots(project.u8string()).empty());
+}
+
+TEST(SkillLibraryTest, MissingOrBrokenPluginRegistryDoesNotBreakOtherSkills) {
+    TempTree t;
+    const fs::path home = setupClaudePluginsHome(t.path());
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+
+    const fs::path registry = home / ".claude" / "plugins" / "installed_plugins.json";
+    fs::remove(registry);
+    EXPECT_TRUE(SkillLibrary::claudePluginSkillRoots().empty());
+
+    writeTextFile(registry, "{not json");
+    EXPECT_TRUE(SkillLibrary::claudePluginSkillRoots().empty());
+
+    // A non-string manifest name skips that plugin rather than falling back to the registry key.
+    const fs::path bad = home / ".claude" / "plugins" / "cache" / "market" / "bad" / "1.0.0";
+    writeTextFile(bad / "skills" / "one" / "SKILL.md", "---\nname: one\ndescription: One.\n---\n\nBODY\n");
+    writeTextFile(bad / ".claude-plugin" / "plugin.json", R"({"name": 123})");
+    const json badReg = {
+        {"version", 2},
+        {"plugins", {{"bad@market", json::array({{{"scope", "user"}, {"installPath", bad.u8string()}}})}}}};
+    writeTextFile(registry, badReg.dump(2));
+    EXPECT_TRUE(SkillLibrary::claudePluginSkillRoots().empty());
+}
+
+TEST(SkillLibraryTest, PluginManifestRejectsTraversalAndDeduplicatesFolders) {
+    TempTree t;
+    const fs::path home = t.path() / "home";
+    const fs::path outside = t.path() / "outside";
+    writeTextFile(outside / "escape" / "SKILL.md",
+                  "---\nname: escape\ndescription: Outside plugin.\n---\n\nESCAPE\n");
+    const fs::path plugin = home / ".claude" / "plugins" / "cache" / "m" / "safe" / "1.0.0";
+    writeTextFile(plugin / "skills" / "ok" / "SKILL.md",
+                  "---\nname: ok\ndescription: Safe skill.\n---\n\nOK\n");
+    writeTextFile(plugin / ".claude-plugin" / "plugin.json",
+                  R"({"name": "safe", "skills": ["../../../../../../outside", "./skills/"]})");
+    const json registry = {
+        {"version", 2},
+        {"plugins", {{"safe@m", json::array({{{"scope", "user"}, {"installPath", plugin.u8string()}}})}}}};
+    writeTextFile(home / ".claude" / "plugins" / "installed_plugins.json", registry.dump(2));
+
+    testsupport::EnvGuard homeEnv("HOME");
+    testsupport::EnvGuard profileEnv("USERPROFILE");
+    homeEnv.set(home.u8string());
+    profileEnv.set(home.u8string());
+
+    const auto roots = SkillLibrary::claudePluginSkillRoots();
+    ASSERT_EQ(roots.size(), 1u);
+    SkillLibrary lib(roots);
+    ASSERT_EQ(lib.skills().size(), 1u);
+    EXPECT_EQ(lib.skills().count("safe:ok"), 1u);
+    EXPECT_EQ(lib.skills().count("safe:escape"), 0u);
+}
+
+TEST(SkillLibraryTest, ParseSkillCommandHandlesPluginsMidMessageCodeAndPaths) {
+    const std::set<std::string> installed = {"pdf", "docx", "humanizer", "garden-kit:plant-care"};
+
+    auto leading = parseSkillCommand("/pdf make a report", installed);
+    ASSERT_TRUE(leading.has_value());
+    EXPECT_EQ(*leading, (SkillCommand{"pdf", "make a report", ""}));
+
+    auto mid = parseSkillCommand("water my fern with /garden-kit:plant-care", installed);
+    ASSERT_TRUE(mid.has_value());
+    EXPECT_EQ(*mid, (SkillCommand{"garden-kit:plant-care", "water my fern with /garden-kit:plant-care", ""}));
+
+    auto upper = parseSkillCommand("rewrite this with /HUMANIZER.", installed);
+    ASSERT_TRUE(upper.has_value());
+    EXPECT_EQ(upper->name, "humanizer");
+
+    auto arabic = parseSkillCommand("لخّص هذا الملف بـ /pdf؟", installed);
+    ASSERT_TRUE(arabic.has_value());
+    EXPECT_EQ(arabic->name, "pdf");
+
+    auto firstInstalled = parseSkillCommand("use /nope then /docx and /pdf", installed);
+    ASSERT_TRUE(firstInstalled.has_value());
+    EXPECT_EQ(firstInstalled->name, "docx");
+
+    const std::string lead = "[This chat is working in folder /w/[x].]\n\n";
+    auto withLead = parseSkillCommand(lead + "/pdf go", installed);
+    ASSERT_TRUE(withLead.has_value());
+    EXPECT_EQ(*withLead, (SkillCommand{"pdf", "go", lead}));
+
+    auto noBlankLine = parseSkillCommand("[note]\n/pdf go", installed);
+    ASSERT_TRUE(noBlankLine.has_value());
+    EXPECT_EQ(*noBlankLine, (SkillCommand{"pdf", "[note]\n/pdf go", ""}));
+
+    for (const char* rejected : {"", "pdf", "/", "/tmp/x.txt", "/pdf.txt", "/-pdf", "/pdf--x", "/a:b:c",
+                                 "/:pdf", "https://example.com/pdf", "and/pdf", "(/pdf)", "`/pdf`",
+                                 "```\n/pdf\n```", "````\n```\n/pdf\n````", "```\nunclosed /pdf",
+                                 "/zzz do it", "/garden-kit:"}) {
+        EXPECT_FALSE(parseSkillCommand(rejected, installed).has_value()) << rejected;
+    }
+
+    auto afterCode = parseSkillCommand("```\n/pdf\n```\nrewrite that with /humanizer", installed);
+    ASSERT_TRUE(afterCode.has_value());
+    EXPECT_EQ(afterCode->name, "humanizer");
+
+    EXPECT_TRUE(namesASkill("ask /anything at all"));
+    EXPECT_FALSE(namesASkill("see /etc/hosts and https://x.test/pdf"));
+    EXPECT_FALSE(namesASkill("run `gaia /pdf` for it"));
+
+    const std::string okMsg = skillCommandMessage({"pdf", "make a report", ""}, true, "/s/pdf", "No reportlab.");
+    EXPECT_EQ(okMsg,
+              "[GAIA: the user typed /pdf to run the pdf skill. It is loaded and its instructions are in your "
+              "system prompt. Follow them for this request. Paths in those instructions are relative to /s/pdf. "
+              "No reportlab.]\n\nmake a report");
+
+    const std::string errMsg =
+        skillCommandMessage({"pdf", "make a report", "[note]\n\n"}, false, "", "Skills are disabled for this run.");
+    EXPECT_NE(errMsg.find("[note]\n\n[GAIA: the user typed /pdf"), std::string::npos);
+    EXPECT_NE(errMsg.find("Do not attempt their request without the skill."), std::string::npos);
+    EXPECT_NE(errMsg.find("Their request was: make a report"), std::string::npos);
+}
+
+// tests/fixtures/skill_command_cases.json: the cases the Python agent, the Agent UI and the TUI read too.
+TEST(SkillLibraryTest, ParseSkillCommandReadsTheSharedCasesAsPythonDoes) {
+    // Python splits words at any Unicode space; gaiacpp splits at ASCII ones only.
+    const std::set<std::string> unicodeSpaces = {"nbsp-after", "nbsp-before", "nbsp-leading",
+                                                 "ideographic-space-after"};
+    std::ifstream in(fs::u8path(GAIA_REPO_FIXTURES_DIR) / "skill_command_cases.json");
+    ASSERT_TRUE(in) << "tests/fixtures/skill_command_cases.json is missing";
+    const json fixture = json::parse(in);
+    std::set<std::string> differed;
+    int checked = 0;
+    for (const auto& c : fixture["cases"]) {
+        const std::string id = c["id"].get<std::string>();
+        const auto names = c["installed"].get<std::vector<std::string>>();
+        const auto found = parseSkillCommand(c["text"].get<std::string>(), {names.begin(), names.end()});
+        std::optional<SkillCommand> want;
+        if (!c["name"].is_null()) {
+            want = SkillCommand{c["name"].get<std::string>(), c["request"].get<std::string>(),
+                                c["lead"].get<std::string>()};
+        }
+        if (unicodeSpaces.count(id)) {
+            if (found != want) differed.insert(id);
+            continue;
+        }
+        ASSERT_EQ(found.has_value(), want.has_value()) << id;
+        if (want) {
+            EXPECT_EQ(found->name, want->name) << id;
+            EXPECT_EQ(found->request, want->request) << id;
+            EXPECT_EQ(found->lead, want->lead) << id;
+        }
+        ++checked;
+    }
+    EXPECT_GT(checked, 30);
+    EXPECT_EQ(differed, unicodeSpaces) << "gaiacpp now reads a listed case as Python does: take it off the list";
 }

@@ -38,7 +38,6 @@ LOADER = JsonLoaderConfig(
 
 
 def _make(tmp_path, loader=LOADER, **config):
-    pytest.importorskip("faiss", reason="Real vector-index tests require faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         sdk = RAGSDK(
             RAGConfig(

@@ -76,7 +76,7 @@ def test_failed_reindex_keeps_the_existing_generation(indexed_repo, failure):
     with failing_call, pytest.raises((OSError, RuntimeError)):
         sdk.index_repository()
     assert sdk._meta_path.read_bytes() == before
-    assert sdk._faiss_index.ntotal == 1
+    assert sdk._vector_index.ntotal == 1
     assert CodeIndexSDK(sdk.config).get_status()["total_chunks"] == 1
 
 
@@ -128,7 +128,7 @@ def test_truncated_scan_cannot_establish_empty_index(indexed_repo, candidate, li
     with pytest.raises(RuntimeError, match="max_walk_entries"):
         sdk.index_repository()
     assert sdk._meta_path.read_bytes() == before
-    assert sdk._faiss_index.ntotal == 1
+    assert sdk._vector_index.ntotal == 1
 
 
 def test_actual_read_permission_error_retains_cache(indexed_repo):
@@ -145,7 +145,7 @@ def test_actual_read_permission_error_retains_cache(indexed_repo):
         with pytest.raises(RuntimeError, match="permissions and retry"):
             sdk.index_repository()
     assert sdk._meta_path.read_bytes() == before
-    assert sdk._faiss_index.ntotal == 1
+    assert sdk._vector_index.ntotal == 1
     assert CodeIndexSDK(sdk.config).get_status()["total_chunks"] == 1
 
 
@@ -181,4 +181,4 @@ def test_discovery_errors_do_not_erase_previous_index(indexed_repo, failure):
                 sdk.index_repository()
     assert sdk._meta_path.read_bytes() == metadata_before
     assert sdk._index_path.read_bytes() == index_before
-    assert sdk._faiss_index.ntotal == 1
+    assert sdk._vector_index.ntotal == 1

@@ -49,8 +49,8 @@ class _Host(MemoryMixin, _AgentBase):
         self._auto_extract_enabled = True
         self.queued_calls: List[Tuple[str, Dict, Any]] = []
         self.answer = "Done."
-        self._faiss_index = None
-        self._faiss_id_map = {}
+        self._vector_index = None
+        self._vector_id_map = {}
         self.chat = MagicMock()
         self.chat.send_messages.return_value = MagicMock(text=json.dumps(extracted_ops))
 

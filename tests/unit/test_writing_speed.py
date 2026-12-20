@@ -47,7 +47,7 @@ def _frames(reasoning=(), content=(), tool_after=False):
     yield {"choices": [{"delta": {}, "finish_reason": "stop"}]}
 
 
-def _provider(stream, model="Qwen3.6-35B-A3B-GGUF"):
+def _provider(stream, model="Qwen4-35B-A3B-GGUF"):
     with patch("gaia.llm.providers.lemonade.LemonadeClient") as backend:
         backend.return_value.chat_completions.return_value = stream
         return LemonadeProvider(model=model)
@@ -121,7 +121,7 @@ def test_no_callback_changes_nothing_in_the_text(every_delta):
 
 
 def test_gguf_builds_count_one_token_per_delta():
-    assert counts_one_token_per_delta("Qwen3.6-35B-A3B-GGUF")
+    assert counts_one_token_per_delta("Qwen4-35B-A3B-GGUF")
     assert counts_one_token_per_delta("user.Some-Model-gguf")
 
 

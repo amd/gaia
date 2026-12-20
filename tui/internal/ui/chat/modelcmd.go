@@ -6,7 +6,11 @@ package chat
 import (
 	"strings"
 
+	tea "github.com/charmbracelet/bubbletea"
+
 	"github.com/amd/gaia/tui/internal/client"
+	"github.com/amd/gaia/tui/internal/lemonade"
+	"github.com/amd/gaia/tui/internal/ui/providers"
 )
 
 // `/model` and `/model <id>` — live model switching. Unlike /full-access this
@@ -101,7 +105,7 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 	// attempt goes through to the agent, which probes live (_lemonade_models)
 	// and is the only authority on the answer.
 	if m.lemonadeKnown && !m.lemonadeUp && !m.lemonadeDownRefused {
-		where := m.lemonadeBaseURL
+		where := lemonade.DisplayURL(m.lemonadeBaseURL)
 		if where == "" {
 			where = "its configured address"
 		}
@@ -121,6 +125,15 @@ func (m ChatModel) refuseModelSwitch(arg string) string {
 			m.currentModelName() + "."
 	}
 	return ""
+}
+
+// openModelPicker opens the provider panel, which lists only tested models and
+// labels them, in place of an agent's raw model list.
+func (m ChatModel) openModelPicker() (tea.Model, tea.Cmd) {
+	panel := providers.New(m.lemonadeBaseURL, m.width, m.height).WithCurrent(providerOfBackend(m.modelBackend)).WithCurrentModel(m.modelID)
+	m.providerPanel = &panel
+	m.palette.open = false
+	return m, panel.Init()
 }
 
 // remoteAlternative names the other way forward, phrased for where the

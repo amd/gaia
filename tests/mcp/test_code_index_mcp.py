@@ -114,7 +114,6 @@ def test_bad_arguments_come_back_as_tool_errors(client, tool, args, needle):
 
 
 def test_rebuild_with_lemonade_down_says_why(tmp_path, repo):
-    pytest.importorskip("faiss", reason="faiss not installed ([rag] extra)")
     client = _client(
         tmp_path,
         "-m",

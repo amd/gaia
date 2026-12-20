@@ -19,6 +19,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv("GAIAPROGRAM_STUB") != "" {
 		_ = os.WriteFile(os.Getenv("GAIAPROGRAM_ARGS"), []byte(strings.Join(os.Args[1:], " ")), 0o600)
 		fmt.Fprint(os.Stderr, "[INFO] gaia.daemon | a log line\n")
+		fmt.Fprint(os.Stderr, os.Getenv("GAIAPROGRAM_STDERR"))
 		fmt.Print(os.Getenv("GAIAPROGRAM_STDOUT"))
 		code := 0
 		fmt.Sscan(os.Getenv("GAIAPROGRAM_EXIT"), &code)
@@ -131,5 +132,39 @@ func TestHumanSize(t *testing.T) {
 		if got := HumanSize(n); got != want {
 			t.Errorf("HumanSize(%d) = %q, want %q", n, got, want)
 		}
+	}
+}
+
+// What an older gaia prints when it has no `agent-program` command.
+const oldGaiaStderr = "usage: gaia [-h] {prompt,chat,...}\n" +
+	"gaia: error: argument {prompt,chat,...}: invalid choice: 'agent-program' (choose from prompt, chat)\n"
+
+func TestAnOlderGaiaIsNamedPlainlyNotDumped(t *testing.T) {
+	stub(t, "", 2)
+	t.Setenv("GAIAPROGRAM_STDERR", oldGaiaStderr)
+	for name, run := range map[string]func() error{
+		"check":    func() error { _, err := Check(context.Background()); return err },
+		"download": func() error { _, err := Download(context.Background(), nil); return err },
+	} {
+		err := run()
+		if err == nil {
+			t.Fatalf("%s: an older gaia was not an error", name)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "older than this terminal app") || !strings.Contains(msg, "amd-gaia.ai/#install") {
+			t.Errorf("%s: %q does not say gaia is too old and where to update", name, msg)
+		}
+		if strings.Contains(msg, "invalid choice") || strings.Contains(msg, "choose from") {
+			t.Errorf("%s: the raw argument error leaked into %q", name, msg)
+		}
+	}
+}
+
+func TestOtherUsageErrorsStillSayWhatHappened(t *testing.T) {
+	stub(t, "", 2)
+	t.Setenv("GAIAPROGRAM_STDERR", "gaia: error: unrecognized arguments: --json\n")
+	_, err := Check(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "unrecognized arguments") {
+		t.Fatalf("a different failure lost its reason: %v", err)
 	}
 }

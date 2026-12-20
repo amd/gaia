@@ -18,8 +18,7 @@ from __future__ import annotations
 
 import json as _json
 import os
-from typing import Any, Callable, Dict, Iterator, Optional
-from urllib.parse import quote
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 from gaia.logger import get_logger
@@ -41,7 +40,7 @@ _SWITCH_TIMEOUT = 10.0
 
 # End-session DELETE timeout: it runs inside a chat delete, which a hung sidecar
 # must not stall; the session still idles out on its own.
-_END_SESSION_TIMEOUT = 10.0
+END_SESSION_TIMEOUT = 10.0
 
 
 class SidecarTimeoutError(SidecarError):
@@ -142,6 +141,11 @@ class SidecarProxy:
 
     def version(self) -> dict:
         return self._get("/version")
+
+    def capabilities(self) -> dict:
+        """What the agent can do beyond its contract version (``GET /v1/<agent>/version``)."""
+        found = self._get(f"{self.prefix}/version").get("capabilities")
+        return found if isinstance(found, dict) else {}
 
     def init(self) -> tuple:
         """Readiness preflight — returns ``(status_code, body)``, never raises on 503.
@@ -257,105 +261,6 @@ class SidecarProxy:
                 f"skills: {exc}"
             ) from exc
 
-    def _memory_call(self, method: str, path: str, doing: str, **kwargs) -> dict:
-        import requests
-
-        try:
-            resp = getattr(self._session, method)(
-                f"{self.base_url}{path}", timeout=self.timeout, **kwargs
-            )
-        except requests.exceptions.RequestException as exc:
-            raise SidecarError(
-                f"could not reach the {self.agent_id} sidecar to {doing}: {exc}"
-            ) from exc
-        self._raise_for_status(resp, path)
-        try:
-            body = resp.json()
-        except ValueError as exc:
-            raise SidecarError(
-                f"the {self.agent_id} sidecar's reply to {method.upper()} {path} "
-                f"(HTTP {resp.status_code}) is not JSON: {exc}"
-            ) from exc
-        if not isinstance(body, dict):
-            raise SidecarError(
-                f"the {self.agent_id} sidecar's reply to {method.upper()} {path} "
-                f"is a {type(body).__name__}, not a JSON object"
-            )
-        return body
-
-    def memory(
-        self,
-        *,
-        q: Optional[str] = None,
-        category: Optional[str] = None,
-        limit: Optional[int] = None,
-    ) -> dict:
-        """The agent's own stored memories (``GET /memory``).
-
-        gaiacpp takes ``q`` (keywords), one ``category`` and ``limit`` (1..1000)
-        and names what else it can do in ``store.capabilities``; a reply
-        without that list comes from a sidecar that can only list.
-        """
-        params: Dict[str, Any] = {}
-        if q:
-            params["q"] = q
-        if category:
-            params["category"] = category
-        if limit is not None:
-            params["limit"] = limit
-        return self._memory_call(
-            "get", f"{self.prefix}/memory", "list its memory", params=params or None
-        )
-
-    def create_memory(
-        self,
-        content: str,
-        *,
-        category: Optional[str] = None,
-        sensitive: Optional[bool] = None,
-        entity: Optional[str] = None,
-        context: Optional[str] = None,
-    ) -> dict:
-        """Save one memory (``POST /memory``, gaiacpp's ``create`` capability).
-
-        A 422 (empty or credential-shaped text, unknown category) raises.
-        """
-        body: Dict[str, Any] = {"content": content}
-        for key, value in (
-            ("category", category),
-            ("sensitive", sensitive),
-            ("entity", entity),
-            ("context", context),
-        ):
-            if value is not None:
-                body[key] = value
-        return self._memory_call(
-            "post", f"{self.prefix}/memory", "save a memory", json=body
-        )
-
-    def update_memory(self, memory_id: str, content: str) -> dict:
-        """Change one memory's text (``PUT /memory/{id}``, the ``edit`` capability).
-
-        A 404 (unknown id) or 422 (refused text) raises.
-        """
-        return self._memory_call(
-            "put",
-            f"{self.prefix}/memory/{quote(memory_id, safe='')}",
-            "change a memory",
-            json={"content": content},
-        )
-
-    def delete_memory(self, memory_id: str) -> dict:
-        """Delete one memory (``DELETE /memory/{id}``, the ``delete`` capability).
-
-        A 404 (unknown id) raises.
-        """
-        return self._memory_call(
-            "delete",
-            f"{self.prefix}/memory/{quote(memory_id, safe='')}",
-            "delete a memory",
-        )
-
     def session_tools(self, session_id: str) -> dict:
         """The tools the sidecar session's agent has (flagship, contract >= 2.27).
 
@@ -382,12 +287,12 @@ class SidecarProxy:
         path = f"{self.prefix}/sessions/{session_id}"
         try:
             resp = self._session.delete(
-                f"{self.base_url}{path}", timeout=_END_SESSION_TIMEOUT
+                f"{self.base_url}{path}", timeout=END_SESSION_TIMEOUT
             )
         except requests.exceptions.Timeout as exc:
             raise SidecarTimeoutError(
                 f"the {self.agent_id} sidecar did not answer the end-session "
-                f"request within {_END_SESSION_TIMEOUT:g} s: {exc}"
+                f"request within {END_SESSION_TIMEOUT:g} s: {exc}"
             ) from exc
         except requests.exceptions.RequestException as exc:
             raise SidecarError(
@@ -423,6 +328,25 @@ class SidecarProxy:
         except requests.exceptions.RequestException as exc:
             raise SidecarError(
                 f"could not reach the {self.agent_id} sidecar to set full "
+                f"access: {exc}"
+            ) from exc
+
+    def set_workspace(self, session_id: str, folders: List[str]) -> dict:
+        """Turn the sidecar session's workspace access on over *folders*, or off
+        with none (contract >= 2.35).
+
+        Raises on any failure, including the 404 for a session the sidecar has
+        not created yet.
+        """
+        import requests
+
+        path = f"{self.prefix}/sessions/{session_id}/workspace"
+        body = {"enabled": bool(folders), "folders": list(folders)}
+        try:
+            return self._post(path, body)
+        except requests.exceptions.RequestException as exc:
+            raise SidecarError(
+                f"could not reach the {self.agent_id} sidecar to set workspace "
                 f"access: {exc}"
             ) from exc
 

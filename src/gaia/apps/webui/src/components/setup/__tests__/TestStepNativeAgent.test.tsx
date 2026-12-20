@@ -21,7 +21,7 @@ const row = (job: SetupTest['job'], state: SetupTest['state'], over: Partial<Set
 const passedModel = row('chat', 'passed', { subject: QWEN.id, seconds: 12 });
 const failedOnNative = row('agent', 'failed', {
     subject: QWEN.id, kind: 'agent', agent: 'gaiacpp', agent_error: SAID,
-    error: `The test chat runs on gaiacpp, the beta agent, and it didn't answer: ${SAID}`,
+    error: `The test chat runs on gaiacpp, and it didn't answer: ${SAID}`,
 });
 
 function show(tests: SetupTest[], state: 'verifying' | 'failed' | 'cancelled' = 'failed') {
@@ -51,13 +51,13 @@ describe('Test step, when the chat failed on gaiacpp', () => {
     it('names the agent, shows what it said, and does not send the user to another model', () => {
         show([passedModel, failedOnNative]);
         const chat = screen.getByText(/A real chat with GAIA/).closest('li') as HTMLElement;
-        expect(chat).toHaveTextContent("The test chat runs on Fast and light, the beta agent, and it didn't answer. The model passed its own test.");
+        expect(chat).toHaveTextContent("The test chat runs on Fast and light, and it didn't answer. The model passed its own test.");
         expect(chat).toHaveTextContent(`Fast and light said: ${SAID}`);
         expect(chat).not.toHaveTextContent("GAIA's assistant didn't answer a test message.");
         expect(screen.queryByRole('button', { name: 'Choose another model' })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Test again' })).toBeInTheDocument();
         expect(finish()).toBeInTheDocument();
-        expect(screen.getByRole('alert')).toHaveTextContent("Fast and light, the beta agent, didn't answer the test chat");
+        expect(screen.getByRole('alert')).toHaveTextContent("Fast and light didn't answer the test chat");
     });
 
     it('switches to the Python agent only on the button, then runs the test again', async () => {
@@ -99,7 +99,7 @@ describe('Test step, when the chat failed on gaiacpp', () => {
         vi.mocked(api.getAgentPrograms).mockResolvedValue({ ...withoutGaiacpp(), current: 'gaiacpp' });
         const detail = 'gaiacpp is chosen as the agent but it is not installed on this PC (looked in: C:\\gaia\\bin\\gaiacpp.exe).';
         show([passedModel, { ...failedOnNative, agent_error: detail, agent_problem: { code: 'gaiacpp_missing', detail } }]);
-        expect(await screen.findByText("Fast and light, the agent you chose, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light, your GAIA agent, isn't on this PC, so GAIA can't start it.")).toBeInTheDocument();
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Test again' })).toBeInTheDocument();
@@ -135,6 +135,57 @@ describe('Test step, when the chat failed on gaiacpp', () => {
 
     it('offers no switch while the tests are still running', () => {
         show([passedModel, failedOnNative], 'verifying');
+        expect(screen.queryByRole('button', { name: 'Finish setup on Full-featured' })).not.toBeInTheDocument();
+    });
+});
+
+describe('Test step, when the assistant never installed', () => {
+    beforeEach(() => {
+        vi.resetAllMocks();
+        vi.mocked(api.getAgentPrograms).mockResolvedValue({ ...AGENT_PROGRAMS, current: 'gaiacpp' });
+        vi.mocked(api.updateSettings).mockResolvedValue({ ...SETTINGS, flagship_agent: 'gaiapy' });
+    });
+
+    function notInstalled(kind?: 'transient' | 'no_release' | 'custom_build' | 'other') {
+        const handlers = { onRetry: vi.fn(), onChooseAnother: vi.fn(), onDownloadAgain: vi.fn() };
+        render(
+            <TestStep
+                run={runStatus([], {
+                    state: 'failed', tests: [passedModel], components: { agent: 'failed' },
+                    ...(kind ? { component_kinds: { agent: kind } } : {}),
+                })}
+                expected={['chat', 'agent']}
+                names={{ [QWEN.id]: QWEN.name }}
+                catalog={[QWEN]}
+                busy={false}
+                {...handlers}
+            />,
+        );
+        return { ...handlers, chat: screen.getByText(/A real chat with GAIA/).closest('li') as HTMLElement };
+    }
+
+    it('names a release with no gaiacpp instead of blaming the internet, and offers the Python agent', async () => {
+        const { chat, onRetry } = notInstalled('no_release');
+        expect(chat).toHaveTextContent("This GAIA release doesn't include Fast and light, so it couldn't be downloaded. Finish setup on Full-featured, or update GAIA.");
+        expect(chat).not.toHaveTextContent('internet');
+        await userEvent.click(finish());
+        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
+    });
+
+    it('calls a custom build what it is, never says to update GAIA, and offers the Python agent', async () => {
+        const { chat, onRetry } = notInstalled('custom_build');
+        expect(chat).toHaveTextContent('This custom build of GAIA has no Fast and light to download. Finish setup on Full-featured.');
+        expect(chat).not.toHaveTextContent('release');
+        expect(chat).not.toHaveTextContent('update GAIA');
+        await userEvent.click(finish());
+        await waitFor(() => expect(onRetry).toHaveBeenCalledTimes(1));
+        expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' });
+    });
+
+    it.each(['transient', undefined] as const)('keeps the internet advice for a download that failed on the network (%s)', (kind) => {
+        const { chat } = notInstalled(kind);
+        expect(chat).toHaveTextContent("GAIA couldn't download its assistant. Check your internet connection, then test again to install it.");
         expect(screen.queryByRole('button', { name: 'Finish setup on Full-featured' })).not.toBeInTheDocument();
     });
 });

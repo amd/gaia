@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 # Ensure util/ is importable regardless of where pytest is invoked from.
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -155,6 +156,9 @@ def test_a_bare_per_minute_429_is_throttling_not_quota():
         "Claude AI usage limit reached|1761062400",
         "Limit reached · resets 11am",
         "API Error: 429 You've hit your limit · resets 3pm (UTC)",
+        # A per-model cap, verbatim from a Fable canary on 2026-12-03.
+        "You've hit your Fable limit · resets Dec 5, 7pm (UTC)",
+        "You've hit your Opus limit · resets 3pm (UTC)",
     ],
 )
 def test_the_subscription_refusal_is_quota(text):
@@ -351,6 +355,29 @@ def test_canary_checks_out_the_repo_before_the_classifier_runs():
     assert "actions/checkout" in text
     assert text.index("actions/checkout") < text.index(
         "python3 util/classify_claude_probe.py"
+    )
+
+
+def test_canary_judges_each_account_on_its_own_log():
+    """Both probes write one fixed execution-file path, so the secondary overwrites
+    the primary's. Judged on that, a primary quota rejection read as the secondary's
+    "ok" plus a failed step, and the canary told the maintainer to rotate a working
+    token (run 46598482036).
+    """
+    steps = yaml.safe_load(CANARY_WORKFLOW.read_text(encoding="utf-8"))["jobs"][
+        "canary"
+    ]["steps"]
+    ids = [s.get("id") for s in steps]
+    assert ids.index("primary") < ids.index("primary_log") < ids.index("secondary")
+    keep = steps[ids.index("primary_log")]
+    assert keep["env"]["LOG"] == "${{ steps.primary.outputs.execution_file }}"
+    assert (
+        'mv "$LOG"' in keep["run"]
+    ), "a copy leaves a stale log the secondary could be judged on"
+    assert_env = steps[ids.index("assert")]["env"]
+    assert assert_env["PRIMARY_LOG"] == "${{ steps.primary_log.outputs.path }}"
+    assert (
+        assert_env["SECONDARY_LOG"] == "${{ steps.secondary.outputs.execution_file }}"
     )
 
 

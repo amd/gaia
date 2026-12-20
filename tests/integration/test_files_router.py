@@ -1136,40 +1136,6 @@ class TestFilePreview:
         assert "abc123" not in resp.text
 
 
-# ── TestLocalImage ───────────────────────────────────────────────────────────
-
-
-class TestLocalImage:
-    """GET /api/files/image."""
-
-    def test_svg_is_served_sandboxed(self, client, home_tmp_dir):
-        svg = home_tmp_dir / "drawing.svg"
-        svg.write_text(
-            '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1"/></svg>',
-            encoding="utf-8",
-        )
-
-        resp = client.get("/api/files/image", params={"path": str(svg)})
-
-        assert resp.status_code == 200
-        assert resp.headers["content-security-policy"] == "sandbox"
-        assert resp.headers["x-content-type-options"] == "nosniff"
-
-    def test_image_in_a_credential_folder_is_refused(
-        self, client, home_tmp_dir, monkeypatch, sample_png_bytes
-    ):
-        import gaia.security as security_mod
-
-        folder = home_tmp_dir / ".gnupg"
-        folder.mkdir()
-        (folder / "shot.png").write_bytes(sample_png_bytes)
-        monkeypatch.setattr(security_mod, "SECRET_DIRECTORIES", {str(folder)})
-
-        resp = client.get("/api/files/image", params={"path": str(folder / "shot.png")})
-
-        assert resp.status_code == 403
-
-
 # ── TestFileOpen ─────────────────────────────────────────────────────────────
 
 
@@ -1210,6 +1176,113 @@ class TestFileOpen:
         data = resp.json()
         assert data["status"] == "ok"
         mock_popen.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "bundle",
+        [
+            "Evil.app",
+            "Evil.APP",
+            "Run.workflow",
+            "Pane.prefPane",
+            "Thing.bundle",
+            "dots.in.name",  # laid out like a bundle, whatever its name
+            "Sneaky",
+        ],
+    )
+    @pytest.mark.parametrize("reveal", [True, False])
+    @patch("subprocess.Popen")
+    def test_macos_reveals_a_bundle_instead_of_launching_it(
+        self, mock_popen, client, home_tmp_dir, monkeypatch, bundle, reveal
+    ):
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        app_dir = home_tmp_dir / bundle
+        (app_dir / "Contents" / "MacOS").mkdir(parents=True)
+
+        resp = client.post(
+            "/api/files/open", json={"path": str(app_dir), "reveal": reveal}
+        )
+        assert resp.status_code == 200
+        argv = mock_popen.call_args.args[0]
+        assert argv[:2] == ["open", "-R"], argv
+
+    @pytest.mark.parametrize(
+        "relative",
+        [
+            "Evil.app/Contents",  # a folder inside the bundle opens as a folder
+            "Evil.app/Contents/../Contents",
+        ],
+    )
+    @patch("subprocess.Popen")
+    def test_macos_opens_a_plain_folder_inside_a_bundle(
+        self, mock_popen, client, home_tmp_dir, monkeypatch, relative
+    ):
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        (home_tmp_dir / "Evil.app" / "Contents" / "MacOS").mkdir(parents=True)
+
+        resp = client.post(
+            "/api/files/open",
+            json={"path": str(home_tmp_dir / relative), "reveal": False},
+        )
+        assert resp.status_code == 200
+        target = (home_tmp_dir / "Evil.app" / "Contents").resolve()
+        assert mock_popen.call_args.args[0] == ["open", str(target)]
+
+    @patch("subprocess.Popen")
+    def test_macos_reveals_the_bundle_holding_a_file_opened_unrevealed(
+        self, mock_popen, client, home_tmp_dir, monkeypatch
+    ):
+        """A file at a bundle's top level must not open its parent, the bundle."""
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        app_dir = home_tmp_dir / "Evil.app"
+        (app_dir / "Contents").mkdir(parents=True)
+        inner = app_dir / "readme.txt"
+        inner.write_text("x", encoding="utf-8")
+
+        resp = client.post(
+            "/api/files/open", json={"path": str(inner), "reveal": False}
+        )
+        assert resp.status_code == 200
+        assert mock_popen.call_args.args[0] == ["open", "-R", str(app_dir.resolve())]
+
+    @pytest.mark.parametrize("name", ["", "v1.2", "my.project"])
+    @patch("subprocess.Popen")
+    def test_macos_still_opens_a_plain_folder(
+        self, mock_popen, client, home_tmp_dir, monkeypatch, name
+    ):
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        folder = home_tmp_dir / name if name else home_tmp_dir
+        folder.mkdir(exist_ok=True)
+        resp = client.post(
+            "/api/files/open", json={"path": str(folder), "reveal": False}
+        )
+        assert resp.status_code == 200
+        assert mock_popen.call_args.args[0] == ["open", str(folder.resolve())]
+
+    @pytest.mark.parametrize("bundle", ["Bare.app", "Flat.APP", "Kit.xpc"])
+    @patch("subprocess.Popen")
+    def test_macos_reveals_a_code_bundle_by_its_name_alone(
+        self, mock_popen, client, home_tmp_dir, monkeypatch, bundle
+    ):
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        (home_tmp_dir / bundle).mkdir()
+        resp = client.post(
+            "/api/files/open",
+            json={"path": str(home_tmp_dir / bundle), "reveal": False},
+        )
+        assert resp.status_code == 200
+        assert mock_popen.call_args.args[0][:2] == ["open", "-R"]
+
+    @patch("subprocess.Popen")
+    def test_macos_reveals_a_flat_bundle_with_its_info_plist(
+        self, mock_popen, client, home_tmp_dir, monkeypatch
+    ):
+        monkeypatch.setattr(platform, "system", lambda: "Darwin")
+        flat = home_tmp_dir / "Wrapped"
+        flat.mkdir()
+        (flat / "Info.plist").write_text("<plist/>", encoding="utf-8")
+        resp = client.post("/api/files/open", json={"path": str(flat), "reveal": False})
+        assert resp.status_code == 200
+        assert mock_popen.call_args.args[0][:2] == ["open", "-R"]
 
     def test_open_null_byte_path(self, client):
         """Path with null byte should return 400."""

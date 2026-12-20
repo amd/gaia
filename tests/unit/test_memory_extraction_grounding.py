@@ -347,8 +347,8 @@ class TestCopiedFromMaterial:
 class _RecallHost(_Host):
     """Shows the extractor the rows it may update, as recall would."""
 
-    _faiss_index = None
-    _faiss_id_map: List[str] = []
+    _vector_index = None
+    _vector_id_map: List[str] = []
 
     def _hybrid_search(self, query, **kwargs):
         return [

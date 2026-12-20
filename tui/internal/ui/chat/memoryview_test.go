@@ -155,7 +155,7 @@ func TestMemoryFetchFailureIsReportedNotSilent(t *testing.T) {
 }
 
 // A too-old sidecar's own error already names the contract floor and the fix
-// (gaia hub uninstall/install) -- it must survive verbatim, not get
+// (gaia init) -- it must survive verbatim, not get
 // flattened into the generic "could not load memory" line above.
 func TestMemoryContractTooOldSurfacesItsOwnMessage(t *testing.T) {
 	m := newTestChat(t)
@@ -174,15 +174,14 @@ func TestMemoryContractTooOldSurfacesItsOwnMessage(t *testing.T) {
 	// assert the words a user actually needs: the agent it is about, the
 	// version it is on, the floor it is below, and where a newer build comes
 	// from.
-	for _, want := range []string{"gaia", "2.10", "2.13", "gaia hub install gaia"} {
+	for _, want := range []string{"gaia", "2.10", "2.13", "gaia init"} {
 		if !strings.Contains(last.Content, want) {
 			t.Errorf("contract-too-old message missing %q: %q", want, last.Content)
 		}
 	}
-	// It must NOT promise that reinstalling fixes it: `gaia hub install` fetches
-	// the published artifact, so while the floor is newer than the latest
-	// release the same build comes back.
-	if strings.Contains(last.Content, "gaia hub uninstall gaia") {
+	// It must NOT promise that reinstalling fixes it: setup fetches the
+	// published build, which may still predate the floor.
+	if strings.Contains(last.Content, "uninstall") {
 		t.Errorf("message still sends the user round a reinstall loop that changes nothing: %q", last.Content)
 	}
 }

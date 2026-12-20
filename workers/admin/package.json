@@ -14,10 +14,10 @@
   },
   "license": "MIT",
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20250129.0",
+    "@cloudflare/workers-types": "^5.20261202.1",
     "@types/node": "^25.9.12",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
-    "wrangler": "^3.114.14"
+    "wrangler": "^4.171.0"
   }
 }

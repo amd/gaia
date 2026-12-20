@@ -8,6 +8,7 @@ the model's tool-result budget and says where the next one starts, so a long
 document is read completely instead of being silently cut.
 """
 
+import importlib.util
 import math
 import os
 import re
@@ -111,6 +112,25 @@ def skill_tools_for(host: Any, path: str) -> List[str]:
     return sorted(found)[:_MAX_SKILL_TOOLS]
 
 
+#: Libraries that read a range of spreadsheet rows, and how to call each.
+_ROW_READERS = (
+    ("pandas", "pandas.read_excel(path, sheet_name=..., skiprows=..., nrows=...)"),
+    (
+        "openpyxl",
+        "openpyxl in read_only mode with iter_rows(min_row=..., max_row=...)",
+    ),
+)
+
+
+def _row_readers() -> List[str]:
+    """How to read rows with each library run_python can import.
+
+    run_python runs this interpreter, so a library missing here is missing
+    there: naming pandas when it isn't installed cost a failed run.
+    """
+    return [how for module, how in _ROW_READERS if importlib.util.find_spec(module)]
+
+
 def other_routes(host: Any, path: str, ranges: bool = False) -> str:
     """Other ways to read *path*, best first: a loaded skill's tool, then
     (with *ranges*) code that reads a range of rows, then retrieval.
@@ -127,11 +147,10 @@ def other_routes(host: Any, path: str, ranges: bool = False) -> str:
             f"A loaded skill has a tool for {ext} files; use it first: "
             f"{', '.join(tools)}."
         )
-    if ranges and registry is not None and "run_python" in registry:
+    readers = _row_readers() if ranges else []
+    if readers and registry is not None and "run_python" in registry:
         routes.append(
-            "To read a range of rows, use run_python: pandas.read_excel(path, "
-            "sheet_name=..., skiprows=..., nrows=...), or openpyxl in "
-            "read_only mode with iter_rows(min_row=..., max_row=...)."
+            f"To read a range of rows, use run_python: {' or '.join(readers)}."
         )
     if registry is None or "index_document" in registry:
         routes.append(

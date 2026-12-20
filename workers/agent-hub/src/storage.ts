@@ -365,6 +365,84 @@ export const SKILL_RESERVED_FILENAMES: ReadonlySet<string> = new Set(
   )
 );
 
+/**
+ * The lease one skill-version publish holds while it writes. It lives outside
+ * `skills/` so it is never served and never listed as a skill.
+ */
+export function skillPublishLeaseKey(name: string, version: string): string {
+  return `locks/skills/${name}/${version}`;
+}
+
+/** A lease older than this belongs to a publish that died, and may be taken over. */
+export const PUBLISH_LEASE_MS = 5 * 60 * 1000;
+
+export interface PublishLease {
+  key: string;
+  etag: string;
+}
+
+function publishInProgress(what: string, since: Date): HttpError {
+  const retryAt = new Date(since.getTime() + PUBLISH_LEASE_MS).toISOString();
+  return new HttpError(
+    409,
+    "publish_in_progress",
+    `Another publish of ${what} started at ${since.toISOString()} and has not ` +
+      `finished. Publish one job at a time; if that job failed, retry after ${retryAt}.`
+  );
+}
+
+/**
+ * Claim the publish lease at `key` with a create-only write, or take over one
+ * that outlived {@link PUBLISH_LEASE_MS}. Throws 409 while another publish holds it.
+ */
+export async function acquirePublishLease(
+  bucket: R2Bucket,
+  key: string,
+  what: string,
+  holder: string,
+  now: Date
+): Promise<PublishLease> {
+  const body = JSON.stringify({ holder, acquired_at: now.toISOString() });
+  const claim = (onlyIf: R2Conditional) =>
+    bucket.put(key, body, {
+      httpMetadata: { contentType: "application/json; charset=utf-8" },
+      onlyIf,
+    });
+  let written = await claim({ etagDoesNotMatch: "*" });
+  if (!written) {
+    const held = await bucket.head(key);
+    if (held && now.getTime() - held.uploaded.getTime() < PUBLISH_LEASE_MS) {
+      throw publishInProgress(what, held.uploaded);
+    }
+    written = await claim(held ? { etagMatches: held.etag } : { etagDoesNotMatch: "*" });
+    if (!written) throw publishInProgress(what, now);
+  }
+  return { key, etag: written.etag };
+}
+
+/** Throw 409 unless `lease` is still the one stored, i.e. nobody took it over. */
+export async function assertLeaseHeld(
+  bucket: R2Bucket,
+  lease: PublishLease,
+  what: string
+): Promise<void> {
+  const held = await bucket.head(lease.key);
+  if (held?.etag !== lease.etag) {
+    throw new HttpError(
+      409,
+      "concurrent_publish_conflict",
+      `This publish of ${what} stalled past its lease and another publish took ` +
+        `over, so it was not recorded. Check the published version before retrying.`
+    );
+  }
+}
+
+/** Drop `lease` if it is still ours; a lease another publish took over is left alone. */
+export async function releasePublishLease(bucket: R2Bucket, lease: PublishLease): Promise<void> {
+  const held = await bucket.head(lease.key);
+  if (held?.etag === lease.etag) await bucket.delete(lease.key);
+}
+
 /** Read and parse the per-skill manifest, or null if the skill doesn't exist. */
 export async function readSkillManifest(
   bucket: R2Bucket,

@@ -80,6 +80,11 @@ def load_or_create_token() -> str:
     path = token_path()
     if os.environ.get(ENV_TOKEN_FILE, "").strip():
         return _read(path)
+    return load_or_create_secret_file(path)
+
+
+def load_or_create_secret_file(path: Path) -> str:
+    """Read the token in *path*, or create it owner-only (0600) if absent."""
     if path.exists():
         return _read(path)
     path.parent.mkdir(parents=True, exist_ok=True)

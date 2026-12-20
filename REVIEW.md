@@ -65,11 +65,15 @@ dynamically linked and replaceable, which LGPL permits. Each is reported on ever
 `check_bundle_licenses.py` (`REVIEWED_LGPL`). Flag any LGPL library not on this list:
 
 - **FFmpeg** (LGPL-2.1-or-later) inside Electron, in every desktop installer.
-- **libquadmath** (LGPL-2.1-or-later), vendored by the numpy and faiss-cpu Linux wheels.
 
 **libasound / ALSA is not shipped.** The sherpa-onnx Linux wheel vendors it; the freeze
 relinks sherpa-onnx to the host's `libasound.so.2` instead, and `check_bundle_licenses.py`
 fails the build if any copy is bundled. Flag a change that brings it back.
+
+**libquadmath / libgfortran are not shipped.** Older numpy Linux wheels and faiss-cpu
+vendor them; the freeze lanes pin `numpy>=2.5.5`, vector search is plain numpy, and
+`check_bundle_licenses.py` fails the build if either is bundled. Flag a change that
+re-adds faiss-cpu or drops the pin.
 
 `.github/workflows/license-check.yml` enforces this on everything GAIA ships. A PR that adds
 an entry to `REVIEWED` in `util/check_licenses.py` must show the evidence that the licence
@@ -214,6 +218,10 @@ hand-maintained tables for a row the change added or removed.
 - A PR that edits docs: check its new claims against the code, too.
 - Skip this for changes nothing documents: internal refactors, tests, CI. Skip a claim that
   only appears in a past CHANGELOG entry or release note, which record what was true then.
+- **Missing user guide.** A change a desktop app user can see or do, with no update to
+  `docs/guides/agent-ui/`, is a 🟡 unless the PR says why none is needed. A new feature
+  also needs its line on the guide's features page. See the
+  `maintaining-agent-ui-guide` skill.
 
 On a re-review, check only behaviour the new commits changed.
 

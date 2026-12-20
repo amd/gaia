@@ -49,8 +49,8 @@ std::string testVlmModel() {
 }
 
 int envInt(const char* name, int fallback) {
-    const char* v = std::getenv(name);
-    if (!v || !*v) return fallback;
+    const std::string v = gaia::getEnvVar(name);
+    if (v.empty()) return fallback;
     try {
         return std::stoi(v);
     } catch (const std::invalid_argument&) {

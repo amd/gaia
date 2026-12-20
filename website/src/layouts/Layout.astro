@@ -6,15 +6,16 @@ import '../design/tokens.css';
 import '../design/global.css';
 import StarField from '../components/StarField.astro';
 
+import { SUMMARY } from '../data/site';
+
 interface Props {
   title: string;
   description?: string;
+  /** Path of this page's Markdown copy, e.g. "/index.md". */
+  markdown?: string;
 }
 
-const {
-  title,
-  description = "GAIA is AMD's open-source agent factory: use the GAIA agent locally on your PC, or build your own agent harness with skills, evals and an auto-fix loop.",
-} = Astro.props;
+const { title, description = SUMMARY, markdown } = Astro.props;
 const canonicalURL = new URL(Astro.url.pathname, Astro.site);
 // The real GAIA mark, 180x180. Square, so cards use the `summary` layout
 // rather than stretching it into a 1200x630 banner slot.
@@ -40,6 +41,11 @@ const shareImage = new URL('/gaia-icon.png', Astro.site);
 
     <!-- Canonical URL -->
     <link rel="canonical" href={canonicalURL} />
+
+    <!-- For AI agents: the site guide, and this page as Markdown. public/serve.json
+         sends the same pair as Link headers. -->
+    <link rel="describedby" type="text/plain" href="/llms.txt" />
+    {markdown && <link rel="alternate" type="text/markdown" href={markdown} />}
 
     <!-- Open Graph -->
     <meta property="og:title" content={title} />

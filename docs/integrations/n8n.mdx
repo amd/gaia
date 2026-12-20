@@ -1,6 +1,6 @@
 ---
 title: 'n8n Integration'
-description: 'Integrate GAIA AI capabilities into n8n workflows for powerful workflow automation'
+description: "Run the GAIA agent from n8n workflows: call gaiacpp's OpenAI-compatible server, a native agent that typically uses under 30 MB of memory, or the Python agents through the GAIA MCP bridge"
 icon: 'diagram-project'
 ---
 
@@ -12,13 +12,62 @@ icon: 'diagram-project'
 
 <Badge text="development" color="orange" />
 
-This guide explains how to integrate GAIA's AI capabilities into n8n workflows using the GAIA MCP Server.
+This guide explains how to run the GAIA agent from n8n workflows. Start with
+`gaiacpp`; the rest of the page covers the Python agents through the GAIA MCP
+bridge.
 
-## Overview
+## Quick start with gaiacpp
+
+[`gaiacpp`](/cpp/gaia-agent) is the GAIA agent as one native binary. Its server
+speaks the OpenAI chat API, so one n8n **HTTP Request** node runs the whole agent,
+tools included, on your PC.
+
+<Steps>
+  <Step title="Start the agent">
+    [Download `gaiacpp`](/guides/embed#get-gaiacpp), then start its server with a
+    key and a folder it may work in:
+
+    ```bash
+    export SERVE_KEY=$(openssl rand -hex 32)
+    gaiacpp serve --port 8090 --server-key-env SERVE_KEY --cwd /path/to/folder
+    ```
+
+    `curl http://127.0.0.1:8090/health` answers without the key.
+  </Step>
+
+  <Step title="Call it from n8n">
+    Add an **HTTP Request** node:
+
+    - **Method:** `POST`
+    - **URL:** `http://127.0.0.1:8090/v1/chat/completions`
+    - **Authentication:** Header Auth, name `Authorization`, value `Bearer <your SERVE_KEY>`
+    - **Body (JSON):**
+
+    ```json
+    {"model": "gaia", "messages": [{"role": "user", "content": "Summarize the CSV files in this folder"}]}
+    ```
+
+    The answer is in `choices[0].message.content`.
+  </Step>
+</Steps>
+
+**What to know**
+
+- In this mode **tools run without asking**: whoever holds the key decides what
+  runs. Keep the key in an n8n credential, not in the workflow.
+- The server accepts only `localhost` and loopback addresses, so run n8n on the
+  same machine (`npx n8n`), not in a container that reaches it by another
+  host name.
+- It runs one request at a time and answers a second with 409; each request
+  carries its whole conversation. See [Server mode](/cpp/gaia-agent#server-mode).
+
+## The Python agents through the MCP bridge
+
+### Overview
 
 n8n can leverage GAIA's AI agents (LLM, Chat) through HTTP requests to the MCP server. This enables powerful AI-driven workflow automation without writing code.
 
-## Architecture
+### Architecture
 
 ```mermaid
 %%{init: {'theme':'base', 'themeVariables': { 'primaryColor':'#E2A33E', 'primaryTextColor':'#1a1a1a', 'primaryBorderColor':'#A87B2D', 'lineColor':'#EFC480', 'fontFamily': 'system-ui, -apple-system, sans-serif'}}}%%
@@ -77,7 +126,7 @@ graph TB
     style Lemonade fill:#2d2d2d,stroke:#1a1a1a,stroke-width:2px,color:#fff
 ```
 
-### How It Works
+#### How It Works
 
 <Steps>
   <Step title="External Services">
@@ -110,9 +159,9 @@ graph TB
   </Card>
 </CardGroup>
 
-## Prerequisites
+### Prerequisites
 
-### 1. Set up GAIA MCP Server
+#### 1. Set up GAIA MCP Server
 
 Follow the [MCP Server Documentation](/integrations/mcp) to:
 - Install GAIA with MCP support
@@ -120,7 +169,7 @@ Follow the [MCP Server Documentation](/integrations/mcp) to:
 - Start the MCP bridge server
 - Verify it's running with `gaia mcp status`
 
-### 2. Install and Run n8n Locally
+#### 2. Install and Run n8n Locally
 
 <Tabs>
   <Tab title="Using npx (No Installation)">
@@ -143,9 +192,9 @@ n8n will open automatically at `http://localhost:5678`
 Throughout this guide, use `http://localhost:8765` for MCP server connections.
 </Warning>
 
-## Getting Started: Step-by-Step
+### Getting Started: Step-by-Step
 
-### Step 1: Verify MCP Server is Running
+#### Step 1: Verify MCP Server is Running
 
 Before creating workflows, verify the MCP server is accessible:
 
@@ -157,7 +206,7 @@ gaia mcp status
 curl http://localhost:8765/health
 ```
 
-### Step 2: Create Your First n8n Workflow
+#### Step 2: Create Your First n8n Workflow
 
 <Steps>
   <Step title="Open n8n">
@@ -173,23 +222,23 @@ curl http://localhost:8765/health
   </Step>
 </Steps>
 
-## Available Endpoints
+### Available Endpoints
 
 The MCP bridge provides the following HTTP endpoints:
 
-### Health Check
+#### Health Check
 - **GET** `/health` - Basic health check
 - Returns: `{"status": "healthy", "service": "GAIA MCP Bridge (HTTP)", "agents": 4, "tools": 5}`
 
-### Status (Detailed)
+#### Status (Detailed)
 - **GET** `/status` - Comprehensive status with all agents, tools, and endpoints
 - Returns: Detailed JSON with agents, tools, capabilities, and available endpoints
 
-### Tool Listing
+#### Tool Listing
 - **GET** `/tools` - List all available GAIA tools
 - Returns: Array of tool definitions with names, descriptions, and input schemas
 
-### Direct Agent Endpoints
+#### Direct Agent Endpoints
 
 <Tabs>
   <Tab title="LLM Queries">
@@ -213,7 +262,7 @@ The MCP bridge provides the following HTTP endpoints:
   </Tab>
 </Tabs>
 
-### JSON-RPC Endpoint
+#### JSON-RPC Endpoint
 
 **POST** `/` - Standard JSON-RPC 2.0 interface for MCP protocol
 
@@ -224,9 +273,9 @@ Supports methods:
 
 See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full method list.
 
-## Integration Examples: From Simple to Complex
+### Integration Examples: From Simple to Complex
 
-### Example 1: Simple Health Check (GET Request)
+#### Example 1: Simple Health Check (GET Request)
 
 <Steps>
   <Step title="Add HTTP Request Node">
@@ -255,7 +304,7 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
 
 <Tip>Purpose: Verify n8n can connect to the MCP server</Tip>
 
-### Example 2: Get Detailed Status (GET Request)
+#### Example 2: Get Detailed Status (GET Request)
 
 <Steps>
   <Step title="Add HTTP Request Node">
@@ -274,7 +323,7 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
 
 <Tip>Purpose: See all available agents and tools</Tip>
 
-### Example 3: Simple Chat (POST Request)
+#### Example 3: Simple Chat (POST Request)
 
 <Steps>
   <Step title="Add HTTP Request Node">
@@ -300,7 +349,7 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
 
 <Tip>Purpose: Send a basic message to the AI</Tip>
 
-### Example 4: LLM Analysis (POST Request)
+#### Example 4: LLM Analysis (POST Request)
 
 <Steps>
   <Step title="Add HTTP Request Node">
@@ -322,9 +371,9 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
 
 <Tip>Purpose: Analyze or process text with AI</Tip>
 
-## Building Complete Workflows
+### Building Complete Workflows
 
-### Workflow 1: Daily Standup Assistant
+#### Workflow 1: Daily Standup Assistant
 
 **Components**: Manual Trigger → Source HTTP Request → LLM Summarize → Output
 
@@ -352,7 +401,7 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
   </Step>
 </Steps>
 
-### Workflow 2: Smart Issue Triage
+#### Workflow 2: Smart Issue Triage
 
 **Components**: Webhook Trigger → LLM Analysis → Issue Tracker Update
 
@@ -377,7 +426,7 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
   </Step>
 </Steps>
 
-### Import Pre-built Workflow
+#### Import Pre-built Workflow
 
 <Steps>
   <Step title="Navigate to Import">
@@ -393,9 +442,9 @@ See the [MCP integration guide](/integrations/mcp#json-rpc-methods) for the full
   </Step>
 </Steps>
 
-## Tips for Building Workflows
+### Tips for Building Workflows
 
-### Using Variables in Requests
+#### Using Variables in Requests
 
 n8n allows you to reference data from previous nodes:
 
@@ -405,7 +454,7 @@ n8n allows you to reference data from previous nodes:
 }
 ```
 
-### Error Handling
+#### Error Handling
 
 <Tip>
 Always add an **IF** node after HTTP requests to handle errors:
@@ -413,7 +462,7 @@ Always add an **IF** node after HTTP requests to handle errors:
 - Route errors to notification or retry logic
 </Tip>
 
-### Rate Limiting
+#### Rate Limiting
 
 <Tip>
 For bulk operations, add a **Wait** node between requests:
@@ -421,7 +470,7 @@ For bulk operations, add a **Wait** node between requests:
 - Prevents overwhelming the MCP server
 </Tip>
 
-### Testing Workflows
+#### Testing Workflows
 
 <Steps>
   <Step title="Use Manual Trigger">
@@ -441,9 +490,9 @@ For bulk operations, add a **Wait** node between requests:
   </Step>
 </Steps>
 
-## Understanding Responses
+### Understanding Responses
 
-### Successful Responses
+#### Successful Responses
 
 Each endpoint returns different data structures:
 
@@ -462,14 +511,14 @@ Each endpoint returns different data structures:
   </Tab>
 </Tabs>
 
-### Handling Errors
+#### Handling Errors
 
 ```javascript
 // In n8n expressions:
 {{$json.success ? $json.result : 'Error: ' + $json.error}}
 ```
 
-## Best Practices
+### Best Practices
 
 <CardGroup cols={2}>
   <Card title="Start Simple" icon="1">
@@ -492,7 +541,7 @@ Each endpoint returns different data structures:
   </Card>
 </CardGroup>
 
-## Troubleshooting
+### Troubleshooting
 
 <AccordionGroup>
   <Accordion title='MCP Bridge Not Accessible / "Service refused the connection"'>
@@ -592,11 +641,11 @@ Each endpoint returns different data structures:
   </Accordion>
 </AccordionGroup>
 
-## Advanced Configuration
+### Advanced Configuration
 
 For custom ports and other advanced MCP server configuration options, see the [MCP Server Documentation](/integrations/mcp#configuration-optional).
 
-## Security Considerations
+### Security Considerations
 
 <Warning>
 For production deployments, always implement these security measures:
@@ -624,7 +673,7 @@ For production deployments, always implement these security measures:
   </Step>
 </Steps>
 
-## Example Production Setup
+### Example Production Setup
 
 Using nginx reverse proxy:
 
@@ -649,13 +698,13 @@ server {
 }
 ```
 
-## Support
+### Support
 
 - **Documentation**: See other GAIA docs in `/docs`
 - **Issues**: Report issues on GitHub
 - **Examples**: Check `/examples` folder for more workflows
 
-## Next Steps
+### Next Steps
 
 <Steps>
   <Step title="Set up MCP Server">

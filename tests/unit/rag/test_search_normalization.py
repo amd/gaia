@@ -50,7 +50,6 @@ class _Recorder:
 
 @pytest.fixture
 def sdk(tmp_path):
-    pytest.importorskip("faiss", reason="RAGSDK requires faiss-cpu")
     with patch("gaia.rag.sdk.AgentSDK"):
         rag = RAGSDK(
             RAGConfig(cache_dir=str(tmp_path / "cache"), use_llm_chunking=False)

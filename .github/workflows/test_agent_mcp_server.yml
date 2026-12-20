@@ -137,14 +137,16 @@ jobs:
     name: Test Summary
     needs: test-mcp-agent
     runs-on: ubuntu-latest
-    # Run always except when workflow or dependency is cancelled
-    if: >-
-      ${{ always() && !cancelled() &&
-          needs.test-mcp-agent.result != 'cancelled' }}
+    # Skip only a cancelled run (its replacement reports), not a cancelled matrix.
+    if: ${{ !cancelled() }}
     permissions: {}
 
     steps:
       - name: Check test results
         run: |
-          echo "MCPAgent tests completed"
-          echo "Check individual job results for details"
+          result="${{ needs.test-mcp-agent.result }}"
+          if [[ "$result" != "success" && "$result" != "skipped" ]]; then
+            echo "::error::MCPAgent tests ended with $result"
+            exit 1
+          fi
+          echo "MCPAgent tests: $result"

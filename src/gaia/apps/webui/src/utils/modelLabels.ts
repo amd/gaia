@@ -15,3 +15,9 @@ export function deviceLabel(device: WarmUpStatus['device']): string | null {
 export function formatGb(gb: number): string {
     return gb < 1 ? 'under 1 GB' : `${gb.toFixed(1)} GB`;
 }
+
+/** Every GPU Lemonade reported, from a preflight or status report; empty when none. */
+export function gpuNames(report: { gpu_name?: string | null; gpu_names?: string[] } | null | undefined): string[] {
+    if (report?.gpu_names?.length) return report.gpu_names;
+    return report?.gpu_name ? [report.gpu_name] : [];
+}

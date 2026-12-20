@@ -18,7 +18,7 @@ icon: "book-open"
 
 ## Overview
 
-RAGSDK provides document retrieval and Q&A capabilities using Retrieval-Augmented Generation (RAG). It supports PDF, text, CSV, JSON, and code files with intelligent chunking, VLM-enhanced image extraction, and vector search via FAISS.
+RAGSDK provides document retrieval and Q&A capabilities using Retrieval-Augmented Generation (RAG). It supports PDF, text, CSV, JSON, and code files with intelligent chunking, VLM-enhanced image extraction, and exact vector search in numpy.
 
 **Key Features:**
 - Multi-format support (PDF, TXT, MD, CSV, JSON, code files)
@@ -257,7 +257,7 @@ class RAGSDK:
         ...
 
     def _create_vector_index(self, chunks: List[str]) -> tuple:
-        """Create FAISS vector index from chunks."""
+        """Create the vector index from chunks."""
         ...
 
     def _retrieve_chunks(self, query: str) -> tuple:
@@ -270,7 +270,7 @@ class RAGSDK:
 
         Much faster than global search because:
         1. Uses pre-computed embeddings
-        2. Searches smaller, file-specific FAISS index
+        2. Searches smaller, file-specific vector index
         3. No need to rebuild index on each query
         """
         ...
@@ -403,8 +403,7 @@ def test_remove_document():
 [project]
 dependencies = [
     "pypdf>=3.0",
-    "faiss-cpu",  # Vector search
-    "numpy",
+    "numpy",  # Vector search (gaia.utils.vector_index)
     "gaia.chat.sdk",
     "gaia.llm.vlm_client",  # For VLM image extraction
 ]

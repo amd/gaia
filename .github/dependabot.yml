@@ -19,6 +19,10 @@ updates:
       - "dependencies"
       - "python"
     open-pull-requests-limit: 5
+    # A release must be a week old before an update PR opens, so a broken or
+    # compromised version is usually yanked first. Security updates are not delayed.
+    cooldown:
+      default-days: 7
     # Group all Python dependency updates together to reduce PR noise
     groups:
       python-dependencies:
@@ -41,14 +45,15 @@ updates:
       - "javascript"
       - "electron"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       agent-ui-dependencies:
         patterns:
           - "*"
 
-  # JavaScript - standalone npm packages outside the root workspace: the
-  # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers
-  # and the VS Code extension. util/check_dependabot.py fails lint if a tracked
+  # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers,
+  # the VS Code extension and the mobile app. util/check_dependabot.py fails lint if a tracked
   # lockfile is missing here (#3525). One grouped PR per directory for minor and
   # patch bumps; each major bump gets its own PR so one migration can't block the rest.
   - package-ecosystem: "npm"
@@ -62,6 +67,7 @@ updates:
       - "/workers/website-router"
       - "/src/vscode/gaia"
       - "/sdk/typescript"
+      - "/src/gaia/apps/mobile"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -69,6 +75,8 @@ updates:
       - "dependencies"
       - "javascript"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       standalone-npm-dependencies:
         patterns:
@@ -92,6 +100,8 @@ updates:
       - "dependencies"
       - "tui"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       go-dependencies:
         patterns:
@@ -107,6 +117,8 @@ updates:
       - "dependencies"
       - "github-actions"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     groups:
       github-actions:
         patterns:

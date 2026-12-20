@@ -48,6 +48,55 @@ def test_the_catalog_is_what_the_guides_say_today():
     )
 
 
+def test_gaiacpps_catalog_and_its_expected_answers_are_current():
+    """gaiacpp compiles the same catalog in and is tested against these answers."""
+    builder = _builder()
+    built = builder.render(builder.build())
+    for path, text in builder._outputs(built).items():
+        assert path.read_text(encoding="utf-8") == text, (
+            f"{path.relative_to(REPO)} is behind the app-help catalog. "
+            "Run: python util/build_app_help.py"
+        )
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Run `gaia chat --ui --working-dir <path>` in the folder.",
+        "Pass `--agent <id>` to choose the agent.",
+    ],
+)
+def test_inline_code_keeps_placeholder_arguments(line):
+    builder = _builder()
+    assert builder._clean([line]) == line
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gaia chat --ui --working-dir <path>",
+        "gaia-cli chat --agent <id>",
+    ],
+)
+def test_fenced_code_keeps_placeholder_arguments(command):
+    builder = _builder()
+    block = ["```bash", command, "```"]
+    assert builder._clean(block) == "\n".join(block)
+
+
+def test_jsx_tags_outside_code_are_still_stripped():
+    builder = _builder()
+    lines = [
+        '<Frame title="Folders">',
+        "Run `gaia chat --ui --working-dir <path>` in the folder.",
+        "</Frame>",
+    ]
+    assert (
+        builder._clean(lines)
+        == "Run `gaia chat --ui --working-dir <path>` in the folder."
+    )
+
+
 def test_every_guide_under_agent_ui_is_in_the_catalog():
     builder = _builder()
     listed = {path for path, _ in builder.GUIDES}
@@ -122,7 +171,7 @@ def test_no_security_setting_is_a_control():
         ("turn on dark mode", "Settings › General"),
         ("turn off memory", "Settings › Memory"),
         ("connect Gmail", "Connectors"),
-        ("switch model", "Switching models"),
+        ("switch model", "Settings › Model provider"),
         ("what does full access mean", "Permissions"),
         ("pin a chat", "Your chats"),
         ("where are the logs", "Logs"),
