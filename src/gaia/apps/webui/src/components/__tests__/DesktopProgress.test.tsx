@@ -512,6 +512,11 @@ it('summarizes a single visual click with follow-up checks but preserves failed 
     const click = { ...reads[2], detail: 'app: app:time\noperation: click' };
     const check = { ...reads[3], detail: 'app: Clock\noperation: controls' };
     const label = 'Clicked in Clock and checked the window';
+    const reused = { ...find, detail: 'operation: open, query: Clock', reusedWindow: true };
+    expect(stepsSummary([reused, icon, click, check])).toBe(label);
+    expect(stepsSummary([{ ...reused, reusedWindow: false }, icon, click, check])).not.toBe(label);
+    expect(stepsSummary([{ ...icon, success: false }, check, icon, check]))
+        .toBe('Screen read failed · Checked Clock');
     expect(stepsSummary([find, icon, click, check, check])).toBe(label);
     const running = { ...find, detail: 'operation: find, query: running' };
     expect(stepsSummary([running, icon, click, check])).toBe(label);

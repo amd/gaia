@@ -2712,6 +2712,20 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
 }
 
 void GaiaAgent::onToolResult(const std::string& name, const json& args, json& result) {
+    // Give small models the exact usable reference at the point of discovery.
+    // This is evidence, not permission or an automatic action.
+    if (name == "pc_app" && args.is_object() && args.value("operation", "") == "controls" &&
+        result.contains("results") && result.at("results").is_array() && result.at("results").size() == 1 &&
+        !result.contains("error") && !result.contains("note") && result.contains("app")) {
+        const auto& row = result.at("results").front();
+        if (row.contains("properties") && row.at("properties").contains("source") &&
+            row.at("properties").at("source") == "window image" && row.contains("address") &&
+            row.contains("actions") && row.at("actions") == json::array({"click"})) {
+            result["note"] = "One image target found. No click performed by this lookup.";
+            result["available_action"] = {{"operation", "click"}, {"app", result.at("app")},
+                                          {"control", row.at("address")}};
+        }
+    }
     // Older workers and post-click reads can report the interruption
     // separately from a successful click. Preserve the action evidence.
     if (name == "pc_app" && result.contains("observation_error") &&
@@ -7951,7 +7965,34 @@ std::optional<std::string> GaiaAgent::partialSuiteNote() {
     });
 }
 
+namespace {
+// A controls page can contain clickable buttons and changed labels. Neither
+// means the agent clicked. Only judge direct first-person claims in desktop
+// turns with reads or app discovery; never invite a replay of attempted input.
+template <class Calls>
+bool claimedMissingClick(const std::string& answer, const Calls& calls) {
+    bool inspected = false;
+    for (const auto& call : calls) {
+        if (call.name == "load_skill") continue;
+        if (call.name != "pc_app" || !call.args.is_object()) return false;
+        const auto op = call.args.find("operation");
+        if (op == call.args.end()) return false;
+        if (*op == "controls") inspected = true;
+        else if (*op != "find" && *op != "open" && *op != "launch") return false;
+    }
+    if (!inspected) return false;
+    static const std::regex click(R"((^|[.!:\n] +|[\n])(?:done[, —-]+)?(?:i(?:'ve|’ve| have| just)? |we(?:'ve|’ve| have)? )?clicked\b)");
+    return std::regex_search(detail::lowerAscii(detail::trim(answer.substr(0, 1024))), click);
+}
+}  // namespace
+
 std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answer) {
+    if (!options_.scheduledDesktop && !isCancelled() && !inspectDesktopOnly(turnRequest()) &&
+        claimedMissingClick(reviewedPart(answer), turnToolCalls()) &&
+        std::all_of(turnToolCalls().begin(), turnToolCalls().end(), [](const auto& c) { return c.executed; }))
+        return "No click ran this turn. Reading controls does not click. If the user requested a click and a "
+               "matching target is available, use pc_app click with its exact address. Otherwise report that "
+               "no click occurred. Do not retry denied input.";
     if (desktopLookup_ && turnToolCalls().empty() && !options_.scheduledDesktop &&
         desktopInventoryHint(turnRequest()) && !isCancelled())
         return "No app inventory was checked on this turn. Use pc_app find now. An earlier answer cannot "
@@ -8566,6 +8607,9 @@ bool GaiaAgent::turnMayHaveChangedFiles() const {
 }
 
 std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) {
+    if (claimedMissingClick(reviewedPart(answer), turnToolCalls()))
+        return ClaimGap{"I did not click. The requested change is unconfirmed.",
+                        ClaimGap::Kind::NoAction};
     std::vector<CallSeen> seen;
     for (const auto& c : turnToolCalls()) seen.push_back({c.name, c.args, c.output, c.succeeded});
     const std::string reviewed = reviewedPart(answer);

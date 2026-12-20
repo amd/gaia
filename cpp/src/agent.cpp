@@ -4810,6 +4810,14 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const std::optional<ClaimGap> unconfirmed =
             checked("unconfirmedClaims", [&] { return unconfirmedClaims(answer); });
         if (unconfirmed && !unconfirmed->text.empty()) {
+            if (unconfirmed->kind == ClaimGap::Kind::NoAction) {
+                // Never retain a false success in chat history or speak it with a caveat.
+                incomplete = unresolvedNoted = true;
+                caveated = false;
+                if (stepLogger_) stepLogger_({{"kind", "review"}, {"unresolved", unconfirmed->text}});
+                console_->printAnswerRetracted(unconfirmed->text);
+                return unconfirmed->text;
+            }
             notes += (notes.empty() ? "" : "\n\n") + unconfirmed->text;
             // A result the turn never showed is not a finished task.
             incomplete = true;

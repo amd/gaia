@@ -89,6 +89,7 @@ struct ClaimGap {
         NoTestRun,     // no test run on record: a task with no suite, or none run
         Unconfirmed,   // a run whose result can't be read, ran elsewhere, or ran before the last change
         Contradicted,  // a test run after the last change failed, and no later run passed
+        NoAction,      // an action claimed as complete never ran; retract that answer
     };
     std::string text;  // for the user: "I couldn't confirm all of this: ..."
     Kind kind = Kind::Unconfirmed;

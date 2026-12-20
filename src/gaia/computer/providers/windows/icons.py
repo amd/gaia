@@ -169,9 +169,9 @@ def locate(image, origin, description):
 
         # Qwen4 otherwise spends the small bounding-box budget on reasoning.
         payload.update(no_thinking_kwargs(model))
-    # The dedicated llama.cpp reader supports constrained generation.
+    # Both the dedicated server and Lemonade’s Qwen3-VL GGUF use llama.cpp.
     # An optional box keeps {} valid when the target is missing.
-    if dedicated:
+    if dedicated or model == "Qwen3-VL-4B-Instruct-GGUF":
         payload["response_format"] = {
             "type": "json_schema",
             "json_schema": {

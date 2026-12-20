@@ -828,8 +828,9 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         if (row.type !== 'tool' || row.tool !== 'pc_app' || row.active || row.skipped || row.refused
             || row.timedOut || row.declined || row.autoDeclined || desktopPaused(row) || desktopUnconfirmed(row)) return;
         const args = desktopArgs(row.detail);
-        const lookup = args.operation === 'find';
-        if (lookup && !performed && row.success && args.query === 'running') continue;
+        const reused = args.operation === 'open' && row.reusedWindow && !performed;
+        const lookup = args.operation === 'find' || reused;
+        if (args.operation === 'find' && !performed && row.success && args.query === 'running') continue;
         const name = knownApp(lookup ? args.query : args.app);
         if (!name || (app && app !== name)) return;
         app = name;
@@ -861,7 +862,11 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             checked = false;
         } else return;
     }
-    if (!checked || !app) return;
+    if (!app) return;
+    if (!performed && located && !rejected && failures === 1) {
+        return t('activity.desktopScreenFailed', { text: t('activity.desktopChecked', { app }) });
+    }
+    if (!checked) return;
     const text = performed === 'dismiss'
         ? t('activity.desktopDismissedIn', { app })
         : clicks > 1 ? t('activity.desktopClicksChecked', { app, count: clicks })

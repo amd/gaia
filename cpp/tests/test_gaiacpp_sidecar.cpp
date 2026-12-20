@@ -6989,6 +6989,35 @@ TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupNeverAcceptsAClickClaimForAReadOnlyTrace) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:time","results":[{"address":"Menu [abcdef123456]","properties":{"source":"window image"},"actions":["click"]}]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "click-review"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Clock"},
+                                                   {"query", "visual icon menu"}}));
+    const auto falseReply = answerReply("I clicked the menu icon. The pane is now closed.");
+    mock().pushResponse(falseReply);
+    mock().pushResponse(falseReply);
+    Turn run(port_, queryBody("missing-click", "Use the Clock window image to find the menu icon and click it.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("missing-click", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    const auto answer = result->value("answer", "");
+    EXPECT_EQ(answer.find("I clicked"), std::string::npos) << run.describe();
+    EXPECT_NE(answer.find("did not click"), std::string::npos) << run.describe();
+    EXPECT_NE(indexOf(run.events(), "tool_result"), -1) << run.describe();
+    const auto requests = modelRequests();
+    ASSERT_EQ(requests.size(), 3u);
+    EXPECT_NE(requests.back().dump().find("No click ran this turn"), std::string::npos);
+    EXPECT_NE(requests[1].dump().find("available_action"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "image-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};

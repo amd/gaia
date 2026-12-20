@@ -1285,6 +1285,9 @@ def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server):
     assert post.call_args.kwargs["json"]["model"] == config.vision_model
     assert not post.call_args.kwargs["allow_redirects"]
     assert post.call_args.kwargs["timeout"][1] > 12
+    schema = post.call_args.kwargs["json"]["response_format"]["json_schema"]["schema"]
+    assert "required" not in schema  # No visible match must still be representable.
+    assert schema["properties"]["bbox_2d"]["maxItems"] == 4
 
 
 def test_reader_auth_failure_explains_how_to_reconnect(local_icon_server):
