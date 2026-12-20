@@ -841,6 +841,19 @@ TEST_F(GaiacppCli, APlainHeadlessRunRunsAWriteAndACommandGaiaCantCheck) {
     EXPECT_EQ(r.stderr_output.find("denied"), std::string::npos) << r.stderr_output;
 }
 
+// A plain -p run has full access without --full-access, so its shell commands are audited too.
+TEST_F(GaiacppCli, APlainHeadlessRunWritesEachShellCommandToTheAuditLog) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("bash_execute", R"({"command":"echo audited-by-p"})"), 100, 0, 5));
+    mock.pushResponse(withUsage(finalAnswer("Done."), 120, 0, 9));
+    const gaia::ProcessResult r = run(mock, "", " --no-final-check");
+    ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
+    std::ifstream in(dir_ / "gaia-home" / "cache" / "file_audit.log");
+    ASSERT_TRUE(in) << "no audit log was written: " << r.stderr_output;
+    const std::string logged((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    EXPECT_NE(logged.find("echo audited-by-p"), std::string::npos) << logged;
+}
+
 // Over MCP the variable approves gated tools, but a program GAIA can't look inside still needs --full-access.
 TEST_F(GaiacppCli, McpUnderAutoApproveToolsStillRefusesACommandGaiaCantCheck) {
     const bool posix = !gaia::BashTools::detectShell().empty();
