@@ -293,6 +293,11 @@ def _derive_summary(tool: str, data: Any, profile: RelayProfile = GAIA_PROFILE) 
     return f"Ran {_tool_label(tool, profile).lower()}"
 
 
+def _step_count(value: Any) -> bool:
+    """A JSON boolean must never count as one completed step."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
     """A delivered gaiacpp connector reply may report an unmet condition."""
     prefix = "mcp_gaia-computer_"
@@ -318,15 +323,15 @@ def _computer_outcome(tool: str, data: Any) -> Optional[Tuple[bool, str]]:
 
     done, total = receipt.get("completed"), receipt.get("of")
     if (
-        type(done) is not int
-        or type(total) is not int
+        not _step_count(done)
+        or not _step_count(total)
         or not 0 <= done <= total
         or total < 1
     ):
         return False, "Steps not confirmed"
     stopped = receipt.get("stopped_at")
     if stopped is not None and (
-        type(stopped) is not int or stopped != done + 1 or stopped > total
+        not _step_count(stopped) or stopped != done + 1 or stopped > total
     ):
         return False, "Steps not confirmed"
     if done < total:
