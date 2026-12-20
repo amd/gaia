@@ -277,13 +277,14 @@ it('summarizes a takeover as a pause and names repeated reads without exposing c
     expect(screen.getAllByText('Inspected controls')).toHaveLength(2);
 });
 
-it('keeps the app name when identical recorded reads fold into one call', () => {
-    const inspect = { ...reads[0], detail: 'app: settings\noperation: controls\nquery: Night light' };
+it.each([['Night light', 'Checked Night Light'], ['private text', 'Checked Settings']])(
+    'names the known control or app when repeated %s reads fold into one call', (query, expected) => {
+    const inspect = { ...reads[0], detail: 'app: settings\noperation: controls\nquery: ' + query };
     const thinking = { ...reads[1], tool: undefined, type: 'thinking' as const, detail: 'Checking' };
     const steps = [thinking, inspect, { ...thinking, id: 12 }, { ...inspect, id: 13 }];
     expect(consolidateSteps(steps, false).find(row => row.tool === 'pc_app')?.count).toBe(2);
     render(<AgentActivity isActive={false} steps={steps} />);
-    expect(screen.getByText('Checked Settings')).toBeTruthy();
+    expect(screen.getByText(expected)).toBeTruthy();
 });
 
 it('holds updates for reading but immediately surfaces a user interruption', () => {
@@ -391,4 +392,19 @@ it.each([
     render(<AgentActivity isActive={false} steps={[open, read, saved, verify]} />);
     expect(screen.getAllByText(done)).toHaveLength(1);
     expect(screen.queryByText(/private|123456abcdef/i)).toBeNull();
+});
+
+it('replaces the early tool placeholder as soon as the Settings arguments arrive', () => {
+    vi.useFakeTimers();
+    const start = { ...reads[0], active: true, success: undefined, detail: 'pc_app' };
+    const { rerender } = render(<AgentActivity isActive steps={[start]} />);
+    expect(screen.getByRole('status').textContent).toBe('Using desktop apps');
+    const detail = 'operation: controls, app: Settings, query: volume';
+    rerender(<AgentActivity isActive steps={[{ ...start, detail }]} />);
+    expect(screen.getByRole('status').textContent).toBe('Checking volume');
+    const saved = { ...reads[0], detail };
+    expect(stepsSummary([saved])).toBe('Checked volume');
+    expect(transcriptSummary([saved, { ...saved, id: 7 }])).toBe('Checked volume');
+    rerender(<AgentActivity isActive={false} steps={[saved]} />);
+    expect(screen.getAllByText('Checked volume')).toHaveLength(1);
 });

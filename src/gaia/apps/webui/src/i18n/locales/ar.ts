@@ -1175,6 +1175,8 @@ const messages: Messages = {
     'activity.desktop_click.done': 'نقر على عنصر التحكم',
     'activity.desktop_press.active': 'الضغط على الزر',
     'activity.desktop_press.done': 'ضغط على الزر',
+    'activity.volumeChecked': 'تحقّق من مستوى الصوت',
+    'activity.nightLightChecked': 'تحقّق من الإضاءة الليلية',
     'activity.volumeChecking': 'جارٍ التحقق من مستوى الصوت',
     'activity.nightLightChecking': 'جارٍ التحقق من الإضاءة الليلية',
     'activity.volumeChanging': 'جارٍ ضبط مستوى الصوت',

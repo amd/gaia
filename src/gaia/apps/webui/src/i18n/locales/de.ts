@@ -981,6 +981,8 @@ const messages: Messages = {
     'activity.desktop_click.done': 'Steuerelement angeklickt',
     'activity.desktop_press.active': 'Taste wird gedrückt',
     'activity.desktop_press.done': 'Taste gedrückt',
+    'activity.volumeChecked': 'Lautstärke geprüft',
+    'activity.nightLightChecked': 'Nachtmodus geprüft',
     'activity.volumeChecking': 'Lautstärke wird geprüft',
     'activity.nightLightChecking': 'Nachtmodus wird geprüft',
     'activity.volumeChanging': 'Lautstärke wird angepasst',

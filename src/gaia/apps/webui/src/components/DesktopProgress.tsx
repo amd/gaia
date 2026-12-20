@@ -3,6 +3,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { ChevronRight, MousePointer2, PauseCircle } from 'lucide-react';
+import { useT } from '../i18n/useT';
 import './AgentActivity.css';
 
 // Skip intermediate updates instead of queueing stale narrations. Interruptions
@@ -11,6 +12,10 @@ export function DesktopProgress({ label, urgent, open, toggle }: {
     label: string; urgent: boolean; open: boolean; toggle: () => void;
 }) {
     const [shown, setShown] = useState(label);
+    // tool_start can arrive one frame before tool_args. Hold meaningful
+    // actions for reading, but let the detailed label replace that placeholder.
+    const t = useT();
+    const placeholder = shown === t('tool.pc_app.active') || shown === t('tool.pc_app.done');
     const since = useRef(Date.now());
     const pendingPrompt = useRef<string | null>(urgent ? label : null);
     useEffect(() => {
@@ -19,10 +24,10 @@ export function DesktopProgress({ label, urgent, open, toggle }: {
             since.current = Date.now();
             setShown(label);
         };
-        if (urgent || shown === pendingPrompt.current) { pendingPrompt.current = urgent ? label : null; update(); return; }
+        if (urgent || placeholder || shown === pendingPrompt.current) { pendingPrompt.current = urgent ? label : null; update(); return; }
         const timer = window.setTimeout(update, Math.max(0, 2400 - (Date.now() - since.current)));
         return () => window.clearTimeout(timer);
-    }, [label, urgent, shown]);
+    }, [label, urgent, shown, placeholder]);
     const Icon = urgent ? PauseCircle : MousePointer2;
     return (
         <button className={`flow-steps-summary desktop-progress${urgent ? ' attention' : ' is-live'}`}

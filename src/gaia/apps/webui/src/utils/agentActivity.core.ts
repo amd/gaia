@@ -123,7 +123,10 @@ function settingsStep({ operation, app, query, control }: Record<string, unknown
     if (name === 'night light' && (operation === 'toggle' || operation === 'controls')) return 'nightLight';
 }
 
-function settingsLabels(target: 'volume' | 'nightLight'): ToolLabels {
+function settingsLabels(target: 'volume' | 'nightLight', changed = true): ToolLabels {
+    if (!changed) return target === 'volume'
+        ? { label: ref('activity.volumeChecked'), activeLabel: ref('activity.volumeChecking') }
+        : { label: ref('activity.nightLightChecked'), activeLabel: ref('activity.nightLightChecking') };
     return target === 'volume'
         ? { label: ref('activity.volumeChanged'), activeLabel: ref('activity.volumeChanging') }
         : { label: ref('activity.nightLightChanged'), activeLabel: ref('activity.nightLightChanging') };
@@ -148,7 +151,7 @@ function settingsSummary(rows: ActivityRow[]): ToolLabels | undefined {
         if (changed || (row.count ?? 1) !== 1) return;
         changed = true;
     }
-    if (changed && target) return settingsLabels(target);
+    if (target) return settingsLabels(target, changed);
 }
 
 // A person taking over is expected. Don't turn an unrelated failure or
@@ -333,7 +336,7 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
         const args = desktopArgs(mcp?.detail);
         const op = operationKey(args);
         const target = settingsStep(args);
-        if (target && target !== 'open' && op !== '_controls') return settingsLabels(target);
+        if (target && target !== 'open') return settingsLabels(target, op !== '_controls');
         const key = op ? 'activity.desktop' + op : 'tool.pc_app';
         return { label: ref((key + '.done') as MessageKey), activeLabel: ref((key + '.active') as MessageKey) };
     }

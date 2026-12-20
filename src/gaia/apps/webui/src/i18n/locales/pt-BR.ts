@@ -1140,6 +1140,8 @@ const messages: Messages = {
     'activity.desktop_click.done': 'Clicou no controle',
     'activity.desktop_press.active': 'Pressionando botão',
     'activity.desktop_press.done': 'Pressionou o botão',
+    'activity.volumeChecked': 'Verificou o volume',
+    'activity.nightLightChecked': 'Verificou a luz noturna',
     'activity.volumeChecking': 'Verificando o volume',
     'activity.nightLightChecking': 'Verificando a luz noturna',
     'activity.volumeChanging': 'Ajustando o volume',
