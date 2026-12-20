@@ -41,6 +41,8 @@ func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 
 func TestDesktopSectionAndWindowReceipts(t *testing.T) {
 	for raw, want := range map[string]string{
+		`{"action":"scroll","confirmed":true,"moved":true,"direction":"down","pane":"left"}`:                    "Scrolled the left pane down",
+		`{"action":"scroll","confirmed":true,"moved":true,"direction":"up","pane":"private"}`:                   "Scrolled up",
 		`{"action":"scroll","confirmed":true,"moved":true,"direction":"up"}`:                                    "Scrolled up",
 		`{"action":"scroll","confirmed":true,"moved":false,"edge":"bottom"}`:                                    "Already at the bottom",
 		`{"action":"scroll","confirmed":true,"moved":true,"direction":"private"}`:                               "",

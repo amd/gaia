@@ -95,7 +95,7 @@ _CLICK_ONLY = frozenset(
         "virtualboxvm",
     }
 )
-#: Apps that change how the PC itself behaves: every action needs a person.
+#: Apps that change how the PC behaves: changes beyond scrolling need a person.
 _CONFIRM = frozenset(
     {"systemsettings", "control", "gnome-control-center", "systempreferences"}
 )

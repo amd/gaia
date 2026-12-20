@@ -1229,6 +1229,7 @@ const messages: Messages = {
     'activity.desktopScreen': 'Lendo a tela',
     'activity.desktopClickUnconfirmed': 'Clique não confirmado',
     'activity.menuUnclear': 'Não foi possível identificar o menu',
+    'activity.paneUnclear': 'Não foi possível identificar a área de rolagem',
     'activity.windowUnclear': 'Não foi possível identificar a janela',
     'activity.desktopCondition': 'Condição não atendida',
     'activity.desktopStopped': 'Parou na etapa {n} de {total}',

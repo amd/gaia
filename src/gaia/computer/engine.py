@@ -31,6 +31,7 @@ from gaia.computer.gate import TIER_CONFIRM, TIER_NEVER, Gate, app_key, tier_of
 from gaia.computer.journal import Entry, Journal
 from gaia.computer.model import (
     NEEDS_PERSON,
+    ActionSpec,
     Level,
     Provider,
     Resource,
@@ -343,8 +344,20 @@ class Computer:
             return True
         return provider.app_bound and not provider.app_of(address)
 
+    def _action_risk(self, provider: Provider, address: str, spec: ActionSpec) -> Risk:
+        # A wheel step on a verified viewport changes no system setting.
+        # The app grant and normal input checks still apply.
+        if (
+            spec.name == "scroll"
+            and spec.viewport_only
+            and not spec.typing
+            and spec.risk is Risk.REVERSIBLE
+        ):
+            return spec.risk
+        return self._risk_floor(provider, address, spec.risk)
+
     def _risk_floor(self, provider: Provider, address: str, risk: Risk) -> Risk:
-        """Raise *risk* for apps where every action needs a person (system settings)."""
+        """Raise *risk* for changes to apps such as system settings."""
         app = provider.app_of(address)
         if app and tier_of(app) == TIER_CONFIRM and risk.rank < Risk.CONSEQUENTIAL.rank:
             return Risk.CONSEQUENTIAL
@@ -776,9 +789,16 @@ class Computer:
             raise Refused(
                 f"GAIA does not {action} {address}. {spec.description}".strip()
             )
-        # Text handed to an app is typing even if the action forgot to say so.
+        # A verified wheel direction is not text passed to the application.
+        # Keep other strings (including extra arguments) behind the typing gate.
+        wheel = (
+            action == "scroll"
+            and spec.viewport_only
+            and args in ({"value": "up"}, {"value": "down"})
+        )
         typing = spec.typing or (
-            provider.level is Level.APPS
+            not wheel
+            and provider.level is Level.APPS
             and any(isinstance(v, str) and v for v in args.values())
         )
         self._authorize(provider, address, acting=True, typing=typing)
@@ -792,7 +812,7 @@ class Computer:
                 "action": action,
                 "identity": str(provider.identity(address)),
             },
-            self._risk_floor(provider, address, spec.risk),
+            self._action_risk(provider, address, spec),
             f"{action} on {address}",
         )
         with self._change_lock:
@@ -1263,7 +1283,7 @@ class Computer:
                 spec = provider.action_spec(address, str(args.get("action", "")))
                 if spec is None:
                     return Risk.CONSEQUENTIAL
-                return self._risk_floor(provider, address, spec.risk)
+                return self._action_risk(provider, address, spec)
         except Exception as e:  # noqa: BLE001 — fail closed, see docstring
             logger.debug("classify(%s) could not decide: %s", verb, e)
         return Risk.CONSEQUENTIAL

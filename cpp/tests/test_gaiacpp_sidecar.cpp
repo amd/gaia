@@ -7205,6 +7205,65 @@ TEST_F(GaiacppSidecar, DesktopLookupScrollStopsAtVerifiedMovement) {
     EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupPaneReplyNeedsTheExactPrecedingQuestionAndReceipt) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"scroll","app":"Settings","value":"down"})"}};
+    const json call = {{"id", "scroll"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "other", "wrong-id", "wrong-direction", "changed-app", "answer"}) {
+        const json prior = json::array({
+            {{"role", "user"}, {"content", mode == "wrong-direction" ? "Scroll up in Settings." :
+                                            mode == "changed-app" ? "Scroll down in Notepad." : "Scroll down in Settings."}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "scroll"},
+             {"content", R"({"error":"More than one visible area can scroll in that window.","status":"error"})"}},
+            {{"role", "assistant"}, {"content", mode == "other" ? "Something else?" :
+                "There are several areas I could scroll. Which one do you mean?"}}
+        });
+        json chat = {{"session_id", "pane-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        mock().pushResponse(answerReply("Ready."));
+        if (mode == "match") mock().pushResponse(answerReply("No action taken."));
+        Turn t(port_, queryBody("pane-" + mode, mode == "answer" ? "Right now?" : "The right one.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto tools = modelRequests().back().at("tools");
+        EXPECT_EQ(tools.dump().find("Locate the scroll area and scroll one notch") != std::string::npos,
+                  mode == "match") << mode;
+        if (mode == "match") {
+            const auto messages = modelRequests().back().at("messages").dump();
+            EXPECT_NE(messages.find("bound the right pane"), std::string::npos);
+            EXPECT_NE(messages.find("No action ran this turn"), std::string::npos);
+            const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+            EXPECT_EQ(props.at("app").at("enum"), json::array({"Settings"}));
+            EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
+        }
+    }
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupScrollTargetsOnePane) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:systemsettings","results":[{"address":"Right scroll area [abcdef123456]","actions":["scroll"]}],"action":"scroll","confirmed":true,"pane":"right","moved":true,"direction":"down"})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "wheel"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "scroll"}, {"app", "Settings"}, {"value", "down"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("wheel", "Scroll down in the right pane of Settings.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("wheel", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "Scrolled the right pane down one notch.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 1u);
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"scroll"}));
+    EXPECT_EQ(props.at("value").at("enum"), json::array({"down"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupStopsOnVerifiedPhysicalMenuClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

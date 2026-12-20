@@ -111,6 +111,8 @@ class ActionSpec:
     #: True when it enters text or keystrokes into an app.
     typing: bool = False
     description: str = ""
+    #: Provider verifies wheel movement on a scroll pane, never a value field.
+    viewport_only: bool = False
 
 
 @dataclass

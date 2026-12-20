@@ -171,6 +171,14 @@ it('explains a missing or ambiguous menu once', () => {
     expect(container.querySelector('.flow-tool-failure')).toBeNull();
 });
 
+it('explains an ambiguous scroll target once', () => {
+    const row = { ...reads[0], detail: 'app: Settings, operation: scroll', success: false,
+        result: 'error: More than one visible area can scroll in that window.' };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Couldn’t identify one scroll area')).toBeInTheDocument();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
+});
+
 it('explains window ambiguity once without a duplicate failure badge', () => {
     const row = { ...reads[0], detail: 'app: Notepad, operation: controls, query: View', success: false,
         result: 'error: No unique visible window matches that title. Check the title or bring the document into view.' };

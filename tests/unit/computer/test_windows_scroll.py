@@ -152,3 +152,143 @@ def test_wheel_sends_move_and_one_notch_without_clicking(monkeypatch, case):
     assert tick.u.mi.dwFlags == 0x0800
     assert ctypes.c_int32(tick.u.mi.mouseData).value == (120 if case == "up" else -120)
     assert user.SetCursorPos.called == (case in ("up", "down"))
+
+
+def area(rid, rect, pos=0):
+    return None, replace(pane(pos), runtime_id=(42, rid), rect=rect), {}
+
+
+@pytest.mark.parametrize(
+    "side,rid", [("left", 1), ("right", 2), ("top", 1), ("bottom", 2)]
+)
+def test_pane_selection_uses_geometry_not_traversal_order(side, rid):
+    items = [area(2, (20, 300, 230, 510)), area(1, (-420, 40, -10, 290))]
+    first = scroll._select(items, side)[1]
+    assert first.runtime_id == (42, rid)
+    assert first.scroll_pane == side
+    assert first.scroll_peers == (((42, 3 - rid), 0),)
+    moved = [area(1, (10, 30, 110, 130)), area(2, (110, 130, 210, 230))]
+    assert scroll._select(moved, side)[1].runtime_id == first.runtime_id
+
+
+@pytest.mark.parametrize("side", ["left", "right", "top", "bottom", "middle", ""])
+def test_no_guess_when_panes_overlap_or_disappear(side):
+    a = area(1, (0, 0, 400, 500))
+    b = area(2, (50, 50, 350, 490))
+    with pytest.raises(Refused):
+        scroll._select([a, b], side)
+    if side:
+        with pytest.raises(Refused):
+            scroll._select([a], side)
+
+
+def test_table_keeps_old_pane_and_position_evidence():
+    from gaia.computer.providers.windows.controls import SnapshotTable
+
+    table = SnapshotTable()
+    before = replace(pane(), scroll_pane="left")
+    gen, (n,) = table.register(10, 1, "app", [before])
+    for changed in (
+        replace(before, scroll_position=41),
+        replace(before, scroll_pane="right"),
+        replace(before, scroll_peers=(((42, 123), 52),)),
+    ):
+        _, (m,) = table.register(10, 1, "app", [changed])
+        assert n != m
+        assert table.get(10, gen, n) == before
+
+
+@pytest.mark.parametrize("kind", ["text", "unrelated", "slider", "nested", "combo"])
+def test_child_hit_must_belong_to_scroll_area(kind):
+    ui, el, child = Mock(), Mock(), Mock()
+    child.CurrentControlType = (
+        ui.U.UIA_ComboBoxControlTypeId if kind == "combo" else 50020
+    )
+    ui.auto.ElementFromPoint.return_value = child
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ControlViewWalker.GetParentElement.return_value = (
+        None if kind == "unrelated" else el
+    )
+    props = {
+        ui.U.UIA_IsRangeValuePatternAvailablePropertyId: kind == "slider",
+        ui.U.UIA_IsScrollPatternAvailablePropertyId: kind == "nested",
+    }
+    child.GetCurrentPropertyValue.side_effect = props.__getitem__
+    child.GetCurrentPattern.return_value.QueryInterface.return_value.CurrentVerticallyScrollable = True
+    assert scroll._hit_belongs(ui, el, (10, 20)) is (kind == "text")
+
+
+@pytest.mark.parametrize("changed", ["before", "after"])
+def test_peer_scroll_invalidation(monkeypatch, changed):
+    provider = Mock()
+    provider._entry.return_value = (10, 1, 0, None)
+    provider.win.foreground.return_value = 10
+    provider._com.side_effect = lambda fn: fn(None)
+    wheel = Mock()
+    monkeypatch.setattr(scroll, "wheel", wheel)
+    monkeypatch.setattr(scroll.time, "sleep", lambda _: None)
+    target = replace(pane(), scroll_pane="left", scroll_peers=(((42, 8), 0),))
+
+    def locate(ui, hwnd, *, pane, hit_test=False):
+        assert pane == "left"
+        item = target
+        if wheel.called or changed == "before":
+            item = replace(
+                target,
+                scroll_position=50 if wheel.called else 40,
+                scroll_peers=(((42, 8), 2),),
+            )
+        return None, item, {}
+
+    monkeypatch.setattr(scroll, "locate", locate)
+    with pytest.raises(Refused if changed == "before" else NotConfirmed):
+        scroll.perform(provider, "address", target, "down", None)
+    assert wheel.call_count == int(changed == "after")
+
+
+@pytest.mark.parametrize("app", ["systemsettings", "code", "chrome"])
+def test_scroll_grant_is_only_for_verified_viewport(monkeypatch, app):
+    from gaia.computer.engine import Computer
+    from gaia.computer.errors import AppNotGranted
+    from gaia.computer.gate import Gate, PersonApproval
+    from gaia.computer.model import ActionSpec, Level
+    from gaia.computer.providers.windows.controls import ControlProvider
+
+    approval = PersonApproval("test prompt")
+    gate = Gate()
+    gate.set_level(Level.APPS, approval, keep=False)
+    pc = Computer([], gate=gate)
+    provider = Mock(level=Level.APPS)
+    provider.app_of.return_value = app
+    provider._entry.return_value = (10, 1, 0, pane())
+    provider.action_spec.return_value = ControlProvider.action_spec(
+        provider, "control:1", "scroll"
+    )
+    provider.act.return_value = {"confirmed": True}
+    monkeypatch.setattr(pc, "_lookup", lambda address: provider)
+    monkeypatch.setattr(pc, "_resolve", lambda address: (provider, None))
+    with pytest.raises(AppNotGranted):
+        pc.act("control:1", "scroll", {"value": "down"})
+    gate.grant_app(app, approval)
+    if app == "chrome":
+        with pytest.raises(AppNotGranted):
+            pc.act("control:1", "scroll", {"value": "up"})
+        provider.act.assert_not_called()
+        return
+    args = {"address": "control:1", "action": "scroll", "value": "down"}
+    assert not pc.needs_person("act", args)
+    assert pc.act("control:1", "scroll", {"value": "down"})["confirmed"]
+    if app == "code":
+        for value in ({"value": "text"}, {"value": "up", "extra": "text"}):
+            with pytest.raises(AppNotGranted):
+                pc.act("control:1", "scroll", value)
+    else:
+        for spec in (
+            ActionSpec("scroll"),
+            ActionSpec("click"),
+            ActionSpec("toggle"),
+            ActionSpec("type", typing=True),
+        ):
+            provider.action_spec.return_value = spec
+            assert pc.needs_person("act", dict(args, action=spec.name))
+    provider.act.assert_called_once()

@@ -273,6 +273,8 @@ class Identity:
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
+    scroll_pane: str = ""
+    scroll_peers: Tuple[Tuple[Tuple[int, ...], float], ...] = ()
 
     @property
     def role(self) -> str:
@@ -666,7 +668,13 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
     if ident.scroll_position is not None:
-        return ("scroll", ident.runtime_id, ident.scroll_position)
+        return (
+            "scroll",
+            ident.runtime_id,
+            ident.scroll_position,
+            ident.scroll_pane,
+            ident.scroll_peers,
+        )
     if ident.visual:
         return (
             "visual",
@@ -727,7 +735,9 @@ class SnapshotTable:
             out: List[int] = []
             for ident in idents:
                 own = []
-                if ident.runtime_id:
+                # A scroll reference binds both pane and position. A later
+                # lookup of the same runtime element must not rewrite either.
+                if ident.runtime_id and ident.scroll_position is None:
                     own.append(("rid", ident.runtime_id))
                 if sem_counts[_semantic_key(ident)] == 1:
                     own.append(_semantic_key(ident))
@@ -2171,14 +2181,15 @@ class ControlProvider(Provider):
                 open_ = frames
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
-        if list(plan.words) == ["scroll", "area"]:
+        if list(plan.words[:2]) == ["scroll", "area"]:
+            pane = " ".join(plan.words[2:])
             if len(open_) != 1 or open_[0].app == "managedchrome":
                 raise Refused("Choose one desktop window to scroll.")
             from . import scroll
 
             info = open_[0]
             self._check_window(info.hwnd)
-            ident = self._com(lambda ui: scroll.locate(ui, info.hwnd)[1])
+            ident = self._com(lambda ui: scroll.locate(ui, info.hwnd, pane=pane)[1])
             return self._visual_resource(info, ident)
         for info in open_:
             if visual and info.app != "managedchrome":
@@ -2815,7 +2826,7 @@ class ControlProvider(Provider):
         if ident.scroll_position is not None:
             from . import scroll
 
-            el, live, state = scroll.locate(ui, hwnd)
+            el, live, state = scroll.locate(ui, hwnd, pane=ident.scroll_pane)
             if _semantic_key(live) != _semantic_key(ident):
                 raise Refused("The scroll area changed.")
             return el, live, state
@@ -2987,6 +2998,7 @@ class ControlProvider(Provider):
             name,
             risk,
             typing=name == "type",
+            viewport_only=name == "scroll" and ident.scroll_position is not None,
             description=risk_description(ident, risk, name),
         )
 

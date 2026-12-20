@@ -72,6 +72,9 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
         case 'pc_app':
             if (step.result?.replace(/^error: /, '') === 'No unique visible window matches that title. Check the title or bring the document into view.')
                 return t('activity.windowUnclear');
+            if (step.result?.replace(/^error: /, '') === 'More than one visible area can scroll in that window.'
+                || step.result?.replace(/^error: /, '') === 'Cannot identify a separate scroll area on that side.')
+                return t('activity.paneUnclear');
             if (step.result?.replace(/^error: /, '') === 'No unique visible menu matches that label.')
                 return t('activity.menuUnclear');
             break;

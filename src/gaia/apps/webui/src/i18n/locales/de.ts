@@ -1070,6 +1070,7 @@ const messages: Messages = {
     'activity.desktopScreen': 'Lese den Bildschirm',
     'activity.desktopClickUnconfirmed': 'Klick nicht bestätigt',
     'activity.menuUnclear': 'Menü nicht eindeutig erkannt',
+    'activity.paneUnclear': 'Scrollbereich nicht eindeutig erkannt',
     'activity.windowUnclear': 'Fenster nicht eindeutig erkannt',
     'activity.desktopCondition': 'Bedingung nicht erfüllt',
     'activity.desktopStopped': 'Bei Schritt {n} von {total} gestoppt',

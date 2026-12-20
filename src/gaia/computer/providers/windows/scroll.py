@@ -3,11 +3,77 @@
 """One physical wheel notch on a named window, verified by its viewport."""
 
 import time
+from dataclasses import replace
 
 from gaia.computer.errors import ComputerError, NotConfirmed, Refused
 
 
-def locate(ui, hwnd, *, hit_test=False):
+def _select(candidates, pane):
+    if not candidates:
+        raise Refused("No visible vertical scroll area in this window.")
+    if not pane:
+        if len(candidates) != 1:
+            raise Refused("More than one visible area can scroll in that window.")
+        return candidates[0]
+    if pane not in ("left", "right", "top", "bottom"):
+        raise Refused("Choose the left, right, top or bottom pane.")
+    # Require spatial separation along the requested axis. Do not guess
+    # between nested panes, or substitute the only remaining scroll area.
+    axis = 0 if pane in ("left", "right") else 1
+    reverse = pane in ("right", "bottom")
+    ordered = sorted(candidates, key=lambda row: row[1].rect[axis], reverse=reverse)
+    el, target, state = ordered[0]
+    peers = [item for _, item, _ in ordered[1:]]
+    if not peers or any(
+        (
+            target.rect[axis] < item.rect[axis + 2]
+            if reverse
+            else target.rect[axis + 2] > item.rect[axis]
+        )
+        for item in peers
+    ):
+        raise Refused("Cannot identify a separate scroll area on that side.")
+    return (
+        el,
+        replace(
+            target,
+            name=pane.title() + " scroll area",
+            scroll_pane=pane,
+            scroll_peers=tuple(
+                sorted((item.runtime_id, item.scroll_position) for item in peers)
+            ),
+        ),
+        state,
+    )
+
+
+def _hit_belongs(ui, el, point):
+    # List rows and text can be the deepest hit. Never wheel through
+    # another scroll pane or a field that might change its value.
+    u = ui.U
+    hit = ui.auto.ElementFromPoint(u.tagPOINT(*point))
+    for _ in range(12):
+        if not hit:
+            return False
+        if ui.auto.CompareElements(hit, el):
+            return True
+        if hit.CurrentControlType in (
+            u.UIA_ComboBoxControlTypeId,
+            u.UIA_EditControlTypeId,
+            u.UIA_SpinnerControlTypeId,
+        ) or hit.GetCurrentPropertyValue(u.UIA_IsRangeValuePatternAvailablePropertyId):
+            return False
+        if hit.GetCurrentPropertyValue(u.UIA_IsScrollPatternAvailablePropertyId):
+            nested = hit.GetCurrentPattern(u.UIA_ScrollPatternId).QueryInterface(
+                u.IUIAutomationScrollPattern
+            )
+            if nested.CurrentVerticallyScrollable:
+                return False
+        hit = ui.auto.ControlViewWalker.GetParentElement(hit)
+    return False
+
+
+def locate(ui, hwnd, *, pane="", hit_test=False):
     from .controls import Identity
 
     u = ui.U
@@ -54,15 +120,9 @@ def locate(ui, hwnd, *, hit_test=False):
                 state,
             )
         )
-        if len(candidates) > 1:
-            raise Refused("More than one visible area can scroll in that window.")
-    if not candidates:
-        raise Refused("No visible vertical scroll area in this window.")
-    el, target, state = candidates[0]
-    if hit_test:
-        hit = ui.auto.ElementFromPoint(u.tagPOINT(*target.centre()))
-        if not hit or not ui.auto.CompareElements(hit, el):
-            raise Refused("The pointer is not over the scroll area.")
+    el, target, state = _select(candidates, pane)
+    if hit_test and not _hit_belongs(ui, el, target.centre()):
+        raise Refused("The pointer is not over the scroll area.")
     return el, target, state
 
 
@@ -111,12 +171,17 @@ def perform(provider, address, target, direction, guard):
     before = target.scroll_position
     if before == (0 if direction == "up" else 100):
         hwnd = provider._entry(address)[0]
-        live = provider._com(lambda ui: locate(ui, hwnd)[1])
-        if live.runtime_id != target.runtime_id or live.scroll_position != before:
+        live = provider._com(lambda ui: locate(ui, hwnd, pane=target.scroll_pane)[1])
+        if (
+            live.scroll_peers != target.scroll_peers
+            or live.runtime_id != target.runtime_id
+            or live.scroll_position != before
+        ):
             raise Refused("The scroll area changed.")
         return {
             "confirmed": True,
             "moved": False,
+            **({"pane": target.scroll_pane} if target.scroll_pane else {}),
             "edge": "top" if direction == "up" else "bottom",
         }
     hwnd = provider._entry(address)[0]
@@ -131,9 +196,13 @@ def perform(provider, address, target, direction, guard):
         provider._check_window(hwnd)
         if win.foreground() != hwnd:
             raise Refused("The scroll area lost focus.")
-        item = provider._com(lambda ui: locate(ui, hwnd, hit_test=aiming)[1])
-        if item.runtime_id != target.runtime_id or (
-            aiming and item.scroll_position != before
+        item = provider._com(
+            lambda ui: locate(ui, hwnd, pane=target.scroll_pane, hit_test=aiming)[1]
+        )
+        if (
+            item.scroll_peers != target.scroll_peers
+            or item.runtime_id != target.runtime_id
+            or (aiming and item.scroll_position != before)
         ):
             raise Refused("The scroll area changed.")
         return item
@@ -175,6 +244,7 @@ def perform(provider, address, target, direction, guard):
                 return {
                     "confirmed": True,
                     "moved": True,
+                    **({"pane": target.scroll_pane} if target.scroll_pane else {}),
                     "direction": direction,
                     "before_percent": before,
                     "after_percent": after,

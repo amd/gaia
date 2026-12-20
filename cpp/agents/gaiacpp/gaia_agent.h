@@ -642,6 +642,11 @@ private:
     Options options_;
     bool dynamicTools_ = true;
     std::atomic<bool> desktopLookup_{false};
+    // Recomputed from this chat at each turn. No prior control reference is reused.
+    std::string wheelDirection_, wheelPane_, wheelApp_, wheelTitle_;
+    std::string wheelQuery() const {
+        return wheelPane_.empty() ? "scroll area" : "scroll area " + wheelPane_;
+    }
     std::atomic<bool> settingsLookup_{false};
     std::string completedToolAnswer() const override;
     std::string toolPauseAnswer(const std::string& name, const json& result) const override;

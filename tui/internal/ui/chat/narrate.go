@@ -336,6 +336,10 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
 			if data["action"] == "scroll" {
 				if direction := stringOf(data["direction"]); data["moved"] == true && (direction == "up" || direction == "down") {
+					switch pane := stringOf(data["pane"]); pane {
+					case "left", "right", "top", "bottom":
+						return "Scrolled the " + pane + " pane " + direction
+					}
 					return "Scrolled " + direction
 				}
 				if edge := stringOf(data["edge"]); data["moved"] == false && (edge == "top" || edge == "bottom") {

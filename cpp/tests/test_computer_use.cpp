@@ -1041,6 +1041,29 @@ TEST(ComputerUseAgentTest, OmittedActionAppRequiresTheExactJustObservedReference
     }
 }
 
+TEST(ComputerUseAgentTest, ExplicitScrollPaneIsBoundEvenWhenTheModelOmitsIt) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    observation.set(R"({"app":"app:systemsettings","results":[]})");
+    for (const auto& [request, side] : std::vector<std::pair<std::string, std::string>>{
+            {"In Settings, scroll down in the right pane.", "right"},
+            {"Scroll the left panel up in Settings.", "left"},
+            {"Scroll up in the top pane of Settings.", "top"},
+            {"In Settings, scroll the bottom pane down once.", "bottom"}}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Settings"}}));
+        rig.mock.pushResponse(answer("Checked."));
+        agent.processQuery(request);
+        EXPECT_TRUE(contains(rig.starts(), "scroll area " + side)) << request << rig.starts();
+    }
+}
+
 TEST(ComputerUseAgentTest, MouseMenuBindsImageAndTitleToUserWords) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
