@@ -293,6 +293,25 @@ def test_the_tui_tests_run_the_real_gaiacpp_on_every_os():
     assert _workflow("build_tui.yml")["permissions"]["actions"] == "read"
 
 
+@pytest.mark.parametrize("lane", ["draft-contract", "build"])
+def test_tui_launches_the_binary_from_its_own_commit(lane):
+    job = _job("build_agents.yml", lane)
+    index = _running(job, "go test ./test")
+    assert _running(job, "cmake --build cpp/build") < index
+    step = job["steps"][index]
+    assert step["if"] == "${{ !inputs.version }}"
+    assert step["env"]["GAIA_TEST_REQUIRE_GAIACPP"] == "1"
+    assert FIND_BUILT_GAIACPP in step["run"]
+    assert "GAIA_TEST_GAIACPP=" in step["run"]
+    assert "pipefail" in step["run"]
+    for name in (
+        "TestAgentProgramSwitchEndToEnd",
+        "TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder",
+    ):
+        assert f"grep -q '^--- PASS: {name} " in step["run"]
+    _loud(job, step)
+
+
 def test_the_tui_tests_refuse_to_stand_the_mock_agent_in_for_gaiacpp():
     go_tests = REPO_ROOT / "tui" / "test"
     switch = (go_tests / "agent_program_e2e_test.go").read_text(encoding="utf-8")

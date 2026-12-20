@@ -24,6 +24,15 @@ on:
     tags: [ 'v*' ]
     paths: &native-inputs
       - 'cpp/**'
+      - 'tui/go.mod'
+      - 'tui/go.sum'
+      - 'tui/internal/catalog/**'
+      - 'tui/internal/client/**'
+      - 'tui/internal/gaiaprogram/**'
+      - 'tui/internal/lemonade/**'
+      - 'tui/internal/ui/preflight/**'
+      - 'tui/test/agent_program_e2e_test.go'
+      - 'tui/test/native_agent_e2e_test.go'
       # gaiacpp stamps this version; lanes that install main's build check it.
       - 'src/gaia/version.py'
       - 'util/check_glibc_floor.py'
@@ -315,6 +324,38 @@ jobs:
             tests/integration/test_gaia_p_other_model_server.py \
             tests/integration/test_gaiacpp_memory_contract.py -q --timeout=300
 
+      # build_tui.yml also checks compatibility with main's last build.
+      # Here the terminal and the native executable come from one commit.
+      - &terminal-go
+        uses: actions/setup-go@v7
+        if: ${{ !inputs.version }}
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+          cache: ${{ !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') }}
+      - &terminal-contract
+        name: Terminal UI against this build
+        if: ${{ !inputs.version }}
+        shell: bash
+        timeout-minutes: 12
+        env:
+          GAIA_TEST_REQUIRE_GAIACPP: '1'
+        run: |
+          set -euo pipefail
+          bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
+          test -x "$bin"
+          if [ "$RUNNER_OS" = Windows ]; then
+            export GAIA_TEST_GAIACPP="$(cygpath -aw "$bin")"
+          else
+            export GAIA_TEST_GAIACPP="$PWD/$bin"
+          fi
+          log="$RUNNER_TEMP/native-tests.log"
+          cd tui
+          go test ./test -v -count=1 -timeout=5m \
+            -run '^(TestAgentProgramSwitchEndToEnd|TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder)$' | tee "$log"
+          grep -q '^--- PASS: TestAgentProgramSwitchEndToEnd ' "$log"
+          grep -q '^--- PASS: TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder ' "$log"
+
       - name: Package agents for ${{ matrix.platform }}
         run: >-
           python cpp/packaging/package_agents.py
@@ -369,6 +410,8 @@ jobs:
             -DGAIA_BUILD_INTEGRATION_TESTS=OFF
           cmake --build cpp/build --target gaiacpp --parallel 3
       - *harness-contract
+      - *terminal-go
+      - *terminal-contract
 
   # The shipped Linux archive on the oldest distros the .deb/.rpm reach. The
   # glibc gate reads symbol versions; this proves the binary actually starts.

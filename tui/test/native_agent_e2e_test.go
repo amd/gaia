@@ -55,9 +55,9 @@ type ownServer struct {
 	version string
 	srv     *httptest.Server
 
-	mu       sync.Mutex
-	models   []string
-	refused  []string
+	mu      sync.Mutex
+	models  []string
+	refused []string
 	writeTo string
 }
 
@@ -267,6 +267,8 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 			http.NotFound(w, r)
 		}))
 		t.Cleanup(func() { standard.Close() })
+	} else if os.Getenv(requireNativeEnv) == "1" {
+		t.Fatalf("cannot check for requests to the default model server on port 13305: %v", err)
 	} else {
 		t.Logf("port 13305 is taken (%v): requests to it are not counted in this run", err)
 	}
@@ -325,12 +327,7 @@ func TestNativeAgentUsesGaiasOwnServerAndAsksForAFolder(t *testing.T) {
 	}
 	straysMu.Lock()
 	for _, stray := range strays {
-		// The terminal UI's own probe is Go's client; anything else is the agent.
-		if strings.Contains(stray, "Go-http-client") {
-			t.Logf("gaia-cli itself asked Lemonade's standard port: %s", stray)
-			continue
-		}
-		t.Errorf("gaiacpp asked Lemonade's standard port, which is not GAIA's server: %s", stray)
+		t.Errorf("GAIA contacted the standard port despite a private server record: %s", stray)
 	}
 	straysMu.Unlock()
 
