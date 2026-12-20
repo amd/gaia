@@ -78,6 +78,7 @@ NATIVE_MUTATING_TOOLS = frozenset(
 
 #: Tools both agents name the same way, whose gaiacpp argument names differ.
 _SAME_NAME_ARG_RENAMES: Dict[str, Dict[str, str]] = {
+    "analyze_data_file": {"path": "file_path"},
     "index_document": {"path": "file_path"},
 }
 

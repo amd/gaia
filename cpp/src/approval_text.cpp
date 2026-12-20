@@ -298,6 +298,7 @@ std::string grantLabel(const std::string& key) {
 }
 
 std::string toolNarration(const std::string& tool, const json& args) {
+    if (tool == "analyze_data_file") return "Analyzing " + argOf(args, "path");
     if (tool == "file_read") return "Reading " + argOf(args, "path");
     if (tool == "file_write") return "Writing " + argOf(args, "path");
     if (tool == "file_edit") return "Editing " + argOf(args, "path");

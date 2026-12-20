@@ -23,6 +23,31 @@ NOTE = "client-note.txt"
 
 _SCRIPT = [
     {
+        "when": "compute quarterly totals",
+        "tool_calls": [
+            {
+                "name": "analyze_data_file",
+                "arguments": {
+                    "path": "records2025.xlsx",
+                    "sheet": "Sales",
+                    "date_range": "2025-Q1",
+                    "group_by": "Region",
+                    "analysis_type": "full",
+                },
+            }
+        ],
+        "then": "Computed.",
+        "echo_results": True,
+    },
+    {
+        "when": "inspect restricted totals",
+        "tool_calls": [
+            {"name": "analyze_data_file", "arguments": {"path": "../outside.csv"}}
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "inspect the test inbox",
         "tool_calls": [{"name": "list_inbox", "arguments": {"limit": 3}}],
         "then": "Inbox inspected.",
@@ -338,6 +363,36 @@ def test_a_session_reports_its_model_and_answers_two_turns(pc):
     assert first.events[-1]["type"] == "final"
 
 
+def test_native_workbook_analysis_uses_selected_sheet_and_workspace(pc, service_python):
+    from openpyxl import Workbook
+
+    work, common = pc
+    common["env"].update(GAIA_DATA_PYTHON=service_python, GAIA_ALLOWED_PATHS=str(work))
+    book = Workbook()
+    book.active.title = "Cover"
+    sheet = book.create_sheet("Sales")
+    sheet.append(["Date", "Region", "Amount"])
+    sheet.append(["2025-01-05", "South", 237.25])
+    sheet.append(["2025-03-01", "South", 108.50])
+    sheet.append(["2025-04-01", "North", 9100])
+    book.save(work / "records2025.xlsx")
+    (work.parent / "outside.csv").write_text("Name,Value\nHiddenRow,1138\n")
+    with Session(**common) as agent:
+        assert "analyze_data_file" in agent.get_tools_info()
+        result = agent.ask("compute quarterly totals", timeout=120)
+        assert result.ok and "345.75" in result.answer, result.answer
+        assert "Cover" in result.answer and "9100" not in result.answer
+        agent.clear_history()
+        denied = agent.ask("inspect restricted totals", timeout=120)
+        assert "HiddenRow" not in str(denied.events)
+        errors = [
+            event["data"].get("error", "")
+            for event in denied.events
+            if event["type"] == "tool_result"
+        ]
+        assert errors and "outside" in errors[0].lower(), str(denied.events)
+
+
 def test_chat_scratchpad_aggregates_and_clears_with_history(pc):
     _, common = pc
     with Session(**common) as agent:
@@ -477,7 +532,11 @@ def test_sdk_skill_changes_are_acknowledged_between_turns(pc):
         enable_web=False,
     )
     with gaiapy.GaiaAgent(config) as agent:
-        assert {"load_skill", "skill_status", "unload_skill"} <= agent.get_tools_info().keys()
+        assert {
+            "load_skill",
+            "skill_status",
+            "unload_skill",
+        } <= agent.get_tools_info().keys()
         assert agent.load_skill("sdk-note")
         assert agent.process_query("say hello", timeout=60)["status"] == "success"
         assert agent.unload_skill("sdk-note")

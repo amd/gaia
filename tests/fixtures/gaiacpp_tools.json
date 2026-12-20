@@ -1,6 +1,7 @@
 {
   "_comment": "Every tool gaiacpp can run, and those it asks approval for. cpp/tests checks its registry against this list; the Agent UI and TUI tests check each name has plain wording.",
   "tools": [
+    "analyze_data_file",
     "analyze_image",
     "app_help",
     "append_engineering_context",

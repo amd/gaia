@@ -155,6 +155,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "`0`",
         "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks",
     ),
+    "GAIA_DATA_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA tabular analysis service",
+    ),
     "GAIA_MAIL_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA read-only mailbox service",

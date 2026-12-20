@@ -43,6 +43,7 @@
 #include "gaia_voice.h"
 #include "embedded_skills.h"
 #include "learning.h"
+#include "data_tool.h"
 #include "path_utils.h"
 #include "tool_search.h"
 #include "wait_condition.h"
@@ -816,6 +817,7 @@ void GaiaAgent::registerTools() {
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
+    registerDataTool(toolRegistry(), ws);
     clearScratchpad_ = registerScratchpadTools(toolRegistry());
     if (options_.desktop && !options_.unattended && !options_.webOff) {
         const auto available = [this] {
@@ -1178,7 +1180,8 @@ void GaiaAgent::registerTools() {
         } else if (searchScope.absolutePattern) {
             why = openOutside([&] { return ws->forReading()->judgePath(searchScope.target); });
         } else if (args.contains("path") && args["path"].is_string()) {
-            const bool reads = tool.name == "file_read" || tool.name == "file_search" || tool.name == "list_files";
+            const bool reads = tool.name == "analyze_data_file" || tool.name == "file_read" ||
+                               tool.name == "file_search" || tool.name == "list_files";
             why = openOutside([&] {
                 return (reads ? ws->forReading() : std::shared_ptr<const Workspace>(ws))
                     ->judgePath(args["path"].get<std::string>());
@@ -1296,7 +1299,7 @@ void GaiaAgent::registerTools() {
     // behind it survives every step.
     {
         static const std::set<std::string> kCritical = {
-            "bash_execute", "file_read", "file_write", "file_edit", "file_search",
+            "bash_execute", "analyze_data_file", "file_read", "file_write", "file_edit", "file_search",
             "search_tools", "call_tool", "list_skills", "skill_status", "load_skill", "unload_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch",
@@ -1600,9 +1603,13 @@ std::string GaiaAgent::getSystemPrompt() const {
 )"
         : R"(Check what is installed first with env_inspect, which lists the Python libraries for documents, rather than trying imports in the shell; if a library is missing, say so and use another route rather than guessing.
 )";
-    const std::string documentStep = options_.documentsOff
+    std::string documentStep = options_.documentsOff
         ? R"(3. For PDF, Word (.docx), Excel and PowerPoint documents and archives, run a program with bash_execute — for example Python with pypdf, python-docx, openpyxl/pandas or python-pptx. )" + checkLibs
         : R"(3. For PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) documents, use query_documents to read and search them (calling index_document first if the file is not already listed as indexed under Environment). Once query_documents returns passages that answer the question, answer directly from them instead of running bash_execute to re-read or verify the file. For formats query_documents cannot index (legacy .xls/.ppt, images, archives), or when you need to compute across a spreadsheet or edit a file, run a program with bash_execute — for example Python with openpyxl/pandas or python-pptx. )" + checkLibs;
+    if (tools().hasTool("analyze_data_file") && tools().isEnabled("analyze_data_file")) {
+        documentStep += "For CSV, TSV and XLSX totals, groups, trends or spending, use analyze_data_file first. "
+                        "Check the sheet names before drawing conclusions about an entire workbook.\n";
+    }
     const bool hasFileAndShell =
         tools().hasTool("bash_execute") && tools().isEnabled("bash_execute") &&
         tools().hasTool("file_read") && tools().isEnabled("file_read") &&
@@ -3774,7 +3781,7 @@ std::string strArg(const json& args, const char* key) {
 
 // Tools that open a file's contents, as opposed to listing names.
 bool readsContents(const std::string& tool) {
-    static const std::set<std::string> readers = {"file_read", "bash_execute", "query_documents",
+    static const std::set<std::string> readers = {"analyze_data_file", "file_read", "bash_execute", "query_documents",
                                                   "index_document", "analyze_image", "read_tool_output"};
     return readers.count(tool) > 0;
 }
@@ -4060,7 +4067,7 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
                                                          const std::vector<CallSeen>& calls) {
     if (asksForNoAction(request)) return std::nullopt;
     static const std::set<std::string> lookupTools = {
-        "file_search", "list_files", "file_read", "bash_execute", "list_skills", "query_documents",
+        "analyze_data_file", "file_search", "list_files", "file_read", "bash_execute", "list_skills", "query_documents",
         "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "web_search", "recall",
     };
     if (std::any_of(calls.begin(), calls.end(),

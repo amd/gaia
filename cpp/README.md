@@ -214,6 +214,7 @@ whose sidecar mode runs under the GAIA daemon.
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
+| `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
 | `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks |
 | `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |

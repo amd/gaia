@@ -261,6 +261,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
 | `GAIA_DAEMON_PID` | gaiacpp | - | Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends |
+| `GAIA_DATA_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA tabular analysis service |
 | `GAIA_DEVELOPER_MODE` | gaiacpp | `0` | Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks |
 | `GAIA_ENGINEERING_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA engineering service for developer mode |
 | `GAIA_ENGINEERING_TOKEN` | gaiacpp | - | Set by the GAIA daemon for its agents. gaiacpp doesn't use it, and removes it from the environment the shells it starts inherit |
@@ -369,6 +370,7 @@ can add their own.
 | Group | Tool | Policy | When it's there |
 |---|---|---|---|
 | Files | `file_read`, `file_search`, `list_files` | Free | Always |
+| Files | `analyze_data_file` | Free | With `GAIA_DATA_PYTHON`. Reads a CSV, TSV or XLSX snapshot up to 8 MiB |
 | Files | `file_write`, `file_edit` | Ask | Always |
 | Shell | `bash_execute`, `wait_for_condition` | Ask, except a read-only command GAIA can check | Always |
 | Shell | `get_shell_state`, `reset_shell_session`, `get_system_info` | Free | Always |

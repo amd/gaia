@@ -129,7 +129,7 @@ schema, permission check or result format.
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
 | Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Chat uses keyword search. Folder watches, retrieval evaluation and complete document exports need separate validation. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Check model availability and file support. Transcript refinement, analysis and export have no dedicated native tools. |
-| Work with tables | `create_table`, `insert_data`, `query_data` | The tables last for one session. Workbook import and the spending and trend reports from `analyze_data_file` are still gaps. |
+| Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Use the terminal or Agent UI for installation. Skill capture and lesson authoring have no dedicated native tools. |
 
 Browser login and session management, interactive questions, bookmarks,
@@ -248,6 +248,23 @@ For a direct terminal or frozen launch, set `GAIA_MAIL_PYTHON` to an absolute
 path to a trusted Python interpreter with `amd-gaia` installed. The service
 starts only after approval. The tools are absent with `--no-web`, in unattended
 print mode and in the messaging bridge.
+
+### Spreadsheet analysis
+
+Ask for totals by region in a named sheet, or monthly spending for a quarter.
+`analyze_data_file` accepts `path`, `sheet`, `columns`, `date_range`,
+`group_by` and `analysis_type` (summary, spending, trends or full).
+For example, ask “In records.xlsx, total the Sales sheet by Region for 2025-Q1.”
+GAIA reports which sheet it read and lists the others. It uses saved cell
+values and does not recalculate formulas.
+
+The native agent checks the working folder and passes a snapshot to a local
+Python service. Results can include sample rows and reach the selected chat
+model. The service accepts CSV, TSV or XLSX up to 8 MiB, with a 64 MiB
+uncompressed workbook limit. Split tables over 100,000 rows or 1,000,000
+cells. Convert legacy XLS to XLSX first. The Python launcher supplies the
+interpreter. For a direct or frozen launch, set `GAIA_DATA_PYTHON` to an
+absolute path to a trusted interpreter with `amd-gaia[ui]` installed.
 
 ### Temporary tables
 

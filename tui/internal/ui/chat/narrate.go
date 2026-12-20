@@ -169,6 +169,7 @@ var toolPhrases = map[string]toolPhrase{
 	"generate_image":               {With: "Creating an image of %s", Without: "Creating an image", Arg: "prompt"},
 	"get_generation_history":       {Without: "Listing generated images"},
 	"list_sd_models":               {Without: "Listing image models"},
+	"analyze_data_file":            {With: "Analyzing %s", Without: "Analyzing data", Arg: "path"},
 	"analyze_image":                {With: "Looking at %s", Without: "Looking at an image", Arg: "path"},
 	"transcribe_audio":             {With: "Transcribing %s", Without: "Transcribing a recording", Arg: "path"},
 	"read_tool_output":             {Without: "Re-reading an earlier result"},

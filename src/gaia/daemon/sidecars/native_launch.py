@@ -20,6 +20,7 @@ def helper_env() -> Dict[str, str]:
 
     env = developer_mode.launch_env()
     if not getattr(sys, "frozen", False):
+        env["GAIA_DATA_PYTHON"] = sys.executable
         env["GAIA_MAIL_PYTHON"] = sys.executable
     if sys.platform == "linux" and not getattr(sys, "frozen", False):
         env["GAIA_WORKSPACE_PYTHON"] = sys.executable
