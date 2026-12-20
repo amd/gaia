@@ -910,6 +910,30 @@ TEST(ComputerUseAgentTest, BothToolProtocolsPauseBeforeAnotherDesktopAction) {
     }
 }
 
+TEST(ComputerUseAgentTest, WindowSelectionFailureEndsTheTurnBeforeAnyRetry) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (const auto* reason : {"No unique visible window matches that title. Check the title or bring the document into view.",
+                              "The selected window or document changed. Inspect its title again.",
+                              "The selected window is no longer visible.", "This control is outside the selected window."}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        observation.set(json{{"status","error"},{"error",reason}}.dump());
+        GaiaAgent agent(rig.config(), options);
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto read = toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", "View"}});
+        rig.mock.pushResponse(read);
+        rig.mock.pushResponse(read);
+        rig.mock.pushResponse(answer("Done."));
+        const auto result = agent.processQuery("In Notepad, open the View menu in the Missing.txt window.");
+        EXPECT_TRUE(contains(result.at("result").get<std::string>(), "Which window should I use?")) << result;
+        EXPECT_EQ(rig.mock.receivedBodies().size(), 1u);
+    }
+}
+
 TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");

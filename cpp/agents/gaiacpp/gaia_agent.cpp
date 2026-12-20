@@ -3212,6 +3212,12 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
     if (error == kBlankAppWindow) return kBlankAppWindow;
+    if (error == "No unique visible window matches that title. Check the title or bring the document into view.")
+        return "I couldn't identify one visible window with that title. Which window should I use?";
+    if (error == "The selected window or document changed. Inspect its title again." ||
+        error == "The selected window is no longer visible." ||
+        error == "This control is outside the selected window.")
+        return "I stopped because the selected window changed or is no longer visible. Which window should I use?";
     if (error == "A tab is covered or the pointer would hit another control.")
         return "I couldn't reach the tab. Nothing moved. Uncover both tabs and try again.";
     if (error == "Choose two tabs in the same window.")
