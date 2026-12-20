@@ -54,6 +54,11 @@ def work(tmp_path, monkeypatch):
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
+    # Python expands $HOME and searches it: pin it, or the runner's home decides.
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("KEY=1\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
     monkeypatch.chdir(folder)
     return folder
 
