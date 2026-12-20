@@ -591,58 +591,45 @@ bool cannotWrite(const std::vector<std::string>& argv) {
     });
 }
 
-// True when a folder or file name in `word` starts with a dot, `.` itself aside. A name after
-// a backslash counts only where `backslashBreaks`: the program takes it as a folder break.
-bool namesDotPath(const std::string& word, bool backslashBreaks) {
+// True when a folder or file name in `word` starts with a dot, `.` itself aside. A name after a
+// backslash counts where the program takes a backslash as a folder break (`backslashBreaks`),
+// and on Windows, where an escaped dot in a pattern (grep "v1\.2") looks the same, once the
+// folder or file it names exists under `cwd`.
+bool namesDotPath(const std::string& word, bool backslashBreaks, const std::filesystem::path& cwd) {
+    namespace fs = std::filesystem;
     bool afterBackslash = false;
     for (size_t from = 0; from < word.size();) {
         const size_t stop = (std::min)(word.find_first_of("/\\", from), word.size());
-        if (word[from] == '.' && stop - from > 1 && (!afterBackslash || backslashBreaks)) return true;
+        if (word[from] == '.' && stop - from > 1) {
+            if (!afterBackslash) return true;
+#ifdef _WIN32
+            std::error_code ec;
+            fs::path named = fs::u8path(word.substr(0, stop));
+            if (named.is_relative()) named = cwd / named;
+            if (backslashBreaks || fs::exists(named, ec)) return true;
+#else
+            (void)cwd;
+            if (backslashBreaks) return true;
+#endif
+        }
         afterBackslash = stop < word.size() && word[stop] == '\\';
         from = stop + 1;
     }
     return false;
 }
 
-// The words of `argv` that are a grep or find pattern, not a file: `\.` in one is an escaped dot.
-std::set<size_t> patternWords(const std::vector<std::string>& argv) {
-    std::set<size_t> out;
-    const std::string& program = argv[0];
-    if (program == "grep") {
-        bool explicitPattern = false;
-        for (size_t i = 1; i < argv.size(); ++i) {
-            const std::string& w = argv[i];
-            if (w == "-e" || w == "--regexp") {
-                explicitPattern = true;
-                if (i + 1 < argv.size()) out.insert(++i);
-            } else if (w == "-f" || w == "--file" || w.rfind("--file=", 0) == 0 || w.rfind("--regexp=", 0) == 0 ||
-                       (w.size() > 2 && (w.rfind("-e", 0) == 0 || w.rfind("-f", 0) == 0))) {
-                // -f names a file of patterns: a file, so its word is still checked.
-                explicitPattern = true;
-            }
-        }
-        // Without -e the first word that isn't an option is the pattern (or an option's value).
-        if (!explicitPattern) {
-            for (size_t i = 1; i < argv.size(); ++i) {
-                if (argv[i].empty() || argv[i][0] != '-') {
-                    out.insert(i);
-                    break;
-                }
-            }
-        }
-    } else if (program == "find") {
-        static const std::set<std::string> takesPattern = {"-name", "-iname", "-path", "-ipath", "-wholename",
-                                                           "-iwholename", "-regex", "-iregex", "-lname", "-ilname"};
-        for (size_t i = 1; i + 1 < argv.size(); ++i) {
-            if (takesPattern.count(argv[i])) out.insert(++i);
-        }
-    }
-    return out;
+// The file an option word names inside itself (`--file=X`, grep's `-fX`), or "".
+std::string attachedFile(const std::string& program, const std::string& word) {
+    if (word.rfind("--file=", 0) == 0) return word.substr(7);
+    if (program == "grep" && word.size() > 2 && word.rfind("-f", 0) == 0) return word.substr(2);
+    return "";
 }
 }  // namespace
 
-bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
+bool isReadOnlyShellCommand(const std::string& command, bool posixShell, const std::string& cwd) {
     if (command.find_first_not_of(" \t") == std::string::npos) return false;
+    // An empty base leaves a relative name to the process's own folder.
+    const std::filesystem::path base = cwd.empty() ? std::filesystem::path() : std::filesystem::u8path(cwd);
     const std::string cmd = dropQuietRedirects(command, posixShell);
     std::vector<std::vector<std::string>> segments;
     if (!splitShellCommand(cmd, posixShell, segments)) return false;
@@ -676,7 +663,6 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
         const std::string program = posixShell ? argv[0] : lowerAscii(argv[0]);
         if (!readers.count(program)) return false;
         if ((program == "sort" || program == "uniq" || program == "sed") && !cannotWrite(argv)) return false;
-        const std::set<size_t> patterns = patternWords(argv);
         for (size_t i = 1; i < argv.size(); ++i) {
             const std::string& a = argv[i];
             if (a.empty()) continue;
@@ -708,13 +694,9 @@ bool isReadOnlyShellCommand(const std::string& command, bool posixShell) {
             // file_read refuses a key or .env file; reading one through the shell at least asks.
             if (a[0] != '-' && isCredentialFileName(a.substr(a.find_last_of("/\\") + 1))) return false;
             // No list keeps up with dot-files (.env.staging, .git-credentials), so naming one asks.
-            // Windows programs take a backslash as a folder break whichever shell started them.
-#ifdef _WIN32
-            const bool backslashBreaks = !patterns.count(i);
-#else
-            const bool backslashBreaks = !posixShell && !patterns.count(i);
-#endif
-            if (a[0] != '-' && namesDotPath(a, backslashBreaks)) return false;
+            if (a[0] != '-' && namesDotPath(a, !posixShell, base)) return false;
+            const std::string attached = attachedFile(program, a);
+            if (!attached.empty() && namesDotPath(attached, !posixShell, base)) return false;
             // hostname with a name sets it.
             if (program == "hostname" && a[0] != '-') return false;
             if (program != "find") continue;

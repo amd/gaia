@@ -69,8 +69,11 @@ GAIA_API std::string dropQuietRedirects(const std::string& command, bool posixSh
 /// no list of credential names keeps up with them. `.` and `./x` are plain.
 /// Under cmd.exe (`posixShell` false) only the built-ins dir, type, cd and
 /// echo. It says nothing about where the command reads; see
-/// Workspace::readsStayInside(). Anything uncertain is false.
-GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true);
+/// Workspace::readsStayInside(). Anything uncertain is false. `cwd` is where the shell stands
+/// (the process's folder when empty): on Windows a dot-folder written with backslashes is
+/// looked for there.
+GAIA_API bool isReadOnlyShellCommand(const std::string& command, bool posixShell = true,
+                                     const std::string& cwd = "");
 
 /// Why `command` may not run because it reads a credential file, or "" when it names none.
 /// Counts a file given to a program that prints, searches, copies, encodes or uploads it
