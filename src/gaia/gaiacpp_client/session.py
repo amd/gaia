@@ -75,6 +75,10 @@ class Session:
     returns ``"allow"``, ``"deny"`` or ``"always"``. With none set every
     approval is denied: silence is never taken as a yes.
 
+    *on_question* opts into non-sensitive clarification questions. Return
+    text or None to decline. This callback runs synchronously and must
+    respect the event's timeout_seconds. A reply grants no permissions.
+
     A session is started once; after :meth:`close`, make a new one. Not for
     use from several threads at once, except :meth:`cancel`, :meth:`decide`
     and :meth:`close`, which may be called while another thread reads a turn.
@@ -89,6 +93,7 @@ class Session:
         args: Sequence[str] = (),
         env: Optional[Dict[str, str]] = None,
         on_confirmation: Optional[ConfirmationHandler] = None,
+        on_question: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
         on_device_login: Optional[Callable[[Dict[str, Any]], None]] = None,
         binary: Optional[PathLike] = None,
         start_timeout: float = START_TIMEOUT_S,
@@ -97,6 +102,7 @@ class Session:
         self._argv_tail = common_argv(model, base_url, cwd, args)
         self._env = env
         self._on_confirmation = on_confirmation
+        self._on_question = on_question
         self._on_device_login = on_device_login
         self._start_timeout = start_timeout
         self._proc: Optional[subprocess.Popen] = None
@@ -132,6 +138,8 @@ class Session:
             raise GaiacppError("this session is already started")
         exe = find_gaiacpp(self._binary)
         argv = [str(exe), "--stdio"] + self._argv_tail
+        if self._on_question is not None:
+            argv.append("--stdio-questions")
         try:
             self._proc = subprocess.Popen(  # pylint: disable=consider-using-with
                 argv,
@@ -263,6 +271,35 @@ class Session:
                         )
                     self._on_device_login(event)
                     continue
+                if event.get("type") == "needs_input":
+                    request_id = event.get("request_id")
+                    if not isinstance(request_id, str) or not request_id:
+                        raise GaiacppProtocolError("missing question request_id")
+                    if event.get("sensitive") is not False:
+                        raise GaiacppProtocolError("refusing a sensitive question")
+                    value = None
+                    if (
+                        not timed_out
+                        and self._on_question is not None
+                        and not (cancelled is not None and cancelled.is_set())
+                    ):
+                        value = self._on_question(event)
+                    if value is not None and (
+                        not isinstance(value, str)
+                        or not value.strip()
+                        or "\x00" in value
+                        or len(value.encode("utf-8")) > 8192
+                    ):
+                        raise ValueError(
+                            "on_question must return nonempty text up to 8192 bytes or None"
+                        )
+                    self._write(
+                        {
+                            CONTROL_KEY: "question_answer",
+                            "request_id": request_id,
+                            "value": value,
+                        }
+                    )
                 if event.get("type") == "needs_confirmation":
                     self._answer(event)
                 yield event

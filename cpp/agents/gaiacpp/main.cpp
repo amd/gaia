@@ -202,6 +202,7 @@ struct Cli {
     std::string skillManifest, skillSet;
     bool debug = false;
     bool apiRequest = false;
+    bool questions = false;
     bool dev = false;
     bool exposeToolRoutes = false;
 };
@@ -385,6 +386,7 @@ void printUsage() {
         "                            shell command GAIA can't check still asks\n"
         "  --workspace               Allow ordinary edits and supported sandboxed commands in the start folder.\n"
         "  --api-request             With --stdio, read one structured API request on stdin\n"
+        "  --stdio-questions         Let a live stdio host answer clarification questions\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"
         "  --debug, -v/--version, -h/--help\n\n"
@@ -580,6 +582,7 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--accept-edits") cli.acceptEdits = true;
         else if (a == "--workspace") cli.workspace = true;
         else if (a == "--api-request") cli.apiRequest = true;
+        else if (a == "--stdio-questions") cli.questions = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude") cli.useClaude = true;
         else if (a == "--claude-model") cli.claudeModel = need(i, a);
@@ -756,6 +759,8 @@ Cli parseArgs(int argc, char** argv) {
                            cli.fullAccess || cli.acceptEdits || cli.workspace || cli.skipPermissions)) {
         usageError("--api-request needs --stdio without a history file or permission overrides");
     }
+    if (cli.questions && (cli.mode != Cli::Mode::Stdio || cli.apiRequest))
+        usageError("--stdio-questions needs an interactive --stdio host");
     if (cli.dev && cli.mode != Cli::Mode::Stdio) usageError("--dev goes with --stdio");
     return cli;
 }
@@ -1649,6 +1654,9 @@ int runStdio(const Cli& cli) {
         so.acceptEdits = cli.acceptEdits;
         so.preApproveTools = cli.preApproveTools;
         so.apiRequest = cli.apiRequest;
+        if (cli.questions && surface == "messaging")
+            usageError("--stdio-questions is unavailable for messaging");
+        so.questions = cli.questions;
         so.dev = cli.dev;
         so.agentVersion = GAIACPP_VERSION;
         // UTF-8, as the server reads it: workspaceRoots holds the code page's spelling.

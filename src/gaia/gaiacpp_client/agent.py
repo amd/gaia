@@ -50,6 +50,7 @@ class GaiaAgentConfig:
     env: Dict[str, str] = field(default_factory=dict, repr=False)
     on_confirmation: Optional[ConfirmationHandler] = None
     on_event: Optional[Callable[[Dict[str, Any]], None]] = None
+    on_question: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None
 
     def session(self) -> Session:
         """Build the client without starting a process during registry discovery."""
@@ -114,6 +115,7 @@ class GaiaAgentConfig:
             env=env,
             args=args,
             on_confirmation=self.on_confirmation,
+            on_question=self.on_question,
             on_device_login=self.on_event,
         )
 

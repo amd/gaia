@@ -55,6 +55,7 @@
 #include "path_utils.h"
 #include "stdio_server.h"
 #include "workspace_command.h"
+#include "question.h"
 #include "wire_util.h"
 #include "text_util.h"
 #include "settings.h"
@@ -964,20 +965,8 @@ private:
     // Only called while the session holds its busy flag.
     // Only a live, explicitly opted-in caller has a way to answer this tool.
     void registerQuestion(Session* session, ToolRegistry& tools) {
-        ToolInfo tool;
-        tool.name = "request_user_input";
-        tool.description = "Ask one non-sensitive clarification and wait for the reply. Never ask for secrets or "
-                           "permissions. An unanswered question authorizes nothing.";
-        tool.policy = ToolPolicy::ALLOW;
-        tool.usesWorkingFolder = false;
-        tool.parameters = {
-            {"message", ToolParamType::STRING, true, "Question to show in chat"},
-            {"choices", ToolParamType::ARRAY, false, "Optional short answers",
-             {{"type", "array"}, {"items", {{"type", "string"}}}, {"maxItems", 4}}},
-            {"timeout_seconds", ToolParamType::INTEGER, false, "Wait 10 to 600 seconds, default 300"},
-            {"continue_if_no_response", ToolParamType::BOOLEAN, false, "Stop the turn on timeout if false"},
-            {"default_if_no_response", ToolParamType::STRING, false, "Suggestion only, never a user's answer"}};
-        tool.callback = [this, session](const json& args) -> json {
+        tools.registerTool(questionTool(opts_.confirmTimeout,
+            [session](const json& args, const json& card, std::chrono::milliseconds wait) -> json {
             std::shared_ptr<Run> run;
             {
                 std::lock_guard<std::mutex> lock(session->currentMu);
@@ -985,30 +974,11 @@ private:
             }
             if (!run || run->unattended || run->cancelled)
                 return {{"status", "error"}, {"error", "No one is available to answer this question"}};
-            const auto message = args.at("message").get<std::string>();
-            const auto choices = args.value("choices", json::array());
-            const auto suggestion = args.value("default_if_no_response", "");
-            if (message.find_first_not_of(" \t\r\n") == std::string::npos || message.size() > 2048 ||
-                looksLikeCredential(message) || choices.size() > 4 || suggestion.size() > 256 ||
-                looksLikeCredential(suggestion))
-                return {{"status", "error"}, {"error", "Ask a short non-sensitive question with up to four choices"}};
-            json options = json::array();
-            for (const auto& choice : choices) {
-                if (!choice.is_string() || choice.get_ref<const std::string&>().size() > 256 ||
-                    choice.get_ref<const std::string&>().find_first_not_of(" \t\r\n") == std::string::npos ||
-                    looksLikeCredential(choice.get_ref<const std::string&>()))
-                    return {{"status", "error"}, {"error", "Use short non-sensitive text choices"}};
-                options.push_back({{"label", choice}, {"value", choice}, {"description", ""}});
-            }
-            const auto wait = std::min(opts_.confirmTimeout, std::chrono::milliseconds(
-                std::clamp(args.value("timeout_seconds", 300), 10, 600) * 1000));
-            const auto id = randomHex(16);
+            const auto id = card.at("request_id").get<std::string>();
             std::unique_lock<std::mutex> lock(run->mu);
             if (!run->questionId.empty() || run->cancelled)
                 return {{"status", "error"}, {"error", "Cannot ask another question now"}};
-            run->frames.push_back(frame({{"type", "needs_input"}, {"request_id", id}, {"question", message},
-                                         {"options", options}, {"allow_free_text", true}, {"sensitive", false},
-                                         {"timeout_seconds", (wait.count() + 999) / 1000}}));
+            run->frames.push_back(frame(card));
             run->questionId = id;
             run->cv.notify_all();
             lock.unlock();
@@ -1021,12 +991,10 @@ private:
             lock.unlock();
             if (run->cancelled || answer.empty()) {
                 if (!args.value("continue_if_no_response", true)) run->cancel();
-                return {{"status", "unanswered"}, {"result", "__NO_RESPONSE__ Do not act on a guess."},
-                        {"unconfirmed_suggestion", suggestion}};
+                return unansweredQuestion(args);
             }
             return {{"status", "success"}, {"answer", answer}};
-        };
-        tools.registerTool(std::move(tool));
+        }));
     }
 
     void ensureAgent(Session& s, const ModelServer& server, bool questions) {
@@ -1701,8 +1669,7 @@ private:
                 return sendDetail(res, 422, "A question request_id and text value are required");
             const auto requestId = body["request_id"].get<std::string>();
             const auto value = body["value"].get<std::string>();
-            if (requestId.empty() || value.size() > 8192 || value.find_first_not_of(" \t\r\n") == std::string::npos ||
-                value.find('\0') != std::string::npos || looksLikeCredential(value))
+            if (requestId.empty() || !validQuestionAnswer(value))
                 return sendDetail(res, 422, "Supply a question ID and a non-sensitive answer up to 8192 bytes");
             {
                 std::lock_guard<std::mutex> lock(run->mu);

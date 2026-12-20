@@ -83,7 +83,7 @@ See the [wire protocol](/spec/gaiacpp-wire-protocol).
 The public `gaiapy.GaiaAgent` and the Hub registry factory own a native session.
 Close it when done. Launch options include `model_id`, `base_url`,
 `working_directory`, `allowed_paths`, `rag_documents`, `watch_directories`,
-`max_steps`, `on_confirmation` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
+`max_steps`, `on_confirmation`, `on_question` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
 select models for those tools. For example, `transcribe_model="Whisper-Base"`
 enables `transcribe_audio` and `transcribe_media`. Set `enable_media=False` to withhold generation and transcription tools even when a model is specified. Use `max_helpers=0` to disable delegation. Pass
 `mcp_config` only for trusted server configurations since they can start local
@@ -171,11 +171,23 @@ To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
 100 bookmarks allowed in the current workspace. Removing a bookmark leaves
 the file or directory in place.
 
-In a foreground Agent UI chat, `request_user_input` can show a question
+In a foreground Agent UI or interactive TUI chat, `request_user_input` can show a question
 with up to four choices. Pick one or type an answer. The reply goes to the
 chat model, so keep passwords and credentials out of it. A question cannot
 grant tool approval. An expired question has no answer, even if the model
 suggested a default. Scheduled jobs and time-limited runs cannot ask.
+
+The Python SDK offers clarification questions only when you pass
+`on_question` to `Session` or `GaiaAgentConfig`. The callback receives the
+question, suggested options and `timeout_seconds`. Return a non-sensitive
+text answer or `None` to leave it unanswered. The callback runs synchronously,
+so bound your input wait. A reply becomes part of the conversation. Never
+enter credentials. Approvals still use `on_confirmation`.
+
+A live `gaiacpp --stdio --stdio-questions` host can answer a `needs_input`
+event with `{"gaia_control":"question_answer","request_id":"…","value":"blue"}`.
+Use the current request ID and JSON `null` to decline. The API and messaging
+transports do not accept this option.
 
 For GitHub CLI, run `check_cli_setup` first. Interactive desktop clients with
 web access can use `sign_in_cli` when the CLI needs authorization. Review

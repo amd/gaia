@@ -101,6 +101,21 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "ask for my report color",
+        "tool_calls": [
+            {
+                "name": "request_user_input",
+                "arguments": {
+                    "message": "Which color?",
+                    "choices": ["blue", "red"],
+                    "default_if_no_response": "red",
+                },
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "inspect the sales table",
         "tool_calls": [
             {"name": "file_read", "arguments": {"path": "sales.csv", "metadata": True}}
@@ -738,6 +753,69 @@ def test_native_index_respects_folder_depth(pc):
         turn = agent.ask("index only direct reports", timeout=60)
     assert "current.txt" in turn.answer, turn.answer
     assert "previous.txt" not in turn.answer
+
+
+def test_native_question_requires_opt_in_and_accepts_free_text(pc):
+    _, common = pc
+    with Session(**common) as agent:
+        assert "request_user_input" not in agent.get_tools_info()
+    questions = []
+
+    def reply(card):
+        questions.append(card)
+        return "turquoise"
+
+    with Session(on_question=reply, **common) as agent:
+        assert "request_user_input" in agent.get_tools_info()
+        turn = agent.ask("ask for my report color", timeout=60)
+    assert len(questions) == 1
+    assert questions[0]["question"] == "Which color?"
+    assert questions[0]["options"][0]["value"] == "blue"
+    assert "turquoise" in turn.answer, turn.answer
+
+
+def test_native_question_reaches_gaiapy_wrapper(pc):
+    import gaiapy
+
+    work, common = pc
+    with gaiapy.GaiaAgent(
+        model_id=MODEL,
+        working_directory=work,
+        binary=common["binary"],
+        env=common["env"],
+        enable_memory=False,
+        enable_web=False,
+        enable_skills=False,
+        on_question=lambda card: card["options"][0]["value"],
+    ) as agent:
+        result = agent.process_query("ask for my report color", timeout=60)
+    assert result["status"] == "success", result
+    assert "blue" in result["result"], result
+
+
+def test_native_question_unavailable_for_messaging(pc):
+    from gaia.gaiacpp_client import GaiacppError
+
+    _, common = pc
+    common["env"]["GAIA_AGENT_SURFACE"] = "messaging"
+    with pytest.raises(GaiacppError, match="messaging"):
+        with Session(on_question=lambda _: "blue", **common):
+            pytest.fail("Messaging must refuse interactive question mode")
+
+
+def test_native_question_none_does_not_accept_suggestion(pc):
+    _, common = pc
+    with Session(on_question=lambda _: None, **common) as agent:
+        turn = agent.ask("ask for my report color", timeout=60)
+    assert "unanswered" in turn.answer, turn.answer
+
+
+def test_native_question_callback_error_releases_session(pc):
+    _, common = pc
+    with Session(on_question=lambda _: "", **common) as agent:
+        with pytest.raises(ValueError, match="on_question"):
+            agent.ask("ask for my report color", timeout=60)
+        assert "request_user_input" in agent.get_tools_info()
 
 
 def test_native_watch_refreshes_after_startup(pc):

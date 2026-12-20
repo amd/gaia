@@ -390,6 +390,7 @@ struct Start {
     bool fullAccess = false;
     bool acceptEdits = false;
     bool preApproveTools = false;
+    bool questions = false;
     bool apiRequest = false;
     bool memory = false;
     bool webTools = false;
@@ -454,6 +455,7 @@ protected:
         so.fullAccess = s.fullAccess;
         so.acceptEdits = s.acceptEdits;
         so.preApproveTools = s.preApproveTools;
+        so.questions = s.questions;
         so.apiRequest = s.apiRequest;
         so.agentVersion = "9.9.9";
         so.editRoots = {work_.string()};
@@ -936,6 +938,53 @@ TEST_F(GaiacppStdio, AnUnparseableJsonLineIsAnErrorNotAPrompt) {
     ASSERT_TRUE(asked.is_object());
     EXPECT_EQ(mock_.requestCount(), 1) << "only the plain-text line is a prompt";
     EXPECT_EQ(asked["answer"], "asked");
+}
+
+TEST_F(GaiacppStdio, QuestionOnlyAcceptsMatchingAnswerAndCannotGrantApproval) {
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Which color?"}, {"choices", {"blue", "red"}}}));
+    mock_.pushResponse(toolCall("create_automation", {{"name", "Stretch"}, {"at", "2m"}, {"say", "Stretch"}}));
+    mock_.pushResponse(answer("Finished."));
+    Start opts;
+    opts.questions = true;
+    start(opts);
+    ask("choose a color and set a reminder");
+    const auto card = waitFor("needs_input");
+    ASSERT_TRUE(card.is_object());
+    EXPECT_EQ(card.at("options").at(0).at("value"), "blue");
+    const auto id = card.at("request_id").get<std::string>();
+    decide("allow", id);
+    control({{"gaia_control", "question_answer"}, {"request_id", "stale"}, {"value", "wrong"}});
+    control({{"gaia_control", "question_answer"}, {"request_id", id}, {"value", "turquoise"}});
+    control({{"gaia_control", "question_answer"}, {"request_id", id}, {"value", "late"}});
+    EXPECT_NE(waitFor("tool_result").dump().find("turquoise"), std::string::npos);
+    const auto approval = waitFor("needs_confirmation");
+    ASSERT_TRUE(approval.is_object());
+    decide("deny", approval.at("confirm_id"));
+    EXPECT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, QuestionCancelWakesWaitingTurn) {
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Which color?"}}));
+    Start opts;
+    opts.questions = true;
+    start(opts);
+    ask("choose");
+    ASSERT_TRUE(waitFor("needs_input").is_object());
+    control({{"gaia_control", "cancel"}});
+    EXPECT_TRUE(waitTerminal(1).is_object());
+}
+
+TEST_F(GaiacppStdio, QuestionTimeoutCannotChooseDefault) {
+    mock_.pushResponse(toolCall("request_user_input", {{"message", "Which color?"}, {"default_if_no_response", "red"}}));
+    mock_.pushResponse(answer("No answer."));
+    Start opts;
+    opts.questions = true;
+    opts.confirmTimeout = std::chrono::milliseconds(100);
+    start(opts);
+    ask("choose");
+    ASSERT_TRUE(waitFor("needs_input").is_object());
+    EXPECT_NE(waitFor("tool_result").dump().find("__NO_RESPONSE__"), std::string::npos);
+    EXPECT_TRUE(waitTerminal(1).is_object());
 }
 
 // ---- approvals ----

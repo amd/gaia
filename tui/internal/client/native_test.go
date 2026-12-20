@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/amd/gaia/tui/internal/catalog"
+	"github.com/amd/gaia/tui/internal/event"
 )
 
 func nativeAgent(t *testing.T) catalog.Agent {
@@ -578,5 +581,96 @@ func TestDirectClaudeDropsLocalCredentials(t *testing.T) {
 	env := withoutModelServerEnv([]string{"GAIA_BASE_URL=other", "GAIA_API_KEY=local", "lemonade_api_key=local", "ANTHROPIC_API_KEY=direct", "HOME=test"})
 	if !reflect.DeepEqual(env, []string{"ANTHROPIC_API_KEY=direct", "HOME=test"}) {
 		t.Fatalf("wrong provider environment: %v", env)
+	}
+}
+
+func TestNativeQuestionsNeedALiveHostAndSupportingBinary(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	for _, interactive := range []bool{true, false} {
+		for _, supported := range []bool{true, false} {
+			gaiacppKnownFlags = func(string) (map[string]bool, error) {
+				return map[string]bool{"--stdio-questions": supported}, nil
+			}
+			c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", Interactive: interactive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := c.(*SubprocessClient).args
+			c.Close()
+			if slices.Contains(args, "--stdio-questions") != (interactive && supported) {
+				t.Fatalf("interactive=%v supported=%v argv=%v", interactive, supported, args)
+			}
+		}
+	}
+}
+
+func TestNativeQuestionReplyIsBoundToOneRequest(t *testing.T) {
+	c, stdin := startedWithRecorder()
+	c.native = true
+	c.args = []string{"--stdio", "--stdio-questions"}
+	ctx := context.Background()
+	card := event.CanonicalNeedsInputEvent{RequestID: "q1"}
+	c.trackQuestion(card)
+	if c.Respond(ctx, "old", "wrong") == nil {
+		t.Fatal("stale answer accepted")
+	}
+	if err := c.Respond(ctx, "q1", "turquoise"); err != nil {
+		t.Fatal(err)
+	}
+	if c.Respond(ctx, "q1", "late") == nil {
+		t.Fatal("duplicate answer accepted")
+	}
+	c.trackQuestion(card)
+	c.trackQuestion(event.CanonicalToolResultEvent{Tool: "request_user_input"})
+	if c.Respond(ctx, "q1", "expired") == nil {
+		t.Fatal("expired answer accepted")
+	}
+	var got map[string]string
+	if err := json.Unmarshal(stdin.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"gaia_control": "question_answer", "request_id": "q1", "value": "turquoise"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("reply = %v", got)
+	}
+}
+
+func TestNativeQuestionResumesOriginalStream(t *testing.T) {
+	bin := buildAgentFrom(t, t.TempDir(), "question", `package main
+import ("os"; "encoding/json")
+func main() {
+    in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+    var query, reply map[string]string
+    if in.Decode(&query) != nil {return}
+    out.Encode(map[string]string{"type":"needs_input","request_id":"pick", "question":"Which color?"})
+    if in.Decode(&reply) != nil || reply["gaia_control"] != "question_answer" || reply["request_id"] != "pick" {return}
+    out.Encode(map[string]string{"type":"final","answer":reply["value"]})
+    in.Decode(&query)
+}
+`)
+	c := NewNativeSubprocessClient(bin, []string{"--stdio", "--stdio-questions"}, false)
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	ch, err := c.Send(ctx, "ask for the color")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answer string
+	for msg := range ch {
+		switch e := msg.(type) {
+		case event.CanonicalNeedsInputEvent:
+			if err := c.Respond(ctx, e.RequestID, "green"); err != nil {
+				t.Fatal(err)
+			}
+		case event.CanonicalFinalEvent:
+			answer = e.Answer
+		}
+	}
+	if answer != "green" {
+		t.Fatalf("reply did not reach the running turn: %q", answer)
 	}
 }

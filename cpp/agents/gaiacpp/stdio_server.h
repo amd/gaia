@@ -45,6 +45,7 @@ struct StdioOptions {
     bool workspace = false;
     bool acceptEdits = false;  // file edits inside editRoots run without asking
     bool preApproveTools = false;  // GAIA_AUTO_APPROVE_TOOLS; full access, which goes further, wins while on
+    bool questions = false;    // live host opted into question_answer controls
     bool dev = false;          // step-by-step status lines
     std::string agentVersion;
     std::vector<std::string> editRoots;  // empty = the working directory
@@ -194,6 +195,11 @@ private:
     bool acceptEdits_;
     bool workspace_;
     std::condition_variable doneCv_;
+    std::condition_variable questionCv_;
+    std::string questionId_;
+    std::optional<std::string> reply_;
+    bool interactiveQuery_ = false;
+    json askQuestion(const json& args, const json& card, std::chrono::milliseconds wait);
     bool inFlight_ = false;  // a query was taken off the queue and has no terminal event yet
     bool waitingOwed_ = false;  // events were left waiting while a query was in flight
     bool finished_ = false;

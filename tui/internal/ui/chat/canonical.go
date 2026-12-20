@@ -185,6 +185,10 @@ func (m ChatModel) handleCanonicalEvent(evt interface{}) (ChatModel, tea.Cmd, bo
 		})
 
 	case event.CanonicalToolResultEvent:
+		if e.Tool == "request_user_input" {
+			// The native wait can expire before the turn ends or another tool asks for approval.
+			m.question = nil
+		}
 		m.phase = modelPhase{}
 		if e.Tool == planTool {
 			// Its call drew no row, so there is none to close; a refusal goes to the model.

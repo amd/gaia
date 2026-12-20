@@ -37,6 +37,7 @@
 #include "gaia_setup.h"
 #include "path_utils.h"
 #include "text_util.h"
+#include "question.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -192,7 +193,7 @@ bool acceptsEdit(const std::string& tool, const json& args, const std::vector<st
 
 const std::vector<std::string>& StdioServer::eventTypes() {
     static const std::vector<std::string> types = {"status", "token", "tool_call", "tool_result",
-                                                   "needs_confirmation", "final", "error", "context_usage"};
+                                                   "needs_confirmation", "needs_input", "final", "error", "context_usage"};
     return types;
 }
 
@@ -203,7 +204,7 @@ const std::vector<std::string>& StdioServer::controlVerbs() {
 }
 
 const std::vector<std::string>& StdioServer::hostVerbs() {
-    static const std::vector<std::string> verbs = {"post_event", "process_events", "load_skill", "unload_skill", "list_tools"};
+    static const std::vector<std::string> verbs = {"question_answer", "post_event", "process_events", "load_skill", "unload_skill", "list_tools"};
     return verbs;
 }
 
@@ -244,6 +245,13 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
     agent_.setConfig(cfg);
+    if (options_.questions) {
+        if (options_.apiRequest) throw std::invalid_argument("API requests cannot answer questions");
+        agent_.toolRegistry().registerTool(questionTool(options_.confirmTimeout,
+            [this](const json& args, const json& card, std::chrono::milliseconds wait) {
+                return askQuestion(args, card, wait);
+            }));
+    }
     if (!options_.apiRequest) {
         agent_.toolRegistry().setSandboxExecutor([this](const ToolInfo&, const json& args) -> std::optional<json> {
             {
@@ -256,6 +264,7 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
 }
 
 StdioServer::~StdioServer() {
+    if (options_.questions) agent_.toolRegistry().removeTool("request_user_input");
     agent_.toolRegistry().setSandboxExecutor({});
     if (reader_.joinable()) reader_.join();
 }
@@ -414,7 +423,37 @@ void StdioServer::cancelInFlightLocked(const std::string& why) {
 }
 
 // Nobody will answer: an open card ends as unanswered, which is not the user's no.
-void StdioServer::refuseOpenApprovals() { events_->answerConfirmation("", "timeout"); }
+void StdioServer::refuseOpenApprovals() {
+    events_->answerConfirmation("", "timeout");
+    questionCv_.notify_all();
+}
+
+json StdioServer::askQuestion(const json& args, const json& card, std::chrono::milliseconds wait) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!interactiveQuery_ || !inFlight_ || cancelled_ || inputClosed_ || hostGone_ || !questionId_.empty())
+        return {{"status", "error"}, {"error", "No one is available to answer this question"}};
+    questionId_ = card.at("request_id").get<std::string>();
+    reply_.reset();
+    lock.unlock();
+    agent_.releaseNpu();
+    write(card);
+    lock.lock();
+    const auto deadline = std::chrono::steady_clock::now() + wait;
+    // Host cancellation and EOF notify directly. Also observe the agent's own time budget.
+    while (!reply_ && !cancelled_ && !inputClosed_ && !hostGone_ && agent_.stopReason().empty()) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        questionCv_.wait_until(lock, std::min(deadline, now + std::chrono::milliseconds(100)));
+    }
+    questionId_.clear();
+    auto answer = std::move(reply_);
+    reply_.reset();
+    if (cancelled_ || !answer || answer->empty()) {
+        if (!args.value("continue_if_no_response", true)) cancelInFlightLocked("no reply to the question");
+        return unansweredQuestion(args);
+    }
+    return {{"status", "success"}, {"answer", *answer}};
+}
 
 json StdioServer::inboxStatus(const std::string& state, const std::string& message) {
     return {{"type", "status"}, {"message", message}, {"event_inbox", state}};
@@ -513,6 +552,21 @@ void StdioServer::applyControl(const json& message) {
             queue_.push_back({Item::Events, ""});
             queueCv_.notify_all();
         }
+    } else if (verb == "question_answer") {
+        const auto id = controlString(message, "request_id");
+        if (id.empty() || id != questionId_ || reply_ || cancelled_) {
+            note("dropped a question answer without a matching open request");
+            return;
+        }
+        // Null declines this question. A malformed reply never becomes a model input.
+        reply_ = "";
+        if (message.contains("value") && message["value"].is_string() &&
+            validQuestionAnswer(message["value"].get_ref<const std::string&>())) {
+            reply_ = message["value"].get<std::string>();
+        } else if (!message.contains("value") || !message["value"].is_null()) {
+            note("refused invalid or sensitive question answer");
+        }
+        questionCv_.notify_all();
     } else if (verb == "tool_decision") {
         std::string decision, id;
         try {
@@ -1080,6 +1134,7 @@ int StdioServer::run() {
                 queue_.pop_front();
                 // In the same step as leaving the queue, so a cancel always finds the query.
                 if (item.kind == Item::Query || item.kind == Item::Events) {
+                    interactiveQuery_ = item.kind == Item::Query;
                     inFlight_ = true;
                     cancelled_ = item.cancelled;
                 }
