@@ -674,6 +674,37 @@ TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
     EXPECT_EQ(rig.starts(), "");
 }
 
+TEST(ComputerUseAgentTest, BothToolProtocolsPauseBeforeAnotherDesktopAction) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (bool native : {false, true}) {
+        for (bool afterClick : {false, true}) {
+            Rig rig;
+            auto options = rig.options(false);
+            options.interactiveApps = true;
+            auto cfg = rig.config();
+            cfg.nativeToolCalls = native ? NativeToolCalls::Always : NativeToolCalls::Never;
+            GaiaAgent agent(cfg, options);
+            const std::string interrupted = "The user resumed control. Recheck the target when idle.";
+            observation.set((afterClick ? json{{"confirmed", true}, {"observation_error", interrupted}}
+                                        : json{{"error", interrupted}}).dump());
+            agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+                return ToolConfirmResult::ALLOW_ONCE;
+            });
+            const json read = {{"operation", "controls"}, {"app", "app:clock"}, {"query", "Timer"}};
+            rig.mock.pushResponse(native ? toolCall("pc_app", read)
+                : answer(json{{"tool", "pc_app"}, {"tool_args", read}}.dump()));
+            const auto result = agent.processQuery("Find the Timer button in Clock.");
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_TRUE(contains(result.at("result").get<std::string>(), "Paused"));
+            EXPECT_EQ(rig.mock.receivedBodies().size(), 1u);
+            const auto log = rig.starts();
+            EXPECT_TRUE(contains(log, "app:clock"));
+            EXPECT_EQ(std::count(log.begin(), log.end(), '\n'), 2) << log;
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");
