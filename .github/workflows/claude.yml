@@ -879,6 +879,8 @@ jobs:
       # Allow non-write users (fork-PR authors, external issue reporters) to invoke
       # @claude. See file header for the security trade-off.
       allowed_non_write_users: "*"
+      # @claude on a fork PR's conversation; safe only because this job is contents: read.
+      allow_fork_prs: "true"
       comment_file: /tmp/reply.md
       # conversation-gate reads this marker to tell Claude's replies from other bot comments.
       comment_marker: "<!-- gaia-claude-reply -->"
@@ -1297,13 +1299,13 @@ jobs:
     permissions:
       contents: read         # read-only: auto-fix-publish pushes the branch
       issues: write          # comment on the issue, label it needs-human
-      pull-requests: read    # find an open fix PR
+      pull-requests: read    # find an existing fix PR
       actions: read          # read the CI run logs an issue cites
     outputs:
       outcome: ${{ steps.outcome.outputs.outcome }}
     # Queue, never cancel: a second start must not kill a fix mid-run. It waits, then
-    # the first step skips it if a PR is open by then; if not, auto-fix-publish drops
-    # the duplicate fix.
+    # the existing-fix check skips it if a fix landed by then; if not, auto-fix-publish
+    # drops the duplicate fix.
     concurrency:
       group: claude-auto-fix-${{ github.event.issue.number || inputs.issue_number }}
       cancel-in-progress: false
@@ -1338,60 +1340,45 @@ jobs:
             azure.archive.ubuntu.com:80 archive.ubuntu.com:80 security.ubuntu.com:80
             esm.ubuntu.com:443 packages.microsoft.com:443
 
+      # Before the existing-fix check, which runs from main's util/. Nothing outside has
+      # been read yet, so this checkout is still trusted.
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
       # A relabel or a second dispatch must not redo a fix, or push over commits a
       # maintainer added to its branch. A lookup that keeps failing stops the run.
-      - name: Skip if a fix PR is already open
+      # auto-fix-publish runs the same check again right before it pushes.
+      - name: Skip if the issue already has a fix
         id: existing
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          # Open PRs that fix this issue: from its autofix branch, or any PR linked to close
-          # it (a human's fix under another branch name). Retried: one API blip is not news.
-          open_fix_prs() {
-            local attempt branch linked
-            for attempt in 1 2 3; do
-              if branch=$(gh pr list --repo "$REPO" --head "autofix/issue-$ISSUE_NUMBER" \
-                            --state open --json number --jq '.[].number') &&
-                 linked=$(gh issue view "$ISSUE_NUMBER" --repo "$REPO" \
-                            --json closedByPullRequestsReferences \
-                            --jq '.closedByPullRequestsReferences[].number'); then
-                printf '%s\n%s\n' "$branch" "$linked" | sed '/^$/d' | sort -un | head -n 1
-                return 0
-              fi
-              sleep $((attempt * 10))
-            done
-            return 1
-          }
-          pr=$(open_fix_prs)
-          echo "pr=$pr" >> "$GITHUB_OUTPUT"
-          if [ -n "$pr" ]; then
-            echo "Issue #$ISSUE_NUMBER already has fix PR #$pr open, so auto-fix did not run." >> "$GITHUB_STEP_SUMMARY"
-            echo "::notice title=Auto-fix skipped::#$ISSUE_NUMBER already has fix PR #$pr open"
+          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER")
+          echo "fix=$fix" >> "$GITHUB_OUTPUT"
+          if [ -n "$fix" ]; then
+            echo "Issue #$ISSUE_NUMBER already has a fix ($fix), so auto-fix did not run." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Auto-fix skipped::#$ISSUE_NUMBER already has a fix: $fix"
           fi
-
-      - name: Checkout repository
-        if: steps.existing.outputs.pr == ''
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-          persist-credentials: false
 
       # Recorded before Claude runs, so the fix is packaged against what it started from.
       - name: Record the base commit
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         id: base
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
       - name: Install dependencies
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         run: |
           curl -LsSf https://astral.sh/uv/install.sh | sh
           # pypdf is required by tests/unit/test_doc_examples_runnable.py;
@@ -1401,7 +1388,7 @@ jobs:
           uv pip install --system -e ".[api]"
 
       - name: Pick the Claude account
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         id: claude_account
         uses: ./.github/actions/claude-credential
         with:
@@ -1410,7 +1397,7 @@ jobs:
           what: "The auto-fix attempt"
 
       - name: Attempt auto-fix
-        if: steps.existing.outputs.pr == ''
+        if: steps.existing.outputs.fix == ''
         id: claude   # referenced by the Notify step's execution_file check below
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
         with:
@@ -1893,7 +1880,25 @@ jobs:
           python3 util/autofix_publish.py verify --issue "$ISSUE_NUMBER" --dir "$FIX_DIR" \
             --main-ref origin/main
 
+      # The agent ran for up to 45 min; a person or another run may have fixed it meanwhile.
+      - name: Re-check for a fix that landed meanwhile
+        id: recheck
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          fix=$(python3 util/autofix_existing_fix.py --repo "$REPO" --issue "$ISSUE_NUMBER")
+          echo "fix=$fix" >> "$GITHUB_OUTPUT"
+          if [ -n "$fix" ]; then
+            echo "Issue #$ISSUE_NUMBER got a fix while this one was written ($fix), so it was not pushed." >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Auto-fix not published::#$ISSUE_NUMBER already has a fix: $fix"
+            # The finished fix is dropped, so say where the issue's fix lives instead.
+            gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "An automated fix was ready, but this issue already has one ($fix), so no second PR was opened."
+          fi
+
       - name: Push the branch and open the PR
+        if: steps.recheck.outputs.fix == ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
