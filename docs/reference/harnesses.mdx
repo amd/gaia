@@ -206,7 +206,10 @@ With semantic search enabled, `query_documents` embeds the original question
 and up to three variants together. For example, “What is GPU?” adds “gpu”,
 “GPU definition” and “GPU explanation”. Each passage keeps its best semantic
 score across variants. GAIA combines that ranking with keyword matches for
-the original question. Literal search and code search do not expand queries.
+the original question. Each ranking contributes up to half the hybrid score,
+based on rank and strength relative to its best match. A passage ranked first
+by both scores 1.0. A score measures relevance, not the probability that an
+answer is correct. Literal search and code search do not expand queries.
 
 To save a complete text copy, ask GAIA to export an indexed document.
 In an interactive session, `file_write` accepts `from_document` with the exact

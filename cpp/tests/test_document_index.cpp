@@ -588,6 +588,41 @@ TEST(DocumentIndexTest, ALongQuoteCannotCrowdOutTheOtherFiveFiles) {
     }
 }
 
+// Regression from test_query_keyword_fusion.py: weak overlap with a
+// running header must not displace the best semantic and keyword evidence.
+TEST(DocumentIndexTest, WeakHeaderCannotBuryTheStrongestHybridMatches) {
+    TempDir d;
+    DocumentIndex idx([](const std::vector<std::string>& texts) {
+        std::vector<std::vector<float>> out;
+        for (const auto& text : texts) {
+            if (text == "cost schedule") out.push_back({-1, 0});
+            else if (text.find("header") != std::string::npos) out.push_back({0.6f, 0.8f});
+            else out.push_back({1, 0});
+        }
+        return out;
+    }, "test");
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto keyword = d.write("schedule.txt", "cost schedule");
+    const auto semantic = d.write("quote.txt", "Annual price is $40.");
+    std::string header = "cost header";
+    for (int i = 0; i < 80; ++i) header += " appendix";
+    idx.indexFile(keyword);
+    idx.indexFile(semantic);
+    idx.indexFile(d.write("appendix.txt", header));
+
+    const auto result = reg.executeTool("query_documents", {{"query", "cost"}, {"top_k", 2}});
+    const auto& hits = result.at("results");
+    ASSERT_EQ(hits.size(), 2u);
+    EXPECT_EQ(hits[0]["file"], semantic);
+    EXPECT_EQ(hits[1]["file"], keyword);
+    EXPECT_EQ(hits[0]["score"], 0.5);
+    EXPECT_EQ(hits[1]["score"], 0.5);
+    const auto filtered = reg.executeTool("query_documents", {{"query", "cost"}, {"exact_file", keyword}});
+    EXPECT_EQ(filtered["results"][0]["score"], 1.0) << "nonpositive dense scores use rank alone";
+    EXPECT_LT(idx.query("cost", 1).front().score, 0.04) << "code search keeps its original scale";
+}
+
 TEST(DocumentIndexTest, DocumentQuestionsBatchVariantsAndGiveEachPassageOneDenseRank) {
     TempDir d;
     using Vectors = std::vector<std::vector<float>>;
@@ -614,7 +649,7 @@ TEST(DocumentIndexTest, DocumentQuestionsBatchVariantsAndGiveEachPassageOneDense
     EXPECT_EQ(last, (std::vector<std::string>{"What is GPU?", "gpu", "GPU definition", "GPU explanation"}));
     ASSERT_EQ(result["results"].size(), 2u) << result;
     EXPECT_EQ(result["results"][0]["text"], "Glossary");
-    EXPECT_EQ(result["results"][0]["score"], 0.0164);  // one contribution of 1 / 61
+    EXPECT_EQ(result["results"][0]["score"], 0.5);  // the semantic channel contributes once
     args["exact_file"] = other;
     const auto filtered = reg.executeTool("query_documents", args);
     ASSERT_EQ(filtered["results"].size(), 1u) << filtered;

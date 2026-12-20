@@ -1698,7 +1698,7 @@ struct PassageCoverage {
     }
 
     void append(std::vector<DocumentHit>& hits, const std::vector<DocumentChunk>& chunks,
-                size_t limit, size_t depth) {
+                size_t limit, size_t depth, double rankOffset) {
         if (hits.empty() || leaders.size() < 2) return;
         for (const auto& hit : hits) leaders.erase(hit.chunk.file);
         std::vector<std::pair<double, size_t>> candidates;
@@ -1709,7 +1709,7 @@ struct PassageCoverage {
                               return a.first != b.first ? a.first > b.first : a.second < b.second;
                           });
         for (size_t i = 0; i < extra; ++i) {
-            const double score = std::min(hits.back().score, 1.0 / (kRrfK + depth + i + 1));
+            const double score = std::min(hits.back().score, 1.0 / (rankOffset + depth + i + 1));
             hits.push_back({chunks[candidates[i].second], score});
         }
     }
@@ -2111,7 +2111,21 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     }
     std::sort(bm25.rbegin(), bm25.rend());
 
-    std::map<size_t, double> fused;
+    // Match rag_tools._fuse_dense_and_keyword for hybrid document questions.
+    // Relative strength keeps weak running headers from crowding out a strong
+    // single-channel match. Code and keyword-only searches keep their scale.
+    const bool weighted = expand && vectors_;
+    const double rankOffset = weighted ? 1.0 : kRrfK;
+    const auto contribution = [=](size_t rank, double score, double peak) {
+        const double relative = weighted && peak > 0 ? std::max(0.0, score) / peak : 1.0;
+        return relative / (rankOffset + rank + 1);
+    };
+    struct Evidence {
+        double score = 0;
+        float denseScore = 0;
+        size_t keywordRank = SIZE_MAX;
+    };
+    std::map<size_t, Evidence> fused;
     if (automatic) k = passageLimit(eligible);
     const bool compact = automatic && characters <= k * kPassageCharacters;
     const bool balance = automatic && !compact && !exactFile && eligible > k;
@@ -2120,7 +2134,11 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
         for (const auto& [score, i] : bm25) coverage.consider(chunks_[i], i, score);
     }
     const size_t depth = compact ? eligible : std::max<size_t>(k * 4, 20);
-    for (size_t r = 0; r < bm25.size() && r < depth; ++r) fused[bm25[r].second] += 1.0 / (kRrfK + r + 1);
+    for (size_t r = 0; r < bm25.size() && r < depth; ++r) {
+        auto& evidence = fused[bm25[r].second];
+        evidence.score = contribution(r, bm25[r].first, bm25.front().first);
+        if (weighted) evidence.keywordRank = r;
+    }
     if (vectors_) {
         // Keep the best cosine score per passage across keys. Fuse a single
         // dense ranking so extra keys cannot outvote the keyword channel.
@@ -2144,14 +2162,26 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
         }
         std::vector<std::pair<size_t, float>> dense(best.begin(), best.end());
         std::stable_sort(dense.begin(), dense.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-        for (size_t r = 0; r < dense.size() && r < depth; ++r) fused[dense[r].first] += 1.0 / (kRrfK + r + 1);
+        for (size_t r = 0; r < dense.size() && r < depth; ++r) {
+            auto& evidence = fused[dense[r].first];
+            evidence.score += contribution(r, dense[r].second, dense.front().second);
+            if (weighted) evidence.denseScore = std::max(0.0f, dense[r].second);
+        }
     }
+    std::vector<std::pair<size_t, Evidence>> ranked(fused.begin(), fused.end());
+    const size_t take = compact ? ranked.size() : std::min(k, ranked.size());
+    std::partial_sort(ranked.begin(), ranked.begin() + take, ranked.end(), [](const auto& a, const auto& b) {
+        const auto& x = a.second;
+        const auto& y = b.second;
+        if (x.score != y.score) return x.score > y.score;
+        if (x.denseScore != y.denseScore) return x.denseScore > y.denseScore;
+        if (x.keywordRank != y.keywordRank) return x.keywordRank < y.keywordRank;
+        return a.first < b.first;
+    });
     std::vector<DocumentHit> hits;
-    for (const auto& [i, s] : fused) hits.push_back({chunks_[i], s});
-    std::sort(hits.begin(), hits.end(),
-              [](const DocumentHit& a, const DocumentHit& b) { return a.score > b.score; });
-    if (!compact && hits.size() > k) hits.resize(k);
-    if (balance) coverage.append(hits, chunks_, k, depth);
+    hits.reserve(take);
+    for (size_t r = 0; r < take; ++r) hits.push_back({chunks_[ranked[r].first], ranked[r].second.score});
+    if (balance) coverage.append(hits, chunks_, k, depth, rankOffset);
     return hits;
 }
 

@@ -1125,9 +1125,10 @@ def test_native_query_reaches_all_eight_short_reports(pc, hybrid):
         assert f"USD {1200 + region}" in reply.answer, reply.answer[:300]
 
 
-def test_native_hybrid_document_question_uses_batched_embeddings(pc):
+@pytest.mark.parametrize("prefix,score", [("", 0.5), ("GPU: ", 1.0)])
+def test_native_hybrid_document_question_uses_batched_embeddings(pc, prefix, score):
     work, common = pc
-    (work / "glossary.txt").write_text("Graphics processing unit.")
+    (work / "glossary.txt").write_text(prefix + "Graphics processing unit.")
     common["args"].extend(
         ["--embedding-model", "test-embed", "--index", "glossary.txt"]
     )
@@ -1135,6 +1136,9 @@ def test_native_hybrid_document_question_uses_batched_embeddings(pc):
         reply = agent.ask("check the glossary with semantic search", timeout=60)
     assert "hybrid" in reply.answer, reply.answer
     assert "Graphics processing unit." in reply.answer, reply.answer
+    # Variants share one semantic vote. A keyword match earns the other half.
+    results = [e["data"] for e in reply.events if e["type"] == "tool_result"]
+    assert results[0]["results"][0]["score"] == score, results
 
 
 def test_native_literal_search_matches_digit_variants_but_preserves_punctuation(pc):
