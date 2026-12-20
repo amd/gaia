@@ -711,7 +711,11 @@ std::string stayText(const std::string& request) {
     // Date flexibility does not relax a separately stated stay length.
     // Keep "around five nights" and "about four or five nights" ambiguous.
     static const std::regex dates(R"(\b(?:around|about) (?:these|those|the same|my|our|the original) (?:travel )?dates\b)");
+    // "What about five-night trips?" introduces a follow-up. A second
+    // "about" or another qualifier still makes the duration ambiguous.
+    static const std::regex followUp(R"(^\s*(?:what|how) about\s+)");
     auto text = std::regex_replace(detail::lowerAscii(request), action, " ");
+    text = std::regex_replace(text, followUp, " ");
     return std::regex_replace(text, dates, " ");
 }
 int stayNumberValue(const std::string& token) {
@@ -917,6 +921,128 @@ static bool shortDepartureRange(const std::smatch& match) {
         return false;
     const int span = std::stoi(match[7]) - std::stoi(match[5]);
     return span >= 0 && span <= 6;
+}
+
+// A fixed stay needs both axes. A partly painted week can have a visible
+// heading but no fares anywhere in that row or column. Prefer the interior
+// of the grid, keeping every requested pair in view once it enters.
+bool guideTripWindow(const json& args, json& page, const std::string& request, bool continuing) {
+    if (request.size() > 512 || !page.is_object() || args.value("app", "") != "app:managedchrome" ||
+        page.value("app", "app:managedchrome") != "app:managedchrome" || page.contains("error") ||
+        page.contains("observation_error") || page.contains("not_granted") || page.contains("lookup_only") ||
+        page.contains("more") || page.contains("applied")) return false;
+    const bool read = args.value("operation", "") == "controls";
+    const auto control = args.value("control", "");
+    if (!read && (args.value("operation", "") != "click" || !page.value("confirmed", false) ||
+        control != page.value("address", "") || (!gridButton(control) && control.rfind("Scroll ", 0) != 0)))
+        return false;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex restricted(R"(\b(move|shift|scroll|pan|just|only|without|once|if|then|refresh|close|cancel|listings?|stay put|do not click|don't click|dont click|read[- ]only)\b)");
+    std::smatch range;
+    const int nights = requestedStayNights(request);
+    if (!nights || text.find("grid") == std::string::npos || std::regex_search(text, restricted) ||
+        !departureWindow(text, range) || !shortDepartureRange(range)) return false;
+    const int first = std::stoi(range[5]), last = std::stoi(range[7]);
+    const auto month = range[4].str().substr(0, 3);
+    // Avoid inferring a year at a month boundary. Leave other cases to the
+    // normal grid reader, including the initial blank-grid reload strategy.
+    const int limit = month == "feb" ? 28 : (month == "apr" || month == "jun" || month == "sep" || month == "nov") ? 30 : 31;
+    if (last + nights > limit) return false;
+    const bool priced = page.contains("calendar");
+    if (!priced && ((!read && !continuing) || !page.contains("visible_date_ranges") ||
+        page.value(read ? "status" : "calendar_status", "") != "loading")) return false;
+    const auto& grid = page.at(priced ? "calendar" : "visible_date_ranges");
+    if (!grid.is_object() || (priced && (grid.value("nights", 0) != nights ||
+        grid.contains("departure_window") || (!grid.contains("offscreen_departure") &&
+        !grid.contains("unpriced_requested_departures"))))) return false;
+    auto label = [&](int day) { return month + " " + std::to_string(day); };
+    auto startOf = [&](const char* key) {
+        if (!grid.contains(key)) return 0;
+        const auto& week = grid.at(key);
+        for (int start = 1; start + 6 <= limit; ++start) {
+            if (!priced) {
+                if (week.is_string() && detail::lowerAscii(week.get_ref<const std::string&>()) ==
+                    label(start) + " to " + label(start + 6)) return start;
+                continue;
+            }
+            if (!week.is_array() || week.size() != 7) return 0;
+            int i = 0;
+            while (i < 7 && week[i].is_string() &&
+                   detail::lowerAscii(week[i].get_ref<const std::string&>()) == label(start + i)) ++i;
+            if (i == 7) return start;
+        }
+        return 0;
+    };
+    const int departure = startOf("departures"), back = startOf("returns");
+    if (!departure || !back || departure > last || departure + 6 < first ||
+        back > last + nights || back + 6 < first + nights) return false;
+    auto delta = [&](int start, int offset, const char* missing) {
+        const int lo = first + offset, hi = last + offset;
+        if (lo < start) return -1;
+        if (hi > start + 6) return 1;
+        if (hi - lo > 4) return 0;
+        auto blank = [&](int d) {
+            if (!priced) return continuing;
+            if (!grid.contains(missing) || !grid.at(missing).is_array()) return false;
+            for (const auto& day : grid.at(missing))
+                if (day.is_string() && detail::lowerAscii(day.get_ref<const std::string&>()) == label(d)) return true;
+            return false;
+        };
+        if (lo == start && blank(lo)) return -1;
+        if (hi == start + 6 && blank(hi)) return 1;
+        return 0;
+    };
+    const int x = delta(departure, 0, "unpriced_departures");
+    const int y = delta(back, nights, "unpriced_returns");
+    if (!x && !y) return false;
+    const std::string arrow = x ? (x < 0 ? "Scroll left" : "Scroll right") : (y < 0 ? "Scroll up" : "Scroll down");
+    auto observation = page;
+    if (!priced) observation["status"] = "loading";
+    auto ref = gridArrowReference(observation, arrow);
+    // A fully painted click may have no attached controls. The dispatcher
+    // resolves a plain direction from a new controls read.
+    if (ref.empty()) {
+        if (page.contains("results") && !page.at("results").empty()) return false;
+        ref = arrow;
+    }
+    page["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", ref}};
+    page["window_axis"] = x ? "departure" : "return";
+    // Both weeks cover the requested stays. One entire edge is still
+    // unpriced, and a one-day pan keeps every requested pair in view.
+    if (priced && first >= departure && last <= departure + 6 &&
+        first + nights >= back && last + nights <= back + 6) {
+        page["unpriced_edge"] = true;
+        page["calendar"]["comparison"] = "One requested edge is still blank. Before answering, use "
+                                         "suggested_click once to move it inside the grid. Compare the new prices.";
+    }
+    page["note"] = "Some requested trips are outside the priced area. Use suggested_click once now. "
+                   "Follow fresh suggestions until all requested trips are visible. Keep selected dates unchanged.";
+    page.erase("results");
+    page.erase("total");
+    return true;
+}
+
+void attachWindowArrow(json& result, const json& fresh) {
+    // Never offer the reference consumed by the preceding click. Chrome
+    // may also have moved between the click confirmation and the read.
+    const auto& grid = result.at("calendar");
+    auto& action = result.at("suggested_click");
+    const auto ref = gridArrowReference(fresh, action.at("control").get<std::string>());
+    if (!ref.empty() && fresh.contains("calendar") &&
+        fresh.at("calendar").contains("departures") && fresh.at("calendar").contains("returns") &&
+        fresh.at("calendar").at("departures") == grid.at("departures") &&
+        fresh.at("calendar").at("returns") == grid.at("returns") &&
+        fresh.at("calendar").contains("lowest_first") &&
+        fresh.at("calendar").at("lowest_first") == grid.at("lowest_first") &&
+        ref != result.value("address", "")) {
+        action["control"] = ref;
+        return;
+    }
+    result.erase("suggested_click");
+    result.erase("window_axis");
+    if (result.contains("unpriced_edge"))
+        result["calendar"]["comparison"] = "Read the current grid once before reporting missing edge prices.";
+    result["note"] = "Grid moved. The next arrow could not be verified. Read Scroll before any further move.";
 }
 
 // The worker normally suggests scrolling right on a loading grid. If the

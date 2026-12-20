@@ -123,6 +123,9 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
 
 // Offer a single live navigation target only for an interactive, flexible grid comparison.
 bool guideGridComparison(const json& args, json& result, const std::string& request, int previousOpens);
+/// Suggest one verified pan toward a requested fixed-stay window. Never selects dates.
+bool guideTripWindow(const json& args, json& result, const std::string& request, bool continuing);
+void attachWindowArrow(json& result, const json& fresh);
 
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);

@@ -874,6 +874,11 @@ TEST(ComputerUseAgentTest, FlexibleDatesPreserveExactStayLengths) {
     EXPECT_EQ(requestedStayNights("Cheapest five-night trip to Vegas around those dates? How many five-night options?"), 5);
     EXPECT_EQ(requestedStayNights("Around the same dates, check 5 nights."), 5);
     EXPECT_EQ(requestedStayNights("What about my travel dates for a four-night trip?"), 4);
+    EXPECT_EQ(requestedStayNights("What about five-night trips leaving February 9 through 13?"), 5);
+    EXPECT_EQ(requestedStayNights("How about 3 nights?"), 3);
+    EXPECT_EQ(requestedStayNights("What about staying about five nights?"), 0);
+    EXPECT_EQ(requestedStayNights("How about four or five nights?"), 0);
+    EXPECT_EQ(requestedStayNights("I'm thinking about five nights"), 0);
     EXPECT_EQ(comparedStayNights("Compare four or five nights around these dates."), (std::vector<int>{4, 5}));
     EXPECT_EQ(requestedStayNights("Around those dates, stay around five nights."), 0);
     EXPECT_EQ(requestedStayNights("Around my dates, not five nights."), 0);
@@ -1153,6 +1158,111 @@ TEST(ComputerUseAgentTest, LoadingGridAvoidsPushingFirstRequestedDepartureOffScr
     filterDesktopObservation(args, page, false, false, ask);
     EXPECT_EQ(page.at("calendar").at("offscreen_departure"), "feb 6");
     EXPECT_FALSE(page.at("calendar").contains("unpriced_requested_departures"));
+}
+
+TEST(ComputerUseAgentTest, TripWindowUsesBothWeeksAndStopsWhenAllRequestedStaysArePriced) {
+    const std::string ask = "Show me all five prices for five-night trips leaving February 4 through 8, "
+                            "2027, Seattle to Vegas. Use the Google Flights grid. Don't book anything.";
+    const json args = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Scroll"}};
+    const auto week = [](int first) {
+        json days = json::array();
+        for (int i = first; i < first + 7; ++i) days.push_back("Feb " + std::to_string(i));
+        return days;
+    };
+    const json row = {{"address", "Scroll up [deadbeef0001]"}, {"actions", {"click"}}};
+    const json grid = {{"departures", week(3)}, {"returns", week(9)}, {"nights", 5},
+                       {"unpriced_returns", {"Feb 9"}}, {"visible_pairs", 4},
+                       {"lowest_first", {"$111, Feb 6 to Feb 11", "$112, Feb 7 to Feb 12",
+                                         "$138, Feb 8 to Feb 13", "$141, Feb 5 to Feb 10"}}};
+    const json observation = {{"app", "app:managedchrome"}, {"calendar", grid}, {"results", {row}}};
+    auto page = observation;
+    filterDesktopObservation(args, page, false, false, ask);
+    ASSERT_TRUE(guideTripWindow(args, page, ask, false)) << page;
+    EXPECT_EQ(page.at("window_axis"), "return");
+    EXPECT_EQ(page.at("unpriced_edge"), true);
+    EXPECT_EQ(page.at("suggested_click").at("control"), row.at("address"));
+    EXPECT_EQ(page.at("calendar").at("lowest_first"), grid.at("lowest_first"));
+    EXPECT_FALSE(page.contains("results"));
+    for (const std::string mode : {"complete", "denied", "duplicate", "middle", "wrong week", "other app",
+                                   "read only", "explicit", "error", "month"}) {
+        auto edited = observation;
+        std::string request = ask;
+        if (mode == "complete") {
+            edited["calendar"]["lowest_first"].push_back("$157, Feb 4 to Feb 9");
+            edited["calendar"]["visible_pairs"] = 5;
+        }
+        if (mode == "denied") edited["not_granted"] = true;
+        if (mode == "duplicate") edited["results"].push_back(row);
+        if (mode == "middle") edited["calendar"]["unpriced_returns"] = {"Feb 12"};
+        if (mode == "wrong week") edited["calendar"]["returns"][2] = "Feb 15";
+        if (mode == "other app") edited["app"] = "app:chrome";
+        if (mode == "read only") request += " Don't click.";
+        if (mode == "explicit") request += " Scroll left once.";
+        if (mode == "error") edited["observation_error"] = "stale";
+        if (mode == "month") request = "Five-night trips leaving February 25 through 28 in this grid";
+        filterDesktopObservation(args, edited, false, false, request);
+        const auto before = edited;
+        EXPECT_FALSE(guideTripWindow(args, edited, request, false)) << mode;
+        EXPECT_EQ(before, edited) << mode;
+    }
+    const std::string arrow = "Scroll left [123456789abc]";
+    const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", arrow}};
+    page = {{"address", arrow}, {"confirmed", true}, {"calendar", grid}};
+    page["calendar"]["returns"] = week(11);
+    filterDesktopObservation(click, page, false, false, ask);
+    ASSERT_TRUE(guideTripWindow(click, page, ask, true));
+    EXPECT_FALSE(page.contains("unpriced_edge"));
+    EXPECT_EQ(page.at("suggested_click").at("control"), "Scroll up");
+    const json fresh = {{"app", "app:managedchrome"}, {"results", {row}}, {"calendar", page.at("calendar")}};
+    for (const std::string mode : {"denied", "repaint", "changed", "ambiguous", "stale"}) {
+        auto observed = fresh, result = page;
+        if (mode == "denied") observed["not_granted"] = true;
+        if (mode == "repaint") observed["calendar"]["lowest_first"] = json::array();
+        if (mode == "changed") observed["calendar"]["returns"] = week(10);
+        if (mode == "ambiguous") observed["results"].push_back(row);
+        if (mode == "stale") result["address"] = row.at("address");
+        attachWindowArrow(result, observed);
+        EXPECT_FALSE(result.contains("suggested_click")) << mode;
+        EXPECT_FALSE(result.contains("window_axis")) << mode;
+        EXPECT_TRUE(result.at("confirmed"));
+    }
+    attachWindowArrow(page, fresh);
+    EXPECT_EQ(page.at("suggested_click").at("control"), row.at("address"));
+
+    const std::string later = "What about five-night trips leaving February 9 through 13? "
+                              "Compare all five prices in the Google Flights grid. Don't book anything.";
+    page = observation;
+    page["calendar"]["departures"] = week(6);
+    page["calendar"]["returns"] = week(10);
+    page["calendar"]["lowest_first"] = {"$157, Feb 9 to Feb 14", "$168, Feb 11 to Feb 16",
+                                        "$209, Feb 10 to Feb 15"};
+    page["calendar"]["visible_pairs"] = 3;
+    page["calendar"].erase("unpriced_returns");
+    page["results"][0]["address"] = "Scroll right [112233445566]";
+    filterDesktopObservation(args, page, false, false, later);
+    ASSERT_TRUE(guideTripWindow(args, page, later, false));
+    EXPECT_EQ(page.at("suggested_click").at("control"), "Scroll right [112233445566]");
+}
+
+TEST(ComputerUseAgentTest, TripWindowApproachesEarlierDatesWithoutReversingAnInitialBlankGridProbe) {
+    const std::string ask = "Use the Google Flights grid for five-night trips leaving February 4 through 8.";
+    const std::string arrow = "Scroll left [123456789abc]";
+    const json args = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", arrow}};
+    json empty = {{"address", arrow}, {"confirmed", true}, {"calendar_status", "loading"},
+                  {"visible_date_ranges", {{"departures", "Feb 7 to Feb 13"}, {"returns", "Feb 11 to Feb 17"}}}};
+    EXPECT_FALSE(guideTripWindow(args, empty, ask, false));
+    auto page = empty;
+    ASSERT_TRUE(guideTripWindow(args, page, ask, true));
+    EXPECT_EQ(page.at("suggested_click").at("control"), "Scroll left");
+    empty["visible_date_ranges"]["departures"] = "Feb 3 to Feb 9";
+    page = empty;
+    ASSERT_TRUE(guideTripWindow(args, page, ask, true));
+    EXPECT_EQ(page.at("suggested_click").at("control"), "Scroll up");
+    empty["visible_date_ranges"]["returns"] = "Feb 8 to Feb 14";
+    EXPECT_FALSE(guideTripWindow(args, empty, ask, true));
+    empty["visible_date_ranges"]["returns"] = "Feb 10 to Feb 16";
+    empty["address"] = "Scroll right [123456789abc]";
+    EXPECT_FALSE(guideTripWindow(args, empty, ask, true));
 }
 
 TEST(ComputerUseAgentTest, ReadOnlyGridKeepsWindowStayAndWholeGridCountsDistinct) {

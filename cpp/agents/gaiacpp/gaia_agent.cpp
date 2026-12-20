@@ -1090,9 +1090,19 @@ void GaiaAgent::registerTools() {
                 params.erase("_check_cheapest");
                 const bool managed = args.value("app", "") == "app:managedchrome";
                 params.erase("_grid_pan");
-                if (managed && !gridOnly && !lookupOnly && !options_.scheduledDesktop &&
-                    args.at("operation") == "click" && panGridKeepingDates(turnRequest()))
-                    params["_grid_pan"] = true;
+                const bool navigate = managed && !gridOnly && !lookupOnly && !options_.scheduledDesktop;
+                bool continuingWindow = false;
+                if (navigate && args.at("operation") == "click") {
+                    if (!turnToolCalls().empty() && args.value("control", "").rfind("Scroll ", 0) == 0) {
+                        const auto& prior = turnToolCalls().back();
+                        if (prior.succeeded && prior.name == "pc_app") {
+                            const auto page = json::parse(prior.output, nullptr, false);
+                            continuingWindow = page.contains("window_axis") && page.contains("suggested_click") &&
+                                page.at("suggested_click").value("control", "") == args.at("control");
+                        }
+                    }
+                    if (continuingWindow || panGridKeepingDates(turnRequest())) params["_grid_pan"] = true;
+                }
                 const bool flightOpen = args.at("operation") == "open" &&
                     detail::lowerAscii(args.value("query", "")) == "google flights";
                 // A comparison also needs the verified grid button. Attach the
@@ -1175,7 +1185,27 @@ void GaiaAgent::registerTools() {
                     result.erase("results");
                     result["note"] = "Grid closed. Report the visible listing and tab status now. A pending label has no verified price.";
                 }
-                const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
+                const bool filtered = (navigate && continuingWindow && !result.contains("calendar") &&
+                                       guideTripWindow(params, result, turnRequest(), true)) ||
+                    filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest()) ||
+                    (navigate && guideTripWindow(params, result, turnRequest(), continuingWindow));
+                if (filtered && navigate && result.contains("window_axis") && result.contains("calendar") &&
+                    args.at("operation") == "click" && !isCancelled() &&
+                    result.at("suggested_click").at("control").get_ref<const std::string&>().find('[') == std::string::npos) {
+                    const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                                       {"query", "Scroll"}, {"_turn", params.at("_turn")},
+                                       {"_stay_nights", result.at("calendar").at("nights")}};
+                    try {
+                        const auto fresh = pipe->sendRequest("app.dispatch", read).at("result");
+                        attachWindowArrow(result, fresh);
+                    } catch (const std::exception& e) {
+                        // The first click already succeeded. A failed read is not
+                        // an unknown click outcome and must never trigger a replay.
+                        pipe.reset();
+                        attachWindowArrow(result, json::object());
+                        result["observation_error"] = e.what();
+                    }
+                }
                 if (!filtered && managed && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
                     args.at("operation") == "click") {
                     const int opens = static_cast<int>(std::count_if(turnToolCalls().begin(), turnToolCalls().end(),
@@ -8239,6 +8269,17 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
                "expression. Previous turns cannot confirm what is on the display now.";
     if (desktopLookup_ && !turnToolCalls().empty() && turnToolCalls().back().name == "pc_app" &&
         turnToolCalls().back().args.value("app", "") == "app:managedchrome") {
+        // The normal answer review runs at most once. Check a blank edge
+        // before giving a partial answer, never after a refusal or failed click.
+        const auto& last = turnToolCalls().back();
+        if (last.succeeded && !options_.scheduledDesktop && !isCancelled()) {
+            const auto page = json::parse(last.output, nullptr, false);
+            if (page.is_object() && page.value("unpriced_edge", false) && !page.contains("observation_error") &&
+                !page.contains("error") && !page.contains("not_granted"))
+                return "A requested date is on an unpriced edge. Read pc_app controls in app:managedchrome "
+                       "with query Scroll once. If still offered, use the fresh suggested_click once. "
+                       "Keep the selected dates unchanged and report only verified prices.";
+        }
         if (const auto note = fareComparisonReview(answer); !note.empty()) return note;
         static const std::regex comparison(R"(\b(compare|versus|vs|both|cheaper|difference|save|more|less|than|or)\b)");
         const auto request = detail::lowerAscii(turnRequest());
