@@ -75,7 +75,10 @@ json exchangeWithGuard(const json& request, int timeoutMs) {
     close(channel.fd[1]);
     channel.fd[1] = -1;
     const int fd = channel.fd[0];
-    const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs) + std::chrono::seconds(20);
+    // The daemon allows five seconds for /version, including a cold guard
+    // probe. Keep the longer cleanup allowance for actual commands only.
+    const bool probe = request.value("probe", false);
+    const auto end = Clock::now() + std::chrono::milliseconds(timeoutMs) + std::chrono::seconds(probe ? 3 : 20);
     std::string response;
     size_t sent = 0;
     bool stopped = false;
@@ -83,7 +86,10 @@ json exchangeWithGuard(const json& request, int timeoutMs) {
         if (!stopped && (Clock::now() >= end || CommandCancelScope::requested())) {
             // A probe never owns a workspace. A running guard must instead
             // see EOF so it can settle even when its caller cancels.
-            if (request.value("probe", false)) kill(pid, SIGKILL);
+            if (probe) {
+                kill(pid, SIGKILL);
+                throw std::runtime_error("Workspace availability probe timed out or was cancelled");
+            }
             shutdown(fd, SHUT_WR);
             stopped = true;
         }

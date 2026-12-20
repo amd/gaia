@@ -4468,6 +4468,22 @@ TEST_F(GaiacppSidecar, MalformedBodiesAndUnknownRoutesGet4xxAndTheServerKeepsSer
 
 // ---- gaia -p's one-shot flags (contract 2.32's fields, advertised by capability) ----
 
+#ifdef __linux__
+TEST_F(GaiacppSidecar, ASlowWorkspaceProbeStillAnswersVersionAndRequiresApproval) {
+    const auto guard = root_ / "slow-guard";
+    std::ofstream(guard) << "#!/bin/sh\nexec /bin/sleep 15\n";
+    fs::permissions(guard, fs::perms::owner_all);
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_WORKSPACE_PYTHON", guard.string()}}));
+    auto c = client();
+    c.set_read_timeout(5);  // The daemon's deadline for the version handshake.
+    const auto r = c.Get("/version");
+    ASSERT_TRUE(r);
+    ASSERT_EQ(r->status, 200);
+    const auto reason = json::parse(r->body).at("capabilities").at("workspace_commands_ask");
+    EXPECT_TRUE(reason == "blocked" || reason == "not_installed") << reason;
+}
+#endif
+
 TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract232) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<std::string> want = {"time_limit", "disallowed_tools", "allowed_tools", "no_web",
