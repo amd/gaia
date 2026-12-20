@@ -17,7 +17,8 @@ with the server that will actually load the model:
 A model fits when ``size * MEMORY_OVERHEAD_FACTOR + MEMORY_OVERHEAD_GB`` plus
 its KV cache fits the memory pool, and its download fits the disk. The KV cache
 grows linearly with the context window, so it is charged at the window the model
-loads with (``ModelRequirement.kv_bytes_per_token``). :func:`largest_context`
+loads with, in the cache type GAIA loads it with
+(``ModelRequirement.loaded_kv_bytes_per_token``). :func:`largest_context`
 turns the rule around: given the memory left after the weights, how large a
 window the KV cache can take.
 
@@ -206,6 +207,50 @@ def runtime_extra_gb(recipe: Optional[str], size_gb: float) -> float:
     download size alone undercounts it.
     """
     return size_gb * LOOM_RUNTIME_FRACTION if recipe == "loom" else 0.0
+
+
+#: Bytes one cached value takes in each llama.cpp ``--cache-type-k/-v`` type.
+#: Block types store 32 values with a 2-byte f16 scale (and a min for ``_1``).
+KV_CACHE_TYPE_BYTES = {
+    "f32": 4.0,
+    "f16": 2.0,
+    "bf16": 2.0,
+    "q8_0": 34 / 32,
+    "q5_1": 24 / 32,
+    "q5_0": 22 / 32,
+    "q4_1": 20 / 32,
+    "q4_0": 18 / 32,
+    "iq4_nl": 18 / 32,
+}
+_KV_TYPE_FLAGS = {
+    "--cache-type-k": "k",
+    "-ctk": "k",
+    "--cache-type-v": "v",
+    "-ctv": "v",
+}
+
+
+def kv_cache_type_factor(llamacpp_args: str) -> float:
+    """Size of the KV cache *llamacpp_args* load, as a share of llama.cpp's f16 default.
+
+    Raises:
+        ValueError: If the args name a cache type this table doesn't know.
+    """
+    types = {"k": "f16", "v": "f16"}
+    flags = llamacpp_args.split()
+    for flag, value in zip(flags, flags[1:]):
+        side = _KV_TYPE_FLAGS.get(flag)
+        if side is None:
+            continue
+        if value not in KV_CACHE_TYPE_BYTES:
+            raise ValueError(
+                f"Unknown llama.cpp KV cache type {value!r} in '{llamacpp_args}'; "
+                f"add its size to KV_CACHE_TYPE_BYTES in {__name__}."
+            )
+        types[side] = value
+    return (KV_CACHE_TYPE_BYTES[types["k"]] + KV_CACHE_TYPE_BYTES[types["v"]]) / (
+        2 * KV_CACHE_TYPE_BYTES["f16"]
+    )
 
 
 def kv_cache_gb(kv_bytes_per_token: int, ctx_size: int) -> float:

@@ -8,6 +8,13 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
 
+### Fixed
+
+- **Model memory figures match the 8-bit context cache GAIA loads with.** They
+  assumed a 16-bit cache, about twice the real size. Qwen4 now needs ~41 GB at
+  its 64K floor instead of ~42 GB, and ~57 GB at its 1M window on a 128 GB
+  Strix Halo instead of ~72 GB.
+
 ## [0.3.14]
 
 Requires the `gaia` Python CLI 0.28.1+ on `PATH`, released with GAIA 0.28.1.

@@ -3983,7 +3983,7 @@ class TestHardwareChatModel(unittest.TestCase):
         cfg.save()
         client = self._client(STRIX_HALO_64)
         client.list_models.return_value = {"data": []}
-        with self.assertRaisesRegex(ModelFitError, r"needs ~90 GB of memory") as ctx:
+        with self.assertRaisesRegex(ModelFitError, r"needs ~89 GB of memory") as ctx:
             resolve_init_chat_model(client, reset_corrupt=True, enforce_fit=True)
         self.assertIn("gaia config set default_model", str(ctx.exception))
         client.ensure_model_downloaded.assert_not_called()

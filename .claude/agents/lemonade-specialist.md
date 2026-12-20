@@ -45,10 +45,10 @@ The default chat model follows the hardware. `DEFAULT_MODEL_LADDER`, largest fir
 | Constant | Model | Where `gaia init` picks it |
 |----------|-------|----------------------------|
 | `LOOM_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-Loom` | Never: experimental (`EXPERIMENTAL_CHAT_MODELS`), offered tagged where Lemonade runs Loom and ~49 GB fits (128 GB Strix Halo); needs Lemonade 2026.50.10+ |
-| `LARGE_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-GGUF` | A GPU that holds ~42 GB (64 GB+ Strix Halo, 48 GB GPU); needs Lemonade 2026.50.3+ |
-| `DEFAULT_MODEL_NAME` | `Gemma-4-E4B-it-GGUF` (~8.5 GB) | 24 GB+ PCs and 10 GB+ GPUs |
-| `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | An 8 GB GPU |
-| `TINY_DEFAULT_MODEL_NAME` | `Qwen3.5-2B-GGUF` | The floor, on PCs with 16 GB of RAM or less |
+| `LARGE_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-GGUF` | A GPU that holds ~41 GB (64 GB+ Strix Halo, 48 GB GPU); needs Lemonade 2026.50.3+ |
+| `DEFAULT_MODEL_NAME` | `Gemma-4-E4B-it-GGUF` (~8 GB) | 24 GB+ PCs and 8 GB+ GPUs |
+| `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | A 16 GB PC or a 6 GB GPU |
+| `TINY_DEFAULT_MODEL_NAME` | `Qwen3.5-2B-GGUF` | The floor, on PCs with less than 16 GB of RAM |
 | `NPU_DEFAULT_MODEL_NAME` | `gemma4-it-e4b-FLM` | `gaia init --profile npu` on a Ryzen AI NPU |
 
 `gaia init` records the pick as `default_model` in `~/.gaia/config.json`. Agents that omit `model_id` call `resolve_default_chat_model()` (`default_model`, else Gemma), so every agent shares one model id and switching agents never evicts and cold-reloads the resident model. Don't hardcode model IDs in new agents. `Gemma-4-E4B-it-GGUF` is also the default vision model; `Qwen3-VL-4B-Instruct-GGUF` is supported. `Qwen3.5-35B-A3B-GGUF` stays in `MODELS` only so old pinned sessions load.

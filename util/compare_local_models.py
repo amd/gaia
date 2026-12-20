@@ -344,7 +344,7 @@ def compare(models, ctx: int, suite: Optional[str], judge: bool, out: Path):
             print(f"\n== {model}: skipped, {result.fit_reason}")
             continue
         # Charged at --ctx, the window this run loads the model with.
-        kv = kv_cache_gb(mr.kv_bytes_per_token, ctx) if mr else 0.0
+        kv = kv_cache_gb(mr.loaded_kv_bytes_per_token, ctx) if mr else 0.0
         verdict = check_fit(size, capacity, kv)
         result.fits, result.fit_reason = verdict.fits, verdict.reason
         if not verdict.fits:

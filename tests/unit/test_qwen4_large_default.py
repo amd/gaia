@@ -197,7 +197,7 @@ class TestRegistration:
         entry = next(m for m in doc["models"] if m["id"] == QWEN36.model_id)
         assert entry["note"].startswith("optional:")
         assert entry["size_gb"] == QWEN36.size_gb
-        assert entry["kv_bytes_per_token"] == QWEN36.kv_bytes_per_token
+        assert entry["kv_bytes_per_token"] == QWEN36.loaded_kv_bytes_per_token
 
 
 class TestKvCache:
@@ -220,10 +220,10 @@ class TestKvCache:
             gb, abs=0.01
         )
 
-    def test_needs_about_42gb_at_its_64k_floor(self):
-        kv = model_fit.kv_cache_gb(QWEN4.kv_bytes_per_token, QWEN4.min_ctx_size)
+    def test_needs_about_41gb_at_its_64k_floor(self):
+        kv = model_fit.kv_cache_gb(QWEN4.loaded_kv_bytes_per_token, QWEN4.min_ctx_size)
         need = model_fit.required_memory_gb(QWEN4.size_gb, kv)
-        assert need == pytest.approx(41.6, abs=0.05)
+        assert need == pytest.approx(41.0, abs=0.05)
 
 
 class TestWindow:
@@ -236,14 +236,14 @@ class TestWindow:
     @pytest.mark.parametrize(
         "info, window",
         [
-            # 96 GB for models holds the full 1M window (26.8 GB of cache).
+            # 96 GB for models holds the full 1M window (16.8 GB of q8_0 cache).
             (_strix_halo_linux(128, 96, 15.8), 1048576),
             (_strix_halo_windows(128, 96), 1048576),
-            # 48 GB of GPU memory plus shared RAM: 896K of cache.
-            (_strix_halo_windows(96, 48), 917504),
-            # 48 GB left once 16 GB is kept for apps: room for 72K of cache.
-            (_strix_halo_linux(64, 48, 7.9), 73728),
-            (_strix_halo_windows(64, 32), 73728),
+            # 48 GB of GPU memory plus shared RAM holds the full 1M too.
+            (_strix_halo_windows(96, 48), 1048576),
+            # 48 GB left once 16 GB is kept for apps: room for 112K of cache.
+            (_strix_halo_linux(64, 48, 7.9), 114688),
+            (_strix_halo_windows(64, 32), 114688),
             # A machine that cannot hold it still asks for no less than the floor.
             (_dgpu(32), lc.GPU_CTX_SIZE),
         ],
@@ -294,16 +294,16 @@ class TestDefaultPick:
         ids=["dgpu-32", "halo-64-win-16gb-carve-out"],
     )
     def test_a_gpu_too_small_for_it_gets_gemma(self, info):
-        """~42 GB does not fit 32 GB of VRAM, nor 40 GB once apps get theirs."""
+        """~41 GB does not fit 32 GB of VRAM, nor 40 GB once apps get theirs."""
         model_id, skipped = _recommend(info)
         assert model_id == lc.DEFAULT_MODEL_NAME
-        assert "~42 GB" in skipped[lc.LARGE_DEFAULT_MODEL_NAME]
+        assert "~41 GB" in skipped[lc.LARGE_DEFAULT_MODEL_NAME]
         assert lc.RETIRED_LARGE_DEFAULT_MODEL_NAME not in skipped
 
     def test_just_below_the_line_does_not_fit(self):
         need = model_fit.required_memory_gb(
             QWEN4.size_gb,
-            model_fit.kv_cache_gb(QWEN4.kv_bytes_per_token, QWEN4.min_ctx_size),
+            model_fit.kv_cache_gb(QWEN4.loaded_kv_bytes_per_token, QWEN4.min_ctx_size),
         )
         below = model_fit.MachineCapacity(
             memory_gb=need - 0.01, memory_source="AMD GPU", disk_free_gb=None
@@ -451,7 +451,7 @@ class TestTuiCopy:
     def test_fit_inputs_match(self, entry):
         assert entry["size_gb"] == QWEN4.size_gb
         assert entry["min_ctx_size"] == QWEN4.min_ctx_size
-        assert entry["kv_bytes_per_token"] == QWEN4.kv_bytes_per_token
+        assert entry["kv_bytes_per_token"] == QWEN4.loaded_kv_bytes_per_token
 
     def test_pulled_by_name(self, entry):
         assert not {"register_as", "checkpoint", "recipe", "mmproj"} & set(entry)

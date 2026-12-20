@@ -519,7 +519,7 @@ class TestStrixHaloUnchanged:
         assert model_id == QWEN
 
 
-# 48 GB of the 64 GB unified memory for the GPU: room for Qwen4's ~42 GB.
+# 48 GB of the 64 GB unified memory for the GPU: room for Qwen4's ~41 GB.
 MAC_64 = {
     "devices": {
         "metal": {"available": True, "name": "Apple M4 Max", "vram_gb": 48.0},

@@ -339,25 +339,26 @@ def test_picking_the_smaller_model_saves_it_and_drops_the_large_download(
     assert LARGE_DEFAULT_MODEL_NAME not in _plan_ids(plan)
 
 
-def test_a_16gb_laptop_gets_the_2b_and_keeps_10gb_for_other_apps(running):
+def test_a_16gb_laptop_gets_the_4b_and_keeps_10gb_for_other_apps(running):
     running(LAPTOP_16, ram_gb=16, carve_out=4)
     plan = sp.build_plan()
     by_id = {e["id"]: e for e in plan["catalog"]}
-    # Apps never get the GPU's 4 GB carve-out, which here outweighs the model.
-    held = max(by_id[TINY_DEFAULT_MODEL_NAME]["need_gb"], 4 * GB_PER_GIB)
+    # Apps never get the GPU's 4 GB carve-out; the 4B's ~6.3 GB outweighs it.
+    held = max(by_id[SMALL_DEFAULT_MODEL_NAME]["need_gb"], 4 * GB_PER_GIB)
     left = 16 * GB_PER_GIB - held
     assert plan["left_for_apps_gb"] == round(left, 1)
     assert plan["left_for_apps_gb"] > 10 * GB_PER_GIB
-    assert plan["recommended_model"] == TINY_DEFAULT_MODEL_NAME
-    assert plan["chat_model"]["id"] == TINY_DEFAULT_MODEL_NAME
+    assert plan["recommended_model"] == SMALL_DEFAULT_MODEL_NAME
+    assert plan["chat_model"]["id"] == SMALL_DEFAULT_MODEL_NAME
     # It reads images itself, so the download is the model and the embedder.
-    assert set(_plan_ids(plan)) == {TINY_DEFAULT_MODEL_NAME, DEFAULT_EMBEDDING_MODEL}
-    assert plan["download_gb"] == round(2.01 + 0.3, 1)
+    assert set(_plan_ids(plan)) == {SMALL_DEFAULT_MODEL_NAME, DEFAULT_EMBEDDING_MODEL}
+    assert plan["download_gb"] == round(3.58 + 0.3, 1)
     by_id = {e["id"]: e for e in plan["catalog"]}
-    # Gemma and the 4B would load, but leave other apps too little: tight.
-    for model_id in (DEFAULT_MODEL_NAME, SMALL_DEFAULT_MODEL_NAME):
-        assert by_id[model_id]["fits"] is True and by_id[model_id]["tight"] is True
-    assert by_id[TINY_DEFAULT_MODEL_NAME]["tight"] is False
+    # Gemma would load, but leave other apps too little: tight.
+    assert by_id[DEFAULT_MODEL_NAME]["fits"] is True
+    assert by_id[DEFAULT_MODEL_NAME]["tight"] is True
+    for model_id in (SMALL_DEFAULT_MODEL_NAME, TINY_DEFAULT_MODEL_NAME):
+        assert by_id[model_id]["tight"] is False
 
 
 def test_an_8gb_laptop_is_not_asked_to_confirm_its_own_pick(running):
