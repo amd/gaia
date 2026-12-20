@@ -135,6 +135,10 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
             "import importlib.util, gaiapy, gaia.gaiacpp_client as client; "
             "assert importlib.util.find_spec('gaia_reference') is None; "
             "assert gaiapy.Session is client.Session; "
+            "from gaia.agents.registry import AgentRegistry, flagship_factory; "
+            "assert gaiapy.build_gaia().factory is flagship_factory; "
+            "registry = AgentRegistry(); registry.discover_installed_agents(); "
+            "assert isinstance(registry.create_agent('chat'), client.GaiaAgent); "
             f"result = gaiapy.run('wheel journey', model={model!r}, timeout=60); "
             "assert result.answer == 'Installed engine answered.', result.record",
         )

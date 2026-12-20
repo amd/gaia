@@ -258,6 +258,23 @@ def class_factory(agent_class: type) -> Callable[..., Any]:
     return factory
 
 
+def flagship_factory(**kwargs):
+    """Build a :class:`GaiaAgent`, honouring the registry's ``model_tier`` kwarg."""
+    tier = kwargs.pop("model_tier", None)
+    if tier:
+        preset = _select_tier_model(build_model_tiers("Full"), tier)
+        if preset:
+            kwargs.setdefault("model_id", preset)
+
+    from gaia.gaiacpp_client import GaiaAgent
+
+    # Native MCP activation and learned skills are scoped to this identity.
+    identity = kwargs.pop("namespaced_agent_id", "installed:gaia")
+    if identity != "installed:gaia":
+        raise ValueError(f"gaiacpp cannot assume another agent identity: {identity!r}")
+    return GaiaAgent(**kwargs)
+
+
 def _wrap_factory_with_namespaced_id(
     factory: Callable[..., Any], namespaced_id: str
 ) -> Callable[..., Any]:
@@ -904,14 +921,22 @@ class AgentRegistry:
                 "an Agent subclass"
             )
         namespaced_id = f"installed:{registration.id}"
+        # Upgrading core can leave an older Hub wheel on sys.path. Keep its
+        # metadata, but never run its Python loop for the installed flagship.
+        factory = registration.factory
+        if registration.id == "gaia":
+            if factory is not flagship_factory:
+                logger.warning(
+                    "registry: using gaiacpp for installed:gaia. Upgrade "
+                    "gaia-agent-gaia for matching Python imports and launchers."
+                )
+            factory = flagship_factory
         registration = dataclasses.replace(
             registration,
             namespaced_agent_id=namespaced_id,
             source="installed",
             version=registration.version or _distribution_version(entry_point),
-            factory=_wrap_factory_with_namespaced_id(
-                registration.factory, namespaced_id
-            ),
+            factory=_wrap_factory_with_namespaced_id(factory, namespaced_id),
         )
         return registration
 

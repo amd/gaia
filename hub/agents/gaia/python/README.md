@@ -2,7 +2,9 @@
 
 Install GAIA and run `gaia agent-program download` to install the native agent.
 For a local build set `GAIA_GAIACPP_PATH` to the executable. Use a matching
-`amd-gaia` core with `gaia.gaiacpp_client`.
+`amd-gaia` core with `gaia.gaiacpp_client`. Upgrade `gaia-agent-gaia` as well
+as the core. An older wheel still supplies its own imports and console scripts,
+even when the upgraded core registry runs the native agent.
 
 ```python
 from gaiapy import GaiaAgent

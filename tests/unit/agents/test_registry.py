@@ -427,6 +427,44 @@ class TestEntryPointDiscovery:
     def _entry_points(self, entry_point):
         return lambda group: ([entry_point] if group == "gaia.agents" else [])
 
+    def test_core_upgrade_bypasses_old_flagship_factory(self, monkeypatch, caplog):
+        def old_factory(**kwargs):
+            pytest.fail("an old wheel started the Python loop")
+
+        registration = AgentRegistration(
+            id="gaia",
+            name="GAIA",
+            description="Old wheel",
+            source="installed",
+            conversation_starters=["Hello"],
+            factory=old_factory,
+            agent_dir=None,
+            models=[],
+            consumes_mcp_servers=True,
+        )
+        entry = self._entry_point("gaia", lambda: registration)
+        entry.dist = SimpleNamespace(name="gaia-agent-gaia", version="0.3.14")
+        monkeypatch.setattr(
+            registry_module.importlib.metadata,
+            "entry_points",
+            self._entry_points(entry),
+        )
+        registry = AgentRegistry()
+        registry.discover_installed_agents()
+        assert "Upgrade gaia-agent-gaia" in caplog.text
+        reg = registry.get("gaia")
+        assert reg.consumes_mcp_servers and reg.version == "0.3.14"
+        assert reg.conversation_starters == ["Hello"]
+        assert isinstance(reg.factory(), GaiaAgent)
+        agent = registry.create_agent("chat-lite")
+        assert isinstance(agent, GaiaAgent)
+        assert agent.config.model_id == _EXPECTED_PRIMARY
+        assert agent._gaia_namespaced_agent_id == "installed:gaia"
+        with pytest.raises(TypeError, match="unknown_option"):
+            registry.create_agent("gaia", unknown_option=True)
+        with pytest.raises(ValueError, match="identity"):
+            reg.factory(namespaced_agent_id="custom:other")
+
     def test_discovers_agent_registration_entry_point(self, monkeypatch):
         registration = AgentRegistration(
             id="hub-chat",

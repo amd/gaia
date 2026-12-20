@@ -47,30 +47,15 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _factory(**kwargs):
-    """Build a :class:`GaiaAgent`, honouring the registry's ``model_tier`` kwarg."""
-    from gaia.agents.registry import _select_tier_model, build_model_tiers
-
-    tier = kwargs.pop("model_tier", None)
-    if tier:
-        preset = _select_tier_model(build_model_tiers("Full"), tier)
-        if preset:
-            kwargs.setdefault("model_id", preset)
-
-    from gaia.gaiacpp_client import GaiaAgent
-
-    # Native MCP activation and learned skills are scoped to this identity.
-    identity = kwargs.pop("namespaced_agent_id", "installed:gaia")
-    if identity != "installed:gaia":
-        raise ValueError(f"gaiacpp cannot assume another agent identity: {identity!r}")
-    return GaiaAgent(**kwargs)
-
-
 def build_gaia():
     """Return the :class:`AgentRegistration` for the flagship ``gaia`` agent."""
     from gaiapy.connectors import MAILBOX_REQUIREMENTS
 
-    from gaia.agents.registry import AgentRegistration, build_model_tiers
+    from gaia.agents.registry import (
+        AgentRegistration,
+        build_model_tiers,
+        flagship_factory,
+    )
 
     tiers = build_model_tiers("Full")
     return AgentRegistration(
@@ -87,7 +72,7 @@ def build_gaia():
             "Research this topic and write me a brief",
             "What did we talk about last time?",
         ],
-        factory=_factory,
+        factory=flagship_factory,
         agent_dir=None,
         models=[],
         required_connections=list(MAILBOX_REQUIREMENTS),
