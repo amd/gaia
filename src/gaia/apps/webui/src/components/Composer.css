@@ -154,6 +154,9 @@
 @container composer-row (max-width: 480px) {
     .composer-row .run-mode-chip-wrap,
     .composer-row .run-mode-chip-wrap > .composer-chip { flex-shrink: 1; min-width: 0; }
+
+    /* Keep the localized run mode readable beside the microphone button. */
+    .run-mode-chip-wrap .composer-chip-label:dir(rtl) .i18n-gloss.i18n-gloss { display: none; }
 }
 
 /* In a narrow row the run mode's customize button gives way: its menu still ends in Customize. */
