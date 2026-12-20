@@ -106,16 +106,17 @@ size_t labelColon(const std::string& s, size_t i) {
     return std::string::npos;
 }
 
-enum class Label { Own, Header, Speaker };
+enum class Label { Own, BeforeAfter, Header, Speaker };
 
-// What a label marks: the user's own words ("Correction: … Reason: …"), an email header, or
-// someone speaking.
+// What a label marks: the user's own words ("Correction: … Reason: …"), one side of a
+// Before/After pair, an email header, or someone speaking.
 Label labelKind(const std::string& label) {
-    static const std::set<std::string> own = {"correction", "reason", "why",    "note", "ps",  "instead",
-                                              "rule",       "before", "after", "old",  "new", "fix"};
+    static const std::set<std::string> own = {"correction", "reason", "why", "note", "ps", "instead", "rule"};
     static const std::set<std::string> headers = {"from", "to", "cc", "bcc", "subject", "date", "sent"};
     const std::string name = detail::lowerAscii(label);
-    return own.count(name) ? Label::Own : headers.count(name) ? Label::Header : Label::Speaker;
+    if (own.count(name)) return Label::Own;
+    if (name == "before" || name == "after") return Label::BeforeAfter;
+    return headers.count(name) ? Label::Header : Label::Speaker;
 }
 
 // Where the block that starts at `from` ends: at the next blank line, or at the end.
@@ -171,12 +172,17 @@ std::string ownWords(std::string s) {
         const bool colon = c == ':' && i + 1 < s.size() && std::isspace(static_cast<unsigned char>(s[i + 1]));
         start = colon || sentenceBreak(s, i);
     }
-    // The user's own labels count as theirs only when nobody else's label is there.
-    const bool others = std::any_of(labels.begin(), labels.end(), [](const auto& l) { return l.second != Label::Own; });
+    // The user's own labels count as theirs only when nobody else's label is there; Before and
+    // After only when they are the message's only labels.
+    auto is = [&](Label kind) {
+        return std::any_of(labels.begin(), labels.end(), [&](const auto& l) { return l.second == kind; });
+    };
+    const bool onlyBeforeAfter =
+        std::all_of(labels.begin(), labels.end(), [](const auto& l) { return l.second == Label::BeforeAfter; });
+    const bool others = is(Label::Header) || is(Label::Speaker) || (is(Label::BeforeAfter) && !onlyBeforeAfter);
     if (others && labels.size() >= 2) {
         // An email's body follows its headers past a blank line, and runs to the end.
-        const size_t end =
-            labels.back().second == Label::Header ? s.size() : blockEnd(s, labels.back().first);
+        const size_t end = is(Label::Header) ? s.size() : blockEnd(s, labels.back().first);
         const size_t from = labels.front().first;
         s.replace(from, end - from, end - from, ' ');
     }
