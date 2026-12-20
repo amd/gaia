@@ -79,10 +79,18 @@ security review first; report a vulnerability privately to the maintainer, never
 - **Stale "Request changes":** a clean push often gets no fresh verdict. Confirm each requested
   item yourself, then add `review-override` (the verdict status otherwise stays red). If one
   is still open, leave one precise comment naming it and move on.
-- **Unrelated failing tests don't block:** a failure that reproduces on bare `origin/main`, a
-  known flake, an infra/installer/hardware lane, or a network or rate-limit error on a non-test
-  job. Read the log to decide. Never merge past a failure in the PR's own area, or past a test
-  job that never ran.
+- **Bias to velocity: a failing test doesn't hold a reviewed PR.** Completing PRs beats waiting
+  for a perfect run; a fix can follow.
+  - **Unrelated reds never block.** That covers a failure that reproduces on bare
+    `origin/main`, a known flake, an infra/installer/hardware lane, or a network or
+    rate-limit error. Read the log to decide, merge, and make sure an issue or fix PR names
+    the failure.
+  - **A red in the PR's own area:** fix it on the PR if the fix is small. Otherwise merge and
+    open the follow-up fix PR right away.
+  - **The exceptions:** a failure that would break `main` for everyone (build, lint, a release
+    gate) or risks security or user data, and a test job that never ran. Fix the first two
+    first. Re-run the third.
+  - **Pending checks don't hold a reviewed PR:** the merge queue re-runs CI before it lands.
 - **"Known flake" means recorded, not remembered:** the test is `flaky` in a recent nightly
   `flaky-report` (`flaky_rerun.yml`) or carries a `quarantine(issue=N)` marker. A new flake
   gets an issue before it is waved through; see "Flaky tests" in `docs/reference/dev.mdx`.
@@ -124,7 +132,8 @@ once **all** of these hold:
 - the bot's latest verdict approves, or every requested item is confirmed fixed and
   `review-override` is added; every 🟡 (including `Follow-up:` items) is fixed or filed and no
   human thread is open;
-- no check still running, and every red is unrelated (per the merge bar).
+- every red is handled as the merge bar's "Bias to velocity" rule says. Checks still running
+  don't hold it, since the merge queue re-runs them.
 
 Not low-risk, so not this lane: security or permission gating, install/setup, credentials,
 model-behaviour changes, and outside contributors' PRs before their security review. A bot

@@ -28,7 +28,10 @@ holds. Both skills use that one bar:
 - every human comment and inline thread is addressed
 - CI on the *current* head commit is green, or every red is proven unrelated by its log (it
   fails the same way on bare `origin/main`, is a known flake, or is an infra lane). A test
-  job that never ran is re-run, never skipped.
+  job that never ran is re-run, never skipped. **Bias to velocity:** a failing test,
+  especially one unrelated to the change, doesn't hold a reviewed PR. Merge it and follow up
+  with a fix. The exceptions (a break that hits all of `main`, a security or data risk) are in
+  the "Bias to velocity" rule in pr-backlog-triage.
 - no merge conflicts
 
 Two rules still apply: an LLM-behaviour change follows item 7 of the per-PR loop, and an
