@@ -506,6 +506,7 @@ class TriageResult:
             ),
             "lines": b["lines"],
             "excess_over_median": b["excess"],
+            "severity": SEVERITY_NAMES[b["sev"]],
             "hosts": len(b["hosts"]),
             "host_sample": b["hosts"][: (50 if full else OUT_HOSTS)],
             "first_line": self.loc(b["start_loc"]),
@@ -796,14 +797,10 @@ class TriageResult:
     def next_step(self, output: Optional[Dict[str, Any]] = None) -> Optional[str]:
         """What the caller should do next, given the file this call wrote (if any).
 
-        The entity list comes first when a file was written or the list is
-        implausible: that is the part a caller otherwise redoes by hand.
+        Any entity list comes first: that is the part a caller otherwise
+        rebuilds by hand.
         """
-        context, entity = self._context_step(), self._entity_step(output)
-        entity_first = bool(
-            entity and (self.entities["implausible"] or (output or {}).get("written"))
-        )
-        parts = [entity, context] if entity_first else [context, entity]
+        parts = [self._entity_step(output), self._context_step()]
         return " ".join(p for p in parts if p) or None
 
     def _entities_view(self) -> Dict[str, Any]:
@@ -831,6 +828,12 @@ class TriageResult:
             view["filters"] = ent["filters"]
         if ent["narrowed"]:
             view["narrowed"] = ent["narrowed"]
+        if flagged and not ent["implausible"]:
+            view["use"] = (
+                "This is the anomalous-entity list: deliver it, or filter it. Do not "
+                "rebuild it with your own script; a grep over a burst lists every id "
+                "it names, most of them healthy."
+            )
         if len(flagged) <= OUT_ENTITY_LIST:
             view["list"] = flagged
         else:
@@ -851,7 +854,7 @@ class TriageResult:
         if self.bursts:
             b = self.bursts[0]
             parts.append(
-                f"{len(self.bursts)} burst(s), largest {self.ts(b['start'])} to {self.ts(b['end'])} "
+                f"{len(self.bursts)} burst(s), worst {self.ts(b['start'])} to {self.ts(b['end'])} "
                 f"({b['lines']} lines, {len(b['hosts'])} host(s))"
             )
         else:

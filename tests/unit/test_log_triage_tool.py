@@ -273,6 +273,102 @@ def test_hdfs_lines_are_timestamped_and_the_pid_is_not_a_level(tmp_path):
     assert out["levels"] == {"INFO": 4, "WARN": 1}
 
 
+def test_hdfs_negative_block_ids_are_entities_of_the_same_kind():
+    found = engine.parsing.auto_entities(
+        "Receiving block blk_-1608999687919862906 and blk_38865049064139660"
+    )
+    assert found == [
+        ("blk_-1608999687919862906", "blk_N"),
+        ("blk_38865049064139660", "blk_N"),
+    ]
+    assert engine.parsing.kind_regex("blk_N") == r"(blk_-?\d+)"
+
+
+def _bgl(t: float, node: str, comp: str, level: str, msg: str, label: str = "-"):
+    dt = datetime.fromtimestamp(t, tz=timezone.utc)
+    return (
+        f"{label} {int(t)} {dt:%Y.%m.%d} {node} {dt:%Y-%m-%d-%H.%M.%S.%f} {node} "
+        f"RAS {comp} {level} {msg}"
+    )
+
+
+def test_bluegene_ras_lines_take_level_and_node_from_their_columns(tmp_path):
+    t = T0 + 0.25
+    lines = [
+        _bgl(
+            t + i,
+            f"R02-M1-N{i:X}-C:J12-U11",
+            "KERNEL",
+            "INFO",
+            "instruction cache parity error corrected",
+        )
+        for i in range(12)
+    ] + [_bgl(t + 20, "NULL", "MMCS", "ERROR", "idoproxydb hit ASSERT condition")]
+    res, f = _formats(tmp_path, "bgl.log", lines)
+    assert f.format == "bgl" and f.no_timestamp == 0
+    out = res.compact()
+    # "error corrected" is INFO by its level column, not ERROR by keyword.
+    assert out["levels"] == {"INFO": 12, "ERROR": 1}
+    assert out["coverage"]["first"] == "2025-03-04 00:00:00.250Z"
+    # One template across nodes; the node is the host, a missing node is not.
+    by_key = {t.key: t for t in res.an.tpls.values()}
+    parity = by_key["KERNEL: instruction cache parity error corrected"]
+    assert parity.count == 12 and len(parity.hosts) == 12
+    assert set(by_key["MMCS: idoproxydb hit ASSERT condition"].hosts) == {"bgl"}
+
+
+def test_a_fatal_across_many_nodes_outranks_a_bigger_flood_of_noise(tmp_path):
+    lines = [
+        (
+            T0 + k * 20,
+            _bgl(
+                T0 + k * 20,
+                f"R0{k % 8}-M0-N{k % 16:X}-C:J02-U01",
+                "KERNEL",
+                "INFO",
+                "instruction cache parity error corrected",
+            ),
+        )
+        for k in range(6 * 180)
+    ]
+    flood = T0 + 2 * 3600
+    lines += [
+        (
+            flood + k * 0.6,
+            _bgl(
+                flood + k * 0.6,
+                "NULL",
+                "MMCS",
+                "ERROR",
+                "idoproxydb hit ASSERT condition: ASSERT expression=0",
+            ),
+        )
+        for k in range(6000)
+    ]
+    fatal = T0 + 4 * 3600
+    lines += [
+        (
+            fatal + k * 0.2,
+            _bgl(
+                fatal + k * 0.2,
+                f"R23-M1-N{k % 16:X}-C:J{2 + k // 16:02d}-U01",
+                "KERNEL",
+                "FATAL",
+                "rts: kernel terminated for reason 1004",
+                label="KERNTERM",
+            ),
+        )
+        for k in range(256)
+    ]
+    lines.sort()
+    res, _ = _formats(tmp_path, "bgl.log", [ln for _, ln in lines])
+    bursts = res.compact()["bursts"]
+    assert len(bursts) == 2
+    assert bursts[0]["severity"] == "FATAL" and bursts[0]["hosts"] > 1
+    assert bursts[0]["lines"] < bursts[1]["lines"] and bursts[1]["severity"] == "ERROR"
+    assert "rts: kernel terminated" in bursts[0]["templates"][0]["template"]
+
+
 def test_syslog_rfc5424_and_rfc3164(tmp_path):
     lines = [
         f"<{8 * 1 + 3}>1 2025-03-04T10:00:0{i}.000Z host-{i} sshd 123 - - Failed password for root"
@@ -1056,9 +1152,13 @@ def test_without_an_output_path_next_step_names_the_way_to_the_file(tmp_path):
     out = _call(paths=[str(tmp_path / "a.log")])
     assert "output" not in out
     step = out["next_step"]
+    # The list instruction leads even when the list is plausible and unwritten.
+    assert step.startswith("30 of ")
     assert "entities.list is the complete list" in step
     assert "output_path='<new file>.csv'" in step
     assert "Do not rebuild the list with your own script" in step
+    assert "read_file" in step, "the context step is still there"
+    assert "Do not rebuild it with your own script" in out["entities"]["use"]
 
 
 def test_the_tool_description_carries_the_list_rules():

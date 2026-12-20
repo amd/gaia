@@ -21,7 +21,8 @@ Read the result in this order.
    escalating, many hosts at once), exact `first` / `last` / `peak_at` with
    `file` and `line`, `hosts` and `host_sample`.
 4. **`bursts`** - windows where errors and anomaly lines rose far above their
-   median: exact `start` / `end`, `lines`, `hosts`, `first_line`, the
+   median, worst first (a FATAL across many hosts outranks a bigger flood of
+   ERROR noise): exact `start` / `end`, `severity`, `lines`, `hosts`, `first_line`, the
    templates found `only_here`, and `vs_quiet_window`: the same-length quiet
    stretch just before, with what `rose` and what `fell_silent` (a heartbeat
    or a host's routine traffic stopping is often the clearest clue).
