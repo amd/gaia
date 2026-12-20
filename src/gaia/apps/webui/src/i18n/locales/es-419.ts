@@ -1187,6 +1187,8 @@ const messages: Messages = {
     'activity.flightCompared': 'Se compararon tarifas de ida y vuelta',
     'activity.desktopPrices': 'Comparando precios del calendario',
     'activity.desktopPermission': 'Esperando tu permiso',
+    'activity.desktopLookingFor': 'Buscando {app}',
+    'activity.desktopLookedFor': 'Se buscó {app}',
     'activity.desktopFind': 'Revisando apps instaladas',
     'activity.desktopScreen': 'Leyendo la pantalla',
     'activity.desktopClickUnconfirmed': 'Clic sin verificar',

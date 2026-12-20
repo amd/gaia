@@ -15,6 +15,15 @@ const reads: ActivityRow[] = Array.from({ length: 7 }, (_, id) => ({
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
+it('names known app searches without claiming a match or echoing arbitrary queries', () => {
+    const lookup = { ...reads[0], detail: 'operation: find, query: Notepad' };
+    expect(desktopProgress([{ ...lookup, active: true }], false)?.label).toBe('Looking for Notepad');
+    expect(transcriptSummary([lookup])).toBe('Looked for Notepad');
+    const other = { ...lookup, detail: JSON.stringify({ operation: 'find', query: 'personal project' }) };
+    expect(desktopProgress([other], false)?.label).toBe('Checking installed apps');
+    expect(transcriptSummary([other])).toBe('Checked apps');
+});
+
 it.each([
     ['pc_wait', 'Condition not met', 'Condition not met'],
     ['pc_batch', 'Condition not met', 'Condition not met'],

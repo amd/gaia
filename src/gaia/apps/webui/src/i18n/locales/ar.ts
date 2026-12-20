@@ -1222,6 +1222,8 @@ const messages: Messages = {
     'activity.flightCompared': 'تمت مقارنة أسعار رحلات الذهاب والإياب',
     'activity.desktopPrices': 'مقارنة الأسعار في التقويم',
     'activity.desktopPermission': 'بانتظار إذنك',
+    'activity.desktopLookingFor': 'جارٍ البحث عن {app}',
+    'activity.desktopLookedFor': 'تم البحث عن {app}',
     'activity.desktopFind': 'فحص التطبيقات المثبتة',
     'activity.desktopScreen': 'قراءة الشاشة',
     'activity.desktopClickUnconfirmed': 'تعذّر التحقق من النقرة',

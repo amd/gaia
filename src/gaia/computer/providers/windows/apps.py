@@ -6,7 +6,7 @@
 The installed list comes from the Start menu's own app list (the shell's
 AppsFolder). If Windows returns only packaged apps, also check registered
 shortcuts on the shared Start menu. The local index lives under
-``<gaia home>/computer/apps.json`` and refreshed in the background once a day;
+``<gaia home>/computer/apps.json`` and refreshes daily or on a name miss;
 what is running is read live, once per question. The index is private data about
 the user's PC: it stays on disk there and its contents are never logged.
 """
@@ -56,6 +56,8 @@ log = get_logger(__name__)
 INDEX_VERSION = 2
 #: Age after which the index is rebuilt in the background.
 STALE_SECONDS = 24 * 3600
+#: Coalesce spelling retries and the engine's per-word searches after a miss.
+MISS_REFRESH_SECONDS = 5.0
 INDEX_BUILD_TIMEOUT = 60.0
 LAUNCH_TIMEOUT = 20.0
 QUIT_TIMEOUT = 10.0
@@ -527,8 +529,8 @@ class AppIndex:
 
     The file is re-read only when its modification time changes (another GAIA
     process rebuilt it). It is built in the foreground only when there is no
-    index at all; after that a stale index is served while a background
-    thread rebuilds it.
+    index at all or a targeted search misses. Ordinary listings serve a
+    stale index while a background thread rebuilds it.
     """
 
     def __init__(
@@ -541,6 +543,7 @@ class AppIndex:
         self._reader = reader
         self._clock = clock
         self._lock = threading.Lock()
+        self._build_lock = threading.Lock()
         self._rows: Optional[List[Dict[str, Any]]] = None
         self._by_key: Dict[str, Dict[str, Any]] = {}
         self._built = 0.0
@@ -576,23 +579,53 @@ class AppIndex:
             data.get("apps"), list
         ):
             return False
-        self._set(data["apps"], float(data.get("built") or 0), mtime)
+        # Keep the live window snapshot usable when the file we just
+        # published (or another identical scan) wins the race.
+        if self._rows == data["apps"]:
+            self._built = float(data.get("built") or 0)
+            self._mtime = mtime
+        else:
+            self._set(data["apps"], float(data.get("built") or 0), mtime)
         return True
 
+    def _ensure(self, max_age: Optional[float] = None) -> None:
+        """Share a shell scan across simultaneous cold starts, misses and refreshes."""
+        with self._build_lock:
+            if self._current():
+                with self._lock:
+                    built = self._built
+                if max_age is None or not is_stale(built, self._clock(), max_age):
+                    return
+            self._rebuild()
+
+    def refresh_on_miss(self) -> None:
+        """Pick up a newly installed app without waiting for the daily refresh."""
+        self._ensure(MISS_REFRESH_SECONDS)
+
     def build(self) -> List[Dict[str, Any]]:
+        with self._build_lock:
+            return self._rebuild()
+
+    def _rebuild(self) -> List[Dict[str, Any]]:
         """Read the Start menu now and write the index. Raises :class:`ComputerError`."""
         started = time.monotonic()
         rows = build_rows(self._reader())
         built = self._clock()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(
-            json.dumps({"version": INDEX_VERSION, "built": built, "apps": rows}),
-            encoding="utf-8",
-        )
-        os.replace(tmp, self.path)
+        from gaia.utils.file_lock import write_text_atomic
+
+        try:
+            write_text_atomic(
+                self.path,
+                json.dumps({"version": INDEX_VERSION, "built": built, "apps": rows}),
+            )
+        except OSError as exc:
+            raise ComputerError(
+                f"Could not save the installed-app index: {exc}"
+            ) from exc
         with self._lock:
-            self._set(rows, built, self._file_mtime())
+            # Another session may have published after our rename. Load the
+            # winner on next access instead of attributing its mtime to our rows.
+            self._set(rows, built, None)
             self.last_error = None
         log.info(
             "Indexed %d installed apps in %.1f s", len(rows), time.monotonic() - started
@@ -602,7 +635,7 @@ class AppIndex:
     def _refresh_in_background(self) -> None:
         def run() -> None:
             try:
-                self.build()
+                self._ensure(STALE_SECONDS)
             except ComputerError as e:
                 self.last_error = str(e)
                 log.warning(
@@ -631,9 +664,10 @@ class AppIndex:
     def rows(self) -> List[Dict[str, Any]]:
         """The index, building it once when there is none."""
         if not self._current():
-            self.build()
+            self._ensure()
         with self._lock:
-            rows, built = self._rows or [], self._built
+            assert self._rows is not None
+            rows, built = self._rows, self._built
         if is_stale(built, self._clock()):
             self._refresh_in_background()
         return rows
@@ -641,7 +675,7 @@ class AppIndex:
     def row(self, key: str) -> Optional[Dict[str, Any]]:
         """One index row by key, without touching the running apps."""
         if not self._current():
-            self.build()
+            self._ensure()
         with self._lock:
             return self._by_key.get(key)
 
@@ -781,16 +815,22 @@ class AppProvider(Provider):
         One verb asks several questions (describe, spec, get); they share a
         snapshot for :data:`SNAPSHOT_SECONDS` instead of rescanning the PC.
         """
+        rows = self.index.rows()
         now = time.monotonic()
         with self._snap_lock:
             snap = self._snap
-            if not fresh and snap is not None and now - snap[0] < SNAPSHOT_SECONDS:
+            if (
+                not fresh
+                and snap is not None
+                and snap[3] is rows
+                and now - snap[0] < SNAPSHOT_SECONDS
+            ):
                 return snap[1]
         procs = _running_processes()
         counts = Counter(w.app for w in self._windows() if w.app)
-        entries = merge(self.index.rows(), procs, dict(counts))
+        entries = merge(rows, procs, dict(counts))
         with self._snap_lock:
-            self._snap = (time.monotonic(), entries, procs)
+            self._snap = (time.monotonic(), entries, procs, rows)
         return entries
 
     def _invalidate(self) -> None:
@@ -836,9 +876,11 @@ class AppProvider(Provider):
         return add_hint(r, e.exe or e.key, self._hint_fn)
 
     def find(self, kind: str, query: str) -> List[Resource]:
-        return [
-            self._resource(e) for e in rank_matches(self._entries().values(), query)
-        ]
+        matches = rank_matches(self._entries().values(), query)
+        if not matches and (query or "").strip().casefold() not in ("", "running"):
+            self.index.refresh_on_miss()
+            matches = rank_matches(self._entries().values(), query)
+        return [self._resource(e) for e in matches]
 
     def describe(self, address: str) -> Resource:
         return self._resource(self._entry(address))

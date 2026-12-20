@@ -1028,6 +1028,8 @@ const messages: Messages = {
     'activity.flightCompared': 'Hin- und Rückflugpreise verglichen',
     'activity.desktopPrices': 'Vergleiche Kalenderpreise',
     'activity.desktopPermission': 'Warte auf deine Zustimmung',
+    'activity.desktopLookingFor': 'Suche nach {app}',
+    'activity.desktopLookedFor': 'Nach {app} gesucht',
     'activity.desktopFind': 'Prüfe installierte Apps',
     'activity.desktopScreen': 'Lese den Bildschirm',
     'activity.desktopClickUnconfirmed': 'Klick nicht bestätigt',

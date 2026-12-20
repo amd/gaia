@@ -6,6 +6,7 @@
 import json
 import sys
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -14,6 +15,7 @@ from gaia.computer.errors import AppNotGranted, ComputerError, NotSupported, Ref
 from gaia.computer.gate import tier_of
 from gaia.computer.providers.windows import apps as A
 from gaia.computer.providers.windows import windows as W
+from gaia.utils import file_lock
 
 # -- windows: text and bounds -------------------------------------------------
 
@@ -396,13 +398,85 @@ def test_index_builds_once_and_is_reused(tmp_path):
     idx, calls = _index(
         tmp_path, lambda: [{"name": "Notepad", "id": "N", "target": "n.exe"}], now
     )
-    assert [r["key"] for r in idx.rows()] == ["n"]
-    assert [r["key"] for r in idx.rows()] == ["n"]
+    first = idx.rows()
+    assert [r["key"] for r in first] == ["n"]
+    assert idx.rows() is first
     assert len(calls) == 1
     data = json.loads(idx.path.read_text(encoding="utf-8"))
     assert data["version"] == A.INDEX_VERSION and data["built"] == 1000.0
     again, calls2 = _index(tmp_path, lambda: [], now)
     assert [r["key"] for r in again.rows()] == ["n"] and not calls2
+
+
+def test_new_install_found_on_miss_without_rescanning_successes(tmp_path, monkeypatch):
+    now = [1000.0]
+    installed = [{"name": "Notepad", "id": "N", "target": "n.exe"}]
+    idx, calls = _index(tmp_path, lambda: installed, now)
+    apps = A.AppProvider(index=idx)
+    monkeypatch.setattr(A, "_running_processes", lambda: {})
+    monkeypatch.setattr(apps, "_windows", lambda: [])
+    assert apps.find("app", "Notepad")
+    now[0] += A.MISS_REFRESH_SECONDS + 1
+    installed.append({"name": "Blender", "id": "B", "target": "blender.exe"})
+    assert apps.find("app", "Notepad")
+    assert not apps.find("app", "running")
+    assert len(calls) == 1
+    found = apps.find("app", "Blender")
+    assert [r.address for r in found] == ["app:blender"]
+    assert "launch" in found[0].actions
+    assert apps.describe("app:blender").name == "Blender"
+    for q in ("absent such program", "absent", "such", "program"):
+        assert not apps.find("app", q)
+    assert len(calls) == 2
+
+
+def test_simultaneous_searches_share_shell_scan(tmp_path):
+    now = [1000.0]
+    idx, calls = _index(tmp_path, lambda: [{"name": "A", "id": "A"}], now)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        assert all(pool.map(lambda _: idx.rows(), range(30)))
+        assert len(calls) == 1
+        now[0] += A.MISS_REFRESH_SECONDS + 1
+        list(pool.map(lambda _: idx.refresh_on_miss(), range(30)))
+        assert len(calls) == 2
+
+
+def test_two_sessions_publish_independent_files(tmp_path, monkeypatch):
+    barrier = threading.Barrier(2)
+    replace = file_lock.replace_retrying
+
+    def publish(src, dst):
+        barrier.wait(timeout=5)
+        replace(src, dst)
+
+    monkeypatch.setattr(file_lock, "replace_retrying", publish)
+    indexes = [
+        A.AppIndex(
+            path=tmp_path / "apps.json",
+            reader=lambda name=name: [{"name": name, "id": name}],
+        )
+        for name in ("First", "Second")
+    ]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rows = list(pool.map(lambda index: index.build(), indexes))
+    assert [r[0]["name"] for r in rows] == ["First", "Second"]
+    assert json.loads(indexes[0].path.read_text())["apps"] in rows
+    assert not list(tmp_path.glob(".apps.json.*"))
+
+
+def test_failed_index_publish_keeps_previous_file(tmp_path, monkeypatch):
+    idx, _ = _index(tmp_path, lambda: [{"name": "A", "id": "A"}], [1000.0])
+    idx.build()
+    previous = idx.path.read_bytes()
+
+    def denied(*args):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(file_lock, "replace_retrying", denied)
+    with pytest.raises(ComputerError, match="busy"):
+        idx.build()
+    assert idx.path.read_bytes() == previous
+    assert not list(idx.path.parent.glob(".apps.json.*"))
 
 
 def test_stale_index_is_served_then_refreshed_in_the_background(tmp_path):

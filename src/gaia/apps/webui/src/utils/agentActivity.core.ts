@@ -278,7 +278,10 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent };
     }
     const op = desktopOperation(last.detail);
-    if (op === '_find') return { label: t('activity.desktopFind'), urgent };
+    if (op === '_find') {
+        const app = knownApp(desktopArgs(last.detail).query);
+        return { label: app ? t('activity.desktopLookingFor', { app }) : t('activity.desktopFind'), urgent };
+    }
     const prior = calls[calls.length - 2];
     // A grid read establishes what Cancel closes, then Close dialog can
     // dismiss a second popover. Keep that context across both clicks.
@@ -360,6 +363,13 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
         }
         const op = operationKey(args);
+        if (op === '_find') {
+            const app = knownApp(args.query);
+            if (app) return {
+                label: ref('activity.desktopLookedFor', { app }),
+                activeLabel: ref('activity.desktopLookingFor', { app }),
+            };
+        }
         if (op === '_open' && mcp?.reusedWindow) {
             const app = knownApp(args.query);
             return {
@@ -971,7 +981,7 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (click >= SUMMARY_KINDS) {
         for (let i = SUMMARY_KINDS - 1; i >= 0; --i) {
             const entry = kinds[i];
-            if (entry.failures || !['activity.desktop_find.done', 'activity.desktop_controls.done',
+            if (entry.failures || !['activity.desktop_find.done', 'activity.desktopLookedFor', 'activity.desktop_controls.done',
                 'activity.desktopChecked'].includes(entry.label.ref)) continue;
             const [read] = kinds.splice(i, 1);
             kinds.splice(click, 0, read);

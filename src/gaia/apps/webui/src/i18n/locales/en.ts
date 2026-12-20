@@ -1224,6 +1224,8 @@ export const enMessages = {
     'activity.flightCompared': 'Compared round-trip fares',
     'activity.desktopPrices': 'Comparing calendar prices',
     'activity.desktopPermission': 'Waiting for your permission',
+    'activity.desktopLookingFor': 'Looking for {app}',
+    'activity.desktopLookedFor': 'Looked for {app}',
     'activity.desktopFind': 'Checking installed apps',
     'activity.desktopScreen': 'Reading the screen',
     'activity.desktopClickUnconfirmed': 'Click not verified',
