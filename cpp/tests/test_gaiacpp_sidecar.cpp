@@ -6998,6 +6998,8 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
              "then check if the navigation pane opened. Leave it open.",
              "Find the menu button in Clock. Do not use the window image.",
              "Find the menu button in the screenshot.",
+             "Use the Clock window image to find the three-line navigation menu icon and click it once.",
+             "Find the menu button in Clock. Do not use the Clock window image.",
              "Find the menu button in Clock."}) {
         mock().pushResponse(answerReply("Unable to confirm."));
         Turn t(port_, queryBody("image-schema-" + std::to_string(++index), prompt, options));
@@ -7008,7 +7010,7 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
             return tool.at("function").at("name") == "pc_app";
         });
         ASSERT_NE(app, tools.end());
-        EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, index == 1) << prompt;
+        EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, index == 1 || index == 4) << prompt;
         if (index == 1) {
             const auto system = request.at("messages").at(0).at("content").get<std::string>();
             EXPECT_NE(system.find("## Interaction"), std::string::npos);

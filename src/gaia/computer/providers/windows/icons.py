@@ -25,6 +25,7 @@ def _local_reader():
         return f"http://127.0.0.1:{port}/v1/chat/completions", "qwen3vl", {}
 
     from gaia.config import GaiaConfig
+    from gaia.installer.model_choice import VISION_ONLY_MODELS
     from gaia.llm.lemonade_client import (
         VISION_CHAT_MODELS,
         lemonade_auth_headers,
@@ -32,20 +33,71 @@ def _local_reader():
         resolve_lemonade_base_url,
     )
 
-    model = GaiaConfig.load().vision_model
     base = resolve_lemonade_base_url().rstrip("/")
     parts = urlsplit(base)
     if (
-        model not in VISION_CHAT_MODELS
-        or parts.scheme not in ("http", "https")
+        parts.scheme not in ("http", "https")
         or parts.hostname not in ("127.0.0.1", "::1", "localhost")
-        or parts.username
+        or parts.username is not None
         or parts.query
         or parts.fragment
     ):
         raise ComputerError("Choose a local vision model in GAIA to locate icons.")
-    key = resolve_lemonade_api_key(base_url=base)
-    return base + "/chat/completions", model, lemonade_auth_headers(key)
+    headers = lemonade_auth_headers(resolve_lemonade_api_key(base_url=base))
+    config = GaiaConfig.load()
+    allowed = VISION_CHAT_MODELS.union(VISION_ONLY_MODELS)
+    model = config.vision_model
+    if not model:
+        # With no pinned image reader, reuse a resident local model only.
+        # Never start a large model or evict chat just to locate one icon.
+        model = _resident_reader(
+            base, headers, allowed, config.last_model or config.default_model
+        )
+    if not isinstance(model, str) or model not in allowed:
+        raise ComputerError("Choose a local vision model in GAIA to locate icons.")
+    return base + "/chat/completions", model, headers
+
+
+def _resident_reader(base, headers, allowed, preferred):
+    import requests
+
+    from gaia.llm.lemonade_client import is_cloud_model_entry
+
+    try:
+        with requests.Session() as client:
+            client.trust_env = False
+            response = client.get(
+                base + "/health", headers=headers, allow_redirects=False, timeout=(1, 2)
+            )
+            if response.status_code != 200:
+                raise ComputerError(
+                    f"Local vision health check returned HTTP {response.status_code}."
+                )
+            health = response.json()
+    except (requests.RequestException, ValueError) as exc:
+        raise ComputerError(
+            "Could not reach the local image reader. Check the GAIA model server."
+        ) from exc
+    loaded = health.get("all_models_loaded") if isinstance(health, dict) else None
+    names = (
+        [
+            entry["model_name"]
+            for entry in loaded
+            if isinstance(entry, dict)
+            and isinstance(entry.get("model_name"), str)
+            and entry["model_name"] in allowed
+            and entry.get("vision") is not False
+            and isinstance(entry.get("_health", {}), dict)
+            and not is_cloud_model_entry(entry)
+        ]
+        if isinstance(loaded, list)
+        else []
+    )
+    if not names:
+        raise ComputerError(
+            "No local image reader is running. Choose a local vision model in GAIA to locate icons."
+        )
+    return preferred if preferred in names else names[0]
 
 
 def bounds(reply, size, origin):
@@ -111,9 +163,15 @@ def locate(image, origin, description):
             )
         ],
     )
+    dedicated = bool(os.getenv("GAIA_COMPUTER_VISION_PORT"))
+    if not dedicated:
+        from gaia.llm.lemonade_client import no_thinking_kwargs
+
+        # Qwen4 otherwise spends the small bounding-box budget on reasoning.
+        payload.update(no_thinking_kwargs(model))
     # The dedicated llama.cpp reader supports constrained generation.
     # An optional box keeps {} valid when the target is missing.
-    if os.getenv("GAIA_COMPUTER_VISION_PORT"):
+    if dedicated:
         payload["response_format"] = {
             "type": "json_schema",
             "json_schema": {
@@ -141,11 +199,21 @@ def locate(image, origin, description):
                 json=payload,
                 headers=headers,
                 allow_redirects=False,
-                timeout=(2, 12),
+                # Lemonade may have to load a pinned local reader on first use.
+                timeout=(2, 12 if dedicated else 25),
             )
+            if result.status_code == 401:
+                raise ComputerError(
+                    "The local image reader rejected authentication. Check the saved "
+                    "Lemonade connection in GAIA before trying again."
+                )
             if result.status_code != 200:
                 raise ComputerError(f"Local vision returned HTTP {result.status_code}.")
             reply = json.loads(result.json()["choices"][0]["message"]["content"])
+    except requests.Timeout as exc:
+        raise ComputerError(
+            "The local image reader took too long. Wait for it to load, then check the window again."
+        ) from exc
     except (
         requests.RequestException,
         ValueError,

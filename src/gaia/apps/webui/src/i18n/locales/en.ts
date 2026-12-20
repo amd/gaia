@@ -1191,6 +1191,7 @@ export const enMessages = {
     'activity.desktopRead': 'Reading {app}',
     'activity.desktopReused': 'Used the existing {app} window',
     'activity.desktopExisting': 'Used an existing window',
+    'activity.desktopScreenFailed': 'Screen read failed · {text}',
     'activity.desktopClicksChecked': 'Checked {app} after {count} clicks',
     'activity.desktopClickedChecked': 'Clicked in {app} and checked the window',
     'activity.desktopTime': 'Desktop action · {duration}',

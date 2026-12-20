@@ -58,6 +58,41 @@ def app(monkeypatch):
     session.pc.close()
 
 
+@pytest.mark.parametrize("source", ["window image", None])
+def test_image_click_requires_a_target_from_window_pixels(app, monkeypatch, source):
+    from unittest.mock import Mock
+
+    app("open", query="Settings")
+    original = Computer.find
+
+    def find(pc, *args, **kwargs):
+        result = original(pc, *args, **kwargs)
+        row = result["results"][0]
+        row["actions"] = ["click"]
+        if source:
+            row["properties"]["source"] = source
+        return result
+
+    monkeypatch.setattr(Computer, "find", find)
+    monkeypatch.setattr(Computer, "needs_person", lambda *args: False)
+    act = Mock(return_value={"confirmed": True})
+    monkeypatch.setattr(Computer, "act", act)
+    ref = app("controls", query="night light")["results"][0]["address"]
+    if not source:
+        with pytest.raises(ComputerError, match="user requested the window image"):
+            app("click", control=ref, _image_request=True)
+        act.assert_not_called()
+    assert app("click", control=ref, _image_request=bool(source))["confirmed"]
+    act.assert_called_once()
+
+
+@pytest.mark.parametrize("query", ["visual icon", "Visual Label "])
+def test_visual_query_needs_a_target(app, query):
+    app("open", query="Settings")
+    with pytest.raises(ComputerError, match="visual icon navigation menu"):
+        app("controls", query=query)
+
+
 def test_slider_readback_and_expired_reference(app):
     app("open", query="Settings")
     row = app("controls", query="volume")["results"][0]

@@ -40,7 +40,7 @@ export function desktopOperation(detail = ''): string {
 
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && typeof args.query === 'string'
-        && /^visual (?:label|icon)\s+\S/i.test(args.query);
+        && /^visual (?:label|icon)(?:\s|$)/i.test(args.query);
 }
 
 function operationKey(args: Record<string, unknown>): string {
@@ -829,7 +829,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             || row.timedOut || row.declined || row.autoDeclined || desktopPaused(row) || desktopUnconfirmed(row)) return;
         const args = desktopArgs(row.detail);
         const lookup = args.operation === 'find';
-        if (lookup && !app && row.success && args.query === 'running') continue;
+        if (lookup && !performed && row.success && args.query === 'running') continue;
         const name = knownApp(lookup ? args.query : args.app);
         if (!name || (app && app !== name)) return;
         app = name;
@@ -866,6 +866,7 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         ? t('activity.desktopDismissedIn', { app })
         : clicks > 1 ? t('activity.desktopClicksChecked', { app, count: clicks })
         : t('activity.desktopClickedChecked', { app });
+    if (failures === 1) return t('activity.desktopScreenFailed', { text });
     return failures ? t('activity.someFailed', { text, n: failures }) : text;
 }
 

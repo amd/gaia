@@ -930,6 +930,11 @@ class AppSession:
                 finally:
                     self.pc.journal.record(entry)
             if op == "controls":
+                if query.strip().casefold() in ("visual icon", "visual label"):
+                    raise Refused(
+                        "Include the target in the query, for example 'visual icon navigation menu' "
+                        "or 'visual label World clock'."
+                    )
                 if (
                     owner == "calculatorapp"
                     and query.strip().casefold()
@@ -1329,7 +1334,10 @@ class AppSession:
                         if "toggle" in actions
                         else None
                     )
-                    self.listed[ref] = (address, owner, actions, raw, state)
+                    from_image = (
+                        row.get("properties", {}).get("source") == "window image"
+                    )
+                    self.listed[ref] = (address, owner, actions, raw, state, from_image)
                     row["address"] = ref
                     if managed:
                         # The app and window are constant. Avoid feeding the same title,
@@ -1365,6 +1373,12 @@ class AppSession:
             ):
                 raise Refused(
                     "Find the app's controls again and choose an available action."
+                )
+            if request.get("_image_request") and op == "click" and not previous[5]:
+                raise Refused(
+                    "This target came from app controls. The user requested the window image. "
+                    "Use controls with 'visual icon <description>' or 'visual label <exact words>'. "
+                    "If image lookup failed, report that without clicking."
                 )
             raw = previous[3]
             if self.pc.app_for(raw) != owner:

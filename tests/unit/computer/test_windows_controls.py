@@ -1245,6 +1245,121 @@ def test_icon_reader_requires_local_endpoint(monkeypatch):
             icons._local_reader()
 
 
+@pytest.fixture
+def local_icon_server(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import requests
+
+    from gaia.config import GaiaConfig
+    from gaia.llm import lemonade_client as llm
+
+    monkeypatch.delenv("GAIA_COMPUTER_VISION_PORT", raising=False)
+    config = SimpleNamespace(
+        vision_model=None, last_model=None, default_model=llm.LARGE_DEFAULT_MODEL_NAME
+    )
+    monkeypatch.setattr(GaiaConfig, "load", lambda: config)
+    monkeypatch.setattr(
+        llm, "resolve_lemonade_base_url", lambda: "http://127.0.0.1:9000/api/v1"
+    )
+    monkeypatch.setattr(llm, "resolve_lemonade_api_key", lambda **kw: "test")
+    response = Mock(status_code=200)
+    get = Mock(return_value=response)
+    post = Mock(return_value=Mock(status_code=200))
+    post.return_value.json.return_value = {"choices": [{"message": {"content": "{}"}}]}
+    monkeypatch.setattr(requests.Session, "get", get)
+    monkeypatch.setattr(requests.Session, "post", post)
+    return config, get, post
+
+
+def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    config, get, post = local_icon_server
+    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    assert icons.locate(Image.new("RGB", (120, 120)), (0, 0), "menu") is None
+    get.assert_not_called()
+    assert post.call_args.kwargs["json"]["model"] == config.vision_model
+    assert not post.call_args.kwargs["allow_redirects"]
+    assert post.call_args.kwargs["timeout"][1] > 12
+
+
+def test_reader_auth_failure_explains_how_to_reconnect(local_icon_server):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    config, _, post = local_icon_server
+    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    post.return_value.status_code = 401
+    with pytest.raises(ComputerError, match="saved Lemonade connection"):
+        icons.locate(Image.new("RGB", (120, 120)), (0, 0), "menu")
+    post.assert_called_once()
+
+
+def test_qwen4_icon_search_uses_loaded_model_without_thinking(local_icon_server):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    config, get, post = local_icon_server
+    get.return_value.json.return_value = {
+        "all_models_loaded": [
+            {"model_name": "Qwen3-VL-4B-Instruct-GGUF"},
+            {"model_name": config.default_model},
+        ]
+    }
+    icons.locate(Image.new("RGB", (120, 120)), (0, 0), "menu")
+    assert not get.call_args.kwargs["allow_redirects"]
+    assert get.call_args.kwargs["headers"] == post.call_args.kwargs["headers"]
+    body = post.call_args.kwargs["json"]
+    assert body["model"] == config.default_model
+    assert body["chat_template_kwargs"]["enable_thinking"] is False
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {},
+        {"model_name": ["bad"]},
+        {"model_name": "fireworks.deepseek-v4p1-flash"},
+        {"model_name": "Qwen4-35B-A3B-GGUF", "vision": False},
+        {"model_name": "Qwen4-35B-A3B-GGUF", "labels": ["cloud"]},
+    ],
+)
+def test_missing_local_reader_does_not_submit_pixels(local_icon_server, entry):
+    from gaia.computer.providers.windows import icons
+
+    _, get, post = local_icon_server
+    get.return_value.json.return_value = {"all_models_loaded": [entry]}
+    with pytest.raises(ComputerError, match="No local image reader"):
+        icons.locate(None, (0, 0), "menu")
+    post.assert_not_called()
+
+
+def test_icon_reader_never_probes_remote_or_overrides_explicit_cloud_pin(
+    local_icon_server, monkeypatch
+):
+    from gaia.computer.providers.windows import icons
+    from gaia.llm import lemonade_client as llm
+
+    config, get, post = local_icon_server
+    config.vision_model = "fireworks.deepseek-v4p1-flash"
+    with pytest.raises(ComputerError):
+        icons._local_reader()
+    config.vision_model = None
+    monkeypatch.setattr(
+        llm, "resolve_lemonade_base_url", lambda: "https://remote.example/api/v1"
+    )
+    with pytest.raises(ComputerError):
+        icons._local_reader()
+    get.assert_not_called()
+    post.assert_not_called()
+
+
 def _icon_window(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock

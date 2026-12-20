@@ -1154,6 +1154,7 @@ const messages: Messages = {
     'activity.desktopRead': 'Leyendo {app}',
     'activity.desktopReused': 'Se usó la ventana existente de {app}',
     'activity.desktopExisting': 'Se usó una ventana existente',
+    'activity.desktopScreenFailed': 'No se pudo leer la pantalla · {text}',
     'activity.desktopClicksChecked': 'Se revisó {app} después de {count} clics',
     'activity.desktopClickedChecked': 'Se hizo clic en {app} y se revisó la ventana',
     'activity.desktopTime': 'Acción de escritorio · {duration}',

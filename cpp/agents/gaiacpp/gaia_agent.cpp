@@ -641,6 +641,8 @@ std::vector<std::string> GaiaAgent::imageFiles(const std::vector<std::string>& p
 
 namespace {
 
+bool desktopImageRequest(const std::string& text);
+
 constexpr const char* kDesktopPause = "Paused for your input. Say or type resume when you're ready.";
 
 // A user's explicit inspection constraint applies even if desktop access
@@ -1026,6 +1028,10 @@ void GaiaAgent::registerTools() {
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
                 auto params = args;
+                // Keep the requested interaction method across the private worker
+                // boundary. A model-supplied flag must never override this turn.
+                if (args.at("operation") == "click")
+                    params["_image_request"] = desktopImageRequest(detail::lowerAscii(turnRequest()));
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
@@ -2862,9 +2868,9 @@ namespace {
 bool desktopImageRequest(const std::string& text) {
     if (text.size() > 512) return false;
     static const std::regex image(
-        R"(\b(use|using|from|in|look at|inspect) +(the +|a +)?(window image|window screenshot|screen image)\b|\bvisually +(find|locate|check)\b)");
+        R"(\b(use|using|from|in|look at|inspect) +(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image)\b|\bvisually +(find|locate|check)\b)");
     static const std::regex negative(
-        R"(\b(never|avoid|without|do not|don't|don’t|no) +((use|using|take|taking) +)?(the +|a +)?(window image|window screenshot|screen image|visually)\b)");
+        R"(\b(never|avoid|without|do not|don't|don’t|no) +((use|using|take|taking) +)?(the +|a +)?([a-z0-9-]+(?:'s)? +)?(window image|window screenshot|screen image|visually)\b)");
     return std::regex_search(text, image) && !std::regex_search(text, negative);
 }
 
@@ -2897,7 +2903,7 @@ json GaiaAgent::nativeToolSchemas() const {
             if (fn.at("name") != "pc_app") continue;
             fn["parameters"]["properties"]["query"]["description"] =
                 "For this image request, first use controls with app name and query 'visual icon <description>' "
-                "for icons or 'visual label <exact words>' for text. Only click a returned image target. "
+                "e.g. 'visual icon navigation menu', or 'visual label <exact words>'. Only click an image target. "
                 "If unavailable report it. Verify afterward with ordinary controls. For find/open use app name.";
         }
     }
