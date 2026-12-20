@@ -1089,6 +1089,10 @@ void GaiaAgent::registerTools() {
                 params.erase("_keep_cheaper");
                 params.erase("_check_cheapest");
                 const bool managed = args.value("app", "") == "app:managedchrome";
+                params.erase("_grid_pan");
+                if (managed && !gridOnly && !lookupOnly && !options_.scheduledDesktop &&
+                    args.at("operation") == "click" && panGridKeepingDates(turnRequest()))
+                    params["_grid_pan"] = true;
                 const bool flightOpen = args.at("operation") == "open" &&
                     detail::lowerAscii(args.value("query", "")) == "google flights";
                 // A comparison also needs the verified grid button. Attach the

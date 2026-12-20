@@ -47,6 +47,19 @@ class AppSession:
         ):
             self._configure_site(os.environ["GAIA_MANAGED_SITE_URL"])
 
+    def _grid_observed(self, address):
+        # A verified pan can leave some fares blank indefinitely. Once the
+        # grid stabilizes, retire pre-pan handles before issuing fresh arrows.
+        if self.pending_shifts:
+            self.listed = {
+                ref: item
+                for ref, item in self.listed.items()
+                if item[0] != address
+                or ref.split(" [", 1)[0] not in self.pending_shifts
+            }
+            self.pending_shifts.clear()
+        self.grid_retry = False
+
     def _pending_note(self, rows, query=""):
         available = {
             row["address"].split(" [", 1)[0]
@@ -787,7 +800,17 @@ class AppSession:
                 pending_grid = None
                 # Let a follow-up read observe late prices in one tool call.
                 # Navigation lookups still return their live arrows immediately.
-                settle = grid_click or (managed and request.get("_grid_view"))
+                # Explicit navigation needs the verified heading transition.
+                # A blank price service must not prevent the next requested step.
+                pan = bool(
+                    managed
+                    and request.get("_grid_pan") is True
+                    and grid_click
+                    and grid_click.get("visible_dates")
+                )
+                settle = (grid_click and not pan) or (
+                    managed and request.get("_grid_view")
+                )
                 grid_delays = iter((0.45, 0.85) if settle else ())
                 while True:
                     previous_listing, pending_listing = pending_listing, None
@@ -998,6 +1021,10 @@ class AppSession:
                                 and self.controls.calendar_ranges
                             ):
                                 page["calendar"] = pending_grid
+                                self._grid_observed(address)
+                            elif pan and "not_granted" not in page:
+                                # The range check above matched the confirmed axis.
+                                self._grid_observed(address)
                             if isinstance(self.controls.calendar_ranges, dict):
                                 page["visible_date_ranges"] = (
                                     self.controls.calendar_ranges
@@ -1022,8 +1049,7 @@ class AppSession:
 
                             self.grid_pending = False
                             page["calendar"] = self.controls.calendar
-                            self.pending_shifts.clear()
-                            self.grid_retry = False
+                            self._grid_observed(address)
                             page["dialog"] = (
                                 "Date grid open. Cancel closes without changing dates. "
                                 "OK applies selected dates. Results behind the grid are stale."
@@ -1147,7 +1173,11 @@ class AppSession:
                     and page.get("status") == "loading"
                     and not page.get("calendar")
                 ):
-                    page["note"] = self._pending_note(page["results"], query)
+                    page["note"] = (
+                        "Grid moved one day. Use fresh arrows only for remaining requested steps. No prices verified."
+                        if pan
+                        else self._pending_note(page["results"], query)
+                    )
                 return page
             control = request.get("control", "")
             previous = self.listed.get(control)
@@ -1273,11 +1303,12 @@ class AppSession:
                         "stay already has the requested length. Report both verified listings."
                     )
                     self.grid_baseline = search
-            if result.get("calendar"):
-                self.pending_shifts.clear()
-                self.grid_retry = False
-            elif result.get("calendar_status") == "loading" and result.get("axis"):
+            if result.get("axis") and (
+                result.get("calendar") or result.get("calendar_status") == "loading"
+            ):
                 self.pending_shifts.add(control.split(" [", 1)[0])
+            if result.get("calendar"):
+                self._grid_observed(address)
 
         if (
             owner == "managedchrome"
@@ -1296,6 +1327,7 @@ class AppSession:
                         "operation": "controls",
                         "app": address,
                         "query": "OK" if selecting else "Scroll",
+                        "_grid_pan": request.get("_grid_pan") is True,
                     },
                     approval,
                     grid_click=None if selecting else result,

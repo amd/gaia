@@ -655,6 +655,119 @@ def test_grid_click_observes_without_replaying(monkeypatch, state):
         assert "calendar" not in result
 
 
+@pytest.mark.parametrize(
+    "paint", ["partial", "complete", "changing", "blank", "pan", "wrong_range"]
+)
+def test_next_return_pan_requires_fresh_arrow_and_verified_grid(monkeypatch, paint):
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+
+    monkeypatch.delenv("GAIA_MANAGED_SITE_URL", raising=False)
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc = Mock()
+    pc.app_for.return_value = "managedchrome"
+    pc.needs_person.return_value = False
+    session = AppSession(pc)
+    session.site = Mock()
+    controls = session.controls = Mock(
+        document_empty=False, flight_search=None, calendar_pending=True
+    )
+    address = "app:managedchrome"
+    session.apps.add(address)
+    old = "Scroll up [111111111111]"
+    alias = "Scroll up [222222222222]"
+    session.listed[alias] = session.listed[old] = (
+        address,
+        "managedchrome",
+        ["click"],
+        "arrow",
+        None,
+    )
+    controls.calendar_ranges = {
+        "departures": "Feb 4 to Feb 10",
+        "returns": "Feb 10 to Feb 16",
+    }
+    controls.calendar = (
+        None
+        if paint in {"blank", "pan", "wrong_range"}
+        else {"partial": True, "visible_pairs": 41}
+    )
+
+    def observe(*args, **kwargs):
+        if paint == "changing":
+            controls.calendar = {
+                "partial": True,
+                "visible_pairs": 40 + pc.find.call_count,
+            }
+        return {
+            "results": [{"address": "arrow", "name": "Scroll up", "actions": ["click"]}]
+        }
+
+    pc.find.side_effect = observe
+    monkeypatch.setattr(app_worker.time, "sleep", lambda delay: None)
+    pc.act.return_value = {
+        "confirmed": True,
+        "axis": "return",
+        "visible_dates": [f"Feb {day}" for day in range(10, 17)],
+        "calendar_status": "loading",
+    }
+    if paint == "complete":
+        controls.calendar_pending = False
+        controls.calendar = {"visible_pairs": 49}
+
+    def pan(ref):
+        return session.dispatch(
+            dict(
+                operation="click",
+                app=address,
+                control=ref,
+                _grid_pan=paint in {"pan", "wrong_range"},
+            ),
+            PersonApproval("test"),
+        )
+
+    if paint == "wrong_range":
+        controls.calendar_ranges["returns"] = "Feb 11 to Feb 17"
+        monkeypatch.setattr(app_worker.time, "monotonic", Mock(side_effect=range(100)))
+    first = pan(old)
+    for stale in (old, alias):
+        with pytest.raises(app_worker.Refused):
+            pan(stale)
+    pc.act.assert_called_once()
+    if paint == "wrong_range":
+        assert "dates changed" in first["observation_error"]
+        assert "results" not in first
+        return
+    if paint in {"blank", "changing"}:
+        with pytest.raises(app_worker.Refused, match="Already moved"):
+            pan(first["results"][0]["address"])
+        pc.act.assert_called_once()
+        return
+    if paint == "pan":
+        assert "calendar" not in first
+        assert "remaining requested steps" in first["note"]
+        pc.find.assert_called_once()
+    else:
+        assert first["calendar"] == controls.calendar
+    if paint == "complete":
+        first = session.dispatch(
+            dict(operation="controls", app=address, query="Scroll"),
+            PersonApproval("test"),
+        )
+    fresh = first["results"][0]["address"]
+    pc.act.return_value = {
+        "confirmed": True,
+        "axis": "return",
+        "visible_dates": [f"Feb {day}" for day in range(9, 16)],
+        "calendar": {"visible_pairs": 49},
+    }
+    assert pan(fresh)["visible_dates"][0] == "Feb 9"
+    with pytest.raises(app_worker.Refused):
+        pan(fresh)
+    assert pc.act.call_count == 2
+
+
 def test_failed_activation_can_recover_without_relaunch(monkeypatch):
     from unittest.mock import Mock
 
