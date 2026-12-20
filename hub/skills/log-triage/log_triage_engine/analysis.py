@@ -1050,8 +1050,8 @@ def _anomaly_window(tpl: _Tpl) -> Optional[set]:
 def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """Buckets where error and anomaly lines rise far above their median.
 
-    Ranked by the worst severity that rose in the burst, then hosts hit,
-    then excess lines.
+    Ranked by the worst severity that rose in the burst, then excess lines,
+    then hosts hit.
 
     Baseline templates are left out of the series: steady error lines
     would otherwise raise the median until a real burst disappears into it. A baseline template that spikes is an anomaly,
@@ -1145,7 +1145,7 @@ def find_bursts(an: Analyzer, nb: int) -> Tuple[List[Dict[str, Any]], Dict[str, 
     for b in bursts:
         b["quiet"] = compare_with_quiet(an, b["b0"], b["b1"], hot_all, nb)
     # A FATAL across many nodes outranks a larger flood of lesser noise.
-    bursts.sort(key=lambda b: (-b["sev"], -len(b["hosts"]), -b["excess"]))
+    bursts.sort(key=lambda b: (-b["sev"], -b["excess"], -len(b["hosts"])))
     return bursts, stats
 
 

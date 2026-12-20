@@ -830,9 +830,14 @@ class TriageResult:
             view["narrowed"] = ent["narrowed"]
         if flagged and not ent["implausible"]:
             view["use"] = (
-                "This is the anomalous-entity list: deliver it, or filter it. Do not "
-                "rebuild it with your own script; a grep over a burst lists every id "
-                "it names, most of them healthy."
+                (
+                    "This is the anomalous-entity list: deliver it, or filter it."
+                    if len(flagged) <= OUT_ENTITY_LIST
+                    else "This is a sample: call again with output_path to get the "
+                    "full anomalous-entity list as a file, and deliver that file."
+                )
+                + " Do not rebuild it with your own script; a grep over a burst "
+                "lists every id it names, most of them healthy."
             )
         if len(flagged) <= OUT_ENTITY_LIST:
             view["list"] = flagged
@@ -854,7 +859,7 @@ class TriageResult:
         if self.bursts:
             b = self.bursts[0]
             parts.append(
-                f"{len(self.bursts)} burst(s), worst {self.ts(b['start'])} to {self.ts(b['end'])} "
+                f"{len(self.bursts)} burst(s), worst {SEVERITY_NAMES[b['sev']]} {self.ts(b['start'])} to {self.ts(b['end'])} "
                 f"({b['lines']} lines, {len(b['hosts'])} host(s))"
             )
         else:

@@ -282,6 +282,9 @@ def test_hdfs_negative_block_ids_are_entities_of_the_same_kind():
         ("blk_38865049064139660", "blk_N"),
     ]
     assert engine.parsing.kind_regex("blk_N") == r"(blk_-?\d+)"
+    assert engine.parsing.kind_regex("job_N") == r"(job_\d+)"
+    # Only HDFS block ids are signed; a negative offset is not an id.
+    assert engine.parsing.auto_entities("seek offset_-12 failed") == []
 
 
 def _bgl(t: float, node: str, comp: str, level: str, msg: str, label: str = "-"):
@@ -304,11 +307,21 @@ def test_bluegene_ras_lines_take_level_and_node_from_their_columns(tmp_path):
         )
         for i in range(12)
     ] + [_bgl(t + 20, "NULL", "MMCS", "ERROR", "idoproxydb hit ASSERT condition")]
+    # Not every line is of type RAS.
+    lines.append(
+        _bgl(
+            t + 21,
+            "UNKNOWN_LOCATION",
+            "DISCOVERY",
+            "WARNING",
+            "Node card VPD check: missing",
+        ).replace(" RAS ", " NULL ")
+    )
     res, f = _formats(tmp_path, "bgl.log", lines)
     assert f.format == "bgl" and f.no_timestamp == 0
     out = res.compact()
     # "error corrected" is INFO by its level column, not ERROR by keyword.
-    assert out["levels"] == {"INFO": 12, "ERROR": 1}
+    assert out["levels"] == {"INFO": 12, "ERROR": 1, "WARNING": 1}
     assert out["coverage"]["first"] == "2025-03-04 00:00:00.250Z"
     # One template across nodes; the node is the host, a missing node is not.
     by_key = {t.key: t for t in res.an.tpls.values()}
@@ -367,6 +380,7 @@ def test_a_fatal_across_many_nodes_outranks_a_bigger_flood_of_noise(tmp_path):
     assert bursts[0]["severity"] == "FATAL" and bursts[0]["hosts"] > 1
     assert bursts[0]["lines"] < bursts[1]["lines"] and bursts[1]["severity"] == "ERROR"
     assert "rts: kernel terminated" in bursts[0]["templates"][0]["template"]
+    assert ", worst FATAL 2025-03-04 04:00:00" in res.compact()["headline"]
 
 
 def test_syslog_rfc5424_and_rfc3164(tmp_path):
@@ -1159,6 +1173,22 @@ def test_without_an_output_path_next_step_names_the_way_to_the_file(tmp_path):
     assert "Do not rebuild the list with your own script" in step
     assert "read_file" in step, "the context step is still there"
     assert "Do not rebuild it with your own script" in out["entities"]["use"]
+
+
+def test_a_list_too_long_to_show_points_at_the_file_not_the_sample(tmp_path):
+    t = T0 + 3 * 3600
+    extra = [
+        (
+            t + k * 0.1,
+            f"{_iso(t + k * 0.1)} app-01 FATAL raid array degraded on sess-{k:03d}a",
+        )
+        for k in range(200)
+    ]
+    _steady(tmp_path / "a.log", extra=extra)
+    ent = _call(paths=[str(tmp_path / "a.log")])["entities"]
+    assert ent["flagged"] == 200 and "list" not in ent and ent["sample"]
+    assert "This is a sample: call again with output_path" in ent["use"]
+    assert "deliver it, or filter it" not in ent["use"]
 
 
 def test_the_tool_description_carries_the_list_rules():

@@ -111,7 +111,7 @@ incident.
 2. Check `checks`, then `coverage`: every file, its first and last timestamp,
    and `times_in` (UTC or as written).
 3. Read `anomalies` (ranked by severity, hosts hit, rarity) and `bursts`
-   (ranked by severity, hosts hit, then excess lines; exact `start` / `end`;
+   (ranked by severity, then excess lines, then hosts hit; exact `start` / `end`;
    `vs_quiet_window` shows what `rose` and what `fell_silent`).
 4. Read the lines before the first burst line with the `read_file` call in
    `next_step`. Causes come before their symptoms.

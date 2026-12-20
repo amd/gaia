@@ -457,9 +457,9 @@ _UUID_RE = re.compile(
 _IP_PORT_RE = re.compile(r"(?<![\w.:])(\d{1,3}(?:\.\d{1,3}){3}:\d{1,5})(?![\w.:])")
 _IP_RE = re.compile(r"(?<![\w.:])(\d{1,3}(?:\.\d{1,3}){3})(?![\w.:])")
 #: word + separator + id with a digit: job-17, vol_0042, req-a3f9c2d1, sess:x9k2,
-#: and a signed one after "_" (HDFS blk_-1608999687919862906).
+#: and HDFS's signed block id (blk_-1608999687919862906).
 _PREFIXED_ID_RE = re.compile(
-    r"(?<![\w.-])([A-Za-z]{1,16})([-_:#])((?<=_)-?[A-Za-z0-9]*\d[A-Za-z0-9]*|"
+    r"(?<![\w.-])([A-Za-z]{1,16})([-_:#])((?<=blk_)-\d+|"
     r"[A-Za-z0-9]*\d[A-Za-z0-9]*)(?![\w-])"
 )
 _HEX_ID_RE = re.compile(
@@ -543,7 +543,7 @@ def kind_regex(kind: str, examples: Sequence[str] = ()) -> str:
     prefix, sep, shape = kind[:-2], kind[-2], kind[-1]
     sample = next((e for e in examples if e.lower().startswith(prefix)), "")
     word = sample[: len(prefix)] if sample else prefix
-    sign = "-?" if sep == "_" else ""
+    sign = "-?" if kind == "blk_N" else ""
     return f"({re.escape(word)}{sep}{sign}{_SHAPE_RE[shape]})"
 
 
@@ -1005,10 +1005,10 @@ def _parse_glog(line: str, ctx: FileContext) -> Optional[Rec]:
     return rec
 
 
-# BlueGene/L RAS: label, epoch, date, node, local time, node, RAS, component, level.
+# BlueGene/L: label, epoch, date, node, local time, node, type, component, level.
 _BGL_RE = re.compile(
     r"^\S+ (?P<epoch>\d{10}) \d{4}\.\d{2}\.\d{2} \S+ "
-    r"\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.(?P<us>\d{6}) (?P<node>\S+) RAS "
+    r"\d{4}-\d{2}-\d{2}-\d{2}\.\d{2}\.\d{2}\.(?P<us>\d{6}) (?P<node>\S+) \S+ "
     r"(?P<comp>[A-Z_]+) (?P<lvl>[A-Z]+) ?(?P<msg>.*)$"
 )
 _BGL_NO_NODE = frozenset({"NULL", "UNKNOWN_LOCATION"})
