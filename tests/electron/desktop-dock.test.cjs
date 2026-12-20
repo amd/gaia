@@ -1,7 +1,31 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 const { EventEmitter } = require("events");
+const fs = require("node:fs");
+const vm = require("node:vm");
 const { desktopDock } = require("../../src/gaia/apps/webui/services/desktop-dock.cjs");
+
+test.each(["stale", "restored", "redocked"])("preload checks the viewport once after restore (%s)", async state => {
+  const invoke = jest.fn().mockResolvedValue(false);
+  const viewport = { innerWidth: 360, innerHeight: 128 };
+  const later = jest.fn();
+  const contextBridge = { exposeInMainWorld: (key, value) => { viewport[key] = value; } };
+  const source = fs.readFileSync(require.resolve("../../src/gaia/apps/webui/preload.cjs"), "utf8");
+  vm.runInNewContext(source, {
+    require: () => ({ contextBridge, ipcRenderer: { invoke } }),
+    process: { platform: "win32" }, window: viewport, setTimeout: later,
+  });
+  const dock = viewport.gaiaAPI.computerUse.dock;
+  await dock(true);
+  await dock(false);
+  if (state === "restored") Object.assign(viewport, { innerWidth: 1400, innerHeight: 900 });
+  if (state === "redocked") await dock(true);
+  expect(later).toHaveBeenCalledTimes(1);
+  invoke.mockClear();
+  later.mock.calls[0][0]();
+  if (state === "stale") expect(invoke).toHaveBeenCalledWith("computer-use:dock", false, false, true);
+  else expect(invoke).not.toHaveBeenCalled();
+});
 
 function fixture() {
   const normal = { x: -1234, y: 129, width: 920, height: 620 };
@@ -35,6 +59,28 @@ test("a renderer crash restores the window", () => {
   dock(true);
   win.webContents.emit("render-process-gone");
   expect(win.setBounds).toHaveBeenLastCalledWith(normal);
+});
+
+test("a stale compact renderer gets a resize without changing the final window bounds", () => {
+  const { win, normal, dock } = fixture();
+  win.isMaximized = () => false;
+  dock(true);
+  dock(false);
+  win.setBounds.mockClear();
+  dock(false, false, true);
+  expect(win.setBounds.mock.calls).toEqual([[{ ...normal, width: normal.width + 1 }], [normal]]);
+  dock(true);
+  win.setBounds.mockClear();
+  dock(false, false, true);
+  expect(win.setBounds).not.toHaveBeenCalled();
+});
+
+test.each(["isFullScreen", "isMinimized", "isMaximized", "isDestroyed"])("a late resize respects %s", method => {
+  const { win, dock } = fixture();
+  win.isMaximized = () => false;
+  win[method] = () => true;
+  dock(false, false, true);
+  expect(win.setBounds).not.toHaveBeenCalled();
 });
 
 test.each(["isFullScreen", "isMinimized"])("respects %s", (method) => {

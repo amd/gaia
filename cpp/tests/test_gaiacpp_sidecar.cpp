@@ -6883,6 +6883,18 @@ TEST_F(GaiacppSidecar, ViewingTheGridKeepsDatesFixedAndRespectsExplicitNoClick) 
                                 {{"session_id", "denied"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
     ASSERT_TRUE(denied.waitDone()) << denied.describe();
     EXPECT_NE(modelRequests().back().dump().find("Preserve the current dates."), std::string::npos);
+    const std::string close = "Close the date grid without changing the trip. Check whether the Cheapest tab has a price now.";
+    for (bool forbid : {false, true}) {
+        const std::string id = forbid ? "no-dismiss" : "dismiss-only";
+        mock().pushResponse(nativeToolReply("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                                       {"control", "OK [abcdef012345]"}}));
+        mock().pushResponse(answerReply("Stopped."));
+        Turn t(port_, queryBody(id, close + (forbid ? " Don't click." : ""),
+                                {{"session_id", id}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto body = modelRequests().back().dump();
+        EXPECT_NE(body.find(forbid ? "Lookup only." : "Use only the date grid's Cancel button."), std::string::npos);
+    }
 }
 
 TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork) {

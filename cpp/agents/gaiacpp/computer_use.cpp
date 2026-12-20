@@ -244,6 +244,28 @@ bool asksForCheapestTab(const std::string& request) {
     return request.size() <= 1024 && std::regex_search(detail::lowerAscii(request), tab);
 }
 
+bool baggageDismissal(const json& cancelResult, const json& current, const std::string& control) {
+    static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
+    static const std::regex close(R"(Close dialog \[[a-f0-9]{12}\])");
+    if (!std::regex_match(control, close) || !cancelResult.contains("address") ||
+        !cancelResult.at("address").is_string() ||
+        !std::regex_match(cancelResult.at("address").get_ref<const std::string&>(), cancel) ||
+        !cancelResult.contains("confirmed") || cancelResult.at("confirmed") != true ||
+        !cancelResult.contains("bags_dialog") || cancelResult.at("bags_dialog") != true) return false;
+    // Cancel can return the button itself, or the next read can issue a
+    // replacement address. Neither observation may contain other buttons.
+    for (const auto* page : {&cancelResult, &current}) {
+        if (!page->contains("app") || page->at("app") != "app:managedchrome" ||
+            page->contains("error") || page->contains("more") || !page->contains("results")) return false;
+        const auto& rows = page->at("results");
+        if (!rows.is_array() || rows.size() != 1 || !rows[0].contains("actions") ||
+            rows[0].at("actions") != json::array({"click"}) || !rows[0].contains("address") ||
+            !rows[0].at("address").is_string() ||
+            !std::regex_match(rows[0].at("address").get_ref<const std::string&>(), close)) return false;
+    }
+    return current.at("results")[0].at("address") == control;
+}
+
 bool completeFlightLookup(const std::string& request, const json& result) {
     if (!asksForCheapestTab(request) || !result.contains("app") ||
         result.at("app") != "app:managedchrome" || !result.contains("confirmed") ||
@@ -254,6 +276,12 @@ bool completeFlightLookup(const std::string& request, const json& result) {
     const auto text = detail::lowerAscii(request);
     static const std::regex more(R"(\b(airlines?|carriers?|times?|nonstop|direct|stops?|bags?|baggage|layovers?|duration|earliest|latest|compare|also|then|if|grid|calendar|flexible|details?|links?|save|send|share|screenshot|schedule)\b)");
     if (text.find("listed") == std::string::npos || std::regex_search(text, more)) return false;
+    return observedListingAndTab(result);
+}
+
+bool observedListingAndTab(const json& result) {
+    if (!result.contains("flight_search") || result.contains("error") || result.contains("observation_error") ||
+        result.contains("status") || result.contains("calendar_status") || result.contains("calendar")) return false;
     const auto& s = result.at("flight_search");
     if (!s.contains("results_status") || s.at("results_status") != "loaded" ||
         !s.contains("dates_iso") || !s.at("dates_iso").is_array() || s.at("dates_iso").size() != 2) return false;

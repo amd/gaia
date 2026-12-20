@@ -1173,6 +1173,7 @@ class AppSession:
                     approval,
                 )
             closing = control.startswith("Cancel [")
+            uncovered = None
             if closing and self.flight and result.get("bags_dialog"):
                 try:
                     page = self.dispatch(
@@ -1189,6 +1190,23 @@ class AppSession:
                         app=address, results=page["results"], note=page["note"]
                     )
                     return result
+                # The hover card can disappear while Chrome is repainting.
+                # A verified listing supersedes the transient dialog signal.
+                if self.flight.matches(page.get("flight_search")):
+                    result.pop("bags_dialog", None)
+                    uncovered = page
+            if (
+                (closing or control.startswith("Close dialog ["))
+                and self.flight
+                and request.get("_check_cheapest")
+                and not request.get("_stay_nights")
+                and not request.get("_keep_cheaper")
+            ):
+                self.grid_pending = False
+                self._attach_flight_observation(
+                    result, approval, "flight_search", page=uncovered
+                )
+                return result
             if (
                 (closing or control.startswith("Close dialog ["))
                 and self.flight

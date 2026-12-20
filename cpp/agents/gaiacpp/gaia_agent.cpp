@@ -675,10 +675,22 @@ bool existingGridPrices(const std::string& request) {
            !std::regex_search(text, action);
 }
 
+// Closing the date grid with Cancel preserves the selected trip. A request
+// not to change dates still permits this specific dismissal.
+bool closeGridKeepingDates(const std::string& request) {
+    if (request.size() > 512) return false;
+    static const std::regex close(R"(^(?:please |can you |could you )?(?:close|dismiss) (?:the |this )?date grid\b)");
+    static const std::regex keep(R"(\b(without changing|(?:don't|do not|never|dont) change|keep (?:my |the )?dates unchanged)\b)");
+    static const std::regex forbid(R"(\b((?:don't|do not|never|dont|without|no) (?:click|press|close|dismiss|touch|interact)\w*|read[- ]only|leave (?:the |it )?grid open)\b)");
+    const auto text = detail::lowerAscii(detail::trim(request));
+    return std::regex_search(text, close) && std::regex_search(text, keep) && !std::regex_search(text, forbid);
+}
+
 // Treat explicit observation requests as a constraint on this turn, even if
 // the chat has a standing grant. Opening the requested app is still allowed.
 bool observeDesktopControls(const std::string& request) {
     if (request.empty() || request.size() > 1024) return false;
+    if (closeGridKeepingDates(request)) return false;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex noAction(
         R"(\b(do not|don't|without|never|dont) +(click(ing)?|press(ing)?|select(ing)?|activat(e|ing)|chang(e|ing)|mov(e|ing)|shift(ing)?|scroll(ing)?)\b)");
@@ -967,7 +979,25 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
-            if (gridViewOnly(turnRequest())) {
+            if (closeGridKeepingDates(turnRequest())) {
+                static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
+                const auto control = args.value("control", "");
+                const auto& calls = turnToolCalls();
+                bool dismiss = false;
+                if (control.rfind("Close dialog [", 0) == 0 && !calls.empty()) {
+                    const auto& last = calls.back();
+                    const bool reread = last.args.is_object() && last.args.value("operation", "") == "controls";
+                    if (last.name == "pc_app" && last.succeeded && (!reread || calls.size() >= 2)) {
+                        const auto& source = calls[calls.size() - (reread ? 2 : 1)];
+                        dismiss = source.name == "pc_app" && source.succeeded &&
+                            baggageDismissal(json::parse(source.output, nullptr, false),
+                                             json::parse(last.output, nullptr, false), control);
+                    }
+                }
+                if (op != "click" || args.at("app") != "app:managedchrome" ||
+                    (!dismiss && !std::regex_match(control, cancel)))
+                    throw std::invalid_argument("Use only the date grid's Cancel button. Preserve the current dates.");
+            } else if (gridViewOnly(turnRequest())) {
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
                     !gridButton(args.value("control", "")))
                     throw std::invalid_argument("View the Date grid only. Preserve the current dates.");
@@ -1078,6 +1108,14 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 auto result = pipe->sendRequest("app.dispatch", params).at("result");
+                if (managed && args.at("operation") == "click" && closeGridKeepingDates(turnRequest()) &&
+                    result.value("confirmed", false) && observedListingAndTab(result)) {
+                    // The baggage popover sometimes disappears during the
+                    // worker's re-read. Only the final visible listing matters.
+                    result.erase("bags_dialog");
+                    result.erase("results");
+                    result["note"] = "Grid closed. Report the visible listing and tab status now. A pending label has no verified price.";
+                }
                 const bool filtered = filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest());
                 if (!filtered && !options_.scheduledDesktop && !lookupOnly && !gridOnly &&
                     args.at("operation") == "controls" && args.value("query", "") == "Scroll" &&
@@ -2080,7 +2118,9 @@ std::string GaiaAgent::getSystemPrompt() const {
             previousManagedWindow(history());
         return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                safety + "\n==== SKILL: computer-use ====\n" + skills_->loadEffective("computer-use").body +
-               (existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
+               (closeGridKeepingDates(turnRequest()) ?
+                "\nRead controls query Cancel in app:managedchrome. Click its full Cancel address once. If a baggage pop-up obscures the page, click the returned Close dialog address. Check the listing without changing dates." :
+                existingGridPrices(turnRequest()) && previousManagedWindow(history()) ?
                 "\nFirst read the open grid with pc_app operation controls, app app:managedchrome, query Scroll. This is a read. Do not refresh or click. Previous answers may omit matching fares. Use only the new rows." :
                 rankNearby ? "\nUse app:managedchrome. First read controls query Date grid. Verify the route. If closed, click the returned Date grid once. Compare the matching stays in calendar.lowest_first. Do not change the trip to calculate stay lengths." :
                 datedListingRequest(request) && previousManagedWindow(history()) ?
@@ -2916,11 +2956,15 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 }  // namespace
 
 bool GaiaAgent::readyToSummarize() const {
-    if (!desktopLookup_ || options_.scheduledDesktop || turnToolCalls().size() != 1) return false;
+    if (!desktopLookup_ || options_.scheduledDesktop || turnToolCalls().empty()) return false;
     const auto& call = turnToolCalls().back();
-    return call.succeeded && call.name == "pc_app" && call.args.is_object() &&
-           call.args.value("operation", "") == "open" && observeDesktopControls(turnRequest()) &&
-           completeFlightLookup(turnRequest(), json::parse(call.output, nullptr, false));
+    if (!call.succeeded || call.name != "pc_app" || !call.args.is_object()) return false;
+    const auto page = json::parse(call.output, nullptr, false);
+    if (call.args.value("operation", "") == "click" && call.args.value("app", "") == "app:managedchrome" &&
+        closeGridKeepingDates(turnRequest()) && asksForCheapestTab(turnRequest()))
+        return page.contains("confirmed") && page.at("confirmed") == true && observedListingAndTab(page);
+    return turnToolCalls().size() == 1 && call.args.value("operation", "") == "open" &&
+           observeDesktopControls(turnRequest()) && completeFlightLookup(turnRequest(), page);
 }
 
 std::string GaiaAgent::completedToolAnswer() const {
@@ -4946,13 +4990,22 @@ GaiaAgent::LiveLookup GaiaAgent::liveLookup(const std::string& request, const st
 
     // An observed fare grid is already a live price lookup. A click alone,
     // loading placeholders and unrelated desktop results are not evidence.
-    static const std::regex fareRequest(R"(\b(?:flights?|fares?|date grid|round[- ]trip|calendar prices?)\b)",
+    static const std::regex fareRequest(R"(\b(?:flights?|fares?|date grid|round[- ]trip|calendar prices?|cheapest tab)\b)",
                                          std::regex::icase);
     if (std::regex_search(text, fareRequest) && !std::regex_search(text, alwaysLive)) {
         for (const auto& call : calls) {
             if (!call.succeeded || call.name != "pc_app") continue;
             const auto page = json::parse(call.output, nullptr, false);
             if (observedFareGrid(page)) return LiveLookup::Looked;
+            // Live listings are independent evidence for the tab label, never
+            // evidence for calendar cells still loading behind a dialog.
+            const bool managedPage = page.contains("app") ? page.at("app") == "app:managedchrome" :
+                call.args.contains("app") && call.args.at("app") == "app:managedchrome" &&
+                call.args.contains("operation") && call.args.at("operation") == "click" &&
+                page.contains("confirmed") && page.at("confirmed") == true &&
+                page.contains("address") && call.args.contains("control") && page.at("address") == call.args.at("control");
+            if (asksForCheapestTab(request) && managedPage && observedListingAndTab(page))
+                return LiveLookup::Looked;
         }
     }
 
@@ -5007,6 +5060,10 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
     static const std::regex waiting(R"(\b(loading|pending|unavailable)\b)", std::regex::icase);
     if (std::regex_search(request, grid) && !statesLiveFigure(reply) &&
         std::regex_search(reply, waiting) && pendingFareGrid(calls)) return std::nullopt;
+    if (closeGridKeepingDates(request) && asksForCheapestTab(request)) {
+        if (!statesLiveFigure(reply)) return std::nullopt;
+        return "The tab price wasn't verified in this window. Report the obstruction without quoting a fare. Do not search the web.";
+    }
     if (canSearch && !lookupFailed) {
         return "The user asked for live information (weather, news, a price or a score), which you cannot know "
                "from memory, and you did not look it up. Call web_search now, then answer from the results "

@@ -1065,6 +1065,26 @@ TEST(ComputerUseAgentTest, OnlyBindReferencesReturnedWithAnApp) {
     EXPECT_FALSE(listedDesktopControl(json::parse("bad", nullptr, false), "Timer [12]"));
 }
 
+TEST(ComputerUseAgentTest, CancelAllowsOnlyTheObservedBaggageDismissal) {
+    const std::string old = "Close dialog [012345abcdef]", fresh = "Close dialog [abcdef012345]";
+    json page = {{"app", "app:managedchrome"}, {"results", json::array({
+        {{"address", old}, {"actions", json::array({"click"})}}})}};
+    auto cancelled = page;
+    cancelled.update({{"confirmed", true}, {"bags_dialog", true}, {"address", "Cancel [123456abcdef]"}});
+    EXPECT_TRUE(baggageDismissal(cancelled, cancelled, old));
+    page["results"][0]["address"] = fresh;
+    EXPECT_TRUE(baggageDismissal(cancelled, page, fresh));
+    EXPECT_FALSE(baggageDismissal(cancelled, page, old));
+    EXPECT_FALSE(baggageDismissal(cancelled, page, "OK [abcdef012345]"));
+    for (auto key : {"confirmed", "bags_dialog", "address"}) {
+        auto incomplete = cancelled;
+        incomplete.erase(key);
+        EXPECT_FALSE(baggageDismissal(incomplete, page, fresh));
+    }
+    page["app"] = "app:chrome";
+    EXPECT_FALSE(baggageDismissal(cancelled, page, fresh));
+}
+
 TEST(ComputerUseAgentTest, CancelLookupKeepsTheButtonWithoutRepeatingTheGrid) {
     json args = {{"operation", "controls"}, {"app", "app:managedchrome"}, {"query", "Cancel"}};
     const json rows = json::array({{{"address", "Cancel [123456abcdef]"}}});

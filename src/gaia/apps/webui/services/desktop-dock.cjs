@@ -30,7 +30,21 @@ function desktopDock(win, screen) {
     if (mainFrame && !sameDocument) restore();
   });
   win.webContents.on("render-process-gone", restore);
-  return (active, beside = false) => {
+  return (active, beside = false, repair = false) => {
+    if (repair) {
+      if (active || saved || win.isDestroyed() || !win.isVisible() || win.isMinimized() ||
+          win.isFullScreen() || win.isMaximized()) return false;
+      const bounds = win.getBounds();
+      if (bounds.width <= 460 || bounds.height <= 200) return false;
+      // Force one native resize notification. Setting the same bounds again
+      // is a no-op on Windows, even if the renderer is still dock-sized.
+      try {
+        win.setBounds({ ...bounds, width: bounds.width + 1 });
+      } finally {
+        win.setBounds(bounds);
+      }
+      return false;
+    }
     if (!active) { restore(beside); return false; }
     if (saved) return true;
     if (!win.isVisible() || win.isMinimized() || win.isFullScreen()) return false;

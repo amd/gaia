@@ -1297,7 +1297,7 @@ def test_disappearing_popup_reads_same_listing_without_replaying_input(
     pc.act.assert_called_once()
 
 
-@pytest.mark.parametrize("grid_mode", ["pending", "keep_cheaper", "fixed_stay"])
+@pytest.mark.parametrize("grid_mode", ["pending", "keep_cheaper", "fixed_stay", "tab"])
 @pytest.mark.parametrize(
     "same_turn,loaded,popup",
     [
@@ -1392,6 +1392,9 @@ def test_grid_offers_listing_comparison_only_for_current_verified_trip(
     session.controls.flight_search = pc.act.return_value["flight_search"]
     if popup:
         pc.act.return_value = {"confirmed": True, "control_gone": True}
+    elif grid_mode == "tab":
+        session.controls.bags_dialog = False
+        pc.act.return_value = {"confirmed": True, "bags_dialog": True}
     result = session.dispatch(
         dict(
             operation="click",
@@ -1400,9 +1403,17 @@ def test_grid_offers_listing_comparison_only_for_current_verified_trip(
             _turn=1 if same_turn else 2,
             _keep_cheaper=grid_mode == "keep_cheaper" and same_turn,
             _stay_nights=5 if grid_mode == "fixed_stay" and same_turn else None,
+            _check_cheapest=grid_mode == "tab" and same_turn,
         ),
         PersonApproval("test"),
     )
+    if grid_mode == "tab":
+        assert "bags_dialog" not in result and "results" not in result
+        assert ("flight_search" in result) == (same_turn and loaded)
+        if same_turn and loaded:
+            assert result["flight_search"]["lowest_listed_round_trip_usd"] == 111
+        assert pc.act.call_count == (2 if popup else 1)
+        return
     assert ("previous for earlier" in result.get("note", "")) == (same_turn and loaded)
     assert bool(session.grid_baseline) == (same_turn and loaded)
     if same_turn and loaded:

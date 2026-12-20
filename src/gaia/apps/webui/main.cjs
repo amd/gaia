@@ -880,12 +880,12 @@ function saveFolderFor(filename) {
 }
 
 let setDesktopDock;
-ipcMain.handle("computer-use:dock", (event, active, beside = false) => {
+ipcMain.handle("computer-use:dock", (event, active, beside = false, repair = false) => {
   if (!mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
       event.senderFrame !== mainWindow.webContents.mainFrame || typeof active !== "boolean" || typeof beside !== "boolean") {
     throw new Error("Invalid desktop window request");
   }
-  return setDesktopDock(active, beside);
+  return setDesktopDock(active, beside, repair === true);
 });
 
 function createWindow() {

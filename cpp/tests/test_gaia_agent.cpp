@@ -3691,6 +3691,45 @@ TEST(GaiaAgentTest, LiveFiguresRecognizeAnObservedFareGridButNotPlaceholders) {
     EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", {}, "truncated"}}), GaiaAgent::LiveLookup::None);
 }
 
+TEST(GaiaAgentTest, LiveFiguresUseTheVisibleCheapestLabelInsteadOfSearchingTheWeb) {
+    const std::string request = "Close the date grid without changing the trip. Check whether the Cheapest tab has a price now.";
+    json page = {{"app", "app:managedchrome"}, {"flight_search", {{"results_status", "loaded"},
+                 {"dates_iso", {"2027-02-06", "2027-02-11"}},
+                 {"lowest_listed_round_trip_usd", 111}, {"cheapest_tab_from_usd", 104}}}};
+    auto check = [&](const std::string& question) {
+        return GaiaAgent::liveLookup(question, {{"pc_app", {{"operation", "controls"}}, page.dump()}});
+    };
+    EXPECT_EQ(check(request), GaiaAgent::LiveLookup::Looked);
+    EXPECT_EQ(check("What is the lowest price in the date grid now?"), GaiaAgent::LiveLookup::None);
+    page["status"] = "loading";
+    EXPECT_EQ(check(request), GaiaAgent::LiveLookup::None);
+    page.erase("status");
+    page["app"] = "app:calculator";
+    EXPECT_EQ(check(request), GaiaAgent::LiveLookup::None);
+    page["app"] = "app:managedchrome";
+    page["flight_search"].erase("cheapest_tab_from_usd");
+    EXPECT_EQ(check(request), GaiaAgent::LiveLookup::None);
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(request, "The tab is obscured.", {}, true));
+    const auto note = GaiaAgent::unlookedLiveNote(request, "It costs $111.", {}, true);
+    ASSERT_TRUE(note);
+    EXPECT_EQ(note->find("web_search"), std::string::npos);
+    page["flight_search"]["cheapest_pending"] = true;
+    EXPECT_EQ(check(request), GaiaAgent::LiveLookup::Looked);
+    page["flight_search"].erase("cheapest_pending");
+    page["flight_search"]["cheapest_matches_listing"] = true;
+    EXPECT_EQ(check(request), GaiaAgent::LiveLookup::Looked);
+    page.erase("app");
+    page["confirmed"] = true;
+    page["address"] = "Cancel [1005981ec8fc]";
+    const json click = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", page.at("address")}};
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", click, page.dump()}}), GaiaAgent::LiveLookup::Looked);
+    page["confirmed"] = false;
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", click, page.dump()}}), GaiaAgent::LiveLookup::None);
+    page["confirmed"] = true;
+    page["address"] = "Cancel [aaaaaaaaaaaa]";
+    EXPECT_EQ(GaiaAgent::liveLookup(request, {{"pc_app", click, page.dump()}}), GaiaAgent::LiveLookup::None);
+}
+
 TEST(GaiaAgentTest, LiveFiguresGridStatusDoesNotTriggerAnUnrelatedWebSearch) {
     const std::string request = "Close the date grid with Cancel, then reopen it. Can you see prices now?";
     const std::vector<GaiaAgent::CallSeen> pending = {
