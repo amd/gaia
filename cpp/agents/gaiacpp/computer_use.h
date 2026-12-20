@@ -18,6 +18,8 @@ namespace gaia {
 
 using json = nlohmann::json;
 
+inline constexpr char kWindowsPromptBlocked[] =
+    "A Windows prompt needs your attention. Dismiss it first.";
 inline constexpr char kCalculatorCheckpointMismatch[] =
     "Cannot verify the paused Calculator state. No buttons clicked.";
 bool desktopInputError(const json& error);

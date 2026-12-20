@@ -879,6 +879,45 @@ TEST(ComputerUseAgentTest, UncertainClickStopsInteractiveAndScheduledRequestsBef
     }
 }
 
+TEST(ComputerUseAgentTest, WindowsPromptStopsRecoveryBeforeAnyOtherToolCall) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (bool scheduled : {false, true}) {
+        for (bool afterAction : {false, true}) {
+            Rig rig;
+            auto options = rig.options(false);
+            options.interactiveApps = true;
+            options.scheduledDesktop = scheduled;
+            GaiaAgent agent(rig.config(), options);
+            observation.set((afterAction ? json{{"confirmed", true}, {"observation_error", kWindowsPromptBlocked}}
+                                         : json{{"status", "error"}, {"error", kWindowsPromptBlocked}}).dump());
+            agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+                return ToolConfirmResult::ALLOW_ONCE;
+            });
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Clock"}}));
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "find"}, {"query", "Clock"}}));
+            rig.mock.pushResponse(answer("Done."));
+            const auto result = agent.processQuery("Open Clock and click Stopwatch.");
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_TRUE(contains(result.at("result").get<std::string>(), "Windows prompt"));
+            EXPECT_EQ(rig.mock.receivedBodies().size(), 1u);
+            const auto log = rig.starts();
+            EXPECT_EQ(std::count(log.begin(), log.end(), '\n'), 2) << log;
+        }
+    }
+}
+
+TEST(ComputerUseAgentTest, WindowsPromptIsPreservedByCalculatorBatch) {
+    int calls = 0;
+    const auto result = clickCalculatorButtons("58*16", true, false, [&](const json&) {
+        ++calls;
+        return json{{"error", kWindowsPromptBlocked}};
+    });
+    EXPECT_EQ(result.at("error"), kWindowsPromptBlocked);
+    EXPECT_EQ(calls, 1);
+    EXPECT_TRUE(result.at("confirmed_clicks").empty());
+}
+
 TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

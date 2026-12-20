@@ -69,7 +69,8 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
     // the worker lost its observation. Never advance to the next button.
     auto interrupted = [&](const json& reply) -> json {
         for (const char* field : {"error", "observation_error"}) {
-            if (reply.contains(field) && desktopInputError(reply.at(field)))
+            if (reply.contains(field) &&
+                (desktopInputError(reply.at(field)) || reply.at(field) == kWindowsPromptBlocked))
                 return {{"status", "error"}, {"error", reply.at(field)}, {"confirmed_clicks", clicked}};
         }
         return nullptr;
