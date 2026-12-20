@@ -252,23 +252,6 @@ def refuse_unstreamed_sidecar_chat(agent_type: str) -> None:
     )
 
 
-def _native_flagship_chosen() -> bool:
-    """Whether the agent starts off the Python one: a terminal's pin, else the saved choice.
-
-    A harness this version can't run, or an unreadable pin, still relays, so the
-    daemon's spawn reports why instead of the Python agent quietly answering in
-    its place.
-    """
-    from gaia.daemon.sidecars import fetch
-    from gaia.daemon.sidecars.errors import SidecarError
-
-    try:
-        program = fetch.pinned_flagship() or fetch.saved_flagship()
-    except SidecarError:
-        return True
-    return program != fetch.PYTHON_FLAGSHIP
-
-
 def _should_relay_to_sidecar(agent_type: str, registry) -> bool:
     """Whether *agent_type* must be served by its daemon sidecar this turn.
 
@@ -3409,13 +3392,14 @@ def relay_one_prompt(
     memory: str,
     max_steps: int | None,
     stats: dict | None = None,
+    history: list | None = None,
     allowed_paths: list | None = None,
     folders: list | None = None,
     withheld: list | None = None,
     internet_off: bool = False,
     hold_internet_off: Callable[[], ContextManager[bool]] | None = None,
 ) -> str | None:
-    """One prompt through *agent_type*'s installed binary, with no chat history.
+    """One prompt through *agent_type*'s installed binary, optionally carrying goal history.
 
     Returns the answer, or None when the run ended without one. An error the
     agent reported, or a failed run, raises :class:`RuntimeError` with its text.
@@ -3427,10 +3411,13 @@ def relay_one_prompt(
     *hold_internet_off* hold the run to a chat's scope and Internet switch, as
     :func:`_dispatch_sidecar_query` does for a chat turn.
     """
+    from gaia.agents.base.history import transcript_turns
+
     _dispatch_sidecar_query(
         handler,
         ChatRequest(session_id="", message=prompt, agent_type=agent_type),
-        history_pairs=[],
+        history_pairs=_build_history_pairs(history or []),
+        turns=transcript_turns(history) if history else None,
         model_id=model_id,
         agent_type=agent_type,
         allowed_paths=allowed_paths,
@@ -4767,7 +4754,7 @@ def _turn_retryable(
 
 
 def _turn_program(agent_type: str) -> Optional[str]:
-    """``gaiapy`` or ``gaiacpp`` for a flagship turn, else None.
+    """The native engine for a flagship turn, else None.
 
     A terminal's pin wins over the saved choice: the UI's ensure sends no
     program, so the daemon starts the agent on the pinned one.
@@ -4784,7 +4771,9 @@ def _turn_program(agent_type: str) -> Optional[str]:
         logger.warning("chat: cannot tell which program the agent runs on: %s", e)
         return None
     return (
-        program if program in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP) else None
+        fetch.NATIVE_FLAGSHIP
+        if program in (fetch.PYTHON_FLAGSHIP, fetch.NATIVE_FLAGSHIP)
+        else None
     )
 
 

@@ -70,15 +70,15 @@ def test_lists_with_the_agents_roots_and_excludes_engineering(client, monkeypatc
     monkeypatch.setattr(gaia.skills, "SkillManager", FakeManager)
     project = Path("/work/repo")
     monkeypatch.setattr(gaia.skills.listing, "default_project_dir", lambda: project)
-    resp = client.get("/api/skills")
-    assert resp.status_code == 200
+    from gaiapy.agent import ENGINEERING_SKILL, GaiaAgent
+
+    body = gaia.skills.listing.skills_listing_for_agent(GaiaAgent, (ENGINEERING_SKILL,))
     # The project root, as the agent maps it, so its .claude/skills list alike.
     assert seen == {
         "agent_skill_dirs": ["/bundled/a", "/bundled/b"],
         "excluded_names": ("gaia-harness-engineering",),
         "project_dir": project,
     }
-    body = resp.json()
     assert body["invalid"] == {"/bad/SKILL.md": "missing name"}
     assert body["skills"] == [
         {
@@ -128,9 +128,8 @@ def test_a_manifest_marks_always_on_skills_without_changing_discovery(
             }
 
     monkeypatch.setattr(gaia.skills, "SkillManager", FakeManager)
-    resp = client.get("/api/skills")
-    assert resp.status_code == 200, resp.text
-    by_name = {s["name"]: s for s in resp.json()["skills"]}
+    listing = gaia.skills.listing.skills_listing_for_agent(GaiaAgent)
+    by_name = {s["name"]: s for s in listing["skills"]}
     assert by_name["gaia-voice"]["always_on"] is True
     assert by_name["normal-skill"]["always_on"] is False
 
@@ -304,7 +303,7 @@ def test_the_proxy_asks_the_flagships_skills_route():
     assert seen["url"] == "http://127.0.0.1:51709/v1/gaia/skills"
 
 
-def test_discovery_failure_is_500(client, monkeypatch):
+def test_discovery_failure_reports_the_unreadable_root(monkeypatch):
     _fake_agent_module(monkeypatch, [])
 
     class BrokenManager:
@@ -317,19 +316,21 @@ def test_discovery_failure_is_500(client, monkeypatch):
             raise SkillError("skills root unreadable")
 
     monkeypatch.setattr(gaia.skills, "SkillManager", BrokenManager)
-    resp = client.get("/api/skills")
-    assert resp.status_code == 500
-    assert resp.json()["detail"] == "skills root unreadable"
+    from gaiapy.agent import GaiaAgent
+
+    with pytest.raises(SkillError, match="skills root unreadable"):
+        gaia.skills.listing.skills_listing_for_agent(GaiaAgent)
 
 
 def test_real_discovery_hides_the_engineering_skill(client, mock_home, monkeypatch):
     """Against the real GaiaAgent roots: bundled skills listed, dev skill not."""
     monkeypatch.setenv("GAIA_CONFIG_DIR", str(mock_home / ".gaia"))
     monkeypatch.chdir(mock_home)
-    pytest.importorskip("gaiapy.agent")
-    resp = client.get("/api/skills")
-    assert resp.status_code == 200, resp.text
-    names = {s["name"] for s in resp.json()["skills"]}
+    module = pytest.importorskip("gaiapy.agent")
+    listing = gaia.skills.listing.skills_listing_for_agent(
+        module.GaiaAgent, (module.ENGINEERING_SKILL,)
+    )
+    names = {s["name"] for s in listing["skills"]}
     assert names, "the flagship's bundled skills were not discovered"
     assert "gaia-harness-engineering" not in names
 

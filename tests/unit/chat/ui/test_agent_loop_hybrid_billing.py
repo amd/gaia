@@ -129,59 +129,14 @@ def test_a_relayed_tick_on_a_named_model_ignores_a_stray_route(loop, monkeypatch
     assert _billed(loop) == [CHEAP]
 
 
-# --- the agent runs in this process ----------------------------------------
-
-
-class _RoutedAgent:
-    """Switches to *ran_on* the way GaiaAgent's router does, then answers."""
-
-    conversation_history = []
-    device = "gpu"
-    system_prompt = "test"
-
-    def __init__(self, ran_on, route=True):
-        self.model_id = CHEAP
-        self.ran_on = ran_on
-        self.route = route
-
-    def _register_tools(self):
-        pass
-
-    def process_query(self, _query):
-        self.model_id = self.ran_on
-        result = {"result": "Sorted.", **USAGE}
-        if self.route:
-            result["route"] = {"model": self.ran_on, "classified": True}
-        return result
-
-
-def _in_process(monkeypatch, agent):
-    built = []
-
-    def cached(_session_id, model_id, *_args):
-        built.append(model_id)
-        return agent
-
-    monkeypatch.setattr(helpers, "_agent_registry", None)
-    monkeypatch.setattr(helpers, "_get_cached_agent", cached)
-    return built
-
-
 @pytest.mark.parametrize("model", [CHEAP, STRONG])
-def test_an_in_process_hybrid_tick_is_billed_to_its_route(loop, monkeypatch, model):
-    built = _in_process(monkeypatch, _RoutedAgent(model))
-
+def test_a_wheel_install_also_bills_the_native_route(loop, monkeypatch, model):
+    seen = _sidecar(monkeypatch, route={"model": model})
+    monkeypatch.setattr(
+        helpers,
+        "_agent_registry",
+        SimpleNamespace(get=lambda _id: SimpleNamespace(is_sidecar=False)),
+    )
     _tick(loop)
-
-    assert built == ["hybrid"]
+    assert seen == ["hybrid"]
     assert _billed(loop) == [model]
-
-
-def test_an_in_process_tick_without_a_route_bills_the_model_it_ran_on(
-    loop, monkeypatch
-):
-    _in_process(monkeypatch, _RoutedAgent(STRONG, route=False))
-
-    _tick(loop)
-
-    assert _billed(loop) == [STRONG]

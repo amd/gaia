@@ -83,20 +83,10 @@ def test_a_desktop_install_runs_the_tick_on_the_agent_binary(loop, monkeypatch):
 def test_a_failed_tick_does_not_rerun_on_the_next_message(loop, monkeypatch):
     goal = _queued_goal()
 
-    class FailingAgent:
-        conversation_history = []
-        device = "gpu"
-        system_prompt = "test"
+    def fail(handler, prompt, **kwargs):
+        raise RuntimeError("model server went away")
 
-        def _register_tools(self):
-            pass
-
-        def process_query(self, query):
-            raise RuntimeError("model server went away")
-
-    monkeypatch.setattr(helpers, "_agent_registry", None)
-    monkeypatch.setattr(helpers, "_get_cached_agent", lambda *args: FailingAgent())
-
+    _sidecar_flagship(monkeypatch, fail)
     _run_followup(loop)
     _run_followup(loop)
 
@@ -129,22 +119,13 @@ def test_cancelled_goal_and_queued_sibling_survive_a_stopped_tick(loop, monkeypa
     cancelled = _queued_goal()
     queued = _queued_goal()
 
-    class CancelledAgent:
-        conversation_history = []
-        device = "gpu"
-        system_prompt = "test"
+    def cancel(handler, prompt, **kwargs):
+        GoalStore().cancel_goal(cancelled.id)
+        assert loop.cancel_goal(cancelled.id) is True
+        assert handler.cancelled.is_set()
+        raise RuntimeError("the request was cancelled")
 
-        def _register_tools(self):
-            pass
-
-        def process_query(self, query):
-            GoalStore().cancel_goal(cancelled.id)
-            assert loop.cancel_goal(cancelled.id) is True
-            raise RuntimeError("the request was cancelled")
-
-    monkeypatch.setattr(helpers, "_agent_registry", None)
-    monkeypatch.setattr(helpers, "_get_cached_agent", lambda *args: CancelledAgent())
-
+    _sidecar_flagship(monkeypatch, cancel)
     _run_followup(loop)
 
     assert GoalStore().get_goal(cancelled.id).status == "cancelled"

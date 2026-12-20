@@ -150,7 +150,6 @@ def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
     """
     from gaia.daemon.sidecars.errors import SidecarError
 
-    from ._chat_helpers import _native_flagship_chosen
     from .sidecar import daemon_client
     from .sidecar.profiles import workspace_supported
 
@@ -170,11 +169,10 @@ def workspace_refusal(agent_type: Optional[str]) -> Optional[str]:
         raise EnvironmentChangeError(profile.start_failed_text(e.kind, str(e))) from e
     if workspace_supported(profile, handle.api_version):
         return None
-    if _native_flagship_chosen():
+    if profile.agent_id == "gaia":
         return (
             "Workspace access isn't available for the native (C++) GAIA agent "
-            "yet. Switch to the Python agent in Settings › Agent, or use "
-            "Ask or Full access."
+            "yet. Use Ask or Full access."
         )
     return (
         "The installed GAIA agent is too old for Workspace access. Update GAIA "

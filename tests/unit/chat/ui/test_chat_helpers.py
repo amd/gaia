@@ -710,13 +710,13 @@ class TestTurnRetryable:
 
 
 class TestFailedTurnProgram:
-    """Only a flagship turn on gaiacpp is named, so the UI never blames it for gaiapy's failures."""
+    """The flagship always runs on gaiacpp, even with legacy settings."""
 
     @pytest.mark.parametrize(
         "agent_type, saved, expected",
         [
             ("gaia", "gaiacpp", "gaiacpp"),
-            ("gaia", "gaiapy", None),
+            ("gaia", "gaiapy", "gaiacpp"),
             ("hello-world", "gaiacpp", None),
         ],
     )
@@ -751,8 +751,8 @@ class TestTurnProgramPersistence:
         assert _turn_program("gaia") == "gaiacpp"
         assert _turn_program("hello-world") is None
 
-    def test_a_terminal_pin_onto_python_outranks_the_saved_gaiacpp(self, monkeypatch):
-        """The UI's ensure attaches to the pinned program, so the turn is gaiapy's."""
+    def test_a_legacy_python_pin_keeps_the_native_agent(self, monkeypatch):
+        """A legacy pin must not revive the Python agent."""
         from gaia.daemon.sidecars import fetch
         from gaia.ui._chat_helpers import (
             _failed_turn_program,
@@ -768,9 +768,12 @@ class TestTurnProgramPersistence:
         proxy = MagicMock()
         proxy.capabilities.return_value = {}
 
-        assert _turn_program("gaia") == fetch.PYTHON_FLAGSHIP
-        assert _failed_turn_program("gaia", "boom") is None
-        assert _relayed_thinking_level(proxy, "gaia", "Qwen4-35B-A3B-GGUF") is None
+        from gaia.llm.thinking_choice import ThinkingChoiceError
+
+        assert _turn_program("gaia") == fetch.NATIVE_FLAGSHIP
+        assert _failed_turn_program("gaia", "boom") == fetch.NATIVE_FLAGSHIP
+        with pytest.raises(ThinkingChoiceError):
+            _relayed_thinking_level(proxy, "gaia", "Qwen4-35B-A3B-GGUF")
 
     def test_a_terminal_pin_onto_gaiacpp_outranks_the_saved_python(self, monkeypatch):
         from gaia.daemon.sidecars import fetch
@@ -782,35 +785,22 @@ class TestTurnProgramPersistence:
         assert _failed_turn_program("gaia", "boom") == fetch.NATIVE_FLAGSHIP
 
     @pytest.mark.parametrize(
-        "saved, pin, relays",
+        "saved, pin",
         [
-            ("gaiapy", "gaiacpp", True),
-            ("gaiacpp", "gaiapy", False),
-            ("gaiapy", None, False),
-            ("gaiacpp", None, True),
+            ("gaiapy", "gaiacpp"),
+            ("gaiacpp", "gaiapy"),
+            ("gaiapy", None),
+            ("gaiacpp", None),
         ],
     )
-    def test_a_turn_runs_where_it_is_labelled(self, monkeypatch, saved, pin, relays):
-        """Routing and the turn's label read the same pin, so they never disagree."""
+    def test_a_turn_runs_where_it_is_labelled(self, monkeypatch, saved, pin):
         from gaia.daemon.sidecars import fetch
-        from gaia.ui._chat_helpers import _native_flagship_chosen, _turn_program
+        from gaia.ui._chat_helpers import _should_relay_to_sidecar, _turn_program
 
         monkeypatch.setattr(fetch, "saved_flagship", lambda: saved)
         monkeypatch.setattr(fetch, "pinned_flagship", lambda: pin)
-        assert _native_flagship_chosen() is relays
-        assert (_turn_program("gaia") == fetch.NATIVE_FLAGSHIP) is relays
-
-    def test_an_unreadable_pin_relays_so_the_daemon_reports_it(self, monkeypatch):
-        from gaia.daemon.sidecars import fetch
-        from gaia.daemon.sidecars.errors import SidecarError
-        from gaia.ui._chat_helpers import _native_flagship_chosen
-
-        def bad_pin():
-            raise SidecarError("flagship_program.json does not name a program")
-
-        monkeypatch.setattr(fetch, "saved_flagship", lambda: fetch.PYTHON_FLAGSHIP)
-        monkeypatch.setattr(fetch, "pinned_flagship", bad_pin)
-        assert _native_flagship_chosen() is True
+        assert _should_relay_to_sidecar("gaia", None)
+        assert _turn_program("gaia") == fetch.NATIVE_FLAGSHIP
 
     def test_an_unreadable_pin_leaves_the_turn_unlabelled_not_failed(
         self, monkeypatch, caplog
@@ -996,7 +986,9 @@ class TestSessionAgentKwargsShape:
             "ui_session_id",
             "memory_incognito",
             "surface",
+            "step_list",
         }
+        assert kwargs["step_list"] is True
 
     def test_memory_off_reaches_the_agent_at_construction(self):
         """Memory off must be known when the agent is built, so it never

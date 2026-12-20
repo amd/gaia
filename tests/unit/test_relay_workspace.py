@@ -63,6 +63,9 @@ class _FakeHandle:
 
     def proxy(self):
         class _Proxy:
+            def capabilities(self):
+                return {}
+
             def init(self):
                 return 200, {}
 
@@ -333,20 +336,17 @@ def test_a_folder_added_mid_run_that_cant_reach_it_waits_for_the_next(
 
 
 @pytest.mark.parametrize(
-    "version, native, expected",
+    "version, expected",
     [
-        ("2.35", False, None),
-        ("2.34", False, "too old"),
-        ("2.27", True, "native (C++)"),
+        ("2.35", None),
+        ("2.34", "native (C++)"),
+        ("2.27", "native (C++)"),
     ],
 )
-def test_the_refusal_names_why_the_agent_cant_take_it(
-    monkeypatch, version, native, expected
-):
+def test_the_refusal_names_why_the_agent_cant_take_it(monkeypatch, version, expected):
     monkeypatch.setattr(
         daemon_client_module, "acquire_handle", lambda agent_id: _FakeHandle(version)
     )
-    monkeypatch.setattr(helpers, "_native_flagship_chosen", lambda: native)
     refusal = session_environment.workspace_refusal("gaia")
     if expected is None:
         assert refusal is None
