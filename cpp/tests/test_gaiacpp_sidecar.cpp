@@ -6965,6 +6965,26 @@ TEST_F(GaiacppSidecar, DesktopLookupScopesSpokenStatusChecksToReadOnlyApps) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "mouse-controls"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int id = 0;
+    for (const auto& [prompt, narrow] : std::vector<std::pair<std::string, bool>>{
+             {"Click Home in Slack with the mouse and tell me if it worked. Leave my chats alone.", true},
+             {"Please click Files in Slack using the mouse.", true},
+             {"Click Home with the mouse.", false},
+             {"Click Home in Slack with the mouse and save a file.", false},
+             {"Click Home in Slack with the mouse and compare the website.", false}}) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("Unable to verify."));
+        Turn turn(port_, queryBody("mouse-" + std::to_string(++id), prompt, chat));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto tools = modelRequests().back().at("tools").dump();
+        EXPECT_EQ(tools.find("file_write") == std::string::npos, narrow);
+        if (narrow) EXPECT_NE(tools.find("pc_app"), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupKeepsSidebarChangesSeparateFromEditingAndInspection) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json chat = {{"session_id", "sidebar-controls"}, {"model", "Qwen4-35B-A3B-GGUF"}};

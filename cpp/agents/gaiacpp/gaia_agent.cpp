@@ -2932,7 +2932,11 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex navigation(R"(\b(?:side ?bar|navigation pane|tree view)\b)");
     const bool section = std::regex_search(text, disclosure) &&
                          std::regex_search(text, navigation);
-    return (image || section || (inspect && std::regex_search(text, appContext)) ||
+    // "Click Home in Slack with the mouse" specifies a pointer and app
+    // without naming a control type. Mixed workflows still need all tools.
+    static const std::regex mouseClick(R"(^(?:please +)?click +.+\b(?:with|using) +(?:the +|a +)?mouse\b)");
+    const bool pointer = std::regex_search(text, mouseClick) && std::regex_search(text, appContext);
+    return (image || section || pointer || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
