@@ -28,6 +28,7 @@ std::string deniedActionLabel(const std::string& tool) {
     if (tool == "web_fetch") return "Reading that web page";
     if (tool == "web_search") return "Searching the web";
     if (tool == "take_screenshot") return "Taking a screenshot";
+    if (tool == "text_to_speech") return "Speaking";
     if (tool == "generate_music") return "Generating music";
     if (tool == "generate_sound_effect") return "Generating a sound effect";
     if (tool == "generate_image") return "Generating an image";

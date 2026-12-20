@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 //
 // Media tools over OpenAI-compatible endpoints, which Lemonade serves:
+//   text_to_speech   POST /audio/speech (local Kokoro)
 //   transcribe_audio  POST /audio/transcriptions (Whisper)
 //   generate_music / generate_sound_effect  POST /audio/generations (Lemonade WAV)
 //   generate_image    POST /images/generations   (Stable Diffusion / TheNoise)

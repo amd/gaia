@@ -30,6 +30,7 @@
 #include "gaia/types.h"
 #include "path_utils.h"
 #include "text_util.h"
+#include "speech_audio.h"
 
 namespace fs = std::filesystem;
 
@@ -194,6 +195,23 @@ std::string audioMime(const std::string& ext) {
     return "";
 }
 
+json mediaSettings(const fs::path& path) {
+    std::error_code ec;
+    if (path.empty() || !fs::is_regular_file(path, ec)) return json::object();
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw std::runtime_error("Cannot read GAIA's settings at " + path.u8string() + ".");
+    json cfg;
+    try {
+        in >> cfg;
+    } catch (const std::exception& e) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() + " are not valid JSON (" + e.what() + ").");
+    }
+    if (!cfg.is_object()) {
+        throw std::runtime_error("GAIA's settings at " + path.u8string() + " must hold a JSON object.");
+    }
+    return cfg;
+}
+
 HttpClient clientFor(const MediaEndpoint& ep, int timeoutSec) {
     HttpClientConfig cfg;
     cfg.baseUrl = ep.baseUrl;
@@ -264,14 +282,26 @@ public:
         size_ += n;
         return true;
     }
-    void finish(const fs::path& publishTo = {}) {
+    void writeSpeech(const std::string& bytes) {
+        if (!write(bytes.data(), bytes.size())) throw std::runtime_error("Cannot save speech");
+    }
+    void finishSpeech(const fs::path& path, int rate) {
+        if (rate) {
+            if (size_ < 44 || size_ - 44 > UINT32_MAX - 36 || std::fseek(file_, 0, SEEK_SET) != 0)
+                throw std::runtime_error("Cannot finalize speech WAV");
+            header_.clear();
+            writeSpeech(speech::wavHeader(static_cast<uint32_t>(size_ - 44), rate));
+        }
+        finish(path, rate == 0);
+    }
+    void finish(const fs::path& publishTo = {}, bool mp3 = false) {
         const int closed = std::fclose(file_);
         file_ = nullptr;
         if (closed != 0 || failed_) throw std::runtime_error("Could not write the audio file");
-        if (size_ < 44 || (header_.substr(0, 4) != "RIFF" && header_.substr(0, 4) != "RF64") ||
-            header_.substr(8) != "WAVE") throw std::runtime_error("Lemonade returned invalid WAV data");
+        if (!mp3 && (size_ < 44 || (header_.substr(0, 4) != "RIFF" && header_.substr(0, 4) != "RF64") ||
+            header_.substr(8) != "WAVE")) throw std::runtime_error("Lemonade returned invalid WAV data");
         if (!publishTo.empty()) {
-            // Publish a validated WAV atomically without replacing any existing
+            // Publish validated audio atomically without replacing any existing
             // file. The destructor removes our private partial name.
             fs::create_hard_link(path_, publishTo);
             return;
@@ -294,7 +324,7 @@ fs::path audioTarget(const MediaToolsOptions& opts, const json& args, const std:
     auto target = fs::u8path(paths::expandUser(raw));
     if (raw.find('\0') != std::string::npos || !target.is_absolute())
         throw std::runtime_error("save_to must be an absolute folder or a new .wav path");
-    if (lowerExt(target.u8string()) != ".wav") target /= name;
+    if (lowerExt(target.u8string()) != lowerExt(name)) target /= name;
     if (opts.checkPath) {
         const std::string why = opts.checkPath(target.u8string());
         if (!why.empty()) throw std::runtime_error(why);
@@ -302,6 +332,27 @@ fs::path audioTarget(const MediaToolsOptions& opts, const json& args, const std:
     if (!fs::is_directory(target.parent_path())) throw std::runtime_error("The save_to folder does not exist");
     if (fs::exists(fs::symlink_status(target))) throw std::runtime_error("save_to already exists. Choose a new name");
     return target;
+}
+
+void copyAudio(const MediaToolsOptions& opts, const json& args, const std::string& name,
+               const fs::path& path, json& result) {
+    if (args.contains("save_to") && !args["save_to"].is_null()) {
+        try {
+            // Recheck after inference. Another process may have changed the folder.
+            const auto checked = audioTarget(opts, args, name);
+            std::ifstream input(path, std::ios::binary);
+            AudioFile copy(checked);
+            char buffer[32768];
+            while (input.read(buffer, sizeof(buffer)) || input.gcount()) {
+                if (!copy.write(buffer, input.gcount())) throw std::runtime_error("Failed to copy the audio");
+            }
+            if (!input.eof() || input.bad()) throw std::runtime_error("Could not read generated audio");
+            copy.finish({}, lowerExt(name) == ".mp3");
+            result["saved_to"] = checked.u8string();
+        } catch (const std::exception& e) {
+            result["copy_not_saved"] = std::string(e.what()) + ". Original saved at " + path.u8string();
+        }
+    }
 }
 
 json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) {
@@ -360,27 +411,153 @@ json generateAudio(const MediaToolsOptions& opts, const json& args, bool music) 
     }
     json result = {{"status", "success"}, {"audio_path", path.u8string()}, {"model", model},
                    {"type", kind}, {"format", "wav"}, {"duration_requested", body.contains("duration") ? body["duration"] : json(nullptr)}};
-    if (!target.empty()) {
-        try {
-            // Recheck after inference. Another process may have changed the folder.
-            const auto checked = audioTarget(opts, args, name);
-            std::ifstream input(path, std::ios::binary);
-            AudioFile copy(checked);
-            char buffer[32768];
-            while (input.read(buffer, sizeof(buffer)) || input.gcount()) {
-                if (!copy.write(buffer, input.gcount())) throw std::runtime_error("Failed to copy the WAV");
-            }
-            if (!input.eof() || input.bad()) throw std::runtime_error("Could not read generated audio");
-            copy.finish();
-            result["saved_to"] = checked.u8string();
-        } catch (const std::exception& e) {
-            result["copy_not_saved"] = std::string(e.what()) + ". Original saved at " + path.u8string();
-        }
-    }
+    if (!target.empty()) copyAudio(opts, args, name, path, result);
     return result;
 }
 
+#if defined(_WIN32) || defined(__linux__)
+constexpr const char* kSpeechModel = "kokoro-v1";
+
+void requireSpeechModel(const MediaEndpoint& ep) {
+    if (!isLoopbackUrl(ep.baseUrl)) throw std::runtime_error("Speech requires a local Lemonade server");
+    const json catalog = parseBoundedJson(clientFor(ep, 30).get("/models?show_all=true").body);
+    for (const auto& entry : catalog.at("data")) {
+        if (!entry.is_object() || entry.value("id", "") != kSpeechModel) continue;
+        const auto labels = entry.find("labels");
+        if (labels == entry.end() || !labels->is_array() ||
+            std::find(labels->begin(), labels->end(), "tts") == labels->end() ||
+            !isLocalRecipe(entry.value("recipe", "kokoro")))
+            throw std::runtime_error("kokoro-v1 is not a local speech model");
+        if (entry.value("downloaded", false)) return;
+    }
+    throw std::runtime_error("Download kokoro-v1 in Settings before recording speech");
+}
+
+double pcmSeconds(const std::string& type, const std::string& bytes, int& rate) {
+    static const std::regex rateField(R"((?:^|;)\s*rate=([0-9]{1,6})\s*(?:;|$))");
+    std::smatch match;
+    if (trim(type.substr(0, type.find(';'))) != "audio/l16" || !std::regex_search(type, match, rateField) ||
+        bytes.empty() || bytes.size() % 2 != 0)
+        throw std::runtime_error("Expected complete 16-bit PCM speech with a sample rate");
+    const int hz = std::stoi(match[1].str());
+    if (!hz || (rate && rate != hz)) throw std::runtime_error("Invalid or changing speech sample rate");
+    rate = hz;
+    return static_cast<double>(bytes.size()) / (2 * hz);
+}
+
+json recordSpeech(const MediaToolsOptions& opts, const json& args) {
+    const auto pieces = speech::split(trim(args.at("text").get<std::string>()));
+    if (pieces.empty()) throw std::runtime_error("Text to speak must not be empty");
+    const auto cfg = mediaSettings(gaiaConfigFilePath());
+    auto voice = args.value("voice", "");
+    if (voice.empty() && cfg.contains("read_aloud_voice") && !cfg["read_aloud_voice"].is_null())
+        voice = cfg.at("read_aloud_voice").get<std::string>();
+    if (voice.empty()) voice = "af_bella";
+    // gaia.audio.lemonade_tts.KOKORO_VOICES
+    static const std::vector<std::string> voices = {
+        "af_alloy", "af_aoede", "af_bella", "af_jessica", "af_kore", "af_nicole", "af_nova", "af_river",
+        "af_sarah", "af_sky", "am_adam", "am_echo", "am_eric", "am_fenrir", "am_liam", "am_michael",
+        "am_onyx", "am_puck", "bf_alice", "bf_emma", "bf_isabella", "bf_lily", "bm_daniel", "bm_fable",
+        "bm_george", "bm_lewis"};
+    if (std::find(voices.begin(), voices.end(), voice) == voices.end())
+        throw std::runtime_error("Unknown Kokoro voice. Omit voice to use the saved voice");
+    const double speed = args.contains("speed") && !args["speed"].is_null()
+        ? args.at("speed").get<double>() : cfg.value("read_aloud_speed", 100.0) / 100;
+    if (!(speed >= 0.5 && speed <= 2.0)) throw std::runtime_error("Speech speed must be between 0.5 and 2");
+
+    const auto output = trim(args.value("output_path", ""));
+    const auto ext = output.empty() ? ".wav" : lowerExt(output);
+    if (ext != ".wav" && ext != ".mp3") throw std::runtime_error("Use a new .wav or .mp3 file");
+    const bool mp3 = ext == ".mp3";
+    const auto name = "speech_" + timestampTag() + "_" + std::to_string(std::random_device{}()) + ext;
+    json copy = json::object();
+    if (!output.empty()) {
+        copy["save_to"] = output;
+        audioTarget(opts, copy, name);
+    }
+    const auto dir = gaiaConfigDirPath();
+    if (dir.empty()) throw std::runtime_error("Set GAIA_HOME to save speech");
+    const auto cache = dir / "cache" / "audio" / "generations";
+    const auto path = cache / name;
+    const auto ep = opts.chatEndpoint();
+    requireSpeechModel(ep);
+    auto hold = opts.holdModel ? opts.holdModel(kSpeechModel) : nullptr;
+    if (opts.holdModel && !hold) throw std::runtime_error("Cancelled while waiting for the speech model");
+    fs::create_directories(cache);
+    AudioFile file(cache / (name + ".part"));
+    if (!mp3) file.writeSpeech(std::string(44, '\0'));
+    int shape = 0;
+    double duration = 0;
+    auto http = clientFor(ep, 120);
+    http.setCancelCheck(opts.cancelled);
+    for (const auto& piece : pieces) {
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Speech cancelled");
+        const json body = {{"model", kSpeechModel}, {"input", piece}, {"voice", voice},
+                           {"speed", speed}, {"response_format", mp3 ? "mp3" : "pcm"}};
+        auto data = std::make_shared<std::string>();
+        const auto reply = http.postStreaming("/audio/speech", body.dump(),
+            [data, hold](const char* p, size_t n) {
+                (void)hold;
+                if (n > kMaxAudioBytes - data->size()) return false;
+                data->append(p, n);
+                return true;
+            });
+        if (opts.cancelled && opts.cancelled()) throw std::runtime_error("Speech cancelled");
+        const auto type = detail::lowerAscii(reply.header("Content-Type"));
+        if (mp3 && trim(type.substr(0, type.find(';'))) != "audio/mpeg")
+            throw std::runtime_error("Expected MPEG speech");
+        const double seconds = mp3 ? speech::mp3Frames(*data, shape) : pcmSeconds(type, *data, shape);
+        std::istringstream words(piece);
+        size_t count = 0;
+        for (std::string word; words >> word;) ++count;
+        if (count >= 10 && seconds < count / (12.0 * speed))
+            throw std::runtime_error("Speech was cut short");
+        file.writeSpeech(*data);
+        duration += seconds;
+    }
+    file.finishSpeech(path, mp3 ? 0 : shape);
+    json result = {{"status", "success"}, {"audio_path", path.u8string()}, {"voice", voice},
+                   {"duration_seconds", std::round(duration * 100) / 100}, {"format", ext.substr(1)},
+                   {"model", kSpeechModel}, {"chunks", pieces.size()}};
+    copyAudio(opts, copy, name, path, result);
+    if (result.contains("copy_not_saved")) {
+        result["status"] = "error";
+        result["error"] = result["copy_not_saved"];
+        result["kept_at"] = path.u8string();
+    }
+    result["output_path"] = result["file_path"] = result.value("saved_to", path.u8string());
+    return result;
+}
+
+void registerSpeech(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts) {
+    ToolInfo tool;
+    tool.name = "text_to_speech";
+    tool.description = "Narrate text with installed local Kokoro. Joins long text into one playable recording.";
+    tool.parameters = {{"text", ToolParamType::STRING, true, "Text to speak."},
+                       {"output_path", ToolParamType::STRING, false, "Optional absolute new .mp3 or .wav copy."},
+                       {"voice", ToolParamType::STRING, false, "Kokoro voice such as af_bella. Defaults to saved voice."},
+                       {"speed", ToolParamType::NUMBER, false, "0.5 to 2. Defaults to saved speed."}};
+    tool.policy = ToolPolicy::CONFIRM;
+    tool.allowAlways = false;
+    tool.needsConfirm = [](const json& a) { return a.contains("output_path") && a["output_path"] != ""; };
+    tool.callback = [opts](const json& args) -> json {
+        try {
+            return recordSpeech(*opts, args);
+        } catch (const HttpError& e) {
+            return {{"status", "error"}, {"error", "Local speech request failed (HTTP " + std::to_string(e.status()) +
+                (e.status() == 401 || e.status() == 403 ? "). Check LEMONADE_API_KEY." : "). Check Lemonade.")}};
+        } catch (const std::exception& e) {
+            return {{"status", "error"}, {"error", std::string("Speech failed: ") + e.what()}};
+        }
+    };
+    registry.registerTool(std::move(tool));
+}
+#endif
+
 void registerAudioGeneration(ToolRegistry& registry, const std::shared_ptr<MediaToolsOptions>& opts) {
+#if defined(_WIN32) || defined(__linux__)
+    registerSpeech(registry, opts);
+#endif
     ToolInfo list;
     list.name = "list_audio_generation_models";
     list.description = "List downloaded Lemonade music and sound effect models.";
@@ -431,19 +608,7 @@ void registerAudioGeneration(ToolRegistry& registry, const std::shared_ptr<Media
 ImageSettings MediaTools::loadImageSettingsFromConfig() {
     ImageSettings out;
     const fs::path path = gaiaConfigFilePath();
-    std::error_code ec;
-    if (path.empty() || !fs::is_regular_file(path, ec)) return out;
-    std::ifstream in(path, std::ios::binary);
-    if (!in) throw std::runtime_error("Cannot read GAIA's settings at " + path.u8string() + ".");
-    json cfg;
-    try {
-        in >> cfg;
-    } catch (const std::exception& e) {
-        throw std::runtime_error("GAIA's settings at " + path.u8string() + " are not valid JSON (" + e.what() + ").");
-    }
-    if (!cfg.is_object()) {
-        throw std::runtime_error("GAIA's settings at " + path.u8string() + " must hold a JSON object.");
-    }
+    const json cfg = mediaSettings(path);
     auto readOptStr = [&](const char* key) -> std::string {
         if (!cfg.contains(key) || cfg[key].is_null()) return "";
         if (!cfg[key].is_string()) {

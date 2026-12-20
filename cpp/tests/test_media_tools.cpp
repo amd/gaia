@@ -76,6 +76,7 @@ TEST(MediaToolsTest, RegisteredOnlyWhenConfigured) {
     EXPECT_FALSE(reg.hasTool("generate_image"));
     EXPECT_FALSE(reg.hasTool("get_generation_history"));
     EXPECT_FALSE(reg.hasTool("generate_music"));
+    EXPECT_FALSE(reg.hasTool("text_to_speech"));
     EXPECT_FALSE(reg.hasTool("generate_sound_effect"));
     EXPECT_FALSE(reg.hasTool("list_audio_generation_models"));
 }
@@ -310,6 +311,11 @@ protected:
     std::string wav = std::string("RIFF") + std::string(4, '\0') + "WAVE" + std::string(40, '\0');
     std::string contentType = "audio/wav";
     json sent;
+    bool voiceInstalled = true;
+    bool changeRate = false;
+    int speechStatus = 200;
+    std::string speechBytes = std::string(48000, 'A');
+    std::string speechType = "audio/l16;rate=24000";
     std::string auth;
     bool cancel = false;
     std::atomic<int> requests{0};
@@ -317,13 +323,26 @@ protected:
     std::shared_ptr<int> slot = std::make_shared<int>(0);
 
     void SetUp() override {
-        server.Get("/api/v1/models", [](const httplib::Request&, httplib::Response& res) {
+        server.Get("/api/v1/models", [this](const httplib::Request& req, httplib::Response& res) {
+            if (req.get_param_value("show_all") == "true") {
+                const json voice = {{"id", "kokoro-v1"}, {"labels", {"tts"}}, {"downloaded", voiceInstalled}};
+                res.set_content(json{{"data", json::array({voice})}}.dump(), "application/json");
+                return;
+            }
             res.set_content(R"({"data":[
                 {"id":"ACE-Step-Music","recipe":"acestep","labels":["audio-generation"]},
                 {"id":"ThinkSound-SFX","recipe":"thinksound","labels":["audio-generation"]},
                 {"id":"other","recipe":"openmoss","labels":["audio-generation"]},
                 {"id":"missing","recipe":"acestep","labels":["audio-generation"],"downloaded":false},
                 {"id":"text","recipe":"llamacpp","labels":["llm"]}]})", "application/json");
+        });
+        server.Post("/api/v1/audio/speech", [this](const httplib::Request& req, httplib::Response& res) {
+            ++requests;
+            sent = json::parse(req.body);
+            auth = req.get_header_value("Authorization");
+            EXPECT_GT(slot.use_count(), 1);
+            res.status = speechStatus;
+            res.set_content(speechBytes, changeRate && requests > 1 ? "audio/l16;rate=16000" : speechType);
         });
         server.Post("/api/v1/audio/generations", [this](const httplib::Request& req, httplib::Response& res) {
             ++requests;
@@ -359,6 +378,98 @@ protected:
         tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
     }
 };
+
+#if defined(_WIN32) || defined(__linux__)
+TEST_F(AudioGenerationTest, SpeechJoinsUtf8ChunksWithSavedSettingsInOnePlayableWave) {
+    std::ofstream(home.path / "config.json") << R"({"read_aloud_voice":"bf_emma","read_aloud_speed":125})";
+    const auto first = std::string(1799, 'a') + "\xe2\x82\xac";
+    auto result = tools.executeTool("text_to_speech", {{"text", first + " last."}});
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["chunks"], 2);
+    EXPECT_EQ(requests, 2);
+    EXPECT_EQ(auth, "Bearer key");
+    EXPECT_EQ(sent, (json{{"input", "last."}, {"model", "kokoro-v1"}, {"response_format", "pcm"},
+                          {"voice", "bf_emma"}, {"speed", 1.25}}));
+    EXPECT_EQ(result["duration_seconds"], 2);
+    std::ifstream input(fs::u8path(result.at("audio_path").get<std::string>()), std::ios::binary);
+    std::string bytes((std::istreambuf_iterator<char>(input)), {});
+    ASSERT_EQ(bytes.size(), 96044u);
+    EXPECT_EQ(bytes.substr(0, 4), "RIFF");
+    EXPECT_EQ(bytes.substr(8, 8), "WAVEfmt ");
+    EXPECT_EQ(bytes.substr(24, 4), std::string("\xc0\x5d\x00\x00", 4));
+    EXPECT_EQ(bytes.substr(40, 4), std::string("\x00\x77\x01\x00", 4));
+    EXPECT_EQ(bytes.substr(44), speechBytes + speechBytes);
+}
+
+TEST_F(AudioGenerationTest, SpeechMp3CopyNeedsApprovalAndPreservesExistingFiles) {
+    const auto out = home.path / "voice.mp3";
+    json args = {{"text", "Hello"}, {"output_path", out.u8string()}, {"voice", "am_michael"}, {"speed", 0.75}};
+    tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "denied");
+    EXPECT_EQ(requests, 0);
+    approve();
+    args["text"] = std::string(1801, 'b');
+    const std::string frame = std::string("\xff\xfb\x90\x00", 4) + std::string(413, 'm');
+    speechBytes = std::string("ID3") + std::string(7, '\0') + frame + "TAG" + std::string(125, '\0');
+    speechType = "audio/mpeg";
+    auto result = tools.executeTool("text_to_speech", args);
+    ASSERT_EQ(result.value("status", ""), "success") << result;
+    EXPECT_EQ(result["saved_to"], out.u8string());
+    EXPECT_EQ(result["format"], "mp3");
+    EXPECT_EQ(sent["response_format"], "mp3");
+    EXPECT_EQ(sent["voice"], "am_michael");
+    std::ifstream input(out, std::ios::binary);
+    EXPECT_EQ(std::string((std::istreambuf_iterator<char>(input)), {}), frame + frame);
+    EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "error");
+    EXPECT_EQ(requests, 2);
+}
+
+TEST_F(AudioGenerationTest, SpeechRefusesMissingModelsInvalidSettingsAndRemoteEndpoints) {
+    approve();
+    for (const json& args : std::vector<json>{{{"text", " "}}, {{"text", "ok"}, {"voice", "bogus"}},
+             {{"text", "ok"}, {"speed", 2.01}}, {{"text", "ok"}, {"output_path", "test.exe"}},
+             {{"text", "ok"}, {"output_path", (home.path.parent_path() / "outside.wav").u8string()}}})
+        EXPECT_EQ(tools.executeTool("text_to_speech", args)["status"], "error") << args;
+    cancel = true;
+    EXPECT_EQ(tools.executeTool("text_to_speech", {{"text", "cancel"}})["status"], "error");
+    cancel = false;
+    voiceInstalled = false;
+    EXPECT_EQ(tools.executeTool("text_to_speech", {{"text", "missing"}})["status"], "error");
+    EXPECT_EQ(requests, 0);
+    ToolRegistry other;
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    opts.chatEndpoint = [] { return MediaEndpoint{"https://example.invalid/api/v1", "secret"}; };
+    MediaTools::registerAll(other, opts);
+    auto refused = other.executeTool("text_to_speech", {{"text", "private"}});
+    EXPECT_NE(refused.value("error", "").find("local Lemonade"), std::string::npos);
+}
+
+TEST_F(AudioGenerationTest, InvalidSpeechNeverPublishesPartialFilesOrLeaksServerErrors) {
+    approve();
+    auto fails = [&](const std::string& text, const std::string& ext) {
+        auto result = tools.executeTool("text_to_speech", {{"text", text},
+            {"output_path", (home.path / ("copy." + ext)).u8string()}});
+        EXPECT_EQ(result.value("status", ""), "error") << result;
+        EXPECT_EQ(result.dump().find("secret"), std::string::npos);
+        EXPECT_TRUE(fs::is_empty(home.path / "cache" / "audio" / "generations"));
+        EXPECT_FALSE(fs::exists(home.path / ("copy." + ext)));
+    };
+    changeRate = true;
+    fails(std::string(1801, 'x'), "wav");
+    changeRate = false;
+    speechBytes = "odd";
+    fails("hello", "wav");
+    speechBytes = "xx";
+    fails("one two three four five six seven eight nine ten", "wav");
+    speechType = "audio/mpeg";
+    speechBytes = std::string("\xff\xfb\x90\x00", 4);
+    fails("hello", "mp3");
+    speechStatus = 401;
+    speechBytes = "secret";
+    fails("private", "wav");
+}
+#endif
 
 TEST_F(AudioGenerationTest, FiltersModelsAndGeneratesMusicWithoutDownloading) {
     auto list = tools.executeTool("list_audio_generation_models", json::object());

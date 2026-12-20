@@ -376,6 +376,7 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | Images | `list_sd_models`, `get_generation_history` | Free | Full tier without `--no-media` |
 | Images | `generate_image` | Ask | Full tier without `--no-media` |
 | Audio | `list_audio_generation_models` | Free | Full tier without `--no-media` |
+| Speech | `text_to_speech` | Ask before saving a copy | Windows and Linux without `--no-media`. Uses downloaded Kokoro on a loopback Lemonade server. Returns a WAV by default or MP3 for a new `.mp3` output path. |
 | Audio | `generate_music`, `generate_sound_effect` | Ask for a copy outside the cache | Full tier without `--no-media`. Uses downloaded ACE-Step, ThinkSound or OpenMOSS models and returns a WAV. |
 | Audio | `transcribe_audio` | Free | With `--transcribe-model` unless `--no-media` is set |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |

@@ -144,6 +144,17 @@ The checkout keeps a regression baseline under
 distribution and frozen launcher. Historical tool-cost and retrieval tests
 use this baseline. The CLI runs task evaluations on the native binary.
 
+### Speech recordings
+
+On Windows and Linux, ask GAIA to narrate text. The native
+`text_to_speech` tool uses the downloaded `kokoro-v1` model on a local
+Lemonade server. It uses your read-aloud voice and speed unless you specify
+a different voice or a speed between 0.5 and 2.0. Long passages are joined
+into a single recording in GAIA's audio cache. To keep another copy, specify
+an absolute path to a new WAV or MP3 file. An existing file is never replaced.
+
+Use `--no-media` or set `enable_media=False` in the SDK to disable speech.
+
 ### Workspace edits
 
 Pass `workspace_access=True` when creating the Python agent or call

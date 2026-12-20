@@ -22,6 +22,14 @@ MODEL = "Gemma-4-E4B-it-GGUF"
 NOTE = "client-note.txt"
 
 _SCRIPT = [
+    {
+        "when": "narrate a greeting",
+        "tool_calls": [
+            {"name": "text_to_speech", "arguments": {"text": "Welcome to GAIA."}}
+        ],
+        "then": "Recorded.",
+        "echo_results": True,
+    },
     {"when": "say hello", "then": "Hello from the scripted model."},
     {
         "when": "write the note",
@@ -69,6 +77,9 @@ def model_server(tmp_path_factory):
                 str(folder / "requests.jsonl"),
                 "--script",
                 str(script),
+                "--catalog",
+                "--model",
+                "kokoro-v1",
                 "--model",
                 MODEL,
             ],
@@ -432,6 +443,7 @@ def test_sdk_scopes_native_media_and_helpers(pc):
     ) as agent:
         tools = agent.get_tools_info()
         assert "delegate_task" not in tools
+        assert ("text_to_speech" in tools) == (sys.platform in ("win32", "linux"))
         assert {
             "generate_image",
             "get_generation_history",
@@ -441,6 +453,35 @@ def test_sdk_scopes_native_media_and_helpers(pc):
             "transcribe_audio",
             "analyze_image",
         } <= tools.keys()
+
+
+def test_native_speech_writes_playable_audio_from_sdk(pc):
+    import wave
+
+    import gaiapy
+
+    work, common = pc
+    home = Path(common["env"]["GAIA_HOME"])
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        enable_memory=False,
+    ) as agent:
+        if sys.platform not in ("win32", "linux"):
+            assert "text_to_speech" not in agent.get_tools_info()
+            return
+        answer = agent.process_query("narrate a greeting", timeout=60, trace=True)
+        assert answer["status"] == "success"
+        files = list((home / "cache/audio/generations").glob("speech_*.wav"))
+        assert len(files) == 1, answer
+        with wave.open(str(files[0]), "rb") as audio:
+            assert audio.getnchannels() == 1
+            assert audio.getsampwidth() == 2
+            assert audio.getframerate() == 24000
+            assert audio.getnframes() == 6000
+            assert any(audio.readframes(6000))
 
 
 def test_sdk_media_off_also_blocks_explicit_model_overrides(pc):
@@ -459,6 +500,7 @@ def test_sdk_media_off_also_blocks_explicit_model_overrides(pc):
         tools = agent.get_tools_info()
         assert "analyze_image" in tools
         assert not {
+            "text_to_speech",
             "generate_music",
             "generate_sound_effect",
             "list_audio_generation_models",
