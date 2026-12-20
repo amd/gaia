@@ -7,6 +7,7 @@
 
 #include "../agents/gaiacpp/computer_use.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "settings.h"
 #include "support/env.h"
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
@@ -198,6 +199,25 @@ TEST(ComputerUseAgentTest, WithTheFlagTheToolsAndThePromptBlockArriveBeforeTheFi
     EXPECT_TRUE(contains(rig.systemPrompt(), "## Computer use"));
     EXPECT_TRUE(contains(rig.wholeRequest(), kFind)) << "the first request already lists the tools";
     EXPECT_EQ(agent.computerUseNotice(), "");
+}
+
+TEST(ComputerUseAgentTest, LookupOffersControlsOnlyForTheRestOfTheTurn) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set("yes");
+    Rig rig;
+    auto config = rig.config();
+    config.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(config, rig.options());
+    rig.mock.pushResponse(toolCall(kFind, {{"kind", "setting"}, {"query", "volume"}}));
+    rig.mock.pushResponses(answer("Done."), 2);
+    agent.processQuery("Lower volume");
+    agent.processQuery("Hello");
+    ASSERT_EQ(rig.mock.receivedBodies().size(), 3u);
+    const auto schemas = [&](size_t i) { return json::parse(rig.wholeRequest(i)).at("tools").dump(); };
+    EXPECT_TRUE(contains(schemas(0), kFind));
+    EXPECT_FALSE(contains(schemas(0), kSet));
+    EXPECT_TRUE(contains(schemas(1), kSet));
+    EXPECT_FALSE(contains(schemas(2), kSet));
 }
 
 TEST(ComputerUseAgentTest, AServerThatSaysOffIsOneLineAndNoTools) {

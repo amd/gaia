@@ -2602,6 +2602,15 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
             result["unconfirmed_change"] = true;
         }
     }
+    // A PC lookup returns the exact targets for the next call. Offer their
+    // controls now, without a second discovery round or a larger idle prompt.
+    if (nativeToolSelection() && name == "mcp_gaia-computer_pc_find" && result.is_object() &&
+        !result.contains("error") && computerUseOffered()) {
+        for (const char* verb : {"pc_get", "pc_set", "pc_act", "pc_wait", "pc_batch"}) {
+            const std::string tool = std::string("mcp_") + kComputerUseServer + "_" + verb;
+            if (tools().isEnabled(tool)) selectedTools_.insert(tool);
+        }
+    }
     if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
         if (desktopLookup_.exchange(false)) selectedTools_ = selectTurnTools(tools(), turnRequest());
         for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
