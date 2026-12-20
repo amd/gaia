@@ -1286,8 +1286,21 @@ bool followsWindowArrow(const json& prior, const std::string& control) {
     const auto& expected = action.at("control").get_ref<const std::string&>();
     static const std::regex arrow(R"((Scroll (?:right|left|up|down))(?: \[[a-f0-9]{12}\])?)");
     std::smatch match;
-    // A bare label still goes through a fresh controls lookup at dispatch.
     return std::regex_match(expected, match, arrow) && (control == expected || control == match[1].str());
+}
+
+std::string suggestedWindowReference(const json& prior, const std::string& label) {
+    // The previous tool already fetched the next arrow. Using its exact
+    // handle avoids a second accessibility scan for the same model action.
+    if (label.find('[') != std::string::npos || prior.contains("error") || prior.contains("not_granted") ||
+        prior.contains("observation_error") || prior.contains("lookup_only") ||
+        (prior.contains("app") && prior.at("app") != "app:managedchrome") ||
+        !followsWindowArrow(prior, label)) return {};
+    const auto& ref = prior.at("suggested_click").at("control").get_ref<const std::string&>();
+    if (ref == label || (prior.contains("address") && prior.at("address") == ref)) return {};
+    const bool horizontal = label == "Scroll right" || label == "Scroll left";
+    if (prior.at("window_axis") != (horizontal ? "departure" : "return")) return {};
+    return ref;
 }
 
 void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read,

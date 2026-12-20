@@ -125,8 +125,9 @@ bool filterDesktopObservation(const json& args, json& result, bool gridOnly, boo
 bool guideGridComparison(const json& args, json& result, const std::string& request, int previousOpens);
 /// Suggest one verified pan toward a requested fixed-stay window. Never selects dates.
 bool guideTripWindow(const json& args, json& result, const std::string& request, bool continuing);
-// Recheck a partly painted grid at the end of navigation, without another click.
+std::string suggestedWindowReference(const json& prior, const std::string& label);
 bool followsWindowArrow(const json& prior, const std::string& control);
+// Recheck a partly painted grid at the end of navigation, without another click.
 void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read,
                       bool alreadyClosed = false);
 void attachWindowArrow(json& result, const json& fresh);

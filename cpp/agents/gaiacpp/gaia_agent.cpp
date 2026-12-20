@@ -1001,14 +1001,16 @@ void GaiaAgent::registerTools() {
             if (!std::regex_match(args.value("app", ""), std::regex("app:[A-Za-z0-9_.+-]+")))
                 throw std::invalid_argument("Use the app: address from controls and the full control reference.");
             if (op == "launch" || op == "controls") return args;
-            // Some models echo only the visible label after reading the
-            // listing. Bind it to the last live result in this turn only.
-            if (op == "click" && args.at("app") == "app:managedchrome" &&
-                args.value("control", "") == "Date grid" && !turnToolCalls().empty()) {
+            // Resolve only the most recent observation. The worker still
+            // rechecks the live target and hit point before injecting input.
+            if (op == "click" && args.at("app") == "app:managedchrome" && !turnToolCalls().empty()) {
+                const auto label = args.value("control", "");
                 const auto& latest = turnToolCalls().back();
-                if (latest.name == "pc_app" && latest.succeeded) {
+                if ((label == "Date grid" || label.rfind("Scroll ", 0) == 0) &&
+                    latest.name == "pc_app" && latest.succeeded) {
                     const auto page = json::parse(latest.output, nullptr, false);
-                    const auto ref = gridArrowReference(page, "Date grid");
+                    const auto ref = label == "Date grid" ? gridArrowReference(page, label)
+                                                          : suggestedWindowReference(page, label);
                     if (!ref.empty()) args["control"] = ref;
                 }
             }

@@ -1204,7 +1204,7 @@ TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAn
     }
 }
 
-TEST(ComputerUseAgentTest, BareDateGridUsesTheLastListingInThisTurn) {
+TEST(ComputerUseAgentTest, BareGridLabelsUseTheLastObservationInThisTurn) {
     const json button = {{"address", "Date grid [7106faeff822]"}, {"actions", {"click"}}};
     const json page = {{"app", "app:managedchrome"}, {"results", {button}},
                        {"flight_search", {{"results_status", "loaded"},
@@ -1223,7 +1223,12 @@ TEST(ComputerUseAgentTest, BareDateGridUsesTheLastListingInThisTurn) {
     int calls = 0;
     app.callback = [&](const json& args) -> json {
         if (++calls == 1) return page;
-        EXPECT_EQ(args.at("control"), button.at("address"));
+        if (calls == 2) {
+            EXPECT_EQ(args.at("control"), button.at("address"));
+            return {{"window_axis", "departure"}, {"suggested_click", {
+                {"app", "app:managedchrome"}, {"operation", "click"}, {"control", "Scroll right [abcdef012345]"}}}};
+        }
+        EXPECT_EQ(args.at("control"), "Scroll right [abcdef012345]");
         return {{"confirmed", true}};
     };
     tools.registerTool(std::move(app));
@@ -1232,9 +1237,11 @@ TEST(ComputerUseAgentTest, BareDateGridUsesTheLastListingInThisTurn) {
                                               {"query", "Date grid"}}));
     rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
                                               {"control", "Date grid"}}));
+    rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                              {"control", "Scroll right"}}));
     rig.mock.pushResponse(answer("Done."));
-    agent.processQuery("Open the Google Flights date grid in Managed Chrome.");
-    EXPECT_EQ(calls, 2);
+    agent.processQuery("Open the Google Flights date grid in Managed Chrome and scroll right.");
+    EXPECT_EQ(calls, 3);
 }
 
 TEST(ComputerUseAgentTest, BareDateGridRequiresOneClickableButtonOnALoadedListing) {
@@ -1253,6 +1260,26 @@ TEST(ComputerUseAgentTest, BareDateGridRequiresOneClickableButtonOnALoadedListin
         if (mode == "denied") edited["not_granted"] = true;
         EXPECT_TRUE(gridArrowReference(edited, "Date grid").empty()) << mode;
     }
+}
+
+TEST(ComputerUseAgentTest, OnlyReuseTheMatchingUnconsumedPanSuggestion) {
+    const std::string ref = "Scroll down [123456abcdef]";
+    json prior = {{"window_axis", "return"}, {"suggested_click", {
+        {"app", "app:managedchrome"}, {"operation", "click"}, {"control", ref}}}};
+    EXPECT_EQ(suggestedWindowReference(prior, "Scroll down"), ref);
+    EXPECT_TRUE(suggestedWindowReference(prior, "Scroll down [000000000000]").empty());
+    EXPECT_TRUE(suggestedWindowReference(prior, "Scroll up").empty());
+    for (const auto& key : {"error", "observation_error", "not_granted", "lookup_only", "address", "app",
+                            "window_axis"}) {
+        auto changed = prior;
+        changed[key] = ref;
+        EXPECT_TRUE(suggestedWindowReference(changed, "Scroll down").empty()) << key;
+    }
+    prior["suggested_click"]["control"] = "Scroll down";
+    EXPECT_TRUE(suggestedWindowReference(prior, "Scroll down").empty());
+    prior["suggested_click"]["control"] = "Scroll right [123456abcdef]";
+    prior["window_axis"] = "departure";
+    EXPECT_EQ(suggestedWindowReference(prior, "Scroll right"), "Scroll right [123456abcdef]");
 }
 
 TEST(ComputerUseAgentTest, APlainDirectionContinuesTheSuggestedPanButAnExpiredAddressDoesNot) {
