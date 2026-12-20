@@ -808,7 +808,7 @@ TEST_F(FileToolsTest, FileSearch_RecentSortsBeforeLimitingAndHonorsIgnoreRules) 
     writeFile(".gitignore", "ignored.txt\n");
     writeFile("ignored.txt", "ignored");
     const auto now = fs::file_time_type::clock::now();
-    const std::map<std::string, int> ages = {{"a.txt", 23}, {"b.txt", 1}, {"c.txt", 1}, {"d.txt", 25}};
+    const std::map<std::string, int> ages = {{"a.txt", 23}, {"b.txt", 1}, {"c.txt", 1}, {"d.txt", 25}, {"future.txt", -1}};
     for (const auto& [name, hours] : ages) {
         writeFile(name, "abc");
         fs::last_write_time(tempDir_ / name, now - std::chrono::hours(hours));

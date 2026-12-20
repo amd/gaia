@@ -36,6 +36,10 @@ class NativeApiAgent(Session):
                 # GAIA_API_KEY authenticates callers of this HTTP listener.
                 # Only the model server's own key may reach the child.
                 "GAIA_API_KEY": "",
+                # HTTP requests carry their own history. A TUI transcript
+                # inherited from the launching shell conflicts with --api-request.
+                "GAIA_HISTORY_FILE": "",
+                "GAIA_SESSION_KIND": "",
                 "GAIA_AGENT_SURFACE": "cli",
                 "GAIA_AUTO_APPROVE_TOOLS": "1" if auto_approve_env_enabled() else "0",
             },

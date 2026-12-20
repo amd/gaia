@@ -256,6 +256,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_CONFIRM_TIMEOUT_MS` | gaiacpp | `600000` (10 minutes) | Daemon sidecar: how long an approval card waits before its call is refused. `--stdio` waits 15 minutes |
 | `GAIA_CONTEXT_EVICTION` | library | `auto` | Evict old tool results from a request past half the loaded window: `off`, `on`, or `auto` (on for a local model). Read at each turn's start |
 | `GAIA_CONTEXT_SIZE` | library, gaiacpp | gaiacpp `32768`, library `16384` | Context window in tokens, as `--ctx-size` |
+| `GAIA_COPY_TEXT` | gaiacpp | - | Internal to the clipboard writer on Linux and macOS. The agent sets it only for the approved copy command. Setting it in your shell has no effect |
 | `GAIA_CPP_BASE_URL` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_BASE_URL`, read when that is unset. Prints a warning |
 | `GAIA_CPP_CTX_SIZE` | library, gaiacpp | - | **Deprecated:** the old name of `GAIA_CONTEXT_SIZE`, read when that is unset |
 | `GAIA_DAEMON_HOME` | gaiacpp | `$GAIA_HOME/host` | The GAIA daemon's folder, read to ask a running daemon to start a stopped model server |
@@ -350,7 +351,10 @@ An entry that is itself wrong (a key of the wrong type, a `timeout` out of range
 
 ## Built-in tools
 
-A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp serve` reports the count). Installed skills add 2, a compact model leaves out 11, and `--bare` leaves out 17. MCP servers add their own.
+The available tools depend on the platform, session, feature tier and installed models.
+Use `GET /health` on `gaiacpp serve` for its tool count or `get_tools_info()` in the
+Python SDK for the current session. Installed skills add three tools. MCP servers
+can add their own.
 
 **Policy** says whether a call asks first: **Ask** tools raise an approval (or are denied in `--mcp` without `--dangerously-skip-permissions`, and in `-p` started with `--accept-edits`; a plain `-p` run approves them); **Free** tools just run.
 

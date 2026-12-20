@@ -75,10 +75,13 @@ inline bool changesLearnedSkills(const std::string& tool) {
            tool == "undo_skill_changes";
 }
 
+inline bool isDesktopTool(const std::string& tool) {
+    return tool == "read_clipboard" || tool == "write_clipboard" || tool == "list_windows";
+}
+
 /// Tools a person must approve even where approvals are otherwise answered by a switch.
 inline bool needsPersonToApprove(const std::string& tool) {
-    return tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) ||
-           tool == "read_clipboard" || tool == "write_clipboard" || tool == "list_windows";
+    return tool == "install_cli" || tool == "browser_upload" || changesLearnedSkills(tool) || isDesktopTool(tool);
 }
 
 }  // namespace gaia

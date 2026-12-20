@@ -80,6 +80,18 @@ def _prompt(action, args, summary=None, **extra):
 
 
 class TestApprovalCards:
+    @pytest.mark.parametrize(
+        "tool", ["read_clipboard", "write_clipboard", "list_windows"]
+    )
+    def test_desktop_access_never_reaches_auto_mode(self, tool, monkeypatch):
+        def unexpected(*args, **kwargs):
+            pytest.fail("Auto mode cannot approve desktop access")
+
+        monkeypatch.setattr(_Handler, "auto_verdict", unexpected, raising=False)
+        [card] = _relay(_prompt(tool, {}, always_scope="desktop")).events
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
+
     def test_a_shell_command_is_asked_as_a_command(self):
         [card] = _relay(
             _prompt(

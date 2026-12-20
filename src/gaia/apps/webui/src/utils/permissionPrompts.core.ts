@@ -241,7 +241,10 @@ export function isPathAccessFollowUp(
 }
 
 export function requiresFreshConsent(tool: string | undefined): boolean {
-  return tool === 'share_engineering_context'
+  return tool === 'read_clipboard'
+    || tool === 'write_clipboard'
+    || tool === 'list_windows'
+    || tool === 'share_engineering_context'
     || tool === 'append_engineering_context'
     || tool === 'approve_engineering_code'
     || tool === PATH_ACCESS_TOOL

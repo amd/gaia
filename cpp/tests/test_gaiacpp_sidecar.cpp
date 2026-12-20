@@ -4785,6 +4785,21 @@ TEST_F(GaiacppSidecar, SkipPermissionsNeverChangesGaiasFolderUnasked) {
 }
 #endif
 
+TEST_F(GaiacppSidecar, APersonalApprovalCannotBeAnsweredByAutoMode) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);
+    mock().pushResponse(toolReply("install_cli", {{"binary", "gh"}, {"command", command}}));
+    mock().pushResponse(answerReply("Declined."));
+    Turn t(port_, queryBody("run-person", "install gh", {{"session_id", "chat-person"}, {"surface", "agent_ui"}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_TRUE(card->value("needs_person", false));
+    EXPECT_FALSE(card->contains("always_scope"));
+    auto r = decide("run-person", "deny", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(r && r->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+}
+
 TEST_F(GaiacppSidecar, AnInstallNobodyCanApproveNamesTheCommandNotAFlag) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::string command = gaia::cliInstallCommand("gh", gaia::realCliSetupHost().platform);

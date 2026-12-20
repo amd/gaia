@@ -144,6 +144,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "Daemon sidecar: how long an approval card waits before its call is refused. "
         "`--stdio` waits 15 minutes",
     ),
+    "GAIA_COPY_TEXT": EnvVar(
+        "-",
+        "Internal to the clipboard writer on Linux and macOS. The agent sets it "
+        "only for the approved copy command. Setting it in your shell has no effect",
+    ),
     "GAIA_CONTEXT_EVICTION": EnvVar(
         "`auto`",
         "Evict old tool results from a request past half the loaded window: `off`, `on`, "

@@ -311,6 +311,9 @@ def _kind_re() -> "re.Pattern":
 #: the Agent UI's ``requiresFreshConsent``, mirrored so no client can grant one.
 _FRESH_CONSENT_TOOLS = frozenset(
     {
+        "read_clipboard",
+        "write_clipboard",
+        "list_windows",
         "share_engineering_context",
         "append_engineering_context",
         "approve_engineering_code",
@@ -460,6 +463,7 @@ def _dispatch_one(
                 if offers_always
                 and tool not in _FRESH_CONSENT_TOOLS
                 and rerun_question is None
+                and event.get("needs_person") is not True
                 else ""
             )
             event_args = event.get("args")
@@ -495,7 +499,11 @@ def _dispatch_one(
                 request["risk"] = str(event["risk"])
             if rerun_question is not None:
                 request["rerun_question"] = rerun_question
-            if event.get("needs_person") is True or rerun_question is not None:
+            if (
+                event.get("needs_person") is True
+                or tool in _FRESH_CONSENT_TOOLS
+                or rerun_question is not None
+            ):
                 request["needs_person"] = True
             if event.get("tool_label"):
                 sent = str(event["tool_label"])

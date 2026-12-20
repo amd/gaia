@@ -2272,7 +2272,7 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 std::error_code ec;
                 const auto modified = fs::last_write_time(file, ec);
                 if (ec) { ++statSkipped; return; }
-                if (modified < cutoff) return;
+                if (modified < cutoff || modified > now) return;
                 const auto bytes = fs::file_size(file, ec);
                 if (ec) { ++statSkipped; return; }
                 ++total;

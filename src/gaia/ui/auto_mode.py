@@ -46,6 +46,9 @@ logger = get_logger(__name__)
 ALWAYS_ASKED_TOOLS = frozenset(
     {
         # Fresh consent on every call: no grant or mode may answer it.
+        "read_clipboard",
+        "write_clipboard",
+        "list_windows",
         "install_cli",
         "sign_in_cli",
         "share_engineering_context",

@@ -417,6 +417,9 @@ def test_openai_api_runs_the_native_agent(pc, monkeypatch, stream, write):
         monkeypatch.setenv(name, value)
     monkeypatch.setenv("GAIA_GAIACPP_PATH", str(common["binary"].resolve()))
     monkeypatch.chdir(work)
+    transcript = work / "terminal.jsonl"
+    monkeypatch.setenv("GAIA_HISTORY_FILE", str(transcript))
+    monkeypatch.setenv("GAIA_SESSION_KIND", "tui")
     monkeypatch.setenv("GAIA_MODEL_ID", MODEL)
     monkeypatch.setenv("GAIA_API_KEY", "test-client-token")
     monkeypatch.setenv("GAIA_AUTO_APPROVE_TOOLS", "0")
@@ -446,6 +449,7 @@ def test_openai_api_runs_the_native_agent(pc, monkeypatch, stream, write):
             },
         )
     assert response.status_code == 200, response.text
+    assert not transcript.exists()
     if stream:
         assert response.text.strip().endswith("data: [DONE]")
         assert '"error":' not in response.text, response.text

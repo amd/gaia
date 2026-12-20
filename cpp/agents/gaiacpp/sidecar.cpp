@@ -1288,7 +1288,7 @@ private:
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess              ? approvalSummary(tool, args)
+                                    : pathAccess || isDesktopTool(tool) ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
@@ -1300,6 +1300,7 @@ private:
                    {"summary", summary},
                    {"confirm_id", confirmId},
                    {"args", args}};
+        if (needsPersonToApprove(tool)) ev["needs_person"] = true;
         if (!pathAccess) {
             ev["risk"] = toolRisk(tool);
             ev["tool_label"] = shownTool;
