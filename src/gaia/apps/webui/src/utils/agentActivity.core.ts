@@ -368,7 +368,7 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             // Chrome and Settings have dedicated task summaries.
             if (app && app !== 'Chrome' && app !== 'Settings') return {
                 label: ref('activity.desktopChecked', { app }),
-                activeLabel: ref('activity.desktop_controls.active'),
+                activeLabel: ref('activity.desktopRead', { app }),
             };
         }
         if (op === '_find') {

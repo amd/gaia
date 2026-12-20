@@ -1019,6 +1019,9 @@ TEST(ComputerUseAgentTest, TwoEmptyLabelChecksRequestAnAnswerInsteadOfMoreSearch
     rig.mock.pushResponse(answer("I couldn't verify the label."));
     agent.processQuery("Find the Slack Search button. Just look.");
     ASSERT_EQ(rig.mock.receivedBodies().size(), 4u);
+    EXPECT_NE(rig.wholeRequest(1).find("broader label"), std::string::npos);
+    const auto last = json::parse(rig.wholeRequest(3)).at("messages").back();
+    EXPECT_EQ(last.dump().find("broader label"), std::string::npos);
     EXPECT_NE(json::parse(rig.wholeRequest(1)).value("tool_choice", ""), "none");
     EXPECT_EQ(json::parse(rig.wholeRequest(3)).value("tool_choice", ""), "none");
 }

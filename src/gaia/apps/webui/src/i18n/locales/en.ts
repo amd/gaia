@@ -2171,7 +2171,7 @@ export const enMessages = {
     'perm.chipAriaUnread': 'Permission mode: {state}',
 
     // The permission prompt above the composer
-    'prompt.desktopAccess': 'GAIA can find, open and use apps for this request, including making changes.',
+    'prompt.desktopAccess': 'GAIA can read what’s on screen, open apps and make changes you request.',
     'prompt.allowOnce': 'Allow once',
     'prompt.allowForChat': 'Allow for this chat',
     'prompt.alwaysAllow': 'Always allow {scope} in this chat',

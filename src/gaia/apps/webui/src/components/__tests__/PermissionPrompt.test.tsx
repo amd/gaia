@@ -758,7 +758,7 @@ it('keeps app access in this chat even when other grants are saved everywhere', 
         }));
         render(<PermissionPrompt sessionId="chat-1" />);
         expect(screen.queryByTestId('perm-everywhere')).not.toBeInTheDocument();
-        expect(screen.getByText(/including making changes/)).toBeInTheDocument();
+        expect(screen.getByText(/read what’s on screen, open apps and make changes you request/)).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /Always allow desktop app control in this chat/ })).toBeInTheDocument();
     } finally {
         localStorage.removeItem('gaia:always-allow-everywhere');

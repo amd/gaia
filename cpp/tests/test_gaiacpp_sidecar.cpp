@@ -6936,6 +6936,35 @@ TEST_F(GaiacppSidecarRole, LaunchedWithNoSkillsItStillStartsAndServesTheConfigur
 }
 
 #ifdef GAIACPP_BIN_HAS_EMBEDDED_SKILLS
+TEST_F(GaiacppSidecar, DesktopLookupScopesSpokenStatusChecksToReadOnlyApps) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "status-check"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int index = 0;
+    for (const auto& prompt : {
+             "Is there a timer running in clock right now? Just look. Do not click anything or change any timers.",
+             "What is visible in the Blender window? Just look, don't click or press anything.",
+             "What is the status in Slack? Only inspect.",
+             "What is visible in Clock? Just look, don't click anything or change timers. Then open Calculator.",
+             "What is in the file in Notepad? Just look.",
+             "Is there a timer running in my script? Just look."}) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn t(port_, queryBody("status-" + std::to_string(++index), prompt, chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        if (index > 3) {
+            EXPECT_NE(tools.dump().find("file_write"), std::string::npos);
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u);
+        const auto& fn = tools.front().at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        EXPECT_EQ(fn.at("parameters").at("properties").at("operation").at("enum"), json::array({"controls", "find"}));
+        EXPECT_EQ(request.at("messages").front().dump().find("==== SKILLS ===="), std::string::npos);
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork) {
     mock().pushResponse(answerReply("Found."));
     mock().pushResponse(answerReply("Done."));
