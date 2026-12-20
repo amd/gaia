@@ -6972,6 +6972,10 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
     for (const auto& [prompt, narrow] : std::vector<std::pair<std::string, bool>>{
              {"Click Home in Slack with the mouse and tell me if it worked. Leave my chats alone.", true},
              {"Please click Files in Slack using the mouse.", true},
+             {"Hit play in Cutroom. Does it say Playing now?", true},
+             {"Press the pause button in Video Editor.", true},
+             {"Click play in Cutroom and save a file.", false},
+             {"Play a song on the web.", false},
              {"Click Home with the mouse.", false},
              {"Click Home in Slack with the mouse and save a file.", false},
              {"Click Home in Slack with the mouse and compare the website.", false}}) {

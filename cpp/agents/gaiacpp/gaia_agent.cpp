@@ -2936,7 +2936,13 @@ bool desktopLookupRequest(const std::string& request) {
     // without naming a control type. Mixed workflows still need all tools.
     static const std::regex mouseClick(R"(^(?:please +)?click +.+\b(?:with|using) +(?:the +|a +)?mouse\b)");
     const bool pointer = std::regex_search(text, mouseClick) && std::regex_search(text, appContext);
-    return (image || section || pointer || (inspect && std::regex_search(text, appContext)) ||
+    // Media transport controls are frequently drawn directly on a canvas.
+    // A named host and an explicit button gesture distinguish them from
+    // requests to search for a song or start a playback service.
+    static const std::regex transport(
+        R"(^(?:please +)?(?:hit|click|press) +(?:the +)?(?:play|pause|stop|rewind|fast forward|next track|previous track) +(?:(?:button|icon) +)?(?:in|on) +[a-z0-9][a-z0-9 .+-]*[a-z0-9](?:[.!?,]|$))");
+    const bool media = std::regex_search(text, transport);
+    return (image || section || pointer || media || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
