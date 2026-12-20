@@ -2058,22 +2058,34 @@ void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
     }
     for (const auto& [path, written] : now) {
         const auto before = folder.seen.find(path);
-        if (before != folder.seen.end() && before->second == written) continue;
+        const bool same = before != folder.seen.end() && before->second == written;
         const bool known = before != folder.seen.end() && folder.indexed[path];
-        folder.seen[path] = written;
         // A folder inside the watched one can be a link to somewhere else, and a
         // credential file's passages would hand over what file_read refuses to show.
         std::string why = folder.check ? folder.check(path) : "";
         if (why.empty()) why = credentialFileReason(path);
-        if (why.empty()) {
-            try {
-                indexFile(path);
-                folder.indexed[path] = true;
-                (known ? change.updated : change.added).push_back(path);
-                continue;
-            } catch (const std::exception& e) {
-                why = e.what();
-            }
+        // Access can change without touching a file. Revocation removes cached passages
+        // immediately and a restored grant allows a retry even with the same timestamp.
+        if (!why.empty()) {
+            if (known) removeFile(path);
+            folder.indexed.erase(path);
+            folder.seen.erase(path);
+            change.failed.emplace_back(path, why);
+            continue;
+        }
+        if (same) continue;
+        folder.seen[path] = written;
+        if (folder.chatOnly && !folder.preexisting.count(path)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            folder.preexisting[path] = fileChunks_.count(path) != 0;
+        }
+        try {
+            indexFile(path);
+            folder.indexed[path] = true;
+            (known ? change.updated : change.added).push_back(path);
+            continue;
+        } catch (const std::exception& e) {
+            why = e.what();
         }
         if (known) removeFile(path);
         folder.indexed[path] = false;
@@ -2094,7 +2106,8 @@ void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
 }
 
 DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
-                                                         const std::function<std::string(const std::string&)>& check) {
+                                                         const std::function<std::string(const std::string&)>& check,
+                                                         bool chatOnly) {
     std::error_code ec;
     const fs::path asked = fs::u8path(paths::expandUser(dir));
     if (dir.empty() || !fs::is_directory(asked, ec)) throw std::runtime_error("Directory not found: " + dir);
@@ -2111,9 +2124,37 @@ DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
             return change;
         }
     }
-    watched_.push_back({folder, {}, {}, check});
+    watched_.push_back({folder, {}, {}, check, chatOnly, {}});
     syncWatched(watched_.back(), change);
     return change;
+}
+
+std::vector<std::string> DocumentIndex::watchedDirectories() const {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    std::vector<std::string> dirs;
+    for (const auto& folder : watched_) dirs.push_back(folder.dir);
+    return dirs;
+}
+
+bool DocumentIndex::clearChatWatches() {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    const auto count = watched_.size();
+    std::set<std::string> keep;
+    for (const auto& folder : watched_) {
+        if (folder.chatOnly) continue;
+        for (const auto& [file, indexed] : folder.indexed) {
+            if (indexed) keep.insert(file);
+        }
+    }
+    for (const auto& folder : watched_) {
+        if (!folder.chatOnly) continue;
+        for (const auto& [file, present] : folder.preexisting) {
+            if (!present && !keep.count(file)) removeFile(file);
+        }
+    }
+    watched_.erase(std::remove_if(watched_.begin(), watched_.end(),
+                                 [](const WatchedFolder& folder) { return folder.chatOnly; }), watched_.end());
+    return watched_.size() != count;
 }
 
 DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
@@ -2278,7 +2319,8 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
     list.callback = [this, mode](const json&) -> json {
         json items = json::array();
         for (const auto& [f, n] : files()) items.push_back({{"file", f}, {"chunks", n}});
-        return {{"status", "success"}, {"documents", items}, {"retrieval", mode}};
+        return {{"status", "success"}, {"documents", items}, {"retrieval", mode},
+                {"watched_directories", watchedDirectories()}};
     };
     registry.registerTool(std::move(list));
 }

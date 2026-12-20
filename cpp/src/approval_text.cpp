@@ -170,6 +170,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return "Sign in to GitHub CLI on this PC with repository and organization read access? "
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
+    if (tool == "add_watch_directory")
+        return "Index " + one("directory") + " and its subfolders now and before each turn in this chat? "
+               "New and changed documents can be sent to the configured models.";
     if (tool == "download_file")
         return "Download " + one("url") + " to a new file at " + one("path") +
                "? Only save files from sources you trust.";
@@ -388,6 +391,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "unload_skill") return "Closing the " + argOf(args, "name") + " skill";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
     if (tool == "query_documents") return "Searching the documents";
+    if (tool == "add_watch_directory") return "Watching " + argOf(args, "directory");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");
     if (tool == "search_code") return "Searching the code";
     if (tool == "get_index_status") return "Checking code index status";

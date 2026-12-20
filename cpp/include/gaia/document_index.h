@@ -119,7 +119,12 @@ public:
     /// added or changed and drop what is deleted each time refreshWatched() runs. `check`
     /// (may be empty) returns a refusal for a path that may not be read. Throws when `dir`
     /// is not a folder.
-    WatchChange watchDirectory(const std::string& dir, const std::function<std::string(const std::string&)>& check = {});
+    WatchChange watchDirectory(const std::string& dir, const std::function<std::string(const std::string&)>& check = {},
+                               bool chatOnly = false);
+
+    /// Forget watches added in chat and the passages they introduced. Keep launch-time watches.
+    bool clearChatWatches();
+    std::vector<std::string> watchedDirectories() const;
 
     /// Bring every watched folder up to date, judging new files with the check its folder
     /// was added with. The CLI calls it before each turn, so no background
@@ -178,6 +183,8 @@ private:
         std::map<std::string, std::filesystem::file_time_type> seen;
         std::map<std::string, bool> indexed;
         std::function<std::string(const std::string&)> check;
+        bool chatOnly;
+        std::map<std::string, bool> preexisting;
     };
     void syncWatched(WatchedFolder& folder, WatchChange& change);
     mutable std::mutex watchMutex_;

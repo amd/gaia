@@ -461,6 +461,55 @@ TEST(GaiaAgentTest, UndoKeepsTheFirstCopyAndDropsFailedEdits) {
     EXPECT_THROW(reused.capture(path.u8string(), "other", "file_edit"), std::runtime_error);
 }
 
+TEST(GaiaAgentTest, ChatWatchRequiresLiveConsentAndStopsOnHistoryReset) {
+    Workdir w, outside;
+    bench::MockLlmServer mock;
+    auto opts = optionsFor(w);
+    opts.desktop = true;
+    GaiaAgent agent(cfgFor(mock), opts);
+    const auto root = w.path / "reports";
+    fs::create_directories(root);
+    std::ofstream(root / "one.txt") << "aardvarks";
+    auto& reg = agent.toolRegistry();
+    int cards = 0;
+    reg.setConfirmCallback([&](const std::string& name, const json& args) {
+        EXPECT_EQ(name, "add_watch_directory");
+        EXPECT_EQ(args.at("directory"), root.u8string());
+        ++cards;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    auto watch = [&](const fs::path& path) {
+        return reg.executeTool("add_watch_directory", {{"directory", path.u8string()}});
+    };
+    EXPECT_TRUE(watch(outside.path).contains("error"));
+    agent.setUnattendedCheck([] {return true;});
+    EXPECT_TRUE(watch(root).contains("error"));
+    EXPECT_EQ(cards, 0);
+    agent.setUnattendedCheck([] {return false;});
+    const auto result = watch(root);
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(cards, 1);
+    EXPECT_EQ(result.at("added"), 1);
+    EXPECT_FALSE(agent.documents()->query("aardvarks").empty());
+    std::ofstream(root / "two.txt") << "tortoises";
+    agent.prepareWatchedDocuments();
+    EXPECT_FALSE(agent.documents()->query("tortoises").empty());
+    EXPECT_EQ(reg.executeTool("list_indexed_documents", json::object()).at("watched_directories").size(), 1u);
+    EXPECT_NE(agent.systemPrompt().find("two.txt"), std::string::npos);
+    agent.clearSessionHistory();
+    EXPECT_TRUE(agent.documents()->watchedDirectories().empty());
+    EXPECT_TRUE(agent.documents()->files().empty());
+    EXPECT_EQ(agent.systemPrompt().find("two.txt"), std::string::npos);
+    ASSERT_EQ(watch(root).value("status", ""), "success");
+    EXPECT_EQ(cards, 2);
+    reg.setEnabled("index_document", false);
+    agent.prepareWatchedDocuments();
+    EXPECT_TRUE(agent.documents()->watchedDirectories().empty());
+    EXPECT_TRUE(agent.documents()->files().empty());
+    EXPECT_TRUE(watch(root).contains("error"));
+    EXPECT_EQ(cards, 2);
+}
+
 TEST(GaiaAgentTest, ListFilesTreeAndDirectDetails) {
     Workdir w;
     Workdir elsewhere;

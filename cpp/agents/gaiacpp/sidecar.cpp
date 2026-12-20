@@ -432,7 +432,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
         {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
         {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
-        {"index_document", "rag"}, {"query_documents", "rag"},
+        {"add_watch_directory", "rag"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
@@ -1400,7 +1400,7 @@ private:
         }
         const bool exportText = tool == "file_write" && args.contains("from_document");
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || standalone || isDesktopTool(tool) || exportText || tool == "download_file"
+                                    : pathAccess || standalone || isDesktopTool(tool) || exportText || tool == "download_file" || tool == "add_watch_directory"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
@@ -2549,6 +2549,7 @@ private:
                 s->agent->setRemovedDocuments({gone.begin(), gone.end()});
                 s->agent->setVisionReader(visionModel, visionUnavailable);
                 s->agent->setAppSurface(run->surface);
+                s->agent->prepareWatchedDocuments();
                 s->agent->rebuildSystemPrompt();  // memory or indexed documents may have changed
                 if (DocumentIndex* docs = s->agent->documents()) dropRemovedPassages(history, docs->files());
                 dropDetachedReads(history, gone, s->agent->workingFolder());

@@ -103,6 +103,14 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "watch the report folder",
+        "tool_calls": [
+            {"name": "add_watch_directory", "arguments": {"directory": "reports"}}
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "pause for a fraction of a second",
         "tool_calls": [
             {"name": "sleep", "arguments": {"seconds": 0.05, "reason": "allow retry"}}
@@ -919,6 +927,33 @@ def test_native_question_callback_error_releases_session(pc):
         with pytest.raises(ValueError, match="on_question"):
             agent.ask("ask for my report color", timeout=60)
         assert "request_user_input" in agent.get_tools_info()
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_native_watch_directory_requires_fresh_approval(pc, decision):
+    work, common = pc
+    reports = work / "reports"
+    reports.mkdir()
+    (reports / "first.txt").write_text("Current invoice INV-487")
+    common["args"].append("--full-access")
+    asked = []
+
+    def confirm(event):
+        asked.append(event)
+        return decision
+
+    with Session(on_confirmation=confirm, **common) as agent:
+        turn = agent.ask("watch the report folder", timeout=60)
+        assert len(asked) == 1, turn.answer
+        assert asked[0]["action"] == "add_watch_directory"
+        assert "reports" in asked[0]["summary"] and "subfolders" in asked[0]["summary"]
+        assert ("watching" in turn.answer) == (decision == "allow"), turn.answer
+        agent.clear_history()
+        after = agent.ask("find the literal invoice identifier", timeout=60)
+        assert "Current invoice" not in after.answer, after.answer
+    common["args"].append("--no-documents")
+    with Session(**common) as agent:
+        assert "add_watch_directory" not in agent.get_tools_info()
 
 
 def test_native_watch_refreshes_after_startup(pc):

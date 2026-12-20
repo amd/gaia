@@ -129,7 +129,7 @@ schema, permission check or result format.
 | Wait for a delay or a command | `sleep`, `wait_for_condition` | `sleep` accepts fractional seconds up to 300 and can be stopped without running a shell. For a condition, the command runs under the usual shell approval rules. |
 | Search the web or read a page | `web_search`, `web_fetch` | Use `download_file` to save the original bytes in an interactive chat. |
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
-| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Use the CLI option `--watch DIR` or SDK `watch_directories` to refresh folders before each turn. |
+| Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Agent UI combines keyword and semantic search when the configured embedding model is installed on a local Lemonade server. Otherwise it uses keywords. Use `add_watch_directory` during a chat, the CLI option `--watch DIR` or SDK `watch_directories` to refresh folders before each turn. |
 | Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session unless you request a saved table. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills and call trusted Python tools with approval. With [learning enabled](/cpp/gaia-agent#learning-off-by-default), saved sidecar chats can propose a snippet or short section replacement for approval. The complete edit must fit on the review card. |
@@ -142,6 +142,15 @@ change the approved destination. Each download needs fresh approval and
 web access. GAIA accepts complete responses up to 100 MiB, checks every
 redirect and refuses to overwrite files. The destination filesystem needs
 hard-link support to publish the new file safely.
+
+To keep a folder current in a live chat, give `add_watch_directory` the
+`directory` to watch. Each request requires approval. GAIA indexes supported
+files in the folder and subfolders now and checks for changes before subsequent
+turns. New passages can reach the configured embedding and chat models.
+`list_indexed_documents` reports watched directories. Clearing chat history
+removes chat-added watches. Watches configured at launch remain active.
+Recreating the native session, including after changes to the chat's accessible
+folders, can end a chat-added watch.
 
 To index only the files directly inside a folder, pass `recursive=false`
 to `index_document`. The default includes subfolders. This controls which

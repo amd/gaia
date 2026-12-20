@@ -95,6 +95,49 @@ TEST(DocumentIndexTest, WatchedFolderTracksChangesAndEnforcesReadScope) {
     EXPECT_TRUE(idx.query("thirty").empty());
 }
 
+TEST(DocumentIndexTest, WatchRechecksUnchangedFilesAfterRevocationAndRestoration) {
+    TempDir d;
+    const auto file = d.write("report.txt", "zebras");
+    bool grant = true;
+    DocumentIndex idx;
+    idx.watchDirectory(d.path.string(), [&](const std::string& name) {
+        return name == file && !grant ? "Revoked" : "";
+    }, true);
+    ASSERT_FALSE(idx.query("zebras").empty());
+    grant = false;
+    EXPECT_EQ(idx.refreshWatched().failed.size(), 1u);
+    EXPECT_TRUE(idx.query("zebras").empty());
+    grant = true;
+    EXPECT_EQ(idx.refreshWatched().added.size(), 1u);
+    EXPECT_FALSE(idx.query("zebras").empty());
+    idx.clearChatWatches();
+    EXPECT_TRUE(idx.watchedDirectories().empty());
+    EXPECT_TRUE(idx.query("zebras").empty());
+}
+
+TEST(DocumentIndexTest, ClearingChatWatchesKeepsStartupWatchesAndExplicitFiles) {
+    TempDir launch, chat;
+    launch.write("reference.txt", "orchards");
+    const auto pinned = chat.write("attached.txt", "apricots");
+    chat.write("draft.txt", "pistachios");
+    DocumentIndex idx;
+    idx.watchDirectory(launch.path.string());
+    idx.indexFile(pinned);
+    idx.watchDirectory(chat.path.string(), {}, true);
+    idx.watchDirectory(chat.path.string(), {}, true);
+    EXPECT_EQ(idx.watchedDirectories().size(), 2u);
+    idx.clearChatWatches();
+    EXPECT_EQ(idx.watchedDirectories().size(), 1u);
+    EXPECT_TRUE(idx.query("pistachios").empty());
+    EXPECT_FALSE(idx.query("apricots").empty());
+    EXPECT_FALSE(idx.query("orchards").empty());
+    launch.write("new.txt", "meadows");
+    chat.write("ignored.txt", "mustard");
+    EXPECT_EQ(idx.refreshWatched().added.size(), 1u);
+    EXPECT_FALSE(idx.query("meadows").empty());
+    EXPECT_TRUE(idx.query("mustard").empty());
+}
+
 TEST(DocumentIndexTest, KeywordRetrievalFindsTheRightFile) {
     TempDir d;
     d.write("lease.txt", "The tenant pays rent of $2,400 per month. The lease term is 24 months.");

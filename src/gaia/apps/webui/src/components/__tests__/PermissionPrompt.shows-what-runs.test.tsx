@@ -50,6 +50,18 @@ afterEach(() => {
 });
 
 describe('a permission card shows what will run', () => {
+    it('shows the folder and explains what will happen on future turns', () => {
+        const card = show({
+            tool: 'add_watch_directory',
+            toolArgs: {
+                path: '/reports', directory: '/reports',
+                _risk_note: 'New and changed files in this folder and its subfolders will be indexed before each turn.',
+            },
+        });
+        expect(card).toHaveTextContent('/reports');
+        expect(card).toHaveTextContent('subfolders will be indexed before each turn');
+    });
+
     it('shows the download URL and the exact destination together', () => {
         const card = show({
             tool: 'download_file',

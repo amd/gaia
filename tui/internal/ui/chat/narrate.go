@@ -94,6 +94,7 @@ var toolPhrases = map[string]toolPhrase{
 	"search_documents":      {With: "Searching your documents for %s", Without: "Searching your documents", Arg: "query"},
 	"query_specific_file":   {With: "Searching %s", Without: "Searching a document", Arg: "file_path"},
 	"search_indexed_chunks": {With: "Looking for %s in your documents", Without: "Searching your documents", Arg: "query"},
+	"add_watch_directory":   {With: "Watching %s", Without: "Watching a folder", Arg: "directory"},
 	"index_document":        {With: "Indexing %s", Without: "Indexing a document", Arg: "file_path"},
 
 	// Files

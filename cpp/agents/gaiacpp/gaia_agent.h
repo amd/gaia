@@ -198,6 +198,8 @@ public:
     void indexForUser(const std::string& path, bool watch);
 
     DocumentIndex* documents() { return docs_.get(); }
+    /// Refresh before filtering prior tool results for removed documents.
+    void prepareWatchedDocuments();
     bool standaloneBrowserTool(const std::string& name) const {
         return clearBrowser_ && name.rfind("browser_", 0) == 0;
     }
@@ -320,6 +322,8 @@ protected:
 public:
     void clearSessionHistory() {
         clearHistory();
+        if (docs_ && docs_->clearChatWatches()) rebuildSystemPrompt();
+        preparedWatches_ = false;
         if (clearImages_) clearImages_();
         if (clearScratchpad_) clearScratchpad_();
         if (clearEngineering_) clearEngineering_();
@@ -696,6 +700,8 @@ private:
     mutable std::set<std::string> learnedNotesSaid_;  // skipped learned changes already logged
     bool skillToolsRegistered_ = false;
     std::unique_ptr<LemonadeClient> embedClient_;
+    bool preparedWatches_ = false;
+    bool canWatchDocuments() const;
     std::unique_ptr<DocumentIndex> docs_;
     std::unique_ptr<DocumentIndex> code_;
 

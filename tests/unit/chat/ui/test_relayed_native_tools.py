@@ -147,6 +147,22 @@ class TestApprovalCards:
         assert card["needs_person"] is True
         assert "always_scope" not in card
 
+    def test_watching_a_folder_requires_a_person_and_explains_future_access(self):
+        note = "New and changed files in this folder and its subfolders will be indexed before each turn."
+        [card] = _relay(
+            _prompt(
+                "add_watch_directory",
+                {"directory": "/reports", "path": "/reports"},
+                needs_person=True,
+                prompt_context={"risk_note": note},
+            )
+        ).events
+        assert card["tool"] == "add_watch_directory"
+        assert card["args"]["path"] == "/reports"
+        assert card["args"]["_risk_note"] == note
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
+
     def test_a_write_carries_what_will_be_saved(self):
         [card] = _relay(
             _prompt("file_write", {"path": "notes.md", "content": "hello\n"})

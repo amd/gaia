@@ -961,6 +961,47 @@ void GaiaAgent::registerTools() {
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
                                                 : std::function<std::string(const std::string&)>());
     }
+    if (docs_ && options_.desktop && !options_.unattended && !options_.documentsOff) {
+        ToolInfo watch;
+        watch.name = "add_watch_directory";
+        watch.description = "With approval, index a folder and its subfolders now and refresh before each turn "
+                            "in this chat. Only use when asked to keep a folder up to date.";
+        watch.parameters = {{"directory", ToolParamType::STRING, true, "Folder to keep indexed in this chat."}};
+        watch.policy = ToolPolicy::CONFIRM;
+        watch.allowAlways = false;
+        watch.validateArgs = [schema = watch.parameters](const std::string&, const json& args) {
+            const auto error = ToolRegistry::validateArgsAgainstSchema(schema, args);
+            if (!error.empty()) throw std::invalid_argument(error);
+            const auto name = args.at("directory").get<std::string>();
+            if (name.empty() || name.find('\0') != std::string::npos)
+                throw std::invalid_argument("Name the folder to watch.");
+            const auto folder = fs::absolute(fs::u8path(paths::expandUser(name))).lexically_normal().u8string();
+            return json{{"directory", folder}, {"path", folder}};
+        };
+        watch.callback = [this, ws](const json& args) -> json {
+            if (!canWatchDocuments()) return {{"status", "error"}, {"error", "Watching requires interactive document access."}};
+            const auto path = args.at("path").get<std::string>();
+            try {
+                const auto root = fs::canonical(fs::u8path(path));
+                if (root != fs::u8path(path) && root / "" != fs::u8path(path))
+                    throw std::invalid_argument("Choose the real folder path instead of a link.");
+                const auto change = docs_->watchDirectory(root.u8string(), [ws, root](const std::string& file) {
+                    std::error_code ec;
+                    if (fs::canonical(root, ec) != root || ec) return std::string("Watched folder moved or redirected.");
+                    return ws ? ws->checkPath(file) : std::string();
+                }, true);
+                json failures = json::array();
+                for (const auto& [file, why] : change.failed)
+                    failures.push_back({{"file", file}, {"error", why}});
+                return {{"status", failures.empty() ? "success" : "partial"}, {"directory", root.u8string()},
+                        {"added", change.added.size()}, {"updated", change.updated.size()},
+                        {"removed", change.removed.size()}, {"failed", failures}, {"watching", true}};
+            } catch (const std::exception& e) {
+                return {{"status", "error"}, {"error", e.what()}};
+            }
+        };
+        toolRegistry().registerTool(std::move(watch));
+    }
     if (skills_ && !skills_->skills().empty()) {
         skills_->registerTools(toolRegistry());
         skillToolsRegistered_ = true;
@@ -1715,6 +1756,9 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        if (tool.name == "add_watch_directory")
+            return "New and changed files in this folder and its subfolders will be indexed before each turn. "
+                   "Their contents can reach the configured models.";
         if (tool.name == "file_write" && args.contains("from_document")) {
             return approvalSummary(tool.name, args) + " The copy includes private passages.";
         }
@@ -2042,6 +2086,8 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     };
+    if (tool.name == "add_watch_directory" && !canWatchDocuments())
+        return refuse("Watching requires interactive document access.");
     if (tool.name == "download_file" && (options_.webOff || (unattendedCheck_ && unattendedCheck_()) ||
         (options_.internetOff && options_.internetOff->load())))
         return refuse("Downloads require an interactive chat with web access enabled.");
@@ -2680,14 +2726,31 @@ void GaiaAgent::indexForUser(const std::string& path, bool watch) {
     rebuildSystemPrompt();
 }
 
-void GaiaAgent::onTurnStart() {
+bool GaiaAgent::canWatchDocuments() const {
+    if (!docs_ || options_.documentsOff || options_.unattended || (unattendedCheck_ && unattendedCheck_())) return false;
+    for (const auto* name : {"index_document", "query_documents"}) {
+        const auto* tool = tools().findTool(name);
+        if (!tool || !tool->enabled || tool->policy != ToolPolicy::ALLOW || tools().isWithheld(name)) return false;
+    }
+    const auto* watch = tools().findTool("add_watch_directory");
+    return watch && watch->enabled && watch->policy != ToolPolicy::DENY && !tools().isWithheld(watch->name);
+}
+
+void GaiaAgent::prepareWatchedDocuments() {
     if (docs_) {
+        const bool stopped = !canWatchDocuments() && docs_->clearChatWatches();
         const auto change = docs_->refreshWatched();
         for (const auto& [file, reason] : change.failed) {
             std::cerr << "Not indexed: " << file << ": " << reason << "\n";
         }
-        if (!change.empty()) rebuildSystemPrompt();
+        if (stopped || !change.empty()) rebuildSystemPrompt();
     }
+    preparedWatches_ = true;
+}
+
+void GaiaAgent::onTurnStart() {
+    if (!preparedWatches_) prepareWatchedDocuments();
+    preparedWatches_ = false;
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;

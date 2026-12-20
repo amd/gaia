@@ -1999,6 +1999,36 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
     }
 }
 
+TEST_F(GaiacppSidecar, WatchDirectoryAsksOnceAndRefreshesBeforeTheNextTurn) {
+    const auto folder = work_ / "reports";
+    fs::create_directory(folder);
+    std::ofstream(folder / "first.txt") << "obsolete-4421";
+    mock().pushResponse(toolReply("add_watch_directory", {{"directory", folder.u8string()}}));
+    mock().pushResponse(answerReply("Watching reports."));
+    mock().pushResponse(toolReply("query_documents", {{"query", "invoice"}, {"literal", true}}));
+    mock().pushResponse(answerReply("Found the new invoice."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json common = {{"session_id", "chat-watch"}, {"allowed_paths", json::array({work_.string()})}};
+    Turn first(port_, queryBody("watch1", "Keep reports indexed", common));
+    const auto card = first.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << first.describe();
+    EXPECT_TRUE(card->value("needs_person", false));
+    EXPECT_EQ(card->value("action", ""), "add_watch_directory");
+    EXPECT_FALSE(card->contains("always_scope"));
+    EXPECT_NE(card->value("summary", "").find("reports"), std::string::npos);
+    EXPECT_NE(card->at("prompt_context").value("risk_note", "").find("subfolders"), std::string::npos);
+    const auto allow = decide("watch1", "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(allow && allow->status == 200);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    fs::remove(folder / "first.txt");
+    std::ofstream(folder / "second.txt") << "invoice-7826";
+    Turn second(port_, queryBody("watch2", "Find the new invoice", common));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    EXPECT_EQ(indexOf(second.events(), "needs_confirmation"), -1);
+    EXPECT_NE(second.raw().find("invoice-7826"), std::string::npos) << second.describe();
+    EXPECT_EQ(second.raw().find("obsolete-4421"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DownloadFileCardBindsSourceAndDestinationAndDenialWritesNothing) {
     const auto dest = work_ / "order.csv";
     const std::string url = "https://example.org/exports/sales.csv";
