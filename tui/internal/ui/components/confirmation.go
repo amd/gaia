@@ -182,6 +182,9 @@ var confirmationRiskTiers = map[string]RiskTier{
 // saying "Run 'run_shell_command' with command=…" asked the same thing twice
 // before showing the one thing that mattered.
 var actionTitles = map[string]string{
+	"mcp_gaia-computer_pc_batch": "Run these desktop steps?",
+	"mcp_gaia-computer_pc_set":   "Allow this desktop change?",
+
 	"run_shell_command":    "Run this command?",
 	"run_cli_command":      "Run this command?",
 	"wait_for_condition":   "Poll with this command?",

@@ -164,6 +164,55 @@ std::string numberedItems(const json& list) {
     return out;
 }
 
+// Translate only complete, known calls. If anything else would be hidden,
+// use the normal connector summary, including all arguments, for the card.
+std::string desktopSettingStep(const json& step, bool batch) {
+    if (!step.is_object() || argOf(step, "property") != "value") return {};
+    const std::string verb = batch ? argOf(step, "do") : "set";
+    const bool wait = verb == "wait";
+    if (!wait && verb != "set") return {};
+    if (step.size() != (batch ? 4u : 3u) + (wait && step.contains("timeout_seconds") ? 1u : 0u)) return {};
+    const std::string address = argOf(step, "address");
+    std::string value = argOf(step, wait ? "equals" : "value");
+    std::string name;
+    if (address == "setting:dark_mode" || address == "setting:mute") {
+        if (value != "on" && value != "off") return {};
+        name = address == "setting:dark_mode" ? "dark mode" : "speaker mute";
+    } else if (address == "setting:volume" || address == "setting:microphone_volume") {
+        if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos ||
+            (value.size() > 1 && value.front() == '0') || (value.size() == 3 && value != "100")) return {};
+        name = address == "setting:volume" ? "speaker volume" : "microphone volume";
+        value += "%";
+    } else {
+        return {};
+    }
+    if (!wait) return "Set " + name + " to " + value;
+    const auto timeout = step.find("timeout_seconds");
+    if (timeout != step.end() && !timeout->is_number()) return {};
+    const double seconds = timeout == step.end() ? 30.0 : timeout->get<double>();
+    if (!(seconds >= 0 && seconds <= 120) || seconds != static_cast<int>(seconds)) return {};
+    const std::string condition = name + " is " + value;
+    if (seconds == 0) return "Continue only if " + condition;
+    return "Wait up to " + counted(static_cast<int>(seconds), "second", "seconds") + " until " + condition;
+}
+
+std::string desktopSettingSummary(const std::string& tool, const json& args) {
+    if (tool == "mcp_gaia-computer_pc_set") {
+        const std::string step = desktopSettingStep(args, false);
+        return step.empty() ? "" : "gaia-computer: " + step;
+    }
+    if (tool != "mcp_gaia-computer_pc_batch" || !args.is_object() || args.size() != 1) return {};
+    const auto steps = args.find("steps");
+    if (steps == args.end() || !steps->is_array() || steps->empty() || steps->size() > 20) return {};
+    std::string out = "gaia-computer will run these steps in order and stop if a step fails:";
+    for (size_t i = 0; i < steps->size(); ++i) {
+        const std::string step = desktopSettingStep((*steps)[i], true);
+        if (step.empty()) return {};
+        out += "\n    " + std::to_string(i + 1) + ". " + step;
+    }
+    return out;
+}
+
 // The body of an approval prompt: what the call will do, with no tool name or JSON.
 // The command keeps its line breaks; a path, URL or id is one line, so its
 // own text can't add a line that reads as part of the card, and a joiner or
@@ -232,6 +281,7 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string p = clipCounted(visible(argOf(args, "prompt"), Shown::Line), 600);
         return to.empty() ? p : p + "\nSaved to " + to;
     }
+    if (const auto settings = desktopSettingSummary(tool, args); !settings.empty()) return settings;
     // An MCP server names its own tools, so the name is coded like any other field.
     std::string name = visible(tool, Shown::Name);
     std::replace(name.begin(), name.end(), '_', ' ');

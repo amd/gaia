@@ -149,10 +149,16 @@ func computerOutcome(verb string, raw json.RawMessage) (bool, string) {
 		if result.Of == nil || result.Completed == nil || *result.Of < 1 || *result.Completed < 0 || *result.Completed > *result.Of {
 			return false, "Steps not confirmed"
 		}
-		if result.StoppedAt != nil || *result.Completed < *result.Of {
-			return false, fmt.Sprintf("Stopped after %d of %d steps", *result.Completed, *result.Of)
+		if result.StoppedAt != nil && (*result.StoppedAt != *result.Completed+1 || *result.StoppedAt > *result.Of) {
+			return false, "Steps not confirmed"
+		}
+		if *result.Completed < *result.Of {
+			return false, fmt.Sprintf("Stopped on step %d of %d", *result.Completed+1, *result.Of)
 		}
 		// Older servers counted timed-out waits as completed steps.
+		if result.Results != nil && len(result.Results) != *result.Of {
+			return false, "Steps not confirmed"
+		}
 		for _, step := range result.Results {
 			if step.Error != "" || (step.Met != nil && !*step.Met) || (step.Confirmed != nil && !*step.Confirmed) {
 				return false, "Some steps could not be verified"

@@ -1167,3 +1167,15 @@ func TestAnOrdinaryPromptHasNoRerunLine(t *testing.T) {
 		t.Errorf("an ordinary prompt speaks of a re-run:\n%s", view)
 	}
 }
+
+func TestComputerConnectorActionTitles(t *testing.T) {
+	for action, title := range map[string]string{
+		"mcp_gaia-computer_pc_batch": "Run these desktop steps?",
+		"mcp_gaia-computer_pc_set":   "Allow this desktop change?",
+		"mcp_other_pc_batch":         "Use this connector tool?",
+	} {
+		if got := ActionTitle(action); got != title {
+			t.Errorf("%s: got %q, want %q", action, got, title)
+		}
+	}
+}

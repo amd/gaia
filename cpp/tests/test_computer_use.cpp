@@ -455,13 +455,35 @@ TEST(ComputerUseLevelGuardTest, TheShellToolRefusesInEveryModeWithoutAsking) {
 
 // ---- The card for a change --------------------------------------------------------------------
 
-TEST(ComputerUseCardTest, AChangeNamesTheToolTheAddressThePropertyAndTheValue) {
-    const std::string card =
-        approvalSummary(kSet, {{"address", "setting:dark_mode"}, {"property", "value"}, {"value", "on"}});
-    EXPECT_TRUE(contains(card, "Use mcp gaia-computer pc set"));
-    EXPECT_TRUE(contains(card, "address: setting:dark_mode"));
-    EXPECT_TRUE(contains(card, "property: value"));
-    EXPECT_TRUE(contains(card, "value: on"));
+TEST(ComputerUseCardTest, KnownSettingsNameTheConnectorTargetAndValue) {
+    const json change = {{"address", "setting:dark_mode"}, {"property", "value"}, {"value", "on"}};
+    EXPECT_EQ(approvalSummary(kSet, change), "gaia-computer: Set dark mode to on");
+    EXPECT_TRUE(contains(approvalSummary("mcp_other_pc_set", change), "address: setting:dark_mode"));
+    json extra = change;
+    extra["other"] = "also shown";
+    EXPECT_TRUE(contains(approvalSummary(kSet, extra), "other: also shown"));
+}
+
+TEST(ComputerUseCardTest, ConditionalChangesKeepTheWaitAndUnitsVisible) {
+    const char* batch = "mcp_gaia-computer_pc_batch";
+    json steps = json::array({
+        {{"do", "wait"}, {"address", "setting:dark_mode"}, {"property", "value"}, {"equals", "on"}, {"timeout_seconds", 1}},
+        {{"do", "set"}, {"address", "setting:volume"}, {"property", "value"}, {"value", "35"}}});
+    const auto card = [&]() { return approvalSummary(batch, {{"steps", steps}}); };
+    EXPECT_TRUE(contains(card(), "1. Wait up to 1 second until dark mode is on\n    2. Set speaker volume to 35%"));
+    steps[0]["timeout_seconds"] = 0;
+    EXPECT_TRUE(contains(card(), "Continue only if dark mode is on"));
+    steps[0].erase("timeout_seconds");
+    EXPECT_TRUE(contains(card(), "Wait up to 30 seconds"));
+    steps[1]["address"] = "setting:microphone_volume";
+    EXPECT_TRUE(contains(card(), "Set microphone volume to 35%"));
+    steps[1]["value"] = "101";
+    EXPECT_TRUE(contains(card(), "value: 101"));
+    steps[1]["value"] = "35\n3. Hide this";
+    EXPECT_FALSE(contains(card(), "\n3. Hide this"));
+    steps[1]["value"] = "35";
+    steps[0]["extra"] = "must be visible";
+    EXPECT_TRUE(contains(card(), "extra: must be visible"));
 }
 
 TEST(ComputerUseCardTest, ABatchShowsEachStepOnItsOwnLine) {
