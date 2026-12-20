@@ -82,6 +82,11 @@ using ModelGate =
 /// it is none of those. Read from the exception's type and HTTP status, never its text.
 GAIA_API std::string errorKindOf(const std::exception& e);
 
+/// Why a bash_execute command failed, or nullopt when it didn't or `tool` is another tool: a
+/// non-zero exit (unless the result marks it expected_exit, as grep's 1 for no match), the time
+/// limit, or a stop. The same rule as the Agent UI's tool_result_failed.
+GAIA_API std::optional<std::string> shellCommandFailure(const std::string& tool, const json& result);
+
 /// A result the final answer reports that the turn's record doesn't show.
 struct ClaimGap {
     enum class Kind {
@@ -639,6 +644,12 @@ protected:
         bool executed = true;
         /// Failure message reported by the tool, empty on success.
         std::string error;
+        /// Why a command the tool ran failed (shellCommandFailure()), empty when it didn't. The
+        /// tool still did its job, so succeeded stays true: the command ran, and checks of what
+        /// ran read it that way.
+        std::string commandFailure;
+        /// Whether the call worked, as the step log, the telemetry and the apps count it.
+        bool ok() const { return succeeded && commandFailure.empty(); }
     };
 
     /// Called once after each tool execution finishes and is added to turnToolCalls().

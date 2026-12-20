@@ -2295,7 +2295,8 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
         const double execSec = std::max(0.0, call.wallSeconds - call.approvalWaitSeconds);
         const int durationMs = static_cast<int>(execSec * 1000.0 + 0.5);
         memory_->logToolCall(memorySessionId_, call.name, call.args, call.output,
-                             call.succeeded && call.executed, call.executed, call.error, durationMs,
+                             call.ok() && call.executed, call.executed,
+                             call.error.empty() ? call.commandFailure : call.error, durationMs,
                              turnEraseCount_);
     } catch (const std::exception& e) {
         std::cerr << "gaiacpp: could not log tool call '" << call.name << "' to memory: " << e.what() << std::endl;
