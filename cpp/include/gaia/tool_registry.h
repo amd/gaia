@@ -65,6 +65,10 @@ public:
     /// Install (or clear, with {}) the per-call gate, consulted after the pre-check.
     void setCallGate(ToolCallGate gate) { callGate_ = std::move(gate); }
 
+    /// An isolated executor may handle a gated command instead of allowing the normal callback.
+    /// A result is final, including errors. nullopt leaves the approval policy unchanged.
+    void setSandboxExecutor(ToolPreCheck run) { sandboxExecutor_ = std::move(run); }
+
     /// Register a tool with the registry.
     /// @param info Complete tool information including callback.
     /// A name withholdTools() matched is dropped without registering.
@@ -262,6 +266,7 @@ private:
     std::string unattendedRemedy_;
 
     ToolPreCheck preCheck_;
+    ToolPreCheck sandboxExecutor_;
     ToolArgRewrite argRewrite_;
     ToolPreApproval preApproval_;
     ToolCallGate callGate_;

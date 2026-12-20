@@ -85,7 +85,6 @@ std::string workingFolderUtf8();
 
 /// Resolve a grant once. Empty means missing, relative or too broad for workspace access.
 std::string workspaceGrantRoot(const std::string& folder);
-const char* workspaceCommandsAsk();
 
 /// True when "accept edits" may write `target` without asking: inside one of
 /// `roots`, and not somewhere a write changes what runs (.git, a dotfile or

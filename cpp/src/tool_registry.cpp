@@ -496,6 +496,11 @@ json ToolRegistry::executeTool(const std::string& name, const json& args) {
     const json callArgs = callIdentity(resolvedName, effectiveArgs);
     if (!riskNote.empty() ||
         (tool->policy == ToolPolicy::CONFIRM && !(tool->needsConfirm && !tool->needsConfirm(effectiveArgs)))) {
+        // Never turn a sandbox decision into approval of the ordinary, unfenced callback.
+        if (sandboxExecutor_ && riskNote.empty() && resolvedName == "bash_execute") {
+            if (auto refused = declinedRefusal(resolvedName, callArgs)) return *refused;
+            if (auto executed = sandboxExecutor_(*tool, effectiveArgs)) return *executed;
+        }
         // Fast path: already permanently allowed (only when the tool permits standing grants)
         // A risk note outranks every standing grant, a pre-approval included. A name pre-approved
         // (preApprove: an MCP server's own alwaysAllow list) runs without asking; a saved "always"

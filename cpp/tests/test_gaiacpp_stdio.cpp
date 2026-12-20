@@ -35,6 +35,7 @@
 #include <gaia/database.h>
 
 #include "../agents/gaiacpp/stdio_server.h"
+#include "../agents/gaiacpp/workspace_command.h"
 #include "gaia/memory_store.h"
 #include "gaia/process.h"
 #include "support/env.h"
@@ -1762,7 +1763,7 @@ TEST_F(GaiacppStdio, WorkspaceAllowsAnOrdinaryEditAndRevokesItOnTheNextCall) {
     EXPECT_FALSE(fs::exists(work_ / "other.txt"));
 }
 
-TEST_F(GaiacppStdio, WorkspaceCommandsStillAskWithoutAFence) {
+TEST_F(GaiacppStdio, WorkspaceCommandsRunOnlyWithAFenceOrApproval) {
     mock_.pushResponse(toolCall("bash_execute", {{"command", "mkdir made"}}));
     mock_.pushResponse(answer("Shell."));
     Start s;
@@ -1770,6 +1771,12 @@ TEST_F(GaiacppStdio, WorkspaceCommandsStillAskWithoutAFence) {
     start(s);
     control({{"gaia_control", "workspace"}, {"enabled", true}});
     ask("run a command");
+    if (workspaceCommandsAsk().is_null()) {
+        ASSERT_TRUE(waitTerminal(1).is_object());
+        EXPECT_TRUE(fs::is_directory(work_ / "made"));
+        EXPECT_EQ(count("needs_confirmation"), 0u);
+        return;
+    }
     const json shell = waitFor("needs_confirmation");
     ASSERT_TRUE(shell.is_object()) << "a shell command still asks";
     decide("deny", shell["confirm_id"]);

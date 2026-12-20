@@ -2550,6 +2550,10 @@ std::string GaiaAgent::turnContext() const {
     return context;
 }
 
+std::string GaiaAgent::shellFolderNow() const {
+    return (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd();
+}
+
 std::string GaiaAgent::workingFolder() const {
     {
         std::lock_guard<std::mutex> lock(workingFolderMu_);

@@ -383,7 +383,7 @@ void printUsage() {
         "  --full-access             With --stdio: approval prompts off. The tools stay\n"
         "                            inside the working directory and --allow-dir, and a\n"
         "                            shell command GAIA can't check still asks\n"
-        "  --workspace               Allow ordinary edits inside the start folder. Commands still ask.\n"
+        "  --workspace               Allow ordinary edits and supported sandboxed commands in the start folder.\n"
         "  --api-request             With --stdio, read one structured API request on stdin\n"
         "  --dev                     Step-by-step status events, debug lines on stderr\n"
         "Other:\n"

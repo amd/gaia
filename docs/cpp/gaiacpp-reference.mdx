@@ -121,7 +121,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--full-access` | All | Interactive, `serve`, `--mcp`: lifts the folder confinement and runs shell commands GAIA can't check. On `-p` it adds nothing, because a plain `-p` run already has full access. **With `--stdio` it only turns approval prompts off,** except for commands GAIA can't check and actions requiring a person, including clipboard and window access; the tools stay in the folders |
 | `--yolo` | All | `--full-access` plus `--dangerously-skip-permissions`. Only in a sandbox you can throw away. With `--stdio` a command GAIA can't check still asks |
 | `--accept-edits` | `-p`, `--stdio` | File edits inside the working folder run without asking. With `--stdio` every other gated tool still asks; with `-p` it is a restricted mode: only those edits run and every other gated tool is refused. Writes under `.git`, a dotfile or dot-folder, or a folder on `PATH` are not covered |
-| `--workspace` | `--stdio` | Allow eligible edits in the project folder. Commands keep their usual approval checks. Cannot be combined with full access |
+| `--workspace` | `--stdio` | Allow eligible project edits and, with the GAIA guard and bubblewrap on Linux, sandboxed commands. Cannot be combined with full access |
 | `--dev` | `--stdio` | Step-by-step `status` events and debug lines on stderr |
 
 `serve` never asks: whoever holds its key owns the decision to run tools.
@@ -305,6 +305,7 @@ Every variable the shipped code names. **Read by** says where: `library` is `gai
 | `GAIA_WEB_ALLOWED_HOSTS` | library | - | Comma-separated host names the web tools may reach on this machine, as the Python agent reads it |
 | `GAIA_WEB_FETCH_ALLOW_PRIVATE` | library | - | `1` lets the web tools, and fetchers such as `curl` in shell commands, reach this PC and private network ranges; link-local addresses stay refused by the web tools, and a shell fetch of one still asks |
 | `GAIA_WEB_SEARCH_URL` | library | DuckDuckGo | Comma-separated search endpoints `web_search` uses instead |
+| `GAIA_WORKSPACE_PYTHON` | gaiacpp | - | Absolute Python interpreter with the installed GAIA workspace guard. Linux only. Commands ask without the guard or bubblewrap |
 | `LEMONADE_API_KEY` | library, gaiacpp | - | Endpoint key after `GAIA_API_KEY`; sent only to a loopback address or the server `LEMONADE_BASE_URL` names |
 | `LEMONADE_BASE_URL` | library, gaiacpp | `http://localhost:13305/api/v1` | Endpoint when nothing else names one, unless `GAIA_LEMONADE_EMBEDDED` is `1` |
 | `LEMONADE_MODEL` | library | - | `LemonadeClient`'s model when its config names none |

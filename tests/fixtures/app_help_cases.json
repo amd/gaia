@@ -360,15 +360,15 @@
         "sections": [
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › 2. The readiness gate › First run",
+            "title": "Terminal UI › The boot sequence › When the agent asks first › Workspace mode",
             "where": [],
-            "text_bytes": 1522
+            "text_bytes": 108
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first › Workspace mode",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › First run",
             "where": [],
-            "text_bytes": 996
+            "text_bytes": 1522
           },
           {
             "app": "GAIA terminal app",
@@ -951,9 +951,9 @@
           },
           {
             "app": "GAIA terminal app",
-            "title": "Terminal UI › The boot sequence › When the agent asks first",
+            "title": "Terminal UI › The boot sequence › 2. The readiness gate › When something is actually broken",
             "where": [],
-            "text_bytes": 1148
+            "text_bytes": 1586
           }
         ],
         "note": "Answer from these sections only, and name buttons and settings exactly as they are written here. If they don't cover the question, say so. You cannot change app settings. Tell the user where to go, by the names written here."

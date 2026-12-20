@@ -151,6 +151,10 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "Body passed only to the approved desktop notification command"
     ),
     "GAIA_NOTIFY_MS": EnvVar("-", "Duration requested from notify-send on Linux"),
+    "GAIA_WORKSPACE_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA workspace guard. Linux only. Commands ask without the guard or bubblewrap",
+    ),
     "GAIA_COPY_TEXT": EnvVar(
         "-",
         "Internal to the clipboard writer on Linux and macOS. The agent sets it "

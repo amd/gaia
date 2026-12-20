@@ -3,6 +3,7 @@
 
 #include <gaia/claude_compat.h>
 #include "stdio_server.h"
+#include "workspace_command.h"
 
 #include "learning.h"
 
@@ -159,11 +160,6 @@ std::string workspaceGrantRoot(const std::string& folder) {
     return real.u8string();
 }
 
-const char* workspaceCommandsAsk() {
-    // No platform has a native command sandbox yet.
-    return "unsupported_os";
-}
-
 bool editIsInside(const std::string& target, const std::vector<std::string>& roots) {
     // Judged where the write lands, past every link and junction, even one to a file not there yet.
     if (target.find('\0') != std::string::npos) return false;
@@ -247,9 +243,19 @@ StdioServer::StdioServer(GaiaAgent& agent, std::istream& in, std::ostream& out, 
     AgentConfig cfg = agent_.config();
     cfg.replyLimitRemedy = GaiaAgent::kChatReplyLimitRemedy;
     agent_.setConfig(cfg);
+    if (!options_.apiRequest) {
+        agent_.toolRegistry().setSandboxExecutor([this](const ToolInfo&, const json& args) -> std::optional<json> {
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!workspace_ || fullAccess_ || cancelled_ || inputClosed_ || hostGone_) return std::nullopt;
+            }
+            return runWorkspaceCommand(args, agent_.shellFolderNow(), options_.editRoots);
+        });
+    }
 }
 
 StdioServer::~StdioServer() {
+    agent_.toolRegistry().setSandboxExecutor({});
     if (reader_.joinable()) reader_.join();
 }
 
@@ -471,7 +477,8 @@ void StdioServer::applyControl(const json& message) {
         note(std::string("accept edits ") + (acceptEdits_ ? "ENABLED" : "disabled"));
     } else if (verb == "workspace") {
         workspace_ = controlFlag(message, "enabled");
-        note(workspace_ ? "workspace enabled; commands still ask" : "workspace disabled");
+        note(!workspace_ ? "workspace disabled" : workspaceCommandsAsk().is_null()
+            ? "workspace enabled; eligible commands run sandboxed" : "workspace enabled; commands still ask");
     } else if (verb == "cancel") {
         // A query read but not started yet is the one the host means.
         auto queued = std::find_if(queue_.begin(), queue_.end(),

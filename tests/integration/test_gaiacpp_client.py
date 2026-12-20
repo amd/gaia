@@ -62,6 +62,14 @@ _SCRIPT = [
         "then": "The note is written.",
         "echo_results": True,
     },
+    {
+        "when": "make the build folder",
+        "tool_calls": [
+            {"name": "bash_execute", "arguments": {"command": "mkdir build-output"}}
+        ],
+        "then": "Build folder turn finished.",
+        "echo_results": True,
+    },
     {"when": "take your time", "delay": 120, "then": "Too late."},
 ]
 
@@ -586,11 +594,14 @@ def test_chat_lists_native_tools_without_running_a_query(pc, monkeypatch, capsys
         monkeypatch.setenv(key, value)
     monkeypatch.chdir(work)
     monkeypatch.setattr("gaia.harness_cli.resolve_gaiacpp", lambda: common["binary"])
+    monkeypatch.setattr(
+        "gaia.print_mode._start_server",
+        lambda *a, **kw: pytest.fail("Tool discovery started a model server"),
+    )
     with pytest.raises(SystemExit) as exited:
         cli.main(
             [
                 "chat",
-                "--no-lemonade-check",
                 "--model",
                 MODEL,
                 "--list-tools",
@@ -677,7 +688,12 @@ def test_native_workspace_grants_and_revokes_edits(pc, at_launch):
         common["args"].append("--workspace")
     with Session(**common) as session:
         assert "workspace" in session.info["permission_modes"]
-        assert session.info["commands_ask"] in {"unsupported_os", "blocked"}
+        assert session.info["commands_ask"] in {
+            None,
+            "unsupported_os",
+            "not_installed",
+            "blocked",
+        }
         if not at_launch:
             session.set_workspace(True)
         first = session.ask("write the note", timeout=60)
@@ -689,3 +705,26 @@ def test_native_workspace_grants_and_revokes_edits(pc, at_launch):
         second = session.ask("write the note", timeout=60)
         assert any(e["type"] == "needs_confirmation" for e in second.events)
         assert not (work / NOTE).exists()
+
+
+def test_workspace_command_uses_guard_or_asks_and_revocation_always_asks(pc):
+    work, common = pc
+    with Session(**common) as session:
+        session.set_workspace(True)
+        result = session.ask("make the build folder", timeout=60)
+        made = work / "build-output"
+        cards = [e for e in result.events if e["type"] == "needs_confirmation"]
+        if session.info["commands_ask"] is None:
+            assert not cards and made.is_dir(), result.events
+            assert any(
+                e["type"] == "tool_result" and e["data"].get("sandboxed")
+                for e in result.events
+            )
+            made.rmdir()
+        else:
+            assert cards and not made.exists(), result.events
+        session.set_workspace(False)
+        session.clear_history()
+        result = session.ask("make the build folder", timeout=60)
+        assert any(e["type"] == "needs_confirmation" for e in result.events)
+        assert not made.exists()

@@ -596,7 +596,12 @@ def run_chat(args) -> int:
         vision: List[str] = []
         # gaiacpp only reaches the model server; gaia chat starts GAIA's own.
         own_server = args.base_url or not os.environ.get("GAIA_BASE_URL", "").strip()
-        if not args.use_claude and own_server and not args.no_lemonade_check:
+        if (
+            not args.list_tools
+            and not args.use_claude
+            and own_server
+            and not args.no_lemonade_check
+        ):
             reached = _start_server(args.model, args.base_url, preload=False)
             vision = _vision_flags(args.model, reached or args.base_url)
         argv = chat_argv(binary, args, vision)

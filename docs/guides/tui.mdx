@@ -1034,8 +1034,18 @@ write lands after resolving links. Hidden paths such as `.git` and `.env`,
 folders on `PATH`, and files outside the project still need approval.
 A home folder or drive root cannot be a workspace.
 
-Shell commands keep their usual approval checks on every platform.
-The native agent currently has no sandbox for running commands unattended.
+On Linux, eligible commands can run without prompting when the installed GAIA
+workspace guard and bubblewrap are available. The guard allows writes in
+the granted folders and a private temporary directory. It isolates the
+network, masks credential locations and checks for changes to protected
+paths when the command exits. Commands can still read most local files.
+Changes to the shell's directory and environment last only for that command.
+
+The Python SDK and daemon supply the interpreter for the guard. For a
+standalone terminal launch, set `GAIA_WORKSPACE_PYTHON` to the absolute
+path of a trusted Python interpreter with amd-gaia installed. Without the
+guard, or on Windows and macOS, commands keep their usual approval checks.
+A failed sandbox command is never retried automatically outside the sandbox.
 
 Use `/workspace always` to remember the folder for future launches.
 `/workspace never` removes that preference. Use `/workspace off` to

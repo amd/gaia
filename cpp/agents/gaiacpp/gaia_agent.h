@@ -167,6 +167,7 @@ public:
     }
     /// The folder setWorkingFolder() named, else the process's current one.
     std::string workingFolder() const;
+    std::string shellFolderNow() const;
 
     /// The app this agent answers in, set between turns: "agent_ui", "tui", or "" for neither.
     /// app_help searches that app's guide, and only the Agent UI gets controls in the chat.

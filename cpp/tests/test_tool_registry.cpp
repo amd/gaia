@@ -40,6 +40,37 @@ protected:
     }
 };
 
+TEST_F(ToolRegistryTest, SandboxErrorsCannotApproveTheNormalCallbackOrBypassARiskNote) {
+    int guarded = 0, unfenced = 0, prompts = 0;
+    ToolInfo tool;
+    tool.name = "bash_execute";
+    tool.policy = ToolPolicy::CONFIRM;
+    tool.callback = [&](const json&) {
+        ++unfenced;
+        return json{{"status", "success"}};
+    };
+    registry.registerTool(tool);
+    registry.setConfirmCallback([&](const std::string&, const json&) {
+        ++prompts;
+        return ToolConfirmResult::DENY;
+    });
+    registry.setSandboxExecutor([&](const ToolInfo&, const json&) -> std::optional<json> {
+        ++guarded;
+        return json{{"status", "error"}, {"error", "sandbox unavailable"}};
+    });
+    EXPECT_EQ(registry.executeTool("bash_execute", {{"command", "mkdir project"}})["status"], "error");
+    EXPECT_EQ(guarded, 1);
+    EXPECT_EQ(prompts, 0);
+    registry.setCallGate([](const ToolInfo&, const json&) { return "A fresh decision is required"; });
+    const json cmd = {{"command", "mkdir other"}};
+    EXPECT_EQ(registry.executeTool("bash_execute", cmd)["status"], "denied");
+    EXPECT_EQ(prompts, 1);
+    registry.setCallGate({});
+    EXPECT_NE(registry.executeTool("bash_execute", cmd)["status"], "success");
+    EXPECT_EQ(guarded, 1) << "a prior refusal still applies";
+    EXPECT_EQ(unfenced, 0);
+}
+
 TEST_F(ToolRegistryTest, RegisterAndFind) {
     registerEchoTool();
 

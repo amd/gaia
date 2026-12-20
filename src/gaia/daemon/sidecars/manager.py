@@ -412,7 +412,7 @@ class AgentSidecarManager:
                 self.installed_binary_version,
                 ", ".join(left_on),
             )
-        env = self._external_lemonade_key_env()
+        env = {**native_launch.workspace_env(), **self._external_lemonade_key_env()}
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:

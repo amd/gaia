@@ -7,10 +7,18 @@ of them forgot would be off in that app only.
 """
 
 import os
+import sys
 from pathlib import Path
 from typing import Dict, List, Tuple
 
 from gaia.daemon.sidecars import fetch
+
+
+def workspace_env() -> Dict[str, str]:
+    """Use the installed core's workspace guard without looking up Python on PATH."""
+    if sys.platform != "linux" or getattr(sys, "frozen", False):
+        return {}
+    return {"GAIA_WORKSPACE_PYTHON": sys.executable}
 
 
 def settings_flags(binary: Path) -> Tuple[List[str], Tuple[str, ...]]:

@@ -379,7 +379,7 @@ class Session:
         self._write({CONTROL_KEY: "accept_edits", "enabled": bool(enabled)})
 
     def set_workspace(self, enabled: bool) -> None:
-        """Approve eligible edits in the session's working folder, or revoke that grant."""
+        """Allow eligible edits and sandboxed commands in the project, or revoke the grant."""
         if not isinstance(enabled, bool):
             raise TypeError("enabled must be a boolean")
         if "workspace" not in self.info.get("permission_modes", ()):

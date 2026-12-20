@@ -199,11 +199,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         binary = str(resolve_gaiacpp())
         if os.name == "posix" and argv is None:
+            from gaia.daemon.sidecars.native_launch import workspace_env
             from gaia.env import unfreeze_loader_paths
 
             # Preserve signal delivery and the PID watched by a stdio host.
             os.execve(
-                binary, [binary, *native], unfreeze_loader_paths(dict(os.environ))
+                binary,
+                [binary, *native],
+                unfreeze_loader_paths({**os.environ, **workspace_env()}),
             )
         return run_program([binary, *native])
     except (HarnessLaunchError, OSError) as exc:

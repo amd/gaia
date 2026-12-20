@@ -173,7 +173,9 @@ Use `--no-media` or set `enable_media=False` in the SDK to disable speech.
 Pass `workspace_access=True` when creating the Python agent or call
 `session.set_workspace(True)` on a running native session. Revoke the
 grant with `session.set_workspace(False)`. This covers eligible file edits
-in the working folder. Commands retain their usual approval checks.
+in the working folder. Eligible Linux commands can run under bubblewrap
+through the installed GAIA workspace guard. Other commands retain their
+usual approval checks.
 See [workspace mode](/guides/tui#workspace-mode) for folder restrictions.
 
 ### Clipboard and open windows
@@ -206,8 +208,7 @@ model. Disabling media also turns off transcription.
 ### Migration limits
 
 A shared launcher does not establish feature parity. The native stdio path
-does not implement Python developer mode or workspace
-sandboxing. Python-only skill tools and some media and connector
+does not implement Python developer mode. Python-only skill tools and some media and connector
 operations still need native equivalents or a tool host. Unsupported switches
 fail before a turn starts. Track feature coverage, model evaluation and
 clean-install checks in [issue #9727](https://github.com/amd/gaia/issues/9727).

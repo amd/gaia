@@ -41,6 +41,7 @@
 
 #include "../agents/gaiacpp/bash_tools.h"
 #include "../agents/gaiacpp/cli_setup.h"
+#include "../agents/gaiacpp/workspace_command.h"
 #include "../agents/gaiacpp/model_turns.h"
 #include "gaia/database.h"
 #include "gaia/memory_store.h"
@@ -1975,6 +1976,29 @@ TEST_F(GaiacppSidecar, WorkspaceChecksFoldersAndRequiresAnExistingChat) {
     EXPECT_EQ(noChat->status, 422) << noChat->body;
 }
 
+TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
+    mock().pushResponse(toolReply("bash_execute", {{"command", "mkdir sandbox-out"}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    Turn turn(port_, queryBody("sandbox1", "build the project",
+                              {{"session_id", "project-chat"}, {"allowed_paths", folders},
+                               {"working_directory", work_.string()}, {"workspace_folders", folders}}));
+    if (!gaia::workspaceCommandsAsk().is_null()) {
+        auto card = turn.waitType("needs_confirmation");
+        ASSERT_TRUE(card) << turn.describe();
+        auto decision = decideFor("sandbox1", "deny", (*card)["confirm_id"].get<std::string>());
+        ASSERT_TRUE(decision && decision->status == 200);
+    }
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    EXPECT_EQ(fs::is_directory(work_ / "sandbox-out"), gaia::workspaceCommandsAsk().is_null()) << turn.describe();
+    if (gaia::workspaceCommandsAsk().is_null()) {
+        EXPECT_NE(indexOf(turn.events(), "tool_result", 0, [](const json& e) {
+            return e.at("data").value("sandboxed", false);
+        }), -1) << turn.describe();
+    }
+}
+
 TEST_F(GaiacppSidecar, WorkspaceGrantsAreScopedToTheChatAndRevocable) {
     const auto first = work_ / "one.txt", hidden = work_ / ".vscode" / "tasks.json";
     const auto other = work_ / "two.txt", revoked = work_ / "three.txt", last = work_ / "four.txt";
@@ -2002,7 +2026,7 @@ TEST_F(GaiacppSidecar, WorkspaceGrantsAreScopedToTheChatAndRevocable) {
     auto on = send("POST", route, bearer(), json{{"enabled", true}, {"folders", folders}}.dump());
     ASSERT_TRUE(on);
     ASSERT_EQ(on->status, 200) << on->body;
-    EXPECT_TRUE(json::parse(on->body).at("commands_ask").is_string());
+    EXPECT_EQ(json::parse(on->body).at("commands_ask"), gaia::workspaceCommandsAsk());
     Turn cleared(port_, queryBody("ws5", "write", {{"session_id", sid}, {"allowed_paths", folders},
                                                    {"workspace_folders", json::array()}}));
     const auto card = cleared.waitType("needs_confirmation");
@@ -4251,7 +4275,7 @@ TEST_F(GaiacppSidecar, VersionAdvertisesTheOneShotFieldsWithoutClaimingContract2
         EXPECT_EQ(v["capabilities"]["turns_complete"], true) << path;
         EXPECT_EQ(v["capabilities"]["end_session"], true) << path;
         EXPECT_EQ(v["capabilities"]["workspace_folders"], true) << path;
-        EXPECT_TRUE(v["capabilities"]["workspace_commands_ask"].is_string());
+        EXPECT_EQ(v["capabilities"]["workspace_commands_ask"], gaia::workspaceCommandsAsk());
     }
 }
 

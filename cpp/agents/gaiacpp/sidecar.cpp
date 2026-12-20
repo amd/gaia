@@ -54,6 +54,7 @@
 #include "model_turns.h"
 #include "path_utils.h"
 #include "stdio_server.h"
+#include "workspace_command.h"
 #include "wire_util.h"
 #include "text_util.h"
 #include "settings.h"
@@ -359,7 +360,7 @@ struct Session {
     std::shared_ptr<Run> holder;  // the run that last took `busy`, under currentMu
     std::atomic<bool> bypass{false};
     std::mutex workspaceMu;
-    std::vector<std::string> workspaceFolders;  // trusted edits only, independent of readable roots
+    std::vector<std::string> workspaceFolders;  // trusted edits and sandboxed commands, independent of readable roots
 
     std::shared_ptr<Run> current;
     std::mutex currentMu;
@@ -1052,6 +1053,27 @@ private:
             }
         }
         agent->setAllowedToolsStore(s.grants);
+        agent->toolRegistry().setSandboxExecutor([raw](const ToolInfo&, const json& args) -> std::optional<json> {
+            std::shared_ptr<Run> run;
+            {
+                std::lock_guard<std::mutex> lock(raw->currentMu);
+                run = raw->current;
+            }
+            if (!run || run->unattended || run->skipPermissions || raw->bypass.load() || run->cancelled.load())
+                return std::nullopt;
+            std::vector<std::string> folders;
+            {
+                std::lock_guard<std::mutex> lock(raw->workspaceMu);
+                folders = raw->workspaceFolders;
+            }
+            auto result = runWorkspaceCommand(args, raw->shell->cwd(), folders, raw->detached);
+            if (result && result->value("sandboxed", false)) {
+                run->push({{"type", "status"}, {"level", "warning"},
+                           {"message", "Workspace access ran this command in the sandbox."},
+                           {"auto_approved", {{"mode", "workspace_access"}, {"action", "bash_execute"}, {"args", args}}}});
+            }
+            return result;
+        });
         agent->setToolConfirmCallback(
             [this, raw](const std::string& tool, const json& args) { return confirm(*raw, tool, args); });
         if (opts_.preApproveTools) {

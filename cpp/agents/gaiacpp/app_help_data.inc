@@ -5067,8 +5067,18 @@ constexpr SectionEntry kSections[] = {
          "folders on `PATH`, and files outside the project still need approval.\n"
          "A home folder or drive root cannot be a workspace.\n"
          "\n"
-         "Shell commands keep their usual approval checks on every platform.\n"
-         "The native agent currently has no sandbox for running commands unattended.\n"
+         "On Linux, eligible commands can run without prompting when the installed GAIA\n"
+         "workspace guard and bubblewrap are available. The guard allows writes in\n"
+         "the granted folders and a private temporary directory. It isolates the\n"
+         "network, masks credential locations and checks for changes to protected\n"
+         "paths when the command exits. Commands can still read most local files.\n"
+         "Changes to the shell's directory and environment last only for that command.\n"
+         "\n"
+         "The Python SDK and daemon supply the interpreter for the guard. For a\n"
+         "standalone terminal launch, set `GAIA_WORKSPACE_PYTHON` to the absolute\n"
+         "path of a trusted Python interpreter with amd-gaia installed. Without the\n"
+         "guard, or on Windows and macOS, commands keep their usual approval checks.\n"
+         "A failed sandbox command is never retried automatically outside the sandbox.\n"
          "\n"
          "Use `/workspace always` to remember the folder for future launches.\n"
          "`/workspace never` removes that preference. Use `/workspace off` to\n"
@@ -5077,9 +5087,12 @@ constexpr SectionEntry kSections[] = {
          "Through the background service, the TUI checks for workspace support and\n"
          "sends the folder with the first message. The grant applies only to this\n"
          "chat. On that connection `Shift+Tab` cycles through ask, workspace and\n"
-         "full access.\n"
-         "\n"
-         "For direct Claude access, launch the TUI with `--use-claude` and set `ANTHROPIC_API_KEY` in its environment.",
+         "full access.",
+     "",
+     ""},
+    {"tui",
+     "Terminal UI \342\200\272 The boot sequence \342\200\272 When the agent asks first \342\200\272 Workspace mode",
+     "For direct Claude access, launch the TUI with `--use-claude` and set `ANTHROPIC_API_KEY` in its environment.",
      "",
      ""},
     {"tui",
