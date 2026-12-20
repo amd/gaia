@@ -169,6 +169,8 @@ struct Run {
     bool finished = false;
     std::atomic<bool> cancelled{false};
     std::map<std::string, std::string> decisions;  // confirm_id -> decision ("" while waiting)
+    bool canAsk = false;
+    std::string questionId, answer;  // guarded by mu, separate from approval decisions
     bool unattended = false;     // nobody can answer an approval on this turn
     std::string surface;         // the caller's front-end, "" when it named none
     std::string refusedAction;   // the gated tool an unattended turn stopped at
@@ -378,6 +380,7 @@ struct Session {
     std::set<std::string> docRoots;     // currently attached files (synced each turn)
     std::set<std::string> fileRoots;    // allowed files, e.g. images and recordings (synced each turn)
     std::set<std::string> detached;     // files once attached to this chat and since removed
+    bool questions = false;
     std::set<std::string> builtWith;    // combined roots the agent was built with
     std::string launchEffort;           // the thinking level a turn gets when its request names none
     int launchCtx = 0;                  // the context window a turn gets when its request names none
@@ -958,10 +961,77 @@ private:
 
     // Build (or rebuild, when the chat's folders or attached documents changed) the session's agent.
     // Only called while the session holds its busy flag.
-    void ensureAgent(Session& s, const ModelServer& server) {
+    // Only a live, explicitly opted-in caller has a way to answer this tool.
+    void registerQuestion(Session* session, ToolRegistry& tools) {
+        ToolInfo tool;
+        tool.name = "request_user_input";
+        tool.description = "Ask one non-sensitive clarification and wait for the reply. Never ask for secrets or "
+                           "permissions. An unanswered question authorizes nothing.";
+        tool.policy = ToolPolicy::ALLOW;
+        tool.usesWorkingFolder = false;
+        tool.parameters = {
+            {"message", ToolParamType::STRING, true, "Question to show in chat"},
+            {"choices", ToolParamType::ARRAY, false, "Optional short answers",
+             {{"type", "array"}, {"items", {{"type", "string"}}}, {"maxItems", 4}}},
+            {"timeout_seconds", ToolParamType::INTEGER, false, "Wait 10 to 600 seconds, default 300"},
+            {"continue_if_no_response", ToolParamType::BOOLEAN, false, "Stop the turn on timeout if false"},
+            {"default_if_no_response", ToolParamType::STRING, false, "Suggestion only, never a user's answer"}};
+        tool.callback = [this, session](const json& args) -> json {
+            std::shared_ptr<Run> run;
+            {
+                std::lock_guard<std::mutex> lock(session->currentMu);
+                run = session->current;
+            }
+            if (!run || run->unattended || run->cancelled)
+                return {{"status", "error"}, {"error", "No one is available to answer this question"}};
+            const auto message = args.at("message").get<std::string>();
+            const auto choices = args.value("choices", json::array());
+            const auto suggestion = args.value("default_if_no_response", "");
+            if (message.find_first_not_of(" \t\r\n") == std::string::npos || message.size() > 2048 ||
+                looksLikeCredential(message) || choices.size() > 4 || suggestion.size() > 256 ||
+                looksLikeCredential(suggestion))
+                return {{"status", "error"}, {"error", "Ask a short non-sensitive question with up to four choices"}};
+            json options = json::array();
+            for (const auto& choice : choices) {
+                if (!choice.is_string() || choice.get_ref<const std::string&>().size() > 256 ||
+                    choice.get_ref<const std::string&>().find_first_not_of(" \t\r\n") == std::string::npos ||
+                    looksLikeCredential(choice.get_ref<const std::string&>()))
+                    return {{"status", "error"}, {"error", "Use short non-sensitive text choices"}};
+                options.push_back({{"label", choice}, {"value", choice}, {"description", ""}});
+            }
+            const auto wait = std::min(opts_.confirmTimeout, std::chrono::milliseconds(
+                std::clamp(args.value("timeout_seconds", 300), 10, 600) * 1000));
+            const auto id = randomHex(16);
+            std::unique_lock<std::mutex> lock(run->mu);
+            if (!run->questionId.empty() || run->cancelled)
+                return {{"status", "error"}, {"error", "Cannot ask another question now"}};
+            run->frames.push_back(frame({{"type", "needs_input"}, {"request_id", id}, {"question", message},
+                                         {"options", options}, {"allow_free_text", true}, {"sensitive", false},
+                                         {"timeout_seconds", (wait.count() + 999) / 1000}}));
+            run->questionId = id;
+            run->cv.notify_all();
+            lock.unlock();
+            session->agent->releaseNpu();
+            lock.lock();
+            run->cv.wait_for(lock, wait, [&] { return run->cancelled || !run->answer.empty(); });
+            run->questionId.clear();
+            std::string answer;
+            answer.swap(run->answer);
+            lock.unlock();
+            if (run->cancelled || answer.empty()) {
+                if (!args.value("continue_if_no_response", true)) run->cancel();
+                return {{"status", "unanswered"}, {"result", "__NO_RESPONSE__ Do not act on a guess."},
+                        {"unconfirmed_suggestion", suggestion}};
+            }
+            return {{"status", "success"}, {"answer", answer}};
+        };
+        tools.registerTool(std::move(tool));
+    }
+
+    void ensureAgent(Session& s, const ModelServer& server, bool questions) {
         const std::set<std::string> roots = s.effectiveRoots();
         // A server turned on or off in Settings > Connectors needs a new agent, as on the Python agent.
-        if (s.agent && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
+        if (s.agent && s.questions == questions && s.builtWith == roots && !s.agent->mcpSettingsChanged() &&
             (!s.agent->documents() || s.agent->documents()->embeddingModel() == server.embeddingModel) &&
             (server.embeddingModel.empty() || s.agent->config().baseUrl == server.baseUrl) &&
             isLoopbackUrl(s.agent->config().baseUrl) == isLoopbackUrl(server.baseUrl)) {
@@ -1057,6 +1127,7 @@ private:
             agent->setConfig(pinned);
         }
         s.launchCtx = agent->config().contextSize;
+        if (questions) registerQuestion(raw, agent->toolRegistry());
         agent->connectUserMcpServers();
         agent->setPathAccessPrompt([this, raw](const std::string& path) { return askForPath(*raw, path); });
         agent->setGrantedPathOpener([this, raw](const std::string& path) { return openGrantedPath(*raw, path); });
@@ -1142,6 +1213,7 @@ private:
         if (s.agent) agent->adoptEvents(*s.agent);
         s.agent = std::move(agent);
         s.console = consolePtr;
+        s.questions = questions;
         s.builtWith = roots;
         s.indexed.clear();  // a new agent has a new document index
     }
@@ -1615,7 +1687,26 @@ private:
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/respond)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
-            sendDetail(res, 404, "This agent asks no questions mid-turn");
+            const std::string id = req.matches[1];
+            auto run = findRun(id);
+            if (!run) return sendDetail(res, 404, "No run " + id);
+            const json body = parseBoundedJsonOrDiscarded(req.body);
+            if (!body.is_object() || !body.contains("request_id") || !body["request_id"].is_string() ||
+                !body.contains("value") || !body["value"].is_string())
+                return sendDetail(res, 422, "A question request_id and text value are required");
+            const auto requestId = body["request_id"].get<std::string>();
+            const auto value = body["value"].get<std::string>();
+            if (requestId.empty() || value.size() > 8192 || value.find_first_not_of(" \t\r\n") == std::string::npos ||
+                value.find('\0') != std::string::npos || looksLikeCredential(value))
+                return sendDetail(res, 422, "Supply a question ID and a non-sensitive answer up to 8192 bytes");
+            {
+                std::lock_guard<std::mutex> lock(run->mu);
+                if (run->cancelled || run->finished || run->questionId != requestId || !run->answer.empty())
+                    return sendDetail(res, 409, "This question is no longer waiting for an answer");
+                run->answer = value;
+            }
+            run->cv.notify_all();
+            sendJson(res, 200, {{"run_id", id}, {"request_id", requestId}, {"delivered", true}});
         });
         server_.Post(R"(/v1/gaia/query/([^/]+)/followup)", [this](const httplib::Request& req, httplib::Response& res) {
             if (!admit(req, res, true)) return;
@@ -2238,6 +2329,8 @@ private:
         if (body.contains("surface") && body["surface"].is_string()) run->surface = body["surface"].get<std::string>();
         run->skipPermissions = skipPermissions || fullAccess;
         run->timeLimit = timeLimit;
+        run->canAsk = !run->unattended && !timeLimit && body.contains("can_answer_questions") &&
+                      body["can_answer_questions"] == true;
         {
             std::lock_guard<std::mutex> lock(runsMu_);
             if (runs_.count(runId)) throw BadRequest(409, "Duplicate run_id " + runId);
@@ -2367,7 +2460,7 @@ private:
                         const std::string folder = chatFolder(*s, workdir);
                         if (!folder.empty()) fs::current_path(folder, moveEc);
                     }
-                    ensureAgent(*s, server);
+                    ensureAgent(*s, server, run->canAsk);
                     if (s->temporary) {
                         // A launch flag withholds as much as the run's own.
                         if (s->noWeb || opts_.noWeb) withheld.insert(withheld.end(), {"web_fetch", "web_search", "open_url"});

@@ -21,6 +21,7 @@ Two jobs:
 
 import ast
 import importlib.util
+import json
 import threading
 from pathlib import Path
 
@@ -76,7 +77,7 @@ class TestVersionFloors:
 
 
 def _registered_tool_names() -> set:
-    """Every ``@tool``-decorated function name reachable by the flagship.
+    """Native catalog plus the Python tools used by legacy events and skills.
 
     Walked with ``ast`` rather than matched with a regex: a ``@tool(...)``
     decorator's arguments span several lines, and the regex that tried to pair
@@ -120,7 +121,14 @@ def _registered_tool_names() -> set:
                 _is_tool_decorator(d) for d in node.decorator_list
             ):
                 names.add(f"{path.parent.name}/{node.name}")
-    return names | _PROGRAMMATIC_TOOLS
+    # C++ registry tests verify the catalog against the runtime. Native-only
+    # actions such as run_skill_tool have no decorated Python counterpart.
+    catalog = REPO_ROOT / "tests" / "fixtures" / "gaiacpp_tools.json"
+    return (
+        names
+        | _PROGRAMMATIC_TOOLS
+        | set(json.loads(catalog.read_text(encoding="utf8"))["tools"])
+    )
 
 
 #: Registered by a plain closure rather than the ``@tool`` decorator, so no
@@ -143,6 +151,7 @@ _MUST_BE_MUTATING = frozenset(
         "edit_file",
         "download_file",
         "install_skill",
+        "run_skill_tool",
     }
 )
 
@@ -815,6 +824,24 @@ class TestPlainUserCopy:
     ):
         monkeypatch.setenv("GAIA_HOME", str(tmp_path))
         assert GAIA_PROFILE.stream_ended_text() == GAIA_PROFILE.stream_ended_message
+
+    @pytest.mark.parametrize("background", [False, True])
+    def test_only_foreground_turns_offer_to_answer_questions(self, background):
+        sent = []
+
+        class Proxy:
+            agent_id = "gaia"
+
+            def query_stream(self, body, **kwargs):
+                sent.append(body)
+                return iter([{"type": "final", "answer": "Done"}])
+
+        handler = _FakeSSEHandler()
+        handler.background_mode = background
+        relay_module.relay_query(
+            handler, Proxy(), query="q", context=[], profile=GAIA_PROFILE
+        )
+        assert sent[0]["can_answer_questions"] is (not background)
 
     def test_relay_shows_the_crash_text_when_the_stream_just_stops(
         self, tmp_path, monkeypatch

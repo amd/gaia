@@ -164,6 +164,7 @@ var toolPhrases = map[string]toolPhrase{
 	"create_table":                 {Without: "Creating a table"},
 	"insert_data":                  {Without: "Adding rows to a table"},
 	"list_tables":                  {Without: "Listing tables"},
+	"request_user_input":           {Without: "Asking a question"},
 	"query_data":                   {Without: "Querying tables"},
 	"drop_table":                   {Without: "Removing a table"},
 	"notify_desktop":               {Without: "Sending a desktop notification"},

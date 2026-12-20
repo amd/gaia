@@ -138,7 +138,13 @@ To reuse Python file and folder bookmarks, use `bookmark` with `list`, `add` or
 100 bookmarks allowed in the current workspace. Removing a bookmark leaves
 the file or directory in place.
 
-Browser login and session management, interactive questions,
+In a foreground Agent UI chat, `request_user_input` can show a question
+with up to four choices. Pick one or type an answer. The reply goes to the
+chat model, so keep passwords and credentials out of it. A question cannot
+grant tool approval. An expired question has no answer, even if the model
+suggested a default. Scheduled jobs and time-limited runs cannot ask.
+
+Browser login and session management, interactive questions outside Agent UI,
 CLI sign-in and timers also need workflow tests before migrating scripts
 that depend on those Python tools.
 

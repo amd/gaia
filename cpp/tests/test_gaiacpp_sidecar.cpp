@@ -2269,6 +2269,68 @@ TEST_F(GaiacppSidecar, AlwaysOnACommandHoldsWhenTheNextOneStartsWithCdAndStillAs
 }
 #endif
 
+TEST_F(GaiacppSidecar, QuestionAcceptsOnlyItsOwnAnswerAndContinuesOnTheSameStream) {
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which color?"},
+                                                        {"choices", json::array({"Red", "Blue"})}}));
+    mock().pushResponse(answerReply("Picked green."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-ask", "ask me which color",
+                            {{"session_id", "chat-ask"}, {"can_answer_questions", true}}));
+    const auto card = t.waitType("needs_input");
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_EQ((*card)["question"], "Which color?");
+    EXPECT_EQ((*card)["options"][1]["value"], "Blue");
+    EXPECT_EQ((*card)["allow_free_text"], true);
+    const auto reply = [&](const json& id, const json& value) {
+        return send("POST", "/v1/gaia/query/run-ask/respond", bearer(),
+                    json{{"request_id", id}, {"value", value}}.dump());
+    };
+    const auto id = (*card)["request_id"];
+    auto stale = reply("earlier", "Red");
+    ASSERT_TRUE(stale);
+    EXPECT_EQ(stale->status, 409);
+    auto blank = reply(id, "  ");
+    ASSERT_TRUE(blank);
+    EXPECT_EQ(blank->status, 422);
+    auto approved = decideFor("run-ask", "allow", id.get<std::string>());
+    ASSERT_TRUE(approved);
+    EXPECT_EQ(approved->status, 409);
+    auto sent = reply(id, "green-123");
+    ASSERT_TRUE(sent);
+    EXPECT_EQ(sent->status, 200);
+    auto duplicate = reply(id, "Blue");
+    ASSERT_TRUE(duplicate);
+    EXPECT_TRUE(duplicate->status == 409 || duplicate->status == 404);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_NE(t.raw().find("green-123"), std::string::npos) << t.describe();
+    EXPECT_NE(indexOf(t.events(), "final"), -1);
+}
+
+TEST_F(GaiacppSidecar, QuestionTimeoutNeverSelectsTheSuggestedDefault) {
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which color?"},
+                                                        {"default_if_no_response", "Blue"}}));
+    mock().pushResponse(answerReply("Waiting for a color."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_CONFIRM_TIMEOUT_MS", std::string("200")}}));
+    Turn t(port_, queryBody("run-timeout", "ask which color",
+                            {{"session_id", "chat-ask"}, {"can_answer_questions", true}}));
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+    EXPECT_NE(indexOf(t.events(), "needs_input"), -1) << t.describe();
+    EXPECT_NE(t.raw().find("__NO_RESPONSE__"), std::string::npos) << t.describe();
+    EXPECT_EQ(t.raw().find(R"("answer":"Blue")"), std::string::npos);
+}
+
+TEST_F(GaiacppSidecar, QuestionCancellationWakesTheWaitingTurn) {
+    mock().pushResponse(toolReply("request_user_input", {{"message", "Which color?"}}));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn t(port_, queryBody("run-cancel-ask", "ask which color",
+                            {{"session_id", "chat-ask"}, {"can_answer_questions", true}}));
+    ASSERT_TRUE(t.waitType("needs_input")) << t.describe();
+    auto stop = send("POST", "/v1/gaia/query/run-cancel-ask/cancel", bearer());
+    ASSERT_TRUE(stop);
+    EXPECT_EQ(stop->status, 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
+}
+
 TEST_F(GaiacppSidecar, CancelWhileWaitingForApprovalEndsTheTurnAndTheChatGoesOn) {
     const fs::path target = work_ / "never.txt";
     mock().pushResponse(toolReply("file_write", writeArgs(target, "x")));
@@ -2694,7 +2756,7 @@ TEST_F(GaiacppSidecar, SecondQueryWhileOneIsInFlightGets409) {
     EXPECT_EQ(followupNoRun->status, 404);
     auto respond = send("POST", "/v1/gaia/query/run-busy-1/respond", bearer(), R"({"answer":"x"})");
     ASSERT_TRUE(respond);
-    EXPECT_EQ(respond->status, 404) << "this agent asks no questions mid-turn";
+    EXPECT_EQ(respond->status, 422) << "answers need a request ID and a value";
     auto noPending = decide("run-busy-1", "allow", "");
     ASSERT_TRUE(noPending);
     EXPECT_EQ(noPending->status, 409) << "no approval is waiting";

@@ -1276,17 +1276,13 @@ def relay_query(
         from gaia.ui import session_environment
 
         approved_before = session_environment.begin_turn(session_id)
-    # can_answer_questions=True (#2595): this relay DOES render needs_input
-    # and POST the answer back via POST /api/chat/user-input ->
-    # SidecarProxy.respond_query. Omitting it defaults to the sidecar's
-    # safe False (see query_routes.QueryRequest.can_answer_questions), which
-    # makes ask() refuse every question with "use the Agent UI" -- even
-    # though the Agent UI is the caller asking.
+    # Only foreground chats can answer a needs_input card. A scheduled turn
+    # must not park the model waiting for somebody to open the chat.
     body: Dict[str, Any] = {
         "query": query,
         "run_id": rid,
         "context": context,
-        "can_answer_questions": True,
+        "can_answer_questions": getattr(handler, "background_mode", False) is not True,
     }
     if model_id:
         body["model"] = model_id

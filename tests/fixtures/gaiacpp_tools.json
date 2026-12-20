@@ -80,6 +80,7 @@
     "open_url",
     "pause_automation",
     "query_data",
+    "request_user_input",
     "query_documents",
     "read_clipboard",
     "read_email",
