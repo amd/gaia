@@ -596,7 +596,12 @@ function PromptCard({ notification }: { notification: GaiaNotification }) {
                     {calendar && !hasArgs && notification.summary && <pre dir="ltr" className="perm-card-pre perm-card-exact" data-testid="perm-exact-summary">{notification.summary}</pre>}
                     {showAutomationFacts && <AutomationFacts tool={notification.tool!} args={args} />}
                     {chatOnly && <p className="perm-card-detail">{t('prompt.desktopAccess')}</p>}
-                    {!chatOnly && !detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && <p className="perm-card-detail"><bdi>{visibleText(notification.summary, true)}</bdi></p>}
+                    {!chatOnly && !detail && !code && !exactText && !calendar && !showAutomationFacts && notification.summary && !relayed && (
+                        <p className={connectorQuestion ? 'perm-card-detail perm-card-question' : 'perm-card-detail'}
+                            dir={connectorQuestion ? 'auto' : undefined}>
+                            <bdi>{visibleText(notification.summary, true)}</bdi>
+                        </p>
+                    )}
                     {freshConsent && !connectorQuestion && <p className="perm-card-detail perm-card-question"><MarkedText text={question} /></p>}
                     <ChangePreview args={args} />
                 </div>

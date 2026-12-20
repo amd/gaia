@@ -8633,7 +8633,11 @@ const CALENDAR_PROMPTS = {
 /** A reply that asks one calendar approval and stays open: a closed stream dismisses the prompt. */
 async function replyWithCalendarApproval(page: Page, kind: keyof typeof CALENDAR_PROMPTS): Promise<void> {
     const label = { create: 'creating', update: 'changing', cancel: 'cancelling' }[kind];
-    const event = JSON.stringify({ type: 'permission_request', tool: `calendar/${kind}_calendar_event`, tool_label: `${label} calendar event`, args: CALENDAR_PROMPTS[kind], confirm_id: `perm-${kind}` });
+    await replyWithApproval(page, { type: 'permission_request', tool: `calendar/${kind}_calendar_event`, tool_label: `${label} calendar event`, args: CALENDAR_PROMPTS[kind], confirm_id: `perm-${kind}` });
+}
+
+async function replyWithApproval(page: Page, request: Record<string, unknown>): Promise<void> {
+    const event = JSON.stringify(request);
     await page.addInitScript((line) => {
         const realFetch = window.fetch;
         window.fetch = (input, init) => (String(input).endsWith('/chat/send')
@@ -12583,5 +12587,35 @@ for (const locale of ['ar', 'en']) {
         await open(page, '', locale, (p) => withSetup(p, s.answers));
         await s.reach(page);
         await expect(page.getByTestId('setup-computer-use')).toBeHidden();
+    });
+}
+
+for (const locale of ['en', 'ar'] as const) {
+    test(`connector question (${locale})`, async ({ page }, info) => {
+        const question = 'Delete report.txt?';
+        const summary = [
+            "The MCP server files is asking you this, in its own words (not GAIA's):",
+            '    ' + question,
+            '',
+            'Allowing answers yes to:',
+            '    approve: Allow this one call',
+            '',
+            'Allow sends your yes to that server only, for this one question. Deny sends a no.',
+        ].join('\n');
+        await open(page, `#${ANSWER_SESSION}`, locale, (p) => replyWithApproval(p, {
+            type: 'permission_request', tool: 'connector_question', confirm_id: 'q-1',
+            tool_label: 'answering a question from an MCP server', summary,
+            args: { server: 'files', message: question, confirms: ['approve: Allow this one call'] },
+        }));
+        await page.locator('textarea').first().fill('Delete report.txt');
+        await page.keyboard.press('Enter');
+        const card = page.locator('.perm-card');
+        await expect(card).toContainText('The MCP server files');
+        await expect(card).not.toContainText('answering a question from an MCP server');
+        const text = await card.innerText();
+        expect(text.split(question)).toHaveLength(2);
+        expect(text).toContain('\n    ' + question + '\n');
+        await expect(card.locator('.perm-card-actions')).toBeInViewport();
+        await card.screenshot({ path: info.outputPath(`connector-${locale}.png`) });
     });
 }

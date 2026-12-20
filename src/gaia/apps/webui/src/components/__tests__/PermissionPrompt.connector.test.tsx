@@ -15,7 +15,7 @@ function card(locale: string) {
     return permissionRequestNotification({
         type: 'permission_request', tool: 'connector_question', confirm_id: 'q-1',
         tool_label: 'answering a question from an MCP server', summary,
-        args: { server: 'h', message: 'Delete report.txt?', confirms: true },
+        args: { server: 'h', message: 'Delete report.txt?', confirms: ['approve: Allow this one call'] },
     }, 'chat-1', [], translator(locale));
 }
 
