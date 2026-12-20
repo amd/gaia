@@ -1222,6 +1222,15 @@ Deleting a chat deletes its copies.
     oldest until the total fits. The size limit never removes the newest turn.
   </Accordion>
 
+  <Accordion title="POST /api/speech/dictate">
+    Send 0.2 to 60 seconds of raw 16 kHz mono audio as `audio/pcm` using
+    signed 16-bit little-endian samples. The response contains the transcript
+    in `text`. The user can edit it before sending the message.
+
+    **400** indicates incomplete audio, **413** a recording over one minute,
+    **415** an unsupported content type and **422** no detected speech.
+  </Accordion>
+
   <Accordion title="GET /api/speech/settings">
     The read-aloud voice, speed and auto-read choice, with every voice offered:
     `{"voice": "af_bella", "speed": 100, "auto": false, "min_speed": 50,

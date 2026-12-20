@@ -1763,6 +1763,11 @@ class ControlProvider(Provider):
             return False
         if check:
             check()
+        # Windows can synthesize an input event when SetFocus is denied by
+        # a permission dialog. Leave the decision and focus with the person.
+        front = win.foreground()
+        if front and win.class_name(front) == "Shell_SystemDialog":
+            raise Refused("A Windows prompt needs your attention. Dismiss it first.")
         if win.bring_to_front(hwnd):
             return win.pid(hwnd) == pid
         if not check or win.is_hung(hwnd) or win.elevated(pid):

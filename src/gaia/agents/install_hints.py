@@ -246,7 +246,17 @@ def gaia_extra_requirements(extras: Sequence[str]) -> List[str]:
         named = set(_EXTRA_NAMED.findall(marker))
         if named and not named & wanted:
             continue
-        match = _EXTRA_MARKER.match(marker.strip())
+        # Windows-only bindings are optional even on a cross-platform wheel.
+        # Accept only a simple conjunction, never partial matches inside OR.
+        parts = re.split(r"\s+and\s+", marker.strip())
+        windows_only = len(parts) == 2 and any(
+            re.fullmatch(r"""sys_platform\s*==\s*["']win32["']""", part)
+            for part in parts
+        )
+        condition = marker.strip()
+        if windows_only:
+            condition = next((p for p in parts if _EXTRA_MARKER.fullmatch(p)), "")
+        match = _EXTRA_MARKER.fullmatch(condition)
         if match is None:
             raise RuntimeError(
                 f"amd-gaia declares {line!r}, a condition GAIA cannot evaluate "
@@ -254,7 +264,8 @@ def gaia_extra_requirements(extras: Sequence[str]) -> List[str]:
             )
         if match.group(1) in wanted:
             found.add(match.group(1))
-            requirements.append(requirement.strip())
+            if not windows_only or sys.platform == "win32":
+                requirements.append(requirement.strip())
     missing = wanted - found
     if missing:
         raise RuntimeError(

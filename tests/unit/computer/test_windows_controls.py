@@ -371,6 +371,19 @@ def test_invalid_cached_element_requires_a_fresh_match(replaced):
     old.BuildUpdatedCache.assert_called_once()
 
 
+def test_system_prompt_keeps_focus_and_explains_the_blocker():
+    from unittest.mock import Mock
+
+    provider = ControlProvider()
+    win = provider._win = Mock()
+    win.foreground.return_value = 77
+    win.class_name.return_value = "Shell_SystemDialog"
+    with pytest.raises(c.Refused, match="Windows prompt"):
+        provider.focus_window(23, Mock())
+    win.bring_to_front.assert_not_called()
+    win.click.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "state", ["native", "uia", "denied", "replaced", "interrupted", "hung", "elevated"]
 )

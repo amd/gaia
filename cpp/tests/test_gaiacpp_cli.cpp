@@ -386,7 +386,8 @@ TEST_F(GaiacppCli, DisallowedToolsAreNeitherOfferedNorRunAndATypoStopsTheRun) {
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     // Comma- and space-separated, repeatable, globs: as the Python agent's flag.
     const gaia::ProcessResult r =
-        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"");
+        run(mock, "", " --yolo --disallowed-tools \"file_w*,bash_execute\" --disallowed-tools \"git_log git_show\"",
+            {{"GAIA_DYNAMIC_TOOLS", "0"}});
     ASSERT_EQ(r.exitCode, 0) << r.stderr_output;
     const auto bodies = mock.receivedBodies();
     ASSERT_EQ(bodies.size(), 2u);
@@ -425,7 +426,8 @@ TEST_F(GaiacppCli, AnMcpServersAlwaysAllowRunsItsToolsInAHeadlessRun) {
     mock.pushResponse(withUsage(toolCall("mcp_gh_delete_repo", "{}"), 100, 0, 5));
     mock.pushResponse(withUsage(finalAnswer("done"), 100, 0, 5));
     const gaia::ProcessResult r =
-        run(mock, "", " --accept-edits --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo");
+        run(mock, "", " --accept-edits --mcp-config \"" + config.string() + "\" --disallowed-tools mcp_gh_get_repo",
+            {{"GAIA_DYNAMIC_TOOLS", "0"}});
     // The pre-approved tool ran; the gated one stopped the run (exit 1) before it ran.
     EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
     EXPECT_EQ(tools.calls("get_issue"), 1) << r.stderr_output;

@@ -181,11 +181,13 @@ def _flagship_manager():
 
 def test_the_daemon_starts_gaiacpp_when_it_is_chosen(fake_gaiacpp, monkeypatch):
     _choose("gaiacpp")
+    monkeypatch.delenv(mgr.COMPUTER_USE_CLI_ENV, raising=False)
+    monkeypatch.setattr(mgr, "_own_gaia_cli", lambda: "/test/gaia")
     monkeypatch.setattr(fetch, "native_flagship_version", lambda binary: "0.1.0")
     m = _flagship_manager()
     argv, kwargs = m.build_spawn_command(port=45123)
     assert argv == [str(fake_gaiacpp), "--host", m.host, "--port", "45123"]
-    assert kwargs == {}
+    assert kwargs == {"env": {mgr.COMPUTER_USE_CLI_ENV: "/test/gaia"}}
     assert m.installed_binary_version == "0.1.0"
     # Its token goes by file, as for any installed binary, not the dev-source way.
     assert m.resolved_mode == "user"

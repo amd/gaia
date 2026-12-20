@@ -70,6 +70,7 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--server-key-env": "goes with serve",
     "--allow-origin": "goes with serve",
     "--expose-tool-routes": "goes with serve",
+    "--computer-use": "desktop control requires an interactive session",
     "--learning": "for the copy GAIA's background service runs",
     "--use-claude": "gaiacpp names it only to refuse it",
     "--claude-model": "gaiacpp names it only to refuse it",

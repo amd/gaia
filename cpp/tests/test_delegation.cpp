@@ -23,6 +23,7 @@
 #include <gaia/lemonade_client.h>
 
 #include "../agents/gaiacpp/delegation.h"
+#include "support/env.h"
 #include "../agents/gaiacpp/gaia_agent.h"
 #include "support/wait_until.h"
 
@@ -1212,6 +1213,9 @@ TEST(DelegateTask, ToolCallTextInAHelpersReplyWritesNothing) {
 // ---- Tier and prompt ----
 
 TEST(DelegateTask, ACompactModelIsNotOfferedHelpersUnlessAskedForByNumber) {
+    // Inspect the tier's entire catalog, independent of routing for "hello".
+    testsupport::EnvGuard dynamic("GAIA_DYNAMIC_TOOLS");
+    dynamic.set("0");
     Workdir w;
     RoutedServer server([](const json&) { return RoutedServer::Reply{answer("hi")}; });
     AgentConfig compact = cfgFor(server.lemonadeUrl());

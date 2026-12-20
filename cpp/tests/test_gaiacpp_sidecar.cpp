@@ -6524,7 +6524,8 @@ TEST_F(GaiacppSidecar, FeatureTierEnvWithholdsCompactTools) {
 TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     mock().pushResponse(answerReply("ok"));
     ASSERT_NO_FATAL_FAILURE(
-        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")}}, "", {"--feature-tier", "full"}));
+        startSidecar({{"GAIA_MODEL_ID", std::string("Gemma-4-E4B-it-GGUF")},
+                      {"GAIA_DYNAMIC_TOOLS", "0"}}, "", {"--feature-tier", "full"}));
     Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
@@ -6895,9 +6896,10 @@ TEST_F(GaiacppSidecar, DesktopLookupOffersRefreshOnlyForExplicitRequests) {
 
 TEST_F(GaiacppSidecar, ViewingTheGridKeepsDatesFixedAndRespectsExplicitNoClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
-    // Agent UI sends the previous search as context on the refresh request.
+    // Name Chrome explicitly so the simulated search is independent of
+    // whether this runner has Windows and a system Chrome installation.
     const json prior = json::array({
-        {{"role", "user"}, {"content", "What is the cheapest listed round trip on Google Flights "
+        {{"role", "user"}, {"content", "Show the cheapest listed round trip on Google Flights in Chrome "
                                       "from Seattle to Las Vegas February 8 to 13, 2027? Don't book."}},
         {{"role", "assistant"}, {"content", "The lowest listed round trip is $138."}}});
     mock().pushResponse(answerReply("Checked."));

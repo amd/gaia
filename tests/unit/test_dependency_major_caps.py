@@ -124,12 +124,15 @@ def test_cryptography_is_capped_below_49_on_intel_mac_only(platform: str) -> Non
     ), f"{platform}: '{req}'"
 
 
-def test_extras_carry_no_platform_markers() -> None:
-    """``gaia init`` adds extras by reading these requirements back from the
-    installed metadata and refuses any condition beyond ``extra == ...``."""
+def test_extras_carry_only_supported_platform_markers() -> None:
+    """Keep wheel markers within the conditions gaia init can evaluate."""
     for extra, reqs in _setup_kwargs()["extras_require"].items():
         for raw in reqs:
-            assert Requirement(raw).marker is None, (
+            marker = Requirement(raw).marker
+            if extra == "computer":
+                assert str(marker) == 'sys_platform == "win32"'
+                continue
+            assert marker is None, (
                 f"[{extra}] declares '{raw}'; `gaia init --profile ...` fails on "
                 "it (gaia.agents.install_hints.gaia_extra_requirements)"
             )
