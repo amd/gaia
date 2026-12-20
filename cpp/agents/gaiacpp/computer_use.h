@@ -68,6 +68,9 @@ const char* computerUseNeedsLargerModel();
 /// The system prompt's section while the tools are connected.
 const char* computerUsePrompt();
 
+/// Select the context only. The model chooses every read and change.
+bool desktopSettingsRequest(const std::string& request);
+
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);
 /// Resolve an ID-first reference against one clickable result on the named app.

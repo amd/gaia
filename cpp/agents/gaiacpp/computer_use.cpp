@@ -7,6 +7,8 @@
 #include <filesystem>
 #include <map>
 #include <regex>
+#include <set>
+#include <sstream>
 
 #include <gaia/process.h>
 #include <gaia/utf8.h>
@@ -322,6 +324,29 @@ bool listedDesktopControl(const json& page, const std::string& control) {
         if (row.is_object() && row.contains("address") && row.at("address") == control) return true;
     }
     return false;
+}
+
+bool desktopSettingsRequest(const std::string& request) {
+    if (request.empty() || request.size() > 180) return false;
+    const auto text = detail::lowerAscii(detail::trim(request));
+    // Keep open-ended tasks, app-specific settings, files and schedules on the general path.
+    static const std::regex setting(R"(\b(volume|dark mode|brightness|mute|unmute)\b)");
+    static const std::regex intent(R"(^(?:please |can you |could you )?(?:set|turn|switch|raise|lower|increase|decrease|mute|unmute|enable|disable|check|what|is|if|wait)\b)");
+    if (!std::regex_search(text, setting) || !std::regex_search(text, intent)) return false;
+    static const std::set<std::string> words{
+        "please", "can", "could", "you", "set", "turn", "switch", "switches", "raise", "lower", "increase",
+        "decrease", "mute", "unmute", "enable", "disable", "check", "what", "is", "if", "wait", "for", "up",
+        "down", "to", "by", "at", "within", "second", "seconds", "one", "two", "three", "the", "my", "pc",
+        "system", "screen", "display", "speaker", "microphone", "mic", "volume", "dark", "mode", "brightness",
+        "on", "off", "and", "then", "percent", "otherwise", "don't", "do", "not", "change", "anything",
+        "now", "currently"};
+    static const std::regex amount("[0-9]{1,3}%?");
+    std::istringstream input(text);
+    for (std::string word; input >> word;) {
+        if (word.find_last_not_of(",.?!") != std::string::npos) word.erase(word.find_last_not_of(",.?!") + 1);
+        if (!words.count(word) && !std::regex_match(word, amount)) return false;
+    }
+    return true;
 }
 
 const char* computerUsePrompt() {

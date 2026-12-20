@@ -1934,7 +1934,7 @@ std::string GaiaAgent::toolCallRule() const {
     // Compact desktop turns already show live activity. Asking for the
     // unselected update_plan tool causes unnecessary discovery and exits
     // the compact workflow before the first desktop observation.
-    if (!options_.stepList || desktopLookup_) return "";
+    if (!options_.stepList || desktopLookup_ || settingsLookup_) return "";
     return R"(**STAGES (required):** When answering will take three or more tool calls (looking something up and weighing it, comparing sources, looking around a project, a change across files), your FIRST tool call is update_plan with 2 to 5 short stages in plain words (what you are finding out or doing, not which tool you call), the first one in_progress, like items: [{"content": "Find the current price", "status": "in_progress"}, {"content": "Weigh the evidence", "status": "pending"}]. Tick a finished stage by resending the whole list (it completed, next in_progress) with the next stage's first tool call, never alone. This is not "planning text": it is how the user follows your work. Skip it only when one or two calls answer the request.)";
 }
 
@@ -1984,6 +1984,15 @@ std::string GaiaAgent::getSystemPrompt() const {
 - Never say a goal, reminder or background task exists, was scheduled or was completed unless a tool created it and said so. set_loop_state creates nothing; the user adds goals in the Agent UI under Memory > Goals.
 - Never say you saved, remembered or noted something unless remember succeeded in this reply: call it first, then say so, however short the reply.
 )";
+    if (settingsLookup_) {
+        return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+            "\n## Computer use\nUse the gaia-computer tools for this PC's settings. Find each setting with pc_find "
+            "(kind setting) before using its address. Read current values from the result. "
+            "Use pc_set for a single requested change, pc_batch for multiple changes. "
+            "For a condition use pc_wait with address, property, equals and timeout_seconds. "
+            "Stop if the condition is not met or a change is denied or unconfirmed. "
+            "Report only verified values in plain language. Never guess addresses or use a shell.";
+    }
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
         if (resumeRequest(request)) {
@@ -2640,7 +2649,7 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
     }
     // A PC lookup returns the exact targets for the next call. Offer their
     // controls now, without a second discovery round or a larger idle prompt.
-    if (nativeToolSelection() && name == "mcp_gaia-computer_pc_find" && result.is_object() &&
+    if (!settingsLookup_ && nativeToolSelection() && name == "mcp_gaia-computer_pc_find" && result.is_object() &&
         !result.contains("error") && computerUseOffered()) {
         for (const char* verb : {"pc_get", "pc_set", "pc_act", "pc_wait", "pc_batch"}) {
             const std::string tool = std::string("mcp_") + kComputerUseServer + "_" + verb;
@@ -2648,7 +2657,8 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         }
     }
     if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
-        if (desktopLookup_.exchange(false)) selectedTools_ = selectTurnTools(tools(), turnRequest());
+        const bool wasSettings = settingsLookup_.exchange(false);
+        if (desktopLookup_.exchange(false) || wasSettings) selectedTools_ = selectTurnTools(tools(), turnRequest());
         for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
     }
     // A lock whose owner the user confirmed stopped comes off only once its edit succeeded,
@@ -2875,7 +2885,7 @@ std::optional<int> GaiaAgent::stepReplyLimit(const AgentConfig& cfg) const {
 }
 
 std::optional<bool> GaiaAgent::turnThinking(const std::string& model) const {
-    if (!desktopLookup_) return std::nullopt;
+    if (!desktopLookup_ && !settingsLookup_) return std::nullopt;
     // The local GGUF may be named by Lemonade or by a full llama.cpp shard path.
     const auto id = detail::lowerAscii(model);
     if (id.find("qwen4-35b-a3b") != std::string::npos &&
@@ -3008,8 +3018,19 @@ void GaiaAgent::onTurnStart() {
                      turnResearchBrief_.empty() && (resume || desktopLookupRequest(turnRequest())) &&
                      std::none_of(skills_->skills().begin(), skills_->skills().end(),
                                   [this](const auto& item) { return skills_->isLoaded(item.first); });
+    // Keep one small, stable tool prefix across lookup, permission and verification.
+    // Changing the schemas after discovery invalidates the local model's prompt cache.
+    settingsLookup_ = !desktopLookup_ && !options_.scheduledDesktop && nativeToolSelection() &&
+                      turnUsesNativeTools() && computerUseOwn_ && computerUseOffered() &&
+                      turnResearchBrief_.empty() && desktopSettingsRequest(turnRequest()) &&
+                      (!skills_ || std::none_of(skills_->skills().begin(), skills_->skills().end(),
+                          [this](const auto& item) { return skills_->isLoaded(item.first); }));
     if (nativeToolSelection()) {
-        if (desktopLookup_ && !options_.scheduledDesktop &&
+        if (settingsLookup_) {
+            selectedTools_ = {"mcp_gaia-computer_pc_find", "mcp_gaia-computer_pc_get",
+                              "mcp_gaia-computer_pc_set", "mcp_gaia-computer_pc_batch",
+                              "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
+        } else if (desktopLookup_ && !options_.scheduledDesktop &&
             !calculatorExpression(turnRequest()).empty()) {
             selectedTools_ = {"pc_app"};
         } else if (desktopLookup_) {

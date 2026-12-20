@@ -201,6 +201,41 @@ TEST(ComputerUseAgentTest, WithTheFlagTheToolsAndThePromptBlockArriveBeforeTheFi
     EXPECT_EQ(agent.computerUseNotice(), "");
 }
 
+TEST(ComputerUsePromptTest, SettingsContextExcludesOtherTasks) {
+    for (const auto* request : {"Turn the speaker volume down to 40%.", "Turn on dark mode and set the volume to 25%, please.",
+                                "What is my volume?", "Can you check screen brightness?", "Mute my microphone",
+                                "If dark mode switches off within one second, lower the volume to 15%. Otherwise don't change anything."})
+        EXPECT_TRUE(desktopSettingsRequest(request)) << request;
+    for (const auto* request : {"Set volume in Slack", "Set the volume and open Chrome", "Set volume tomorrow",
+                                "What is the volume of a cube?", "Turn on dark mode in Outlook", "Do not change the volume",
+                                "Turn on dark mode and email me", "Set volume in C:/podcast.mp3", "Use my saved workflow"})
+        EXPECT_FALSE(desktopSettingsRequest(request)) << request;
+}
+
+TEST(ComputerUseAgentTest, SettingsLookupUsesStableSchemasAndResetsForOtherWork) {
+    testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
+    mode.set("yes");
+    Rig rig;
+    auto config = rig.config();
+    config.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(config, rig.options());
+    rig.mock.pushResponse(toolCall(kFind, {{"kind", "setting"}, {"query", "volume"}}));
+    rig.mock.pushResponses(answer("Done."), 2);
+    agent.processQuery("Turn the speaker volume down to 40%.");
+    agent.processQuery("Hello");
+    ASSERT_EQ(rig.mock.receivedBodies().size(), 3u);
+    const auto schemas = [&](size_t i) { return json::parse(rig.wholeRequest(i)).at("tools").dump(); };
+    EXPECT_TRUE(contains(schemas(0), kFind));
+    EXPECT_TRUE(contains(schemas(0), kSet));
+    EXPECT_TRUE(contains(schemas(0), "search_tools"));
+    EXPECT_FALSE(contains(schemas(0), "bash_execute"));
+    EXPECT_EQ(schemas(0), schemas(1));
+    EXPECT_TRUE(contains(rig.systemPrompt(0), "Find each setting"));
+    EXPECT_TRUE(contains(rig.systemPrompt(0), "Safety and honesty"));
+    EXPECT_FALSE(contains(rig.systemPrompt(2), "Find each setting"));
+    EXPECT_TRUE(contains(schemas(2), "bash_execute"));
+}
+
 TEST(ComputerUseAgentTest, LookupOffersControlsOnlyForTheRestOfTheTurn) {
     testsupport::EnvGuard mode(settingName(Setting::DynamicTools));
     mode.set("yes");
@@ -210,7 +245,7 @@ TEST(ComputerUseAgentTest, LookupOffersControlsOnlyForTheRestOfTheTurn) {
     GaiaAgent agent(config, rig.options());
     rig.mock.pushResponse(toolCall(kFind, {{"kind", "setting"}, {"query", "volume"}}));
     rig.mock.pushResponses(answer("Done."), 2);
-    agent.processQuery("Lower volume");
+    agent.processQuery("Inspect my audio devices");
     agent.processQuery("Hello");
     ASSERT_EQ(rig.mock.receivedBodies().size(), 3u);
     const auto schemas = [&](size_t i) { return json::parse(rig.wholeRequest(i)).at("tools").dump(); };
