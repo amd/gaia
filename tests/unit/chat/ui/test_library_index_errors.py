@@ -7,6 +7,7 @@ A folder path, a missing file, a file outside the readable folders and a file
 that can't be parsed each get their own plain answer; none shows a Python repr.
 """
 
+import contextlib
 import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -45,10 +46,15 @@ def _upload(client, path):
 def _index_folder(client, folder, fake_index, timeout_s: float = 30.0):
     """Add *folder* with *fake_index* standing in for the RAG pipeline, and wait.
 
-    A refused start returns as is; else the finished job's report, whose
-    counts are those the one-shot response had.
+    ``fake_index=None`` keeps the real pipeline. A refused start returns as
+    is; else the finished job's report, whose counts are those the one-shot
+    response had.
     """
-    with patch("gaia.ui.server._index_document", fake_index):
+    with (
+        patch("gaia.ui.server._index_document", fake_index)
+        if fake_index is not None
+        else contextlib.nullcontext()
+    ):
         resp = client.post(
             "/api/documents/index-folder",
             json={"folder_path": str(folder), "recursive": False},
@@ -551,10 +557,7 @@ class TestEmbedderServerError:
             patch("gaia.rag.sdk.RAGConfig"),
             caplog.at_level("WARNING"),
         ):
-            body = client.post(
-                "/api/documents/index-folder",
-                json={"folder_path": str(folder), "recursive": False},
-            ).json()
+            body = _index_folder(client, folder, None).json()
 
         assert (body["indexed"], body["failed"]) == (0, 1)
         assert body["failures"] == [
@@ -583,10 +586,7 @@ class TestEmbedderServerError:
             patch("gaia.rag.sdk.RAGSDK", return_value=rag),
             patch("gaia.rag.sdk.RAGConfig"),
         ):
-            body = client.post(
-                "/api/documents/index-folder",
-                json={"folder_path": str(folder), "recursive": False},
-            ).json()
+            body = _index_folder(client, folder, None).json()
 
         assert body["failures"] == [{"file": "broken.pdf", "kind": "corrupted"}]
         row = client.get("/api/documents").json()["documents"][0]

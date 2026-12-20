@@ -111,11 +111,25 @@ def test_a_request_waiting_for_a_busy_worker_can_still_be_stopped(worker, tmp_pa
 
 
 def test_a_stop_kills_the_child_and_the_next_document_gets_a_fresh_one(
-    worker, tmp_path
+    worker, tmp_path, monkeypatch
 ):
     doc = _csv(tmp_path / "big.csv", 2)
     stop = threading.Event()
-    threading.Timer(0.3, stop.set).start()
+    real_start = worker._start
+
+    def start_then_stop_once_sent():
+        # A timer raced the child: a fast runner chunked the file first.
+        real_start()
+        conn = worker._conn
+        real_send = conn.send
+
+        def send(obj):
+            real_send(obj)
+            stop.set()
+
+        conn.send = send
+
+    monkeypatch.setattr(worker, "_start", start_then_stop_once_sent)
 
     with pytest.raises(IndexingStopped):
         worker.run(_config(tmp_path), str(doc), stop=stop)

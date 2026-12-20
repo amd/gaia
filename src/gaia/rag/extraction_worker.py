@@ -240,6 +240,10 @@ class ExtractionWorker:
                         "Try the document again; a fresh worker starts."
                     ) from e
                 while True:
+                    # Checked every pass: a child sending heartbeats keeps `ready` true.
+                    if stop is not None and stop.is_set():
+                        self._kill()
+                        raise IndexingStopped(os.path.basename(file_path))
                     try:
                         ready = self._conn.poll(_POLL_S)
                     except (EOFError, OSError) as e:
@@ -277,9 +281,6 @@ class ExtractionWorker:
                             child_trace,
                         )
                         raise error
-                    if stop is not None and stop.is_set():
-                        self._kill()
-                        raise IndexingStopped(os.path.basename(file_path))
                     if not self._proc.is_alive():
                         code = self._proc.exitcode
                         self._kill()
