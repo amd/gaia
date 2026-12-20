@@ -106,10 +106,16 @@ size_t labelColon(const std::string& s, size_t i) {
     return std::string::npos;
 }
 
-// Labels a user puts on their own words ("Correction: … Reason: …"), not someone else's speaking.
-bool ownLabel(const std::string& label) {
-    static const std::set<std::string> own = {"correction", "reason", "why", "note", "ps", "instead", "rule"};
-    return own.count(detail::lowerAscii(label)) > 0;
+enum class Label { Own, Header, Speaker };
+
+// What a label marks: the user's own words ("Correction: … Reason: …"), an email header, or
+// someone speaking.
+Label labelKind(const std::string& label) {
+    static const std::set<std::string> own = {"correction", "reason", "why",    "note", "ps",  "instead",
+                                              "rule",       "before", "after", "old",  "new", "fix"};
+    static const std::set<std::string> headers = {"from", "to", "cc", "bcc", "subject", "date", "sent"};
+    const std::string name = detail::lowerAscii(label);
+    return own.count(name) ? Label::Own : headers.count(name) ? Label::Header : Label::Speaker;
 }
 
 // Where the block that starts at `from` ends: at the next blank line, or at the end.
@@ -129,7 +135,8 @@ bool sentenceBreak(const std::string& s, size_t i) {
 
 // The message with what the user handed over to be worked on blanked out: a quote that runs past
 // a sentence, and, when two or more "Name:" labels mark other people's words (updates, an email's
-// headers, a transcript), the text from the first of them to the blank line that ends the last.
+// headers, a transcript), the text from the first of them to the blank line that ends the last
+// (to the end after an email's headers).
 // An instruction inside such text is the material's, not the user's.
 std::string ownWords(std::string s) {
     static const std::vector<std::pair<std::string, std::string>> quotes = {
@@ -149,7 +156,7 @@ std::string ownWords(std::string s) {
             break;
         }
     }
-    std::vector<size_t> labels;
+    std::vector<std::pair<size_t, Label>> labels;
     bool start = true;
     for (size_t i = 0; i < s.size(); ++i) {
         const unsigned char c = static_cast<unsigned char>(s[i]);
@@ -159,14 +166,19 @@ std::string ownWords(std::string s) {
         }
         if (start) {
             const size_t colon = labelColon(s, i);
-            if (colon != std::string::npos && !ownLabel(s.substr(i, colon - i))) labels.push_back(i);
+            if (colon != std::string::npos) labels.emplace_back(i, labelKind(s.substr(i, colon - i)));
         }
         const bool colon = c == ':' && i + 1 < s.size() && std::isspace(static_cast<unsigned char>(s[i + 1]));
         start = colon || sentenceBreak(s, i);
     }
-    if (labels.size() >= 2) {
-        const size_t end = blockEnd(s, labels.back());
-        s.replace(labels.front(), end - labels.front(), end - labels.front(), ' ');
+    // The user's own labels count as theirs only when nobody else's label is there.
+    const bool others = std::any_of(labels.begin(), labels.end(), [](const auto& l) { return l.second != Label::Own; });
+    if (others && labels.size() >= 2) {
+        // An email's body follows its headers past a blank line, and runs to the end.
+        const size_t end =
+            labels.back().second == Label::Header ? s.size() : blockEnd(s, labels.back().first);
+        const size_t from = labels.front().first;
+        s.replace(from, end - from, end - from, ' ');
     }
     return s;
 }
