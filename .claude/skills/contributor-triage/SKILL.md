@@ -188,7 +188,7 @@ and CLAUDE.md "How You Communicate": outcome first in plain words, mechanics in 
 - Re-run the scanner at the start of every round and before tagging. New PRs land mid-triage,
   held PRs return with a new commit (re-read the diff; a plausible follow-up often fixes a
   different thing), and `main` can go red under the whole batch. If `main` is red, one agent
-  fixes that in its own PR and the rest wait or use `--auto`; never fix main-wide breakage
+  fixes that in its own PR and the rest keep merging past that red; never fix main-wide breakage
   inside an unrelated PR.
 - Before the release closes: every merged outside-contributor PR since the last release is in
   the release notes (credit by commit author, `git log <last-tag>..origin/main`, not only a
