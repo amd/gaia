@@ -7,7 +7,7 @@ import re
 import time
 from dataclasses import replace
 
-from gaia.computer.errors import ComputerError, Refused
+from gaia.computer.errors import NotConfirmed, Refused
 from gaia.computer.providers.windows import gestures, visual
 
 
@@ -62,6 +62,10 @@ def verified(before, after, start, end, oval):
     y1, y2 = sorted((start[1], end[1]))
     diff = ImageChops.difference(before.convert("RGB"), after.convert("RGB"))
     mask = diff.convert("L").point(lambda v: 255 if v >= 24 else 0)
+    # WinUI draws a rotation handle above the selected shape. It isn't
+    # part of the outline and may extend about 36 physical pixels at 100%.
+    mid = (x1 + x2) // 2
+    mask.paste(0, (mid - 26, max(0, y1 - 72), mid + 27, y1 - 9))
     if any(
         mask.crop(box).getbbox()
         for box in (
@@ -76,6 +80,14 @@ def verified(before, after, start, end, oval):
     def hit(x, y):
         x, y = round(x), round(y)
         return bool(mask.crop((x - 4, y - 4, x + 5, y + 5)).getbbox())
+
+    # The dotted selection frame around an oval is itself rectangular.
+    # Reject it as proof of a rectangle if a second, curved outline is inside.
+    if not oval:
+        interior = mask.crop((x1 + 10, y1 + 10, x2 - 9, y2 - 9))
+        changed = interior.histogram()[255]
+        if 0 < changed < 0.90 * interior.width * interior.height:
+            return False
 
     for side in range(4):
         hits = 0
@@ -150,4 +162,4 @@ def draw(provider, hwnd, ident, value):
                 "shape": "Oval" if oval else "Rectangle",
                 "detail": "Verified the new outline in Paint pixels. Do not repeat the drag.",
             }
-    raise ComputerError("Drag sent but the shape could not be verified. Do not repeat.")
+    raise NotConfirmed("Paint canvas", "drag", ident.name, "no matching outline")

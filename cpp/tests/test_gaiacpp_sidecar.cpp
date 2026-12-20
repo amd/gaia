@@ -6982,6 +6982,8 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"Is the tool selected in Paint? Then save the file without clicking.", false},
              {"Click the Pencil tool in Microsoft Paint.", true},
              {"Draw a rectangle in Paint using the mouse.", true},
+             {"Draw a rectangle in the middle of the canvas in Paint using the mouse. Leave it open and don't save it.", true},
+             {"Draw an oval in Paint and email a copy. Do not save it.", false},
              {"In Paint, draw an oval and save the file.", false},
              {"Draw a rectangle on a web page.", false},
              {"Select the Rectangle shape in Paint and save a file.", false},
