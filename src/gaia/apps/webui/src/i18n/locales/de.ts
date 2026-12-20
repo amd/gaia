@@ -982,6 +982,7 @@ const messages: Messages = {
     'activity.desktop_dismiss.done': 'Dropdown geschlossen',
     'activity.desktopTabCovered': 'Tab verdeckt · nichts verschoben',
     'activity.desktopTabsSeparate': 'Tabs in verschiedenen Fenstern',
+    'activity.desktopTransferred': 'Tab zwischen Fenstern verschoben',
     'activity.desktop_reorder.active': 'Tabs anordnen',
     'activity.desktop_reorder.done': 'Tab-Reihenfolge geprüft',
     'activity.desktopPointerDrag.active': 'Ziehen',

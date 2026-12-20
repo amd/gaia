@@ -287,6 +287,8 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent };
     }
     const op = desktopOperation(last.detail);
+    if (op === '_reorder' && last.success && !last.active && last.desktopObservation === 'transferred')
+        return { label: t('activity.desktopTransferred'), urgent };
     if (op === '_find') {
         const app = knownApp(desktopArgs(last.detail).query);
         return { label: app ? t('activity.desktopLookingFor', { app }) : t('activity.desktopFind'), urgent };
@@ -387,6 +389,10 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
                 activeLabel: ref('activity.desktopLookingFor', { app }),
             };
         }
+        if (op === '_reorder' && mcp?.desktopObservation === 'transferred') return {
+            label: ref('activity.desktopTransferred'),
+            activeLabel: ref('activity.desktop_reorder.active'),
+        };
         if (op === '_drag' && knownApp(args.app) !== 'Paint') return {
             label: ref('activity.desktopPointerDrag.done'),
             activeLabel: ref('activity.desktopPointerDrag.active'),
@@ -902,7 +908,8 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
         if (args.operation === 'reorder' && row === rows[rows.length - 1]
             && located && !performed && !rejected && !failures && !dragRejected
             && row.success === true && (row.count ?? 1) === 1) {
-            return t('activity.desktop_reorder.done');
+            return t(row.desktopObservation === 'transferred'
+                ? 'activity.desktopTransferred' : 'activity.desktop_reorder.done');
         }
         // A rejected, missing reference sent no mouse input. Fold it only
         // after another inspection and a confirmed drag in the same app.

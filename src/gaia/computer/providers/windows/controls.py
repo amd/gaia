@@ -2837,12 +2837,21 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows import tabs
 
             target_hwnd, target_gen, _, anchor = self._entry(args.get("anchor", ""))
-            if (target_hwnd, target_gen) != (
-                hwnd,
-                gen,
-            ) or "reorder" not in anchor.actions:
-                raise Refused("Choose two tabs in the same window.")
-            return tabs.reorder(self, hwnd, ident, anchor, args.get("side"))
+            if "reorder" not in anchor.actions:
+                raise Refused("Choose another visible tab.")
+            if target_hwnd != hwnd:
+                self._check_window(target_hwnd)
+                if (
+                    self._require_visible(hwnd) != "notepad"
+                    or self._require_visible(target_hwnd) != "notepad"
+                    or self.win.pid(hwnd) != self.win.pid(target_hwnd)
+                    or self.win.class_name(hwnd) != "Notepad"
+                    or self.win.class_name(target_hwnd) != "Notepad"
+                ):
+                    raise Refused("Choose two tabs in the same window.")
+            elif target_gen != gen:
+                raise Refused("The tabs changed. Inspect them again.")
+            return tabs.reorder(self, hwnd, ident, anchor, args.get("side"), target_hwnd)
         if action == "drag" and ident.canvas:
             from gaia.computer.providers.windows import paint
 

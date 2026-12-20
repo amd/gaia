@@ -1176,6 +1176,7 @@ const messages: Messages = {
     'activity.desktop_dismiss.done': 'تم إغلاق القائمة المنسدلة',
     'activity.desktopTabCovered': 'علامة التبويب محجوبة ولم يتم نقلها',
     'activity.desktopTabsSeparate': 'علامات التبويب في نوافذ مختلفة',
+    'activity.desktopTransferred': 'تم نقل علامة التبويب بين النافذتين',
     'activity.desktop_reorder.active': 'جارٍ ترتيب علامات التبويب',
     'activity.desktop_reorder.done': 'تم التحقق من ترتيب علامات التبويب',
     'activity.desktopPointerDrag.active': 'جارٍ السحب',

@@ -1141,6 +1141,7 @@ const messages: Messages = {
     'activity.desktop_dismiss.done': 'Lista suspensa fechada',
     'activity.desktopTabCovered': 'Aba coberta · nada foi movido',
     'activity.desktopTabsSeparate': 'Abas em janelas diferentes',
+    'activity.desktopTransferred': 'Aba movida entre janelas',
     'activity.desktop_reorder.active': 'Organizando abas',
     'activity.desktop_reorder.done': 'Ordem das abas verificada',
     'activity.desktopPointerDrag.active': 'Arrastando',

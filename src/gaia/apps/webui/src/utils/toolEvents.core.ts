@@ -157,6 +157,8 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
             updates.desktopObservation = 'expanded';
         else if (observation.confirmed === true && observation.action === 'collapse' && observation.now === 'collapsed')
             updates.desktopObservation = 'collapsed';
+        else if (observation.confirmed === true && observation.action === 'reorder' && observation.transferred === true)
+            updates.desktopObservation = 'transferred';
         else if (observation.calendar) updates.desktopObservation = 'prices';
         else if (observation.calendar_status === 'loading' || (observation.status === 'loading'
             && observation.app === 'app:managedchrome')) updates.desktopObservation = 'pending';

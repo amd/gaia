@@ -20,6 +20,13 @@ it('describes tab order without leaking filenames or assuming a move', () => {
     const move = { ...reads[1], detail: 'operation: reorder, app: app:notepad, control: private.txt' };
     expect(desktopProgress([{ ...move, active: true }], false)?.label).toBe('Arranging tabs');
     expect(stepsSummary([inspect, move])).toBe('Verified tab order');
+    const result = (confirmed: boolean) => ({ ...move, ...toolResultUpdates({
+        type: 'tool_result', tool: 'pc_app', success: true,
+        data: { action: 'reorder', transferred: true, confirmed },
+    } as StreamEvent) });
+    expect(stepsSummary([inspect, result(true)])).toBe('Moved tab between windows');
+    expect(desktopProgress([result(true)], false)?.label).toBe('Moved tab between windows');
+    expect(result(false).desktopObservation).toBeUndefined();
     const blocked = { ...move, success: false, result: 'A tab is covered or the pointer would hit another control.' };
     expect(stepsSummary([inspect, blocked])).toBe('Tab covered · nothing moved');
     expect(stepsSummary([inspect, { ...blocked, result: 'error: Choose two tabs in the same window.' }]))

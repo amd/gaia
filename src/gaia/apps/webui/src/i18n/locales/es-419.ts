@@ -1141,6 +1141,7 @@ const messages: Messages = {
     'activity.desktop_dismiss.done': 'Se cerró la lista desplegable',
     'activity.desktopTabCovered': 'Pestaña cubierta · nada se movió',
     'activity.desktopTabsSeparate': 'Pestañas en ventanas distintas',
+    'activity.desktopTransferred': 'Pestaña movida entre ventanas',
     'activity.desktop_reorder.active': 'Ordenando pestañas',
     'activity.desktop_reorder.done': 'Orden de pestañas verificado',
     'activity.desktopPointerDrag.active': 'Arrastrando',

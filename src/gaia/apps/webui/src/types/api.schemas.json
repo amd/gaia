@@ -750,7 +750,8 @@
               "search",
               "unconfirmed",
               "expanded",
-              "collapsed"
+              "collapsed",
+              "transferred"
             ],
             "type": "string"
           },

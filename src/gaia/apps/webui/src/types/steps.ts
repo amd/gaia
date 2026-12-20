@@ -39,7 +39,7 @@ export interface AgentStep {
     reusedWindow?: boolean;
     /** Index in a 3×3 grid over the observed window. No screen text or coordinates. */
     windowRegion?: number;
-    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending' | 'unconfirmed' | 'expanded' | 'collapsed';
+    desktopObservation?: 'grid' | 'prices' | 'search' | 'pending' | 'unconfirmed' | 'expanded' | 'collapsed' | 'transferred';
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
     /** Short label shown in collapsed view. */

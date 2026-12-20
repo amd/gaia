@@ -1178,6 +1178,7 @@ export const enMessages = {
     'activity.desktop_dismiss.done': 'Dismissed dropdown',
     'activity.desktopTabCovered': 'Tab covered · nothing moved',
     'activity.desktopTabsSeparate': 'Tabs in different windows',
+    'activity.desktopTransferred': 'Moved tab between windows',
     'activity.desktop_reorder.active': 'Arranging tabs',
     'activity.desktop_reorder.done': 'Verified tab order',
     'activity.desktopPointerDrag.active': 'Dragging',

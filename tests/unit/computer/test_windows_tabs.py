@@ -124,3 +124,65 @@ def test_window_move_requires_fresh_positions():
     ui.auto.ElementFromPoint.side_effect = hits
     _, points = tabs.aim(ui, 10, items[0], items[3], "after")
     assert points == ((320, 66), (840, 66))
+
+
+def test_transfer_rebinds_only_the_moved_tab():
+    _, items = strip()
+    a, b, c, d = items
+    plan = tabs.transfer_plan([a, b], [c, d], b, d, "before")
+    arrived = replace(b, runtime_id=(100,))
+    assert plan[2] == 1
+    assert tabs.arrival(plan, [a], [c, arrived, d]) == (1, arrived)
+    assert tabs.arrival(plan, [a], [c, d, arrived]) == (2, arrived)
+    assert tabs.arrival(plan, [a, b], [c, arrived, d]) is None
+    assert tabs.arrival(plan, [a], [d, arrived, c]) is None
+    assert tabs.arrival(plan, [a], [c, replace(arrived, name="unrelated"), d]) is None
+    assert (
+        tabs.arrival(plan, [a], [c, replace(arrived, runtime_id=c.runtime_id), d])
+        is None
+    )
+    assert tabs.arrival(plan, [], [c, arrived, d]) is None
+
+
+def test_transfer_last_tab_verifies_window_closure():
+    _, items = strip()
+    a, b = items[:2]
+    plan = tabs.transfer_plan([a], [b], a, b, "after")
+    assert plan[2] == 1
+    arrived = replace(a, runtime_id=(999,))
+    assert tabs.arrival(plan, [], [b, arrived]) == (1, arrived)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "duplicate",
+        "stale",
+        "name",
+        "wrong_side",
+        "missing",
+        "source_id",
+        "destination_id",
+    ],
+)
+def test_transfer_rejects_ambiguous_identity(case):
+    _, items = strip()
+    a, b, c, d = items
+    left = [a, b]
+    right = [c, d]
+    if case == "source_id":
+        left[0] = replace(a, runtime_id=b.runtime_id)
+    if case == "destination_id":
+        right[0] = replace(c, runtime_id=d.runtime_id)
+    if case == "duplicate":
+        right[0] = replace(c, name=b.name)
+    if case == "stale":
+        left[1] = replace(b, runtime_id=(444,))
+    if case == "name":
+        right[1] = replace(d, name="different")
+    if case == "missing":
+        right = []
+    with pytest.raises(Refused):
+        tabs.transfer_plan(
+            left, right, b, d, "into" if case == "wrong_side" else "before"
+        )

@@ -334,6 +334,15 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
 		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["action"] == "reorder" {
+				if data["transferred"] == true {
+					return "Moved tab between windows"
+				}
+				if data["changed"] == false {
+					return "Tabs already in order"
+				}
+				return "Verified tab order"
+			}
 			if data["action"] == "expand" && data["now"] == "expanded" {
 				return "Section expanded"
 			}

@@ -53,8 +53,19 @@ def path(bounds, start, end):
     return points
 
 
-def drag(win, hwnd, surface, start, end, guard, *, check=None, activity=None):
-    """Move through one live surface. Never replay or claim an application effect.
+def drag(
+    win,
+    hwnd,
+    surface,
+    start,
+    end,
+    guard,
+    *,
+    check=None,
+    activity=None,
+    destination=None,
+):
+    """Move within a surface or between two provider-verified windows. Never replay or claim an application effect.
 
     The caller resolves the surface from the app, supplies a cheap live bounds
     check, and verifies the resulting state. No model-supplied screen coordinates.
@@ -66,9 +77,22 @@ def drag(win, hwnd, surface, start, end, guard, *, check=None, activity=None):
     user = win.user32
     vx, vy, width, height = (user.GetSystemMetrics(i) for i in range(76, 80))
 
+    held = False
+
     def target(point):
         under = user.WindowFromPoint(win.wt.POINT(*point))
-        if not under or win.root(under) != hwnd or win.foreground() != hwnd:
+        root = win.root(under) if under else 0
+        # A transfer may cross between the two windows, but it must start
+        # on the source and finish on the destination. No third app.
+        allowed = (hwnd,)
+        if destination is not None and point != points[0]:
+            allowed = (destination,) if point == points[-1] else (hwnd, destination)
+        front = win.foreground()
+        if (
+            not root
+            or root not in allowed
+            or (front != hwnd and not (held and front == destination))
+        ):
             raise Refused("The drag target is covered or lost focus.")
 
     # The foreground handle switches before the compositor has finished
@@ -122,17 +146,22 @@ def drag(win, hwnd, surface, start, end, guard, *, check=None, activity=None):
             activity()
             guard.check_cancelled()
 
+    def settle(point, marker):
+        # WinUI needs time to initiate the tab handoff and display its
+        # insertion preview. Check for takeover on every frame.
+        for _ in range(14 if destination is not None else 1):
+            time.sleep(0.018 if destination is not None else 0.025)
+            ready(point)
+            unchanged(marker, point)
+
     ready(points[0])
     check()
     if user.GetAsyncKeyState(1) & 0x8000:
         raise UserInterrupted("The left mouse button is held.")
     marker = send(events[0])
-    time.sleep(0.025)
-    ready(points[0])
-    unchanged(marker, points[0])
+    settle(points[0], marker)
     down = event_type()
     down.u.mi.dwFlags = DOWN
-    held = False
     try:
         if user.GetAsyncKeyState(1) & 0x8000:
             raise UserInterrupted("The left mouse button is held.")
@@ -144,13 +173,11 @@ def drag(win, hwnd, surface, start, end, guard, *, check=None, activity=None):
         held = True
         marker = last_input()[0]
         for i, event in enumerate(events[1:]):
-            time.sleep(1 / 90)
+            time.sleep(1 / 55 if destination is not None else 1 / 90)
             ready(points[i + 1])
             unchanged(marker, points[i])
             marker = send(event)
-        time.sleep(0.025)
-        ready(points[-1])
-        unchanged(marker, points[-1])
+        settle(points[-1], marker)
     finally:
         if held:
             release(win, event_type)

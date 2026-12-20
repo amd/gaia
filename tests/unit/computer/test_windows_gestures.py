@@ -195,3 +195,43 @@ def test_device_input_during_drag_releases_button(mouse):
             activity=interrupted,
         )
     assert events == [g.MOVE, g.DOWN, g.MOVE, g.UP]
+
+
+@pytest.mark.parametrize(
+    "case", ["ok", "covered", "source", "destination", "foreign", "lost_focus"]
+)
+def test_pointer_handoff_requires_both_endpoints(mouse, case):
+    win, guard, events = mouse
+    user = win.user32
+
+    def window(p):
+        if case == "covered" and 40 < p.x < 65:
+            return 99
+        if case == "source" and p.x == 10:
+            return 84
+        if case == "destination" and p.x == 95:
+            return 42
+        if case == "foreign" and len(events) > 3:
+            return 99
+        return 42 if p.x < 50 else 84
+
+    user.WindowFromPoint.side_effect = window
+    user.GetForegroundWindow.side_effect = lambda: (
+        (99 if case == "lost_focus" else 84) if len(events) > 4 else 42
+    )
+
+    def transfer():
+        g.drag(
+            win, 42, lambda: (0, 0, 100, 100), (10, 20), (95, 80), guard, destination=84
+        )
+
+    if case == "ok":
+        transfer()
+        assert events.count(g.DOWN) == events.count(g.UP) == 1
+    else:
+        with pytest.raises(Refused):
+            transfer()
+        if case in ("foreign", "lost_focus"):
+            assert events[-1] == g.UP and events.count(g.UP) == 1
+        else:
+            assert not events
