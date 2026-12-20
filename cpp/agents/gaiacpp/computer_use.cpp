@@ -1277,7 +1277,21 @@ static void filterDepartureWindow(json& grid, const std::string& request) {
                          "grid_stay_matches counts verified stays of this length across the grid.";
 }
 
-void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read) {
+bool followsWindowArrow(const json& prior, const std::string& control) {
+    if (!prior.contains("window_axis") || !prior.contains("suggested_click")) return false;
+    const auto& action = prior.at("suggested_click");
+    if (!action.contains("control") || !action.at("control").is_string() ||
+        !action.contains("app") || action.at("app") != "app:managedchrome" ||
+        !action.contains("operation") || action.at("operation") != "click") return false;
+    const auto& expected = action.at("control").get_ref<const std::string&>();
+    static const std::regex arrow(R"((Scroll (?:right|left|up|down))(?: \[[a-f0-9]{12}\])?)");
+    std::smatch match;
+    // A bare label still goes through a fresh controls lookup at dispatch.
+    return std::regex_match(expected, match, arrow) && (control == expected || control == match[1].str());
+}
+
+void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read,
+                      bool alreadyClosed) {
     if (!result.contains("confirmed") || result.at("confirmed") != true ||
         !result.contains("app") || result.at("app") != "app:managedchrome" ||
         result.contains("suggested_click") || result.contains("error") ||
@@ -1315,7 +1329,26 @@ void settleTripWindow(json& result, const std::string& request, const std::funct
         }
     }
     filterDepartureWindow(next, request);
-    if (!next.contains("departure_window")) return;
+    if (!next.contains("departure_window")) {
+        // The same cells can stay blank indefinitely. A single Cancel and
+        // reopen restores the matrix without selecting a fare or refreshing.
+        if (!next.contains("unpriced_requested_departures") ||
+            next.at("unpriced_requested_departures") != grid.at("unpriced_requested_departures") ||
+            !next.contains("lowest_first") || !grid.contains("lowest_first") ||
+            next.at("lowest_first") != grid.at("lowest_first")) return;
+        static const std::regex restricted(
+            R"(\b(stay|leave|keep|close|cancel|dismiss|only|just|without|once|refresh|reload|do not click|don't click|read[- ]only)\b)");
+        const auto cancel = gridArrowReference(fresh, "Cancel");
+        if (!alreadyClosed && !cancel.empty() && !std::regex_search(detail::lowerAscii(request), restricted)) {
+            result["suggested_click"] = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", cancel}};
+            result["note"] = "Both weeks are in view but prices stalled. Use suggested_click to cancel, then read "
+                             "Date grid controls and reopen once for the same trip. Do not apply dates or refresh.";
+        } else {
+            result["note"] = "Both weeks are in view. Missing cells stayed blank on recheck. Report the verified "
+                             "requested prices and gaps now. Do not repeat reads or reverse direction.";
+        }
+        return;
+    }
     result["calendar"] = std::move(next);
     result["note"] = "All requested stays are priced in one fresh observation. Compare only lowest_first.";
 }

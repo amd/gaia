@@ -4310,6 +4310,29 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     };
     std::string lastError;
     ToolCallWindow toolCallHistory; // recent (name, args) for loop detection
+    // A scroll is relative to the displayed week. Use the last confirmed
+    // position for loop detection only. Reissued control IDs and changing
+    // prices alone are not progress. Never change dispatch or approval args.
+    const auto loopIdentity = [&](const std::string& name, const json& args) -> json {
+        if (name != "pc_app" || turnToolCalls_.empty() || !args.contains("operation") ||
+            args.at("operation") != "click" || !args.contains("app") || args.at("app") != "app:managedchrome" ||
+            !args.contains("control") || !args.at("control").is_string()) return {};
+        const auto& last = turnToolCalls_.back();
+        if (!last.succeeded || last.name != name || !last.args.contains("app") ||
+            last.args.at("app") != args.at("app")) return {};
+        static const std::regex arrow(R"((Scroll (?:left|right|up|down))(?: \[[0-9a-f]{12}\])?)");
+        std::smatch match;
+        if (!std::regex_match(args.at("control").get_ref<const std::string&>(), match, arrow)) return {};
+        const auto page = json::parse(last.output, nullptr, false);
+        if (!page.contains("confirmed") || page.at("confirmed") != true || !page.contains("axis") ||
+            !page.contains("visible_dates") || !page.at("visible_dates").is_array() ||
+            page.at("visible_dates").size() != 7 || page.contains("observation_error")) return {};
+        const auto direction = match[1].str();
+        const bool horizontal = direction == "Scroll left" || direction == "Scroll right";
+        if (page.at("axis") != (horizontal ? "departure" : "return")) return {};
+        return {{"app", "app:managedchrome"}, {"operation", "click"}, {"control", direction},
+                {"visible_dates", page.at("visible_dates")}};
+    };
     int loopCycleCap = kMaxLoopPeriod;  // grows to the largest batch of calls this turn
     UsageStats totalUsage;
     int budgetLevelSent = std::numeric_limits<int>::max();  // this level and every higher one was sent
@@ -5335,7 +5358,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     continue;
                 }
 
-                if (const int period = loopPeriod(toolCallHistory, tc.name, sameCall,
+                const auto relative = loopIdentity(tc.name, sameCall);
+                const auto& position = relative.is_null() ? sameCall : relative;
+                if (const int period = loopPeriod(toolCallHistory, tc.name, position,
                                                   cfg.maxConsecutiveRepeats, loopCycleCap)) {
                     if (loopWarned) {
                         console_->printWarning("Detected repeated tool call loop. Breaking out.");
@@ -5352,7 +5377,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                     reply.content = loopNudge(tc.name, cfg.maxConsecutiveRepeats, period);
                     messages.push_back(reply);
                     warnedLoop = toolCallHistory;
-                    warnedLoop.emplace_back(tc.name, sameCall);
+                    warnedLoop.emplace_back(tc.name, position);
                     toolCallHistory.clear();
                     continue;
                 }
@@ -5367,7 +5392,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                 console_->printToolComplete();
                 console_->prettyPrintJson(toolResult, "Tool Result");
 
-                recordToolCall(toolCallHistory, tc.name, sameCall, cfg.maxConsecutiveRepeats, loopCycleCap);
+                recordToolCall(toolCallHistory, tc.name, position, cfg.maxConsecutiveRepeats, loopCycleCap);
                 noteCallRan(key, toolResult, toolFailure(toolResult).has_value());
                 announcePushes = 0;  // narration that is followed by the work is progress
 

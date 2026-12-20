@@ -1204,6 +1204,20 @@ TEST(ComputerUseAgentTest, HistoryProjectsSupersededGridReadsButKeepsLivePairsAn
     }
 }
 
+TEST(ComputerUseAgentTest, APlainDirectionContinuesTheSuggestedPanButAnExpiredAddressDoesNot) {
+    json previous = {{"window_axis", "return"}, {"suggested_click", {
+        {"app", "app:managedchrome"}, {"operation", "click"}, {"control", "Scroll down [123456abcdef]"}}}};
+    EXPECT_TRUE(followsWindowArrow(previous, "Scroll down"));
+    EXPECT_TRUE(followsWindowArrow(previous, "Scroll down [123456abcdef]"));
+    EXPECT_FALSE(followsWindowArrow(previous, "Scroll up"));
+    EXPECT_FALSE(followsWindowArrow(previous, "Scroll down [000000000000]"));
+    previous["suggested_click"]["control"] = "Scroll down [wrong]";
+    EXPECT_FALSE(followsWindowArrow(previous, "Scroll down"));
+    previous["suggested_click"]["control"] = "Scroll down";
+    previous.erase("window_axis");
+    EXPECT_FALSE(followsWindowArrow(previous, "Scroll down"));
+}
+
 TEST(ComputerUseAgentTest, FinalPanRechecksOnlyAnIncompleteStableWeekAndNeverCombinesFares) {
     const std::string ask = "Compare five-night trips leaving February 7 through 11 in the Google Flights grid.";
     const json days = {"Feb 6", "Feb 7", "Feb 8", "Feb 9", "Feb 10", "Feb 11", "Feb 12"};
@@ -1213,6 +1227,18 @@ TEST(ComputerUseAgentTest, FinalPanRechecksOnlyAnIncompleteStableWeekAndNeverCom
                        {"unpriced_requested_departures", {"Feb 8", "Feb 9", "Feb 10", "Feb 11"}}};
     const json snapshot = {{"app", "app:managedchrome"}, {"confirmed", true}, {"calendar", grid},
                            {"results", {"expired"}}};
+    for (const std::string mode : {"stalled", "restricted", "repeated", "missing", "changed"}) {
+        auto page = snapshot;
+        auto fresh = snapshot;
+        fresh["calendar"].erase("unpriced_requested_departures");
+        fresh["results"] = {{{"address", "Cancel [abcdef123456]"}, {"actions", {"click"}}}};
+        if (mode == "missing") fresh["results"].clear();
+        if (mode == "changed") fresh["calendar"]["lowest_first"][0] = "$113, Feb 7 to Feb 12";
+        settleTripWindow(page, mode == "restricted" ? ask + " Keep the grid open." : ask,
+                         [&](int) { return fresh; }, mode == "repeated");
+        EXPECT_EQ(page.contains("suggested_click"), mode == "stalled") << mode;
+        if (mode == "stalled") EXPECT_EQ(page.at("suggested_click").at("control"), "Cancel [abcdef123456]");
+    }
     for (const std::string mode : {"ready", "shifted", "error", "partial", "other", "denied", "suggestion", "done"}) {
         auto page = snapshot;
         if (mode == "suggestion") page["suggested_click"] = json::object();
@@ -1796,6 +1822,42 @@ TEST(ComputerUseAgentTest, InteractiveAppsAskBeforeStartingAWorker) {
     agent.toolRegistry().executeTool("pc_app", {{"operation", "open"}, {"query", " "}});
     EXPECT_EQ(asks, 1);
     EXPECT_EQ(rig.starts(), "");
+}
+
+TEST(ComputerUseAgentTest, RepeatedScrollChecksTheVisibleWeekInsteadOfTheTemporaryButtonId) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (const bool moves : {true, false}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        auto config = rig.config();
+        config.maxSteps = 10;
+        config.maxConsecutiveRepeats = 4;
+        GaiaAgent agent(config, options);
+        auto& tools = agent.toolRegistry();
+        ASSERT_NE(tools.findTool("pc_app"), nullptr);
+        auto app = *tools.findTool("pc_app");
+        ASSERT_TRUE(tools.removeTool("pc_app"));
+        int calls = 0;
+        app.callback = [&](const json& args) -> json {
+            EXPECT_FALSE(args.contains("visible_dates"));
+            ++calls;
+            json week = json::array();
+            for (int i = 0; i < 7; ++i) week.push_back("Feb " + std::to_string(10 + i - (moves ? calls : 0)));
+            return {{"confirmed", true}, {"axis", "departure"}, {"visible_dates", week}};
+        };
+        tools.registerTool(std::move(app));
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        for (int i = 0; i < 5; ++i) {
+            const auto label = moves ? std::string("Scroll left") : "Scroll left [123456789ab" + std::to_string(i) + "]";
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                                       {"control", label}}));
+        }
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Scroll left in Managed Chrome to check earlier departures.");
+        EXPECT_EQ(calls, moves ? 5 : 4);
+    }
 }
 
 TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {

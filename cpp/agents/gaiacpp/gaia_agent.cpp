@@ -1097,8 +1097,7 @@ void GaiaAgent::registerTools() {
                         const auto& prior = turnToolCalls().back();
                         if (prior.succeeded && prior.name == "pc_app") {
                             const auto page = json::parse(prior.output, nullptr, false);
-                            continuingWindow = page.contains("window_axis") && page.contains("suggested_click") &&
-                                page.at("suggested_click").value("control", "") == args.at("control");
+                            continuingWindow = followsWindowArrow(page, args.value("control", ""));
                         }
                     }
                     if (continuingWindow || panGridKeepingDates(turnRequest())) params["_grid_pan"] = true;
@@ -1193,6 +1192,12 @@ void GaiaAgent::registerTools() {
                     filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest()) ||
                     (navigate && guideTripWindow(params, result, turnRequest(), continuingWindow));
                 if (!filtered && navigate && continuingWindow && !isCancelled()) {
+                    const bool alreadyClosed = std::any_of(turnToolCalls().begin(), turnToolCalls().end(),
+                        [](const auto& call) {
+                            return call.name == "pc_app" && call.args.is_object() &&
+                                   call.args.value("operation", "") == "click" &&
+                                   call.args.value("control", "").rfind("Cancel", 0) == 0;
+                        });
                     settleTripWindow(result, turnRequest(), [&](int nights) -> json {
                         const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
                                            {"query", "Scroll"}, {"_turn", params.at("_turn")},
@@ -1204,7 +1209,7 @@ void GaiaAgent::registerTools() {
                             pipe.reset();
                             return {{"error", e.what()}};
                         }
-                    });
+                    }, alreadyClosed);
                 }
                 if (filtered && navigate && result.contains("window_axis") && result.contains("calendar") &&
                     args.at("operation") == "click" && !isCancelled() &&
