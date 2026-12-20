@@ -22,7 +22,7 @@ on:
   push:
     branches: [ main ]
     tags: [ 'v*' ]
-    paths:
+    paths: &native-inputs
       - 'cpp/**'
       # gaiacpp stamps this version; lanes that install main's build check it.
       - 'src/gaia/version.py'
@@ -34,18 +34,36 @@ on:
       - 'src/gaia/gaiacpp_client/**'
       - 'src/gaia/agents/registry.py'
       - 'src/gaia/api/**'
-      - 'hub/agents/gaia/python/gaiapy/__init__.py'
-      - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'hub/agents/gaia/python/gaiapy/**'
+      - 'hub/agents/gaia/python/gaia_agent/**'
+      - 'hub/agents/gaia/python/gaia-agent.yaml'
+      - 'hub/skills/**'
+      - 'docs/cpp/gaia-agent.mdx'
+      - 'pyproject.toml'
+      - 'conftest.py'
+      - 'tests/conftest.py'
+      - 'tests/integration/conftest.py'
+      - 'installer/headless/fake_model_server.py'
+      - 'src/gaia/ui/local_models.py'
+      - 'tests/unit/test_gaiacpp_ci_coverage.py'
+      - 'src/gaia/browser_service.py'
+      - 'src/gaia/data_service.py'
+      - 'src/gaia/mail_service.py'
+      - 'src/gaia/native_service.py'
+      - 'src/gaia/skill_service.py'
+      - 'src/gaia/workspace_command.py'
+      - 'src/gaia/connectors/**'
+      - 'src/gaia/engineering/**'
+      - 'src/gaia/agents/tools/rag_tools.py'
+      - 'src/gaia/eval/retrieval/**'
+      - 'src/gaia/ui/sidecar/**'
       - 'setup.py'
       - 'hub/agents/gaia/python/pyproject.toml'
       - 'tests/integration/test_chat_hub_wheel_journey.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
       - 'src/gaia/messaging/**'
-      - 'src/gaia/daemon/sidecars/native_launch.py'
-      - 'src/gaia/daemon/__init__.py'
-      - 'src/gaia/daemon/client.py'
-      - 'src/gaia/daemon/instance.py'
+      - 'src/gaia/daemon/**'
       - 'src/gaia/cli.py'
       - 'src/gaia/config.py'
       - 'src/gaia/developer_mode.py'
@@ -70,49 +88,7 @@ on:
   pull_request:
     # No `branches:` filter: it matches the PR base, so `[ main ]` skipped stacked PRs (#2767).
     types: [opened, synchronize, reopened, ready_for_review, labeled]
-    paths:
-      - 'cpp/**'
-      - 'util/check_glibc_floor.py'
-      - 'util/openssl_prebuilt.py'
-      - '.github/workflows/build_agents.yml'
-      # The suite the build job runs on the gaiacpp it built.
-      - 'tests/integration/test_harness_surface_contract.py'
-      - 'src/gaia/gaiacpp_client/**'
-      - 'src/gaia/agents/registry.py'
-      - 'src/gaia/api/**'
-      - 'hub/agents/gaia/python/gaiapy/__init__.py'
-      - 'hub/agents/gaia/python/gaiapy/entry.py'
-      - 'setup.py'
-      - 'hub/agents/gaia/python/pyproject.toml'
-      - 'tests/integration/test_chat_hub_wheel_journey.py'
-      - 'tests/integration/test_gaiacpp_client.py'
-      - 'tests/integration/test_messaging_bridge_gaiacpp.py'
-      - 'src/gaia/messaging/**'
-      - 'src/gaia/daemon/sidecars/native_launch.py'
-      - 'src/gaia/daemon/__init__.py'
-      - 'src/gaia/daemon/client.py'
-      - 'src/gaia/daemon/instance.py'
-      - 'src/gaia/cli.py'
-      - 'src/gaia/config.py'
-      - 'src/gaia/developer_mode.py'
-      - 'src/gaia/filesystem/index.py'
-      - 'src/gaia/hub/__init__.py'
-      - 'src/gaia/hub/installer.py'
-      - 'src/gaia/media_service.py'
-      - 'src/gaia/print_mode.py'
-      - 'src/gaia/scratchpad/service.py'
-      - 'src/gaia/skills/drift.py'
-      - 'tests/fixtures/__init__.py'
-      - 'tests/fixtures/toy_mcp_server.py'
-      - 'tests/fixtures/wheel_builder.py'
-      - 'tests/integration/test_gaia_p_other_model_server.py'
-      - 'tests/integration/test_gaiacpp_memory_contract.py'
-      - 'tests/integration/harness_contract/**'
-      - 'tests/fixtures/gaia/mcp_stub/**'
-      # The suite reads the Agent UI's title prompt from here.
-      - 'src/gaia/ui/_chat_helpers.py'
-      # `gaia -p` hands gaiacpp its switches from here.
-      - 'src/gaia/harness_cli.py'
+    paths: *native-inputs
   merge_group:
   workflow_dispatch:
   # publish.yml builds the release's gaiacpp here and attaches it to the GitHub
@@ -315,28 +291,22 @@ jobs:
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           python cpp/tests/chaos/chaos_gaiacpp.py --binary "${bin}" --runs 100 --jobs 4
 
-      # The same bytes as an installed GAIA runs them: started by the real
-      # daemon, behind the Agent UI backend, `gaia -p` and the terminal UI's
-      # stdio wire, and through non-editable wheels. The discovery tests find the
-      # model server's address in ~/.gaia. Linux on a
-      # pull request; every platform once the commit is on main. A release
-      # build called from publish.yml skips it, so it never holds a release.
-      # The memory contract adds a few seconds: memory across chats, on gaiacpp.
-      - name: Harness contract suite
-        if: >-
-          !inputs.version &&
-          (matrix.lemonade_os == 'linux' || github.event_name != 'pull_request')
+      # Both entry points must drive this build before packaging. Release
+      # calls from publish.yml keep their existing smoke and chaos tests.
+      - &harness-contract
+        name: Harness contract suite
+        if: ${{ !inputs.version }}
         shell: bash
-        timeout-minutes: 12
+        timeout-minutes: 25
         env:
           GAIA_MEMORY_DISABLED: "1"
         run: |
           set -euo pipefail
           bin="$(find cpp/build -type f \( -name gaiacpp -o -name gaiacpp.exe \) | head -n1)"
           [ -n "${bin}" ] || { echo "::error::the build produced no gaiacpp binary"; exit 1; }
-          python -m pip install --quiet uv
+          python -m pip install --quiet uv pytest pytest-timeout pytest-asyncio
           # Exercise the same native build directly and via the source Python launcher.
-          uv pip install --system --quiet -e ".[ui]" pytest pytest-timeout
+          uv pip install --system --quiet -e ".[ui]" -e hub/agents/gaia/python
           GAIA_TEST_GAIACPP="${bin}" python -m pytest \
             tests/integration/test_harness_surface_contract.py \
             tests/integration/test_messaging_bridge_gaiacpp.py \
@@ -377,6 +347,28 @@ jobs:
           name: cpp-agents-${{ matrix.platform }}
           path: dist/
           if-no-files-found: error
+
+  # Drafts skip the static packaging matrix. Build just the agent here
+  # so changes spanning Python and C++ still exercise the same contracts.
+  draft-contract:
+    name: Native harness (draft)
+    if: >-
+      github.event_name == 'pull_request' && github.event.pull_request.draft &&
+      !contains(github.event.pull_request.labels.*.name, 'ready_for_ci')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Build gaiacpp
+        run: |
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DGAIA_BUILD_INTEGRATION_TESTS=OFF
+          cmake --build cpp/build --target gaiacpp --parallel 3
+      - *harness-contract
 
   # The shipped Linux archive on the oldest distros the .deb/.rpm reach. The
   # glibc gate reads symbol versions; this proves the binary actually starts.

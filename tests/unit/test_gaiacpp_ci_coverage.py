@@ -9,7 +9,7 @@ running one of the suites that would have caught it, lets it fail quietly, or
 goes back to a stand-in for the binary:
 
 - the chaos test on the built binary (a misbehaving model server)
-- the harness contract suite: both agents behind the real daemon, finding
+- the harness contract suite: both launchers behind the real daemon, finding
   GAIA's own model server (tests/integration/test_harness_surface_contract.py)
 - the terminal UI's tests on the real gaiacpp, never the mock agent
 - first-run setup with gaiacpp chosen (the Playwright setup journey)
@@ -174,19 +174,63 @@ def test_the_contract_suite_runs_on_the_gaiacpp_each_platform_built():
     assert FIND_BUILT_GAIACPP in step["run"]
     assert 'GAIA_TEST_GAIACPP="${bin}"' in step["run"]
     assert "GAIA_TEST_HARNESSES" not in step["run"] + str(step.get("env", {}))
-    # Linux on a pull request; all three once the commit is on main.
-    condition = " ".join(step["if"].split())
-    assert "matrix.lemonade_os == 'linux'" in condition
-    assert "github.event_name != 'pull_request'" in condition
+    # Release calls supply a version. Every PR platform runs the suite.
+    assert step["if"] == "${{ !inputs.version }}"
+    assert '-e ".[ui]" -e hub/agents/gaia/python' in step["run"]
     _loud(job, step)
+
+    draft = _job("build_agents.yml", "draft-contract")
+    assert "github.event.pull_request.draft" in draft["if"]
+    assert (
+        "!contains(github.event.pull_request.labels.*.name, 'ready_for_ci')"
+        in draft["if"]
+    )
+    assert draft["runs-on"].startswith("ubuntu-")
+    draft_index = _running(draft, CONTRACT_SUITE)
+    assert _running(draft, "cmake --build cpp/build --target gaiacpp") < draft_index
+    assert draft["steps"][draft_index] == step
+    _loud(draft, step)
+
+
+def test_native_contract_inputs_trigger_the_suite_and_run_all_six_modules():
+    job = _job("build_agents.yml", "build")
+    step = job["steps"][_running(job, CONTRACT_SUITE)]
+    suites = {
+        CONTRACT_SUITE,
+        WHEEL_JOURNEY,
+        "tests/integration/test_gaiacpp_client.py",
+        "tests/integration/test_messaging_bridge_gaiacpp.py",
+        "tests/integration/test_gaia_p_other_model_server.py",
+        "tests/integration/test_gaiacpp_memory_contract.py",
+    }
+    assert suites <= set(step["run"].split())
     for event in ("push", "pull_request"):
-        paths = _triggers("build_agents.yml")[event]["paths"]
-        assert CONTRACT_SUITE in paths and "cpp/**" in paths
+        paths = set(_triggers("build_agents.yml")[event]["paths"])
+        assert suites <= paths
         assert {
-            WHEEL_JOURNEY,
+            "cpp/**",
             "setup.py",
+            "src/gaia/gaiacpp_client/**",
+            "src/gaia/daemon/**",
+            "src/gaia/ui/sidecar/**",
             "hub/agents/gaia/python/pyproject.toml",
-        } <= set(paths)
+            "hub/agents/gaia/python/gaiapy/**",
+            "hub/skills/**",
+            "docs/cpp/gaia-agent.mdx",
+            "src/gaia/engineering/**",
+            "src/gaia/workspace_command.py",
+            "src/gaia/eval/retrieval/**",
+            "src/gaia/agents/tools/rag_tools.py",
+        } <= paths
+        services = (REPO_ROOT / "src/gaia").glob("*_service.py")
+        assert {p.relative_to(REPO_ROOT).as_posix() for p in services} <= paths
+
+
+def test_native_unit_lane_fails_if_ctest_discovers_nothing():
+    job = _job("build_cpp.yml", "build-and-test")
+    step = job["steps"][_running(job, "ctest --test-dir cpp/build ")]
+    assert "--no-tests=error" in step["run"]
+    _loud(job, step)
 
 
 def test_a_change_on_the_python_side_of_the_seam_runs_the_contract_suite():

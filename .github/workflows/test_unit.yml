@@ -64,6 +64,7 @@ on:
       - 'cpp/agents/gaiacpp/**'
       - 'cpp/examples/**'
       - 'cpp/README.md'
+      - 'docs/cpp/gaia-agent.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.
@@ -175,6 +176,7 @@ on:
       - 'cpp/agents/gaiacpp/**'
       - 'cpp/examples/**'
       - 'cpp/README.md'
+      - 'docs/cpp/gaia-agent.mdx'
       - 'docs/cpp/gaiacpp-reference.mdx'
       - 'docs/cpp/integration.mdx'
       # Hub agent code, skills and component manifests that tests/unit imports or reads.

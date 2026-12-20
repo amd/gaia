@@ -182,7 +182,7 @@ jobs:
         run: cmake --build cpp/build --config Release --parallel 4
 
       - name: Test
-        run: ctest --test-dir cpp/build -C Release --output-on-failure
+        run: ctest --test-dir cpp/build -C Release --output-on-failure --no-tests=error
 
       # The real binary against a model server that misbehaves on purpose
       # (errors, dropped connections, garbage bodies, malformed tool calls): it
