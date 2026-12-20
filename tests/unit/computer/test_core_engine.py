@@ -454,6 +454,47 @@ def test_stop_during_initial_read_prevents_dispatch(monkeypatch):
     assert not computer.journal.entries()
 
 
+@pytest.mark.parametrize("met", [False, True])
+def test_batch_wait_gates_the_next_change(met):
+    computer, pc = make()
+    result = computer.batch(
+        [
+            {
+                "do": "wait",
+                "address": "setting:dark_mode",
+                "property": "value",
+                "equals": "off" if met else "on",
+                "timeout_seconds": 0,
+            },
+            {"do": "set", "address": "setting:volume", "property": "value", "value": 35},
+        ]
+    )
+    assert result["results"][0]["met"] is met
+    assert pc.state["settings"]["volume"] == (35 if met else 70)
+    if met:
+        assert result["completed"] == 2
+    else:
+        assert result["completed"] == 0 and result["stopped_at"] == 1
+        assert "timed out" in result["results"][0]["error"]
+
+
+def test_batch_partial_restore_keeps_evidence_and_stops(monkeypatch):
+    computer, pc = make()
+    partial = {"confirmed": False, "restored": ["layout"], "not_restored": ["volume"]}
+    monkeypatch.setattr(computer, "restore", lambda *a, **kw: partial)
+    result = computer.batch(
+        [
+            {"do": "save", "scope": "all"},
+            {"do": "restore", "handle": "$1.handle"},
+            {"do": "set", "address": "setting:volume", "property": "value", "value": 35},
+        ]
+    )
+    assert pc.state["settings"]["volume"] == 70
+    assert result["completed"] == 1 and result["stopped_at"] == 2
+    assert result["results"][1]["not_restored"] == ["volume"]
+    assert result["results"][1]["confirmed"] is False
+
+
 def test_batch_does_not_claim_an_unconfirmed_write_never_ran(monkeypatch):
     computer, pc = make(verify=0)
     write = pc.set

@@ -1009,7 +1009,17 @@ class Computer:
             except Cancelled:
                 raise
             except ComputerError as e:
-                results.append({"step": number, "do": verb, "error": str(e)})
+                out = {"error": str(e)}
+            # Standalone waits and restores report a negative result as data.
+            # A later step may depend on that condition, so keep the evidence
+            # but stop before executing the next operation.
+            if "error" not in out:
+                if verb == "wait" and out.get("met") is not True:
+                    out = {**out, "error": "The wait timed out before the condition was met."}
+                elif verb == "restore" and out.get("confirmed") is not True:
+                    out = {**out, "error": "The restore was not fully confirmed."}
+            results.append({"step": number, "do": verb, **out})
+            if "error" in out:
                 return {
                     "completed": number - 1,
                     "of": len(steps),
@@ -1023,7 +1033,6 @@ class Computer:
                     ),
                 }
             outputs.append(out)
-            results.append({"step": number, "do": verb, **out})
         return {"completed": len(steps), "of": len(steps), "results": results}
 
     # -- save and restore ----------------------------------------------------
