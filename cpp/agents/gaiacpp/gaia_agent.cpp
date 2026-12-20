@@ -2967,7 +2967,7 @@ bool desktopLookupRequest(const std::string& request) {
     // content creation and file operations in the general workflow.
     static const std::regex paintTool(
         R"(^(?:please +)?(?:(?:open|launch|start) +(?:microsoft +)?paint(?:,? +(?:and |then )?)|in +(?:microsoft +)?paint,? +)?(?:select|choose|click|pick) +.{1,80}\b(?:shape|tool|brush|pencil|eraser|with the mouse|using the mouse)\b)");
-    static const std::regex paintApp(R"(\b(?:in|on|open|launch|start) +(?:microsoft +)?paint\b)");
+    static const std::regex paintApp(R"(\b(?:in|on|open|launch|start|(?:left|right|middle|center|centre|corner|side) +of) +(?:microsoft +)?paint\b)");
     static const std::regex paintShape(
         R"(^(?:please +)?(?:in +(?:microsoft +)?paint,? +)?(?:draw|drag|make) +.{0,48}\b(?:rectangle|oval)\b)");
     const bool drawingTool = std::regex_search(text, paintApp) &&
