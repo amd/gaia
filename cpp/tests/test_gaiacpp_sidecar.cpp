@@ -6976,6 +6976,11 @@ TEST_F(GaiacppSidecar, DesktopLookupNarrowsNamedAppMouseClicksOnly) {
              {"Press the pause button in Video Editor.", true},
              {"Click play in Cutroom and save a file.", false},
              {"Play a song on the web.", false},
+             {"Open Paint and select the Rectangle shape with the mouse. Check that it is selected.", true},
+             {"In Paint, choose the Oval shape and check it.", true},
+             {"Click the Pencil tool in Microsoft Paint.", true},
+             {"Select the Rectangle shape in Paint and save a file.", false},
+             {"Choose a brush for painting a wall.", false},
              {"Click Home with the mouse.", false},
              {"Click Home in Slack with the mouse and save a file.", false},
              {"Click Home in Slack with the mouse and compare the website.", false}}) {

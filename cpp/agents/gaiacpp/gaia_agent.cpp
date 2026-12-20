@@ -2958,7 +2958,13 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex transport(
         R"(^(?:please +)?(?:hit|click|press) +(?:the +)?(?:play|pause|stop|rewind|fast forward|next track|previous track) +(?:(?:button|icon) +)?(?:in|on) +[a-z0-9][a-z0-9 .+-]*[a-z0-9](?:[.!?,]|$))");
     const bool media = std::regex_search(text, transport);
-    return (image || section || pointer || media || (inspect && std::regex_search(text, appContext)) ||
+    // Choosing an existing drawing tool uses desktop controls. Keep
+    // content creation and file operations in the general workflow.
+    static const std::regex paintTool(
+        R"(^(?:please +)?(?:(?:open|launch|start) +(?:microsoft +)?paint(?:,? +(?:and |then )?)|in +(?:microsoft +)?paint,? +)?(?:select|choose|click|pick) +.{1,80}\b(?:shape|tool|brush|pencil|eraser|with the mouse|using the mouse)\b)");
+    static const std::regex paintApp(R"(\b(?:in|on|open|launch|start) +(?:microsoft +)?paint\b)");
+    const bool drawingTool = std::regex_search(text, paintApp) && std::regex_search(text, paintTool);
+    return (image || section || pointer || media || drawingTool || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
