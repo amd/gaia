@@ -96,6 +96,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Set to `1` to write per-step JSONL diagnostics for `browser_browse` runs under `<gaiaHome>/logs/browser-trace.jsonl`",
     ),
+    "GAIA_AGENT_SURFACE": EnvVar(
+        "`tui`",
+        "The front-end `--stdio` serves, so answers about the GAIA app fit it: `agent_ui`, "
+        "`cli`, `messaging` or `tui`. The Slack and Discord bridges set `messaging`",
+    ),
     "GAIA_ALLOWED_PATHS": EnvVar(
         "-",
         "Narrows every folder the tools may use to these absolute paths (`;`-separated "
@@ -199,6 +204,11 @@ ENV_VARS: dict[str, EnvVar] = {
         "-",
         "Set by the GAIA daemon: its process id. The sidecar shuts down when that process ends",
     ),
+    "GAIA_HISTORY_FILE": EnvVar(
+        "unset",
+        "The SQLite file a `--stdio` session keeps its conversation in, when "
+        "`--history-file` is not passed",
+    ),
     "GAIA_HUB_URL": EnvVar(
         "`https://hub.amd-gaia.ai`", "Skill hub for `skills install`"
     ),
@@ -252,6 +262,11 @@ ENV_VARS: dict[str, EnvVar] = {
     "GAIA_RESEND_REASONING": EnvVar(
         "`1` under `-p`",
         "`0` stops a `-p` run sending a reply's reasoning back within the turn",
+    ),
+    "GAIA_SESSION_KIND": EnvVar(
+        "unset",
+        "Keeps a listing beside the history file so a host can show and reopen the "
+        "`--stdio` session, when `--session-kind` is not passed",
     ),
     "GAIA_SHELL_STATE": EnvVar(
         "-",

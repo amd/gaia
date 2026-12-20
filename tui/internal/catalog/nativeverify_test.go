@@ -151,7 +151,7 @@ func TestDownloadedGaiacppIsCheckedAgainstItsRecord(t *testing.T) {
 				if !errors.As(err, &integrity) {
 					t.Fatalf("got %v, want an integrity refusal", err)
 				}
-				for _, want := range []string{tc.refused, binary, record, "Settings › Agent)", "Full-featured", "/agent gaiapy"} {
+				for _, want := range []string{tc.refused, binary, record, "download gaiacpp again"} {
 					if !strings.Contains(err.Error(), want) {
 						t.Errorf("the refusal does not say %q:\n%v", want, err)
 					}

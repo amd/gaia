@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""`gaia -p` and `gaia --cli` run gaiacpp; `--harness gaiapy` runs the Python agent.
+"""`gaia -p` and `gaia --cli` run gaiacpp; `--harness gaiapy` keeps gated tools off by default.
 
 The binary is found by the same resolver the apps use, from a scratch
 GAIA_HOME and GAIA_GAIACPP_PATH; only the process start is stubbed, and the
@@ -270,7 +270,7 @@ def test_a_flag_gaiacpp_cannot_honor_is_a_usage_error(
     assert _main(monkeypatch, ["-p", "hi", *flags]) == 2
     err = capsys.readouterr().err
     assert named in err
-    assert "gaia -p --harness gaiapy" in err
+    assert "gaia -p --harness gaiapy" not in err
     assert started == []
     python_run.assert_not_called()
 
@@ -445,14 +445,14 @@ def test_a_prompt_file_with_a_prompt_is_a_usage_error(
 @pytest.mark.parametrize(
     "flag", _GAIACPP_ONLY + _GAIACPP_RUN_SWITCHES, ids=lambda flag: flag[0]
 )
-def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_python_agent(
+def test_a_flag_only_gaiacpp_has_is_a_usage_error_on_the_legacy_interface(
     monkeypatch, gaiacpp, started, python_run, capsys, flag
 ):
     prompt = [] if flag[0] == "--prompt-file" else ["hi"]
     assert _main(monkeypatch, ["-p", *prompt, "--harness", "gaiapy", *flag]) == 2
     err = capsys.readouterr().err
     assert flag[0] in err
-    assert "the Python agent" in err and "`gaia -p` without --harness" in err
+    assert "legacy gaiapy" in err and "`gaia -p` without --harness" in err
     assert started == []
     python_run.assert_not_called()
 
@@ -480,7 +480,7 @@ def test_a_saved_hybrid_model_is_refused_like_model_hybrid(
     assert _main(monkeypatch, ["-p", "hi"]) == 2
     err = capsys.readouterr().err
     assert f"({setting}) is hybrid" in err
-    assert "gaiapy -p" in err
+    assert "Pass --model" in err
     assert started == []
     python_run.assert_not_called()
 
@@ -498,7 +498,7 @@ def test_missing_gaiacpp_names_the_fix_and_never_runs_python(
     err = capsys.readouterr().err
     assert "gaiacpp" in err and "isn't installed" in err
     assert "gaia agent-program download" in err
-    assert "gaia -p --harness gaiapy" in err
+    assert "gaia -p --harness gaiapy" not in err
     assert str(home / "bin") in err
     assert started == []
     python_run.assert_not_called()
@@ -523,7 +523,7 @@ def test_a_pc_gaiacpp_is_not_built_for_says_so(
     assert _main(monkeypatch, ["-p", "hi"]) == 1
     err = capsys.readouterr().err
     assert "isn't built for this kind of PC" in err
-    assert "gaia -p --harness gaiapy" in err
+    assert "gaia -p --harness gaiapy" not in err
     assert started == []
     python_run.assert_not_called()
 
@@ -562,16 +562,95 @@ def test_a_gaiacpp_that_cannot_start_says_why(monkeypatch, gaiacpp, capsys):
     assert f"could not start {gaiacpp}" in err and "Access is denied" in err
 
 
-def test_harness_gaiapy_runs_the_python_agent_as_before(
+def test_harness_gaiapy_denies_gated_by_default(
     monkeypatch, gaiacpp, started, python_run
 ):
+    assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy"]) == 0
+    assert started == [[str(gaiacpp), "-p", "--deny-gated", "--", "hi"]]
+    python_run.assert_not_called()
+
+
+def test_legacy_skip_permissions_keeps_folder_scope(monkeypatch, gaiacpp, started):
+    monkeypatch.delenv("GAIA_ALLOWED_PATHS", raising=False)
     assert (
-        _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy", "--attempts", "2"]) == 0
+        _main(
+            monkeypatch,
+            ["-p", "hi", "--harness", "gaiapy", "--dangerously-skip-permissions"],
+        )
+        == 0
     )
-    python_run.assert_called_once()
-    assert python_run.call_args.args == ("hi",)
-    assert python_run.call_args.kwargs["attempts"] == 2
-    assert started == []
+    assert started == [
+        [
+            str(gaiacpp),
+            "-p",
+            "--dangerously-skip-permissions",
+            "--allow-dir",
+            ".",
+            "--",
+            "hi",
+        ]
+    ]
+
+
+def test_chat_preserves_query_and_folders(monkeypatch, gaiacpp, started):
+    assert (
+        _main(
+            monkeypatch,
+            [
+                "chat",
+                "--model",
+                "m",
+                "--allowed-paths",
+                "a",
+                "b",
+                "--no-lemonade-check",
+                "--query=--option",
+            ],
+        )
+        == 0
+    )
+    assert started == [
+        [
+            str(gaiacpp),
+            "--model",
+            "m",
+            "--allow-dir",
+            "a",
+            "--allow-dir",
+            "b",
+            "-p",
+            "--deny-gated",
+            "--",
+            "--option",
+        ]
+    ]
+
+
+@pytest.mark.parametrize("agent", ["chat", "chat-lite", "doc", "file", "gaia-lite"])
+def test_retired_alias_runs_native_chat(monkeypatch, gaiacpp, started, agent):
+    assert (
+        _main(
+            monkeypatch,
+            [
+                "chat",
+                "--agent",
+                agent,
+                "--model",
+                "m",
+                "--no-lemonade-check",
+                "--resume",
+                "a",
+            ],
+        )
+        == 0
+    )
+    assert started == [[str(gaiacpp), "--model", "m", "--resume", "a"]]
+
+
+def test_chat_rejects_unsupported_options(monkeypatch, gaiacpp, started, capsys):
+    assert _main(monkeypatch, ["chat", "--stats"]) == 2
+    assert "--stats" in capsys.readouterr().err
+    assert not started
 
 
 def test_harness_gaiacode_is_refused_and_nothing_else_runs(
@@ -600,30 +679,20 @@ def test_harness_without_p_or_cli_is_a_usage_error(monkeypatch, capsys):
 
 
 def test_cli_starts_gaiacpp_interactive(monkeypatch, gaiacpp, started):
-    launch = MagicMock()
-    monkeypatch.setattr(cli, "_launch_interactive_cli", launch)
     assert _main(monkeypatch, ["--cli", "--base-url", "http://127.0.0.1:1/api/v1"]) == 0
     assert started == [[str(gaiacpp), "--base-url", "http://127.0.0.1:1/api/v1"]]
-    launch.assert_not_called()
 
 
 def test_cli_without_gaiacpp_fails_and_never_runs_python(
     monkeypatch, home, started, capsys
 ):
-    launch = MagicMock()
-    monkeypatch.setattr(cli, "_launch_interactive_cli", launch)
     assert _main(monkeypatch, ["--cli"]) == 1
     assert "gaia agent-program download" in capsys.readouterr().err
-    launch.assert_not_called()
 
 
-def test_cli_harness_gaiapy_keeps_the_python_chat(monkeypatch, gaiacpp, started):
-    launch = MagicMock()
-    monkeypatch.setattr(cli, "_launch_interactive_cli", launch)
-    monkeypatch.setattr(sys, "argv", ["gaia", "--cli", "--harness", "gaiapy"])
-    cli.main()
-    launch.assert_called_once()
-    assert started == []
+def test_cli_harness_gaiapy_runs_native(monkeypatch, gaiacpp, started):
+    assert _main(monkeypatch, ["--cli", "--harness", "gaiapy"]) == 0
+    assert started == [[str(gaiacpp)]]
 
 
 def test_resolution_is_by_path_never_a_bare_name(gaiacpp):
@@ -723,13 +792,13 @@ def test_a_value_for_a_switch_that_takes_none_is_a_usage_error(
 
 
 @pytest.mark.parametrize("flag", _PASSED_ON, ids=lambda flag: flag[0])
-def test_a_passed_on_switch_is_a_usage_error_on_the_python_agent(
+def test_a_passed_on_switch_is_a_usage_error_on_the_legacy_interface(
     monkeypatch, gaiacpp, started, python_run, capsys, flag
 ):
     assert _main(monkeypatch, ["-p", "hi", "--harness", "gaiapy", *flag]) == 2
     err = capsys.readouterr().err
     assert flag[0] in err
-    assert "the Python agent" in err and "`gaia -p` without --harness" in err
+    assert "legacy gaiapy" in err and "`gaia -p` without --harness" in err
     assert started == []
     python_run.assert_not_called()
 

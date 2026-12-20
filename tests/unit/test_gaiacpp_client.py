@@ -1,0 +1,345 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The gaiacpp client against a stand-in gaiacpp that misbehaves on request.
+
+The real binary: tests/integration/test_gaiacpp_client.py.
+"""
+
+import importlib.util
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from gaia.gaiacpp_client import (
+    GaiacppError,
+    GaiacppExitedError,
+    GaiacppNotFoundError,
+    GaiacppProtocolError,
+    GaiacppTimeoutError,
+    Session,
+    find_gaiacpp,
+    run,
+    session,
+)
+
+_FAKE = Path(__file__).resolve().parents[1] / "fixtures" / "fake_gaiacpp.py"
+
+
+def _fake_module():
+    spec = importlib.util.spec_from_file_location("fake_gaiacpp", _FAKE)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture
+def fake(tmp_path):
+    return _fake_module().launcher(tmp_path)
+
+
+def _session(fake, mode="", **kwargs):
+    return Session(binary=fake, env={"FAKE_GAIACPP_MODE": mode}, **kwargs)
+
+
+# -- finding the binary -------------------------------------------------------
+
+
+def test_a_named_binary_that_is_missing_is_an_error(tmp_path):
+    with pytest.raises(GaiacppNotFoundError, match="is not a file"):
+        find_gaiacpp(tmp_path / "nope")
+
+
+def test_no_installed_gaiacpp_says_where_it_looked_and_how_to_get_one(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_GAIACPP_PATH", raising=False)
+    with pytest.raises(GaiacppNotFoundError) as e:
+        find_gaiacpp()
+    message = str(e.value)
+    assert str(tmp_path) in message
+    assert "GAIA_GAIACPP_PATH" in message
+    assert "https://amd-gaia.ai" in message
+
+
+def test_the_env_path_is_used(fake, tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.setenv("GAIA_GAIACPP_PATH", str(fake))
+    assert find_gaiacpp() == fake
+
+
+# -- one-shot -----------------------------------------------------------------
+
+
+def test_run_sends_the_prompt_last_after_a_double_dash(fake, tmp_path):
+    result = run(
+        "-not a flag",
+        model="some-model",
+        base_url="http://127.0.0.1:9/api/v1",
+        cwd=tmp_path,
+        args=["--no-web"],
+        binary=fake,
+    )
+    assert result.ok and result.status == "success" and result.exit_code == 0
+    argv = json.loads(result.answer[len("argv=") :])
+    assert argv[:4] == ["-p", "--output-format", "json", "--deny-gated"]
+    assert argv[-2:] == ["--", "-not a flag"]
+    assert argv[4:-2] == [
+        "--model",
+        "some-model",
+        "--base-url",
+        "http://127.0.0.1:9/api/v1",
+        "--cwd",
+        str(tmp_path),
+        "--no-web",
+    ]
+
+
+def test_run_reports_a_failed_run_without_raising(fake):
+    result = run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": "failed"})
+    assert not result.ok
+    assert result.status == "error" and result.exit_code == 1
+    assert result.error_kind == "model_unreachable"
+    assert result.answer == "The model server did not answer."
+
+
+def test_run_raises_on_a_rejected_command_line(fake):
+    with pytest.raises(GaiacppExitedError, match="unknown option --nope") as e:
+        run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": "usage"})
+    assert e.value.returncode == 2
+
+
+@pytest.mark.parametrize("mode", ["garbage", "two_lines"])
+def test_run_refuses_output_that_is_not_one_record(fake, mode):
+    with pytest.raises(GaiacppProtocolError):
+        run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": mode})
+
+
+def test_run_stops_a_run_that_outlives_its_timeout(fake):
+    started = time.monotonic()
+    with pytest.raises(GaiacppTimeoutError):
+        run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": "sleep"}, timeout=2)
+    assert time.monotonic() - started < 30
+
+
+def test_run_reports_a_crash_as_an_exit_not_a_protocol_error(fake):
+    with pytest.raises(GaiacppExitedError, match="exit code 139") as e:
+        run("hi", binary=fake, env={"FAKE_GAIACPP_MODE": "crash"})
+    assert e.value.returncode == 139
+    assert "Segmentation fault" in e.value.stderr
+
+
+@pytest.mark.parametrize("prompt", ["", "   ", None])
+def test_run_refuses_an_empty_prompt(fake, prompt):
+    with pytest.raises(ValueError):
+        run(prompt, binary=fake)
+
+
+# -- session ------------------------------------------------------------------
+
+
+def test_a_session_keeps_one_child_across_turns(fake):
+    with _session(fake) as agent:
+        assert agent.info["model_id"] == "fake-model"
+        first = agent.ask("one")
+        second = agent.ask("two")
+    assert (first.answer, second.answer) == ("echo: one", "echo: two")
+    assert first.ok and first.error is None and first.usage == {"steps": 1}
+    assert [e["type"] for e in first.events] == ["token", "final"]
+
+
+def test_stream_yields_events_and_ends_on_the_terminal_one(fake):
+    with _session(fake) as agent:
+        types = [e["type"] for e in agent.stream("hi")]
+    assert types == ["token", "final"]
+
+
+def test_an_error_event_ends_the_turn_as_not_ok(fake):
+    with _session(fake, "error_turn") as agent:
+        turn = agent.ask("hi")
+        assert not turn.ok and turn.answer == ""
+        assert turn.error == "The model server did not answer."
+        # The session is still usable after a failed turn.
+        assert not agent.ask("again").ok
+
+
+def test_an_approval_nobody_handles_is_denied(fake):
+    with _session(fake, "confirm") as agent:
+        assert agent.ask("write it").answer == "deny:c-1"
+
+
+@pytest.mark.parametrize("decision", ["allow", "always", "deny"])
+def test_the_handlers_decision_is_sent_with_the_confirm_id(fake, decision):
+    seen = []
+
+    def handler(event):
+        seen.append(event)
+        return decision
+
+    with _session(fake, "confirm", on_confirmation=handler) as agent:
+        assert agent.ask("write it").answer == f"{decision}:c-1"
+    assert seen[0]["summary"] == "Write hello.txt"
+
+
+def test_a_handler_that_returns_nonsense_denies_and_raises(fake):
+    with _session(fake, "confirm", on_confirmation=lambda e: "sure") as agent:
+        with pytest.raises(ValueError, match="approval was denied"):
+            agent.ask("write it")
+
+
+def test_a_turn_past_its_timeout_is_cancelled_and_the_session_survives(fake):
+    with _session(fake, "hang") as agent:
+        with pytest.raises(GaiacppTimeoutError, match="was cancelled"):
+            agent.ask("hi", timeout=1)
+        with pytest.raises(GaiacppTimeoutError):
+            agent.ask("still here", timeout=1)
+
+
+def test_a_turn_that_ignores_cancel_gets_its_child_stopped(fake, monkeypatch):
+    monkeypatch.setattr(session, "CANCEL_GRACE_S", 1.0)
+    with _session(fake, "deaf") as agent:
+        with pytest.raises(GaiacppTimeoutError):
+            agent.ask("hi", timeout=1)
+        with pytest.raises(GaiacppExitedError, match="has ended"):
+            agent.ask("anyone?")
+
+
+def test_a_reader_that_stops_early_does_not_leak_events_into_the_next_turn(fake):
+    with _session(fake, "hang") as agent:
+        for event in agent.stream("first"):
+            assert event["type"] == "status"
+            break
+        events = []
+        for event in agent.stream("second"):
+            events.append(event)
+            agent.cancel()
+        assert [e["type"] for e in events] == ["status", "final"]
+
+
+def test_a_stream_nobody_reads_starts_no_turn(fake):
+    with _session(fake) as agent:
+        agent.stream("never read")
+        assert agent.ask("read").answer == "echo: read"
+
+
+def test_a_child_that_dies_mid_turn_raises_with_its_last_words(fake):
+    with _session(fake, "die") as agent:
+        with pytest.raises(GaiacppExitedError) as e:
+            agent.ask("hi")
+        assert e.value.returncode == 7
+        assert "the model fell over" in e.value.stderr
+        with pytest.raises(GaiacppExitedError):
+            agent.ask("again")
+
+
+def test_a_line_that_is_not_json_is_a_protocol_error(fake):
+    with _session(fake, "garbage") as agent:
+        with pytest.raises(GaiacppProtocolError, match="not JSON"):
+            agent.ask("hi")
+
+
+def test_a_start_up_error_event_is_raised(fake):
+    with pytest.raises(GaiacppExitedError, match="could not start: no model"):
+        _session(fake, "error_start").start()
+
+
+def test_a_child_that_dies_at_start_is_reported(fake):
+    with pytest.raises(GaiacppExitedError) as e:
+        _session(fake, "die_at_start").start()
+    assert "boom" in e.value.stderr
+
+
+def test_a_child_that_never_speaks_times_out_at_start(fake):
+    agent = _session(fake, "silent_start", start_timeout=1)
+    with pytest.raises(GaiacppTimeoutError):
+        agent.start()
+
+
+def test_using_a_session_before_start_or_starting_twice_is_an_error(fake):
+    agent = _session(fake)
+    with pytest.raises(GaiacppError, match="not started"):
+        agent.ask("hi")
+    agent.start()
+    try:
+        with pytest.raises(GaiacppError, match="already started"):
+            agent.start()
+    finally:
+        agent.close()
+    agent.close()
+
+
+def test_a_closed_session_cannot_be_started_or_used_again(fake):
+    agent = _session(fake)
+    agent.start()
+    agent.close()
+    with pytest.raises(GaiacppError, match="closed"):
+        agent.start()
+    # What another thread's Stop button would hit after shutdown.
+    with pytest.raises(GaiacppExitedError, match="closed"):
+        agent.cancel()
+    with pytest.raises(GaiacppExitedError, match="closed"):
+        agent.ask("hi")
+
+
+def test_a_handler_that_raises_leaves_the_session_usable(fake):
+    calls = []
+
+    def handler(event):
+        calls.append(event)
+        if len(calls) == 1:
+            raise RuntimeError("the UI went away")
+        return "allow"
+
+    with _session(fake, "confirm", on_confirmation=handler) as agent:
+        with pytest.raises(RuntimeError, match="the UI went away"):
+            agent.ask("write it")
+        # The unanswered approval was refused, not left to answer this turn.
+        assert agent.ask("write it again").answer == "allow:c-1"
+
+
+def test_close_from_another_thread_ends_a_turn_being_read(fake):
+    import threading
+
+    with _session(fake, "deaf") as agent:
+        reading = agent.stream("hi")
+        assert next(reading)["type"] == "status"
+        threading.Timer(0.5, agent.close).start()
+        with pytest.raises(GaiacppError):
+            for _ in reading:
+                pass
+
+
+def test_a_second_turn_while_one_is_being_read_is_refused(fake):
+    with _session(fake, "hang") as agent:
+        reading = agent.stream("first")
+        next(reading)
+        with pytest.raises(GaiacppError, match="already running"):
+            next(agent.stream("second"))
+        reading.close()
+
+
+def test_a_bad_decision_is_refused_before_it_is_sent(fake):
+    with _session(fake) as agent:
+        with pytest.raises(ValueError):
+            agent.decide("c-1", "bypass")
+
+
+def test_public_client_is_the_native_wrapper():
+    import gaiapy
+
+    assert gaiapy.run is run
+    assert gaiapy.Session is Session
+
+
+def test_start_requires_status(fake):
+    with pytest.raises(GaiacppProtocolError, match="status"):
+        _session(fake, "bad_start").start()
+
+
+def test_a_busy_queue_cannot_extend_the_deadline(fake):
+    agent = _session(fake)
+    agent._events.put(b'{"type":"status"}')
+    with pytest.raises(GaiacppTimeoutError):
+        agent._next_event(time.monotonic() - 1)

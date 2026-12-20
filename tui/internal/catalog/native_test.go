@@ -67,21 +67,16 @@ func samePath(t *testing.T, got, want string) bool {
 	return strings.EqualFold(g, w)
 }
 
-// An install that only has the Python agent must keep running it, launched
-// exactly as before: no --stdio, which that program does not declare.
-func TestWithoutGaiacppTheFlagshipStaysOnThePythonAgent(t *testing.T) {
-	isolateNative(t)
-	before := *NewCatalog().Get(FlagshipID)
-
-	c := NewCatalog()
-	if err := selectAgent(c, ""); err != nil {
-		t.Fatalf("a machine without gaiacpp refused to pick an agent: %v", err)
+func TestNoPythonFallback(t *testing.T) {
+	f := isolateNative(t)
+	path := writeProgram(t, f.path, PythonAgentBinary)
+	for _, name := range []string{"", PythonAgentBinary, PythonAgentChoice} {
+		if err := selectAgent(NewCatalog(), name); !errors.Is(err, ErrNoExecutable) || !strings.Contains(err.Error(), NativeAgentBinary) {
+			t.Errorf("%q: want missing gaiacpp, got %v", name, err)
+		}
 	}
-	if got := *c.Get(FlagshipID); !reflect.DeepEqual(got, before) {
-		t.Errorf("the Python entry changed with no gaiacpp installed:\n got %+v\nwant %+v", got, before)
-	}
-	if before.BinaryPath != PythonAgentBinary || len(before.BinaryArgs) != 0 || before.Native {
-		t.Errorf("the seed no longer launches %s bare: %+v", PythonAgentBinary, before)
+	if err := selectAgent(NewCatalog(), path); err == nil {
+		t.Fatal("accepted a legacy executable path")
 	}
 }
 
@@ -138,7 +133,7 @@ func TestABuildInTheWorkingTreeIsOnlyRunWhenAskedFor(t *testing.T) {
 			before := *NewCatalog().Get(FlagshipID)
 
 			auto := NewCatalog()
-			if err := selectAgent(auto, ""); err != nil {
+			if err := selectAgent(auto, ""); !errors.Is(err, ErrNoExecutable) {
 				t.Fatal(err)
 			}
 			if got := *auto.Get(FlagshipID); !reflect.DeepEqual(got, before) {
@@ -159,55 +154,18 @@ func TestABuildInTheWorkingTreeIsOnlyRunWhenAskedFor(t *testing.T) {
 	}
 }
 
-// Both installed and nothing chosen: the Python agent runs, as in the Agent UI
-// and the daemon, so an upgrade that brings gaiacpp never takes away
-// --use-claude or --resume. Only a choice runs gaiacpp.
-func TestWithNoChoiceThePythonAgentRunsBesideAnInstalledGaiacpp(t *testing.T) {
+func TestAliasesUseNativeStdio(t *testing.T) {
 	f := isolateNative(t)
 	native := writeProgram(t, f.path, NativeAgentBinary)
-	python := writeProgram(t, f.path, PythonAgentBinary)
-	before := *NewCatalog().Get(FlagshipID)
-
-	auto := NewCatalog()
-	if err := selectAgent(auto, ""); err != nil {
-		t.Fatalf("with both installed and nothing chosen the launch was refused: %v", err)
-	}
-	if got := *auto.Get(FlagshipID); !reflect.DeepEqual(got, before) {
-		t.Fatalf("an unchosen gaiacpp replaced the Python agent:\n got %+v\nwant %+v", got, before)
-	}
-
-	chosen := NewCatalog()
-	if err := selectAgent(chosen, NativeAgentBinary); err != nil {
-		t.Fatal(err)
-	}
-	if got := chosen.Get(FlagshipID); !got.Native || !samePath(t, got.BinaryPath, native) {
-		t.Errorf("gaiacpp was chosen but not run: %+v", got)
-	}
-
-	c := NewCatalog()
-	if err := selectAgent(c, PythonAgentBinary); err != nil {
-		t.Fatal(err)
-	}
-	got := c.Get(FlagshipID)
-	if got.Native || len(got.BinaryArgs) != 0 || !samePath(t, got.BinaryPath, python) {
-		t.Errorf("asking for %s did not run it bare: %+v", PythonAgentBinary, got)
-	}
-}
-
-// gaiapy is what the saved choice and /agent call the Python agent, so
-// --agent-program and GAIA_TUI_AGENT take that name too.
-func TestGaiapyNamesThePythonAgent(t *testing.T) {
-	f := isolateNative(t)
-	python := writeProgram(t, f.path, PythonAgentBinary)
-
-	for _, name := range []string{PythonAgentChoice, "GaiaPy"} {
+	writeProgram(t, f.path, PythonAgentBinary)
+	for _, name := range []string{"", PythonAgentBinary, PythonAgentChoice, "GaiaPy", NativeAgentBinary} {
 		c := NewCatalog()
 		if err := selectAgent(c, name); err != nil {
-			t.Fatalf("%s was refused as an agent program: %v", name, err)
+			t.Fatal(err)
 		}
 		got := c.Get(FlagshipID)
-		if got.Native || len(got.BinaryArgs) != 0 || !samePath(t, got.BinaryPath, python) {
-			t.Errorf("asking for %s did not run %s bare: %+v", name, PythonAgentBinary, got)
+		if !got.Native || !samePath(t, got.BinaryPath, native) || !reflect.DeepEqual(got.BinaryArgs, []string{NativeStdioFlag}) {
+			t.Errorf("%q: %+v", name, got)
 		}
 	}
 }
@@ -227,25 +185,7 @@ func TestGaiacppIsSpawnedDirectlyEvenWhenTheInstallRecordSaysDaemon(t *testing.T
 		t.Fatal(err)
 	}
 
-	without := NewCatalog()
-	without.DiscoverBinaries()
-	if err := selectAgent(without, ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := without.Get(FlagshipID); got.Transport != TransportDaemon || got.Native {
-		t.Fatalf("without gaiacpp the install record no longer decides: %+v", got)
-	}
-
 	writeProgram(t, f.beside, NativeAgentBinary)
-	unchosen := NewCatalog()
-	unchosen.DiscoverBinaries()
-	if err := selectAgent(unchosen, ""); err != nil {
-		t.Fatal(err)
-	}
-	if got := unchosen.Get(FlagshipID); got.Transport != TransportDaemon || got.Native {
-		t.Fatalf("an unchosen gaiacpp moved a daemon install off the Python agent: %+v", got)
-	}
-
 	c := NewCatalog()
 	c.DiscoverBinaries()
 	if err := selectAgent(c, NativeAgentBinary); err != nil {
@@ -257,50 +197,6 @@ func TestGaiacppIsSpawnedDirectlyEvenWhenTheInstallRecordSaysDaemon(t *testing.T
 
 }
 
-// On such an install the file named gaia-agent in the install directory is the
-// daemon's HTTP sidecar, so the bare name cannot mean "spawn that". It means the
-// Python agent as installed, and the user is told it answers through the
-// background service. A path is one particular program, and is spawned.
-func TestAskingForThePythonAgentOnADaemonInstallIsNeverSilent(t *testing.T) {
-	f := isolateNative(t)
-	dir := filepath.Join(f.home, ".gaia", "agents", FlagshipID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"id":"gaia","version":"0.1.1","artifact_kind":"binary"}`
-	if err := os.WriteFile(filepath.Join(dir, SentinelName), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sidecar := writeProgram(t, dir, PythonAgentBinary)
-
-	named := NewCatalog()
-	named.DiscoverBinaries()
-	notice, err := named.SelectFlagshipAgent(PythonAgentBinary)
-	if err != nil {
-		t.Fatalf("the installed Python agent was refused: %v", err)
-	}
-	if notice != DaemonPythonNotice || !strings.Contains(notice, "Full-featured") ||
-		!strings.Contains(notice, "background service") || !strings.Contains(notice, "full path") {
-		t.Errorf("the user was not told how their request was honoured: %q", notice)
-	}
-	got := named.Get(FlagshipID)
-	if got.Transport != TransportDaemon || got.Native {
-		t.Errorf("the bare name moved the flagship off the daemon, where %s would be spawned: %+v", sidecar, got)
-	}
-
-	stdio := writeProgram(t, t.TempDir(), PythonAgentBinary)
-	pathed := NewCatalog()
-	pathed.DiscoverBinaries()
-	if err := selectAgent(pathed, stdio); err != nil {
-		t.Fatal(err)
-	}
-	got = pathed.Get(FlagshipID)
-	if got.Transport != TransportSubprocess || got.Native || !samePath(t, got.BinaryPath, stdio) ||
-		len(got.BinaryArgs) != 0 || !got.CanonicalEvents {
-		t.Errorf("a path to a Python agent was not spawned as given: %+v", got)
-	}
-}
-
 // Windows users type the file name they see.
 func TestTheExeSpellingIsAcceptedOnWindows(t *testing.T) {
 	if runtime.GOOS != "windows" {
@@ -308,7 +204,7 @@ func TestTheExeSpellingIsAcceptedOnWindows(t *testing.T) {
 	}
 	f := isolateNative(t)
 	writeProgram(t, f.path, NativeAgentBinary)
-	python := writeProgram(t, f.path, PythonAgentBinary)
+	writeProgram(t, f.path, PythonAgentBinary)
 
 	for _, spelling := range []string{"gaiacpp.exe", "GaiaCpp.EXE"} {
 		c := NewCatalog()
@@ -318,8 +214,7 @@ func TestTheExeSpellingIsAcceptedOnWindows(t *testing.T) {
 	}
 	for _, spelling := range []string{"gaia-agent.exe", "GAIA-AGENT.Exe"} {
 		c := NewCatalog()
-		if err := selectAgent(c, spelling); err != nil || c.Get(FlagshipID).Native ||
-			!samePath(t, c.Get(FlagshipID).BinaryPath, python) {
+		if err := selectAgent(c, spelling); err != nil || !c.Get(FlagshipID).Native {
 			t.Errorf("%q was not taken as gaia-agent: %v", spelling, err)
 		}
 	}
@@ -352,24 +247,6 @@ func TestANamedAgentThatIsMissingFailsNamingWhereItLooked(t *testing.T) {
 		}
 	})
 
-	t.Run(PythonAgentBinary, func(t *testing.T) {
-		f := isolateNative(t)
-		writeProgram(t, f.path, NativeAgentBinary)
-		c := NewCatalog()
-
-		err := selectAgent(c, PythonAgentBinary)
-		if !errors.Is(err, ErrNoExecutable) {
-			t.Fatalf("a missing %s did not fail: %v", PythonAgentBinary, err)
-		}
-		for _, want := range []string{PythonAgentBinary, "PATH", filepath.Join(f.home, ".gaia", "agents", FlagshipID)} {
-			if !strings.Contains(err.Error(), want) {
-				t.Errorf("the error does not name %q:\n%s", want, err)
-			}
-		}
-		if c.Get(FlagshipID).Native {
-			t.Error("gaiacpp was run in place of the Python agent that was asked for")
-		}
-	})
 }
 
 func TestAPathNamesTheAgentProgramDirectly(t *testing.T) {
@@ -386,15 +263,6 @@ func TestAPathNamesTheAgentProgramDirectly(t *testing.T) {
 		t.Errorf("a path to a release build of gaiacpp was not run as the native agent: %+v", got)
 	}
 
-	python := writeProgram(t, elsewhere, PythonAgentBinary)
-	c = NewCatalog()
-	if err := selectAgent(c, python); err != nil {
-		t.Fatal(err)
-	}
-	if got := c.Get(FlagshipID); got.Native || len(got.BinaryArgs) != 0 || !samePath(t, got.BinaryPath, python) {
-		t.Errorf("a path to %s was not run as the Python agent: %+v", PythonAgentBinary, got)
-	}
-
 	missing := filepath.Join(f.cwd, "nowhere", NativeAgentBinary)
 	if err := selectAgent(NewCatalog(), missing); err == nil || !strings.Contains(err.Error(), missing) {
 		t.Errorf("a path with nothing at it was accepted, or not named: %v", err)
@@ -402,7 +270,7 @@ func TestAPathNamesTheAgentProgramDirectly(t *testing.T) {
 
 	other := writeProgram(t, elsewhere, "some-other-agent")
 	if err := selectAgent(NewCatalog(), other); err == nil ||
-		!strings.Contains(err.Error(), NativeAgentBinary) || !strings.Contains(err.Error(), PythonAgentBinary) {
+		!strings.Contains(err.Error(), NativeAgentBinary) {
 		t.Errorf("a program of unknown protocol was accepted, or the error names no valid choice: %v", err)
 	}
 }
@@ -413,7 +281,7 @@ func TestAnUnknownAgentNameIsRefusedWithTheValidOnes(t *testing.T) {
 	if err == nil {
 		t.Fatal("an unknown agent name was accepted")
 	}
-	for _, want := range []string{`"python"`, NativeAgentBinary, PythonAgentBinary} {
+	for _, want := range []string{`"python"`, NativeAgentBinary} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the error does not mention %s:\n%s", want, err)
 		}
@@ -455,71 +323,5 @@ func TestSetMockBinaryReplacesTheNativeAgentToo(t *testing.T) {
 	got := c.Get(FlagshipID)
 	if got.Native || got.CanonicalEvents || len(got.BinaryArgs) != 0 || got.BinaryPath != "/tmp/mock-agent" {
 		t.Errorf("--mock left the native agent's settings behind: %+v", got)
-	}
-}
-
-// gaiapy on a daemon install gets the same notice as gaia-agent, and the
-// notice never names a program the user did not type.
-func TestGaiapyOnADaemonInstallStaysBehindTheDaemon(t *testing.T) {
-	f := isolateNative(t)
-	dir := filepath.Join(f.home, ".gaia", "agents", FlagshipID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	record := `{"id":"gaia","version":"0.1.1","artifact_kind":"binary"}`
-	if err := os.WriteFile(filepath.Join(dir, SentinelName), []byte(record), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	writeProgram(t, dir, PythonAgentBinary)
-
-	c := NewCatalog()
-	c.DiscoverBinaries()
-	notice, err := c.SelectFlagshipAgent(PythonAgentChoice)
-	if err != nil {
-		t.Fatalf("gaiapy was refused on a daemon install: %v", err)
-	}
-	if notice != DaemonPythonNotice || strings.Contains(notice, PythonAgentBinary+" was asked for") {
-		t.Errorf("gaiapy got the wrong notice: %q", notice)
-	}
-	if got := c.Get(FlagshipID); got.Transport != TransportDaemon || got.Native {
-		t.Errorf("gaiapy moved the flagship off the daemon: %+v", got)
-	}
-}
-
-// An unknown name lists every name the terminal UI does take, gaiapy included.
-func TestAnUnknownAgentProgramListsGaiapy(t *testing.T) {
-	isolateNative(t)
-	err := selectAgent(NewCatalog(), "gaiarust")
-	if err == nil {
-		t.Fatal("an unknown agent program was accepted")
-	}
-	for _, name := range []string{NativeAgentBinary, PythonAgentChoice, PythonAgentBinary} {
-		if !strings.Contains(err.Error(), name) {
-			t.Errorf("the error does not name %s: %v", name, err)
-		}
-	}
-}
-
-// A missing Python agent asked for as gaiapy is reported under the name the
-// user typed, with the program the search looked for beside it.
-func TestAMissingGaiapyIsReportedUnderTheNameTyped(t *testing.T) {
-	isolateNative(t)
-	for _, name := range []string{PythonAgentChoice, "GAIAPY"} {
-		err := selectAgent(NewCatalog(), name)
-		var missing *MissingProgramError
-		if !errors.As(err, &missing) {
-			t.Fatalf("%s with no Python agent installed: got %v, want a missing-program error", name, err)
-		}
-		msg := err.Error()
-		if !strings.Contains(msg, PythonAgentChoice+" (the "+PythonAgentBinary+" program) was asked for") {
-			t.Errorf("%s: the error does not name gaiapy and the program searched for: %v", name, err)
-		}
-		if strings.Contains(msg, ": "+PythonAgentBinary+" was asked for") {
-			t.Errorf("%s: the error claims gaia-agent was asked for: %v", name, err)
-		}
-	}
-	err := selectAgent(NewCatalog(), PythonAgentBinary)
-	if err == nil || !strings.Contains(err.Error(), ": "+PythonAgentBinary+" was asked for") {
-		t.Errorf("gaia-agent is no longer reported under its own name: %v", err)
 	}
 }

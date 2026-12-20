@@ -34,6 +34,7 @@ function setPlace(remote: boolean) {
 }
 
 beforeEach(() => {
+    useActiveAgentStore.setState({ current: null });
     vi.clearAllMocks();
     mocked = stubPanelApi();
     resetPanelState();

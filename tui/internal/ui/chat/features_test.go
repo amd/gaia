@@ -75,7 +75,7 @@ func TestFeaturesListsTheModeAndEveryPart(t *testing.T) {
 		"Features: Light (customized). Recommended: Full for this PC (64 GB of memory)\n",
 		"Remember things across chats", "Search documents by meaning", "Look things up on the web",
 		"Create pictures, music and speech", "Helper agents", "Full-size model server (full_model_server)",
-		"0.8 GB embedder", "Not used by the Full-featured agent", "changed from Light",
+		"0.8 GB embedder", "Not used by the gaiapy agent", "changed from Light",
 		"Image reading (image_reading)",
 		"Add documents to your library and search them by meaning. Off: no document library, and the 0.8 GB search model is never loaded.",
 		// What off does, with the window Python loads at; never a window on promises.

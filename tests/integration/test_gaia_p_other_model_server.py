@@ -42,6 +42,7 @@ class _Gateway(ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.requests = []
+        self.require_key = True
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -72,7 +73,7 @@ class _Handler(BaseHTTPRequestHandler):
             ("POST", "/v1/chat/completions"),
         }:
             return self._reply(404, {"error": "not found"})
-        if self.headers.get("X-Api-Key") != KEY:
+        if self.server.require_key and self.headers.get("X-Api-Key") != KEY:
             return self._reply(401, {"error": "missing or wrong X-Api-Key"})
         if method == "GET":
             return self._reply(200, {"data": [{"id": "mock"}]})
@@ -195,3 +196,106 @@ def test_gaia_p_answers_from_a_plain_openai_compatible_server(tmp_path, gateway)
     host = home / ".gaia" / "host"
     left = sorted(p.name for p in host.iterdir()) if host.is_dir() else []
     assert not {"instance.json", "instance.lock", "daemon.log"} & set(left), left
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["gaia.cli", "chat", "--query", "hi", "--no-lemonade-check"],
+        ["gaia.cli", "--harness", "gaiapy", "-p", "hi"],
+        ["gaiapy", "-p", "hi"],
+    ],
+)
+def test_chat_and_legacy_launchers_use_the_native_binary(tmp_path, gateway, argv):
+    binary = gaiacpp_binary()
+    if binary is None:
+        pytest.skip(
+            "Build cpp/build/gaiacpp or set GAIA_TEST_GAIACPP for the real binary test."
+        )
+    gateway.require_key = False
+    home = tmp_path / "home"
+    (home / ".gaia").mkdir(parents=True)
+    env = _scratch_env(home, binary)
+    env["PYTHONPATH"] += os.pathsep + str(REPO / "hub/agents/gaia/python")
+    url = f"http://127.0.0.1:{gateway.server_port}/v1"
+    result = subprocess.run(
+        [sys.executable, "-m", *argv, "--base-url", url, "--model", "mock"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=90,
+        check=False,
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    assert ANSWER in result.stdout
+    assert any(r["path"] == "/v1/chat/completions" for r in gateway.requests)
+    assert not any("python" in r["client"].lower() for r in gateway.requests)
+
+
+def test_native_chat_indexes_watches_and_resumes(tmp_path, gateway):
+    binary = gaiacpp_binary()
+    if binary is None:
+        pytest.skip(
+            "Build cpp/build/gaiacpp or set GAIA_TEST_GAIACPP for the real binary test."
+        )
+    gateway.require_key = False
+    home = tmp_path / "home"
+    (home / ".gaia").mkdir(parents=True)
+    work = tmp_path / "work"
+    folder = work / "watched"
+    folder.mkdir(parents=True)
+    (folder / "news.txt").write_text("News from the watched folder", encoding="utf-8")
+    (work / "lease.txt").write_text("The rent is 1200.", encoding="utf-8")
+    env = _scratch_env(home, binary)
+    url = f"http://127.0.0.1:{gateway.server_port}/v1"
+
+    def run(*argv):
+        done = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "gaia.cli",
+                *argv,
+                "--base-url",
+                url,
+                "--model",
+                "mock",
+            ],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=90,
+            check=False,
+        )
+        assert done.returncode == 0, (done.stdout, done.stderr)
+        return done
+
+    first = run("-p", "Remember the amber badge", "--output-format", "json")
+    session = json.loads(first.stdout.strip().splitlines()[-1])["session_id"]
+    second = run(
+        "chat",
+        "--resume",
+        session,
+        "--no-lemonade-check",
+        "--index",
+        "lease.txt",
+        "--watch",
+        "watched",
+        "--query",
+        "Which badge?",
+    )
+    assert "Indexed " in second.stderr and "Watching " in second.stderr
+    assert ANSWER in second.stdout
+    messages = json.dumps(
+        [
+            r["body"]["messages"]
+            for r in gateway.requests
+            if r["path"] == "/v1/chat/completions"
+        ][-1]
+    )
+    assert "amber badge" in messages
+    assert "lease.txt" in messages and "news.txt" in messages

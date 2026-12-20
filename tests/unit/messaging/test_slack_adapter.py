@@ -675,8 +675,9 @@ def _wrote(a, path, *, success=True, tool="write_file", target=None):
     result carries only a summary (see test_slack_event_contract.py)."""
     target = target or ReplyTarget(channel="D1", thread_ts="1.0")
     turn = Turn(text="", context=target)
+    field = "path" if tool in ("file_write", "file_edit") else "file_path"
     a._on_agent_event(
-        {"type": "tool_call", "tool": tool, "args": {"file_path": str(path)}}, turn
+        {"type": "tool_call", "tool": tool, "args": {field: str(path)}}, turn
     )
     a._on_agent_event(
         {"type": "tool_result", "tool": tool, "data": {"success": success}}, turn

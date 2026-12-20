@@ -68,6 +68,33 @@ const fs::path kNorthwind =
 
 }  // namespace
 
+TEST(DocumentIndexTest, WatchedFolderTracksChangesAndEnforcesReadScope) {
+    TempDir d;
+    d.write("lease.txt", "twenty");
+    DocumentIndex idx;
+    const auto first = idx.watchDirectory(d.path.string(), [](const std::string& path) {
+        return path.find("private.txt") != std::string::npos ? "Not allowed" : "";
+    });
+    ASSERT_EQ(first.added.size(), 1u);
+    EXPECT_TRUE(idx.refreshWatched().empty());
+    d.write("private.txt", "secret");
+    d.write("news.txt", "update");
+    const auto lease = d.path / "lease.txt";
+    const auto oldTime = fs::last_write_time(lease);
+    d.write("lease.txt", "thirty");
+    fs::last_write_time(lease, oldTime + std::chrono::seconds(2));
+    const auto changed = idx.refreshWatched();
+    EXPECT_EQ(changed.updated.size(), 1u);
+    EXPECT_EQ(changed.added.size(), 1u);
+    EXPECT_EQ(changed.failed.size(), 1u);
+    EXPECT_TRUE(idx.query("secret").empty());
+    EXPECT_TRUE(idx.query("twenty").empty());
+    EXPECT_FALSE(idx.query("thirty").empty());
+    fs::remove(lease);
+    EXPECT_EQ(idx.refreshWatched().removed.size(), 1u);
+    EXPECT_TRUE(idx.query("thirty").empty());
+}
+
 TEST(DocumentIndexTest, KeywordRetrievalFindsTheRightFile) {
     TempDir d;
     d.write("lease.txt", "The tenant pays rent of $2,400 per month. The lease term is 24 months.");

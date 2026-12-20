@@ -1117,6 +1117,14 @@ class TestCheckSetupStatus(unittest.TestCase):
         self.addCleanup(path_dir.cleanup)
         self.path_dir = Path(path_dir.name)
         os.environ["PATH"] = path_dir.name
+        # These cases vary the launcher registration and model inventory.
+        # Native engine readiness is exercised in test_init_gaiacpp_default.
+        engine = patch(
+            "gaia.daemon.sidecars.fetch.verified_native_flagship",
+            return_value=Path("gaiacpp"),
+        )
+        engine.start()
+        self.addCleanup(engine.stop)
         self._install_flagship()
         # The hub, as `gaia init` reads it: a build for this machine unless a
         # test serves a different one.

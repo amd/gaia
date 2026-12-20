@@ -474,7 +474,7 @@ def pytest_configure(config):  # noqa: D103 — pytest hook
     config.addinivalue_line(
         "markers",
         "real_default_flagship: an unset flagship_agent follows this PC's "
-        "platform (gaiacpp where a release builds it) instead of gaiapy",
+        "platform. Retained for compatibility with older test branches.",
     )
     config.addinivalue_line(
         "markers",
@@ -514,39 +514,6 @@ def _fast_server_shutdown():
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(socketserver.BaseServer, "serve_forever", serve_forever)
         yield
-
-
-_REAL_DEFAULT_HARNESS = {}
-
-
-@pytest.fixture(scope="session", autouse=True)
-def _fixed_default_flagship_session():
-    """Run an unset ``flagship_agent`` as gaiapy on every runner.
-
-    The real default depends on the runner's platform (gaiacpp where a release
-    builds it, else gaiapy), so without this a test's agent would change with
-    the CI machine. Session-wide, so module- and session-scoped fixtures that
-    start a sidecar see the pin too. Tests of the default opt out with
-    ``@pytest.mark.real_default_flagship`` and pin the platform themselves.
-    """
-    import gaia.harnesses
-
-    _REAL_DEFAULT_HARNESS["fn"] = gaia.harnesses.default_harness
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(
-            gaia.harnesses, "default_harness", lambda platform_key=None: "gaiapy"
-        )
-        yield
-
-
-@pytest.fixture(autouse=True)
-def _fixed_default_flagship(request, monkeypatch):
-    """Give ``real_default_flagship`` tests the real default back."""
-    if not request.node.get_closest_marker("real_default_flagship"):
-        return
-    import gaia.harnesses
-
-    monkeypatch.setattr(gaia.harnesses, "default_harness", _REAL_DEFAULT_HARNESS["fn"])
 
 
 _REAL_BUILD_ORIGIN = {}

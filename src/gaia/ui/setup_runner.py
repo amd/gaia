@@ -408,8 +408,7 @@ def _native_agent_failure(model_id: str, why: str) -> str:
     return (
         "The test chat runs on gaiacpp, and it didn't answer: "
         f"{why.rstrip('.')}. {display_name(model_id)} passed its own test, so "
-        "the model isn't the problem. Finish setup on the Python agent, or "
-        "test again. The setup report has the details."
+        "the model isn't the problem. Check the agent installation and test again. The setup report has the details."
     )
 
 
@@ -417,8 +416,7 @@ def _native_agent_unavailable(detail: str) -> str:
     """The Test step's sentence when the chosen gaiacpp is missing or damaged."""
     return (
         f"The test chat couldn't run: {detail.rstrip('.')}. Download gaiacpp "
-        "again, or finish setup on the Python agent. The setup report has the "
-        "details."
+        "again. The setup report has the details."
     )
 
 

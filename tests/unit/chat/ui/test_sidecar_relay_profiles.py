@@ -220,6 +220,9 @@ class _FakeSSEHandler:
 
 
 class _FakeProxy:
+    def capabilities(self):
+        return {}
+
     def __init__(self, init_result=(200, {})):
         self._init_result = init_result
 
@@ -931,7 +934,7 @@ class TestPlainUserCopy:
 
         errors = [e for e in handler.events if e["type"] == "agent_error"]
         assert [e["content"] for e in errors] == [
-            f"{GAIA_PROFILE.start_failed_message} "
+            f"{GAIA_PROFILE._start_failed_message()} "
             'The agent said: "File "server.py", line 55, in <module>". '
             f"The details are in this log folder: {log_dir}"
         ]
@@ -991,7 +994,7 @@ class TestPlainUserCopy:
     ):
         monkeypatch.setenv("GAIA_HOME", str(tmp_path))
         assert GAIA_PROFILE.start_failed_text(kind) == (
-            GAIA_PROFILE.start_failed_message
+            GAIA_PROFILE._start_failed_message()
         )
 
     def test_a_failed_start_shows_the_agents_last_line_and_its_saved_report(
@@ -1081,11 +1084,11 @@ class TestStartFailureFollowsTheChosenAgent:
 
         monkeypatch.setattr(fetch, "saved_flagship", lambda: "gaiacpp")
 
-    def test_names_fast_and_light_and_offers_full_featured(self, home, fast_and_light):
+    def test_names_native_engine_and_offers_repair(self, home, fast_and_light):
         text = GAIA_PROFILE.start_failed_text("start_failed", _GAIACPP_CRASHED)
 
         assert text.startswith("GAIA couldn't start its Fast and light agent.")
-        assert "Full-featured" in text
+        assert "gaia init" in text and "Full-featured" not in text
         assert GAIA_PROFILE.start_failed_message not in text
 
     def test_an_agent_that_never_ran_names_no_log_folder(self, home, fast_and_light):

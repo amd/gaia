@@ -19,6 +19,7 @@
 
 #include <gaia/console.h>
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/json_event_handler.h>
 #include <gaia/json_utils.h>
@@ -32,6 +33,7 @@
 #include "gaia_agent.h"
 #include "gaia_setup.h"
 #include "path_utils.h"
+#include "text_util.h"
 #include "wire_util.h"
 
 namespace fs = std::filesystem;
@@ -189,6 +191,17 @@ const std::vector<std::string>& StdioServer::hostVerbs() {
     return verbs;
 }
 
+std::string StdioServer::surfaceFromEnv() {
+    const std::string given = detail::trimAllSpace(getEnvVar("GAIA_AGENT_SURFACE"));
+    if (given.empty()) return "tui";
+    for (const char* known : {"agent_ui", "cli", "messaging", "tui"}) {
+        if (given == known) return given;
+    }
+    throw std::invalid_argument("GAIA_AGENT_SURFACE='" + given +
+                                "' is not a front-end this agent serves; set it to agent_ui, cli, messaging or tui, "
+                                "or unset it for the terminal app.");
+}
+
 const std::vector<std::string>& StdioServer::decisions() {
     static const std::vector<std::string> answers = {"allow", "deny", "always", "timeout"};
     return answers;
@@ -225,6 +238,8 @@ void StdioServer::write(const json& event) {
     if (std::find(known.begin(), known.end(), type) == known.end()) {
         throw std::logic_error("gaiacpp --stdio tried to write a '" + type + "' event, which the TUI can't read");
     }
+    // Before the line goes out, so a host that has already left still finds the turn's outcome on disk.
+    listing([&event](SessionIndex& index) { index.observe(event); });
     if (hostGone_) return;
     bool failed = false;
     {
@@ -238,6 +253,38 @@ void StdioServer::write(const json& event) {
         }
     }
     if (failed) hostLeft("a write to stdout failed");
+}
+
+void StdioServer::listing(const std::function<void(SessionIndex&)>& update) {
+    if (!index_) return;
+    try {
+        update(*index_);
+    } catch (const std::exception& e) {
+        {
+            std::lock_guard<std::mutex> lock(logMutex_);
+            log() << "[gaiacpp] could not update session listing " << index_->metaPath() << ": " << e.what() << std::endl;
+        }
+        // The notice is itself an event the listing would follow: said once per failure, not in a loop.
+        if (listingFailing_.exchange(true)) return;
+        write({{"type", "status"},
+               {"message", std::string("Could not save this session's listing (") + e.what() +
+                               "); /sessions may show it out of date."}});
+        listingFailing_ = false;
+    }
+}
+
+void StdioServer::recordTurn(size_t before) {
+    const std::vector<Message> all = agent_.history();
+    const size_t removed = agent_.messagesRemovedLastTurn();
+    std::vector<Message> turn;
+    for (size_t i = (std::min)(before - (std::min)(before, removed), all.size()); i < all.size(); ++i) {
+        Message m = all[i];
+        // Kept as said: the summary of older turns and that moment's folder and clock are rebuilt on reopening.
+        if (turn.empty() && m.role == MessageRole::USER) m.content = history_summary::userWords(m.content);
+        turn.push_back(std::move(m));
+    }
+    if (turn.empty()) transcript_->discardPending();
+    else transcript_->record(turn);
 }
 
 void StdioServer::hostLeft(const std::string& why) {
@@ -750,6 +797,8 @@ json StdioServer::memoryDump() {
 void StdioServer::clearConversation() {
     agent_.clearHistory();
     grants_->clearAll();
+    if (transcript_) transcript_->clear();
+    listing([](SessionIndex& index) { index.cleared(); });
 }
 
 void StdioServer::runQuery(const std::string& query, bool events) {
@@ -758,7 +807,9 @@ void StdioServer::runQuery(const std::string& query, bool events) {
     try {
         if (events) {
             declinedPaths_.clear();
+            const size_t before = agent_.history().size();
             turn = agent_.processEvents();
+            if (turn && transcript_) recordTurn(before);
             if (!turn) terminal = inboxStatus("empty", "No events are waiting, so no turn was started.");
         } else if (cancelled_) {
             terminal = {{"type", "final"}, {"answer", ""}};
@@ -794,7 +845,22 @@ void StdioServer::runQuery(const std::string& query, bool events) {
                     agent_.setConfig(cfg);
                 }
                 const TurnMarker busy;  // another gaiacpp holds off its idle review while this turn has the model
-                turn = agent_.processQuery(query);
+                const size_t before = agent_.history().size();
+                listing([&query](SessionIndex& index) { index.turnStarted(query); });
+                if (transcript_) {
+                    Message question;
+                    question.role = MessageRole::USER;
+                    question.content = query;
+                    transcript_->begin({question});
+                }
+                try {
+                    turn = agent_.processQuery(query);
+                } catch (...) {
+                    // A turn that never ran must not come back as a question when the session reopens.
+                    if (transcript_) transcript_->discardPending();
+                    throw;
+                }
+                if (transcript_) recordTurn(before);
             }
         }
     } catch (const std::exception& e) {
@@ -820,6 +886,7 @@ void StdioServer::runQuery(const std::string& query, bool events) {
 int StdioServer::run() {
     int code = 0;
     std::string failure;
+    bool started = false;  // the opening status event went out
     try {
         // The events and the approval wait are the library's; this server adds gaiacpp's policy.
         JsonEventOptions wire;
@@ -860,6 +927,21 @@ int StdioServer::run() {
             std::lock_guard<std::mutex> lock(logMutex_);
             log() << "[gaiacpp] full access ENABLED at launch: approval prompts are off" << std::endl;
         }
+        if (!options_.historyFile.empty()) {
+            // Lock before opening SQLite so a closing window cannot leave us with stale history.
+            if (!options_.sessionKind.empty()) {
+                index_ = std::make_unique<SessionIndex>(options_.historyFile, options_.sessionKind);
+            }
+            transcript_ = std::make_unique<SessionTranscript>(options_.historyFile);
+            std::vector<Message> saved;
+            for (auto& turn : transcript_->turns()) {
+                saved.insert(saved.end(), std::make_move_iterator(turn.begin()), std::make_move_iterator(turn.end()));
+            }
+            if (!saved.empty()) agent_.setHistory(std::move(saved));
+        } else if (!options_.sessionKind.empty()) {
+            throw std::invalid_argument("--session-kind needs --history-file: the listing is kept beside the "
+                                        "session's transcript");
+        }
         const json status = statusEvent();
         if (status.value("model_remote", false)) {
             AgentConfig cfg = agent_.config();
@@ -870,6 +952,7 @@ int StdioServer::run() {
             if (autoTools || cfg.contextSize != launchWindow) agent_.setConfig(cfg);
         }
         write(status);
+        started = true;
         reader_ = std::thread([this] { pumpStdin(); });
         for (;;) {
             Item item;
@@ -912,16 +995,18 @@ int StdioServer::run() {
             owed = inFlight_;
             inFlight_ = false;
         }
-        // The query in flight still gets its one terminal event.
-        if (owed) {
+        // The query in flight still gets its one terminal event, and a host is told why a launch failed.
+        if (owed || !started) {
             try {
-                write({{"type", "error"}, {"detail", "gaiacpp stopped on an internal error: " + failure}});
+                write({{"type", "error"},
+                       {"detail", (started ? "gaiacpp stopped on an internal error: " : "gaiacpp could not start: ") + failure}});
             } catch (const std::exception& e) {
                 std::lock_guard<std::mutex> lock(logMutex_);
                 log() << "[gaiacpp] could not report it on stdout: " << e.what() << std::endl;
             }
         }
     }
+    listing([](SessionIndex& index) { index.closed(); });
     {
         std::lock_guard<std::mutex> lock(mutex_);
         finished_ = true;

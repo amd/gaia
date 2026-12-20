@@ -20,7 +20,7 @@ var available = gaiaprogram.Status{CanDownload: true, SizeBytes: 12 << 20, Versi
 
 func screen(t *testing.T, st gaiaprogram.Status, download func(context.Context, func(gaiaprogram.Progress)) (string, error)) (Model, *Choice) {
 	t.Helper()
-	picked := UsePython // New must reset it: closing the screen is Quit.
+	picked := Downloaded // New must reset it: closing the screen is Quit.
 	m := New(why, "Looked in: /h/bin", &picked).WithProgram(
 		func(context.Context) (gaiaprogram.Status, error) { return st, nil }, download)
 	if picked != Quit {
@@ -49,7 +49,7 @@ func TestTheScreenSaysWhyAndOffersBothWaysOut(t *testing.T) {
 	m, _ := screen(t, available, nil)
 	view := m.View()
 	for _, want := range []string{"GAIA's agent didn't start", why, "Nothing has been switched",
-		"Download gaiacpp again", "12.0 MB", "Use Full-featured", "Quit"} {
+		"Download gaiacpp again", "12.0 MB", "Quit"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("the screen does not say %q:\n%s", want, view)
 		}
@@ -63,14 +63,14 @@ func TestTheScreenSaysWhyAndOffersBothWaysOut(t *testing.T) {
 	}
 }
 
-func TestPickingThePythonAgentIsTheUsersChoice(t *testing.T) {
+func TestQuitIsTheOnlyAlternative(t *testing.T) {
 	m, picked := screen(t, available, nil)
 	m, _ = key(t, m, "down")
 	if *picked != Quit {
 		t.Fatal("moving the cursor chose something")
 	}
 	_, cmd := key(t, m, "enter")
-	if *picked != UsePython || cmd == nil {
+	if *picked != Quit || cmd == nil {
 		t.Fatalf("picked = %v", *picked)
 	}
 }
@@ -108,7 +108,7 @@ func TestAFailedDownloadStaysOnTheScreenWithTheReason(t *testing.T) {
 	if quit != nil || *picked != Quit {
 		t.Fatal("a failed download left the screen")
 	}
-	if view := m.View(); !strings.Contains(view, "gaiacpp was not installed: SHA-256 mismatch") || !strings.Contains(view, "Use Full-featured") {
+	if view := m.View(); !strings.Contains(view, "gaiacpp was not installed: SHA-256 mismatch") || strings.Contains(view, "Use Full-featured") {
 		t.Fatalf("the failure or the way out is missing:\n%s", view)
 	}
 }

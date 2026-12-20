@@ -148,7 +148,7 @@ describe('DeveloperSettings', () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_mode: true, developer_mode_blocked_by: 'harness' }));
         render(<DeveloperSettings />);
         expect(await screen.findByText(/Fast and light can't work on GAIA's code/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Choose an agent' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Choose an agent' })).toBeNull();
     });
 
     it('locks the switch when the environment decided it', async () => {

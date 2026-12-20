@@ -63,7 +63,7 @@ page's decisions and commands, so you can ask it to do the integration.
 What `gaiacpp` does not have yet: document-to-speech, the Claude provider, and
 saved sessions. It has builds for Windows x64, Linux x64 and macOS on Apple Silicon;
 there is no arm64 Linux, arm64 Windows or Intel Mac build. See
-[the two harnesses](/reference/harnesses).
+[the engine and its Python client](/reference/harnesses).
 
 ## Get gaiacpp
 
@@ -272,13 +272,9 @@ The package's
 [SPEC](https://github.com/amd/gaia/blob/main/hub/agents/gaia/npm/SPEC.md) hold the
 full endpoint and event reference.
 
-The Python agent also has an OpenAI-compatible server, `gaia api start`, which
-refuses tools that need approval instead of running them. It needs a source
-install of GAIA; see [API Server](/sdk/infrastructure/api-server). For headless
-runs it has `gaiapy -p`, or `gaia -p --harness gaiapy`; plain `gaia -p` runs
-`gaiacpp`. If `--harness gaiapy` is refused because GAIA's background service
-is set to `gaiacpp`, choose the Python agent first with
-`gaia config set flagship_agent gaiapy`. See the [CLI reference](/reference/cli).
+For Python applications, [`gaiapy.run` and `gaiapy.Session`](/reference/harnesses)
+start the native engine. For scripts, `gaiapy -p` and `gaia -p --harness gaiapy`
+deny gated calls by default. Plain `gaia -p` runs with full access.
 
 ## The Python SDK
 

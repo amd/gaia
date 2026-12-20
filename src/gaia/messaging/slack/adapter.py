@@ -50,6 +50,7 @@ from gaia.messaging.bridge import (
     StreamThrottle,
     Turn,
     stage_line,
+    tool_failed,
     written_file_path,
 )
 
@@ -385,6 +386,7 @@ class SlackAdapter:
         self._channel = self._channel_factory(
             on_event=self._on_agent_event,
             argv=self._agent_argv,
+            inbox=inbox_dir(),
             on_busy=self._on_busy,
             restart_hint=self.restart_hint,
         )
@@ -862,7 +864,7 @@ class SlackAdapter:
         if not raw:
             return
         data = event.get("data")
-        if isinstance(data, dict) and data.get("success") is False:
+        if tool_failed(data, event.get("tool", "")):
             return
         try:
             path = Path(raw).expanduser().resolve()

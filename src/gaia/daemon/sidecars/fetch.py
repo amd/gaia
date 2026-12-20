@@ -217,16 +217,11 @@ NATIVE_FLAGSHIP = "gaiacpp"
 
 
 def saved_flagship() -> str:
-    """The saved ``flagship_agent`` as written, even one this version can't run; the default if never chosen.
-
-    The default is gaiacpp on a PC a release builds it for, else the Python one
-    (:func:`gaia.harnesses.default_harness`). For showing the choice (Settings,
-    the program list), never for starting it.
-    """
+    """Resolve old launcher names even when reading a pre-upgrade file."""
     from gaia.config import GaiaConfig
-    from gaia.harnesses import default_harness
+    from gaia.harnesses import canonical_harness, default_harness
 
-    return GaiaConfig.load().flagship_agent or default_harness()
+    return canonical_harness(GaiaConfig.load().flagship_agent or default_harness())
 
 
 def chosen_flagship() -> str:
@@ -271,13 +266,21 @@ def pinned_flagship() -> Optional[str]:
             f"{path} does not name a GAIA agent program. Delete that file; the "
             "agent then starts on the saved choice."
         )
-    return program if over == saved_flagship() else None
+    from gaia.harnesses import canonical_harness
+
+    return (
+        canonical_harness(program)
+        if canonical_harness(over) == saved_flagship()
+        else None
+    )
 
 
 def pin_flagship(program: str) -> None:
     """Start the GAIA agent on *program* from now on, until ``flagship_agent`` changes."""
     from gaia.daemon import paths
+    from gaia.harnesses import canonical_harness
 
+    program = canonical_harness(program)
     saved = saved_flagship()
     if program == saved:
         _flagship_pin_path().unlink(missing_ok=True)

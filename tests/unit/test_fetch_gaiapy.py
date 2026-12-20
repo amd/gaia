@@ -462,6 +462,14 @@ def _installed_package(tmp_path, monkeypatch, write_lock, serve, *, on_path):
         == 0
     )
     monkeypatch.setenv("GAIA_HOME", str(tmp_path / "fresh-home"))
+    monkeypatch.setattr(
+        fetch,
+        "native_flagship_candidates",
+        lambda: [agent_dir / fetch.native_flagship_executable_name()],
+    )
+    engine = agent_dir / fetch.native_flagship_executable_name()
+    engine.write_bytes(b"native engine")
+    engine.chmod(0o755)
     monkeypatch.setenv("PATH", str(agent_dir if on_path else tmp_path / "empty"))
     monkeypatch.setattr(
         plat, "default_lock_path", lambda agent_id="email": tmp_path / "no.lock"
@@ -472,17 +480,8 @@ def _installed_package(tmp_path, monkeypatch, write_lock, serve, *, on_path):
     return agent_dir / name
 
 
-def _daemon_spawn_argv():
-    from gaia.daemon.sidecars.manager import AgentSidecarManager
-    from gaia.daemon.sidecars.spec import builtin_specs
-
-    manager = AgentSidecarManager(builtin_specs()["gaia"], mode="user")
-    argv, _ = manager.build_spawn_command(port=9321)
-    return argv, manager.installed_binary_version
-
-
 @pytest.mark.parametrize("on_path", [True, False], ids=["deb-rpm-pkg", "win-setup"])
-def test_the_daemon_starts_the_agent_a_package_ships(
+def test_a_verified_packaged_launcher_needs_the_native_engine(
     tmp_path, monkeypatch, write_lock, serve, on_path
 ):
     from gaia.installer.init_command import _agent_ready_for_check
@@ -490,17 +489,22 @@ def test_the_daemon_starts_the_agent_a_package_ships(
     agent = _installed_package(
         tmp_path, monkeypatch, write_lock, serve, on_path=on_path
     )
-    argv, version = _daemon_spawn_argv()
-    assert Path(argv[0]) == agent
-    assert version == VERSION
+    from gaia.daemon.sidecars import fetch
+
+    launcher = fetch.installer_verified_binary("gaia")
+    assert launcher.binary_path == agent
+    assert launcher.version == VERSION
     assert _agent_ready_for_check("gaia") is True
+    (agent.parent / fetch.native_flagship_executable_name()).unlink()
+    assert _agent_ready_for_check("gaia") is False
 
 
 @pytest.mark.parametrize("on_path", [True, False], ids=["deb-rpm-pkg", "win-setup"])
-def test_the_daemon_refuses_a_packaged_agent_changed_after_install(
+def test_verification_refuses_a_packaged_launcher_changed_after_install(
     tmp_path, monkeypatch, write_lock, serve, on_path
 ):
-    from gaia.daemon.sidecars.errors import SidecarSpawnError
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
     from gaia.installer.init_command import _agent_ready_for_check
 
     agent = _installed_package(
@@ -508,15 +512,15 @@ def test_the_daemon_refuses_a_packaged_agent_changed_after_install(
     )
     with agent.open("ab") as f:
         f.write(b"\0")
-    with pytest.raises(SidecarSpawnError, match="does not match the SHA-256"):
-        _daemon_spawn_argv()
+    with pytest.raises(IntegrityError, match="does not match the SHA-256"):
+        fetch.installer_verified_binary("gaia")
     assert _agent_ready_for_check("gaia") is False
 
 
 def test_init_check_no_longer_counts_a_packaged_agent_without_a_record(
     tmp_path, monkeypatch, write_lock, serve
 ):
-    """The daemon refuses that copy, so the check must not call it installed."""
+    """The launcher needs an install record even when the native engine is present."""
     from gaia.installer.init_command import _agent_ready_for_check
 
     agent = _installed_package(tmp_path, monkeypatch, write_lock, serve, on_path=True)

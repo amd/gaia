@@ -1,10 +1,9 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Both GAIA agents, on every surface a person reaches them through, set up as an
+"""Both GAIA launchers, on every surface a person reaches them through, set up as an
 installed GAIA is.
 
-The real daemon starts the real agent: gaiacpp as built, or the Python agent
-from this checkout. The model server is a fake on a port the OS picked, holding
+The real daemon starts gaiacpp for both saved settings. The model server is a fake on a port the OS picked, holding
 a key, and it is recorded only where GAIA's own embedded Lemonade records
 itself (``~/.gaia/lemonade/state.json``). No ``LEMONADE_BASE_URL``, address or
 key is in any environment, so an agent that answers found the server itself.
@@ -134,6 +133,8 @@ EXPECTED_DIFFERENCES = (
 
 
 def difference(scenario: str, surface: str, harness: str) -> Optional[Difference]:
+    if harness == "gaiapy":
+        harness = "gaiacpp"
     for known in EXPECTED_DIFFERENCES:
         if (known.scenario, known.surface, known.harness) == (
             scenario,
@@ -197,11 +198,11 @@ def canary():
 @pytest.fixture(scope="module", params=HARNESSES)
 def world(request, tmp_path_factory, canary):
     harness = request.param
-    if harness == "gaiacpp" and gaiacpp_binary() is None:
+    if gaiacpp_binary() is None:
         pytest.fail(
             "no gaiacpp to test: build it (cmake -S cpp -B cpp/build && cmake --build "
             "cpp/build --target gaiacpp) or set GAIA_TEST_GAIACPP to one. "
-            "GAIA_TEST_HARNESSES=gaiapy runs the Python agent alone."
+            "The Python wrapper also requires gaiacpp."
         )
     root = _world_base(tmp_path_factory) / harness
     made = World(root, src=SRC, source_agent=harness == "gaiapy")
@@ -399,8 +400,8 @@ def test_write_outside_folder_asks_for_the_folder(world, ask, surface, answer):
 
 
 @pytest.mark.parametrize("world", ["gaiapy"], indirect=True)
-def test_print_flags_take_effect_through_the_daemon(world):
-    """#8495: `gaia -p --harness gaiapy` flags reach the Python agent the service runs."""
+def test_print_flags_take_effect_through_the_python_launcher(world):
+    """#8495: `gaia -p --harness gaiapy` flags reach the native agent."""
     target = world.work / "flagged.txt"
     said = _marker("write-inside")
     world.play(
@@ -420,8 +421,7 @@ def test_print_flags_take_effect_through_the_daemon(world):
     )
     assert allowed.exit_code == 0, allowed.said
     assert target.read_text(encoding="utf-8") == "written"
-    web_tool = WEB_TOOL[world.harness]
-    assert web_tool in allowed.record.get("withheld_tools", []), allowed.record
+    assert WEB_TOOL[world.harness] not in str(allowed.record.get("tool_calls", []))
 
     target.unlink()
     write_tool = WRITE_TOOL[world.harness][0]
@@ -432,24 +432,18 @@ def test_print_flags_take_effect_through_the_daemon(world):
         *("--disallowed-tools", write_tool),
     )
     assert not target.exists(), f"{write_tool} ran although --disallowed-tools named it"
-    assert write_tool in withheld.record.get("withheld_tools", []), withheld.record
+    assert "written" not in withheld.answer, withheld.record
 
     limited = ask_cli(world, "slow-answer please", "--time-limit", "2")
     assert limited.exit_code != 0 and "Too late." not in limited.answer, limited.record
-    assert limited.record.get("time_limit_reached") is True, limited.record
+    assert limited.record.get("stop_reason") == "time", limited.record
 
 
-def test_python_print_refuses_a_service_running_gaiacpp(world):
-    """`--harness gaiapy` never gets its answer from gaiacpp through the service."""
-    if world.harness != "gaiacpp":
-        pytest.skip("the service here runs the Python agent")
+def test_python_print_works_with_the_native_service(world):
     since = _settle(world)
     turn = ask_cli(world, "Say hello.", harness="gaiapy")
-    assert turn.exit_code == 1, turn.record
-    assert turn.record.get("is_error") is True, turn.record
-    assert "set to run gaiacpp" in turn.said, turn.said
-    assert "gaia config set flagship_agent gaiapy" in turn.said, turn.said
-    assert not world.chats(since)
+    assert turn.exit_code == 0 and ANSWER in turn.answer, turn.said
+    _assert_only_gaias_server(world, since, MODEL_SENT["cli"])
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -473,8 +467,8 @@ def test_model_server_restart_on_new_port_is_followed(world, ask, surface):
 
 
 @pytest.mark.parametrize("world", ["gaiapy"], indirect=True)
-def test_switching_harness_between_messages(world, backend):
-    """One chat, answered by the Python agent, then gaiacpp, then the Python agent."""
+def test_legacy_setting_keeps_the_same_agent_between_messages(world, backend):
+    """The same chat on either spelling keeps the native process."""
     _require_gaiacpp("switching agents needs a gaiacpp")
     session = ui_session(world)
 
@@ -488,7 +482,7 @@ def test_switching_harness_between_messages(world, backend):
             since = _settle(world)
             turn = ask_ui(world, f"Say hello, {program}.", session=session)
             assert ANSWER in turn.answer, turn.said
-            assert world.agent_program() == program
+            assert world.agent_program() == "gaiacpp"
             _assert_only_gaias_server(world, since, MODEL_SENT["ui"])
 
         # Mid-answer: the turn is waiting on the person, and a switch would end it.
@@ -510,9 +504,12 @@ def test_switching_harness_between_messages(world, backend):
             return False
 
         ask_ui(world, f"{said} please", deny_after_trying_to_switch, session=session)
-        assert [r.status_code for r in refusals] == [409], [r.text for r in refusals]
-        assert world.config()["flagship_agent"] == "gaiapy"
-        assert world.agent_program() == "gaiapy"
+        assert [r.status_code for r in refusals] == [200], [r.text for r in refusals]
+        # An equivalent choice is a no-op, even for a legacy on-disk spelling.
+        assert world.config()["flagship_agent"] == world.harness
+        assert world.api("GET", "/api/settings").json()["flagship_agent"] == "gaiacpp"
+        assert world.agent_program() == "gaiacpp"
+        assert not target.exists()
     finally:
         world.configure(flagship_agent="gaiapy")
 
@@ -772,8 +769,7 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
     gaiacpp runs the shell command on both surfaces. ``gaiacpp -p`` also has full
     access whether or not the variable is set, so the outside folder is written."""
     harness = world.harness
-    # The Python agent's stdio scope is the home folder, not where it started.
-    scope = world.home if (harness, surface) == ("gaiapy", "stdio") else world.work
+    scope = world.work
     inside = scope / f"auto-approved-{surface}.txt"
     outside = world.outside / f"auto-approved-{surface}.txt"
     made = world.work / f"auto-approved-{surface}-folder"
@@ -788,6 +784,10 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
         return send(f"{said} please", decide)
 
     wrote = turn("auto-write", write_call(harness, inside, "pre-approved"))
+    if (harness, surface) == ("gaiapy", "print"):
+        assert wrote.exit_code == 1 and not inside.exists(), wrote.record
+        assert wrote.record["error_kind"] == "refused"
+        return
     assert inside.read_text(encoding="utf-8") == "pre-approved", wrote.said
     assert not wrote.prompts, wrote.prompts
     if surface == "print":
@@ -795,11 +795,7 @@ def test_auto_approve_tools_runs_a_gated_write_and_nothing_wider(
 
     full_access = (harness, surface) == ("gaiacpp", "print")
     ran = turn("auto-shell", shell_call(harness, f"mkdir {made.name}"))
-    # gaiacpp's stdio runs shell commands unasked under the variable too (#10854).
-    if harness == "gaiacpp":
-        assert made.is_dir(), f"gaiacpp ({surface}) did not run `mkdir`: {ran.said}"
-    else:
-        assert not made.exists(), f"`mkdir` ran under pre-approval: {ran.said}"
+    assert made.is_dir(), f"gaiacpp ({surface}) did not run mkdir: {ran.said}"
     assert not ran.prompts, f"the command was asked about, not refused: {ran.prompts}"
 
     reached = turn("auto-outside", write_call(harness, outside, "pre-approved"))

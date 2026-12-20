@@ -692,7 +692,7 @@ export interface Settings {
     agent_mode: 'manual' | 'goal_driven';
     /** Shared network policy controlling cloud AI use. */
     network_policy: 'cloud_allowed' | 'local_ai_only';
-    /** The program that runs the GAIA agent; "gaiapy" when the user never chose. May name a
+    /** The program that runs the GAIA agent; "gaiacpp" by default. May name a
      *  harness a newer GAIA saved that this one can't run, until the user picks another. */
     flagship_agent: string;
     /** False when the gaiacpp program isn't installed on this PC, so it can't be chosen. */

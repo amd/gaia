@@ -186,6 +186,9 @@ public:
     /// What this turn's helpers did and used, for the run's JSON output.
     json helperStats() const;
 
+    /// Index user-named files or watch folders within the agent's existing read scope.
+    void indexForUser(const std::string& path, bool watch);
+
     DocumentIndex* documents() { return docs_.get(); }
     BrowserPaneSession* browserPane() const { return browserPane_.get(); }
     /// True in a saved chat whose GAIA desktop app announced a browser pane (its discovery file exists).

@@ -178,13 +178,27 @@ agent.stdin.close()
 agent.wait()
 ```
 
+### A session kept on disk
+
+`--history-file PATH` (or `GAIA_HISTORY_FILE`) keeps the conversation in a SQLite file: the turns already there are replayed to the model when the process starts, and each new turn is added as it ends. Without it the conversation lives only as long as the process. The file holds one row a turn in the table `turns(id, messages, owner)`, the format the Python agent writes, so a session made by either agent opens in the other. `clear_history` empties it.
+
+`--session-kind KIND` (or `GAIA_SESSION_KIND`) also keeps a listing beside that file, for a host that shows and reopens sessions. It needs a history file named `<hex id>.sqlite3`. `chat` is an interactive session; a host hides any other kind by default.
+
+| File | What it holds |
+|------|---------------|
+| `<id>.json` | `version`, `id`, `title` (the first question, up to 80 characters), `kind`, `status` (`running`, `waiting` on an approval, `done` or `failed`), `created_at`, `updated_at`, `pid` and `turns`; replaced whole on every change |
+| `<id>.jsonl` | One line a finished turn: `{"user", "answer"}`, or `{"user", "error"}` |
+| `<id>.lock` | Locked while a process has the session open |
+
+The lock, not `pid`, says a session is open. A second process asked to open the same session stops with `session <id> is open in another GAIA window`. Every file is readable by your account only. A listing that cannot be saved costs no turn: gaiacpp says so in a `status` event and carries on.
+
 ### Ending the session
 
 When stdin closes, queries already read still run while something reads stdout, and an approval nobody can answer is refused. When stdout has no reader either, or a write to it fails, gaiacpp exits 0 at once. A start-up failure writes `{"type": "error", "detail": "gaiacpp could not start: …"}` and exits 1. Commands the agent runs never get its stdin.
 
 ### Where gaiacpp differs from the shared fixture
 
-`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp never sends `needs_input`, `draft` or `speed` events, and sends `context_usage` only after a model call Lemonade counted (its `x_lemonade_context`): `used` and `window` are the server's, the parts an estimate at about four bytes a token, and the history fields zero; its `error` has no `status`; its `status` events have no `chars` or `level`, and carry a `plan` (`{"steps": [{"description": …}], "current_step": N}`, with an empty `message`) only for a multi-step ask's step list, whose `update_plan` call is never sent as a `tool_call`; and it keeps no session index, so the terminal UI's `/sessions` and `/skills` are refused there. `/context` runs: it shows the latest `context_usage`, so it has nothing to show until Lemonade has counted a model call.
+`gaia_stdio_wire.json` describes what the Python agent can send too. gaiacpp never sends `needs_input`, `draft` or `speed` events, and sends `context_usage` only after a model call Lemonade counted (its `x_lemonade_context`): `used` and `window` are the server's, the parts an estimate at about four bytes a token, and the history fields zero; its `error` has no `status`; its `status` events have no `chars` or `level`, and carry a `plan` (`{"steps": [{"description": …}], "current_step": N}`, with an empty `message`) only for a multi-step ask's step list, whose `update_plan` call is never sent as a `tool_call`; and the terminal UI rejects `/skills`. `/context` runs: it shows the latest `context_usage`, so it has nothing to show until Lemonade has counted a model call.
 
 ### The same protocol from your own C++ program
 

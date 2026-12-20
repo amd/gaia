@@ -4,8 +4,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as api from '../../services/api';
 import * as memoryApi from '../../services/memoryApi';
-import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useChatStore } from '../../stores/chatStore';
+import { useActiveAgentStore } from '../../stores/activeAgentStore';
 import { useT } from '../../i18n/useT';
 import { log } from '../../utils/logger';
 import { ChatSummarySetting } from './ChatSummarySetting';
@@ -15,8 +15,8 @@ import { EmbedderSetting } from './EmbedderSetting';
 export function MemorySettings() {
     const t = useT();
     const setShowMemoryDashboard = useChatStore((s) => s.setShowMemoryDashboard);
-    const closeSettings = useChatStore((s) => s.closeSettings);
     const openSettings = useChatStore((s) => s.openSettings);
+    const closeSettings = useChatStore((s) => s.closeSettings);
     const isFastAgent = useActiveAgentStore((s) => s.current) === 'gaiacpp';
     const [settings, setSettings] = useState<memoryApi.MemorySettings | null>(null);
     const [error, setError] = useState<string | null>(null);
@@ -56,9 +56,6 @@ export function MemorySettings() {
             {isFastAgent && (
                 <div className="settings-notice" role="status">
                     <p>{t('settings.memory.fastAgentNotice')}</p>
-                    <button type="button" className="btn-secondary" onClick={() => openSettings('agent')}>
-                        {t.compose((say) => say('mem.store.change', { tab: say('settings.section.agent') }))}
-                    </button>
                 </div>
             )}
             {offInFeatures && (

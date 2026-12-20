@@ -1077,7 +1077,11 @@ def check_setup_status(
             if profile == DEFAULT_INIT_PROFILE
             else f"gaia init --profile {profile}"
         )
-        no_build, unknown = _agent_build_missing(agent_id)
+        if agent_id == FLAGSHIP_AGENT_ID and not _native_agent_ready():
+            # The Python hub manifest cannot tell us whether gaiacpp is available.
+            no_build, unknown = None, "Check the gaiacpp installation."
+        else:
+            no_build, unknown = _agent_build_missing(agent_id)
         if no_build:
             from gaia.hub.compatibility import current_platform_key
 
@@ -1133,22 +1137,30 @@ def check_setup_status(
     )
 
 
-def _agent_ready_for_check(agent_id: str) -> bool:
-    """Whether the readiness check counts *agent_id* as installed.
+def _native_agent_ready() -> bool:
+    from gaia.daemon.sidecars import fetch
+    from gaia.daemon.sidecars.errors import IntegrityError
 
-    The hub sentinel `gaia init` writes, or for the flagship an installer's
-    copy that verifies against its install record -- the lookup the daemon
-    starts it from. Never touches the network.
-    """
-    if InitCommand._is_hub_agent_available(agent_id):
-        return True
-    if agent_id != FLAGSHIP_AGENT_ID:
+    try:
+        return fetch.verified_native_flagship() is not None
+    except IntegrityError as exc:
+        log.warning("The installed gaiacpp failed verification: %s", exc)
         return False
+
+
+def _agent_ready_for_check(agent_id: str) -> bool:
+    """A Python launcher alone cannot answer a flagship chat."""
+    if agent_id != FLAGSHIP_AGENT_ID:
+        return InitCommand._is_hub_agent_available(agent_id)
     from gaia.daemon.sidecars import fetch as sidecar_fetch
     from gaia.daemon.sidecars.errors import IntegrityError
 
     try:
-        return sidecar_fetch.installer_verified_binary(agent_id) is not None
+        if not _native_agent_ready():
+            return False
+        return InitCommand._is_hub_agent_available(agent_id) or (
+            sidecar_fetch.installer_verified_binary(agent_id) is not None
+        )
     except IntegrityError as e:
         log.warning("Not counting the installed GAIA agent: %s", e)
         return False
@@ -4549,22 +4561,13 @@ class InitCommand:
     def _ensure_native_flagship(self) -> None:
         """Download gaiacpp when it is the GAIA agent and missing or from another release.
 
-        It is the agent when ``flagship_agent`` says so, or when nothing was
-        chosen on a PC a release builds it for. A saved ``gaiapy`` is left
-        alone. A failed download never switches the agent: it is reported, and
-        setup ends incomplete unless a working older copy stays.
+        A failed download leaves setup incomplete unless a working copy stays.
         """
         from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-        from gaia.daemon.sidecars.errors import (
-            KIND_CUSTOM_BUILD,
-            KIND_NO_RELEASE,
-            SidecarError,
-        )
+        from gaia.daemon.sidecars.errors import SidecarError
 
         self._native_problem = None
         if fetch.saved_flagship() != fetch.NATIVE_FLAGSHIP:
-            if self._custom_build_defaulted_to_gaiapy():
-                self._print("   No gaiacpp for this custom build. Using Full-featured.")
             return
         installed = fetch.native_flagship()
         if installed is not None and not gaiacpp_fetch.update_available(installed):
@@ -4595,37 +4598,19 @@ class InitCommand:
             kind = _failure_kind(e)
             if kind == "transient":
                 remedy = f"Run `{self._flagship_install_command()}` again."
-            elif kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD):
-                # The reason already says to use the Full-featured agent.
-                remedy = "To switch: gaia config set flagship_agent gaiapy"
+            elif "GAIA_GAIACPP_PATH" in str(e):
+                remedy = ""
             else:
-                remedy = (
-                    "Use the Full-featured agent: gaia config set flagship_agent gaiapy"
-                )
+                remedy = "Build gaiacpp from cpp/ and set GAIA_GAIACPP_PATH."
             self._native_problem = (
                 f"gaiacpp could not be downloaded: {str(e).rstrip('.')}. {remedy}"
-            )
+            ).rstrip()
             self._agent_problem = self._native_problem
             self._agent_problem_kind = kind
             self._agent_kept = False
             self._print_error(self._native_problem)
             return
         self._print_success(f"Installed gaiacpp at {target}")
-
-    @staticmethod
-    def _custom_build_defaulted_to_gaiapy() -> bool:
-        """True when nobody chose an agent and GAIA from source has no gaiacpp to run."""
-        from gaia.config import GaiaConfig
-        from gaia.daemon.sidecars import fetch, gaiacpp_fetch
-        from gaia.daemon.sidecars import platform as plat
-        from gaia.harnesses import NATIVE_DEFAULT_PLATFORMS
-
-        return (
-            not GaiaConfig.load().flagship_agent
-            and plat.current_platform_key() in NATIVE_DEFAULT_PLATFORMS
-            and gaiacpp_fetch.runs_from_source()
-            and fetch.native_flagship() is None
-        )
 
     def _ensure_hub_agent_package(self) -> None:
         """Install this profile's hub agent from the Agent Hub catalog if it
@@ -4786,7 +4771,7 @@ class InitCommand:
             self._agent_kept = False
         if self._agent_problem:
             print(f"Error: {self._agent_problem}", file=sys.stderr)
-            # A missing gaiacpp still lets the app open, where Settings can pick Full-featured.
+            # Keep the app available so Settings can retry the download.
             kept = self._agent_kept or self._native_problem is not None
             return AGENT_KEPT_EXIT if kept else 1
         return 0

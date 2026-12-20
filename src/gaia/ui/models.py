@@ -467,8 +467,8 @@ class SettingsUpdateRequest(BaseModel):
     flagship_agent: Optional[Literal["gaiapy", "gaiacpp"]] = Field(
         None,
         description=(
-            "Which program is the GAIA agent: gaiacpp (the native C++ agent, "
-            "the default) or gaiapy (the full-featured Python agent). Applies "
+            "The native GAIA agent (gaiacpp). The legacy gaiapy name is "
+            "accepted as an alias. Applies "
             "from the next message. Choosing gaiacpp where it is not installed "
             "is refused. Omit the field to leave the choice unchanged."
         ),

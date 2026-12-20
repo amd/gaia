@@ -108,16 +108,16 @@ func TestPaletteOffersAgentAheadOfAgents(t *testing.T) {
 	}
 }
 
-// The space after /agent turns the palette into the two-program picker.
-func TestPaletteAgentPickerListsBothProgramsWithoutBeta(t *testing.T) {
+// The space after /agent turns the palette into the engine picker.
+func TestPaletteAgentPickerListsOnlyGaiacpp(t *testing.T) {
 	m := typeInto(t, hostedGaiaModel(t), "/agent ")
 	rows := m.paletteFiltered()
 	names := paletteNames(rows)
-	if len(names) != 3 || !containsAll(names, "/agent", "/agent gaiapy", "/agent gaiacpp") {
-		t.Fatalf("\"/agent \" should offer the listing and both programs, got %v", names)
+	if len(names) != 2 || !containsAll(names, "/agent", "/agent gaiacpp") {
+		t.Fatalf("\"/agent \" should offer the listing and gaiacpp, got %v", names)
 	}
 	wantDesc := map[string]string{
-		"/agent gaiapy":  "Full-featured",
+
 		"/agent gaiacpp": "Fast and light",
 	}
 	for _, row := range rows {

@@ -213,7 +213,7 @@ class SidecarRegistry:
         daemon's digest as ``binary_lock_sha256``.
         """
         spec = self._spec(agent_id)
-        check_program(agent_id, program)
+        program = check_program(agent_id, program)
         with self._lock:
             holder = self._managers.get(agent_id)
             if holder is None:
@@ -559,7 +559,7 @@ class SidecarRegistry:
         stopped once nothing is relayed: the caller vouches for its own.
         """
         self._spec(agent_id)
-        check_program(agent_id, switch_to)
+        switch_to = check_program(agent_id, switch_to)
         with self._lock:
             holder = self._managers.get(agent_id)
         if holder is None:
@@ -763,7 +763,7 @@ class SidecarRegistry:
         return entry
 
 
-def check_program(agent_id: str, program: Optional[str]) -> None:
+def check_program(agent_id: str, program: Optional[str]) -> Optional[str]:
     """Raise ``ValueError`` unless *program* is ``None`` or a flagship program for the flagship."""
     from gaia.daemon.sidecars import fetch
 
@@ -778,6 +778,7 @@ def check_program(agent_id: str, program: Optional[str]) -> None:
             f"program must be {fetch.PYTHON_FLAGSHIP} or {fetch.NATIVE_FLAGSHIP}, "
             f"not {program!r}"
         )
+    return fetch.NATIVE_FLAGSHIP
 
 
 def _pinned_program(agent_id: str) -> Optional[str]:

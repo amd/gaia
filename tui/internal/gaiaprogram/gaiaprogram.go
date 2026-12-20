@@ -47,7 +47,7 @@ func tooOld(bin string, exit error, stderr string) error {
 		return nil
 	}
 	return fmt.Errorf("the GAIA installed at %s is older than this terminal app, so it can't download "+
-		"gaiacpp. Update GAIA from https://amd-gaia.ai/#install, or use Full-featured (gaiapy) for now", bin)
+		"gaiacpp. Update GAIA from https://amd-gaia.ai/#install", bin)
 }
 
 // Status is what this GAIA release offers for this PC.

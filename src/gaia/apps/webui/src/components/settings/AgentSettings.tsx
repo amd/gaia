@@ -31,7 +31,7 @@ export function AgentSettings() {
     return (
         <div className="settings-pane">
             <h2 className="settings-pane-title">{t('settings.section.agent')}</h2>
-            <AgentChoice inSettings />
+            <AgentChoice />
             <ModelInUse row={sameModelId(row?.id, model) ? row : null} providerName={active?.provider_name ?? null} />
         </div>
     );

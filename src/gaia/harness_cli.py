@@ -5,7 +5,7 @@
 ``gaia -p`` maps its flags onto ``gaiacpp -p``, hands over gaiacpp's other
 ``-p`` switches as typed, and runs the binary the apps run
 (:func:`gaia.daemon.sidecars.fetch.verified_native_flagship`), by its path.
-``--harness gaiapy`` keeps the Python agent. A flag gaiacpp can't honor,
+``--harness gaiapy`` preserves Python permission defaults. A flag gaiacpp can't honor,
 a missing gaiacpp, or a harness this version can't run is an error naming the
 fix; another harness never runs in its place.
 """
@@ -22,9 +22,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 #: What ``gaia -p`` and ``gaia --cli`` run when ``--harness`` is not given.
 CLI_DEFAULT_HARNESS = "gaiacpp"
 
-#: How to run the Python agent instead, for an error to name.
-PYTHON_PRINT_HINT = "`gaiapy -p` or `gaia -p --harness gaiapy`"
-
 #: The gaiacpp switches ``gaia -p`` hands over as typed, and whether each takes
 #: a value. A switch gaia's own parser defines is gaia's and is not listed.
 GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
@@ -34,10 +31,13 @@ GAIACPP_PRINT_SWITCHES: Dict[str, bool] = {
     "--bare": False,
     "--ctx-size": True,
     "--debug": False,
+    "--deny-gated": False,
     "--effort": True,
     "--embedding-model": True,
     "--feature-tier": True,
     "--image-model": True,
+    "--index": True,
+    "--watch": True,
     "--max-helpers": True,
     "--max-tokens": True,
     "--max-turn-seconds": True,
@@ -65,6 +65,8 @@ GAIACPP_SWITCHES_NOT_FOR_PRINT: Dict[str, str] = {
     "--mcp": "another way to run gaiacpp",
     "--stdio": "another way to run gaiacpp",
     "--dev": "goes with --stdio",
+    "--history-file": "goes with --stdio",
+    "--session-kind": "goes with --stdio",
     "--host": "goes with serve",
     "--port": "goes with serve",
     "--server-key-env": "goes with serve",
@@ -277,6 +279,10 @@ def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
         return []
     if {"--vision-model", "--no-vision", "--bare"} & set(passed_switch_names(args)):
         return []
+    return _vision_flags(args.print_model, base_url)
+
+
+def _vision_flags(model, base_url):
     from gaia.config import GaiaConfig
     from gaia.llm.lemonade_client import (
         LemonadeClient,
@@ -284,7 +290,7 @@ def vision_reader_switch(args, base_url: Optional[str]) -> List[str]:
         vision_reader,
     )
 
-    chat = args.print_model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
+    chat = model or os.environ.get("GAIA_MODEL_ID", "").strip() or None
     reader, why = vision_reader(chat, LemonadeClient(base_url=base_url, verbose=False))
     if reader is None:
         print(f"gaia: image reading is off for this run. {why}", file=sys.stderr)
@@ -352,6 +358,11 @@ def print_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv += ["--full-access", "--dangerously-skip-permissions"]
     elif args.print_skip_permissions:
         argv.append("--dangerously-skip-permissions")
+        if args.print_harness == "gaiapy" and not os.getenv("GAIA_ALLOWED_PATHS"):
+            # The legacy spelling only lifted approvals, not folder confinement.
+            argv += ["--allow-dir", "."]
+    elif args.print_harness == "gaiapy":
+        argv.append("--deny-gated")
     argv += passed_through(args)
     if args.print_prompt != READ_STDIN:
         # After `--`, so a prompt that starts with a dash stays the prompt.
@@ -389,13 +400,12 @@ def require_cli_harness(name: str) -> None:
     except HarnessUnavailableError as e:
         raise HarnessLaunchError(
             f"{name} isn't available in this version of GAIA yet. Run `gaia -p` "
-            f"for gaiacpp, the native agent, or {PYTHON_PRINT_HINT} for the "
-            "Python agent."
+            "for gaiacpp."
         ) from e
     if name != "gaiacpp":
         raise HarnessLaunchError(
             f"{name} can't be started from the command line in this version of "
-            f"GAIA. Run `gaia -p` for gaiacpp, or {PYTHON_PRINT_HINT}."
+            "GAIA. Run `gaia -p` for gaiacpp."
         )
 
 
@@ -412,24 +422,21 @@ def resolve_gaiacpp() -> Path:
     try:
         binary = fetch.verified_native_flagship()
     except IntegrityError as e:
-        raise HarnessLaunchError(
-            f"{e}\nOr run the Python agent: {PYTHON_PRINT_HINT}."
-        ) from e
+        raise HarnessLaunchError(str(e)) from e
     if binary is None:
         try:
             gaiacpp_fetch.asset_name()
         except PlatformError as e:
             raise HarnessLaunchError(
                 "gaia runs gaiacpp, the native GAIA agent, and gaiacpp isn't "
-                f"built for this kind of PC. Run the Python agent: {PYTHON_PRINT_HINT}."
+                f"built for this kind of PC. {e}"
             ) from e
         looked = ", ".join(str(p) for p in fetch.native_flagship_candidates())
         raise HarnessLaunchError(
             "gaia runs gaiacpp, the native GAIA agent, and it isn't installed "
             f"(looked in {looked}). Get it with `gaia agent-program download` or "
             "in the GAIA app's Settings, point "
-            f"{fetch.NATIVE_FLAGSHIP_PATH_ENV} at a build of your own, or run the "
-            f"Python agent: {PYTHON_PRINT_HINT}."
+            f"{fetch.NATIVE_FLAGSHIP_PATH_ENV} at a build of your own."
         )
     if _is_this_program(binary):
         raise HarnessLaunchError(
@@ -497,5 +504,83 @@ def run_interactive(args, harness: str) -> int:
         _start_server(None, args.base_url, preload=False)
         return run_program(interactive_argv(binary, args))
     except (HarnessLaunchError, PrintModeError) as e:
+        print(f"❌ gaia: {e}", file=sys.stderr)
+        return 1
+
+
+#: The ``gaia chat`` flags gaiacpp has no equivalent for, by their parsed name.
+_PYTHON_CHAT_FLAGS: Dict[str, str] = {
+    "use_claude": "--use-claude",
+    "claude_model": "--claude-model",
+    "show_stats": "--stats",
+    "show_prompts": "--show-prompts",
+    "trace": "--trace",
+    "list_tools": "--list-tools",
+    "chunk_size": "--chunk-size",
+    "max_chunks": "--max-chunks",
+    "max_indexed_files": "--max-indexed-files",
+    "max_total_chunks": "--max-total-chunks",
+    "mcp_tool_limit": "--mcp-tool-limit",
+}
+
+
+def _changed_flags(args, defaults: Dict[str, object], flags: Dict[str, str]):
+    return [
+        flag
+        for dest, flag in flags.items()
+        if getattr(args, dest, None) != defaults.get(dest)
+    ]
+
+
+def unsupported_chat_flags(args, defaults: Dict[str, object]):
+    """Reject chat flags gaiacpp cannot honor."""
+    return _changed_flags(args, defaults, _PYTHON_CHAT_FLAGS)
+
+
+def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
+    """``gaiacpp`` for ``gaia chat``: an interactive session, or ``-p`` for ``--query``."""
+    argv = [str(binary)]
+    if args.model:
+        argv += ["--model", args.model]
+    argv += list(vision)
+    if args.base_url:
+        argv += ["--base-url", args.base_url]
+    if args.chat_resume is not None:
+        argv += ["--resume", args.chat_resume]
+    for flag, paths in (
+        ("--allow-dir", args.allowed_paths),
+        ("--index", args.index),
+        ("--watch", args.watch),
+    ):
+        for path in paths or []:
+            argv += [flag, path]
+    if args.max_steps is not None:
+        argv += ["--max-steps", str(args.max_steps)]
+    if args.no_learned_skills:
+        argv.append("--no-learned-skills")
+    if args.debug:
+        argv.append("--debug")
+    if args.query is not None:
+        argv += ["-p", "--deny-gated", "--", args.query]
+    return argv
+
+
+def run_chat(args) -> int:
+    """``gaia chat`` on a native harness. Unsupported flags are checked by the caller."""
+    from gaia.print_mode import PrintModeError, _start_server
+
+    try:
+        binary = resolve_gaiacpp()
+        vision: List[str] = []
+        # gaiacpp only reaches the model server; gaia chat starts GAIA's own.
+        own_server = args.base_url or not os.environ.get("GAIA_BASE_URL", "").strip()
+        if own_server and not args.no_lemonade_check:
+            reached = _start_server(args.model, args.base_url, preload=False)
+            vision = _vision_flags(args.model, reached or args.base_url)
+        argv = chat_argv(binary, args, vision)
+        return run_program(argv)
+    except KeyboardInterrupt:
+        return 130
+    except (HarnessLaunchError, PrintModeError, ValueError) as e:
         print(f"❌ gaia: {e}", file=sys.stderr)
         return 1

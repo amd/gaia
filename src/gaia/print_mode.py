@@ -332,7 +332,7 @@ def run(
     route = settings = None
     try:
         if not _agent_in_process():
-            require_service_runs_python()
+            _require_native_service()
         text = read_prompt(prompt)
         model, route, settings = _route(text, model, base_url, yes)
         if route is not None:
@@ -791,21 +791,15 @@ def _agent_in_process() -> bool:
         return False
 
 
-def require_service_runs_python() -> None:
-    """Refuse a relayed turn the service would answer with another harness.
-
-    ``-p`` here is the Python agent; the service runs the one Settings chose.
-    """
-    from gaia.daemon.sidecars.fetch import PYTHON_FLAGSHIP, saved_flagship
+def _require_native_service() -> None:
+    """Refuse to relay a one-shot request to an unsupported service."""
+    from gaia.daemon.sidecars.fetch import NATIVE_FLAGSHIP, saved_flagship
 
     flagship = saved_flagship()
-    if flagship != PYTHON_FLAGSHIP:
+    if flagship != NATIVE_FLAGSHIP:
         raise PrintModeError(
-            "This runs the Python agent, and here it runs through GAIA's "
-            f"background service, which is set to run {flagship}. Choose the "
-            "Python agent in Settings › Agent, or run `gaia config set "
-            f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
-            "runs gaiacpp."
+            f"GAIA's background service is set to run {flagship}. "
+            f"Run `gaia config set flagship_agent {NATIVE_FLAGSHIP}` and restart the service."
         )
 
 
@@ -1036,7 +1030,7 @@ def _relay_turn(
 
     from gaia.daemon.agent_query import ConsoleRenderer, run_query
 
-    require_service_runs_python()
+    _require_native_service()
     if base_url:
         raise PrintModeError(
             "--base-url needs the GAIA agent in this process, and here it runs as "

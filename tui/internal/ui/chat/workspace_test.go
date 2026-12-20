@@ -300,8 +300,7 @@ type nativeWorkspaceClient struct{ workspaceClient }
 
 func (*nativeWorkspaceClient) Native() bool { return true }
 
-// gaiacpp has no workspace mode: /workspace names the Python agent instead.
-func TestTheNativeAgentPointsAtThePythonOne(t *testing.T) {
+func TestNativeWorkspaceRefusalNamesEngine(t *testing.T) {
 	c := &nativeWorkspaceClient{}
 	m := NewChatModel(c, "gaia", "")
 	m.width, m.height = 100, 30
@@ -310,8 +309,8 @@ func TestTheNativeAgentPointsAtThePythonOne(t *testing.T) {
 	if m.workspace || len(c.workspaceCalls) != 0 {
 		t.Fatalf("gaiacpp must not be sent workspace mode, calls %v", c.workspaceCalls)
 	}
-	if !strings.Contains(lastNote(m), "the Python agent") {
-		t.Errorf("the refusal must name the agent that has it: %q", lastNote(m))
+	if !strings.Contains(lastNote(m), "gaiacpp") {
+		t.Errorf("the refusal must name the current engine: %q", lastNote(m))
 	}
 }
 

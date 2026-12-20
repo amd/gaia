@@ -133,6 +133,8 @@ struct Cli {
     std::string promptFile;
     std::optional<std::string> appendSystemPrompt;  // --append-system-prompt
     std::string appendSystemPromptFile;              // --append-system-prompt-file
+    std::string historyFile;                         // --history-file PATH (stdio)
+    std::string sessionKind;                         // --session-kind KIND (stdio)
     std::string resume;                              // --resume ID
     bool resumeGiven = false;                        // --resume was passed, even empty
     bool continueLast = false;                       // --continue
@@ -182,6 +184,9 @@ struct Cli {
     bool screenshots = false;
     bool fullAccess = false;
     bool acceptEdits = false;
+    bool denyGated = false;
+    std::vector<std::string> indexPaths;
+    std::vector<std::string> watchDirs;
     std::vector<std::string> allowDirs;
     std::vector<std::string> disallowedTools;
     std::vector<std::string> allowedTools;
@@ -260,6 +265,11 @@ void printUsage() {
         "                            \"appendSystemPrompt\"; -p only)\n"
         "  --append-system-prompt-file FILE\n"
         "                            The same, read from FILE\n"
+        "  --history-file PATH       Keep this --stdio session's conversation in PATH and\n"
+        "                            carry on from what is already there (GAIA_HISTORY_FILE)\n"
+        "  --session-kind KIND       Also keep a listing beside --history-file, so a host can\n"
+        "                            show and reopen the session: chat, or another word a\n"
+        "                            host hides by default (GAIA_SESSION_KIND)\n"
         "  --resume ID               Carry on the saved session ID: its conversation comes\n"
         "                            first. Every -p run saves one; --output-format json\n"
         "                            reports it as session_id\n"
@@ -321,6 +331,8 @@ void printUsage() {
         "                            server or skill adds later, is withheld; a tool both lists\n"
         "                            name is withheld. Repeatable; with \"allowedTools\" in\n"
         "                            the settings file, it narrows that list\n"
+        "  --index PATH              Index a document or folder before chatting (repeatable)\n"
+        "  --watch DIR               Refresh this folder before each turn (repeatable)\n"
         "  --allow-dir DIR           Also let the tools use DIR (repeatable). By default\n"
         "                            they are confined to the working directory. A -p run\n"
         "                            is confined only once this names a folder\n"
@@ -333,6 +345,7 @@ void printUsage() {
         "                            -p does this on its own, and also runs shell commands\n"
         "                            GAIA can't check. --mcp and serve deny gated tools\n"
         "                            without it, and need --full-access for those commands.\n"
+        "  --deny-gated              With -p: refuse tools that require approval, including edits\n"
         "  --accept-edits            With --stdio: file edits inside the working directory\n"
         "                            run without asking and every other gated tool still\n"
         "                            asks. With -p: only those edits run and every other\n"
@@ -548,6 +561,7 @@ Cli parseArgs(int argc, char** argv) {
         }
         else if (a == "--mcp") setMode(Cli::Mode::Mcp, a);
         else if (a == "--stdio") setMode(Cli::Mode::Stdio, a);
+        else if (a == "--deny-gated") cli.denyGated = true;
         else if (a == "--accept-edits") cli.acceptEdits = true;
         else if (a == "--dev") cli.dev = true;
         else if (a == "--use-claude" || a == "--claude-model") {
@@ -565,6 +579,8 @@ Cli parseArgs(int argc, char** argv) {
             }
             cli.appendSystemPromptFile = need(i, a);
         }
+        else if (a == "--history-file") cli.historyFile = need(i, a);
+        else if (a == "--session-kind") cli.sessionKind = need(i, a);
         else if (a == "--resume") {
             cli.resume = need(i, a);
             cli.resumeGiven = true;
@@ -626,6 +642,8 @@ Cli parseArgs(int argc, char** argv) {
         else if (a == "--allowed-tools") addToolPatterns(cli.allowedTools, need(i, a), a);
         else if (a == "--max-turn-seconds") cli.maxTurnSeconds = toTurnSeconds(a, need(i, a));
         else if (a == "--max-turn-tokens") cli.maxTurnTokens = toTurnTokens(a, need(i, a));
+        else if (a == "--index") cli.indexPaths.push_back(need(i, a));
+        else if (a == "--watch") cli.watchDirs.push_back(need(i, a));
         else if (a == "--allow-dir") cli.allowDirs.push_back(need(i, a));
         else if (a == "--full-access") cli.fullAccess = true;
         else if (a == "--dangerously-skip-permissions") cli.skipPermissions = true;
@@ -664,10 +682,23 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.resumeGiven && cli.continueLast) {
         usageError("pass --resume ID or --continue, not both");
     }
-    if (cli.mode != Cli::Mode::Print && (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence)) {
-        usageError("--resume, --continue and --no-session-persistence go with -p");
+    if (cli.mode != Cli::Mode::Print && cli.mode != Cli::Mode::Interactive &&
+        (cli.resumeGiven || cli.continueLast || cli.noSessionPersistence ||
+         !cli.indexPaths.empty() || !cli.watchDirs.empty())) {
+        usageError("--index, --watch, --resume, --continue and --no-session-persistence need an interactive run or -p");
     }
     if (cli.mode != Cli::Mode::Print && !cli.jsonSchema.empty()) usageError("--json-schema goes with -p");
+    if (cli.mode != Cli::Mode::Stdio && (!cli.historyFile.empty() || !cli.sessionKind.empty())) {
+        usageError("--history-file and --session-kind go with --stdio");
+    }
+    if (cli.mode == Cli::Mode::Stdio) {
+        // The terminal app may set these for every launch instead of passing the flags.
+        if (cli.historyFile.empty()) cli.historyFile = gaia::getEnvVar("GAIA_HISTORY_FILE");
+        if (cli.sessionKind.empty()) cli.sessionKind = gaia::getEnvVar("GAIA_SESSION_KIND");
+        if (!cli.sessionKind.empty() && cli.historyFile.empty()) {
+            usageError("--session-kind needs --history-file: the listing is kept beside the session's transcript");
+        }
+    }
     for (const char c : cli.resume) {
         if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_') {
             usageError("--resume needs a session id as -p reports it (letters, digits, - and _), got '" +
@@ -680,6 +711,7 @@ Cli parseArgs(int argc, char** argv) {
     if (cli.outputFormat != "text" && cli.outputFormat != "json") {
         usageError("--output-format must be text or json");
     }
+    if (cli.denyGated && cli.mode != Cli::Mode::Print) usageError("--deny-gated goes with -p");
     if (cli.acceptEdits && cli.mode != Cli::Mode::Stdio && cli.mode != Cli::Mode::Print) {
         usageError("--accept-edits goes with --stdio or -p");
     }
@@ -1520,6 +1552,7 @@ int runStdio(const Cli& cli) {
     std::ostream wire(std::cout.rdbuf());
     std::cout.rdbuf(std::cerr.rdbuf());
     try {
+        const std::string surface = gaia::StdioServer::surfaceFromEnv();
         const Settings settings = buildSettings(cli);
         gaia::AgentConfig cfg = settings.cfg;
         cfg.silentMode = true;
@@ -1532,7 +1565,7 @@ int runStdio(const Cli& cli) {
         options.stepList = true;
         std::ofstream stepLog;  // before the agent: a helper still ending may write to it
         gaia::GaiaAgent agent(cfg, options);
-        agent.setAppSurface("tui");  // --stdio is the terminal app's child
+        agent.setAppSurface(surface);
         pinConfig(agent, cfg);
         connectMcpServers(agent, settings);
         applyLaunchConfig(agent, cli, settings);
@@ -1552,6 +1585,8 @@ int runStdio(const Cli& cli) {
         so.unsetWindow = settings.windowSet ? 0 : kUnsetWindow;
         so.hostAlive = stdoutHasReader;
         so.exitWhenHostGone = true;
+        so.historyFile = cli.historyFile;
+        so.sessionKind = cli.sessionKind;
         gaia::StdioServer server(agent, std::cin, wire, so);
         g_agent = &agent;
         const int code = server.run();
@@ -1740,11 +1775,12 @@ std::vector<std::string> schemaProblems(const std::string& answer, const gaia::j
 }
 
 // Worded as the Python agent's -p words it, so a script reads one message from either.
-std::string unattendedRefusal(const std::string& tool) {
+std::string unattendedRefusal(const std::string& tool, bool denyGated) {
     const std::string remedy =
         tool == "allow_path_access"
             ? "Re-run with --full-access to grant paths outside the current folder for this run (it also "
               "turns the shell guardrails off)."
+            : denyGated ? "Re-run with --dangerously-skip-permissions only if you trust the task."
             : "Re-run without --accept-edits to let this run use gated tools "
               "without asking, or with --full-access to also turn the shell guardrails off.";
     return "I stopped before running '" + tool + "' because it needs your approval, and this run has "
@@ -1762,6 +1798,11 @@ gaia::json printErrorKind(bool isError, const std::string& status, bool refused,
         if (stop == limit) return "limit";
     }
     return "task_failed";
+}
+
+void indexNamedDocuments(gaia::GaiaAgent& agent, const Cli& cli) {
+    for (const auto& path : cli.indexPaths) agent.indexForUser(fs::path(path).u8string(), false);
+    for (const auto& path : cli.watchDirs) agent.indexForUser(fs::path(path).u8string(), true);
 }
 
 int runPrint(const Cli& cli) {
@@ -1811,8 +1852,11 @@ int runPrint(const Cli& cli) {
     // streams goes to stderr with the rest of the run's progress.
     cfg.streaming = true;
     cfg.headless = true;  // nobody to send it again: cut-offs asked again up to ten times, dropped streams retried
-    // Whoever starts a -p run has said yes to its tools; --accept-edits narrows that to edits.
-    const bool approved = cli.skipPermissions || !cli.acceptEdits;
+    // Check after settings have been applied so even a saved yolo cannot override --deny-gated.
+    if (cli.denyGated && (cli.skipPermissions || cli.fullAccess || cli.acceptEdits)) {
+        usageError("--deny-gated conflicts with automatic approvals or full access");
+    }
+    const bool approved = !cli.denyGated && (cli.skipPermissions || !cli.acceptEdits);
     gaia::GaiaAgent::Options options = unattended(agentOptions(cli, settings));
     options.operatorApproved = approved;
     // Nothing narrowed the folders (--allow-dir, GAIA_ALLOWED_PATHS), so the run has full access.
@@ -1830,19 +1874,21 @@ int runPrint(const Cli& cli) {
         if (skip) return gaia::ToolConfirmResult::ALLOW_ONCE;
         if (acceptEdits && gaia::acceptsEdit(tool, args, {folder})) return gaia::ToolConfirmResult::ALLOW_ONCE;
         std::cerr << "[gaiacpp] denied " << tool
-                  << " (headless run started with --accept-edits)\n";
+                  << " (headless run started with " << (acceptEdits ? "--accept-edits" : "--deny-gated") << ")\n";
         if (refusedTool.empty()) refusedTool = tool;
         return gaia::ToolConfirmResult::UNATTENDED;
     });
     agent.setCancelCheck([&refusedTool] { return !refusedTool.empty(); });
-    agent.setUnattendedRemedy("Run gaiacpp again without --accept-edits to allow it.");
-    if (cli.preApproveTools && !approved) agent.setPreApproval([] { return true; });
+    agent.setUnattendedRemedy(cli.denyGated ? "This run denies gated tools (--deny-gated)."
+                                           : "Run gaiacpp again without --accept-edits to allow it.");
+    if (cli.preApproveTools && !approved && !cli.denyGated) agent.setPreApproval([] { return true; });
     {
         std::streambuf* saved = std::cout.rdbuf(std::cerr.rdbuf());
         try { connectMcpServers(agent, settings); } catch (...) { std::cout.rdbuf(saved); throw; }
         std::cout.rdbuf(saved);
     }
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
 
     // Opened before the run so a bad path fails before any model time is spent.
     std::ofstream turnLog;
@@ -1887,7 +1933,7 @@ int runPrint(const Cli& cli) {
         }
     }
 
-    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool);
+    const std::string refusal = refusedTool.empty() ? "" : unattendedRefusal(refusedTool, cli.denyGated);
     // A finished answer must meet --json-schema: one repair request, then a failed run, never free text instead.
     std::optional<gaia::json> structured;
     std::vector<std::string> schemaErrors;
@@ -2078,8 +2124,17 @@ int runInteractive(const Cli& cli) {
     }
     connectMcpServers(agent, settings);
     applyLaunchConfig(agent, cli, settings);
+    indexNamedDocuments(agent, cli);
     gaia::ReplRunner repl(agent);
-    repl.setSessionStore(std::make_shared<gaia::SessionStore>());
+    if (!cli.noSessionPersistence || cli.resumeGiven || cli.continueLast) {
+        auto store = std::make_shared<gaia::SessionStore>();
+        if (cli.resumeGiven || cli.continueLast) {
+            auto session = openPrintSession(cli, *store, gaia::workingFolderUtf8());
+            if (cli.noSessionPersistence) agent.setHistory(std::move(session.history));
+            else repl.setResumeId(session.id);
+        }
+        if (!cli.noSessionPersistence) repl.setSessionStore(store);
+    }
     repl.run();
     return 0;
 }

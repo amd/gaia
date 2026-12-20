@@ -135,7 +135,7 @@ def test_equals_form_carries_a_flag_like_prompt(parser):
 
 
 def _run_main(monkeypatch, argv):
-    """`gaia -p` on the Python agent; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
+    """`gaia -p` on the legacy command line; tests/unit/test_gaia_p_gaiacpp.py covers gaiacpp."""
     from gaia import cli
 
     monkeypatch.setattr(sys, "argv", ["gaia", "--harness", "gaiapy", *argv])
@@ -154,8 +154,10 @@ def test_main_rejects_p_with_a_subcommand(monkeypatch, capsys):
 
 
 def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
-    run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    from gaia import harness_cli
+
+    run = MagicMock(return_value=1)
+    monkeypatch.setattr(harness_cli, "run_print", run)
     code = _run_main(
         monkeypatch,
         [
@@ -167,50 +169,29 @@ def test_main_forwards_flags_and_exits_with_runs_code(monkeypatch):
             "json",
             "--max-steps",
             "3",
-            "--attempts",
-            "2",
             "--dangerously-skip-permissions",
             "--base-url",
             "http://h:1/api/v1",
+            "--disallowed-tools",
+            "a, b_*",
+            "--disallowed-tools",
+            "c",
+            "--no-web",
+            "--no-skills",
         ],
     )
-    assert code == 0
-    run.assert_called_once_with(
-        "hi",
-        model="m1",
-        output_format="json",
-        verbose=False,
-        max_steps=3,
-        attempts=2,
-        skip_permissions=True,
-        full_access=False,
-        base_url="http://h:1/api/v1",
-        time_limit=None,
-        disallowed_tools=(),
-        no_web=False,
-        no_skills=False,
-        yes=False,
-    )
-
-
-def test_main_forwards_tool_restrictions(monkeypatch):
-    run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
-    argv = ["-p", "hi", "--disallowed-tools", "a, b_*", "--disallowed-tools", "c"]
-    assert _run_main(monkeypatch, [*argv, "--no-web", "--no-skills"]) == 0
-    kwargs = run.call_args.kwargs
-    assert kwargs["disallowed_tools"] == ["a", "b_*", "c"]
-    assert kwargs["no_web"] is True
-    assert kwargs["no_skills"] is True
-
-
-def test_main_defaults_output_format_to_text(monkeypatch):
-    run = MagicMock(return_value=1)
-    monkeypatch.setattr(print_mode, "run", run)
-    assert _run_main(monkeypatch, ["-p", "hi"]) == 1
-    assert run.call_args.kwargs["output_format"] == "text"
-    assert run.call_args.kwargs["skip_permissions"] is False
-    assert run.call_args.kwargs["attempts"] == 1
+    assert code == 1
+    args, harness = run.call_args.args
+    assert harness == "gaiacpp"
+    assert args.print_harness == "gaiapy"
+    assert args.print_prompt == "hi"
+    assert args.print_skip_permissions and not args.print_full_access
+    assert args.print_model == "m1"
+    assert args.print_max_steps == 3
+    assert args.print_output_format == "json"
+    assert args.base_url == "http://h:1/api/v1"
+    assert args.print_disallowed_tools == ["a", "b_*", "c"]
+    assert args.print_no_web and args.print_no_skills
 
 
 @pytest.mark.parametrize(
@@ -247,11 +228,14 @@ def test_max_steps_must_be_a_positive_integer(parser, capsys, value):
     assert "--max-steps" in capsys.readouterr().err
 
 
-def test_main_forwards_verbose(monkeypatch):
+def test_main_refuses_verbose(monkeypatch):
     run = MagicMock(return_value=0)
     monkeypatch.setattr(print_mode, "run", run)
-    _run_main(monkeypatch, ["-p", "hi", "--output-format", "json", "--verbose"])
-    assert run.call_args.kwargs["verbose"] is True
+    assert (
+        _run_main(monkeypatch, ["-p", "hi", "--output-format", "json", "--verbose"])
+        == 2
+    )
+    run.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -341,16 +325,16 @@ def test_gaia_p_reads_a_prompt_redirected_from_a_file(tmp_path):
 
     prompt = tmp_path / "prompt.txt"
     prompt.write_bytes(b"fix the bug in a.py\n")
-    # The child can't see conftest's pin: an unset agent there would be gaiacpp.
+    # A saved legacy selection must also use the native launcher.
     config = tmp_path / "config.json"
     config.write_text('{"flagship_agent": "gaiapy"}', encoding="utf-8")
     echo = (
         "import sys\n"
-        "from gaia import print_mode\n"
-        "_read = print_mode.read_prompt\n"
-        "def _echo(p):\n"
-        "    print('PROMPT:' + _read(p)); sys.exit(0)\n"
-        "print_mode.read_prompt = _echo\n"
+        "from gaia import harness_cli\n"
+        "def _echo(args, harness):\n"
+        "    assert harness == 'gaiacpp'\n"
+        "    print('PROMPT:' + sys.stdin.read()); return 0\n"
+        "harness_cli.run_print = _echo\n"
         "from gaia.cli import main\n"
         "sys.exit(main())\n"
     )
@@ -1061,7 +1045,7 @@ def test_a_model_the_user_did_not_name_is_asked_about_too(
 
 def test_main_forwards_yes(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
     from gaia import cli
 
     for flag in ("--yes", "-y"):
@@ -1071,7 +1055,7 @@ def test_main_forwards_yes(monkeypatch):
         with pytest.raises(SystemExit) as exit_info:
             cli.main()
         assert exit_info.value.code == 0
-        assert run.call_args.kwargs["yes"] is True
+        assert run.call_args.args[0].print_yes is True
 
 
 def test_yes_without_p_is_a_usage_error(parser, capsys):
@@ -1673,8 +1657,7 @@ def test_without_the_agent_package_the_turn_runs_on_the_agent_binary(
 def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
     relay, capsys, monkeypatch
 ):
-    """`gaiapy -p` never comes back from gaiacpp because Settings chose it."""
-    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacpp")
+    monkeypatch.setattr("gaia.daemon.sidecars.fetch.saved_flagship", lambda: "gaiacode")
     downloads = MagicMock()
     monkeypatch.setattr(print_mode, "_model_on_disk", downloads)
 
@@ -1682,9 +1665,8 @@ def test_a_relayed_turn_refuses_a_service_set_to_another_harness(
 
     out, err = capsys.readouterr()
     assert json.loads(out)["is_error"] is True
-    assert "set to run gaiacpp" in err
-    assert "Settings › Agent" in err
-    assert "gaia config set flagship_agent gaiapy" in err
+    assert "set to run gaiacode" in err
+    assert "gaia config set flagship_agent gaiacpp" in err
     assert relay == []
     downloads.assert_not_called()
 
@@ -2474,10 +2456,10 @@ def test_flags_p_would_ignore_are_usage_errors(monkeypatch, capsys, argv):
 
 def test_main_forwards_full_access(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
     _run_main(monkeypatch, ["-p", "hi", "--full-access"])
-    assert run.call_args.kwargs["full_access"] is True
-    assert run.call_args.kwargs["skip_permissions"] is False
+    assert run.call_args.args[0].print_full_access is True
+    assert run.call_args.args[0].print_skip_permissions is False
 
 
 def test_a_failure_with_no_recorded_error_says_its_status_once(stub_env, capsys):
@@ -2523,9 +2505,9 @@ def test_time_limit_must_be_a_positive_integer(parser, capsys, value):
 
 def test_main_forwards_time_limit(monkeypatch):
     run = MagicMock(return_value=0)
-    monkeypatch.setattr(print_mode, "run", run)
+    monkeypatch.setattr("gaia.harness_cli.run_print", run)
     _run_main(monkeypatch, ["-p", "hi", "--time-limit", "900"])
-    assert run.call_args.kwargs["time_limit"] == 900
+    assert run.call_args.args[0].print_time_limit == 900
 
 
 def test_the_agent_is_told_nobody_can_answer(stub_env):

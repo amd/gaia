@@ -12,7 +12,7 @@ import { FlagshipMissing } from '../../utils/newTask';
 import { forgetInstalledSkills } from '../../utils/installedSkills';
 import { NEW_CHAT_DRAFT_KEY, clearSavedDraft } from '../../utils/savedDraft';
 import newChatCss from '../NewChat.css?raw';
-import type { ActiveModel, AgentProgram, AgentPrograms, Document, Settings, StartScreen, SystemStatus } from '../../types';
+import type { ActiveModel, AgentProgram, AgentPrograms, Document, StartScreen, SystemStatus } from '../../types';
 
 vi.mock('../../services/api');
 
@@ -845,7 +845,6 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
     const programs = (gaiacpp: Partial<AgentProgram> = {}): AgentPrograms => ({
         current: 'gaiacpp',
         programs: [
-            { id: 'gaiapy', installed: true, size_bytes: null, can_download: false, unavailable_reason: null },
             { id: 'gaiacpp', installed: false, size_bytes: 4_000_000, can_download: true, unavailable_reason: null, ...gaiacpp },
         ],
         download: IDLE,
@@ -867,7 +866,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         expect(screen.getByText(MISSING.agent_problem.detail)).toBeInTheDocument();
 
         expect(await screen.findByRole('button', { name: 'Download Fast and light again' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
         // Nothing is switched until the user picks it.
         expect(api.updateSettings).not.toHaveBeenCalled();
     });
@@ -901,7 +900,7 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
 
         expect(await screen.findByText("Fast and light can't be downloaded here: gaiacpp is not built for this kind of PC")).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: /Download Fast and light/ })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Use Full-featured' })).toBeNull();
     });
 
     it("words a known download problem in the UI's own terms, not the server's English", async () => {
@@ -912,61 +911,8 @@ describe('NewChat when the chosen gaiacpp cannot start', () => {
         }));
         render(<NewChat onSend={vi.fn()} />);
 
-        expect(await screen.findByText("Fast and light can't be downloaded here: this GAIA release doesn't include it. Use Full-featured, or update GAIA.")).toBeInTheDocument();
+        expect(await screen.findByText("Fast and light can't be downloaded here: this GAIA release doesn't include it. Update GAIA.")).toBeInTheDocument();
         expect(screen.queryByText(/Python agent/)).not.toBeInTheDocument();
-    });
-
-    it('switches to Full-featured only when asked, then asks for the agent again', async () => {
-        vi.mocked(api.updateSettings).mockResolvedValue({ flagship_agent: 'gaiapy' } as Settings);
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-        expect(await screen.findByRole('button', { name: 'Fast and light' })).toBeInTheDocument();
-        expect(api.updateSettings).not.toHaveBeenCalled();
-        vi.mocked(api.getStartScreen).mockResolvedValue(START);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ flagship_agent: 'gaiapy' }));
-        expect(api.updateSettings).toHaveBeenCalledTimes(1);
-        await waitFor(() => expect(screen.queryByText(/isn't on this PC/)).not.toBeInTheDocument());
-        expect(screen.queryByRole('button', { name: 'Fast and light' })).not.toBeInTheDocument();
-    });
-
-    it("keeps gaiacpp chosen, and says why, when Full-featured isn't installed either", async () => {
-        const missing = programs();
-        missing.programs[0] = { ...missing.programs[0], installed: false };
-        vi.mocked(api.getAgentPrograms).mockResolvedValue(missing);
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        expect(await screen.findByText(/Couldn't switch to Full-featured: it isn’t installed on this PC, so Fast and light stays your agent/)).toBeInTheDocument();
-        expect(api.updateSettings).not.toHaveBeenCalled();
-        expect(screen.getByText(/isn't on this PC/)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Use Full-featured' })).toBeEnabled();
-    });
-
-    it('saves nothing when it cannot check Full-featured', async () => {
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-        vi.mocked(api.getAgentPrograms).mockRejectedValue(new Error('the server is not answering'));
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        expect(await screen.findByText(/Couldn't switch to Full-featured: the server is not answering/)).toBeInTheDocument();
-        expect(api.updateSettings).not.toHaveBeenCalled();
-    });
-
-    it('says so, and stays put, when the switch is refused', async () => {
-        vi.mocked(api.updateSettings).mockRejectedValue(new Error('GAIA is answering in a chat'));
-        render(<NewChat onSend={vi.fn()} />);
-        await screen.findByText(/isn't on this PC/);
-
-        fireEvent.click(screen.getByRole('button', { name: 'Use Full-featured' }));
-
-        expect(await screen.findByText(/Couldn't switch to Full-featured: GAIA is answering in a chat/)).toBeInTheDocument();
-        expect(screen.getByText(/isn't on this PC/)).toBeInTheDocument();
     });
 
     it('keeps a message sent meanwhile in the box instead of losing it', async () => {

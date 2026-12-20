@@ -660,10 +660,10 @@ function Get-GaiacppVersion {
     return $out
 }
 
-# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself once the
-# user picks it, so it comes from the same release as gaia-cli into $GAIA_BIN.
+# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself, so it
+# comes from the same release as gaia-cli into $GAIA_BIN.
 #
-# A PC or release with no gaiacpp keeps the Python agent, and says so. A
+# A PC or release with no gaiacpp can install the CLI without chat. A
 # checksum mismatch, or a binary from another release, fails the install.
 function Install-Gaiacpp {
     Write-Step "Installing the native GAIA agent (gaiacpp)"
@@ -671,7 +671,7 @@ function Install-Gaiacpp {
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($arch -ne "AMD64") {
         Remove-StaleGaiacpp
-        Write-GaiaWarning "No native GAIA agent is built for processor architecture '$arch', so only the Python GAIA agent (the default) is available."
+        Write-GaiaWarning "No native GAIA agent is built for processor architecture '$arch'. GAIA chat requires gaiacpp."
         return
     }
     $filename = "gaiacpp-windows-x64.exe"
@@ -690,7 +690,7 @@ function Install-Gaiacpp {
         }
         catch {
             Remove-StaleGaiacpp
-            Write-GaiaWarning "Could not fetch the native GAIA agent's checksums for $tag, so only the Python GAIA agent (the default) is available."
+            Write-GaiaWarning "Could not fetch the native GAIA agent's checksums for $tag. GAIA chat requires gaiacpp."
             Write-Host "  URL:  $sumsUrl" -ForegroundColor $COLOR_YELLOW
             Write-Host "  A release from before the native agent shipped has none. Otherwise check your" -ForegroundColor $COLOR_YELLOW
             Write-Host "  network and re-run this installer." -ForegroundColor $COLOR_YELLOW
@@ -704,7 +704,7 @@ function Install-Gaiacpp {
         }
         if ($found.Count -eq 0) {
             Remove-StaleGaiacpp
-            Write-GaiaWarning "$tag publishes no native GAIA agent for this PC ($filename), so only the Python GAIA agent (the default) is available."
+            Write-GaiaWarning "$tag publishes no native GAIA agent for this PC ($filename). GAIA chat requires gaiacpp."
             return
         }
         if ($found.Count -ne 1 -or $found[0] -cnotmatch '^[0-9a-f]{64}\z') {
@@ -718,7 +718,7 @@ function Install-Gaiacpp {
         $ok = Install-VerifiedBinary -Resolved $resolved -Filename $filename -DestName "gaiacpp.exe" -DestDir $stage -Label "native GAIA agent" -Optional
         if (-not $ok) {
             Remove-StaleGaiacpp
-            Write-GaiaWarning "The native GAIA agent did not install, so only the Python GAIA agent (the default) is available. Re-run this installer to retry."
+            Write-GaiaWarning "The native GAIA agent did not install. GAIA chat requires gaiacpp. Re-run this installer to retry."
             return
         }
 
@@ -728,7 +728,7 @@ function Install-Gaiacpp {
         $got = Get-GaiacppVersion -Path "$stage\gaiacpp.exe"
         if ($null -eq $got) {
             Remove-StaleGaiacpp
-            Write-GaiaWarning "The native GAIA agent $tag does not start on this PC, so only the Python GAIA agent (the default) is available."
+            Write-GaiaWarning "The native GAIA agent $tag does not start on this PC. GAIA chat requires gaiacpp."
             Write-Host "  Report it at https://github.com/amd/gaia/issues with your Windows version." -ForegroundColor $COLOR_YELLOW
             return
         }
@@ -755,7 +755,7 @@ function Install-Gaiacpp {
     finally {
         if (Test-Path $stage) { Remove-Item -Path $stage -Recurse -Force }
     }
-    Write-Success "Native GAIA agent $tag installed to $GAIA_BIN\gaiacpp.exe. The Python GAIA agent stays the default; switch with /agent gaiacpp in the GAIA Terminal UI"
+    Write-Success "Native GAIA agent $tag installed to $GAIA_BIN\gaiacpp.exe."
 }
 
 # The user environment key Add-ToPath edits. Tests point it at a scratch key.
@@ -882,7 +882,7 @@ function Show-NextSteps {
 
     Write-Host "Next steps:" -ForegroundColor $COLOR_CYAN
     Write-Host "  1. Open a new terminal window, so the gaia command is on your PATH" -ForegroundColor White
-    if ($FlagshipInstalled) {
+    if ($FlagshipInstalled -and (Test-Path -LiteralPath "$GAIA_BIN\gaiacpp.exe" -PathType Leaf)) {
         Write-Host "  2. Open GAIA: " -ForegroundColor White -NoNewline
         Write-Host "gaia-cli" -ForegroundColor $COLOR_GREEN
         Write-Host "     On first launch it sets up the local model server and lets you" -ForegroundColor White
@@ -900,8 +900,8 @@ function Show-NextSteps {
         Write-Host "     (~6 GB; ~28 GB on PCs whose GPU can run the larger model)" -ForegroundColor White
         Write-Host "  3. Open the GAIA Terminal UI: " -ForegroundColor White -NoNewline
         Write-Host "gaia-cli" -ForegroundColor $COLOR_GREEN
-        Write-Host "     The GAIA agent was skipped - see the warning above - so this" -ForegroundColor $COLOR_YELLOW
-        Write-Host "     opens the agent list, not a chat. Re-run this installer to retry." -ForegroundColor $COLOR_YELLOW
+        Write-Host "     GAIA chat is unavailable. See the warning above." -ForegroundColor $COLOR_YELLOW
+        Write-Host "     Re-run this installer to retry." -ForegroundColor $COLOR_YELLOW
     }
     Write-Host "`n"
 
@@ -938,11 +938,11 @@ function Main {
     # Install the terminal hub binary
     Install-Tui
 
-    # After Install-Tui so it lands in the same directory, which is where
-    # the hub looks for its agent first.
+    # After Install-Tui so the compatibility launcher lands in
+    # the same directory as gaia-cli.
     $flagshipInstalled = Install-FlagshipAgent -Pin $pin
 
-    # The native agent the hub can switch to (/agent gaiacpp), from the same release.
+    # The engine gaia-cli runs, from the same release.
     Install-Gaiacpp
 
     # Show next steps

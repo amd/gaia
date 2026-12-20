@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "sidecar.h"
+#include "session_files.h"
 
 #include "learning.h"
 
@@ -456,23 +457,6 @@ bool adoptableFolder(const std::string& path) {
     if (!fs::is_directory(p, ec) || ec) return false;
     if (p.relative_path().empty()) return false;
     return !samePlace(path, homeFolder());
-}
-
-Message messageFromJson(const json& m) {
-    Message msg;
-    const std::string role = m.value("role", "");
-    if (role == "user") msg.role = MessageRole::USER;
-    else if (role == "assistant") msg.role = MessageRole::ASSISTANT;
-    else if (role == "tool") msg.role = MessageRole::TOOL;
-    else if (role == "system") msg.role = MessageRole::SYSTEM;
-    else throw std::invalid_argument("message role must be user, assistant, system or tool, got '" + role + "'");
-    if (m.contains("content") && m["content"].is_string()) msg.content = m["content"].get<std::string>();
-    if (m.contains("name") && m["name"].is_string()) msg.name = m["name"].get<std::string>();
-    if (m.contains("tool_call_id") && m["tool_call_id"].is_string()) msg.toolCallId = m["tool_call_id"].get<std::string>();
-    if (m.contains("tool_calls") && m["tool_calls"].is_array()) {
-        for (const auto& tc : m["tool_calls"]) msg.toolCalls.push_back(ToolCall::fromJson(tc));
-    }
-    return msg;
 }
 
 // Earlier search results keep a removed document's passages; the model must not answer from them.

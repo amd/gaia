@@ -17,7 +17,37 @@ _LAZY = {
 }
 
 
+#: The client for gaiacpp, re-exported from core.
+_CLIENT = frozenset(
+    {
+        "GaiacppError",
+        "GaiacppExitedError",
+        "GaiacppNotFoundError",
+        "GaiacppProtocolError",
+        "GaiacppTimeoutError",
+        "RunResult",
+        "Session",
+        "Turn",
+        "find_gaiacpp",
+        "run",
+    }
+)
+
+
 def __getattr__(name):
+    if name in _CLIENT:
+        import importlib
+
+        try:
+            gaiacpp_client = importlib.import_module("gaia.gaiacpp_client")
+        except ModuleNotFoundError as e:
+            if e.name != "gaia.gaiacpp_client":
+                raise
+            raise ImportError(
+                f"gaiapy.{name} needs a newer amd-gaia than the one installed "
+                "(it has no gaia.gaiacpp_client). Run: pip install -U amd-gaia"
+            ) from e
+        return getattr(gaiacpp_client, name)
     if name in _LAZY:
         import importlib
 

@@ -19,8 +19,7 @@ func TestUseClaudeIsRefusedForTheNativeAgentAtLaunch(t *testing.T) {
 	if err == nil {
 		t.Fatal("--use-claude was accepted for gaiacpp, which exits on it")
 	}
-	for _, want := range []string{"--use-claude", client.NativeClaudeUnavailable, "Full-featured",
-		catalog.AgentEnv + "=" + catalog.PythonAgentBinary, catalog.AgentChoiceDocsURL} {
+	for _, want := range []string{"--use-claude", client.NativeClaudeUnavailable, catalog.AgentChoiceDocsURL} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("the refusal does not say %q:\n%s", want, err)
 		}
@@ -96,10 +95,7 @@ func TestSubprocessGaiacppWithoutStdioIsRefused(t *testing.T) {
 	}
 }
 
-// An installed gaiacpp the user never chose must not take away --use-claude or
-// --resume: with no choice the Python agent runs and both are accepted. Chosen,
-// gaiacpp still refuses --use-claude loudly.
-func TestUseClaudeAndResumeWorkBesideAnUnchosenGaiacpp(t *testing.T) {
+func TestDefaultAgentRefusesUnsupportedLaunchFlags(t *testing.T) {
 	bin := t.TempDir()
 	home := t.TempDir()
 	t.Setenv("PATH", bin)
@@ -123,16 +119,13 @@ func TestUseClaudeAndResumeWorkBesideAnUnchosenGaiacpp(t *testing.T) {
 		t.Fatal(err)
 	}
 	agent := *cat.Get(catalog.FlagshipID)
-	if agent.Native {
-		t.Fatalf("gaiacpp ran although nobody chose it: %+v", agent)
+	if !agent.Native || checkClaudeSupported(agent, true) == nil {
+		t.Fatalf("default should refuse Claude on gaiacpp: %+v", agent)
 	}
-	if err := checkClaudeSupported(agent, true); err != nil {
-		t.Errorf("--use-claude was refused with no agent chosen: %v", err)
+	t.Cleanup(client.StubGaiacppWithoutSessionsForTest())
+	if _, err := resumeTarget(agent, Resume{Pick: true}); err == nil {
+		t.Fatal("older agent accepted --resume")
 	}
-	if _, err := resumeTarget(agent, Resume{Pick: true}); err != nil {
-		t.Errorf("--resume was refused with no agent chosen: %v", err)
-	}
-
 	chosen, _, err := loadCatalog("", catalog.NativeAgentBinary, catalog.FlagshipID)
 	if err != nil {
 		t.Fatal(err)

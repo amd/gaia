@@ -1294,11 +1294,12 @@ def _set_flagship_agent(choice: str, db: ChatDatabase) -> None:
     from gaia.config import GaiaConfig
     from gaia.daemon.sidecars import fetch
     from gaia.daemon.sidecars.errors import ProgramBusyError, SidecarError
-    from gaia.harnesses import default_harness
+    from gaia.harnesses import canonical_harness, default_harness
     from gaia.ui.routers.agent_programs import running_program
     from gaia.ui.security import FLAGSHIP_AGENT_ID
     from gaia.ui.sidecar import daemon_client
 
+    choice = canonical_harness(choice)
     saved = GaiaConfig.load().flagship_agent
     # A terminal session may have moved the agent onto the other program.
     other_runs = running_program() not in (None, choice)

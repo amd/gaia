@@ -932,6 +932,16 @@ TEST_F(GaiacppCli, ATestsPassClaimNoTestRunBacksIsCaveatedAndTheRunIsIncomplete)
     ASSERT_EQ(mock.requestCount(), 3) << "sent back once, then caveated";
 }
 
+TEST_F(GaiacppCli, DenyGatedStopsEvenAnInFolderEditWithAutoApprovalInTheEnvironment) {
+    bench::MockLlmServer mock;
+    mock.pushResponse(withUsage(toolCall("file_write", R"({"path":"denied.txt","content":"x"})"), 100, 0, 5));
+    const auto r = run(mock, "", " --deny-gated", {{"GAIA_AUTO_APPROVE_TOOLS", "1"}});
+    EXPECT_EQ(r.exitCode, 1) << r.stderr_output;
+    EXPECT_FALSE(fs::exists(dir_ / "work" / "denied.txt"));
+    EXPECT_EQ(json::parse(r.stdout_output)["error_kind"], "refused") << r.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 1);
+}
+
 // In a run --accept-edits narrowed nobody can approve a command, so the run stops there, fails
 // and names the flag.
 TEST_F(GaiacppCli, AGatedToolWithNobodyToAskEndsTheRunFailedAndNamesTheFlag) {
@@ -1465,7 +1475,7 @@ TEST_F(GaiacppCli, AnUnknownSessionOrAnEmptyFolderIsAnErrorNeverAFreshStart) {
         bin + " --stdio --continue -m mock-model --base-url " + mock.baseUrl(), 30000, (dir_ / "work").string(),
         isolated());
     EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
-    EXPECT_NE(stdio.stderr_output.find("go with -p"), std::string::npos) << stdio.stderr_output;
+    EXPECT_NE(stdio.stderr_output.find("need an interactive run or -p"), std::string::npos) << stdio.stderr_output;
 }
 
 namespace {
@@ -1617,6 +1627,28 @@ TEST_F(GaiacppCli, ASchemaThatCantBeCheckedStopsBeforeTheModelIsAsked) {
         (dir_ / "work").string(), isolated());
     EXPECT_EQ(stdio.exitCode, 2) << stdio.stderr_output;
     EXPECT_NE(stdio.stderr_output.find("--json-schema goes with -p"), std::string::npos) << stdio.stderr_output;
+}
+
+TEST_F(GaiacppCli, TheSavedSessionFlagsGoWithStdioAndAListingNeedsItsTranscript) {
+    bench::MockLlmServer mock;
+    std::string bin = GAIACPP_BIN;
+    if (bin.find(' ') != std::string::npos) bin = "\"" + bin + "\"";
+    const std::string rest = " -m mock-model --base-url " + mock.baseUrl();
+    const auto run = [&](const std::string& args) {
+        return gaia::ProcessRunner::run(bin + args + rest, 30000, (dir_ / "work").string(), isolated());
+    };
+    const gaia::ProcessResult print = run(" -p hello --history-file " + (dir_ / "0123456789abcdef.sqlite3").string());
+    EXPECT_EQ(print.exitCode, 2) << print.stderr_output;
+    EXPECT_NE(print.stderr_output.find("--history-file and --session-kind go with --stdio"), std::string::npos)
+        << print.stderr_output;
+    const gaia::ProcessResult bare = run(" --stdio --session-kind chat");
+    EXPECT_EQ(bare.exitCode, 2) << bare.stderr_output;
+    EXPECT_NE(bare.stderr_output.find("--session-kind needs --history-file"), std::string::npos) << bare.stderr_output;
+    // A name a host could not list: said on the wire, where the host reads it.
+    const gaia::ProcessResult named = run(" --stdio --session-kind chat --history-file " + (dir_ / "notes.sqlite3").string());
+    EXPECT_EQ(named.exitCode, 1) << named.stderr_output;
+    EXPECT_NE(named.stdout_output.find("named <id>.sqlite3 with a hex id"), std::string::npos) << named.stdout_output;
+    EXPECT_EQ(mock.requestCount(), 0);
 }
 
 TEST_F(GaiacppCli, ContinueMatchesTheFolderHoweverItIsWrittenAndUsesTheFileName) {

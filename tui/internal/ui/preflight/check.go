@@ -276,7 +276,7 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 						row.Disposition = status.DispositionHalt
 						return row.commit(rep)
 					}
-					d := l.Error("restart the "+cfg.AgentName+" agent on "+daemon.PythonProgram, err)
+					d := l.Error("restart the "+cfg.AgentName+" agent on "+daemon.FlagshipProgram, err)
 					row.State, row.Line, row.Detail, row.Remedy, row.Raw =
 						StateFailed, "running "+other+", could not switch", d.Cause, d.AsRemedy(), err.Error()
 					row.Disposition = status.DispositionHalt
@@ -298,7 +298,7 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 			row.State = StateOK
 			row.Line = describeSidecar(a.AgentVersion, a.PID)
 			if other != "" {
-				row.Line = "restarted on " + daemon.PythonProgram + " (was " + other + ")"
+				row.Line = "restarted on " + daemon.FlagshipProgram + " (was " + other + ")"
 			}
 			return row.commit(rep)
 		}
@@ -324,10 +324,10 @@ func checkSidecar(ctx context.Context, t Transport, cfg Config, rep *Report) Sta
 	return row.commit(rep)
 }
 
-// otherProgram is the program the flagship runs when it is not the Python
+// otherProgram is the program the flagship runs when it is not the native
 // agent this session talks to through the daemon, else "".
 func otherProgram(cfg Config, running *string) string {
-	if cfg.AgentID != "gaia" || running == nil || *running == "" || *running == daemon.PythonProgram {
+	if cfg.AgentID != "gaia" || running == nil || *running == "" || *running == daemon.FlagshipProgram {
 		return ""
 	}
 	return *running

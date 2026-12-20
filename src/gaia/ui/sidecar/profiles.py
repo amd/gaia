@@ -273,7 +273,7 @@ class RelayProfile:
     #: healthy). Shown through :meth:`start_failed_text`, which adds the log folder.
     start_failed_message: str = ""
     #: :attr:`start_failed_message` when the agent program is not the Python
-    #: one; ``{program}`` is its name, ``{alternative}`` the Python agent's.
+    #: one; ``{program}`` is its name.
     program_start_failed_message: str = ""
 
     def stream_ended_text(self) -> str:
@@ -319,12 +319,7 @@ class RelayProfile:
         program = _chosen_program(self.agent_id)
         if program is None or not self.program_start_failed_message:
             return self.start_failed_message
-        python = harness(PYTHON_HARNESS)
-        if python is None:
-            raise RuntimeError(f"{PYTHON_HARNESS!r} is missing from gaia.harnesses")
-        return self.program_start_failed_message.format(
-            program=program.label, alternative=python.label
-        )
+        return self.program_start_failed_message.format(program=program.label)
 
     def _with_log_folder(self, message: str, always: bool = False) -> str:
         # Resolved per call so it names the real folder under the current GAIA home.
@@ -529,7 +524,7 @@ GAIA_PROFILE = RelayProfile(
     ),
     program_start_failed_message=(
         "GAIA couldn't start its {program} agent. Send your message again. If "
-        "it still fails, switch to {alternative} in Settings › Agent."
+        "it still fails, run `gaia init` to check the installation."
     ),
     version_upgrade_message=(
         "GAIA's agent is out of date and can't answer here. Update GAIA to the "

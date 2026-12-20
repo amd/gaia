@@ -1,7 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import { AgentRecovery } from './AgentRecovery';
@@ -10,17 +10,11 @@ import type { AgentProblem } from '../types';
 interface Props {
     /** Send the failed turn's question again, once the user has picked a fix. */
     onTryAgain: () => void;
-    /** Shown instead once the check finds the agent can start. */
-    otherwise?: ReactNode;
     /** Told whether the check found the agent can't start, so the failed reply can give way. */
     onProblem?: (found: boolean) => void;
 }
 
-/**
- * Under a failed turn: when the chosen agent can't start, the same two fixes a
- * new chat offers. Otherwise shows `otherwise`, or nothing.
- */
-export function ChatAgentRecovery({ onTryAgain, otherwise = null, onProblem }: Props) {
+export function ChatAgentRecovery({ onTryAgain, onProblem }: Props) {
     const [problem, setProblem] = useState<AgentProblem | null | undefined>(undefined);
 
     useEffect(() => {
@@ -39,7 +33,7 @@ export function ChatAgentRecovery({ onTryAgain, otherwise = null, onProblem }: P
     }, [problem, onProblem]);
 
     if (problem === undefined) return null;
-    if (problem === null) return <>{otherwise}</>;
+    if (problem === null) return null;
     return (
         <div className="chat-agent-recovery">
             <AgentRecovery problem={problem} onRetry={onTryAgain} />

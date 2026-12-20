@@ -2253,7 +2253,39 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
     }
 }
 
+void GaiaAgent::indexForUser(const std::string& path, bool watch) {
+    if (!docs_ || options_.documentsOff || !toolRegistry().hasTool("index_document")) {
+        throw std::runtime_error("Cannot index " + path + ": document search is off.");
+    }
+    if (watch) {
+        const auto change = docs_->watchDirectory(path, [ws = workspace_](const std::string& file) {
+            return ws ? ws->checkPath(file) : std::string();
+        });
+        for (const auto& [file, reason] : change.failed) {
+            std::cerr << "Not indexed: " << file << ": " << reason << "\n";
+        }
+        std::cerr << "Watching " << path << " (" << change.added.size() << " files indexed)\n";
+    } else {
+        const json result = toolRegistry().executeTool("index_document", {{"path", path}});
+        if (result.value("status", "") != "success") {
+            throw std::runtime_error("Cannot index " + path + ": " + result.value("error", "indexing failed"));
+        }
+        std::cerr << "Indexed " << path << " (" << result.value("chunks", 0) << " passages)\n";
+        for (const auto& f : result.value("failed", json::array())) {
+            std::cerr << "Not indexed: " << f.value("file", "") << ": " << f.value("error", "") << "\n";
+        }
+    }
+    rebuildSystemPrompt();
+}
+
 void GaiaAgent::onTurnStart() {
+    if (docs_) {
+        const auto change = docs_->refreshWatched();
+        for (const auto& [file, reason] : change.failed) {
+            std::cerr << "Not indexed: " << file << ": " << reason << "\n";
+        }
+        if (!change.empty()) rebuildSystemPrompt();
+    }
     {
         std::lock_guard<std::mutex> lock(turnListingMu_);
         ++turnCount_;

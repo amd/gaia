@@ -303,7 +303,7 @@ func (m Model) state() (string, bool) {
 	case !m.cfg.Enabled:
 		return "Off.", false
 	case m.session.Native:
-		return "On, but not running: gaiacpp can't work on GAIA's code. Switch with /agent gaiapy.", true
+		return "On, but not running: gaiacpp can't work on GAIA's code.", true
 	case m.session.ModelID != "" && !IsDeveloperModel(m.session.ModelID):
 		return fmt.Sprintf("On, but not running: this chat is on %s. Developer mode needs %s; switch with /model %s.",
 			m.session.ModelID, RequiredModelLabel, RecommendedModel), true
@@ -350,7 +350,7 @@ func (m Model) View() string {
 	for i, l := range []string{
 		"Lets GAIA work on its own code: describe a bug or an improvement in chat, and GAIA investigates it in a separate copy of its source.",
 		"Nothing is shared with a coding app until you approve exactly what is sent.",
-		"Runs only when the chat model is " + RequiredModelLabel + ", with the gaiapy agent.",
+		"Runs only when the chat model is " + RequiredModelLabel + ".",
 		"Leave it off for everyday use: it adds tools and a longer prompt to every chat.",
 	} {
 		first := "  "

@@ -6473,10 +6473,13 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
 }
 
 TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
+    // Registration requires a pane discovery file. Denial must precede any pane request.
+    const auto discovery = root_ / "browser-pane.json";
+    std::ofstream(discovery) << "{}";
     mock().pushResponse(toolReply(
         "browser_wait_for_login", {{"url", "https://example.com/login"}, {"reason", "Sign in to Example"}}));
     mock().pushResponse(answerReply("Sign-in cancelled."));
-    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_BROWSER_PANE_DISCOVERY", discovery.string()}}));
 
     Turn t(port_, queryBody("run-login-summary", "sign in", {{"session_id", "chat-login-summary"}}));
     auto card = t.waitType("needs_confirmation");

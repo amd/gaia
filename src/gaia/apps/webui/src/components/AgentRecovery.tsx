@@ -8,7 +8,6 @@ import { useT } from '../i18n/useT';
 import { ref, type Param } from '../i18n/registry';
 import { requestErrorParam } from '../utils/requestErrors';
 import { log } from '../utils/logger';
-import { useActiveAgentStore } from '../stores/activeAgentStore';
 import { agentName, AgentDownloadRow, useAgentDownload } from './setup/AgentDownload';
 import { WHY } from './setup/AgentChoice';
 import type { AgentProblem, AgentProgram } from '../types';
@@ -18,18 +17,18 @@ const NAME = agentName(ID);
 
 interface Props {
     problem: AgentProblem;
-    /** Ask for the agent again, after a download or a switch. */
+    /** Ask for the agent again, after a download. */
     onRetry: () => void;
     /** A message was sent while the agent can't start; it stayed in the box. */
     kept?: boolean;
-    /** Told when a download, switch or retry starts and ends, so the host can hold its own buttons. */
+    /** Told when a download or retry starts and ends, so the host can hold its own buttons. */
     onBusy?: (busy: boolean) => void;
     /** Shown inside a box that is already an alert: no second announcement. */
     nested?: boolean;
 }
 
 /**
- * The chosen gaiacpp can't start: say why, and offer the two ways out. Nothing
+ * The chosen gaiacpp can't start: say why, and offer to download it again. Nothing
  * changes until the user picks one.
  */
 export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested = false }: Props) {
@@ -37,8 +36,6 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
     const [open, setOpen] = useState(false);
     const [program, setProgram] = useState<AgentProgram | null>(null);
     const [checkError, setCheckError] = useState<Param | null>(null);
-    const [switching, setSwitching] = useState(false);
-    const [switchError, setSwitchError] = useState<Param | null>(null);
     const [retrying, setRetrying] = useState(false);
     const live = useRef(true);
     const retryRef = useRef(onRetry);
@@ -68,31 +65,8 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
     // A fresh answer that still names a problem ends the wait, so the buttons work again.
     useEffect(() => setRetrying(false), [problem]);
 
-    const switchToPython = async () => {
-        setSwitching(true);
-        setSwitchError(null);
-        try {
-            // Checked before saving: a Python agent that can't start must not replace the gaiacpp choice.
-            const listing = await api.getAgentPrograms();
-            if (!live.current) return;
-            if (listing.programs.find((p) => p.id === 'gaiapy')?.installed !== true) {
-                setSwitchError(ref('newChat.agent.pythonMissing'));
-                return;
-            }
-            await api.updateSettings({ flagship_agent: 'gaiapy' });
-            useActiveAgentStore.getState().setCurrent('gaiapy');
-            if (!live.current) return;
-            setRetrying(true);
-            onRetry();
-        } catch (err) {
-            if (live.current) setSwitchError(requestErrorParam(err));
-        } finally {
-            if (live.current) setSwitching(false);
-        }
-    };
-
     const downloading = job?.state === 'downloading';
-    const busy = downloading || switching || retrying;
+    const busy = downloading || retrying;
     const busyRef = useRef(onBusy);
     busyRef.current = onBusy;
     useEffect(() => busyRef.current?.(busy), [busy]);
@@ -123,11 +97,7 @@ export function AgentRecovery({ problem, onRetry, kept = false, onBusy, nested =
                         <Download size={13} aria-hidden="true" /> {t('newChat.agent.downloadAgain', { name: NAME })}
                     </button>
                 )}
-                <button type="button" className="btn-secondary" onClick={() => void switchToPython()} disabled={busy}>
-                    {t('newChat.agent.usePython')}
-                </button>
             </div>
-            {switchError && <p className="new-chat-setup-failed-error">{t('newChat.agent.switchFailed', { error: switchError })}</p>}
             <button type="button" className="new-chat-details" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
                 <ChevronRight size={12} className={open ? 'is-open' : ''} aria-hidden="true" /> {t('newChat.details')}
             </button>

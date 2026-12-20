@@ -1917,6 +1917,89 @@ std::map<std::string, size_t> DocumentIndex::files() const {
     return out;
 }
 
+void DocumentIndex::syncWatched(WatchedFolder& folder, WatchChange& change) {
+    std::map<std::string, fs::file_time_type> now;
+    std::error_code ec;
+    const std::string denied = folder.check ? folder.check(folder.dir) : "";
+    if (!denied.empty()) {
+        change.failed.emplace_back(folder.dir, denied);
+    } else if (!fs::is_directory(fs::u8path(folder.dir), ec)) {
+        change.failed.emplace_back(folder.dir, "Watched folder is no longer accessible.");
+    } else {
+        for (const auto& file : indexableFiles(folder.dir, true)) {
+            const std::string path = fs::absolute(file).lexically_normal().string();
+            const fs::file_time_type written = fs::last_write_time(path, ec);
+            if (ec) change.failed.emplace_back(path, ec.message());
+            else now[path] = written;
+        }
+    }
+    for (const auto& [path, written] : now) {
+        const auto before = folder.seen.find(path);
+        if (before != folder.seen.end() && before->second == written) continue;
+        const bool known = before != folder.seen.end() && folder.indexed[path];
+        folder.seen[path] = written;
+        // A folder inside the watched one can be a link to somewhere else, and a
+        // credential file's passages would hand over what file_read refuses to show.
+        std::string why = folder.check ? folder.check(path) : "";
+        if (why.empty()) why = credentialFileReason(path);
+        if (why.empty()) {
+            try {
+                indexFile(path);
+                folder.indexed[path] = true;
+                (known ? change.updated : change.added).push_back(path);
+                continue;
+            } catch (const std::exception& e) {
+                why = e.what();
+            }
+        }
+        if (known) removeFile(path);
+        folder.indexed[path] = false;
+        change.failed.emplace_back(path, why);
+    }
+    for (auto it = folder.seen.begin(); it != folder.seen.end();) {
+        if (now.count(it->first)) {
+            ++it;
+            continue;
+        }
+        if (folder.indexed[it->first]) {
+            removeFile(it->first);
+            change.removed.push_back(it->first);
+        }
+        folder.indexed.erase(it->first);
+        it = folder.seen.erase(it);
+    }
+}
+
+DocumentIndex::WatchChange DocumentIndex::watchDirectory(const std::string& dir,
+                                                         const std::function<std::string(const std::string&)>& check) {
+    std::error_code ec;
+    const fs::path asked = fs::u8path(paths::expandUser(dir));
+    if (dir.empty() || !fs::is_directory(asked, ec)) throw std::runtime_error("Directory not found: " + dir);
+    const std::string folder = fs::absolute(asked).lexically_normal().u8string();
+    if (check) {
+        const std::string denied = check(folder);
+        if (!denied.empty()) throw std::runtime_error(denied);
+    }
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    WatchChange change;
+    for (auto& w : watched_) {
+        if (w.dir == folder) {
+            syncWatched(w, change);
+            return change;
+        }
+    }
+    watched_.push_back({folder, {}, {}, check});
+    syncWatched(watched_.back(), change);
+    return change;
+}
+
+DocumentIndex::WatchChange DocumentIndex::refreshWatched() {
+    std::lock_guard<std::mutex> lock(watchMutex_);
+    WatchChange change;
+    for (auto& w : watched_) syncWatched(w, change);
+    return change;
+}
+
 void DocumentIndex::registerTools(ToolRegistry& registry,
                                   std::function<std::string(const std::string&)> checkPath) {
     const std::string mode = usesEmbeddings() ? "hybrid (keyword + " + embeddingModel_ + ")"

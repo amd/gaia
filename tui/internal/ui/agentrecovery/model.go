@@ -3,9 +3,7 @@
 
 // Package agentrecovery is the screen a launch shows when the saved agent
 // program is gaiacpp and it cannot run: missing, or failing its check. It
-// says why and waits for the user to pick: download gaiacpp again, use
-// Full-featured (the Python agent), or quit. Nothing is switched without that
-// pick.
+// says why and offers a download or quit.
 package agentrecovery
 
 import (
@@ -30,9 +28,6 @@ const (
 	Quit Choice = iota
 	// Downloaded means gaiacpp was downloaded and verified: launch on it.
 	Downloaded
-	// UsePython means the user asked for Full-featured, the Python agent,
-	// instead.
-	UsePython
 )
 
 // ViewName is this screen in the control API's snapshot.
@@ -127,8 +122,6 @@ func (m Model) options() []option {
 	}
 	return []option{
 		download,
-		{choice: UsePython, label: "Use " + catalog.HarnessLabel(catalog.PythonAgentChoice),
-			note: "saved as your agent program; /agent " + catalog.NativeAgentBinary + " switches back"},
 		{choice: Quit, label: "Quit"},
 	}
 }

@@ -272,8 +272,8 @@ def _native_flagship_chosen() -> bool:
 def _should_relay_to_sidecar(agent_type: str, registry) -> bool:
     """Whether *agent_type* must be served by its daemon sidecar this turn.
 
-    The same agent id can run either way, and which one you have depends on
-    how it was installed, not on its name:
+    The flagship and its aliases always relay. Other agents depend on how
+    they were installed:
 
     * a Hub **binary** install ships no importable wheel, so the registry
       holds only the stand-in whose factory raises — it MUST relay;
@@ -290,13 +290,18 @@ def _should_relay_to_sidecar(agent_type: str, registry) -> bool:
     profile = profile_for(agent_type)
     if profile is None:
         return False
-    if agent_type == FLAGSHIP_AGENT_ID and _native_flagship_chosen():
+    if agent_type == FLAGSHIP_AGENT_ID:
         # A native harness is a program of its own: it only ever runs behind the daemon.
         return True
     if registry is None:
         return True
     reg = registry.get(agent_type)
     if reg is not None:
+        # A real registration under an old name still wins over an alias.
+        if profile.agent_id == FLAGSHIP_AGENT_ID and reg is registry.get(
+            FLAGSHIP_AGENT_ID
+        ):
+            return True
         # Read the field, never getattr-with-a-default: defaulting a
         # registration that somehow lacks it to "in-process" would silently
         # restore the very failure this routing exists to prevent.

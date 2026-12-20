@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -88,7 +89,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 	t.Helper()
 	accepted, _ := gaiacppFlags(t)
 	for i, a := range args {
-		if i > 0 && (args[i-1] == "--model" || args[i-1] == "--max-helpers") {
+		if i > 0 && slices.Contains([]string{"--model", "--max-helpers", HistoryFileFlag, SessionKindFlag}, args[i-1]) {
 			continue
 		}
 		if !accepted[a] {
@@ -101,7 +102,7 @@ func assertGaiacppAccepts(t *testing.T, args []string) {
 // a respawn, has to be one its parser accepts: it exits on anything else.
 func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 	accepted, refused := gaiacppFlags(t)
-	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, "--model"},
+	for _, flag := range append([]string{catalog.NativeStdioFlag, FullAccessFlag, AcceptEditsFlag, "--model", HistoryFileFlag, SessionKindFlag},
 		nativeAgent(t).DevArgs...) {
 		if !accepted[flag] {
 			t.Errorf("the terminal UI passes %s, which %s does not accept", flag, gaiacppParser)
@@ -512,6 +513,40 @@ func TestAnOlderGaiacppGetsOnlyTheFlagsItKnows(t *testing.T) {
 	said := strings.Join(logged, "\n")
 	if !strings.Contains(said, "document_search, image_reading") || !strings.Contains(said, "gaia init") {
 		t.Errorf("the log does not name the parts left on and the fix: %q", said)
+	}
+}
+
+// gaiacpp keeps a session in the same files as the Python agent, so it gets the
+// same two flags; one from before it did gets neither, and the log says so.
+func TestGaiacppGetsTheSessionFlagsUnlessItPredatesThem(t *testing.T) {
+	t.Setenv(catalog.HarnessRAMEnv, "64")
+	t.Setenv("GAIA_CONFIG_FILE", filepath.Join(t.TempDir(), "config.json"))
+	old := gaiacppKnownFlags
+	t.Cleanup(func() { gaiacppKnownFlags = old })
+	history := filepath.Join(t.TempDir(), "00000000abcdef12.sqlite3")
+	launch := func(known string) ([]string, string) {
+		gaiacppKnownFlags = func(string) (map[string]bool, error) { return parseHelpFlags(known), nil }
+		var logged []string
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Model: "m", HistoryFile: history, SessionKind: "chat",
+			Logf: func(f string, a ...any) { logged = append(logged, fmt.Sprintf(f, a...)) }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		return c.(*SubprocessClient).args, strings.Join(logged, "\n")
+	}
+	args, said := launch("  --stdio\n  --history-file PATH\n  --session-kind KIND\n")
+	want := []string{"--stdio", "--model", "m", HistoryFileFlag, history, SessionKindFlag, "chat"}
+	if !reflect.DeepEqual(args, want) || said != "" {
+		t.Errorf("argv = %v, want %v (log %q)", args, want, said)
+	}
+	assertGaiacppAccepts(t, args)
+	args, said = launch("  --stdio\n")
+	if want := []string{"--stdio", "--model", "m"}; !reflect.DeepEqual(args, want) {
+		t.Errorf("an older gaiacpp got flags it exits on: %v", args)
+	}
+	if !strings.Contains(said, "keeps no sessions") {
+		t.Errorf("the log does not say the chat is not kept: %q", said)
 	}
 }
 

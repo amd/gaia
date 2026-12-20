@@ -161,7 +161,7 @@ func TestTurnedOffThisSessionSaysTheSessionKeepsIt(t *testing.T) {
 func TestTheNativeAgentHoldsItBack(t *testing.T) {
 	f := &fakeStore{cfg: preflight.DeveloperModeConfig{Enabled: true}}
 	got := view(newWith(f.store(), Session{ModelID: RecommendedModel, Native: true}, 120, 40))
-	if !strings.Contains(got, "gaiacpp can't work on GAIA's code") || !strings.Contains(got, "/agent gaiapy") {
+	if !strings.Contains(got, "gaiacpp can't work on GAIA's code") || strings.Contains(got, "/agent gaiapy") {
 		t.Errorf("gaiacpp must be named as what stops it:\n%s", got)
 	}
 }

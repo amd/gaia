@@ -255,11 +255,10 @@ export const SETTINGS = {
 
 const IDLE_AGENT_DOWNLOAD = { state: 'idle', bytes_done: 0, bytes_total: null, error: null };
 
-/** Both agent programs on this PC, with their sizes; the Python one runs. */
+/** The desktop agent and its installed size. */
 export const AGENT_PROGRAMS = {
-    current: 'gaiapy',
+    current: 'gaiacpp',
     programs: [
-        { id: 'gaiapy', installed: true, size_bytes: 412_000_000, can_download: false, unavailable_reason: null },
         { id: 'gaiacpp', installed: true, size_bytes: 6_800_000, can_download: false, unavailable_reason: null },
     ],
     download: IDLE_AGENT_DOWNLOAD,
@@ -283,19 +282,16 @@ export interface AgentProgramsAnswers {
     current?: 'gaiapy' | 'gaiacpp';
     /** The program the GAIA agent runs on now, when it differs from the saved one. */
     running?: string | null;
-    /** gaiapy missing is a fresh PC, where setup's run installs it. */
-    gaiapy?: 'installed' | 'missing';
 }
 
 /** The agent programs as this PC would report them, and the gaiacpp download's answers. */
-export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiapy', running = null, gaiapy = 'installed' }: AgentProgramsAnswers = {}): Promise<void> {
-    const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[1]
-        : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[1], installed: false, can_download: true }
+export async function withAgentPrograms(page: Page, { gaiacpp = 'installed', download = IDLE_AGENT_DOWNLOAD, poll, current = 'gaiacpp', running = null }: AgentProgramsAnswers = {}): Promise<void> {
+    const cpp = gaiacpp === 'installed' ? AGENT_PROGRAMS.programs[0]
+        : gaiacpp === 'downloadable' ? { ...AGENT_PROGRAMS.programs[0], installed: false, can_download: true }
             // A copy an older installer left on PATH, under a newer app.
-            : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[1], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
-            : { ...AGENT_PROGRAMS.programs[1], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Use the Full-featured agent, or update GAIA.', unavailable_code: 'no_release' };
-    const py = gaiapy === 'installed' ? AGENT_PROGRAMS.programs[0] : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: 153_000_000 };
-    const listing = { ...AGENT_PROGRAMS, current, running, programs: [py, cpp], download };
+            : gaiacpp === 'outdated' ? { ...AGENT_PROGRAMS.programs[0], can_download: true, update_available: true, version: '0.27.0-rc.8', release_version: '0.27.0-rc.10' }
+            : { ...AGENT_PROGRAMS.programs[0], installed: false, size_bytes: null, unavailable_reason: 'this GAIA release has no gaiacpp to download. Update GAIA.', unavailable_code: 'no_release' };
+    const listing = { ...AGENT_PROGRAMS, current, running, programs: [cpp], download };
     await page.route((url) => url.pathname.startsWith('/api/agent-programs'), async (route) => {
         const { pathname } = new URL(route.request().url());
         if (pathname === '/api/agent-programs') await route.fulfill({ json: listing });

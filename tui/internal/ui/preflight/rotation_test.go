@@ -300,12 +300,12 @@ func TestATransportFailureIsNotSticky(t *testing.T) {
 	}
 }
 
-// The Agent UI may have the shared GAIA agent on gaiacpp. A session that talks
-// to the Python agent must not attach to it: the gate asks the daemon to put
-// the GAIA agent back on gaiapy.
-func TestTheGatePutsAGaiacppAgentBackOnThePythonAgent(t *testing.T) {
+// The Agent UI may have the shared GAIA agent on gaiapy. A session that talks
+// to the native agent must not attach to it: the gate asks the daemon to put
+// the GAIA agent back on gaiacpp.
+func TestTheGateReplacesLegacyAgentWithGaiacpp(t *testing.T) {
 	h := newFakeHost(t)
-	h.agents = strings.Replace(agentsRunning, `"dev_src_dir":null`, `"dev_src_dir":null,"program":"gaiacpp"`, 1)
+	h.agents = strings.Replace(agentsRunning, `"dev_src_dir":null`, `"dev_src_dir":null,"program":"gaiapy"`, 1)
 	if rep := Check(context.Background(), h.transport(), testConfig()); !rep.Ready() {
 		t.Fatalf("the gate did not pass:\n%s", rep)
 	}
@@ -316,38 +316,38 @@ func TestTheGatePutsAGaiacppAgentBackOnThePythonAgent(t *testing.T) {
 	if err := json.Unmarshal(raw, &body); err != nil {
 		t.Fatalf("decode ensure body %q: %v", raw, err)
 	}
-	if body["program"] != "gaiapy" || body["replace_program"] != true {
-		t.Fatalf("gate ensure body = %v, want program gaiapy with replace_program", body)
+	if body["program"] != "gaiacpp" || body["replace_program"] != true {
+		t.Fatalf("gate ensure body = %v, want program gaiacpp with replace_program", body)
 	}
 }
 
-func TestTheGateLeavesAPythonAgentAlone(t *testing.T) {
+func TestTheGateLeavesGaiacppAlone(t *testing.T) {
 	h := newFakeHost(t)
-	h.agents = strings.Replace(agentsRunning, `"dev_src_dir":null`, `"dev_src_dir":null,"program":"gaiapy"`, 1)
+	h.agents = strings.Replace(agentsRunning, `"dev_src_dir":null`, `"dev_src_dir":null,"program":"gaiacpp"`, 1)
 	if rep := Check(context.Background(), h.transport(), testConfig()); !rep.Ready() {
 		t.Fatalf("the gate did not pass:\n%s", rep)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.ensured != nil {
-		t.Fatalf("the gate restarted a GAIA agent already on gaiapy: %s", h.ensured)
+		t.Fatalf("the gate restarted a GAIA agent already on gaiacpp: %s", h.ensured)
 	}
 }
 
-// Another window is mid-answer on gaiacpp: the launch must not restart it, and
-// says so plainly instead of claiming the Python agent answers.
+// Another window is mid-answer on gaiapy: the launch must not restart it, and
+// says so plainly instead of claiming the native agent answers.
 func TestTheGateDoesNotCutOffAnotherWindowsAnswer(t *testing.T) {
 	h := newFakeHost(t)
-	h.agents = strings.Replace(agentsRunning, `"dev_src_dir":null`, `"dev_src_dir":null,"program":"gaiacpp"`, 1)
-	h.busy = "The GAIA agent is running on gaiacpp and another window is answering with it, " +
-		"so it was not restarted on gaiapy. Try again when that answer finishes, or switch from that window."
+	h.agents = strings.Replace(agentsRunning, `"dev_src_dir":null`, `"dev_src_dir":null,"program":"gaiapy"`, 1)
+	h.busy = "The GAIA agent is running on gaiapy and another window is answering with it, " +
+		"so it was not restarted on gaiacpp. Try again when that answer finishes, or switch from that window."
 
 	rep := Check(context.Background(), h.transport(), testConfig())
 	if rep.Ready() {
-		t.Fatalf("the gate passed while gaiacpp was answering elsewhere:\n%s", rep)
+		t.Fatalf("the gate passed while gaiapy was answering elsewhere:\n%s", rep)
 	}
 	row, _ := rep.Find(KeySidecar)
-	if row.Line != "gaiacpp is answering in another window" {
+	if row.Line != "gaiapy is answering in another window" {
 		t.Errorf("sidecar row line = %q", row.Line)
 	}
 	if row.Detail != h.busy {

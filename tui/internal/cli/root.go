@@ -127,9 +127,7 @@ func agentChoice() (ui.AgentChoice, error) {
 	}
 	// Never run another program in place of one this build can't start.
 	if why := preflight.FlagshipAgentUnavailable(saved.Choice); why != "" {
-		return ui.AgentChoice{}, fmt.Errorf("%s: %s: %s. Pass --agent-program %s or %s for this launch, "+
-			"or choose another agent program in the Agent UI's Settings", saved.Path, preflight.FlagshipAgentKey,
-			why, preflight.FlagshipAgentPython, preflight.FlagshipAgentNative)
+		return ui.AgentChoice{}, fmt.Errorf("%s: %s: %s. Pass --agent-program %s for this launch or remove the saved key", saved.Path, preflight.FlagshipAgentKey, why, preflight.FlagshipAgentNative)
 	}
 	return ui.AgentChoice{Program: saved.Program()}, nil
 }
@@ -398,14 +396,7 @@ func init() {
 	rootCmd.PersistentFlags().StringVar(&mockAgent, "mock", "",
 		"path to a stand-in agent binary, for tests (overrides the agent being launched)")
 	rootCmd.PersistentFlags().StringVar(&agentProgram, "agent-program", "",
-		"which agent program GAIA runs on: "+catalog.NativeAgentBinary+" ("+
-			catalog.HarnessLabel(catalog.NativeAgentBinary)+", the native agent), "+
-			catalog.PythonAgentBinary+" or "+catalog.PythonAgentChoice+" ("+
-			catalog.HarnessLabel(catalog.PythonAgentChoice)+", the Python agent), or a path to either. Unset runs "+
-			"the one saved with /agent ("+preflight.FlagshipAgentKey+" in config.json), else "+
-			catalog.NativeAgentBinary+" ("+catalog.HarnessLabel(catalog.NativeAgentBinary)+") on a PC a GAIA release builds it for, "+
-			"else "+catalog.PythonAgentBinary+"; "+
-			"a named one that is missing is an error. Overrides "+catalog.AgentEnv)
+		"gaiacpp or a path to a gaiacpp build. Overrides "+catalog.AgentEnv+" and "+preflight.FlagshipAgentKey+" in config.json")
 	rootCmd.PersistentFlags().StringVar(&tracePath, "trace", "",
 		"record every agent event — tool calls WITH their arguments, results, errors "+
 			"and timings — to a JSONL file, one event per line, for later inspection. "+

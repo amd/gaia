@@ -687,10 +687,10 @@ remove_stale_gaiacpp() {
     fi
 }
 
-# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself once the
-# user picks it, so it comes from the same release as gaia-cli into $GAIA_BIN.
+# gaiacpp, the native GAIA agent. gaia-cli runs it from beside itself, so it
+# comes from the same release as gaia-cli into $GAIA_BIN.
 #
-# A machine or release with no gaiacpp keeps the Python agent, and says so. A
+# A machine or release with no gaiacpp can install the CLI without chat. A
 # checksum mismatch, or a binary from another release, fails the install.
 install_gaiacpp() {
     print_step "Installing the native GAIA agent (gaiacpp)"
@@ -698,7 +698,7 @@ install_gaiacpp() {
     filename=""
     if ! filename="$(gaiacpp_asset_name)"; then
         remove_stale_gaiacpp
-        print_warning "No native GAIA agent is built for $(uname -s)/$(uname -m), so only the Python GAIA agent (the default) is available."
+        print_warning "No native GAIA agent is built for $(uname -s)/$(uname -m). GAIA chat requires gaiacpp."
         return 0
     fi
 
@@ -707,7 +707,7 @@ install_gaiacpp() {
     release_url="$GAIA_RELEASES_URL/download/$RELEASE_TAG"
     if ! fetch_file "$release_url/$GAIACPP_SUMS_FILE" "$tmp/$GAIACPP_SUMS_FILE"; then
         remove_stale_gaiacpp
-        print_warning "Could not fetch the native GAIA agent's checksums for $RELEASE_TAG, so only the Python GAIA agent (the default) is available."
+        print_warning "Could not fetch the native GAIA agent's checksums for $RELEASE_TAG. GAIA chat requires gaiacpp."
         echo "  URL:  $release_url/$GAIACPP_SUMS_FILE"
         echo "  A release from before the native agent shipped has none. Otherwise check your"
         echo "  network and re-run this installer."
@@ -717,7 +717,7 @@ install_gaiacpp() {
     if ! awk -v f="$filename" '$2 == f || $2 == "*" f { found = 1 } END { exit !found }' \
             "$tmp/$GAIACPP_SUMS_FILE"; then
         remove_stale_gaiacpp
-        print_warning "$RELEASE_TAG publishes no native GAIA agent for this machine ($filename), so only the Python GAIA agent (the default) is available."
+        print_warning "$RELEASE_TAG publishes no native GAIA agent for this machine ($filename). GAIA chat requires gaiacpp."
         return 0
     fi
     # Listed, so from here it is verified or refused, like gaia-cli.
@@ -741,7 +741,7 @@ install_gaiacpp() {
         exit 1
     elif [ "$_rc" -ne 0 ]; then
         remove_stale_gaiacpp
-        print_warning "The native GAIA agent did not install, so only the Python GAIA agent (the default) is available. Re-run this installer to retry."
+        print_warning "The native GAIA agent did not install. GAIA chat requires gaiacpp. Re-run this installer to retry."
         return 0
     fi
 
@@ -751,7 +751,7 @@ install_gaiacpp() {
     got=""
     if ! got="$("$tmp/gaiacpp" --version 2>/dev/null)"; then
         remove_stale_gaiacpp
-        print_warning "The native GAIA agent $RELEASE_TAG does not start on this machine, so only the Python GAIA agent (the default) is available."
+        print_warning "The native GAIA agent $RELEASE_TAG does not start on this machine. GAIA chat requires gaiacpp."
         echo "  Report it at https://github.com/amd/gaia/issues with your OS version."
         return 0
     fi
@@ -767,7 +767,7 @@ install_gaiacpp() {
         echo "  Fix:  check you own $GAIA_BIN and that it is writable, then retry."
         exit 1
     fi
-    print_success "Native GAIA agent $RELEASE_TAG installed to $GAIA_BIN/gaiacpp. The Python GAIA agent stays the default; switch with /agent gaiacpp in the GAIA Terminal UI"
+    print_success "Native GAIA agent $RELEASE_TAG installed to $GAIA_BIN/gaiacpp."
 }
 
 # Link GAIA's own commands to the frozen gaia from $GAIA_BIN, the one directory on PATH
@@ -977,7 +977,7 @@ show_next_steps() {
     else
         echo "  1. Open a new terminal (PATH was not written to a startup file)"
     fi
-    if [ "${FLAGSHIP_INSTALLED:-0}" = "1" ]; then
+    if [ "${FLAGSHIP_INSTALLED:-0}" = "1" ] && [ -x "$GAIA_BIN/gaiacpp" ]; then
         printf '  2. Open GAIA: %sgaia-cli%s\n' "$COLOR_GREEN" "$COLOR_RESET"
         echo "     On first launch it sets up the local model server and lets you"
         echo "     choose which models to download before anything downloads."
@@ -987,8 +987,8 @@ show_next_steps() {
         printf '  2. Set up the local model runtime: %sgaia init%s\n' "$COLOR_GREEN" "$COLOR_RESET"
         echo "     (installs GAIA's own Lemonade Server and the models — no password needed)"
         printf '  3. Open the GAIA Terminal UI: %sgaia-cli%s\n' "$COLOR_GREEN" "$COLOR_RESET"
-        printf '     %sThe GAIA agent was skipped — see the warning above — so this\n' "$COLOR_YELLOW"
-        printf '     opens the agent list, not a chat. Re-run this installer to retry.%s\n' "$COLOR_RESET"
+        printf '     %sGAIA chat is unavailable. See the warning above.\n' "$COLOR_YELLOW"
+        printf '     Re-run this installer to retry.%s\n' "$COLOR_RESET"
     fi
     echo ""
 
@@ -1048,11 +1048,11 @@ main() {
     # Install the terminal hub binary
     install_tui
 
-    # The agent the hub spawns. After install_tui so it lands in the same
-    # directory, which is where the hub looks for it first.
+    # Install the compatibility launcher after install_tui so it lands in the same
+    # directory as gaia-cli.
     install_flagship_agent
 
-    # The native agent the hub can switch to (/agent gaiacpp), from the same release.
+    # The engine gaia-cli runs, from the same release.
     install_gaiacpp
 
     # Show next steps

@@ -33,6 +33,8 @@
 #include <gaia/types.h>
 #include <gaia/visible_text.h>
 
+#include "session_files.h"
+
 namespace gaia {
 
 class GaiaAgent;
@@ -63,6 +65,10 @@ struct StdioOptions {
     bool exitWhenHostGone = false;
     // The terminal UI answers within its own 10 minutes; this only fires when nobody can.
     std::chrono::milliseconds confirmTimeout = std::chrono::minutes(15);
+    // --history-file: the SQLite transcript this session replays and adds to; empty = kept in memory only.
+    std::string historyFile;
+    // --session-kind: also keep a listing beside historyFile, so a host can show and reopen the session.
+    std::string sessionKind;
 };
 
 /// "fireworks" or "amd" for a cloud model Lemonade routes to, "" for a local one.
@@ -103,6 +109,9 @@ public:
     static const std::vector<std::string>& controlVerbs();
     /// The verbs only gaiacpp has, for a host that posts events (experimental).
     static const std::vector<std::string>& hostVerbs();
+    /// The front-end GAIA_AGENT_SURFACE names, "tui" when unset: a messaging bridge sets "messaging".
+    /// Throws std::invalid_argument on a name this agent does not serve.
+    static std::string surfaceFromEnv();
     /// Every `tool_decision` answer it accepts.
     static const std::vector<std::string>& decisions();
 
@@ -146,6 +155,11 @@ private:
     bool declinedThisTurn(const std::string& path) const;
     json statusEvent();
     std::ostream& log();
+    /// One update of the session's listing. A failure is said on the wire and in the log, never thrown:
+    /// the listing is a convenience, and losing the event it follows would hang the host.
+    void listing(const std::function<void(SessionIndex&)>& update);
+    /// Saves the turn that just ran: the messages the agent kept after the first `before`.
+    void recordTurn(size_t before);
 
     GaiaAgent& agent_;
     std::istream& in_;
@@ -159,6 +173,10 @@ private:
     std::mutex mutex_;
     std::condition_variable queueCv_;
     std::deque<Item> queue_;
+
+    std::unique_ptr<SessionTranscript> transcript_;
+    std::unique_ptr<SessionIndex> index_;
+    std::atomic<bool> listingFailing_{false};
 
     // Owned by the agent as its output handler: the events and the approval wait.
     JsonEventOutputHandler* events_ = nullptr;

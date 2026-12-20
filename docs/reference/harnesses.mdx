@@ -1,123 +1,71 @@
 ---
-title: "The two harnesses: gaiapy and gaiacpp"
-description: "The GAIA agent is one agent with two programs behind it. Where each one lives in the repository, what it is called, and how the apps choose between them."
+title: "The GAIA engine and its Python client"
+description: "How the apps find gaiacpp, how to call it from Python, and how older installations migrate."
 icon: "code-branch"
 ---
 
-The GAIA agent is one agent with two interchangeable programs behind it. Each
-program is a **harness**: the loop that sends the conversation to the model,
-runs the tools it asks for, and streams the answer back. The Agent UI and the
-terminal UI drive either one through the same contract, so a chat looks the
-same whichever is answering.
-
-| | `gaiapy` | `gaiacpp` |
-|---|---|---|
-| What it is | The Python harness | The native C++ harness |
-| Good at | Every tool and feature, and the most tested | An 11 to 19 MB binary that starts in under 50 ms and typically uses under 30 MB of memory |
-| Trade-off | 156 to 169 MB, about 5 seconds to start and about 190 MB of memory | Fewer tools and features so far, no Claude provider, and the apps can't reopen its chats (its own terminal session saves them) |
-| In the Agent UI | Everything | Shares one memory with `gaiapy`, no undo of file changes, keyword-only document search, no transcription or document-to-speech tools, and a context meter that fills only on a Lemonade Server that counts each request. See [the list](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui) |
-| Default in the apps | Only where no `gaiacpp` is built (Intel Mac, Windows or Linux on ARM), or once chosen | Yes, on Windows x64, Linux x64 and Apple-silicon macOS |
-| Default for `gaia -p` and `gaia --cli` | No: `gaiapy -p` or `--harness gaiapy` | Yes |
-| Agent source | `hub/agents/gaia/python/gaiapy/` | `cpp/agents/gaiacpp/` |
-| Framework it is built on | `src/gaia/` (the `amd-gaia` package) | `cpp/` (the `gaia-cpp` CMake project) |
-| Python package | `gaiapy` (importable as `gaia_agent` too, its old name) | n/a |
-| Program name | `gaia-agent` in an installed GAIA; `gaiapy` or `gaia-agent` from a `pip` install | `gaiacpp` |
-| User guide | [GAIA Agent](/guides/gaia) | [gaiacpp](/cpp/gaia-agent) |
-
-<Note>
-  The installers still ship the Python harness's program as `gaia-agent`, so
-  that is the file an installed GAIA has on disk. The terminal UI accepts
-  `gaiapy` wherever it accepts `gaia-agent`. `gaiacpp` is both the choice and
-  the program.
-</Note>
+`gaiacpp` runs the flagship agent. The Agent UI and desktop app use its authenticated
+HTTP sidecar through the daemon. The terminal UI can start its JSON Lines
+transport directly. The CLI uses the same executable.
 
 ## Choosing one
 
-The choice is saved as `flagship_agent` in `~/.gaia/config.json`, with the
-value `gaiapy` or `gaiacpp`. Both apps read the same key. With nothing saved,
-`gaiacpp` runs on a PC it is built for, and the Python harness everywhere else.
-`gaia init`, the Agent UI's setup and the desktop app's update step download
-`gaiacpp` when it is the agent and missing or from another release. Someone who
-saved `gaiapy` keeps it; someone who never chose moves to `gaiacpp` with that
-download. GAIA run from a source checkout is a custom build with no `gaiacpp`
-to download, and never fetches a release's copy: it runs a `gaiacpp` built from
-the checkout's `cpp/` (`cpp/build`, or `cpp/build/Release` with Visual Studio),
-and with none built, its default is `gaiapy`. A name this version
-can't run (one a newer GAIA saved) still loads, so the Agent UI and its
-Settings open; starting the agent fails with a message saying to choose
-another, and no other harness runs in its place.
+No selection is needed. An existing `flagship_agent` value of `gaiapy` or a
+terminal pin naming it resolves to `gaiacpp`. Unknown settings from a newer
+version remain readable and fail at launch. Reset with
+`gaia config set flagship_agent gaiacpp`.
 
-| Where | How |
-|---|---|
-| Agent UI | Settings › Agent, or the Customize screen of first-run setup. See [Settings](/guides/agent-ui/settings) |
-| Terminal UI | `/agent gaiapy` or `/agent gaiacpp`. See [Which agent program answers](/guides/tui#which-agent-program-answers) |
-| Command line | `gaia config set flagship_agent gaiacpp` |
-
-A saved or default choice whose program is missing, or no longer matches its recorded
-checksum, is an error that names the file. Neither app runs the other harness
-in its place.
-
-A `gaiacpp` from another GAIA release than the app, such as one an older
-installer left on `PATH`, still runs. The Agent UI's Agent card tags it
-**Out of date** and offers **Update**, which downloads this release's copy.
+Run `gaia init` for setup, or `gaia agent-program download` for the native
+binary alone. Releases target Windows x64, Linux x64 and Apple silicon.
+For a checkout, [build the executable](/cpp/gaia-agent) in `cpp/build` or set
+`GAIA_GAIACPP_PATH` to a local build. Missing builds and failed download
+verification stop the launch. Installing the Python package alone is insufficient.
 
 ## On the command line
 
-The command line doesn't choose by `flagship_agent`. Each harness has a command,
-and `gaia` is `gaiacpp`'s alias for agent runs:
-
-| Command | Runs |
+| Command | Behavior |
 |---|---|
-| `gaia -p "<prompt>"`, `gaia --cli` | `gaiacpp`, the same binary the apps run, found by its path |
-| `gaiacpp -p "<prompt>"` | `gaiacpp` itself, the program on `PATH` |
-| `gaiapy -p "<prompt>"`, `gaia -p "<prompt>" --harness gaiapy` | The Python harness, with every `gaia -p` flag but the `gaiacpp`-only ones |
-| `gaia -p "<prompt>" --harness gaiacode` | Nothing: refused until `gaiacode` ships |
+| `gaia chat` or `gaia --cli` | Native interactive session |
+| `gaia -p "task"` | Native unattended run with full access by default |
+| `gaiapy -p "task"` or `gaia -p "task" --harness gaiapy` | Native run that denies gated calls by default |
+| `gaiapy --json-events` or `gaia-agent` | Native stdio, one request per line |
+| `gaia-agent --serve` | Authenticated loopback sidecar on port 8141 by default |
 
-`gaia -p` never runs the other harness in place of `gaiacpp`: a missing
-`gaiacpp`, or a flag only the Python harness has (`--attempts`,
-`--verbose`, `--model hybrid`), is an error that names the
-fix. `--time-limit` reaches `gaiacpp` as its own `--time-limit`. The flags only `gaiacpp` has (`--prompt-file`, `--cwd`, `--config`,
-`--mcp-config`, `--api-key-env`, `--native-tools`, `--append-system-prompt`,
-`--append-system-prompt-file`, `--resume`, `--continue`,
-`--no-session-persistence`, `--json-schema`, `--allowed-tools`,
-`--max-turn-tokens`) pass through `gaia -p` to it, and
-are the same kind of error with `--harness gaiapy`. So does every other switch
-`gaiacpp -p` takes, such as `--api-key-header` or `--ctx-size`, as typed.
-A run that names another model server (`--base-url`, `GAIA_BASE_URL`, `baseUrl`
-in the settings file, `--provider`) is left to `gaiacpp` to reach: `gaia -p`
-starts GAIA's background service and model server only for a run that uses them.
-Nor does `--harness gaiapy` ever run `gaiacpp`:
-where the Python harness isn't in the same install as `gaia`, as in the
-desktop app, the run goes through GAIA's background service, and it is refused
-unless `flagship_agent` is `gaiapy` (Settings › Agent, or
-`gaia config set flagship_agent gaiapy`). The flags are listed in the
-[CLI reference](/reference/cli#one-shot-headless-run-gaia-p). No `gaiacpp` or
-`gaiacode` command is installed in front of the programs of those names, so
-either name on `PATH` is always the agent itself.
+Use a matching binary and Python package. An older engine that does not
+recognize `--deny-gated` rejects the restricted launch. For HTTP, the daemon
+passes `GAIA_GAIA_SIDECAR_TOKEN_FILE`. A manual launch needs that variable or
+`GAIA_GAIA_SIDECAR_TOKEN`. The OpenAI-compatible `gaiacpp serve` is a different API.
 
 ## What the two share
 
-- **The wire contract.** The terminal UI talks to its agent over stdio, one JSON
-  event per line. The names are pinned by `tests/fixtures/stdio/gaia_stdio_wire.json`,
-  and both harnesses and the terminal UI are tested against it.
-- **The sidecar API.** Behind the daemon, `gaiacpp` serves the same API the
-  Python harness does, so the Agent UI needs no changes. See
-  [Running as the GAIA agent in the Agent UI](/cpp/gaia-agent#running-as-the-gaia-agent-in-the-agent-ui).
-- **The model table.** `tests/unit/test_cpp_model_registry_mirror.py` fails when
-  the C++ model registry drifts from the Python one.
-- **How GAIA talks.** `gaiacpp` compiles in the Python harness's always-on
-  `gaia-voice` skill, so both answer short first and go deeper only when asked,
-  and keep the same honesty rules. `GaiaVoiceTest` fails when the compiled-in
-  copy differs from the file.
+```python
+from gaiapy import Session, run
+
+result = run("Which files are in this folder?", timeout=60)
+print(result.answer)
+
+with Session() as chat:
+    print(chat.ask("What does README.md cover?").answer)
+    print(chat.ask("Summarize that in one line.").answer)
+```
+
+`Session` supports streaming, cancellation and approval decisions. Unanswered
+requests for approval are denied. Pass `args=["--history-file", "chat.sqlite3"]`
+to persist a conversation. The terminal uses `--session-kind chat` and a hex
+session ID to list and reopen transcripts saved by earlier versions.
+See the [wire protocol](/spec/gaiacpp-wire-protocol).
 
 ## Working on one
 
-| | `gaiapy` | `gaiacpp` |
-|---|---|---|
-| Set up | [Development guide](/reference/dev) | [C++ setup](/cpp/setup) |
-| Install or build | `pip install -e hub/agents/gaia/python` | Build `cpp/` with CMake |
-| Run in the terminal UI | `gaia-cli --agent-program gaia-agent` | `gaia-cli --agent-program path/to/gaiacpp` |
-| Tests | `hub/agents/gaia/python/tests/` and `tests/` | `cpp/tests/`. See [C++ testing](/cpp/testing) |
+The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
+`src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. Existing Python SDK
+agents and the legacy ASGI application are separate from the app launch paths.
 
-The terminal UI's [developer manual](/reference/tui-dev#which-agent-program-runs)
-has the full order in which a launch picks a program.
+### Migration limits
+
+A shared launcher does not establish feature parity. The native stdio path
+does not implement direct Claude access, Python developer mode or workspace
+sandboxing. Python-only skill tools, undo and some media and connector
+operations still need native equivalents or a tool host. Unsupported switches
+fail before a turn starts. Track feature coverage, model evaluation and
+clean-install checks in [issue #9727](https://github.com/amd/gaia/issues/9727).

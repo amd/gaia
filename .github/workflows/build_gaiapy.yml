@@ -46,6 +46,8 @@ on:
       - 'setup.py'
       - 'pyproject.toml'
       - 'hub/agents/gaia/python/pyproject.toml'
+      - 'hub/agents/gaia/python/gaiapy/entry.py'
+      - 'src/gaia/harness_cli.py'
       - 'hub/agents/gaia/python/packaging/**'
       # How sherpa-onnx is loaded depends on freeze.py's ALSA relink.
       - 'src/gaia/audio/diarize.py'
@@ -155,7 +157,7 @@ jobs:
         run: |
           set -euo pipefail
           dnf install -y --setopt=install_weak_deps=False \
-            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils
+            python3.12 python3.12-devel git binutils gcc gcc-c++ tar gzip findutils cmake make
           ln -sf /usr/bin/python3.12 /usr/local/bin/python
           echo "UV_PYTHON_PREFERENCE=only-system" >> "$GITHUB_ENV"
           # The image declares no PATH, so once setup-uv adds to GITHUB_PATH the
@@ -254,6 +256,36 @@ jobs:
           set -euo pipefail
           .venv-freeze/bin/python "${PACKAGING}/check_glibc.py" \
             "${FREEZE_DIST}/${{ matrix.frozen }}" --max "${{ matrix.glibc_floor }}"
+
+      # publish.yml builds the release engine independently. This local HTTP
+      # test build also works on the wrapper's older glibc floor and Intel Mac.
+      # Keep it out of every release artifact and the freeze environment.
+      - name: Build gaiacpp for wrapper tests
+        if: steps.want.outputs.build == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release \
+            -DGAIA_BUILD_TESTS=OFF -DGAIA_BUILD_TESTING_LIB=OFF \
+            -DGAIA_BUILD_EXAMPLES=OFF -DGAIA_BUILD_TUI=OFF \
+            -DCMAKE_DISABLE_FIND_PACKAGE_OpenSSL=ON -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=ON
+          cmake --build cpp/build --config Release --target gaiacpp --parallel 3
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            native="$GITHUB_WORKSPACE/cpp/build/Release/gaiacpp.exe"
+          else
+            native="$GITHUB_WORKSPACE/cpp/build/gaiacpp"
+          fi
+          "$native" --version
+          echo "GAIA_GAIACPP_PATH=$native" >> "$GITHUB_ENV"
+
+      - name: Share the test engine with the Linux distro checks
+        if: steps.want.outputs.build == 'true' && matrix.key == 'linux-x64'
+        uses: actions/upload-artifact@v7
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: cpp/build/gaiacpp
+          if-no-files-found: error
+          retention-days: 2
 
       # The gate that matters: the FROZEN binary must actually boot and serve.
       # An import that only resolves in the dev venv (a hidden import PyInstaller
@@ -359,13 +391,20 @@ jobs:
           name: gaia-agent-linux-x64
           path: agent
 
+      - name: Download the matching local test engine
+        uses: actions/download-artifact@v8
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: test-engine
+
       # The bare image has no ALSA: the agent must still start, and speaker
       # labelling must name the package to install.
       - name: Smoke-test the frozen binary (no system ALSA)
         shell: bash
         run: |
           set -euo pipefail
-          chmod +x agent/gaia-agent-linux-x64
+          chmod +x agent/gaia-agent-linux-x64 test-engine/gaiacpp
+          export GAIA_GAIACPP_PATH="$PWD/test-engine/gaiacpp"
           python3 "${PACKAGING}/smoke_test.py" agent/gaia-agent-linux-x64 --alsa missing
 
       - name: Install the system ALSA library

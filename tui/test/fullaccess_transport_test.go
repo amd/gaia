@@ -10,20 +10,9 @@ import (
 	"time"
 )
 
-func TestInstalledFlagshipRejectsFullAccessBeforeReadiness(t *testing.T) {
+func TestNonFlagshipTransportsRejectFullAccessBeforeReadiness(t *testing.T) {
 	bin, _ := buildBinaries(t)
 	home := t.TempDir()
-	installed := filepath.Join(home, ".gaia", "agents", "gaia")
-	if err := os.MkdirAll(installed, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(installed, ".installed"), []byte(`{"id":"gaia","version":"0.1.1","artifact_kind":"binary"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	// The installed flagship above is gaiapy's; an unset choice would run gaiacpp, absent here.
-	if err := os.WriteFile(filepath.Join(home, ".gaia", "config.json"), []byte(`{"flagship_agent":"gaiapy"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	// A hub-installed daemon sidecar other than the flagship.
 	sidecar := filepath.Join(home, ".gaia", "agents", sidecarID)
 	if err := os.MkdirAll(sidecar, 0700); err != nil {
@@ -33,8 +22,7 @@ func TestInstalledFlagshipRejectsFullAccessBeforeReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, args := range [][]string{
-		{"--full-access"},
-		{"run", "gaia", "--full-access", "--query", "hello"},
+
 		{"run", sidecarID, "--full-access", "--query", "hello"},
 		{"chat", "--subprocess", "missing-agent-binary", "--full-access", "--query", "hello"},
 	} {
