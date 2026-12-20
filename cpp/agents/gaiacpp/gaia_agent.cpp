@@ -2964,7 +2964,7 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
         // A traveler can name the site and a route without knowing the app
         // name. Require fare intent so general questions stay conversational.
         static const std::regex route(R"(\b(?:(?!how |want |like |need |way |trying |flights? |trip |going |flying )[a-z]{2,} +to +[a-z]{2,}|to +[a-z]{2,}(?: +[a-z]{2,})? +from +[a-z]{2,})\b)");
-        static const std::regex fares(R"(\b(cheap|cheapest|prices?|fares?|flexible|round[ -]trip)\b)");
+        static const std::regex fares(R"(\b(cheap|cheapest|prices?|fares?|flexible|round[ -]trips?|(?:date|price|fare) grid)\b)");
         static const std::regex guidance(R"(\b(how (do|can|would|to)|explain|tutorial|instructions|teach|guide|without opening|don't open|do not open)\b)");
         return webEnabled && !std::regex_search(input, guidance) && std::regex_search(input, fares) &&
                std::regex_search(input, route) && managedFlightSearchAvailable();

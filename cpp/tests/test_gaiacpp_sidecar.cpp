@@ -7010,6 +7010,13 @@ TEST_F(GaiacppSidecar, DesktopLookupInfersChromeOnlyForSupportedFlightSearches) 
         EXPECT_EQ(body.find("==== SKILL: computer-use ====") != std::string::npos, compact) << request;
     };
     check(ask, gaia::managedFlightSearchAvailable());
+    const std::string grid = "On Google Flights open Seattle to Las Vegas Feb 8 to 13, 2027. "
+                             "Open the date grid, scroll left once then up once. Compare five-night trips.";
+    check(grid, gaia::managedFlightSearchAvailable());
+    check("Compare round trips from Boston to Miami on Google Flights.", gaia::managedFlightSearchAvailable());
+    check(grid + " Use the embedded pane.", false);
+    check(grid + " Email it.", false);
+    check("Explain how to use the date grid on Google Flights from Seattle to Vegas.", false);
     check(ask + " Use Edge.", false);
     check("Click the new tab button in Edge", true);
     check(ask + " Don't use Chrome.", false);

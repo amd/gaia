@@ -1054,20 +1054,57 @@ TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput)
     }
 }
 
+TEST(ComputerUseAgentTest, FlexibleDepartureWindowIsNotTheCheapestFiveRows) {
+    const std::string ask = "I can leave two days either side of February 8, 2027. Compare five-night trips.";
+    const json args = {{"operation", "click"}, {"app", "app:managedchrome"}};
+    const json grid = {{"nights", 5}, {"visible_pairs", 6},
+        {"departures", {"Feb 4", "Feb 5", "Feb 6", "Feb 7", "Feb 8", "Feb 9", "Feb 10"}},
+        {"lowest_first", {"$99, Feb 5 to Feb 10", "$111, Feb 6 to Feb 11", "$112, Feb 7 to Feb 12",
+                          "$138, Feb 8 to Feb 13", "$157, Feb 9 to Feb 14", "$209, Feb 10 to Feb 15"}}};
+    json result = {{"calendar", grid}};
+    filterDesktopObservation(args, result, false, false, ask);
+    const auto& filtered = result.at("calendar");
+    EXPECT_EQ(filtered.at("visible_pairs"), 5);
+    EXPECT_EQ(filtered.at("lowest_first").front(), "$111, Feb 6 to Feb 11");
+    EXPECT_EQ(filtered.at("lowest_first").back(), "$209, Feb 10 to Feb 15");
+    for (const std::string mode : {"missing", "duplicate", "ambiguous", "other stay", "edge"}) {
+        auto original = grid;
+        if (mode == "missing") original["lowest_first"][5] = "$120, Feb 4 to Feb 9";
+        if (mode == "duplicate") original["lowest_first"][0] = "$119, Feb 6 to Feb 11";
+        if (mode == "other stay") original["nights"] = 4;
+        result["calendar"] = original;
+        filterDesktopObservation(args, result, false, false, mode == "edge" ?
+            "Leave two days either side of Feb 10 for five nights." : ask + (mode == "ambiguous" ? " Or later." : ""));
+        EXPECT_EQ(result.at("calendar"), original) << mode;
+    }
+}
+
 TEST(ComputerUseAgentTest, FlexibleGridSuggestsOneLivePanPerConfirmedAxis) {
     const std::string ask = "Compare five-night fares in the date grid two days either side of February 8.";
     const std::string grid = "Date grid [0123456789ab]", right = "Scroll right [0123456789ac]",
                       down = "Scroll down [0123456789ad]";
-    const std::string cancel = "Cancel [0123456789ae]";
+    const std::string cancel = "Cancel [0123456789ae]", left = "Scroll left [0123456789af]";
     json args = {{"operation", "click"}, {"app", "app:managedchrome"}, {"control", grid}};
     const json rows = json::array({{{"address", cancel}, {"actions", {"click"}}},
+                                   {{"address", left}, {"actions", {"click"}}},
                                    {{"address", right}, {"actions", {"click"}}},
                                    {{"address", down}, {"actions", {"click"}}}});
     json pending = {{"address", grid}, {"confirmed", true}, {"app", "app:managedchrome"},
                     {"calendar_status", "loading"}, {"results", rows},
                     {"visible_date_ranges", {{"departures", "Feb 5 to Feb 11"}, {"returns", "Feb 10 to Feb 16"}}}};
     auto page = pending;
-    EXPECT_TRUE(guideGridComparison(args, page, ask, 0));
+    ASSERT_TRUE(guideGridComparison(args, page, ask, 0));
+    EXPECT_EQ(page.at("suggested_click").at("control"), left);
+    auto shift = page.at("suggested_click");
+    page = pending;
+    page["address"] = left;
+    page["axis"] = "return";
+    EXPECT_FALSE(guideGridComparison(shift, page, ask, 1));
+    page["axis"] = "departure";
+    auto priced = page;
+    priced["calendar"] = json::object();
+    EXPECT_FALSE(guideGridComparison(shift, priced, ask, 1));
+    ASSERT_TRUE(guideGridComparison(shift, page, ask, 1));
     EXPECT_EQ(page.at("suggested_click").at("control"), cancel);
     auto close = page.at("suggested_click");
     json closed = {{"confirmed", true}, {"grid_closed", true}, {"address", cancel}, {"results", rows}};
@@ -1080,7 +1117,7 @@ TEST(ComputerUseAgentTest, FlexibleGridSuggestsOneLivePanPerConfirmedAxis) {
     EXPECT_FALSE(page.contains("results"));
     for (const std::string mode : {"extra", "restricted", "duplicate", "stale", "unconfirmed", "priced"}) {
         page = pending;
-        if (mode == "duplicate") page["results"].push_back(rows.at(1));
+        if (mode == "duplicate") page["results"].push_back({{"address", right}, {"actions", {"click"}}});
         if (mode == "stale") page["address"] = down;
         if (mode == "unconfirmed") page["confirmed"] = false;
         if (mode == "priced") page["calendar"] = json::object();

@@ -825,7 +825,12 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
     static const std::regex right(R"(Scroll right \[[a-f0-9]{12}\])");
     static const std::regex down(R"(Scroll down \[[a-f0-9]{12}\])");
     std::string direction;
-    if (gridButton(ref) && previousOpens == 0) direction = "Cancel";
+    // Try a one-column shift before dismissing the dialog. This keeps the
+    // comparison visible and avoids another launch/read cycle when it fills.
+    static const std::regex left(R"(Scroll left \[[a-f0-9]{12}\])");
+    if (gridButton(ref) && previousOpens == 0) direction = "Scroll left";
+    else if (previousOpens == 1 && std::regex_match(ref, left) && result.value("axis", "") == "departure")
+        direction = "Cancel";
     else if (gridButton(ref) && previousOpens == 1) direction = "Scroll right";
     else if (previousOpens == 2 && std::regex_match(ref, right) && result.value("axis", "") == "departure")
         direction = "Scroll down";
@@ -850,9 +855,54 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
     return true;
 }
 
+// A stay-length match alone can include cheaper departures outside the
+// traveler's window. Only reduce a complete, unambiguous comparison. Use the
+// worker's ordered week so month boundaries don't require guessing the year.
+static void filterDepartureWindow(json& grid, const std::string& request) {
+    if (request.size() > 512 || !grid.is_object() || !grid.contains("nights") ||
+        grid.at("nights") != requestedStayNights(request) || !grid.contains("departures") ||
+        !grid.at("departures").is_array() || grid.at("departures").size() != 7 ||
+        !grid.contains("lowest_first") || !grid.at("lowest_first").is_array() ||
+        !grid.contains("visible_pairs") || grid.at("visible_pairs") != grid.at("lowest_first").size()) return;
+    const auto text = detail::lowerAscii(request);
+    static const std::regex window(R"(\b(?:leave|leaving|depart|departing|fly out) (one|two|three|[123]) days? either side of (jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?) ([1-9]|[12]\d|3[01])\b)");
+    static const std::regex conflict(R"(\b(not|never|except|exclude|avoid|can't|cannot|won't|instead|prefer|ideally|or|outside|also|all dates)\b)");
+    std::smatch match;
+    if (!std::regex_search(text, match, window) || std::regex_search(text, conflict) ||
+        std::regex_search(match.suffix().str(), window)) return;
+    const auto anchor = match[2].str().substr(0, 3) + " " + match[3].str();
+    const int radius = stayNumberValue(match[1]);
+    const auto& days = grid.at("departures");
+    int center = -1;
+    for (int i = 0; i < 7; ++i) {
+        if (!days[i].is_string() || std::count(days.begin(), days.end(), days[i]) != 1) return;
+        if (detail::lowerAscii(days[i].get<std::string>()) == anchor) center = i;
+    }
+    if (center < radius || center + radius >= 7) return;
+    std::map<std::string, bool> wanted;
+    for (int i = center - radius; i <= center + radius; ++i) wanted[days[i].get<std::string>()] = false;
+    json rows = json::array();
+    static const std::regex fare(R"([^0-9]+[0-9,]+, ([A-Z][a-z]{2} \d{1,2}) to [A-Z][a-z]{2} \d{1,2})");
+    for (const auto& row : grid.at("lowest_first")) {
+        if (!row.is_string() || !std::regex_match(row.get_ref<const std::string&>(), match, fare)) return;
+        auto it = wanted.find(match[1].str());
+        if (it == wanted.end()) continue;
+        if (it->second) return;
+        it->second = true;
+        rows.push_back(row);
+    }
+    if (rows.size() != wanted.size()) return;
+    grid["visible_pairs"] = rows.size();
+    grid["lowest_first"] = std::move(rows);
+    grid["comparison"] = "These fares match both the requested departure window and stay length. Use only these rows.";
+}
+
 bool filterDesktopObservation(const json& args, json& result, bool gridOnly, bool lookupOnly,
                               const std::string& request) {
     if (!result.is_object()) return false;
+    if (args.value("app", "") == "app:managedchrome" && result.contains("calendar") &&
+        !result.contains("error") && !result.contains("observation_error"))
+        filterDepartureWindow(result.at("calendar"), request);
     // The listing is already visible. A conditional request to compare listings
     // need not reopen a calendar which may still be waiting for prices.
     if (!gridOnly && !lookupOnly && args.value("operation", "") == "controls" &&
