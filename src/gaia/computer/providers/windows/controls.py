@@ -337,6 +337,11 @@ class Identity:
             and action_risk(self, "click") is Risk.REVERSIBLE
         ):
             actions.insert(len(actions) - int(self.focusable), "click")
+            if self.control_type == TABITEM and self.class_name in {
+                "ListViewItem",
+                "TabViewItem",
+            }:
+                actions.append("reorder")
         # Date pickers and similar edit controls open on a real mouse click.
         # Preserve the normal type/focus actions and their existing risk checks.
         if (
@@ -2338,6 +2343,7 @@ class ControlProvider(Provider):
         ]
 
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
+        tab_lookup = list(words) == ["tabs"] and info.app != "managedchrome"
         if info.app == "mspaint" and list(words) == ["canvas"]:
             from gaia.computer.providers.windows import paint
 
@@ -2433,6 +2439,12 @@ class ControlProvider(Provider):
             in {"close", "close dialog", "close grid", "date grid"}
         )
         out = []
+        if tab_lookup:
+            rows = sorted(
+                (row for row in rows if row[1].control_type == TABITEM),
+                key=lambda row: row[1].rect[0],
+            )
+            words = []
         for n, ident, state in rows:
             if info.app == "managedchrome" and self.bags_dialog:
                 if (
@@ -2821,6 +2833,16 @@ class ControlProvider(Provider):
                     )
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
+        if action == "reorder":
+            from gaia.computer.providers.windows import tabs
+
+            target_hwnd, target_gen, _, anchor = self._entry(args.get("anchor", ""))
+            if (target_hwnd, target_gen) != (
+                hwnd,
+                gen,
+            ) or "reorder" not in anchor.actions:
+                raise Refused("Choose two tabs in the same window.")
+            return tabs.reorder(self, hwnd, ident, anchor, args.get("side"))
         if action == "drag" and ident.canvas:
             from gaia.computer.providers.windows import paint
 

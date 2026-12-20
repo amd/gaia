@@ -53,7 +53,7 @@ def path(bounds, start, end):
     return points
 
 
-def drag(win, hwnd, surface, start, end, guard, *, check=None):
+def drag(win, hwnd, surface, start, end, guard, *, check=None, activity=None):
     """Move through one live surface. Never replay or claim an application effect.
 
     The caller resolves the surface from the app, supplies a cheap live bounds
@@ -116,7 +116,11 @@ def drag(win, hwnd, surface, start, end, guard, *, check=None):
             or (cursor.x, cursor.y) != expected
         ):
             raise UserInterrupted("User input interrupted the drag. Check the result.")
-        guard.check_since(marker)
+        if activity is None:
+            guard.check_since(marker)
+        else:
+            activity()
+            guard.check_cancelled()
 
     ready(points[0])
     check()

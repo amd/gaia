@@ -60,8 +60,7 @@ class InputGuard:
     def begin(self) -> Callable[[], None]:
         deadline = self.clock() + 12
         while True:
-            if self.cancelled():
-                raise Cancelled()
+            self.check_cancelled()
             marker, idle = self.sample()
             if self._quiet(marker, idle):
                 break
@@ -72,6 +71,10 @@ class InputGuard:
             self.sleep(min(0.05, 1.5 - idle))
 
         return self._check(marker)
+
+    def check_cancelled(self):
+        if self.cancelled():
+            raise Cancelled()
 
     def check_since(self, marker):
         """Check cancellation and human input since one injected pointer event."""
@@ -91,8 +94,7 @@ class InputGuard:
 
     def _check(self, marker):
         def check():
-            if self.cancelled():
-                raise Cancelled()
+            self.check_cancelled()
             if self.sample()[0] != marker:
                 raise UserInterrupted(
                     "User input interrupted the action. Check the current app and "

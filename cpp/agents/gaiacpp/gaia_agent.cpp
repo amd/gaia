@@ -888,11 +888,11 @@ void GaiaAgent::registerTools() {
                           "For running apps use find with query running. Never launch for discovery. Only use an action "
                           "listed for a returned control. Verify the result. Never retry an uncertain action.";
         app.parameters = {
-            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, drag (listed Paint canvas only), calculate (Calculator only)"},
+            {"operation", ToolParamType::STRING, true, "open, find, launch, controls, press, toggle, select, expand, collapse, dismiss (Escape for a listed focused dropdown), type, focus, click, reorder (tabs only), drag (listed Paint canvas only), calculate (Calculator only)"},
             {"app", ToolParamType::STRING, false, "Required for controls: app name. For actions use exact app: address from results"},
             {"query", ToolParamType::STRING, false, "App name for open or find, label for controls"},
             {"offset", ToolParamType::INTEGER, false, "Next page offset"},
-            {"control", ToolParamType::STRING, false, "Exact address with label and reference returned by controls"},
+            {"control", ToolParamType::STRING, false, "Exact address with label and reference returned by controls. For reorder use source tab here and before or after plus the exact destination reference in value"},
             {"value", ToolParamType::STRING, false, "Text for type. For drag use canvas percentages like 25,25 75,75"}};
         app.policy = ToolPolicy::CONFIRM;
         app.atomic = true;
@@ -983,7 +983,7 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
-            static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus", "click", "drag"};
+            static const std::set<std::string> actions{"press", "toggle", "select", "expand", "collapse", "dismiss", "type", "focus", "click", "drag", "reorder"};
             if (!actions.count(op) || args.value("control", "").empty())
                 throw std::invalid_argument("Use a listed operation and the full control reference.");
             // An app address alone is not evidence of a control. Validate before
@@ -993,6 +993,14 @@ void GaiaAgent::registerTools() {
                 if (call.name != "pc_app" || !call.succeeded) continue;
                 const auto page = json::parse(call.output, nullptr, false);
                 if (page.contains("error") || !page.contains("app") || page.at("app") != args.at("app")) continue;
+                if (op == "reorder") {
+                    const auto value = args.value("value", "");
+                    const auto split = value.find(' ');
+                    if (split == std::string::npos ||
+                        (value.substr(0, split) != "before" && value.substr(0, split) != "after") ||
+                        args.at("control") == value.substr(split + 1) ||
+                        !listedDesktopControl(page, value.substr(split + 1))) continue;
+                }
                 if (listedDesktopControl(page, args.at("control"))) {
                     observed = true;
                     break;
@@ -2970,12 +2978,20 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex paintApp(R"(\b(?:in|on|open|launch|start|(?:left|right|middle|center|centre|corner|side) +of) +(?:microsoft +)?paint\b)");
     static const std::regex paintShape(
         R"(^(?:please +)?(?:in +(?:microsoft +)?paint,? +)?(?:draw|drag|make) +.{0,48}\b(?:rectangle|oval)\b)");
+    static const std::regex tabMove(
+        R"(^(?:please +)?(?:in +notepad,? +)?(?:move|drag|put|reorder) +.+\b(?:before|after) +.+)");
+    static const std::regex tabContext(R"(\b(?:in|on) +notepad\b)");
+    static const std::regex tabLabel(R"(\b[a-z0-9_-]+\.txt\b)");
+    static const std::regex tabWord(R"(\btabs?\b)");
+    const bool reorder = std::regex_search(text, tabMove) && std::regex_search(text, tabContext) &&
+                         std::regex_search(text, tabWord);
     const bool drawingTool = std::regex_search(text, paintApp) &&
         (std::regex_search(text, paintTool) || std::regex_search(text, paintShape));
     // A trailing no-save constraint on a canvas gesture needs no file tools.
     static const std::regex leaveUnsaved(R"(\b(?:do not|don't|don’t) +save(?: +it)?[.! ]*$)");
-    const auto scope = drawingTool ? std::regex_replace(text, leaveUnsaved, "") : text;
-    return (image || section || pointer || media || drawingTool || (inspect && std::regex_search(text, appContext)) ||
+    const auto scope = drawingTool ? std::regex_replace(text, leaveUnsaved, "") :
+                       reorder ? std::regex_replace(text, tabLabel, "document") : text;
+    return (image || section || pointer || media || drawingTool || reorder || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(scope, claudeCode, "claude"), mixed);

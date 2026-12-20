@@ -30,6 +30,7 @@ _ACTIONS = {
     "collapse",
     "dismiss",
     "drag",
+    "reorder",
     "type",
     "focus",
     "click",
@@ -1307,6 +1308,13 @@ class AppSession:
                         "The price check is complete."
                     )
                 tier = gate.tier(owner)
+                if query.strip().casefold() == "tabs" and not offset:
+                    # A new strip observation invalidates earlier tab aliases.
+                    self.listed = {
+                        k: v
+                        for k, v in self.listed.items()
+                        if v[1] != owner or "reorder" not in v[2]
+                    }
                 if tier == TIER_VIEW:
                     page["access"] = (
                         "View only. Use browser tools to interact with pages."
@@ -1337,7 +1345,9 @@ class AppSession:
                     elif tier == TIER_VIEW:
                         actions = row["actions"] = []
                     elif tier == TIER_CLICK:
-                        actions = row["actions"] = [a for a in actions if a not in {"type", "drag"}]
+                        actions = row["actions"] = [
+                            a for a in actions if a not in {"type", "drag", "reorder"}
+                        ]
                     state = (
                         row.get("properties", {}).get("value")
                         if "toggle" in actions
@@ -1393,6 +1403,24 @@ class AppSession:
             if self.pc.app_for(raw) != owner:
                 raise Refused("The control belongs to a different app. Find it again.")
             args = {}
+            if op == "reorder":
+                value = request.get("value")
+                side, _, anchor = (
+                    value.partition(" ") if isinstance(value, str) else ("", "", "")
+                )
+                other = self.listed.get(anchor)
+                if (
+                    side not in {"before", "after"}
+                    or not other
+                    or other[:2] != (address, owner)
+                    or "reorder" not in other[2]
+                    or other[3] == raw
+                    or self.pc.app_for(other[3]) != owner
+                ):
+                    raise Refused(
+                        "Use before or after and another listed tab reference."
+                    )
+                args = {"side": side, "anchor": other[3]}
             if op == "drag":
                 args["value"] = request.get("value")
                 if not isinstance(args["value"], str):
@@ -1421,9 +1449,13 @@ class AppSession:
                 # A second press could invert a successful change. Expire every
                 # alias for this control even when confirmation times out.
                 self.listed = {k: v for k, v in self.listed.items() if v[3] != raw}
-            if op == "drag":
+            if op in {"drag", "reorder"}:
+                if op == "reorder":
+                    self.listed = {
+                        k: v for k, v in self.listed.items() if v[1] != owner
+                    }
                 if self.pending_drag:
-                    raise NotConfirmed("canvas", "drag", "new shape", "uncertain result")
+                    raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_drag = True
             result = self.pc.act(
                 raw,
@@ -1431,9 +1463,9 @@ class AppSession:
                 args,
                 expected_toggle=previous[4] if op == "toggle" or toggle_click else None,
             )
-            if op == "drag":
+            if op in {"drag", "reorder"}:
                 if result.get("confirmed") is not True:
-                    raise NotConfirmed("canvas", "drag", "new shape", "uncertain result")
+                    raise NotConfirmed("window", op, "gesture", "uncertain result")
                 self.pending_drag = False
             result["address"] = control
             if (
