@@ -1943,6 +1943,11 @@ _PROTOCOL_KEYS = frozenset(_ENVELOPE_KEYS) | {"answer", "tool_calls", "needs_pla
 _ACTION_KEYS = ("tool", "tool_calls", "plan", "needs_plan")
 
 
+def _json_text(value: Any) -> str:
+    """*value* as text, spelled as JSON: ``true``, ``42``, ``["a"]``."""
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
 def _with_typed_fields(parsed: Any) -> Any:
     """A decoded reply whose fields hold the types the loop reads them as.
 
@@ -1957,11 +1962,7 @@ def _with_typed_fields(parsed: Any) -> Any:
             parsed[key] = ""
         value = parsed.get(key)
         if value is not None and not isinstance(value, str):
-            parsed[key] = (
-                json.dumps(value, ensure_ascii=False, default=str)
-                if isinstance(value, (dict, list))
-                else str(value)
-            )
+            parsed[key] = _json_text(value)
     if "tool" in parsed and parsed["tool"] is None:
         del parsed["tool"]
     tool = parsed.get("tool")
@@ -8637,6 +8638,10 @@ Do NOT wrap conversational replies in JSON.
                 "Malformed tool_calls: expected a list of calls, each with a "
                 f"name and tool_args, got {type(raw_calls).__name__}."
             )
+        for idx, call in enumerate(raw_calls or []):
+            if not isinstance(call.get("id"), str) or not call["id"]:
+                # The loop links each result to its call by this id.
+                call["id"] = f"call_{idx}_{uuid.uuid4().hex[:8]}"
         single = (
             [{"name": parsed["tool"], "tool_args": parsed.get("tool_args", {})}]
             if parsed.get("tool")
@@ -8665,11 +8670,21 @@ Do NOT wrap conversational replies in JSON.
             and not isinstance(parsed["answer"], str)
             and not any(parsed.get(key) for key in _ACTION_KEYS)
         ):
-            # An "answer" that is a number or an object is data, not the protocol.
-            return {"thought": "", "goal": "", "answer": (response or "").strip()}
+            if not (parsed.get("thought") or parsed.get("goal")):
+                # A bare object whose "answer" is a number or an object is data.
+                return {"thought": "", "goal": "", "answer": (response or "").strip()}
+            parsed["answer"] = _json_text(parsed["answer"])
+            return _with_typed_fields(parsed)
         if isinstance(parsed, dict) and not isinstance(parsed.get("answer", ""), str):
             # null, or a non-text "answer" beside a tool call or a plan: there is
             # no answer yet, and the rest of the reply stands.
+            if parsed["answer"] is not None:
+                logger.warning(
+                    "[PARSE] dropped a non-text answer (%s) written beside a "
+                    "tool call or plan from %s",
+                    type(parsed["answer"]).__name__,
+                    self.model_id,
+                )
             del parsed["answer"]
         return _with_typed_fields(parsed)
 
