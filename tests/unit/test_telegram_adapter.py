@@ -961,17 +961,29 @@ def _answering(monkeypatch, chunks):
 @pytest.mark.asyncio
 async def test_progress_edits_are_merged_not_sent_once_per_token(monkeypatch):
     """Telegram allows about one edit a second, far fewer than a model's tokens."""
+    now = [0.0]
 
     def tokens():
+        # 0.6 s on the adapter's clock, inside one edit interval. The real
+        # sleep gives a broken pacer the chance to edit once per token.
         for i in range(60):
             time.sleep(0.01)
+            now[0] += 0.01
             yield f"{i} "
 
+    async def pause_on_the_fake_clock(finished, seconds):
+        until = now[0] + seconds
+        while now[0] < until and not finished.is_set():
+            await asyncio.sleep(0.001)
+
     adapter, reply, _, update = _answering(monkeypatch, tokens())
+    adapter._clock = lambda: now[0]
+    adapter._pause_unless_done = pause_on_the_fake_clock
     await adapter._handle_message(update, None)
 
     edits = [c.args[0] for c in reply.edit_text.await_args_list]
-    assert len(edits) <= 3
+    # At most one progress edit, then the whole answer.
+    assert len(edits) <= 2
     assert edits[-1] == "".join(f"{i} " for i in range(60))
 
 
