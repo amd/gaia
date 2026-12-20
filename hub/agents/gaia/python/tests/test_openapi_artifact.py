@@ -106,8 +106,8 @@ def test_docs_url_is_disabled_but_openapi_json_is_reachable():
 def test_exported_operations_match_the_real_server(spec, monkeypatch):
     # The export app copies the probe routes by hand; a route added only to
     # server.build_app must not be missing from the published contract.
+    from gaia_reference.server import build_app
     from gaiapy import caller_auth
-    from gaiapy.server import build_app
 
     monkeypatch.delenv(caller_auth.TOKEN_ENV_VAR, raising=False)
     monkeypatch.delenv(caller_auth.TOKEN_FILE_ENV_VAR, raising=False)

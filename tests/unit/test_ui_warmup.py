@@ -609,7 +609,7 @@ def _prefix(messages, tools):
 def ui_flagship(monkeypatch, tmp_path):
     pytest.importorskip("gaiapy")
     pytest.importorskip("gaiapy")
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     from gaia.agents.base.memory import MemoryMixin
     from gaia.agents.base.tools import _TOOL_REGISTRY

@@ -101,7 +101,7 @@ def chat_agent_build_context(
         os.chdir(cwd)
     stubbed = _ensure_optional_deps_stubbed()
     try:
-        from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+        from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
         cfg = ChatAgentConfig(
             rag_documents=[],
@@ -319,7 +319,7 @@ def test_profile_prompt_and_tools_match_golden(row_id, kwargs, tmp_path):
 
 def test_get_system_prompt_uses_declarative_profile_spec():
     """Keep system-prompt assembly declarative and table-driven."""
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     source = inspect.getsource(ChatAgent._get_system_prompt)
     assert "if profile ==" not in source, (
@@ -330,7 +330,7 @@ def test_get_system_prompt_uses_declarative_profile_spec():
 
 def test_register_tools_uses_declarative_profile_spec():
     """Keep tool registration declarative and table-driven."""
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.chat_agent import ChatAgent
 
     source = inspect.getsource(ChatAgent._register_tools)
     assert "if profile ==" not in source, (

@@ -21,7 +21,7 @@ import pytest
 # core-only test job hasn't installed it.
 pytest.importorskip("gaiapy")
 
-from gaiapy.stdio import (  # noqa: E402
+from gaia_reference.stdio import (  # noqa: E402
     PermissionState,
     _pump_stdin,
     apply_control,
@@ -353,7 +353,7 @@ class TestGrantsSurviveTheTurnBoundary:
         never ends its turn. The backstop must sit clear of the TUI's own
         10-minute bound so a real answer is never pre-empted by it.
         """
-        from gaiapy.stdio import ORPHANED_CONFIRM_TIMEOUT_SECONDS
+        from gaia_reference.stdio import ORPHANED_CONFIRM_TIMEOUT_SECONDS
 
         from gaia.ui.sse_handler import SSEOutputHandler
 

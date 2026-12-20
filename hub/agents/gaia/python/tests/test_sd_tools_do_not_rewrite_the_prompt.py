@@ -17,7 +17,7 @@ turns that need it. These tests pin both halves — tools present, persona absen
 from __future__ import annotations
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 from registry_isolation import isolated_registry
 
 SD_TOOLS = {"generate_image", "list_sd_models", "get_generation_history"}

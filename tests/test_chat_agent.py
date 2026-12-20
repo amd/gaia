@@ -14,7 +14,7 @@ import pytest
 # whole module when a framework-only env lacks it.
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 
 class TestChatAgent:
@@ -616,7 +616,7 @@ class TestChatAgentHostAttributeContract:
         property — the read-time check added by #3316 must not probe
         speculatively (hasattr/getattr-with-default) at any point outside an
         actual tool call."""
-        from gaiapy.chat_agent import _UNSET
+        from gaia_reference.chat_agent import _UNSET
 
         config = ChatAgentConfig(
             silent_mode=True, max_steps=1, allowed_paths=[str(tmp_path)]

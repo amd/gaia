@@ -12,7 +12,7 @@ contract (#1645).
 
 The spec is built from a minimal FastAPI app that mounts ONLY the gaia router
 plus the three probe routes (``/health``, ``/version``,
-``/v1/gaia/version``) — the same operations ``gaiapy.server.build_app``
+``/v1/gaia/version``) — the reference operations ``gaia_reference.server.build_app``
 serves (pinned by ``test_openapi_artifact``), built without touching the real
 caller-auth environment (no token file, no live model-server probe wiring).
 Only the ``info`` block differs from the live ``/openapi.json``: its title and
@@ -50,13 +50,13 @@ ARTIFACT_PATH = Path(__file__).resolve().parents[1] / "openapi.gaia.json"
 def build_app():
     """Build a minimal FastAPI app mounting ONLY the gaia router + probes.
 
-    Mirrors ``gaiapy.server.build_app`` route-for-route, without its
+    Mirrors ``gaia_reference.server.build_app`` route-for-route, without its
     caller-auth env wiring or model-server warm-up lifespan — this app's
     whole purpose is a static schema, never a request.
     """
     from fastapi import FastAPI
+    from gaia_reference.server import AGENT_ID, API_VERSION, router
     from gaiapy import __version__, caller_auth
-    from gaiapy.server import AGENT_ID, API_VERSION, router
 
     app = FastAPI(
         title=OPENAPI_TITLE,

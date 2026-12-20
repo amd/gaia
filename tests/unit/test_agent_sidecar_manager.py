@@ -210,7 +210,7 @@ def test_user_mode_spawn_command_uses_fetched_binary(monkeypatch, tmp_path):
 
     # The binary's own `serve` parser must accept every argument the daemon
     # passes; a mismatch exits the sidecar with code 2 at spawn.
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
     sidecar_parser = argparse.ArgumentParser()
     server._add_serve_args(sidecar_parser)
     parsed = sidecar_parser.parse_args(argv[1:])

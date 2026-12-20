@@ -17,7 +17,7 @@ pytest.importorskip("gaiapy")
 
 @pytest.fixture
 def build(monkeypatch, tmp_path):
-    from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+    from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
     from gaia.agents.base.tools import _TOOL_REGISTRY
 

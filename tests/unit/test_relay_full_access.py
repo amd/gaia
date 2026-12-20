@@ -373,10 +373,10 @@ def live_gaia_sidecar(monkeypatch):
     uvicorn = pytest.importorskip("uvicorn")
     pytest.importorskip("gaiapy")
     import requests
+    from gaia_reference import server as server_mod
+    from gaia_reference import session_registry as sr
+    from gaia_reference import stdio
     from gaiapy import caller_auth
-    from gaiapy import server as server_mod
-    from gaiapy import session_registry as sr
-    from gaiapy import stdio
 
     from gaia.daemon.sidecars.manager import find_free_port
 

@@ -14,7 +14,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.server import QueryRespondRequest  # noqa: E402
+from gaia_reference.server import QueryRespondRequest  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
 

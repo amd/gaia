@@ -54,7 +54,7 @@ def test_listed_write_sites_stay_out_of_real_home(tmp_path, monkeypatch):
     from gaia.ui.database import ChatDatabase, default_db_path
 
     pytest.importorskip("gaiapy")
-    from gaiapy.chat_agent import ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgentConfig
 
     validator = PathValidator(allowed_paths=[])
     cache = Context7Cache()

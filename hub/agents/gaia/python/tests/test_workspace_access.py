@@ -8,7 +8,7 @@ import os
 import uuid
 
 import pytest
-from gaiapy import stdio
+from gaia_reference import stdio
 from test_server_query import _body, built  # noqa: F401 - fixture
 
 from gaia.agents.base import workspace_sandbox

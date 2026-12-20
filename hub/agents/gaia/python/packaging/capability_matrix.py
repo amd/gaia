@@ -29,7 +29,7 @@ Surface mechanisms (one per surface, no fallback hedges):
   and this package's ``tests/test_gaia_agent.py``, which builds the live
   agent), so the union IS the registered surface — without instantiating an
   agent or touching the env-dependent ``_TOOL_REGISTRY``.
-- REST — a pure AST parse of ``gaiapy/server.py``'s route decorators
+- REST — a pure AST parse of ``gaia_reference/server.py``'s route decorators
   (``@router.get/post`` plus the ``build_app`` probe routes). No import, no
   FastAPI app construction.
 - Evals — ``sorted(glob(<repo_root>/tests/fixtures/gaia/*_gate_thresholds.json))``
@@ -62,7 +62,7 @@ _TOOL_BUNDLES_PATH = _PYTHON_ROOT / "gaiapy" / "tool_bundles.py"
 _SKILL_LIBRARY_TOOLS_PATH = (
     _REPO_ROOT / "src" / "gaia" / "agents" / "tools" / "skill_library_tools.py"
 )
-_SERVER_PATH = _PYTHON_ROOT / "gaiapy" / "server.py"
+_SERVER_PATH = _PYTHON_ROOT / "gaia_reference" / "server.py"
 _INIT_PATH = _PYTHON_ROOT / "gaiapy" / "__init__.py"
 _GAIA_AGENT_YAML = _PYTHON_ROOT / "gaia-agent.yaml"
 _GATE_FIXTURES_DIR = _REPO_ROOT / "tests" / "fixtures" / "gaia"

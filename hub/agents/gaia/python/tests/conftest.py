@@ -66,8 +66,8 @@ def make_flagship(monkeypatch, tmp_path):
     import json
 
     import numpy as np
-    from gaiapy.agent import GaiaAgent
-    from gaiapy.chat_agent import ChatAgent
+    from gaia_reference.agent import GaiaAgent
+    from gaia_reference.chat_agent import ChatAgent
     from registry_isolation import isolated_registry
 
     from gaia.agents.base.history import SessionHistory
@@ -269,7 +269,7 @@ class ScriptedChat:
         self._turn_start = 0
 
     def say(self, query, model, approvals=()):
-        from gaiapy import stdio
+        from gaia_reference import stdio
 
         steps = []
         self._turn_ids = []

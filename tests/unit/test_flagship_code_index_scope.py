@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
-gaiapy = pytest.importorskip("gaiapy.agent")
-chat_agent = pytest.importorskip("gaiapy.chat_agent")
+gaiapy = pytest.importorskip("gaia_reference.agent")
+chat_agent = pytest.importorskip("gaia_reference.chat_agent")
 GaiaAgent = gaiapy.GaiaAgent
 GaiaAgentConfig = gaiapy.GaiaAgentConfig
 ChatAgent = chat_agent.ChatAgent

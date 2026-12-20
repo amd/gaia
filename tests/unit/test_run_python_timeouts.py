@@ -18,7 +18,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 from gaiapy.python_jobs import (  # noqa: E402
     DEFAULT_PYTHON_TIMEOUT,
     MAX_PYTHON_TIMEOUT,
@@ -58,8 +58,8 @@ def agent_tools(project):
         mp.delenv(PROJECT_ROOT_ENV, raising=False)
         mp.chdir(project)
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
         ):
             agent = ChatAgent(
                 ChatAgentConfig(silent_mode=True, allowed_paths=[str(project)])
@@ -454,7 +454,7 @@ class _Turn:
 
 def test_a_timeout_the_turn_could_not_extend_does_not_offer_a_longer_one():
     """A 45 s run in a 60 s turn: there is no 1800 s to ask for."""
-    from gaiapy.chat_agent import _stopped_run_result
+    from gaia_reference.chat_agent import _stopped_run_result
 
     from gaia.agents.base.verification import TIME_LIMIT_NO_LONGER_RUN
 
@@ -468,7 +468,7 @@ def test_a_timeout_the_turn_could_not_extend_does_not_offer_a_longer_one():
 
 
 def test_a_timeout_with_no_turn_limit_offers_the_full_maximum():
-    from gaiapy.chat_agent import _stopped_run_result
+    from gaia_reference.chat_agent import _stopped_run_result
 
     result = _stopped_run_result(object(), _TimedOutJob(), 45)
 
@@ -476,7 +476,7 @@ def test_a_timeout_with_no_turn_limit_offers_the_full_maximum():
 
 
 def test_a_timeout_with_turn_time_to_spare_offers_only_that_time():
-    from gaiapy.chat_agent import _stopped_run_result
+    from gaia_reference.chat_agent import _stopped_run_result
 
     result = _stopped_run_result(_Turn(left=600), _TimedOutJob(), 45)
 
@@ -485,7 +485,7 @@ def test_a_timeout_with_turn_time_to_spare_offers_only_that_time():
 
 
 def test_a_run_the_turn_limit_stopped_says_the_limit_cut_it():
-    from gaiapy.chat_agent import _stopped_run_result
+    from gaia_reference.chat_agent import _stopped_run_result
 
     from gaia.agents.base.verification import TIME_LIMIT_CUT_RUN
 

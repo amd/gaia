@@ -188,7 +188,7 @@ def test_the_flagship_actually_provides_load_skill():
     agent, so this skips rather than failing there -- the name check above still
     runs everywhere.
     """
-    agent_module = pytest.importorskip("gaiapy.agent")
+    agent_module = pytest.importorskip("gaia_reference.agent")
 
     assert SkillLibraryToolsMixin in agent_module.GaiaAgent.__mro__
     assert hasattr(agent_module.GaiaAgent, "load_skill")

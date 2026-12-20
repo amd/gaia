@@ -139,7 +139,7 @@ def test_a_per_query_limit_overrides_the_agents(monkeypatch):
 
 
 def test_the_flagship_limit_follows_the_same_rules(monkeypatch):
-    gaiapy = pytest.importorskip("gaiapy.agent")
+    gaiapy = pytest.importorskip("gaia_reference.agent")
     assert gaiapy.flagship_max_steps() == 1000
     assert gaiapy.GaiaAgentConfig().max_steps == 1000
     assert gaiapy.GaiaAgentConfig(max_steps=9).max_steps == 9

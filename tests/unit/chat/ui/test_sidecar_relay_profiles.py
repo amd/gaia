@@ -1167,7 +1167,7 @@ class TestGaiaToolMapsMatchTheFlagship:
         # faked so register_memory_tools still runs.
         import os
 
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+        from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
         previous = os.environ.get("GAIA_MEMORY_DISABLED")
         os.environ["GAIA_MEMORY_DISABLED"] = "1"

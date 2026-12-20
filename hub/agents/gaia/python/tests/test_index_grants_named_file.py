@@ -14,8 +14,8 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gaiapy.chat_agent import ChatAgent
-from gaiapy.interactive import interactive_mode
+from gaia_reference.chat_agent import ChatAgent
+from gaia_reference.interactive import interactive_mode
 
 from gaia.security import PathValidator
 
@@ -250,8 +250,10 @@ def test_resume_reports_a_watched_directory_that_fails_to_start(tmp_path, monkey
         def schedule(self, *_args, **_kwargs):
             raise OSError("watcher unavailable")
 
-    monkeypatch.setattr("gaiapy.chat_agent.check_watchdog_available", lambda: True)
-    monkeypatch.setattr("gaiapy.chat_agent.Observer", BrokenObserver)
+    monkeypatch.setattr(
+        "gaia_reference.chat_agent.check_watchdog_available", lambda: True
+    )
+    monkeypatch.setattr("gaia_reference.chat_agent.Observer", BrokenObserver)
 
     assert ChatAgent.load_session(stub, "s1") is True
 

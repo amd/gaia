@@ -11,7 +11,7 @@ import pytest
 # whole module when a framework-only env lacks it.
 pytest.importorskip("gaiapy")
 
-from gaiapy.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig  # noqa: E402
 
 from gaia.agents.base.model_features import TIER_ENV  # noqa: E402
 
@@ -29,8 +29,8 @@ def _full_feature_tier(monkeypatch):
 # All ChatAgent construction in these tests patches RAGSDK and RAGConfig so
 # that no real LLM or RAG backend is needed.
 _RAG_PATCHES = (
-    "gaiapy.chat_agent.RAGSDK",
-    "gaiapy.chat_agent.RAGConfig",
+    "gaia_reference.chat_agent.RAGSDK",
+    "gaia_reference.chat_agent.RAGConfig",
 )
 
 
@@ -100,8 +100,8 @@ class TestFileSystemIndexInit:
     def test_fs_index_graceful_import_error(self):
         """If FileSystemIndexService cannot be imported, _fs_index stays None."""
         with (
-            patch("gaiapy.chat_agent.RAGSDK"),
-            patch("gaiapy.chat_agent.RAGConfig"),
+            patch("gaia_reference.chat_agent.RAGSDK"),
+            patch("gaia_reference.chat_agent.RAGConfig"),
             patch.dict(
                 "sys.modules",
                 {"gaia.filesystem.index": None},

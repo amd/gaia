@@ -432,7 +432,7 @@ def _hub_agent_imports(source: str, packages: set[str]) -> list[str]:
 def test_hub_agent_import_guard_detects_an_import():
     packages = _hub_agent_packages()
     assert {"gaiapy", "gaia_agent"} <= packages, packages
-    assert _hub_agent_imports("from gaiapy.agent import GaiaAgent\n", packages)
+    assert _hub_agent_imports("from gaia_reference.agent import GaiaAgent\n", packages)
     assert _hub_agent_imports("def f():\n    import gaia_agent.cli\n", packages)
     assert not _hub_agent_imports("from gaia.config import gaia_agents_dir\n", packages)
 

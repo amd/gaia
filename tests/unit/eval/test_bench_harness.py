@@ -511,7 +511,11 @@ def test_a_missing_gaiacpp_binary_says_how_to_get_one(tmp_path, monkeypatch):
     with pytest.raises(FileNotFoundError, match="is not a file"):
         harness.gaiacpp_binary()
     monkeypatch.delenv(harness.GAIACPP_ENV)
-    monkeypatch.setattr(harness.shutil, "which", lambda _name: None)
+    monkeypatch.delenv("GAIA_GAIACPP_PATH", raising=False)
+    target = "gaia.daemon.sidecars.fetch.verified_native_flagship"
+    monkeypatch.setattr(target, lambda: tmp_path / "verified")
+    assert harness.gaiacpp_binary() == str(tmp_path / "verified")
+    monkeypatch.setattr(target, lambda: None)
     with pytest.raises(FileNotFoundError, match="GAIA_BENCH_GAIACPP"):
         harness.gaiacpp_binary()
 

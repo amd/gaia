@@ -2930,7 +2930,7 @@ Examples:
 
 `run` gives the agent a fresh copy of eval/tasks/toybox (or a TheRock or
 SWE-bench checkout) per task and scores what the project does afterwards.
-`--harness` picks the flagship GaiaAgent or Claude Code; both get the same
+`--harness` picks the native gaiacpp agent or Claude Code; both get the same
 time limit, toolchain, gh stand-in and model gateway. `judge` grades every
 task with Claude (no tools) and decides the question and TheRock tasks.
 `gate` compares the run with eval/tasks/expectations/<model>.<suite>.json.
@@ -2998,10 +2998,8 @@ afterwards (or `swebench <run_dir>` does, later).
     tasks_run_parser.add_argument(
         "--harness",
         choices=["gaia", "claude-code", "gaiacpp"],
-        default="gaia",
-        help="Agent harness: the flagship GaiaAgent (default), Claude Code "
-        "(`claude -p`), or gaiacpp, the native agent (the binary on PATH, or the "
-        "one $GAIA_BENCH_GAIACPP names)",
+        default="gaiacpp",
+        help="Evaluate gaiacpp (default, also called gaia) or Claude Code",
     )
     tasks_run_parser.add_argument(
         "--repeats",
@@ -4571,7 +4569,7 @@ def _handle_eval_tasks(args):
 
         try:
             config = bench_config.resolve(
-                harness=args.harness,
+                harness="gaiacpp" if args.harness == "gaia" else args.harness,
                 run_timeout=args.run_timeout,
                 work_root=args.work_root,
                 gateway_url=args.gateway_url,

@@ -21,7 +21,7 @@ from tests.unit.test_profilespec_characterization import chat_agent_build_contex
 @pytest.fixture
 def chat_agent():
     return pytest.importorskip(
-        "gaiapy.chat_agent", reason="gaia-agent-gaia wheel not installed"
+        "gaia_reference.chat_agent", reason="gaia-agent-gaia wheel not installed"
     )
 
 

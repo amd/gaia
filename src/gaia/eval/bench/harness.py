@@ -301,7 +301,7 @@ def _progress_steps(path: Path) -> int:
 
 
 def gaiacpp_binary() -> str:
-    """The gaiacpp to test: ``GAIA_BENCH_GAIACPP`` when set, else the one on PATH."""
+    """The gaiacpp to test: ``GAIA_BENCH_GAIACPP`` when set, else the verified app binary."""
     named = os.environ.get(GAIACPP_ENV, "").strip()
     if named:
         if not Path(named).is_file():
@@ -310,13 +310,15 @@ def gaiacpp_binary() -> str:
                 "gaiacpp binary, or unset it to use the one on PATH."
             )
         return named
-    found = shutil.which("gaiacpp")
-    if not found:
+    from gaia.daemon.sidecars.fetch import verified_native_flagship
+
+    found = verified_native_flagship()
+    if found is None:
         raise FileNotFoundError(
-            "The gaiacpp harness needs the gaiacpp binary. Build it from cpp/ "
-            f"and set {GAIACPP_ENV} to it, or put an installed one on PATH."
+            "Install gaiacpp with gaia agent-program download or set "
+            f"{GAIACPP_ENV} to a local build."
         )
-    return found
+    return str(found)
 
 
 def gaiacpp_command(model: str, max_steps: int, workdir: Path) -> List[str]:

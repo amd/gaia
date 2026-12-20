@@ -18,7 +18,7 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.server import QueryRequest, _declare_who_answers  # noqa: E402
+from gaia_reference.server import QueryRequest, _declare_who_answers  # noqa: E402
 
 from gaia.agents.base.agent import Agent  # noqa: E402
 from gaia.agents.tools.filesystem_tools import FileSystemToolsMixin  # noqa: E402

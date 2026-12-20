@@ -219,7 +219,13 @@ ML_EXCLUDES = [
     "sympy",
     "tkinter",
 ]
-EXCLUDES = [*ML_EXCLUDES, *GPL_EXCLUDES, *LGPL_EXCLUDES]
+EXCLUDES = [
+    "gaia_reference",
+    "gaiapy.export_openapi",
+    *ML_EXCLUDES,
+    *GPL_EXCLUDES,
+    *LGPL_EXCLUDES,
+]
 
 
 def is_excluded(name: str) -> bool:

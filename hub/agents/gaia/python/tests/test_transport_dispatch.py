@@ -1,6 +1,6 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""One binary, two transports: what ``gaiapy.server.main`` dispatches on.
+"""One binary, two transports: what ``gaia_reference.server.main`` dispatches on.
 
 ``gaia-agent`` is spawned two different ways and neither invocation may land in
 the other's parser:
@@ -28,9 +28,9 @@ pytest.importorskip("gaiapy")
 
 from fastapi import FastAPI  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import stdio as stdio_mod  # noqa: E402
 from gaiapy import entry as entry_mod  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import stdio as stdio_mod  # noqa: E402
 
 
 @pytest.fixture
@@ -171,7 +171,7 @@ def test_the_dispatcher_does_not_import_fastapi_to_choose():
     """The stdio wire must not need an extras-only dependency to start.
 
     FastAPI ships in ``[ui]``/``[api]``, not the base install, and
-    ``gaiapy.server`` imports it at module scope and builds the ASGI app on
+    ``gaia_reference.server`` imports it at module scope and builds the ASGI app on
     import. A dispatcher that reached for it before deciding would make a plain
     ``gaia-agent`` fail on a machine that never wanted the HTTP transport.
     """
@@ -189,7 +189,7 @@ def test_the_dispatcher_does_not_import_fastapi_to_choose():
         if isinstance(node, ast.Import)
         for alias in node.names
     } | {node.module for node in module_level if isinstance(node, ast.ImportFrom)}
-    for heavy in ("fastapi", "starlette", "uvicorn", "gaiapy.server"):
+    for heavy in ("fastapi", "starlette", "uvicorn", "gaia_reference.server"):
         assert heavy not in names, f"{heavy} must not be imported to pick a transport"
 
 
@@ -280,7 +280,7 @@ def test_the_freeze_entry_runs_a_python_file_before_building_the_agent(tmp_path)
     script = tmp_path / "snippet.py"
     script.write_text(
         "import sys\n"
-        "print(__name__, sys.argv[1:], 'gaiapy.server' in sys.modules)\n"
+        "print(__name__, sys.argv[1:], 'gaia_reference.server' in sys.modules)\n"
         "sys.exit(5)\n",
         encoding="utf-8",
     )

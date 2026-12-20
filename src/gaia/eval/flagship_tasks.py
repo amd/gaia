@@ -1209,7 +1209,7 @@ def _run_agent(
     has with its permissions skipped; *on_agent* sees the agent before it runs.
     """
     try:
-        from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+        from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
     except ImportError as exc:
         raise RuntimeError(
             "The flagship agent is not installed. From the repo root run "

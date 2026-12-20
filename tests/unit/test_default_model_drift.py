@@ -51,7 +51,7 @@ def _only_match(rel: str, pattern: str) -> str:
 
 
 # Read from source: the unit lane runs without the gaiapy package installed.
-_STDIO = "hub/agents/gaia/python/gaiapy/stdio.py"
+_STDIO = "hub/agents/gaia/python/gaia_reference/stdio.py"
 MODEL_COMMAND_PREFIX = _only_match(_STDIO, r'(?m)^MODEL_COMMAND_PREFIX = "([^"]+)"$')
 SKILLS_COMMAND_PREFIX = _only_match(_STDIO, r'(?m)^SKILLS_COMMAND_PREFIX = "([^"]+)"$')
 
@@ -81,13 +81,13 @@ TUI_STRING_COPIES = [
         "tui/internal/ui/chat/modelcmd.go",
         "modelCommandPrefix",
         MODEL_COMMAND_PREFIX,
-        "gaiapy.stdio.MODEL_COMMAND_PREFIX",
+        "gaia_reference.stdio.MODEL_COMMAND_PREFIX",
     ),
     (
         "tui/internal/ui/chat/skillscmd.go",
         "skillsCommandPrefix",
         SKILLS_COMMAND_PREFIX,
-        "gaiapy.stdio.SKILLS_COMMAND_PREFIX",
+        "gaia_reference.stdio.SKILLS_COMMAND_PREFIX",
     ),
     (
         "tui/internal/client/skills.go",

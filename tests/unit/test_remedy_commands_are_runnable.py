@@ -237,7 +237,7 @@ def test_flagship_readiness_hint_pulls_with_the_resolved_client(mocker, tooling)
     dead command there is as user-visible as one from the CLI."""
     import asyncio
 
-    server = pytest.importorskip("gaiapy.server")
+    server = pytest.importorskip("gaia_reference.server")
 
     mocker.patch("platform.system", return_value="Linux")
     mocker.patch("gaia.llm.lemonade_launcher.resolve_lemonade", return_value=tooling)

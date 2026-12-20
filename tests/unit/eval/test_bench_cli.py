@@ -44,7 +44,7 @@ def test_the_parser_offers_every_action():
     assert (args.tasks_action, args.suite, args.harness, args.repeats) == (
         "run",
         "everyday",
-        "gaia",
+        "gaiacpp",
         1,
     )
     extra = {

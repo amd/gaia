@@ -17,9 +17,9 @@ import pytest
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import stdio as stdio_mod  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import stdio as stdio_mod  # noqa: E402
 
 from gaia.agents.base import model_switch  # noqa: E402
 from gaia.llm.lemonade_launcher import StartHint  # noqa: E402

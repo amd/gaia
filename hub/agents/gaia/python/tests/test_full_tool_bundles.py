@@ -22,7 +22,7 @@ from __future__ import annotations
 import json
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 from gaiapy.tool_bundles import (
     FULL_BUNDLES,
     FULL_CORE_TOOLS,

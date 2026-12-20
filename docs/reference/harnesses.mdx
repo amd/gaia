@@ -77,7 +77,14 @@ lists the skills reported by the current session. Add skills from Agent UI.
 ## Working on one
 
 The native loop lives in `cpp/agents/gaiacpp/`. Python transport code lives in
-`src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The old `gaiapy.agent` submodule and legacy ASGI application still contain the Python implementation.
+`src/gaia/gaiacpp_client/` and is re-exported by `gaiapy`. The older `gaiapy.agent` and `gaiapy.chat_agent` imports point to the same SDK.
+An ASGI host using `gaiapy.server:app` requires the daemon and a sidecar bearer token.
+It forwards flagship requests through the daemon and rejects other agent IDs.
+
+The checkout keeps a regression baseline under
+`hub/agents/gaia/python/gaia_reference/`. It is excluded from the Python
+distribution and frozen launcher. Historical tool-cost and retrieval tests
+use this baseline. The CLI runs task evaluations on the native binary.
 
 ### Migration limits
 

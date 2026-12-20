@@ -181,7 +181,7 @@ def test_existing_path_permissions_file_is_left_alone(gaia_home):
 def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkeypatch):
     from unittest.mock import patch
 
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     monkeypatch.setenv("HOME", str(work_cwd.parent))
     sessions = gaia_home / "sessions"
@@ -191,8 +191,8 @@ def test_agent_refuses_to_replace_corrupt_ui_session(gaia_home, work_cwd, monkey
     before = path.read_text(encoding="utf-8")
 
     with (
-        patch("gaiapy.chat_agent.RAGSDK"),
-        patch("gaiapy.chat_agent.RAGConfig"),
+        patch("gaia_reference.chat_agent.RAGSDK"),
+        patch("gaia_reference.chat_agent.RAGConfig"),
         pytest.raises(SessionCorruptError),
     ):
         ChatAgent(

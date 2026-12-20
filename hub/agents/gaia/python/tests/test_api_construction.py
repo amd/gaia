@@ -1,57 +1,26 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Contract gate between ``gaia.api.agent_registry`` and this agent's constructor.
-
-``AgentRegistry.get_agent`` is the only way an OpenAI-compatible client reaches
-the flagship, and it builds it blind: every key of ``AGENT_MODELS["gaia"]
-["init_params"]``, plus an ``output_handler`` it adds itself, goes straight in as
-a keyword argument. ``GaiaAgent`` funnels those into the ``GaiaAgentConfig``
-dataclass, so a keyword the dataclass does not declare is a ``TypeError`` raised
-per request — ``/v1/chat/completions`` 500s for every caller while the rest of
-the suite stays green. ``output_handler`` exists on ``ChatAgentConfig`` for no
-reason other than this call site.
-
-``get_agent`` is therefore called here rather than re-implemented: a local copy
-of its body would pin ``AGENT_MODELS`` against the constructor but not the
-caller, and the next keyword added to ``init_params`` would slip through the
-same gap this file exists to close.
-"""
+"""Verify the native API constructor and environment overrides together."""
 
 from __future__ import annotations
 
 import importlib
-from dataclasses import fields
+import inspect
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
-from registry_isolation import isolated_registry
 
 from gaia.api.agent_registry import AGENT_MODELS, AgentRegistry, _apply_env_overrides
+from gaia.api.native_agent import NativeApiAgent
 from gaia.api.sse_handler import SSEOutputHandler
 
 MODEL_ID = "gaia"
 
 
-def test_get_agent_builds_the_flagship_and_installs_the_sse_handler():
-    """Drive the real registry, then assert the handler actually took effect.
-
-    Construction not raising is only half of it: ``silent_mode=True`` also ships
-    in ``init_params``, and if it won over ``output_handler`` the agent would
-    stream to a plain console while the API looked perfectly healthy.
-    """
-    # Memory init is forced off for the same reason as the sibling tests: no
-    # embedder in CI, and MemoryMixin's self-disable makes the surface differ
-    # between a dev box and a runner.
-    with isolated_registry(), pytest.MonkeyPatch.context() as mp:
-        mp.setenv("GAIA_MEMORY_DISABLED", "1")
-        agent = AgentRegistry().get_agent(MODEL_ID)
-
-    assert isinstance(agent, GaiaAgent)
-    assert isinstance(agent.console, SSEOutputHandler), (
-        "get_agent's output_handler did not reach the agent's console — "
-        "GaiaAgentConfig/ChatAgentConfig must declare an output_handler field "
-        "and ChatAgent must forward it to Agent.__init__."
-    )
+def test_get_agent_builds_the_flagship_and_installs_the_sse_handler(monkeypatch):
+    monkeypatch.setattr("gaia.api.agent_registry.api_unavailable_reason", lambda: None)
+    agent = AgentRegistry().get_agent(MODEL_ID)
+    assert isinstance(agent, NativeApiAgent)
+    assert isinstance(agent.output_handler, SSEOutputHandler)
 
 
 def test_registry_class_path_resolves_to_this_agent():
@@ -65,9 +34,9 @@ def test_registry_class_path_resolves_to_this_agent():
     module_path, class_name = class_path.rsplit(".", 1)
     resolved = getattr(importlib.import_module(module_path), class_name, None)
 
-    assert resolved is GaiaAgent, (
+    assert resolved is NativeApiAgent, (
         f"AGENT_MODELS['{MODEL_ID}']['class_name'] is {class_path!r}, which no "
-        "longer resolves to gaiapy.agent.GaiaAgent."
+        "longer resolves to gaia.api.native_agent.NativeApiAgent."
     )
 
 
@@ -80,7 +49,7 @@ def test_debug_env_overrides_stay_within_the_config_fields():
     that path deserves the same gate — it only runs at import, which is why it
     is re-invoked here instead of monkeypatching the environment alone.
     """
-    declared = {f.name for f in fields(GaiaAgentConfig)}
+    declared = set(inspect.signature(NativeApiAgent).parameters)
     assert "output_handler" in declared
 
     init_params = AGENT_MODELS[MODEL_ID]["init_params"]
@@ -116,6 +85,6 @@ def test_debug_env_overrides_stay_within_the_config_fields():
         f"{expected}, got { {k: applied.get(k) for k in expected} }."
     )
     assert not undeclared, (
-        f"init_params keys absent from GaiaAgentConfig: {undeclared}. get_agent "
+        f"init_params keys absent from NativeApiAgent: {undeclared}. get_agent "
         "passes each one as a keyword, so this is a TypeError per request."
     )

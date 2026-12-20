@@ -25,9 +25,9 @@ import requests
 pytest.importorskip("gaiapy")
 
 from fastapi.testclient import TestClient  # noqa: E402
+from gaia_reference import server as server_mod  # noqa: E402
+from gaia_reference import session_registry as sr  # noqa: E402
 from gaiapy import caller_auth  # noqa: E402
-from gaiapy import server as server_mod  # noqa: E402
-from gaiapy import session_registry as sr  # noqa: E402
 
 from gaia import print_mode  # noqa: E402
 from gaia.agents.base.agent import Agent  # noqa: E402
@@ -594,7 +594,7 @@ def test_an_unrestricted_run_offers_every_tool(built):
 
 
 def test_cli_denial_verdict_attaches_all_skipped_tools_on_recovery():
-    from gaiapy import server
+    from gaia_reference import server
 
     from gaia.agents.base.console import SilentConsole
 

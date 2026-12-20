@@ -6,7 +6,7 @@ import io
 import json
 
 import pytest
-from gaiapy import stdio
+from gaia_reference import stdio
 
 from gaia.skills import link
 

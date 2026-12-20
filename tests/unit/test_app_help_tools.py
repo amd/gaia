@@ -301,8 +301,8 @@ def _stdio_surface(tmp_path, monkeypatch, env_value):
     import sys
 
     pytest.importorskip("gaiapy")
-    import gaiapy.agent as agent_mod
-    from gaiapy import stdio
+    import gaia_reference.agent as agent_mod
+    from gaia_reference import stdio
 
     seen = {}
 

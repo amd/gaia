@@ -6,7 +6,7 @@ import pytest
 
 from gaia.ui.sse_handler import SSEOutputHandler
 
-stdio = pytest.importorskip("gaiapy.stdio")
+stdio = pytest.importorskip("gaia_reference.stdio")
 
 
 def test_the_launch_flag_starts_in_workspace_mode():

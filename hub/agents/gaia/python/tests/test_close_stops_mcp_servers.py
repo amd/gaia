@@ -22,8 +22,8 @@ import pytest
 
 pytest.importorskip("gaiapy")
 
-from gaiapy.agent import GaiaAgent  # noqa: E402
-from gaiapy.chat_agent import ChatAgent  # noqa: E402
+from gaia_reference.agent import GaiaAgent  # noqa: E402
+from gaia_reference.chat_agent import ChatAgent  # noqa: E402
 
 
 def _manager(stop=None):

@@ -7,13 +7,13 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-from gaiapy.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
+from gaia_reference.stdio import build_parser
 from gaiapy.engineering_tools import (
     ENGINEERING_SKILL,
     ENGINEERING_TOOL_NAMES,
     EngineeringToolsMixin,
 )
-from gaiapy.stdio import build_parser
 
 from gaia import developer_mode
 from gaia.agents.base.console import OutputHandler
@@ -233,7 +233,7 @@ def test_code_scope_approval_binds_the_displayed_revision(registered):
 
 
 def test_overlapping_chat_construction_never_sees_developer_tools(monkeypatch):
-    from gaiapy.chat_agent import ChatAgent, ChatAgentConfig
+    from gaia_reference.chat_agent import ChatAgent, ChatAgentConfig
 
     monkeypatch.setenv("GAIA_MEMORY_DISABLED", "1")
     monkeypatch.setattr(GaiaAgent, "_start_engineering_setup", lambda self: None)
