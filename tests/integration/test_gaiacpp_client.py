@@ -467,3 +467,30 @@ def test_sdk_media_off_also_blocks_explicit_model_overrides(pc):
             "get_generation_history",
             "transcribe_audio",
         }.intersection(tools)
+
+
+def test_chat_lists_native_tools_without_running_a_query(pc, monkeypatch, capsys):
+    from gaia import cli
+
+    work, common = pc
+    for key, value in common["env"].items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.chdir(work)
+    monkeypatch.setattr("gaia.harness_cli.resolve_gaiacpp", lambda: common["binary"])
+    with pytest.raises(SystemExit) as exited:
+        cli.main(
+            [
+                "chat",
+                "--no-lemonade-check",
+                "--model",
+                MODEL,
+                "--list-tools",
+                "-q",
+                "write the note",
+            ]
+        )
+    out, err = capsys.readouterr()
+    assert exited.value.code == 0, err
+    assert "file_read" in out and "file_write [may ask for approval]" in out
+    assert "path (string, required)" in out
+    assert not (work / NOTE).exists()

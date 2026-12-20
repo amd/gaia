@@ -530,7 +530,6 @@ _PYTHON_CHAT_FLAGS: Dict[str, str] = {
     "show_stats": "--stats",
     "show_prompts": "--show-prompts",
     "trace": "--trace",
-    "list_tools": "--list-tools",
     "chunk_size": "--chunk-size",
     "max_chunks": "--max-chunks",
     "max_indexed_files": "--max-indexed-files",
@@ -575,13 +574,14 @@ def chat_argv(binary: Path, args, vision: Sequence[str] = ()) -> List[str]:
         argv.append("--no-learned-skills")
     if args.debug:
         argv.append("--debug")
-    if args.query is not None:
+    if args.query is not None and not args.list_tools:
         argv += ["-p", "--deny-gated", "--", args.query]
     return argv
 
 
 def run_chat(args) -> int:
     """``gaia chat`` on a native harness. Unsupported flags are checked by the caller."""
+    from gaia.gaiacpp_client import GaiacppError, Session
     from gaia.print_mode import PrintModeError, _start_server
 
     try:
@@ -593,9 +593,13 @@ def run_chat(args) -> int:
             reached = _start_server(args.model, args.base_url, preload=False)
             vision = _vision_flags(args.model, reached or args.base_url)
         argv = chat_argv(binary, args, vision)
+        if args.list_tools:
+            with Session(binary=binary, args=argv[1:]) as session:
+                session.list_tools()
+            return 0
         return run_program(argv)
     except KeyboardInterrupt:
         return 130
-    except (HarnessLaunchError, PrintModeError, ValueError) as e:
+    except (GaiacppError, HarnessLaunchError, PrintModeError, ValueError) as e:
         print(f"❌ gaia: {e}", file=sys.stderr)
         return 1

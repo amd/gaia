@@ -165,6 +165,9 @@ class GaiaAgent:
         """Return metadata for the current session's enabled native tools."""
         return self._start().get_tools_info()
 
+    def list_tools(self, verbose: bool = True) -> None:
+        self._start().list_tools(verbose)
+
     def load_skill(self, name: str) -> bool:
         self._start().set_skill(name, True)
         return True

@@ -399,3 +399,25 @@ def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
         "--max-helpers",
         "0",
     ]
+
+
+@pytest.mark.parametrize("verbose", [False, True])
+def test_tool_listing_formats_native_metadata(monkeypatch, capsys, verbose):
+    import gaiapy
+
+    catalog = {
+        "save": {
+            "description": "Save\x1b[2J\nfile",
+            "requires_confirmation": True,
+            "listed": False,
+            "parameters": {"path": {"type": "string", "required": True}},
+        }
+    }
+    monkeypatch.setattr(Session, "get_tools_info", lambda self: catalog)
+    monkeypatch.setattr(gaiapy.GaiaAgent, "_start", lambda self: Session())
+    gaiapy.GaiaAgent().list_tools(verbose=verbose)
+    out = capsys.readouterr().out
+    assert "save [may ask for approval, hidden from model]" in out
+    assert "\x1b" not in out
+    assert ("path (string, required)" in out) == verbose
+    assert ("Save [2J file" in out) == verbose

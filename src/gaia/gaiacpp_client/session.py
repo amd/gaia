@@ -317,6 +317,31 @@ class Session:
             raise GaiacppProtocolError("unexpected response to list_tools")
         return catalog
 
+    def list_tools(self, verbose: bool = True) -> None:
+        """Display enabled tools without starting a model turn."""
+
+        def line(value: str) -> str:
+            # Descriptions can come from an external MCP server.
+            return "".join(c if c.isprintable() else " " for c in value).strip()
+
+        catalog = self.get_tools_info()
+        print(f"Enabled tools ({len(catalog)})")
+        for name, info in sorted(catalog.items()):
+            flags = []
+            if info.get("requires_confirmation"):
+                flags.append("may ask for approval")
+            if not info.get("listed", True):
+                flags.append("hidden from model")
+            suffix = " [" + ", ".join(flags) + "]" if flags else ""
+            print(line(name) + suffix)
+            if verbose:
+                print("  " + line(info.get("description", "")))
+                for key, param in info.get("parameters", {}).items():
+                    kind = line(param.get("type", "any"))
+                    required = "required" if param.get("required") else "optional"
+                    description = line(param.get("description", ""))
+                    print(f"  {line(key)} ({kind}, {required}) {description}".rstrip())
+
     def set_skill(self, name: str, enabled: bool) -> None:
         """Load or unload an installed skill between turns, awaiting acknowledgement."""
         self._require_running()

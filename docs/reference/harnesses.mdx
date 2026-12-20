@@ -25,6 +25,7 @@ verification stop the launch. Installing the Python package alone is insufficien
 
 | Command | Behavior |
 |---|---|
+| `gaia chat --list-tools` | Show enabled native tools, parameters and approval policies without running a query |
 | `gaia chat` or `gaia --cli` | Native interactive session |
 | `gaia -p "task"` | Native unattended run with full access by default |
 | `gaiapy -p "task"` or `gaia -p "task" --harness gaiapy` | Native run that denies gated calls by default |
@@ -80,6 +81,7 @@ with GaiaAgent(working_directory=".", enable_web=False) as agent:
     print(result["status"], result["result"])
 ```
 
+Use `agent.list_tools(verbose=False)` for a compact listing.
 Call `agent.get_tools_info()` between turns to inspect the tools enabled in
 that native session. The result includes descriptions, parameter metadata
 and whether each tool appears in the initial prompt. Individual calls
