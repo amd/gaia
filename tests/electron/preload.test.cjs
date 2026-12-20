@@ -51,7 +51,7 @@ function loadPreload() {
 
 /** Call one exposed method with distinct arguments and return the IPC it made. */
 function callWithMarkers(fn, name) {
-  const isSubscription = /^on[A-Z]/.test(name);
+  const isSubscription = /^on[A-Z]/.test(name.split(".").pop());
   const args = isSubscription ? [jest.fn()] : Array.from({ length: fn.length }, (_, i) => ({ marker: `${name}#${i}` }));
   const { calls } = preload;
   const before = calls.length;
@@ -184,15 +184,22 @@ describe("browser pane against the real service's channels", () => {
     return ses;
   }
 
+  const tempDirs = [];
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   /** The channels the service answers (handle) and listens on (on). */
   function registeredChannels() {
     const handled = new Set();
     const listened = new Set();
+    const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), "preload-pane-"));
+    tempDirs.push(userDataDir);
     createBrowserPaneService({
       ipcMain: { handle: (channel) => handled.add(channel), on: (channel) => listened.add(channel) },
       session: fakeSession(),
       shell: { openExternal: jest.fn(() => Promise.resolve()) },
-      userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), "preload-pane-")),
+      userDataDir,
       savePathFor: (name) => path.join("/dl", name),
       blockedPorts: () => [],
       devServers: { list: () => [], stop: jest.fn(), forgetChat: jest.fn(() => Promise.resolve()) },
