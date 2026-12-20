@@ -1377,12 +1377,23 @@ def _wait_for_preview(arrived: threading.Event):
         logger.debug("Pointer preview timed out before target revalidation")
 
 
-def _preview_click(aim, show, check, can_reaim, initial=None):
+def _preview_click(aim, show, check, can_reaim, initial=None, during_preview=None):
     """Follow one verified layout shift before sending any mouse input."""
     check()
     point = initial if initial is not None else aim()
     for attempt in range(2):
-        _wait_for_preview(show(*point))
+        arrived = show(*point)
+        if during_preview is not None:
+            during_preview()
+            check()
+            # Reject even a transient layout change while sampling. The
+            # final hit test below is still needed after the glide ends.
+            if aim() != point:
+                raise ComputerError(
+                    "The control moved during the preview. Did not click."
+                )
+            check()
+        _wait_for_preview(arrived)
         check()
         current = aim()
         check()
@@ -2768,15 +2779,20 @@ class ControlProvider(Provider):
             or ident.name == "Date grid"
             or calendar_prices([ident.name])
         )
-        if not calendar_action:
+        before = {}
+
+        def capture_baseline():
+            # The overlay animates on its own thread without moving the
+            # OS cursor. Sample the window while that animation runs.
             fp1 = self._com(lambda ui: ui.fingerprint(hwnd))
             time.sleep(BASELINE_GAP)
             fp2 = self._com(lambda ui: ui.fingerprint(hwnd))
-            before = {
-                "state": state,
-                "windows": self._pid_windows(hwnd),
-                "baseline": (fp1, fp2),
-            }
+            before.update(
+                state=state, windows=self._pid_windows(hwnd), baseline=(fp1, fp2)
+            )
+
+        if not guard and not calendar_action:
+            capture_baseline()
         if guard:
             marker, check = guard
             x, y = _preview_click(
@@ -2789,9 +2805,10 @@ class ControlProvider(Provider):
                 and calendar_action
                 and win.foreground() == hwnd
                 and self.managed_site.owns(hwnd, win.pid(hwnd)),
-                # No intervening snapshot for a day arrow. Still recheck
-                # its pixels, dates and ownership after the pointer moves.
-                initial=(x, y) if step else None,
+                # Ordinary targets already passed aim() above. Always recheck
+                # after the preview. Preserve the calendar's separate reads.
+                initial=(x, y) if step or not calendar_action else None,
+                during_preview=None if calendar_action else capture_baseline,
             )
             check()
         self.step_check = None

@@ -857,6 +857,38 @@ def test_preview_wait_is_bounded_and_specific_to_each_target(monkeypatch):
     pointer.close()
 
 
+def test_pointer_overlaps_baseline_but_rechecks_input_and_target(monkeypatch):
+    from gaia.computer.providers.windows import controls
+
+    events = []
+    point = (10, 20)
+    monkeypatch.setattr(controls, "_wait_for_preview", lambda e: events.append(e))
+
+    def run(target, taken=False):
+        def check():
+            if taken and "baseline" in events:
+                raise controls.ComputerError("User intervened")
+
+        return controls._preview_click(
+            lambda: events.append("hit test") or target,
+            lambda *xy: events.append(("move", xy)) or "arrived",
+            check,
+            lambda: False,
+            initial=point,
+            during_preview=lambda: events.append("baseline"),
+        )
+
+    assert run(point) == point
+    assert events == [("move", point), "baseline", "hit test", "arrived", "hit test"]
+    events.clear()
+    with pytest.raises(controls.ComputerError, match="User intervened"):
+        run(point, taken=True)
+    assert events == [("move", point), "baseline"]
+    events.clear()
+    with pytest.raises(controls.ComputerError, match="Did not click"):
+        run((10, 21))
+
+
 def test_pointer_reaims_only_before_click_and_requires_stability(monkeypatch):
     from gaia.computer.providers.windows import controls
 
