@@ -34,6 +34,8 @@
 #include "path_utils.h"
 #include "text_util.h"
 #include "speech_audio.h"
+#include "transcript_tools.h"
+#include "gaia/secrets.h"
 
 namespace fs = std::filesystem;
 
@@ -297,9 +299,10 @@ public:
         }
         finish(path, rate == 0);
     }
+    void commit() { complete_ = true; }
     void finishScript() {
         closeChecked();
-        complete_ = true;
+        commit();
     }
     void closeChecked() {
         const int closed = std::fclose(file_);
@@ -937,6 +940,20 @@ ToolInfo MediaTools::screenshotTool(std::function<std::string(const std::string&
     return t;
 }
 
+// Publish neither file on a failed write. AudioFile opens exclusively, and
+// rolls back its own new file unless both closes succeeded.
+void transcript::saveNew(const std::string& path, const std::string& body, const json& timings) {
+    AudioFile text(fs::u8path(path));
+    text.writeSpeech(body);
+    text.closeChecked();
+    if (!timings.is_null()) {
+        AudioFile sidecar(fs::u8path(path + ".timing.json"));
+        sidecar.writeSpeech(timings.dump());
+        sidecar.finishScript();
+    }
+    text.commit();
+}
+
 void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options) {
     std::function<void()> clearImages;
     registerAll(registry, std::move(options), clearImages);
@@ -947,6 +964,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
     auto opts = std::make_shared<MediaToolsOptions>(std::move(options));
 
     if (opts->enableAudioGeneration) registerAudioGeneration(registry, opts);
+    transcript::Transcribe timed;
     if (!opts->transcribeModel.empty()) {
         ToolInfo t;
         t.name = "transcribe_audio";
@@ -955,12 +973,17 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
         t.parameters = {{"path", ToolParamType::STRING, true, "Audio file."},
                         {"language", ToolParamType::STRING, false, "ISO code, e.g. en (optional)."}};
         t.policy = ToolPolicy::ALLOW;
-        t.callback = [opts](const json& a) -> json {
+        auto transcribe = [opts](const json& a, bool segments) -> json {
             const std::string path = paths::expandUser(a.value("path", ""));
-            if (opts->checkPath) {
-                const std::string why = opts->checkPath(path);
+            if (path.empty() || path.find('\0') != std::string::npos)
+                return {{"status", "error"}, {"error", "Invalid audio path"}};
+            const auto& check = opts->checkDocument ? opts->checkDocument : opts->checkPath;
+            if (check) {
+                const std::string why = check(path);
                 if (!why.empty()) return {{"status", "error"}, {"error", why}};
             }
+            const auto refusal = credentialFileReason(path);
+            if (!refusal.empty()) return {{"status", "error"}, {"error", refusal}};
             const std::string mime = audioMime(lowerExt(path));
             if (mime.empty()) {
                 return {{"status", "error"},
@@ -974,12 +997,13 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
             }
             std::ifstream in(fs::u8path(path), std::ios::binary);
             if (!in.is_open()) return {{"status", "error"}, {"error", "Can't open " + path + " for reading."}};
-            std::ostringstream data;
-            data << in.rdbuf();
+            std::string data(static_cast<size_t>(size), '\0');
+            if (!in.read(data.data(), static_cast<std::streamsize>(size)) || in.peek() != std::ifstream::traits_type::eof())
+                return {{"status", "error"}, {"error", "Could not read a consistent audio snapshot"}};
             std::vector<HttpMultipartPart> parts = {
-                {"file", data.str(), fs::u8path(path).filename().u8string(), mime},
+                {"file", std::move(data), fs::u8path(path).filename().u8string(), mime},
                 {"model", opts->transcribeModel, "", ""},
-                {"response_format", "json", "", ""}};
+                {"response_format", segments ? "verbose_json" : "json", "", ""}};
             if (!a.value("language", "").empty()) parts.push_back({"language", a.value("language", ""), "", ""});
             const MediaEndpoint ep = opts->audioEndpoint ? opts->audioEndpoint() : opts->chatEndpoint();
             try {
@@ -988,6 +1012,7 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 if (opts->holdModel && !hold) throw std::runtime_error("Cancelled while waiting for transcription");
                 HttpClient http = clientFor(ep, 600);
                 const json r = parseBoundedJson(http.postMultipart("/audio/transcriptions", parts).body);
+                if (segments) return {{"status", "success"}, {"response", r}, {"bytes", size}};
                 return {{"status", "success"}, {"model", opts->transcribeModel},
                         {"text", r.at("text").get<std::string>()}};
             } catch (const HttpError& e) {
@@ -998,8 +1023,11 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
                 return {{"status", "error"}, {"error", std::string("Transcription failed: ") + e.what()}};
             }
         };
+        t.callback = [transcribe](const json& args) { return transcribe(args, false); };
+        timed = [transcribe](const json& args) { return transcribe(args, true); };
         registry.registerTool(std::move(t));
     }
+    if (opts->enableAudioGeneration || timed) transcript::registerTools(registry, opts, std::move(timed));
 
     if (opts->enableImageTools || !opts->imageModel.empty()) {
         auto readSavedSettings = [opts]() -> ImageSettings {

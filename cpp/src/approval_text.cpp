@@ -207,6 +207,15 @@ std::string promptSummary(const std::string& tool, const json& args) {
         const std::string to = one("output_path");
         return to.empty() ? "The whole screen" : "The whole screen, saved to " + to;
     }
+    if (tool == "transcribe_media" || tool == "refine_transcript" || tool == "analyze_transcript" ||
+        tool == "export_transcript") {
+        const auto output = one("output_path");
+        std::string action = tool == "transcribe_media" ? "Send this recording to the speech model: " + one("file_path")
+            : tool == "export_transcript" ? "Export subtitles or text from " + one("transcript_path")
+            : "Send the full timed transcript to the chat model: " + one("transcript_path");
+        return action + (output.empty() ? ". Save beside the source." : ". Save to " + output) +
+            (tool == "transcribe_media" || tool == "refine_transcript" ? " Also save segment timings." : "");
+    }
     if (tool == "dictate_document") {
         std::string message = "Read aloud " + one("file_path");
         if (one("form") != "as_written") message += ". The chat model may rewrite it for listening";

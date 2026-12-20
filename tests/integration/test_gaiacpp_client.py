@@ -28,6 +28,17 @@ _SKILL = (
 
 _SCRIPT = [
     {
+        "when": "write timed subtitles",
+        "tool_calls": [
+            {
+                "name": "export_transcript",
+                "arguments": {"transcript_path": "talk.txt", "format": "vtt"},
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "save the ledger procedure",
         "tool_calls": [{"name": "capture_skill", "arguments": {"source": _SKILL}}],
         "then": "Checked.",
@@ -384,6 +395,48 @@ def test_a_session_reports_its_model_and_answers_two_turns(pc):
     assert first.ok and first.answer == "Hello from the scripted model."
     assert second.ok and second.answer == "Hello from the scripted model."
     assert first.events[-1]["type"] == "final"
+
+
+@pytest.mark.parametrize("decision", ["deny", "allow"])
+def test_native_transcript_export_checks_approval_and_media_setting(pc, decision):
+    work, common = pc
+    (work / "talk.txt").write_text("Hello", encoding="utf8")
+    (work / "talk.txt.timing.json").write_text(
+        json.dumps({"segments": [{"start": 0.5, "end": 2.25, "text": "Hello"}]}),
+        encoding="utf8",
+    )
+    asked = []
+
+    def approve(event):
+        asked.append(event)
+        return decision
+
+    with Session(on_confirmation=approve, **common) as agent:
+        tools = agent.get_tools_info()
+        for name in ("analyze_transcript", "refine_transcript", "export_transcript"):
+            assert tools[name]["requires_confirmation"]
+        turn = agent.ask("write timed subtitles", timeout=120)
+        assert (
+            len(asked) == 1 and asked[0]["action"] == "export_transcript"
+        ), turn.events
+        output = work / "talk.vtt"
+        if decision == "allow":
+            assert (
+                output.read_text() == "WEBVTT\n\n00:00:00.500 --> 00:00:02.250\nHello\n"
+            )
+        else:
+            assert not output.exists()
+    common["args"].append("--no-media")
+    with Session(**common) as agent:
+        assert (
+            not {
+                "transcribe_media",
+                "refine_transcript",
+                "analyze_transcript",
+                "export_transcript",
+            }
+            & agent.get_tools_info().keys()
+        )
 
 
 def test_native_skill_packages_are_approved_and_rescanned(pc, service_python):

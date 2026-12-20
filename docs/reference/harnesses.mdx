@@ -85,7 +85,7 @@ Close it when done. Launch options include `model_id`, `base_url`,
 `working_directory`, `allowed_paths`, `rag_documents`, `watch_directories`,
 `max_steps`, `on_confirmation` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
 select models for those tools. For example, `transcribe_model="Whisper-Base"`
-enables `transcribe_audio`. Set `enable_media=False` to withhold generation and transcription tools even when a model is specified. Use `max_helpers=0` to disable delegation. Pass
+enables `transcribe_audio` and `transcribe_media`. Set `enable_media=False` to withhold generation and transcription tools even when a model is specified. Use `max_helpers=0` to disable delegation. Pass
 `mcp_config` only for trusted server configurations since they can start local
 programs. Unknown options raise an error.
 
@@ -128,7 +128,7 @@ schema, permission check or result format.
 | Search the web or read a page | `web_search`, `web_fetch` | Reading a page does not save a binary download. |
 | Search indexed source | `search_code` | Requires a code index and a model tier that offers the tool. |
 | Look up a document | `index_document`, `query_documents`, `list_indexed_documents` | Chat uses keyword search. Folder watches, retrieval evaluation and complete document exports need separate validation. |
-| Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Check model availability and file support. Transcript refinement, analysis and export have no dedicated native tools. |
+| Ask about an image or transcribe a recording | `analyze_image`, `transcribe_audio` | Use `transcribe_media` to save segment times for refinement, analysis and subtitles. Check model availability and file support. |
 | Work with tables | `create_table`, `insert_data`, `query_data` | Tables last for one session. Use `analyze_data_file` for workbook totals, spending and trends. |
 | Manage skills | `list_skills`, `load_skill`, `skill_status`, `unload_skill` | Interactive chats can install and capture skills with approval. Direct lesson authoring still needs migration. |
 
@@ -246,6 +246,33 @@ Download the model first. The default checks the server address and local
 model recipe before uploading audio. The transcript becomes part of the
 chat model's context. A remote server requires an explicit transcription
 model. Disabling media also turns off transcription.
+
+### Timed transcripts and subtitles
+
+Use `transcribe_media` for a local recording when you want a file. The
+speech endpoint must return segment times in its `verbose_json` response.
+Keep the resulting text file and its `.timing.json` companion together.
+The tools can also open timed transcripts saved by earlier GAIA versions.
+
+| Task | Native tool | Output |
+|---|---|---|
+| Save timed speech | `transcribe_media` | Text and segment times |
+| Correct speech and label speakers | `refine_transcript` | Markdown and updated timing file |
+| Find items across the recording | `analyze_transcript` | Markdown report with times from the recording |
+| Create subtitles or timestamped text | `export_transcript` | SRT, WebVTT or TXT |
+
+Outputs default to new files beside the source. To use another folder,
+pass a new `output_path` in a writable workspace. Existing files are
+preserved. For example, ask GAIA to export `talk.txt` as WebVTT, and
+keep `talk.txt.timing.json` beside `talk.txt`.
+
+Refinement and analysis send the timed speech to the selected chat model
+in sections. This can include a cloud service. Check speaker labels and
+items that cross section boundaries. Export formats existing timings
+locally. The native recording tool accepts up to 100 MiB in formats
+supported by the speech endpoint. Download links and split longer files
+before transcription. Automatic voice separation is unavailable for new
+recordings. Existing speaker spans are used during refinement.
 
 ### Reading connected mail
 

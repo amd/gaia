@@ -345,6 +345,7 @@ add_library(gaia_core
     src/automation_store.cpp
     src/replace_file.cpp
     src/media_tools.cpp
+    src/transcript_tools.cpp
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp

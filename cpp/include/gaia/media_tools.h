@@ -57,6 +57,8 @@ struct GAIA_API MediaToolsOptions {
     std::function<std::string(const std::string&)> checkDocument;
     /// One plain chat-model reply, with tools disabled, for a listening script.
     std::function<std::string(const std::string&)> rewriteForListening;
+    /// System instructions and one untrusted transcript window. No tools.
+    std::function<std::string(const std::string&, const std::string&)> transcriptReply;
 };
 
 class GAIA_API MediaTools {

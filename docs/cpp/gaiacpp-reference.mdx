@@ -107,7 +107,7 @@ This page lists everything you can set on `gaiacpp` and every tool it can offer 
 | `--skill-set NAME` | All, daemon | Experimental. Which of the manifest's `skill_sets:` to load (default: its `default_skill_set`) |
 | `--no-learned-skills` | All, daemon | Runs skills as written, without the corrections saved in the shared memory (see [Skills](/cpp/gaia-agent#skills)) |
 | `--vision-model ID` | All | The model `analyze_image` uses (the main model) |
-| `--transcribe-model ID` | All | Adds `transcribe_audio` with this model, such as `Whisper-Base` |
+| `--transcribe-model ID` | All | Adds `transcribe_audio` and `transcribe_media` with this model, such as `Whisper-Base` |
 | `--no-media` | All | Disable image and audio generation, model listings, image history and transcription. Image reading is controlled separately by `--no-vision`. |
 | `--image-model ID` | All | Configures `generate_image` with this model, such as `SDXL-Turbo` |
 | `--embedding-model ID` | All | Ranks document passages by meaning too (keyword ranking only without it) |
@@ -397,6 +397,8 @@ can add their own.
 | Dictation | `dictate_document` | Ask before reading | Windows and Linux without `--no-media`. Reads text, PDF or Office documents. [Listening mode](/reference/harnesses#speech-recordings) uses the configured chat model and saves a script. |
 | Speech | `text_to_speech` | Ask before saving a copy | Windows and Linux without `--no-media`. Uses downloaded Kokoro on a loopback Lemonade server. Returns a WAV by default or MP3 for a new `.mp3` output path. |
 | Audio | `generate_music`, `generate_sound_effect` | Ask for a copy outside the cache | Full tier without `--no-media`. Uses downloaded ACE-Step, ThinkSound or OpenMOSS models and returns a WAV. |
+| Audio | `transcribe_media` | Ask | Transcription model with segment timing support. Writes a new text file and timing file |
+| Audio | `refine_transcript`, `analyze_transcript`, `export_transcript` | Ask | Require a timed transcript. Disabled by `--no-media` |
 | Audio | `transcribe_audio` | Free | Local Agent UI sessions default to `Whisper-Large-v3-Turbo`. Other launches require `--transcribe-model`. Disabled by `--no-media` |
 | Helpers | `delegate_task` | Free | Not with `--max-helpers 0`, nor on the compact tier unless `--max-helpers` is above 0 |
 | Command-line tools | `check_cli_setup` | Free | Always |

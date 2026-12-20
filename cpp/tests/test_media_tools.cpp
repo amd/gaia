@@ -26,7 +26,7 @@ struct MediaServer {
     httplib::Server srv;
     std::thread t;
     int port = 0;
-    std::string lastModel, lastFileName, lastFileType, lastAuth;
+    std::string lastModel, lastFileName, lastFileType, lastAuth, lastFormat;
     size_t lastFileSize = 0;
     MediaServer(std::string catalog = "", std::string response = R"({"text":"hello from the meeting"})") {
         srv.Get("/api/v1/models", [catalog](const httplib::Request&, httplib::Response& res) {
@@ -35,6 +35,7 @@ struct MediaServer {
         srv.Post("/api/v1/audio/transcriptions", [this, response](const httplib::Request& req, httplib::Response& res) {
             lastAuth = req.get_header_value("Authorization");
             lastModel = req.form.get_field("model");
+            lastFormat = req.form.get_field("response_format");
             const auto f = req.form.get_file("file");
             lastFileName = f.filename;
             lastFileType = f.content_type;
@@ -121,6 +122,147 @@ TEST(MediaToolsTest, MissingTranscriptIsNotReportedAsSuccess) {
     auto result = reg.executeTool("transcribe_audio", json{{"path", (d.path / "speech.wav").string()}});
     EXPECT_EQ(result["status"], "error") << result.dump();
     EXPECT_NE(result.dump().find("text"), std::string::npos);
+}
+
+TEST(MediaToolsTest, TimedRecordingRefinesExportsAndAnalyzesUsingOriginalTimestamps) {
+    MediaServer server("", R"({"segments":[{"start":0.125,"end":2.5,"text":"First."},{"start":3601,"end":3603,"text":"Next."}]})");
+    Dir d;
+    std::ofstream(d.path / "speech.mp4") << "recording";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    opts.transcriptReply = [](const std::string&, const std::string& input) {
+        const auto request = json::parse(input);
+        EXPECT_EQ(request["segments"].size(), 2u);
+        if (request.contains("request")) {
+            EXPECT_EQ(request["fields"][0], "owner");
+            return R"({"items":[{"first":1,"last":1,"title":"Next step","fields":{"owner":"Jo"}}]})";
+        }
+        return R"({"segments":[{"speaker":"Lee","text":"First."},{"speaker":"Jo","text":"Next!"}]})";
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    int confirmations = 0;
+    reg.setConfirmCallback([&](const std::string&, const json&) {
+        ++confirmations;
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    auto read = [&](const std::string& name) {
+        std::ifstream file(d.path / name, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const auto raw = reg.executeTool("transcribe_media", {{"file_path", (d.path / "speech.mp4").u8string()}});
+    ASSERT_EQ(raw["status"], "success") << raw;
+    EXPECT_EQ(server.lastFormat, "verbose_json");
+    EXPECT_EQ(read("speech.txt"), "First.\nNext.\n");
+    EXPECT_EQ(json::parse(read("speech.txt.timing.json"))["source"]["name"], "speech.mp4");
+    const auto refined = reg.executeTool("refine_transcript", {{"transcript_path", raw["transcript_path"]}});
+    ASSERT_EQ(refined["status"], "success") << refined;
+    EXPECT_EQ(read("speech.transcript.md"), "[00:00] Lee: First.\n[01:00:01] Jo: Next!\n");
+    const json path = {{"transcript_path", refined["refined_path"]}};
+    for (const auto* format : {"srt", "vtt", "txt"}) {
+        auto args = path;
+        args["format"] = format;
+        const auto result = reg.executeTool("export_transcript", args);
+        EXPECT_EQ(result["cues"], 2) << result;
+    }
+    EXPECT_EQ(read("speech.srt"), "1\n00:00:00,125 --> 00:00:02,500\nLee: First.\n\n2\n01:00:01,000 --> 01:00:03,000\nJo: Next!\n");
+    EXPECT_EQ(read("speech.vtt"), "WEBVTT\n\n00:00:00.125 --> 00:00:02.500\nLee: First.\n\n01:00:01.000 --> 01:00:03.000\nJo: Next!\n");
+    EXPECT_EQ(read("speech.timestamped.txt"), read("speech.transcript.md"));
+    auto args = path;
+    args["request"] = "Find every next step";
+    args["fields"] = {"owner"};
+    const auto report = reg.executeTool("analyze_transcript", args);
+    ASSERT_EQ(report["item_count"], 1) << report;
+    EXPECT_NE(read("speech.analysis.md").find("01:00:01 - 01:00:03"), std::string::npos);
+    EXPECT_NE(read("speech.analysis.md").find("**owner:** Jo"), std::string::npos);
+    EXPECT_EQ(confirmations, 6);
+}
+
+TEST(MediaToolsTest, TimedTranscriptRejectsBadTimingsAndChecksInputSidecarAndDestination) {
+    Dir d;
+    const auto src = d.path / "old.txt";
+    const auto side = d.path / "old.txt.timing.json";
+    const auto dest = d.path / "old.srt";
+    std::ofstream(src) << "Speech";
+    const json path = {{"transcript_path", src.u8string()}};
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    fs::path refused;
+    opts.checkPath = [&](const std::string& p) { return fs::u8path(p) == refused ? "Blocked" : ""; };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
+    std::ofstream(side) << R"({"segments":[{"start":12,"end":4,"text":"Speech"}]})";
+    EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
+    std::ofstream(side) << R"({"segments":[{"start":0,"end":4,"text":"Speech"}]})";
+    for (const auto& p : {src, side, dest}) {
+        refused = p;
+        EXPECT_EQ(reg.executeTool("export_transcript", path)["error"], "Blocked");
+        EXPECT_FALSE(fs::exists(dest));
+    }
+    refused.clear();
+    std::ofstream(dest) << "keep";
+    EXPECT_EQ(reg.executeTool("export_transcript", path)["status"], "error");
+    EXPECT_EQ(fs::file_size(dest), 4u);
+}
+
+TEST(MediaToolsTest, RefinementPreservesAcousticLabelsAndRefusesPartialResults) {
+    Dir d;
+    std::ofstream(d.path / "talk.txt") << "One. Two.";
+    std::ofstream(d.path / "talk.txt.timing.json")
+        << R"({"segments":[{"start":0,"end":4,"text":"One."},{"start":4,"end":8,"text":"Two."}],)"
+        << R"("speakers":[{"start":0,"end":3,"speaker":"A"},{"start":3,"end":8,"speaker":"B"}]})";
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    bool partial = true;
+    opts.transcriptReply = [&](const std::string&, const std::string& request) {
+        auto segments = json::parse(request).at("segments");
+        EXPECT_EQ(segments[0]["speaker"], "A");
+        EXPECT_EQ(segments[1]["speaker"], "B");
+        if (partial) return std::string(R"({"segments":[]})");
+        segments[0]["speaker"] = "Unexpected";
+        return json{{"segments", segments}}.dump();
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    json args = {{"transcript_path", (d.path / "talk.txt").u8string()}};
+    EXPECT_EQ(reg.executeTool("refine_transcript", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "talk.transcript.md"));
+    partial = false;
+    const auto result = reg.executeTool("refine_transcript", args);
+    EXPECT_EQ(result["speakers"], json::array({"A", "B"})) << result;
+    args["output_path"] = (d.path / "AGENTS.md").u8string();
+    EXPECT_EQ(reg.executeTool("refine_transcript", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "AGENTS.md"));
+}
+
+TEST(MediaToolsTest, AnalysisVisitsAllWindowsAndRejectsInvalidModelPositions) {
+    Dir d;
+    std::ofstream(d.path / "talk.txt") << "Talk";
+    json rows = json::array();
+    for (int i = 0; i < 70; ++i) rows.push_back({{"start", i}, {"end", i + 1}, {"text", "Words"}});
+    std::ofstream(d.path / "talk.txt.timing.json") << json{{"segments", rows}};
+    int seen = 0;
+    bool invalid = true;
+    MediaToolsOptions opts;
+    opts.enableAudioGeneration = true;
+    opts.transcriptReply = [&](const std::string&, const std::string& request) {
+        seen += static_cast<int>(json::parse(request)["segments"].size());
+        return invalid ? R"({"items":[{"first":0,"last":998,"title":"Bad"}]})" : R"({"items":[]})";
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const json args = {{"transcript_path", (d.path / "talk.txt").u8string()}, {"request", "Topics"}};
+    EXPECT_EQ(reg.executeTool("analyze_transcript", args)["status"], "error");
+    EXPECT_FALSE(fs::exists(d.path / "talk.analysis.md"));
+    invalid = false;
+    seen = 0;
+    EXPECT_EQ(reg.executeTool("analyze_transcript", args)["status"], "success");
+    EXPECT_EQ(seen, 70);
 }
 
 TEST(MediaToolsTest, TranscribeUploadsTheFileAsMultipart) {
