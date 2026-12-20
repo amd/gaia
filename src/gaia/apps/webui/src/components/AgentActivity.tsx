@@ -62,7 +62,7 @@ import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localize
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
-import { DesktopProgress } from './DesktopProgress';
+import { DESKTOP_READING_MS, DesktopProgress } from './DesktopProgress';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
@@ -1253,7 +1253,10 @@ function StepsActivity({ steps, isActive, running = isActive, awaitingUser = fal
     const liveRow = running && displaySteps.some((s) => s.active && s.type !== 'status');
     // A pause between two steps is usually a blink; the line only says so once it lasts.
     const pausing = running && modelWorking && !liveRow && !!liveLine;
-    const pauseHeld = useHeld(pausing, PAUSE_SHOWN_MS);
+    // Keep the desktop headline mounted through brief model decisions so its
+    // reading timer survives the gap. A longer pause still shows live status.
+    const desktopGap = pausing && [...displaySteps].reverse().find(s => s.type === 'tool')?.tool === 'pc_app';
+    const pauseHeld = useHeld(pausing, desktopGap ? DESKTOP_READING_MS : PAUSE_SHOWN_MS);
     // Until the turn ends the eyes keep going, through the model's words too: they can't yet tell a note from the answer.
     const eyesOn = running && !liveRow;
     // The turn's last step plays GAIA's mood for the reply before it settles.
@@ -1585,7 +1588,7 @@ function LiveRow({ rows, now, awaitingUser, status, open, controls, host, betwee
     const current = [...steps].reverse().find((r) => r.active) ?? steps[steps.length - 1];
     const waiting = !!current?.active && current.type === 'tool' && awaitingUser;
     const desktop = desktopProgress(rows, awaitingUser, t);
-    if (desktop && !writing && !between) {
+    if (desktop && (desktop.urgent || (!writing && !between))) {
         return <div className="flow-live"><DesktopProgress {...desktop} open={open} toggle={onToggle} /></div>;
     }
     let title: string;

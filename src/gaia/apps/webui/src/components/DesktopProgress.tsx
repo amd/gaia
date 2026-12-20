@@ -6,6 +6,8 @@ import { ChevronRight, MousePointer2, PauseCircle } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import './AgentActivity.css';
 
+export const DESKTOP_READING_MS = 2400;
+
 // Skip intermediate updates instead of queueing stale narrations. Interruptions
 // and prompts must replace the current message immediately.
 export function DesktopProgress({ label, urgent, open, toggle }: {
@@ -25,7 +27,7 @@ export function DesktopProgress({ label, urgent, open, toggle }: {
             setShown(label);
         };
         if (urgent || placeholder || shown === pendingPrompt.current) { pendingPrompt.current = urgent ? label : null; update(); return; }
-        const timer = window.setTimeout(update, Math.max(0, 2400 - (Date.now() - since.current)));
+        const timer = window.setTimeout(update, Math.max(0, DESKTOP_READING_MS - (Date.now() - since.current)));
         return () => window.clearTimeout(timer);
     }, [label, urgent, shown, placeholder]);
     const Icon = urgent ? PauseCircle : MousePointer2;

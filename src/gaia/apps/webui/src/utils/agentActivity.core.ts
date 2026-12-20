@@ -132,26 +132,35 @@ function settingsLabels(target: 'volume' | 'nightLight', changed = true): ToolLa
         : { label: ref('activity.nightLightChanged'), activeLabel: ref('activity.nightLightChanging') };
 }
 
-// Fold an optional open and matching observations around exactly one change.
+// Keep one outcome per known control, in action order. Preserve the ordinary
+// breakdown on repeated changes, unrelated lookups or other applications.
 // Stop on the first unrelated action, so long app runs stay cheap to render.
-function settingsSummary(rows: ActivityRow[]): ToolLabels | undefined {
-    let target: 'volume' | 'nightLight' | undefined;
-    let changed = false;
+function settingsOutcomes(rows: ActivityRow[]): ActivityRow[] | undefined {
+    const outcomes = new Map<string, ActivityRow>();
+    const changed = new Set<string>();
+    let found = false;
     for (const [index, row] of rows.entries()) {
         const args = desktopArgs(row.detail);
-        const step = settingsStep(args);
-        if (!step) return;
-        if (step === 'open') {
-            if (index > 0 || (row.count ?? 1) !== 1) return;
+        if (index === 0 && args.operation === 'find' && knownApp(args.query) === 'Settings') {
+            found = true;
             continue;
         }
-        if (target && target !== step) return;
-        target = step;
-        if (args.operation === 'controls') continue;
-        if (changed || (row.count ?? 1) !== 1) return;
-        changed = true;
+        const step = settingsStep(args);
+        if (step === 'open' || (args.operation === 'launch' && knownApp(args.app) === 'Settings')) {
+            if (index !== (found ? 1 : 0) || (row.count ?? 1) !== 1) return;
+            continue;
+        }
+        if (!step) return;
+        if (args.operation === 'controls') {
+            if (!outcomes.has(step)) outcomes.set(step, { ...row, count: 1 });
+        } else {
+            if (changed.has(step) || (row.count ?? 1) !== 1) return;
+            changed.add(step);
+            outcomes.delete(step);
+            outcomes.set(step, row);
+        }
     }
-    if (target) return settingsLabels(target, changed);
+    if (outcomes.size) return [...outcomes.values()];
 }
 
 // A person taking over is expected. Don't turn an unrelated failure or
@@ -829,9 +838,9 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             return t('activity.flightCompared');
         if (last) return t(last);
         const reads = rows.filter(r => r.type === 'tool');
-        const settings = settingsSummary(reads);
-        if (settings) return say(t, settings.label);
-        if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
+        const settings = settingsOutcomes(reads);
+        if (settings) rows = settings;
+        else if ((reads.length > 1 || (reads[0]?.count ?? 0) > 1)
             && reads.every(r => desktopOperation(r.detail) === '_controls' && !flightSummary(r))) {
             const app = desktopAppName(reads[0].detail ?? '');
             if (app && reads.every(r => desktopAppName(r.detail ?? '') === app))

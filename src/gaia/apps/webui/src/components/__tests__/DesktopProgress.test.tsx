@@ -408,3 +408,58 @@ it('replaces the early tool placeholder as soon as the Settings arguments arrive
     rerender(<AgentActivity isActive={false} steps={[saved]} />);
     expect(screen.getAllByText('Checked volume')).toHaveLength(1);
 });
+
+it('keeps the actual volume change visible after the voice agent looks up Settings', () => {
+    const steps = [
+        'operation: find, query: Settings',
+        'operation: open, query: settings',
+        'app: settings\noperation: controls\nquery: volume',
+        'app: app:settings\ncontrol: Volume [d9646258a6d1]\noperation: type\nvalue: 30',
+        'app: settings\noperation: controls\nquery: volume',
+    ].map((detail, i) => ({ ...reads[i], detail }));
+    const summary = (rows: ActivityRow[]) => transcriptSummary(consolidateSteps(rows, false));
+    expect(summary(steps)).toBe('Adjusted volume');
+    expect(summary([steps[0], { ...steps[1], detail: 'operation: launch, app: app:settings' }, ...steps.slice(2)]))
+        .toBe('Adjusted volume');
+    for (const query of ['running', 'Slack', 'Settings backup']) {
+        expect(summary([{ ...steps[0], detail: 'operation: find, query: ' + query }, ...steps.slice(1)]))
+            .not.toBe('Adjusted volume');
+    }
+    expect(summary([{ ...steps[0], success: false }, ...steps.slice(1)])).toContain('failed');
+    expect(summary([steps[1], ...steps])).not.toBe('Adjusted volume');
+});
+
+it('keeps desktop progress through short model pauses and yields during a long wait', () => {
+    vi.useFakeTimers();
+    const volume = { ...reads[0], detail: 'app: Settings, operation: controls, query: volume' };
+    const run = (steps: ActivityRow[]) => <AgentActivity steps={steps} isActive running modelWorking
+        liveLine={<span>Thinking...</span>} />;
+    const { rerender } = render(run([volume]));
+    act(() => vi.advanceTimersByTime(1150));
+    expect(screen.getByRole('status').textContent).toBe('Checking volume');
+    expect(screen.queryByText('Thinking...')).toBeNull();
+    rerender(run([volume, { ...reads[1], active: true, success: undefined,
+        detail: 'app: Settings, control: Volume [123456abcdef], operation: type' }]));
+    expect(screen.getByRole('status').textContent).toBe('Checking volume');
+    act(() => vi.advanceTimersByTime(1300));
+    expect(screen.getByRole('status').textContent).toBe('Adjusting volume');
+    rerender(run([volume]));
+    act(() => vi.advanceTimersByTime(2500));
+    expect(screen.getByText('Thinking...')).toBeTruthy();
+    rerender(run([volume, { ...reads[2], success: false, result: 'The user resumed control.' }]));
+    expect(screen.getByRole('status').textContent).toContain('paused');
+});
+
+it('names both Settings changes when Qwen checks both controls before acting', () => {
+    const steps = [
+        'app: Settings, operation: controls, query: volume',
+        'app: Settings, operation: controls, query: Night Light',
+        'app: Settings, control: Volume [5acd25ebbffb], operation: type, value: 45',
+        'app: Settings, control: Night Light [e27ca9058351], operation: toggle',
+    ].map((detail, i) => ({ ...reads[i], detail }));
+    expect(transcriptSummary(steps)).toBe('Adjusted volume, changed Night Light');
+    expect(transcriptSummary([steps[0], steps[1], steps[3], steps[2], steps[1]]))
+        .toBe('Changed Night Light, adjusted volume');
+    expect(transcriptSummary(steps.slice(0, 3))).toContain('Checked Night Light');
+    expect(transcriptSummary([...steps, steps[3]])).not.toBe('Adjusted volume, changed Night Light');
+});
