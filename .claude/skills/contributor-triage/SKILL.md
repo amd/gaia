@@ -101,7 +101,7 @@ Approving CI is not approving the PR; Step 3 still applies.
 Hand each PR (or a batch that touches the same files) to a subagent using
 [`references/pr-agent-prompt.md`](references/pr-agent-prompt.md); fan-out mechanics are in
 [`pr-backlog-triage`](../pr-backlog-triage/SKILL.md). Scale depth to risk: a docs or test-only
-PR needs the read plus green CI; a behavior change needs its tests run in the worktree; an
+PR needs the read and its CI logs read; a behavior change needs its tests run in the worktree; an
 installer, UI or init change needs a cold-state check. Whole-backlog sweeps that spend 20+
 minutes per PR are too slow.
 
@@ -224,8 +224,8 @@ to step 1 with the next RC number.
 ## What to tell the user
 
 Open with the counts and the shortlist: merged, queued, held, and for each held PR one line
-with its concrete reason (waiting on contributor / incomplete fix / needs eval / waiting
-on `main`) and its URL. Outside contributors' items come first, by handle. Say what you
+with its concrete reason (waiting on contributor / incomplete fix / needs eval / security
+or data risk) and its URL. Outside contributors' items come first, by handle. Say what you
 approved CI for, and what you did not and why.
 
 ## Mistakes this skill exists to prevent

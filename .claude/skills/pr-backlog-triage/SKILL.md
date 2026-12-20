@@ -63,11 +63,9 @@ a verifier. A self-merge skips the only independent check.
 head you verified. If `main` has a merge queue, go through it and re-check `state`/`mergedAt`
 afterwards, since a queued merge can still fail.
 
-**Admin merge** (`--admin`, bypassing required checks) only when every red is a known runner
-fault or flake confirmed from the log: the review bot out of quota, a test that fails the same
-way on bare `origin/main`, a self-hosted runner that couldn't start the test binary or model
-server. A red in the PR's own area is handled by the "Bias to velocity" rule below, through
-the merge queue and never by `--admin`.
+**Never `--admin`.** An admin merge skips the queue's re-test and has turned `main` red
+before. Failing tests are handled by the "Bias to velocity" rule below, through the merge
+queue.
 
 ## The merge bar
 
@@ -111,8 +109,8 @@ security review first; report a vulnerability privately to the maintainer, never
 
 1. **Third-party bug fixes**, each with a full security review.
 2. **Maintainer and bot bug fixes.** Fast-lane the small, low-risk ones.
-3. **Ready features.** An approving review, addressed comments and green CI merge like
-   anything else.
+3. **Ready features.** An approving review and addressed comments merge like anything
+   else, with reds handled by "Bias to velocity".
 
 The maintainer's own asks outrank other work at the same impact.
 
@@ -145,7 +143,8 @@ approval doesn't clear a PR on your hold list; check the list first.
 - **Mark bot drafts ready** when they pass the bar (auto-fix now opens its PRs ready; older ones may still be drafts). Close one whose fix already landed or that
   a maintainer PR covers.
 - **Fix `main` before the PRs.** The same test failing on many unrelated PRs is broken on
-  `main`: fix it once, have a verifier merge it first, then merge `main` into the held PRs.
+  `main`: fix it once in its own PR. The other PRs keep merging past that red, and pick up
+  the fix when `main` is next merged in.
 - **Merge `main` in; never rebase or force-push** a maintainer or contributor fork. Diff the
   merge against `origin/main` for every file it touched so a bad resolution can't revert
   another PR's tests.
