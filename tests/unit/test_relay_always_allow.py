@@ -141,6 +141,9 @@ class TestRelayOffersAlways:
             "share_engineering_context",
             "append_engineering_context",
             "approve_engineering_code",
+            "start_gaia_fix",
+            "open_engineering_app",
+            "revoke_engineering_context",
             "capture_skill",
         ],
     )

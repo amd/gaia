@@ -148,6 +148,19 @@ func TestEveryFlagPassedToGaiacppIsOneItsParserAccepts(t *testing.T) {
 	}
 }
 
+func TestDeveloperModeOnlyReachesInteractiveNativeSessions(t *testing.T) {
+	for _, interactive := range []bool{false, true} {
+		c, err := ForAgent(nativeAgent(t), ForAgentOptions{Interactive: interactive, DeveloperMode: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.(*SubprocessClient).developerMode != interactive {
+			t.Errorf("wrong developer mode for interactive=%v", interactive)
+		}
+		c.Close()
+	}
+}
+
 func TestTheNativeAgentIsLaunchedOnStdioWithTheFlagsItAccepts(t *testing.T) {
 	c, err := ForAgent(nativeAgent(t), ForAgentOptions{
 		Dev: true, FullAccess: true, Model: "fireworks.deepseek-v4p1-flash",

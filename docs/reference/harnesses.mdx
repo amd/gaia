@@ -205,10 +205,39 @@ model recipe before uploading audio. The transcript becomes part of the
 chat model's context. A remote server requires an explicit transcription
 model. Disabling media also turns off transcription.
 
+### Developer mode
+
+Start an interactive session with `GAIA_DEVELOPER_MODE=1` or turn on Developer
+mode in Settings and restart. The chat must use
+`fireworks.deepseek-v4p1-flash` with web access enabled. The chat and its tool
+results go to a cloud provider. Changing to another model disables the tools
+on the next turn.
+
+The Python SDK, CLI and daemon pass the interpreter that runs the installed
+core. For a direct terminal or frozen launch, set `GAIA_ENGINEERING_PYTHON`
+to an absolute path to a trusted Python interpreter with `amd-gaia` installed.
+The service starts on the first engineering call. It uses isolated Python
+imports, so adding a checkout to `PYTHONPATH` alone is insufficient.
+
+- Ask GAIA to fix an issue in a source checkout. Review the problem, coder,
+  and model before approving. The coder runs with your permissions and
+  approves its own tools. Check the returned fix ID in the same chat and
+  review changes in the new worktree. Closing the session can interrupt a fix.
+- For a coding app handoff, review the selected snapshot before sharing it.
+  The recipient may send it to its own provider. Opening the app does not
+  submit a task. Revocation stops future reads of the snapshot.
+- Approval applies once to the displayed action. GAIA checks the job
+  revision again before allowing a coding app to edit code. Publication
+  needs a separate decision.
+
+The previous native implementation fell short of the coding evaluation
+threshold. This version still needs a repeat of the
+[developer mode evaluation](/plans/developer-mode) before release.
+
 ### Migration limits
 
-A shared launcher does not establish feature parity. The native stdio path
-does not implement Python developer mode. Python-only skill tools and some media and connector
-operations still need native equivalents or a tool host. Unsupported switches
-fail before a turn starts. Track feature coverage, model evaluation and
-clean-install checks in [issue #9727](https://github.com/amd/gaia/issues/9727).
+The shared launcher does not establish feature parity. Some Python skill,
+media, data and connector operations still need native equivalents or a tool
+host. Unsupported switches fail before a turn starts. Track feature coverage,
+model evaluation and clean-install checks in
+[issue #9727](https://github.com/amd/gaia/issues/9727).

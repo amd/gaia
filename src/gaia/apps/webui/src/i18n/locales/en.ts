@@ -2457,7 +2457,7 @@ export const enMessages = {
     'settings.developer.running': "On. New chats can work on GAIA's code.",
     'settings.developer.blockedModel': "On, but not running: the chat model is {model}. Developer mode needs DeepSeek on Fireworks.",
     'settings.developer.blockedNoModel': "On, but not running: no chat model is set. Developer mode needs DeepSeek on Fireworks.",
-    'settings.developer.blockedHarness': "On, but not running: Fast and light can't work on GAIA's code.",
+    'settings.developer.blockedHarness': 'Set GAIA_ENGINEERING_PYTHON to the absolute path of a Python interpreter with amd-gaia installed, then restart GAIA.',
     'settings.developer.chooseModel': "Choose a chat model",
     'settings.developer.locked': "Controlled by GAIA_DEVELOPER_MODE — unset that environment variable to change this here.",
     'settings.developer.loadFailed': "Couldn't load the developer settings: {reason}",

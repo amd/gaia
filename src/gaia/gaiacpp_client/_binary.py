@@ -57,10 +57,10 @@ def find_gaiacpp(binary: Optional[PathLike] = None) -> Path:
 
 def child_env(extra: Optional[Dict[str, str]]) -> Dict[str, str]:
     """Keep private daemon credentials out of an independent agent session."""
-    from gaia.daemon.sidecars.native_launch import workspace_env
+    from gaia.daemon.sidecars.native_launch import helper_env
     from gaia.env import child_env as build_env
 
-    return build_env({**workspace_env(), **(extra or {})})
+    return build_env({**helper_env(), **(extra or {})})
 
 
 def own_group_kwargs() -> dict:

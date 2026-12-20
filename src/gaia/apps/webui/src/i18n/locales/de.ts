@@ -2164,7 +2164,7 @@ const messages: Messages = {
     'settings.developer.running': 'An. Neue Chats können am Code von GAIA arbeiten.',
     'settings.developer.blockedModel': 'An, aber nicht aktiv: Das Chatmodell ist {model}. Der Entwicklermodus braucht DeepSeek bei Fireworks.',
     'settings.developer.blockedNoModel': 'An, aber nicht aktiv: Kein Chatmodell festgelegt. Der Entwicklermodus braucht DeepSeek bei Fireworks.',
-    'settings.developer.blockedHarness': 'An, aber nicht aktiv: „Schnell und schlank“ kann nicht am Code von GAIA arbeiten.',
+    'settings.developer.blockedHarness': 'Setze GAIA_ENGINEERING_PYTHON auf den absoluten Pfad eines Python-Interpreters mit installiertem amd-gaia und starte GAIA neu.',
     'settings.developer.chooseModel': 'Chatmodell auswählen',
     'settings.developer.locked': 'Gesteuert durch GAIA_DEVELOPER_MODE – entferne diese Umgebungsvariable, um das hier zu ändern.',
     'settings.developer.loadFailed': 'Die Entwicklereinstellungen konnten nicht geladen werden: {reason}',

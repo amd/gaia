@@ -144,10 +144,10 @@ describe('DeveloperSettings', () => {
         expect(useChatStore.getState().settingsSection).toBe('model');
     });
 
-    it('says the Fast and light agent holds it back', async () => {
+    it('explains how to supply the engineering service', async () => {
         mockedApi.getSettings.mockResolvedValue(settings({ developer_mode: true, developer_mode_blocked_by: 'harness' }));
         render(<DeveloperSettings />);
-        expect(await screen.findByText(/Fast and light can't work on GAIA's code/)).toBeInTheDocument();
+        expect(await screen.findByText(/GAIA_ENGINEERING_PYTHON/)).toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Choose an agent' })).toBeNull();
     });
 

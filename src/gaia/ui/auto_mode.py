@@ -49,11 +49,15 @@ ALWAYS_ASKED_TOOLS = frozenset(
         "read_clipboard",
         "write_clipboard",
         "list_windows",
+        "notify_desktop",
         "install_cli",
         "sign_in_cli",
         "share_engineering_context",
         "append_engineering_context",
         "approve_engineering_code",
+        "start_gaia_fix",
+        "open_engineering_app",
+        "revoke_engineering_context",
         # Erases all memory and past conversations; nothing brings them back.
         "forget_everything",
         # Widens what the chat may touch, or trusts a folder's instructions.

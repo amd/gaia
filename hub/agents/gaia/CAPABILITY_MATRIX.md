@@ -3,7 +3,7 @@
 
 ## Native tools
 
-The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **80** tools across configurations. **37** may request approval. The available set depends on the platform, model, permissions and integrations.
+The Agent UI, TUI, CLI and Python SDK run `gaiacpp`. The [shared catalog](../../../tests/fixtures/gaiacpp_tools.json) names **88** tools across configurations. **43** may request approval. The available set depends on the platform, model, permissions and integrations.
 
 Inspect the tools enabled in a fresh session with a local build.
 
@@ -21,9 +21,9 @@ The comparison below uses the full catalog. Shared names do not prove equivalent
 
 `add_watch_directory`, `analyze_data_file`, `analyze_transcript`, `answer_question_about_image`, `bookmark`, `browse_directory`, `browser_login`, `browser_sessions`, `capture_skill`, `check_mailbox_access`, `create_table`, `download_file`, `drop_table`, `dump_document`, `edit_file`, `evaluate_retrieval`, `execute_python_file`, `export_transcript`, `fetch_page`, `fetch_webpage`, `file_info`, `find_files`, `get_file_info`, `get_thread`, `index_directory`, `insert_data`, `install_skill`, `list_connected_mailboxes`, `list_inbox`, `list_mail_folders`, `list_recent_files`, `list_tables`, `list_waiting_on_you`, `query_data`, `query_specific_file`, `rag_status`, `read_email`, `read_file`, `refine_transcript`, `remember_skill_lesson`, `remove_skill`, `request_user_input`, `run_python`, `run_shell_command`, `search_code_index`, `search_directory`, `search_documentation`, `search_email`, `search_file`, `search_file_content`, `search_indexed_chunks`, `search_skill_hub`, `search_web`, `sign_in_cli`, `skill_status`, `sleep`, `summarize_document`, `transcribe_media`, `tree`, `write_file`
 
-### Native catalog only (31)
+### Native catalog only (39)
 
-`bash_execute`, `browser_batch`, `browser_browse`, `browser_scroll`, `browser_tabs`, `browser_wait_for_login`, `call_tool`, `create_automation`, `delegate_task`, `edit_automation`, `env_inspect`, `file_edit`, `file_read`, `file_search`, `file_write`, `get_mcp_prompt`, `git_diff`, `git_log`, `git_show`, `git_status`, `list_automations`, `list_mcp_prompts`, `list_mcp_resources`, `pause_automation`, `read_mcp_resource`, `remove_automation`, `resume_automation`, `search_code`, `transcribe_audio`, `web_fetch`, `web_search`
+`append_engineering_context`, `approve_engineering_code`, `bash_execute`, `browser_batch`, `browser_browse`, `browser_scroll`, `browser_tabs`, `browser_wait_for_login`, `call_tool`, `create_automation`, `delegate_task`, `edit_automation`, `engineering_status`, `env_inspect`, `file_edit`, `file_read`, `file_search`, `file_write`, `gaia_fix_status`, `get_mcp_prompt`, `git_diff`, `git_log`, `git_show`, `git_status`, `list_automations`, `list_mcp_prompts`, `list_mcp_resources`, `open_engineering_app`, `pause_automation`, `read_mcp_resource`, `remove_automation`, `resume_automation`, `revoke_engineering_context`, `search_code`, `share_engineering_context`, `start_gaia_fix`, `transcribe_audio`, `web_fetch`, `web_search`
 
 ## Historical Python baseline
 

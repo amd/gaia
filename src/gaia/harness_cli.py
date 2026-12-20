@@ -447,8 +447,13 @@ def resolve_gaiacpp() -> Path:
 
 def run_program(argv: Sequence[str]) -> int:
     """Run *argv* on this terminal and return its exit code."""
+    from gaia.daemon.sidecars.native_launch import helper_env
+
+    helpers = helper_env()
     try:
-        proc = subprocess.Popen(list(argv))  # pylint: disable=consider-using-with
+        proc = subprocess.Popen(
+            list(argv), env={**os.environ, **helpers}
+        )  # pylint: disable=consider-using-with
     except OSError as e:
         raise HarnessLaunchError(f"could not start {argv[0]}: {e}") from e
     try:

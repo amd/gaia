@@ -58,7 +58,7 @@ func TestNeedsConfirmationPutsUpTheModal(t *testing.T) {
 			m.confirmation.RunID(), m.confirmation.Action())
 	}
 	view := m.View()
-	for _, want := range []string{"share_engineering_context", "reviewer@example.com", "WRITE"} {
+	for _, want := range []string{"Share this snapshot with the coding app?", "reviewer@example.com", "WRITE"} {
 		if !strings.Contains(view, want) {
 			t.Errorf("modal not rendered in chat (missing %q):\n%s", want, view)
 		}

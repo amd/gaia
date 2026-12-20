@@ -23,6 +23,27 @@ NOTE = "client-note.txt"
 
 _SCRIPT = [
     {
+        "when": "share a test snapshot",
+        "tool_calls": [
+            {
+                "name": "share_engineering_context",
+                "arguments": {
+                    "backend": "codex",
+                    "summary": "Test report",
+                    "context": "Only this test snapshot",
+                },
+            }
+        ],
+        "then": "Checked handoff.",
+        "echo_results": True,
+    },
+    {
+        "when": "check the engineering service",
+        "tool_calls": [{"name": "engineering_status", "arguments": {}}],
+        "then": "Checked engineering.",
+        "echo_results": True,
+    },
+    {
         "when": "recent reports",
         "tool_calls": [
             {
@@ -111,6 +132,8 @@ def model_server(tmp_path_factory):
                 "--catalog",
                 "--model",
                 "kokoro-v1",
+                "--model",
+                "fireworks.deepseek-v4p1-flash",
                 "--model",
                 MODEL,
             ],
@@ -584,6 +607,82 @@ def test_sdk_media_off_also_blocks_explicit_model_overrides(pc):
             "get_generation_history",
             "transcribe_audio",
         }.intersection(tools)
+
+
+def test_developer_tools_require_opt_in_and_the_evaluated_model(pc, monkeypatch):
+    from gaia import developer_mode
+
+    _, common = pc
+    common["args"] = ["--no-memory"]
+    monkeypatch.setenv("GAIA_ENGINEERING_PYTHON", sys.executable)
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    with Session(**common) as agent:
+        assert "start_gaia_fix" not in agent.get_tools_info()
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    with Session(**common) as agent:
+        tools = agent.get_tools_info()
+        assert tools["start_gaia_fix"]["requires_confirmation"]
+        assert not tools["engineering_status"]["requires_confirmation"]
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "0")
+    with Session(**common) as agent:
+        assert "start_gaia_fix" not in agent.get_tools_info()
+
+
+@pytest.mark.parametrize("decision", ["deny", "allow"])
+def test_native_engineering_service_round_trip(pc, monkeypatch, tmp_path, decision):
+    import sysconfig
+    import venv
+
+    from gaia import developer_mode
+
+    # -I ignores PYTHONPATH. Expose the current core from a temporary environment
+    # as an editable install would, independent of any other installed checkout.
+    env = tmp_path / "service"
+    venv.EnvBuilder(with_pip=False, system_site_packages=False).create(env)
+    python = env / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    site = Path(
+        subprocess.check_output(
+            [
+                str(python),
+                "-I",
+                "-c",
+                "import sysconfig;print(sysconfig.get_path('purelib'))",
+            ],
+            text=True,
+        ).strip()
+    )
+    assert env in site.parents
+    source = Path(developer_mode.__file__).resolve().parents[1]
+    (site / "gaia-test.pth").write_text(
+        f"{source}\nimport site; site.addsitedir({sysconfig.get_path('purelib')!r})\n",
+        encoding="utf8",
+    )
+    _, common = pc
+    common["model"] = developer_mode.RECOMMENDED_MODEL
+    common["args"] = ["--no-memory"]
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", "1")
+    monkeypatch.setenv("GAIA_ENGINEERING_PYTHON", str(python))
+    common["env"]["GAIA_ENGINEERING_HOME"] = str(tmp_path / "private")
+    asked = []
+
+    def approve(event):
+        asked.append(event)
+        return decision
+
+    common["args"].append("--full-access")
+    with Session(on_confirmation=approve, **common) as agent:
+        turn = agent.ask("check the engineering service", timeout=120)
+        assert turn.ok, turn.error
+        assert "Engineering service ready" in turn.answer
+        agent.clear_history()
+        result = agent.ask("share a test snapshot", timeout=120)
+    assert len(asked) == 1, result.answer
+    assert asked[0]["action"] == "share_engineering_context"
+    assert "Only this test snapshot" in asked[0]["summary"]
+    assert "model provider" in asked[0]["summary"]
+    assert not asked[0].get("always_scope")
+    jobs = list((tmp_path / "private" / "jobs").iterdir())
+    assert bool(jobs) == (decision == "allow"), result.answer
 
 
 def test_chat_lists_native_tools_without_running_a_query(pc, monkeypatch, capsys):

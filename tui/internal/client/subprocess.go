@@ -225,7 +225,8 @@ type SubprocessClient struct {
 	canonical bool
 	// native marks the C++ agent, which reads the
 	// model server's address and key from its environment only.
-	native bool
+	native        bool
+	developerMode bool
 	// trace records every event line this client reads, verbatim. Nil means
 	// tracing is off (--trace not passed).
 	trace *event.TraceWriter
@@ -428,6 +429,9 @@ func (s *SubprocessClient) startLocked() (turnState, error) {
 		if err != nil {
 			group.close()
 			return turnState{}, err
+		}
+		if s.developerMode {
+			env = append(env, "GAIA_DEVELOPER_MODE=1")
 		}
 		cmd.Env = env
 	} else if url := detectLemonadeURL(); url != "" {

@@ -37,6 +37,7 @@
 #include "bash_tools.h"
 #include "cli_setup.h"
 #include "desktop_tools.h"
+#include "engineering_tools.h"
 #include "delegation.h"
 #include "gaia_voice.h"
 #include "embedded_skills.h"
@@ -814,6 +815,12 @@ void GaiaAgent::registerTools() {
     if (options_.learning && skills_ && memory_) registerLearningTools();
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
+    if (!options_.unattended && !options_.webOff) {
+        registerEngineeringTools(toolRegistry(), [this]() -> std::string {
+            if (unattendedCheck_ && unattendedCheck_()) return {};
+            return config().modelId;
+        });
+    }
     if (options_.desktop && !options_.unattended) registerDesktopTools(toolRegistry(), systemDesktop());
     {
         CliSetupHost host = realCliSetupHost();
@@ -1602,6 +1609,13 @@ std::string GaiaAgent::getSystemPrompt() const {
 
 ## Where this session is processed
 )" + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
+           (tools().isEnabled("engineering_status")
+                ? "\nFor GAIA engineering requests only, clarify expected and observed behavior. Use start_gaia_fix "
+                  "for a requested fix, then gaia_fix_status before claiming completion. Report the worktree and "
+                  "branch for review. For a handoff, ask which coding app and share only selected evidence with "
+                  "share_engineering_context. Never include credentials or use other tools to bypass consent. A "
+                  "handoff or an open app does not mean work has started. Publication needs separate review.\n"
+                : "") +
            R"( Your tools (files, shell, documents) run on this machine either way.
 Answer any question about your provider, model, or whether you are local or cloud from this section. Never read config files or run commands to find out.
 
@@ -2458,6 +2472,11 @@ void GaiaAgent::onTurnStart() {
             toolRegistry().setEnabled(name, on);
             toolRegistry().setListed(name, wantListed);
         }
+    }
+    // The sidecar may pick its chat model after the agent was constructed.
+    if (updateEngineeringTools(toolRegistry(), developerModel(config().modelId) &&
+                               !(unattendedCheck_ && unattendedCheck_()))) {
+        rebuildSystemPrompt();
     }
     // Learning follows the chat's memory switch and the model's tier, both of which can change between turns.
     const bool learn = learningAllowed();

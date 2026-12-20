@@ -151,6 +151,18 @@ ENV_VARS: dict[str, EnvVar] = {
         "-", "Body passed only to the approved desktop notification command"
     ),
     "GAIA_NOTIFY_MS": EnvVar("-", "Duration requested from notify-send on Linux"),
+    "GAIA_DEVELOPER_MODE": EnvVar(
+        "`0`",
+        "Set to `1` to enable interactive engineering tools on DeepSeek V4.1 Flash through Fireworks",
+    ),
+    "GAIA_ENGINEERING_PYTHON": EnvVar(
+        "-",
+        "Absolute Python interpreter with the installed GAIA engineering service for developer mode",
+    ),
+    "GAIA_NO_DOTENV": EnvVar(
+        "-",
+        "Set internally to `1` for isolated Python helpers so they do not load a local .env file",
+    ),
     "GAIA_WORKSPACE_PYTHON": EnvVar(
         "-",
         "Absolute Python interpreter with the installed GAIA workspace guard. Linux only. Commands ask without the guard or bubblewrap",

@@ -561,6 +561,7 @@ if(GAIA_BUILD_GAIA_AGENT)
         agents/gaiacpp/wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/desktop_tools.cpp
+        agents/gaiacpp/engineering_tools.cpp
         agents/gaiacpp/workspace_command.cpp
         agents/gaiacpp/session_files.cpp
         agents/gaiacpp/daemon_watch.cpp
@@ -750,9 +751,11 @@ if(GAIA_BUILD_TESTS)
         tests/test_wait_condition.cpp
         agents/gaiacpp/cli_setup.cpp
         agents/gaiacpp/desktop_tools.cpp
+        agents/gaiacpp/engineering_tools.cpp
         agents/gaiacpp/workspace_command.cpp
         tests/test_cli_setup.cpp
         tests/test_desktop_tools.cpp
+        tests/test_engineering_tools.cpp
         agents/gaiacpp/session_files.cpp
         tests/test_session_files.cpp
         agents/gaiacpp/result_schema.cpp

@@ -400,6 +400,7 @@ class AgentSidecarManager:
 
         try:
             flags, left_on = native_launch.settings_flags(binary)
+            helpers = native_launch.helper_env()
         except (GaiaConfigError, ValueError, PlatformError) as e:
             raise SidecarSpawnError(
                 f"Cannot start the GAIA agent: {e} Sidecar logs: {self.log_dir}."
@@ -412,7 +413,7 @@ class AgentSidecarManager:
                 self.installed_binary_version,
                 ", ".join(left_on),
             )
-        env = {**native_launch.workspace_env(), **self._external_lemonade_key_env()}
+        env = {**helpers, **self._external_lemonade_key_env()}
         return argv, ({"env": env} if env else {})
 
     def _external_lemonade_key_env(self) -> dict:

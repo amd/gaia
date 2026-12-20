@@ -15,6 +15,8 @@ import (
 
 // ForAgentOptions configures the transport built by ForAgent.
 type ForAgentOptions struct {
+	// DeveloperMode enables the engineering service separately from --dev diagnostics.
+	DeveloperMode bool
 	// Dev is developer mode (the TUI's --dev). It turns on the subprocess
 	// transport's stderr diagnostics and appends the agent's DevArgs to its
 	// argv, so the child logs verbosely too.
@@ -228,7 +230,9 @@ func ForAgent(agent catalog.Agent, opts ForAgentOptions) (AgentClient, error) {
 				opts.Logf("this gaiacpp is older than the terminal app and cannot turn off %s: those stay on in the agent until it is updated (run gaia init)",
 					strings.Join(leftOn, ", "))
 			}
-			return NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf), nil
+			sub := NewNativeSubprocessClient(bin, args, opts.Dev).WithTrace(opts.Trace).WithLogf(opts.Logf)
+			sub.developerMode = opts.Interactive && opts.DeveloperMode && !opts.UseClaude
+			return sub, nil
 		}
 		if opts.HistoryFile != "" {
 			args = append(append([]string{}, args...), HistoryFileFlag, opts.HistoryFile)

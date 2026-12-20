@@ -14,11 +14,14 @@ from typing import Dict, List, Tuple
 from gaia.daemon.sidecars import fetch
 
 
-def workspace_env() -> Dict[str, str]:
-    """Use the installed core's workspace guard without looking up Python on PATH."""
-    if sys.platform != "linux" or getattr(sys, "frozen", False):
-        return {}
-    return {"GAIA_WORKSPACE_PYTHON": sys.executable}
+def helper_env() -> Dict[str, str]:
+    """Pass explicit interpreter paths for trusted, installed GAIA services."""
+    from gaia import developer_mode
+
+    env = developer_mode.launch_env()
+    if sys.platform == "linux" and not getattr(sys, "frozen", False):
+        env["GAIA_WORKSPACE_PYTHON"] = sys.executable
+    return env
 
 
 def settings_flags(binary: Path) -> Tuple[List[str], Tuple[str, ...]]:

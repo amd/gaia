@@ -2455,7 +2455,7 @@ const messages: Messages = {
     'settings.developer.running': "مفعَّل. يمكن للمحادثات الجديدة العمل على شيفرة GAIA.",
     'settings.developer.blockedModel': "مفعَّل لكنه لا يعمل: نموذج المحادثة هو {model}. يحتاج وضع المطوّر إلى DeepSeek على Fireworks.",
     'settings.developer.blockedNoModel': "مفعَّل لكنه لا يعمل: لم يُحدَّد نموذج محادثة. يحتاج وضع المطوّر إلى DeepSeek على Fireworks.",
-    'settings.developer.blockedHarness': "مفعَّل لكنه لا يعمل: لا يستطيع «سريع وخفيف» العمل على شيفرة GAIA.",
+    'settings.developer.blockedHarness': 'اضبط GAIA_ENGINEERING_PYTHON على المسار المطلق لمفسّر Python المثبّت عليه amd-gaia، ثم أعد تشغيل GAIA.',
     'settings.developer.chooseModel': "اختر نموذج المحادثة",
     'settings.developer.locked': "يتحكم فيه GAIA_DEVELOPER_MODE — أزل متغير البيئة هذا لتغييره هنا.",
     'settings.developer.loadFailed': "تعذّر تحميل إعدادات المطوّر: {reason}",

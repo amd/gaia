@@ -1,0 +1,102 @@
+# Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
+# SPDX-License-Identifier: MIT
+"""The engineering service behind gaiacpp, without contacting coding apps."""
+
+import io
+import json
+import time
+
+import pytest
+
+from gaia import developer_mode
+from gaia.engineering import native
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_ENGINEERING_HOME", str(tmp_path / "jobs"))
+    return native.EngineeringHost()
+
+
+def test_approval_is_one_use_and_cannot_change_the_recipient(host):
+    action = "share_engineering_context"
+    shown = host.prepare(
+        action,
+        dict(
+            summary="symptom", backend="codex", context="private", disclosure="trust me"
+        ),
+    )
+    assert "model provider" in shown["disclosure"]
+    with pytest.raises(PermissionError):
+        host.execute(action, dict(shown, backend="claude"))
+    with pytest.raises(PermissionError):
+        host.execute(action, shown)
+    assert not list(host.service.store.jobs.iterdir())
+
+
+def test_revision_and_coding_app_are_from_the_store(host):
+    job = host.service.store.create("claude", "symptom", "context", {})
+    action = "append_engineering_context"
+    shown = host.prepare(
+        action, dict(job_id=job["id"], context="update", recipient="codex")
+    )
+    assert shown["recipient"] == "claude"
+    assert host.execute(action, shown)["revision"] > job["revision"]
+    with pytest.raises(PermissionError):
+        host.execute(action, shown)
+    action = "approve_engineering_code"
+    shown = host.prepare(action, dict(job_id=job["id"], revision=0))
+    assert shown["revision"] > job["revision"]
+    host.service.append(job["id"], "changed after the prompt")
+    with pytest.raises((ValueError, PermissionError, RuntimeError)):
+        host.execute(action, shown)
+    assert not host.service.status(job["id"])["code_approved"]
+
+
+def test_background_fix_keeps_approved_coder_and_reports_failures(host, monkeypatch):
+    monkeypatch.setattr(native.coder, "running_checkout", lambda: None)
+    monkeypatch.setattr(
+        native.coder, "coder_command", lambda *args: ([], "approved-model")
+    )
+
+    def fail(problem, coder, model):
+        assert (problem, coder, model) == ("fix this", "gaia", "approved-model")
+        raise RuntimeError("coder unavailable")
+
+    monkeypatch.setattr(native.coder, "start_fix", fail)
+    action = "start_gaia_fix"
+    shown = host.prepare(action, dict(problem="fix this", coder="gaia"))
+    result = host.execute(action, shown)
+    deadline = time.monotonic() + 3
+    while result["status"] == "running" and time.monotonic() < deadline:
+        time.sleep(0.01)
+        result = host.execute("gaia_fix_status", dict(fix_id=result["fix_id"]))
+    assert result["status"] == "failed"
+    assert result["error"] == "coder unavailable"
+
+
+@pytest.mark.parametrize(
+    "enabled,model,accepted",
+    [
+        ("0", developer_mode.RECOMMENDED_MODEL, False),
+        ("1", "local", False),
+        ("1", developer_mode.RECOMMENDED_MODEL, True),
+    ],
+)
+def test_protocol_rechecks_the_launch_and_chat_before_creating_a_store(
+    tmp_path, monkeypatch, enabled, model, accepted
+):
+    root = tmp_path / "private"
+    monkeypatch.setenv("GAIA_ENGINEERING_HOME", str(root))
+    monkeypatch.setenv("GAIA_DEVELOPER_MODE", enabled)
+    request = dict(
+        id=2,
+        method="execute",
+        params=dict(model=model, name="engineering_status", args={}),
+    )
+    output = io.StringIO()
+    native.serve([json.dumps(request)], output)
+    reply = json.loads(output.getvalue())
+    assert reply["id"] == 2
+    assert ("result" in reply) == accepted
+    assert root.exists() == accepted
