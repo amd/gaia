@@ -3627,6 +3627,11 @@ TEST(GaiaAgentTest, LiveFiguresStalledGridOnlyReportsObservedListings) {
     const Call right{"pc_app", {}, R"({"confirmed":true,"axis":"departure","calendar_status":"loading"})"};
     const Call down{"pc_app", {}, R"({"confirmed":true,"axis":"return","calendar_status":"loading"})"};
     const std::string view = "Show me the date grid in Google Flights in Chrome. Don't change my dates.";
+    const std::string visible = "Show me the date grid without changing the current trip. Are prices visible now?";
+    EXPECT_FALSE(GaiaAgent::unlookedLiveNote(visible, "I could not open the grid.", {}, true));
+    const auto unsupported = GaiaAgent::unlookedLiveNote(visible, "The fare is $199.", {}, true);
+    ASSERT_TRUE(unsupported);
+    EXPECT_EQ(unsupported->find("web_search"), std::string::npos);
     EXPECT_NE(GaiaAgent::checkFareGrid({listing}, view).review.find("No click occurred"), std::string::npos);
     EXPECT_TRUE(GaiaAgent::checkFareGrid({listing}, view + " Don't click.").review.empty());
     EXPECT_TRUE(GaiaAgent::checkFareGrid({listing, right}, view).review.empty());

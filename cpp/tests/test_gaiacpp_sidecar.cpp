@@ -6864,6 +6864,17 @@ TEST_F(GaiacppSidecar, DesktopLookupOffersRefreshOnlyForExplicitRequests) {
 
 TEST_F(GaiacppSidecar, ViewingTheGridKeepsDatesFixedAndRespectsExplicitNoClick) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    // Agent UI sends the previous search as context on the refresh request.
+    const json prior = json::array({
+        {{"role", "user"}, {"content", "What is the cheapest listed round trip on Google Flights "
+                                      "from Seattle to Las Vegas February 8 to 13, 2027? Don't book."}},
+        {{"role", "assistant"}, {"content", "The lowest listed round trip is $138."}}});
+    mock().pushResponse(answerReply("Checked."));
+    Turn refresh(port_, queryBody("grid-preserve", "Refresh the Google Flights search once. Show me the date grid "
+                                  "without changing the current trip. Are prices visible now?",
+                                  {{"context", prior}, {"session_id", "grid-preserve"}, {"model", "Qwen4-35B-A3B-GGUF"}}));
+    ASSERT_TRUE(refresh.waitDone()) << refresh.describe();
+    EXPECT_NE(modelRequests().back().dump().find("View the Date grid only."), std::string::npos);
     const std::string request = "Can you show me the date grid in Google Flights in Chrome and tell me which fares are visible? "
                                 "Leave the grid open and don't change my dates or book anything.";
     for (const bool noClick : {false, true}) {

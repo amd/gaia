@@ -636,7 +636,9 @@ bool gridViewOnly(const std::string& request) {
     static const std::regex show(R"(\b(show|open|display|click|bring up) (me )?((the|my) )?(google flights )?date grid\b)");
     static const std::regex keep(R"(\b((don't|dont|do not|never|without) +(chang(e|ing)|mov(e|ing)|shift(ing)?|select(ing)?) +(my |the |any |our |these )?(travel |flight )?dates|keep (my |the |our )?dates (unchanged|the same)|leave the (date )?grid open)\b)");
     static const std::regex forbid(R"(\b((don't|dont|do not|never|without|no|not) +(click|press|open|show|display|activate|use|touch|interact)\w*|read[- ]only|lookup only)\b)");
-    return std::regex_search(text, show) && std::regex_search(text, keep) &&
+    static const std::regex preserveTrip(R"(\b(?:without changing|don't change|do not change|never change) (?:my |our |the |this )?(?:current |selected )?(?:trip|itinerary|dates)\b)");
+    return std::regex_search(text, show) &&
+           (std::regex_search(text, keep) || std::regex_search(text, preserveTrip)) &&
            !std::regex_search(text, forbid);
 }
 
@@ -5086,6 +5088,11 @@ std::optional<std::string> GaiaAgent::unlookedLiveNote(const std::string& reques
     static const std::regex waiting(R"(\b(loading|pending|unavailable)\b)", std::regex::icase);
     if (std::regex_search(request, grid) && !statesLiveFigure(reply) &&
         std::regex_search(reply, waiting) && pendingFareGrid(calls)) return std::nullopt;
+    if (gridViewOnly(request)) {
+        if (!statesLiveFigure(reply)) return std::nullopt;
+        return "This grid did not return verified prices. Report what was visible without quoting a fare. "
+               "A web search cannot verify the contents of this window.";
+    }
     if (closeGridKeepingDates(request) && asksForCheapestTab(request)) {
         if (!statesLiveFigure(reply)) return std::nullopt;
         return "The tab price wasn't verified in this window. Report the obstruction without quoting a fare. Do not search the web.";
