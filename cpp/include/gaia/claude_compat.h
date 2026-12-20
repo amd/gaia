@@ -1,5 +1,7 @@
 // Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
+//
+// Claude model selection and request adaptation for Anthropic's OpenAI compatibility API.
 #pragma once
 
 #include <string>
