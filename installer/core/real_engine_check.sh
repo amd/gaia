@@ -57,13 +57,18 @@ while :; do
   if "${GAIA}" init --profile gaia --yes --skip-webui-build 2>&1 | tee "${init_log}"; then
     break
   fi
-  if ! grep -Eq "Failed to download|dropped mid-transfer" "${init_log}"; then
+  # The CLI wraps the provider error at the terminal width. Read the
+  # whole pipeline under pipefail, and back off longer for shared runners.
+  if tr -s '[:space:]' ' ' < "${init_log}" | grep -E 'Hugging Face API returned status 429([^0-9]|$)' > /dev/null; then
+    wait_s=$((attempt * 90))
+  elif grep -Eq "Failed to download|dropped mid-transfer" "${init_log}"; then
+    wait_s=$((attempt * 30))
+  else
     fail "gaia init could not set up the real Lemonade from the frozen gaia"
   fi
   if [ "${attempt}" -ge "${INIT_ATTEMPTS}" ]; then
     fail "gaia init could not finish its downloads after ${INIT_ATTEMPTS} attempts"
   fi
-  wait_s=$((attempt * 30))
   echo "::warning::gaia init download failed (attempt ${attempt}/${INIT_ATTEMPTS}); retrying in ${wait_s}s"
   sleep "${wait_s}"
   attempt=$((attempt + 1))

@@ -116,6 +116,54 @@ def _bash() -> str:
     return "bash"
 
 
+@pytest.mark.parametrize(
+    "message,failures,waits,success",
+    [
+        ("Hugging Face API returned status 429 for model", 1, [90], True),
+        ("Hugging Face API \r\nreturned status 429 for model", 3, [90, 180], False),
+        ("Hugging Face API returned status 401 for model", 1, [], False),
+        ("service returned status 429", 1, [], False),
+        ("Failed to download Lemonade", 1, [30], True),
+        ("model load failed", 1, [], False),
+    ],
+)
+def test_engine_init_retries_only_download_failures(
+    tmp_path, message, failures, waits, success
+):
+    script = (REPO_ROOT / "installer/core/real_engine_check.sh").read_text(
+        encoding="utf-8"
+    )
+    start = script.index("INIT_ATTEMPTS=")
+    loop = script[start : script.index("\ndone\n", start) + 6]
+    # Exercise the actual pipeline and retry counter with no network or delay.
+    stub = """
+set -euo pipefail
+SCRATCH=.
+GAIA=simulate_init
+unset INIT_ATTEMPTS
+fail() { echo "$*"; exit 1; }
+sleep() { echo "wait=$1"; }
+simulate_init() {
+  echo "attempt=$attempt"
+  if (( attempt <= failures )); then echo "$message" >&2; return 1; fi
+}
+"""
+    proc = subprocess.run(
+        [_bash(), "-c", stub + loop],
+        env={**os.environ, "message": message, "failures": str(failures)},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert proc.returncode == (0 if success else 1), proc.stdout + proc.stderr
+    assert proc.stdout.count("attempt=") == len(waits) + 1
+    assert [line for line in proc.stdout.splitlines() if line.startswith("wait=")] == [
+        f"wait={seconds}" for seconds in waits
+    ]
+
+
 def _gate(job_id: str, result: str) -> str:
     """Run the gate script with one job's result replaced by ``result``."""
     workflow = _workflow()
