@@ -1976,6 +1976,48 @@ class ControlProvider(Provider):
         )
         return out
 
+    def calculator_state(self):
+        """Read the non-interactive display without minting a click target."""
+        windows = [
+            h for h in self.win.top_windows() if self._window_app(h) == "calculatorapp"
+        ]
+        if len(windows) != 1:
+            raise ComputerError("Choose a single Calculator window before continuing.")
+        hwnd = windows[0]
+        pid = self.win.pid(hwnd)
+
+        def verify():
+            if (
+                self._require_visible(hwnd) != "calculatorapp"
+                or self.win.pid(hwnd) != pid
+            ):
+                raise ComputerError("Calculator window changed during the read.")
+            self._check_window(hwnd)
+
+        verify()
+        rows = self._com(lambda ui: ui.fingerprint(hwnd))
+        verify()
+        displays = [row[2] for row in rows if row[2].startswith("Display is ")]
+        expressions = [row[2] for row in rows if row[2].startswith("Expression is ")]
+        if (
+            len(displays) != 1
+            or not re.fullmatch(
+                r"Display is [-−]?[0-9][0-9,]*(?:\.[0-9]+)?", displays[0]
+            )
+            or len(expressions) > 1
+            or (
+                expressions
+                and not re.fullmatch(
+                    r"Expression is [0-9., ×÷+*/−=()-]{1,80}", expressions[0]
+                )
+            )
+        ):
+            raise ComputerError("Cannot verify the current Calculator expression.")
+        return {
+            "calculator_display": displays[0],
+            "calculator_expression": expressions[0] if expressions else "",
+        }
+
     def _find_in(self, info: WindowInfo, words: Sequence[str]) -> List[Resource]:
         chromium = info.class_name.startswith("Chrome_WidgetWin")
         gen, rows = self._com(lambda ui: self._list(ui, info, words))

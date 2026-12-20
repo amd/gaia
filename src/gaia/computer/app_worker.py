@@ -875,6 +875,21 @@ class AppSession:
                 finally:
                     self.pc.journal.record(entry)
             if op == "controls":
+                if (
+                    owner == "calculatorapp"
+                    and query.strip().casefold()
+                    in {"display", "display is", "result", "results", "expression"}
+                    and not simulated()
+                    and sys.platform == "win32"
+                ):
+                    provider = self.pc._providers_for("control")[0]
+                    return {
+                        "app": address,
+                        "results": [],
+                        "total": 0,
+                        **provider.calculator_state(),
+                        "note": "Live Calculator read. On resume continue from the displayed digits. Do not clear or repeat them. Stop if they differ from the confirmed steps.",
+                    }
                 term = query if simulated() else f"{owner} {query}"
                 managed = owner == "managedchrome"
                 # Retry only reads while a newly opened document is populating.

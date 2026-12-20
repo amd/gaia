@@ -454,6 +454,40 @@ def test_grid_cancel_observes_replacement_instead_of_probing_gone_button(
     provider._win.click.assert_called_once_with(30, 40, 10)
 
 
+def test_calculator_state_reads_only_one_granted_unchanged_window():
+    p = ControlProvider()
+    p._win = FakeWin(image="C:/x/CalculatorApp.exe")
+    p._win.top_windows = lambda: [10]
+    rows = [(0, "", "Display is 5"), (0, "", "Expression is 58 ×")]
+    p._com = lambda fn: rows
+    with pytest.raises(c.AppNotGranted):
+        p.calculator_state()
+    p.visible_to = lambda app: app == "calculatorapp"
+    assert p.calculator_state() == {
+        "calculator_display": "Display is 5",
+        "calculator_expression": "Expression is 58 ×",
+    }
+    rows.pop()
+    assert p.calculator_state()["calculator_expression"] == ""
+    rows.append((0, "", "Expression is untrusted text"))
+    with pytest.raises(c.ComputerError, match="Cannot verify"):
+        p.calculator_state()
+    rows.pop()
+    p._win.top_windows = lambda: [10, 10]
+    with pytest.raises(c.ComputerError, match="single"):
+        p.calculator_state()
+    p._win.top_windows = lambda: [10]
+
+    def changed(fn):
+        p._win.pids[10] = 6
+        p._win.images[6] = "C:/x/CalculatorApp.exe"
+        return rows
+
+    p._com = changed
+    with pytest.raises(c.ComputerError, match="changed"):
+        p.calculator_state()
+
+
 def test_calculator_display_requires_unambiguous_settled_state():
     def read(button, *labels):
         return c._calculator_display([(0, "", label) for label in labels], button)

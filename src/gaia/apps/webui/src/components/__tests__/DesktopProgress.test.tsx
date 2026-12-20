@@ -221,6 +221,7 @@ it('summarizes a takeover as a pause and names repeated reads without exposing c
     const summary = screen.getByText('Desktop control paused for your input').closest('button');
     expect(summary?.querySelector('.flow-steps-paused')).toBeTruthy();
     expect(summary?.querySelector('.flow-steps-partial')).toBeNull();
+    expect(transcriptSummary([{ ...pause, result: 'error: Cannot verify the paused Calculator state. No buttons clicked.' }])).toBe('Desktop control paused for your input');
     expect(transcriptSummary([{ ...inspect, success: false }, pause])).toContain('failed');
     expect(transcriptSummary([inspect, reads[1]])).not.toBe('Checked Settings');
     rerender(<AgentActivity isActive={false} steps={[inspect, second]} />);

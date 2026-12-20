@@ -38,7 +38,7 @@ export function desktopOperation(detail = ''): string {
 
 export function desktopPaused(step: AgentStep): boolean {
     return step.tool === 'pc_app' && step.success === false && !step.active &&
-        /^(?:error: )?(?:The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
+        /^(?:error: )?(?:Cannot verify the paused Calculator state\. No buttons clicked\.|The user is active\. Pause until they ask to resume\.|User input interrupted the action\.|The user resumed control\.)/.test(step.result?.trim() ?? '');
 }
 
 // Use known app names only. Never echo typed values, window titles or control IDs.

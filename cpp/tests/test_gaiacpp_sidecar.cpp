@@ -7128,6 +7128,33 @@ TEST_F(GaiacppSidecar, DesktopLookupBoundsFlashRepliesOnlyDuringCompactWork) {
     EXPECT_EQ(sent[2].at("reasoning_effort"), "high");
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupCalculatorResumeUsesOnlyTheOriginalUserExpression) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"calculate","app":"Calculator","value":"58*16"})"}};
+    const json call = {{"id", "calc"}, {"type", "function"}, {"function", fn}};
+    for (const std::string mode : {"match", "different", "wrong-id"}) {
+        std::string request = mode == "different" ? "Calculate 22 plus 3 in Calculator." :
+            "In Calculator, click Clear, then use the buttons to calculate 58 times 16. Leave the result visible.";
+        request += "\n\n[GAIA Memory Context — added by GAIA, not by the user, whose message ends above]\n"
+                   "Current time: Saturday\n[End GAIA Memory Context]";
+        json prior = json::array({
+            {{"role", "user"}, {"content", request}},
+            {{"role", "assistant"}, {"tool_calls", json::array({call})}},
+            {{"role", "tool"}, {"name", "pc_app"}, {"tool_call_id", mode == "wrong-id" ? "other" : "calc"},
+             {"content", R"({"confirmed_clicks":["Clear","Five"],"error":"The user resumed control. Recheck the target when idle.","status":"error"})"}},
+            {{"role", "assistant"}, {"content", "Paused for your input. Say or type resume when you're ready."}}
+        });
+        json chat = {{"session_id", "calc-" + mode}, {"model", "Qwen4-35B-A3B-GGUF"},
+                     {"turns_complete", true}, {"turns", json::array({prior})}};
+        mock().pushResponse(answerReply("Ready."));
+        Turn t(port_, queryBody("calc-" + mode, "Resume.", chat));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto latest = modelRequests().back();
+        EXPECT_EQ(latest.at("messages").dump().find("Resume using pc_app once") != std::string::npos,
+                  mode == "match") << mode;
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupResumeStartsWithObservationOnlyAfterAPause) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json fn = {{"name", "pc_app"}, {"arguments", R"({"operation":"click","app":"app:settings","control":"Toggle [abcdef123456]"})"}};

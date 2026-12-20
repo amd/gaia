@@ -33,6 +33,13 @@ namespace gaia {
 
 namespace fs = std::filesystem;
 
+bool desktopInputError(const json& error) {
+    return error == "The user is active. Pause until they ask to resume." ||
+           error == "The user resumed control. Recheck the target when idle." ||
+           error == "User input interrupted the action. Check the current app and result before continuing. "
+                    "Do not replay a previous action.";
+}
+
 std::string calculatorExpression(const std::string& request) {
     if (request.size() > 256) return {};
     const auto text = detail::lowerAscii(detail::trim(request));
@@ -51,17 +58,28 @@ std::string calculatorExpression(const std::string& request) {
 }
 
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
-                            const std::function<json(const json&)>& dispatch) {
+                            const std::function<json(const json&)>& dispatch,
+                            const json& priorClicks) {
     static const std::regex arithmetic(R"([1-9][0-9]{0,5}[*/+-][1-9][0-9]{0,5})");
     json clicked = json::array();
     auto stop = [&](const std::string& why) {
         return json{{"status", "error"}, {"error", why + " Check Calculator before continuing. Do not replay."},
                     {"confirmed_clicks", clicked}};
     };
+    // Preserve takeover signals even when a button was delivered before
+    // the worker lost its observation. Never advance to the next button.
+    auto interrupted = [&](const json& reply) -> json {
+        for (const char* field : {"error", "observation_error"}) {
+            if (reply.contains(field) && desktopInputError(reply.at(field)))
+                return {{"status", "error"}, {"error", reply.at(field)}, {"confirmed_clicks", clicked}};
+        }
+        return nullptr;
+    };
     if (!std::regex_match(expression, arithmetic)) return stop("Invalid Calculator expression.");
     const std::string app = "app:calculatorapp";
-    if (launch) {
+    if (launch && priorClicks.is_null()) {
         const auto opened = dispatch({{"operation", "open"}, {"query", "Calculator"}});
+        if (auto pause = interrupted(opened); !pause.is_null()) return pause;
         if (!opened.value("confirmed", false) || opened.value("address", "") != app)
             return stop("Could not verify Windows Calculator launched.");
     }
@@ -73,12 +91,23 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
         else labels.push_back(c == '*' ? "Multiply by" : c == '/' ? "Divide by" : c == '+' ? "Plus" : "Minus");
     }
     labels.push_back("Equals");
+    std::string operand;
+    size_t key = 0;
+    if (!priorClicks.is_null()) {
+        if (!priorClicks.is_array() || priorClicks.empty() || priorClicks.size() >= labels.size())
+            return stop("Invalid Calculator checkpoint.");
+        for (size_t i = 0; i < priorClicks.size(); ++i)
+            if (priorClicks.at(i) != labels[i]) return stop("Inconsistent Calculator checkpoint.");
+        clicked = priorClicks;
+        labels.erase(labels.begin(), labels.begin() + clicked.size());
+    }
     // Resolve every distinct button before the first click. The worker
     // independently rechecks window identity, hit target and user input.
     std::map<std::string, std::string> refs;
     for (const auto& label : labels) {
         if (refs.count(label)) continue;
         const auto page = dispatch({{"operation", "controls"}, {"app", "Calculator"}, {"query", label}});
+        if (auto pause = interrupted(page); !pause.is_null()) return pause;
         if (page.value("app", "") != app || page.contains("more") || page.contains("error") ||
             !page.contains("results") || !page.at("results").is_array()) return stop("Cannot inspect " + label + ".");
         for (const auto& row : page.at("results")) {
@@ -94,11 +123,39 @@ json clickCalculatorButtons(const std::string& expression, bool launch, bool cle
         }
         if (!refs.count(label)) return stop("Missing " + label + " button.");
     }
-    std::string display, operand;
-    size_t key = 0;
+    // Resolve the remaining references first. Compare the live expression
+    // as late as possible, immediately before the first resumed click.
+    if (!priorClicks.is_null()) {
+        key = clicked.size() - (clear ? 1 : 0);
+        const auto prefix = expression.substr(0, key);
+        const auto split = prefix.find_first_of("*/+-");
+        std::string pending;
+        operand = prefix;
+        if (split != std::string::npos) {
+            const char op = prefix[split];
+            pending = "Expression is " + prefix.substr(0, split) + " " +
+                      (op == '*' ? "×" : op == '/' ? "÷" : op == '-' ? "−" : "+");
+            operand = prefix.substr(split + 1);
+        }
+        const auto expected = operand.empty() ? (prefix.empty() ? "0" : prefix.substr(0, split)) : operand;
+        const auto live = dispatch({{"operation", "controls"}, {"app", "Calculator"}, {"query", "Display"}});
+        if (auto pause = interrupted(live); !pause.is_null()) return pause;
+        auto normalized = [&](const char* field) {
+            if (!live.contains(field) || !live.at(field).is_string()) return std::string("?");
+            auto value = live.at(field).get<std::string>();
+            value.erase(std::remove(value.begin(), value.end(), ','), value.end());
+            return value;
+        };
+        if (live.contains("error") || live.value("app", "") != app ||
+            normalized("calculator_display") != "Display is " + expected ||
+            normalized("calculator_expression") != pending)
+            return {{"status", "error"}, {"error", kCalculatorCheckpointMismatch}, {"confirmed_clicks", clicked}};
+    }
+    std::string display;
     for (const auto& label : labels) {
         const auto& ref = refs.at(label);
         const auto result = dispatch({{"operation", "click"}, {"app", app}, {"control", ref}});
+        if (auto pause = interrupted(result); !pause.is_null()) return pause;
         if (!result.value("confirmed", false) || result.value("address", "") != ref || result.contains("error"))
             return stop("Unconfirmed " + label + " click.");
         clicked.push_back(label);

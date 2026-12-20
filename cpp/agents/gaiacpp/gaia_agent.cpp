@@ -19,6 +19,7 @@
 #include <sstream>
 
 #include <gaia/file_tools.h>
+#include <gaia/history_summary.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
 #include <gaia/json_utils.h>
@@ -600,13 +601,6 @@ namespace {
 
 constexpr const char* kDesktopPause = "Paused for your input. Say or type resume when you're ready.";
 
-bool desktopInputError(const json& error) {
-    return error == "The user is active. Pause until they ask to resume." ||
-           error == "The user resumed control. Recheck the target when idle." ||
-           error == "User input interrupted the action. Check the current app and result before continuing. "
-                    "Do not replay a previous action.";
-}
-
 bool resumeRequest(const std::string& text) {
     if (text.size() > 48) return false;
     static const std::regex resume(R"(^(?:please +)?(?:resume|continue|go ahead)(?:,? please)?[.!]?$)");
@@ -629,6 +623,29 @@ bool desktopWasPaused(const std::vector<Message>& history) {
         return (text || it->name == "pc_app") && desktopInputError(page.at("error"));
     }
     return false;
+}
+
+struct CalculatorResume {
+    std::string expression;
+    json clicks = nullptr;
+};
+
+CalculatorResume calculatorResume(const std::string& text, const std::vector<Message>& history) {
+    if (!resumeRequest(text) || history.size() < 4 || !desktopWasPaused(history)) return {};
+    const auto& result = history[history.size() - 2];
+    const auto& plan = history[history.size() - 3];
+    const auto& original = history[history.size() - 4];
+    if (result.role != MessageRole::TOOL || result.name != "pc_app" ||
+        plan.role != MessageRole::ASSISTANT || plan.toolCalls.size() != 1 ||
+        plan.toolCalls.front().name != "pc_app" || plan.toolCalls.front().id != result.toolCallId ||
+        original.role != MessageRole::USER) return {};
+    const auto expression = calculatorExpression(history_summary::userWords(original.content));
+    const auto args = json::parse(plan.toolCalls.front().arguments, nullptr, false);
+    const auto page = json::parse(result.content, nullptr, false);
+    if (expression.empty() || !args.contains("operation") || args.at("operation") != "calculate" ||
+        !args.contains("value") || args.at("value") != expression || !page.contains("confirmed_clicks") ||
+        !page.at("confirmed_clicks").is_array() || page.at("confirmed_clicks").empty()) return {};
+    return {expression, page.at("confirmed_clicks")};
 }
 
 bool previousManagedWindow(const std::vector<Message>& messages) {
@@ -919,7 +936,10 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
-            if (op != "find" && op != "controls" && !options_.scheduledDesktop &&
+            const auto resume = resumeRequest(turnRequest()) ? calculatorResume(turnRequest(), history()) : CalculatorResume{};
+            if (!resume.expression.empty() && op != "calculate")
+                throw std::invalid_argument("Use calculate to verify the paused Calculator before continuing.");
+            if (resume.expression.empty() && op != "find" && op != "controls" && !options_.scheduledDesktop &&
                 resumeRequest(turnRequest()) && desktopWasPaused(history()) &&
                 std::none_of(turnToolCalls().begin(), turnToolCalls().end(), [](const auto& call) {
                     return call.name == "pc_app" && call.succeeded && call.args.is_object() &&
@@ -927,7 +947,7 @@ void GaiaAgent::registerTools() {
                 }))
                 throw std::invalid_argument("Inspect the current app before resuming. Do not replay the interrupted action.");
             if (op == "calculate") {
-                const auto expression = calculatorExpression(turnRequest());
+                const auto expression = resume.expression.empty() ? calculatorExpression(turnRequest()) : resume.expression;
                 if (!desktopLookup_ || options_.scheduledDesktop || expression.empty() ||
                     args.value("value", "") != expression || args.value("app", "Calculator") != "Calculator" ||
                     !turnToolCalls().empty())
@@ -1188,13 +1208,16 @@ void GaiaAgent::registerTools() {
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
                     static const std::regex launch(R"(\b(open|launch|start)\b)");
+                    const auto resume = resumeRequest(request) ? calculatorResume(request, history()) : CalculatorResume{};
+                    const bool clear = resume.clicks.is_null() ? request.find("click clear") != std::string::npos
+                                                               : resume.clicks.front() == "Clear";
                     return clickCalculatorButtons(args.at("value").get<std::string>(),
-                        std::regex_search(request, launch), request.find("click clear") != std::string::npos,
+                        std::regex_search(request, launch), clear,
                         [&](json step) -> json {
                             if (isCancelled()) throw std::runtime_error("Stopped during Calculator input.");
                             step["_turn"] = params.at("_turn");
                             return pipe->sendRequest("app.dispatch", step).at("result");
-                        });
+                        }, resume.clicks);
                 }
                 // A model sometimes supplies just the visible direction. Do
                 // the missing read before any click, never retry a stale ID.
@@ -2312,6 +2335,13 @@ std::string GaiaAgent::getSystemPrompt() const {
 )";
     if (desktopLookup_) {
         const auto request = detail::lowerAscii(turnRequest());
+        if (resumeRequest(request)) {
+            const auto resume = calculatorResume(request, history());
+            if (!resume.expression.empty())
+                return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                       "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
+                       ". It checks the live display and clicks only remaining buttons. Stop on error.";
+        }
         if (!calculatorExpression(request).empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) +
                 safety + "\nUse pc_app exactly once with operation calculate, app Calculator, and value the requested "
@@ -3208,7 +3238,8 @@ json GaiaAgent::nativeToolSchemas() const {
     const auto request = detail::lowerAscii(turnRequest());
     // The first step for a continuation is a fresh observation. Do not
     // advertise app discovery or launch until the model has seen the grid.
-    if (turnToolCalls().empty() && resumeRequest(request) && desktopWasPaused(history())) {
+    const bool calculation = resumeRequest(request) && !calculatorResume(request, history()).expression.empty();
+    if (!calculation && turnToolCalls().empty() && resumeRequest(request) && desktopWasPaused(history())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
@@ -3232,7 +3263,7 @@ json GaiaAgent::nativeToolSchemas() const {
         }
         return schemas;
     }
-    if (calculatorExpression(turnRequest()).empty()) return schemas;
+    if (!calculation && calculatorExpression(turnRequest()).empty()) return schemas;
     // The generic action list led local models to plan each button separately.
     // Keep the expression model-supplied. The dispatcher checks it against the
     // request before approval and verifies each physical click independently.
@@ -3276,6 +3307,9 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.at("flight_search").at("results_status") == "error" && gridRangeComparison(turnRequest()))
         return "Google Flights returned a search error. I stopped because I couldn't verify all the requested prices.";
     if (options_.scheduledDesktop) return {};
+    if (error == kCalculatorCheckpointMismatch)
+        return "Paused. I couldn't verify where the calculation left off, so I didn't click anything. "
+               "Ask me to start the calculation over if you'd like to clear the display.";
     if (desktopInputError(error)) return kDesktopPause;
     return {};
 }
@@ -3289,7 +3323,8 @@ std::string GaiaAgent::completedToolAnswer() const {
         const auto result = json::parse(last.output, nullptr, false);
         if (result.is_object() && result.value("confirmed", false) &&
             result.value("app", "") == "app:calculatorapp" && result.contains("display") &&
-            result.at("display").is_string() && result.value("expression", "") == calculatorExpression(turnRequest()))
+            result.at("display").is_string() && result.value("expression", "") == (resumeRequest(turnRequest()) ?
+                calculatorResume(turnRequest(), history()).expression : calculatorExpression(turnRequest())))
             return "Calculator shows **" + result.at("display").get<std::string>() + "**.";
         return {};
     }

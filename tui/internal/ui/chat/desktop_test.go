@@ -164,6 +164,7 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 		tool, reason string
 		paused       bool
 	}{
+		{"pc_app", "Cannot verify the paused Calculator state. No buttons clicked.", true},
 		{"pc_app", "The user resumed control. Recheck the target when idle.", true},
 		{"pc_app", "The user is active. Pause until they ask to resume.", true},
 		{"pc_app", "User input interrupted the action. Check the current app and result before continuing. Do not replay a previous action.", true},

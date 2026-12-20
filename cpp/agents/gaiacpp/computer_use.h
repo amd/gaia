@@ -18,11 +18,16 @@ namespace gaia {
 
 using json = nlohmann::json;
 
+inline constexpr char kCalculatorCheckpointMismatch[] =
+    "Cannot verify the paused Calculator state. No buttons clicked.";
+bool desktopInputError(const json& error);
+
 // A plan is eligible only when the model's expression matches the user's
 // explicit arithmetic request. Each step uses the normal desktop worker.
 std::string calculatorExpression(const std::string& request);
 json clickCalculatorButtons(const std::string& expression, bool launch, bool clear,
-                            const std::function<json(const json&)>& dispatch);
+                            const std::function<json(const json&)>& dispatch,
+                            const json& priorClicks = nullptr);
 
 /// The server's name: its tools are `mcp_gaia-computer_<tool>`.
 inline constexpr char kComputerUseServer[] = "gaia-computer";

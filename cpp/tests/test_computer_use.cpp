@@ -1029,6 +1029,64 @@ TEST(ComputerUseAgentTest, CalculatorAcceptsFreshUnchangedDisplayWithoutReplayin
     }
 }
 
+TEST(ComputerUseAgentTest, CalculatorResumeChecksDisplayAndSkipsDeliveredButtons) {
+    for (const std::string state : {"matching", "different", "pending", "unknown"}) {
+        std::vector<std::string> sent;
+        auto result = clickCalculatorButtons("12+3", false, true, [&](const json& args) -> json {
+            if (args.at("operation") == "controls") {
+                const auto name = args.at("query").get<std::string>();
+                if (name == "Display") {
+                    if (state == "unknown") return {{"error", "Not available"}};
+                    return {{"app", "app:calculatorapp"}, {"calculator_display", state == "different" ? "Display is 9" : "Display is 1"},
+                            {"calculator_expression", state == "pending" ? "Expression is 1 +" : ""}};
+                }
+                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
+                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
+                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+            }
+            const std::vector<std::string> displays{"Display is 12", "Expression is 12 +", "Display is 3", "Display is 15"};
+            sent.push_back(args.at("control").get<std::string>());
+            return {{"address", args.at("control")}, {"confirmed", true}, {"changed", {displays.at(sent.size()-1)}}};
+        }, json::array({"Clear", "One"}));
+        if (state != "matching") {
+            EXPECT_TRUE(sent.empty());
+            EXPECT_EQ(result.at("error"), kCalculatorCheckpointMismatch);
+        } else {
+            ASSERT_EQ(sent.size(), 4u);
+            EXPECT_EQ(sent.front(), "Two [123456abcdef]");
+            EXPECT_EQ(result.at("display"), "15");
+        }
+    }
+}
+
+TEST(ComputerUseAgentTest, CalculatorPreservesUserInterruptionsBetweenButtons) {
+    const std::string reason = "The user resumed control. Recheck the target when idle.";
+    for (const std::string phase : {"open", "controls", "click", "observation_error"}) {
+        int clicks = 0;
+        const auto result = clickCalculatorButtons("1+2", true, false, [&](const json& args) -> json {
+            if (args.at("operation") == "open") {
+                if (phase == "open") return {{"error", reason}};
+                return {{"confirmed", true}, {"address", "app:calculatorapp"}};
+            }
+            if (args.at("operation") == "controls") {
+                if (phase == "controls") return {{"error", reason}};
+                const auto name = args.at("query").get<std::string>();
+                json row = {{"name", name}, {"address", name + " [123456abcdef]"},
+                            {"actions", {"click"}}, {"properties", {{"enabled", true}, {"role", "button"}}}};
+                return {{"app", "app:calculatorapp"}, {"results", json::array({row})}};
+            }
+            json reply = {{"address", args.at("control")}, {"confirmed", true}, {"changed", {"Display is 1"}}};
+            if (++clicks == 2) reply[phase == "click" ? "error" : "observation_error"] = reason;
+            return reply;
+        });
+        EXPECT_EQ(result.at("error"), reason);
+        EXPECT_EQ(result.at("status"), "error");
+        const bool started = phase == "click" || phase == "observation_error";
+        EXPECT_EQ(clicks, started ? 2 : 0);
+        EXPECT_EQ(result.at("confirmed_clicks"), started ? json::array({"One"}) : json::array());
+    }
+}
+
 TEST(ComputerUseAgentTest, CalculatorChecksAllTargetsAndStopsAtUnconfirmedInput) {
     for (const std::string mode : {"missing", "uncertain", "wrong digit", "verified", "minus", "no display"}) {
         int clicks = 0;
@@ -2191,7 +2249,8 @@ TEST(ComputerUseAgentTest, BothToolProtocolsStopOnUserInputAndFailedGridSearches
 TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");
-    for (bool paused : {true, false}) {
+    for (const std::string mode : {"input", "calculator", "failure"}) {
+        const bool paused = mode != "failure";
         Rig rig;
         auto options = rig.options(false);
         options.interactiveApps = true;
@@ -2203,7 +2262,8 @@ TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
         int calls = 0;
         app.callback = [&](const json&) -> json {
             ++calls;
-            return {{"status", "error"}, {"error", paused ? "The user is active. Pause until they ask to resume."
+            return {{"status", "error"}, {"error", mode == "calculator" ? kCalculatorCheckpointMismatch :
+                                                   paused ? "The user is active. Pause until they ask to resume."
                                                            : "Could not find the window."}};
         };
         tools.registerTool(std::move(app));
@@ -2222,6 +2282,7 @@ TEST(ComputerUseAgentTest, UserInputPausesTheBatchWithoutASecondModelCall) {
         if (paused) {
             EXPECT_EQ(result.at("status"), "incomplete");
             EXPECT_TRUE(contains(result.at("result").get<std::string>(), "Paused"));
+            if (mode == "calculator") EXPECT_TRUE(contains(result.at("result").get<std::string>(), "didn't click"));
             const auto history = agent.history();
             ASSERT_GE(history.size(), 3u);
             EXPECT_EQ(history[history.size() - 2].toolCallId, "c2");
