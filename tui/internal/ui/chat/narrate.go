@@ -220,6 +220,9 @@ func toolNarration(tool string, args json.RawMessage, narration string) string {
 }
 
 func narrationFor(tool string, args json.RawMessage, narration string) string {
+	if verb := computerVerb(tool); verb != "" {
+		return computerLabel(verb, args)
+	}
 	if tool == "pc_app" {
 		return desktopCall(args).Derived
 	}

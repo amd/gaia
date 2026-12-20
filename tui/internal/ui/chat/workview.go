@@ -305,6 +305,11 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 			last.Call.Category == it.Call.Category && !failedItem(it) &&
 			it.Approval == "" && last.Approval == "" && head == e.text && last.Call.Derived == it.Call.Derived
 	}
+	if verb := computerVerb(it.Tool); verb != "" || computerVerb(last.Tool) != "" {
+		// Repeated observations may fold, separate changes must stay visible.
+		return (verb == "pc_find" || verb == "pc_get") && last.Tool == it.Tool && e.text == head &&
+			last.Call.Derived == it.Call.Derived && !failedItem(it) && last.Detail == it.Detail
+	}
 	if src != headDerived {
 		return e.text == head
 	}

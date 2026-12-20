@@ -649,8 +649,14 @@ func (m ChatModel) confirmAction(runID, action string, approved bool) tea.Cmd {
 // to the render card in the transcript — this line only says it came back, how
 // much of it, and how long it took.
 func (m *ChatModel) markToolDone(e event.CanonicalToolResultEvent) {
-	ok := toolResultSucceeded(e.Data)
-	at := m.setOpenToolOutcome(e.Tool, ok, toolResultDetail(e))
+	var ok bool
+	var detail string
+	if verb := computerVerb(e.Tool); verb != "" {
+		ok, detail = computerOutcome(verb, e.Data)
+	} else {
+		ok, detail = toolResultSucceeded(e.Data), toolResultDetail(e)
+	}
+	at := m.setOpenToolOutcome(e.Tool, ok, detail)
 	m.planToolFinished(e.Tool, ok)
 	m.setToolOutputAt(at, e)
 }
@@ -698,6 +704,9 @@ func failureDetail(e event.CanonicalToolResultEvent, te event.ToolError) string 
 	if msg := shortenPaths(clean(te.Message)); msg != "" {
 		return truncateRunes(head+": "+msg, detailMax)
 	}
+	if computerVerb(e.Tool) != "" {
+		return "Desktop action failed"
+	}
 	if detail := toolResultDetail(e); detail != "" && !isBareStatusWord(detail) {
 		return truncateRunes(head+": "+detail, detailMax)
 	}
@@ -717,6 +726,10 @@ func (m *ChatModel) setOpenToolOutcome(tool string, success bool, detail string)
 	for i := len(m.activity) - 1; i >= 0; i-- {
 		item := &m.activity[i]
 		if item.Kind != "tool" || item.Done {
+			continue
+		}
+		// Different tools can complete out of order. Older streams omit the name.
+		if tool != "" && item.Tool != "" && tool != item.Tool {
 			continue
 		}
 		item.Done = true

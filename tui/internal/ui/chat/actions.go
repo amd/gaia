@@ -107,11 +107,7 @@ var desktopFare = regexp.MustCompile(`^[$€£][0-9,]+, (?:[a-z]+ price, )?[A-Z]
 // references, window titles, text being entered and raw tool payloads stay out.
 func desktopCall(args json.RawMessage) callInfo {
 	target := strings.TrimPrefix(strings.ToLower(argValue(args, "app")), "app:")
-	app := map[string]string{
-		"chrome": "Chrome", "managedchrome": "Chrome", "managed chrome": "Chrome",
-		"notepad": "Notepad", "calculator": "Calculator", "time": "Clock", "clock": "Clock",
-		"outlook": "Outlook", "slack": "Slack", "claude": "Claude", "blender": "Blender",
-	}[target]
+	app := computerApp(target)
 	op := argValue(args, "operation")
 	info := callInfo{Category: "desktop"}
 	switch op {
@@ -197,6 +193,9 @@ func desktopCall(args json.RawMessage) callInfo {
 
 // describeCall parses a tool call into the words the work log shows.
 func describeCall(tool string, args json.RawMessage, narration string) callInfo {
+	if verb := computerVerb(tool); verb != "" {
+		return callInfo{Category: "desktop", Derived: computerLabel(verb, args)}
+	}
 	if tool == "pc_app" {
 		return desktopCall(args)
 	}
