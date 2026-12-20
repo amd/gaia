@@ -6958,6 +6958,13 @@ TEST_F(GaiacppSidecar, DesktopLookupInfersChromeOnlyForSupportedFlightSearches) 
     check(ask + " Use the browser pane.", false);
     check(ask + " Save it to a file.", false);
     check("How do I find cheap fares from Seattle to Vegas on Google Flights?", false);
+    check("I'm thinking of going to Vegas from SeaTac February 6 to 11, 2027. What's the cheapest listed "
+          "round trip on Google Flights, and what does the Cheapest tab say? Don't book.",
+          gaia::managedFlightSearchAvailable());
+    check("How much are flights from Boston to Miami on Google Flights? Any cheap fares?",
+          gaia::managedFlightSearchAvailable());
+    check("What is the Cheapest tab on Google Flights?", false);
+    check("What's the cheapest fare from Boston to Miami on Google Flights? Email it.", false);
     const std::string quote = "Find a round trip on Google Flights in Chrome from Boston to Miami. "
                               "Check what the Cheapest tab says.";
     for (const auto& extra : {"", " Open it.", " Compare nearby dates.", " Switch to the Cheapest tab.",
@@ -7155,6 +7162,21 @@ TEST_F(GaiacppSidecar, DesktopLookupRoutesChromeFlightRequests) {
         EXPECT_EQ(modelRequests().back().dump().find("Use the app: address") == std::string::npos, managed)
             << scroll.describe();
         auto resolved = prior;
+        for (const bool confirmed : {true, false}) {
+            auto opened = prior;
+            opened["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
+                R"({"operation":"open","query":"Google Flights","value":"SEA to LAS 2027-02-06 2027-02-11"})";
+            opened["turns"][0][2]["content"] =
+                json{{"app", managed ? "app:managedchrome" : "app:calculator"}, {"confirmed", confirmed}}.dump();
+            mock().pushResponse(answerReply("Checked."));
+            const std::string id = std::string(managed ? "managed-" : "other-") + (confirmed ? "opened" : "failed");
+            Turn related(port_, queryBody(id,
+                "I'm flexible by a couple of days. Can you check the date grid for a cheaper five-night trip "
+                "around those dates? Don't book.", opened));
+            ASSERT_TRUE(related.waitDone()) << related.describe();
+            EXPECT_EQ(modelRequests().back().dump().find("First read controls query Date grid") != std::string::npos,
+                      managed && confirmed);
+        }
         resolved["turns"][0][1]["tool_calls"][0]["function"]["arguments"] =
             R"({"operation":"controls","query":"Scroll"})";
         resolved["turns"][0][2]["content"] =

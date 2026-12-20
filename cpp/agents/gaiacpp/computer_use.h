@@ -90,6 +90,9 @@ std::string comparedListingAnswer(const std::string& request, const json& result
 int requestedStayNights(const std::string& request);
 
 bool asksForCheapestTab(const std::string& request);
+bool completeFlightLookup(const std::string& request, const json& result);
+/// End a failed managed tab lookup before the model can replay the action.
+std::string failedFlightTabAnswer(const json& action, const json& observation);
 
 /// Two explicitly named alternatives, excluding ranges and open-ended stays.
 std::vector<int> comparedStayNights(const std::string& request);

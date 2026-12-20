@@ -4622,6 +4622,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
     bool answerReviewed = false;
     bool answerSentBack = false;
     bool strandedCallSentBack = false;
+    std::optional<size_t> summaryRetry;
     bool claimPushed = false;
     // One chance for the agent to send a final answer back (reviewFinalAnswer), and one
     // more push when the answer after it still claims work that isn't there.
@@ -4995,12 +4996,18 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         const auto llmStarted = std::chrono::steady_clock::now();
         const int retriesBefore = turnLlmRetries_;
         const int rateLimitedBefore = turnRateLimited_;
+        bool summaryOnly = false;
         try {
             const bool thinkFirst = !firstReplyDone && !thinkingCutOff && !shortNext &&
                                     knownThinking(cfg.modelId) == std::optional<bool>(false) &&
                                     knownThinkFirstReply(cfg.modelId);
             firstReplyDone = true;
             AgentConfig stepCfg = shortNext ? shortCfg : cfg;
+            summaryOnly = stepCfg.useNativeToolCalls() && stepCfg.toolChoice == "auto" &&
+                !messages.empty() && (messages.back().role == MessageRole::TOOL ||
+                                      summaryRetry == messages.size()) && readyToSummarize();
+            if (summaryOnly)
+                stepCfg.toolChoice = "none";
             if (const auto cap = stepReplyLimit(stepCfg); cap && *cap > 0)
                 stepCfg.maxTokens = std::min(stepCfg.maxTokens, *cap);
             if (thinkFirst) stepCfg.maxTokens = std::min(stepCfg.maxTokens, kFirstReplyThinkingTokens);
@@ -5131,6 +5138,25 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // Debug: show response
         if (cfg.showPrompts) {
             console_->printResponse(response, "LLM Response");
+        }
+
+        // Some local servers return a textual tool tag even with tool_choice
+        // none. Never let the text parser execute it as another desktop action.
+        if (summaryOnly && (!llmResult.toolCalls.empty() ||
+            parseLlmResponse(response, [this](const std::string& name) { return tools_.hasTool(name); }).toolName)) {
+            if (summaryRetry) {
+                finalAnswer = "The model kept requesting another action instead of summarizing the result.";
+                failed = true;
+                break;
+            }
+            Message note;
+            note.role = MessageRole::USER;
+            note.content = "The observation is complete. Answer from it now in plain language. "
+                           "Report any unresolved details. Do not call tools.";
+            messages.push_back(note);
+            summaryRetry = messages.size();
+            if (stepLogger_) stepLogger_({{"kind", "review"}, {"step", stepsTaken}, {"note", note.content}});
+            continue;
         }
 
         // A reply cut at the length limit loses its last call; the earlier ones are whole.

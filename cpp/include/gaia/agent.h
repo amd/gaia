@@ -674,6 +674,9 @@ protected:
     /// Optional ceiling for one tool-loop reply. Re-evaluated when the available
     /// tools change. Does not change context size or the next turn's settings.
     virtual std::optional<int> stepReplyLimit(const AgentConfig&) const { return std::nullopt; }
+    /// Ask for a natural-language answer from a complete observation. Keep the
+    /// tool schemas for providers that require them with tool-call history.
+    virtual bool readyToSummarize() const { return false; }
 
     /// Count `seconds` the running tool spent waiting on a person to answer a prompt.
     void addApprovalWait(double seconds) { toolApprovalWait_ += seconds; }

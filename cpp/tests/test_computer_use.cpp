@@ -1077,6 +1077,61 @@ TEST(ComputerUseAgentTest, CancelLookupKeepsTheButtonWithoutRepeatingTheGrid) {
     EXPECT_EQ(page.at("results"), rows);
 }
 
+TEST(ComputerUseAgentTest, FinishOnlyACompleteListedPriceAndLabelLookup) {
+    const std::string ask = "Find the lowest listed fare. What does the Cheapest tab say?";
+    json result = {{"app", "app:managedchrome"}, {"confirmed", true},
+                   {"flight_search", {{"dates_iso", {"2027-01-23", "2027-01-28"}},
+                                      {"results_status", "loaded"}, {"lowest_listed_round_trip_usd", 111},
+                                      {"cheapest_tab_from_usd", 103}}}};
+    EXPECT_TRUE(completeFlightLookup(ask, result));
+    EXPECT_FALSE(completeFlightLookup(ask + " Include airlines.", result));
+    EXPECT_FALSE(completeFlightLookup(ask + " Compare calendar prices.", result));
+    EXPECT_FALSE(completeFlightLookup("What is the lowest listed fare?", result));
+    for (const auto* field : {"dates_iso", "results_status", "lowest_listed_round_trip_usd", "cheapest_tab_from_usd"}) {
+        auto missing = result;
+        missing["flight_search"].erase(field);
+        EXPECT_FALSE(completeFlightLookup(ask, missing));
+    }
+    auto& search = result["flight_search"];
+    search.erase("cheapest_tab_from_usd");
+    search["cheapest_matches_listing"] = true;
+    EXPECT_TRUE(completeFlightLookup(ask, result));
+    search["cheapest_pending"] = true;
+    EXPECT_FALSE(completeFlightLookup(ask, result));
+    search.erase("cheapest_matches_listing");
+    EXPECT_TRUE(completeFlightLookup(ask, result));
+    search["dates_iso"] = {nullptr, nullptr};
+    EXPECT_FALSE(completeFlightLookup(ask, result));
+    search["dates_iso"] = {"2027-01-23", "2027-01-28"};
+    result["reused"] = true;
+    EXPECT_FALSE(completeFlightLookup(ask, result));
+}
+
+TEST(ComputerUseAgentTest, FailedCheapestSelectionStopsOnlyOnManagedSearchError) {
+    json action = {{"operation", "select"}, {"app", "app:managedchrome"},
+                   {"control", "Cheapest from 103 US dollars Learn more about ranking [123456abcdef]"}};
+    json page = {{"app", "app:managedchrome"}, {"flight_search", {{"results_status", "error"}}}};
+    const auto answer = failedFlightTabAnswer(action, page);
+    EXPECT_NE(answer.find("couldn't verify"), std::string::npos);
+    EXPECT_EQ(answer.find("103"), std::string::npos);
+    action["operation"] = "click";
+    EXPECT_EQ(failedFlightTabAnswer(action, page), answer);
+    for (const auto& status : {"loading", "loaded", "pending"}) {
+        auto other = page;
+        other["flight_search"]["results_status"] = status;
+        EXPECT_TRUE(failedFlightTabAnswer(action, other).empty());
+    }
+    EXPECT_TRUE(failedFlightTabAnswer(action, json{}).empty());
+    auto other = page;
+    other["app"] = "app:chrome";
+    EXPECT_TRUE(failedFlightTabAnswer(action, other).empty());
+    action["app"] = "app:chrome";
+    EXPECT_TRUE(failedFlightTabAnswer(action, page).empty());
+    action["app"] = "app:managedchrome";
+    action["control"] = "Date grid [123456abcdef]";
+    EXPECT_TRUE(failedFlightTabAnswer(action, page).empty());
+}
+
 TEST(ComputerUseAgentTest, ManagedChromeFollowUpClickUsesOnlyTheDedicatedWindow) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

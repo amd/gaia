@@ -244,6 +244,48 @@ bool asksForCheapestTab(const std::string& request) {
     return request.size() <= 1024 && std::regex_search(detail::lowerAscii(request), tab);
 }
 
+bool completeFlightLookup(const std::string& request, const json& result) {
+    if (!asksForCheapestTab(request) || !result.contains("app") ||
+        result.at("app") != "app:managedchrome" || !result.contains("confirmed") ||
+        result.at("confirmed") != true || result.contains("reused") || result.contains("error") ||
+        !result.contains("flight_search")) return false;
+    // Only a simple listed-price and tab lookup is complete. Leave itinerary
+    // details, filters, comparisons and other work available to the model.
+    const auto text = detail::lowerAscii(request);
+    static const std::regex more(R"(\b(airlines?|carriers?|times?|nonstop|direct|stops?|bags?|baggage|layovers?|duration|earliest|latest|compare|also|then|if|grid|calendar|flexible|details?|links?|save|send|share|screenshot|schedule)\b)");
+    if (text.find("listed") == std::string::npos || std::regex_search(text, more)) return false;
+    const auto& s = result.at("flight_search");
+    if (!s.contains("results_status") || s.at("results_status") != "loaded" ||
+        !s.contains("dates_iso") || !s.at("dates_iso").is_array() || s.at("dates_iso").size() != 2) return false;
+    const auto& dates = s.at("dates_iso");
+    if (!dates[0].is_string() || !dates[1].is_string() || dates[0] >= dates[1]) return false;
+    auto price = [&](const char* key) {
+        return s.contains(key) && s.at(key).is_number_integer() && s.at(key) > 0 && s.at(key) <= 999999;
+    };
+    if (!price("lowest_listed_round_trip_usd")) return false;
+    // On open the worker already sampled a loading tab several times.
+    // The model can report that state without polling the same pending label.
+    if (s.contains("cheapest_pending") && s.at("cheapest_pending") == true)
+        return !s.contains("cheapest_tab_from_usd") && !s.contains("cheapest_matches_listing");
+    return price("cheapest_tab_from_usd") ||
+           (s.contains("cheapest_matches_listing") && s.at("cheapest_matches_listing") == true);
+}
+
+std::string failedFlightTabAnswer(const json& action, const json& observation) {
+    if (!action.is_object() || !observation.is_object() ||
+        !action.contains("app") || action.at("app") != "app:managedchrome" ||
+        !action.contains("operation") ||
+        (action.at("operation") != "select" && action.at("operation") != "click") ||
+        !action.contains("control") || !action.at("control").is_string() ||
+        action.at("control").get_ref<const std::string&>().rfind("Cheapest from ", 0) != 0 ||
+        !observation.contains("app") || observation.at("app") != "app:managedchrome" ||
+        !observation.contains("flight_search")) return {};
+    const auto& search = observation.at("flight_search");
+    if (!search.contains("results_status") || search.at("results_status") != "error") return {};
+    return "Google Flights showed a search error when I tried to check the Cheapest tab. "
+           "I couldn't verify a cheaper listing. I can refresh the search once and check again.";
+}
+
 std::string comparedListingAnswer(const std::string& request, const json& result) {
     if (!result.is_object() || result.contains("error") || result.contains("observation_error") ||
         request.size() > 512 || asksForCheapestTab(request)) return {};

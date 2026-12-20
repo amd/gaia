@@ -607,6 +607,16 @@ bool previousManagedWindow(const std::vector<Message>& messages) {
         const auto& call = it->toolCalls.back();
         if (call.name != "pc_app") return false;
         const auto args = json::parse(call.arguments, nullptr, false);
+        // A single-call fare lookup ends with open, without a later controls
+        // read. Bind follow-ups to the confirmed window in its paired result.
+        if (args.contains("operation") && args.at("operation") == "open") {
+            if (!result || call.id.empty() || result->toolCallId != call.id ||
+                !args.contains("query") || !args.at("query").is_string() ||
+                detail::lowerAscii(args.at("query").get<std::string>()) != "google flights") return false;
+            const auto page = json::parse(result->content, nullptr, false);
+            return page.contains("app") && page.at("app") == "app:managedchrome" &&
+                   page.contains("confirmed") && page.at("confirmed") == true && !page.contains("error");
+        }
         if (args.contains("app")) return args.at("app") == "app:managedchrome";
         // Native history keeps the original model arguments, even if the
         // validator resolved a read against the session's managed window.
@@ -2842,13 +2852,16 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
     if (std::regex_search(text, otherSurface) &&
         (std::regex_search(text, flights) || std::regex_search(text, managed))) return false;
     const auto startsFlightSearch = [&](const std::string& input) {
+        // A fare question can name the route without an imperative verb.
+        static const std::regex question(R"(\b(what(?:'s| is| are)|how much|which|any)\b)");
         if (input.size() > 512 || !std::regex_search(input, flights) ||
-            !std::regex_search(input, flightAction) || mixedFlightTask(input) ||
-            std::regex_search(input, otherSurface)) return false;
-        if (std::regex_search(input, chrome)) return true;
+            mixedFlightTask(input) || std::regex_search(input, otherSurface)) return false;
+        const bool action = std::regex_search(input, flightAction);
+        if (action && std::regex_search(input, chrome)) return true;
+        if (!action && !std::regex_search(input, question)) return false;
         // A traveler can name the site and a route without knowing the app
         // name. Require fare intent so general questions stay conversational.
-        static const std::regex route(R"(\b(?!how |want |like |need |way |trying |flights? |trip )[a-z]{2,} +to +[a-z]{2,}\b)");
+        static const std::regex route(R"(\b(?:(?!how |want |like |need |way |trying |flights? |trip |going |flying )[a-z]{2,} +to +[a-z]{2,}|to +[a-z]{2,}(?: +[a-z]{2,})? +from +[a-z]{2,})\b)");
         static const std::regex fares(R"(\b(cheap|cheapest|prices?|fares?|flexible|round[ -]trip)\b)");
         static const std::regex guidance(R"(\b(how (do|can|would|to)|explain|tutorial|instructions|teach|guide|without opening|don't open|do not open)\b)");
         return webEnabled && !std::regex_search(input, guidance) && std::regex_search(input, fares) &&
@@ -2902,6 +2915,14 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 
 }  // namespace
 
+bool GaiaAgent::readyToSummarize() const {
+    if (!desktopLookup_ || options_.scheduledDesktop || turnToolCalls().size() != 1) return false;
+    const auto& call = turnToolCalls().back();
+    return call.succeeded && call.name == "pc_app" && call.args.is_object() &&
+           call.args.value("operation", "") == "open" && observeDesktopControls(turnRequest()) &&
+           completeFlightLookup(turnRequest(), json::parse(call.output, nullptr, false));
+}
+
 std::string GaiaAgent::completedToolAnswer() const {
     if (!desktopLookup_ || turnToolCalls().empty() ||
         options_.scheduledDesktop) return {};
@@ -2909,6 +2930,16 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
     if (last.args.value("operation", "") == "controls") {
         const auto result = json::parse(last.output, nullptr, false);
+        // A failed tab selection can also mean its control disappeared while
+        // Chrome navigated. Trust the subsequent live read in either case.
+        if (turnToolCalls().size() >= 2 && asksForCheapestTab(turnRequest()) &&
+            !requestedFlightRefresh(turnRequest())) {
+            const auto& previous = turnToolCalls()[turnToolCalls().size() - 2];
+            if (previous.name == "pc_app") {
+                const auto answer = failedFlightTabAnswer(previous.args, result);
+                if (!answer.empty()) return answer;
+            }
+        }
         if (result.contains("calendar")) {
             const auto answer = comparedListingAnswer(turnRequest(), result);
             if (!answer.empty()) return answer;
