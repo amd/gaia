@@ -183,6 +183,21 @@ describe('SetupSettings', () => {
         expect(screen.queryByText(/Installed:/)).toBeNull();
     });
 
+    it('keeps the sizes left to right in Arabic', async () => {
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', models: [{ id: QWEN, downloaded: true, size_gb: 23.3 }],
+        } as never);
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            render(<SetupSettings />);
+            // Each size is its own left-to-right isolate, so it never reads "GB 23.3".
+            expect(await screen.findByText(/تم تنزيلها.*\u206623\.3 GB\u2069/)).toBeTruthy();
+            expect(screen.getByText(/EmbeddingGemma 300M.*\u2066300 MB\u2069/)).toBeTruthy();
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
     it('leaves a downloaded model the Models panel shows as unable to run out of its count', async () => {
         mockedApi.getSetupPlan.mockResolvedValue({
             ...plan,

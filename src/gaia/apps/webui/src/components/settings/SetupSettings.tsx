@@ -100,8 +100,8 @@ export function SetupSettings() {
         {
             title: t('setup.models.step'),
             rows: [
-                { label: t('settings.setup.models'), value: onThisPc ? t('settings.setup.modelsValue', { n: String(onThisPc.length), size: formatSize(onThisPcGb) }) : null, section: 'model', target: '[data-settings-target="models-on-pc"]', provider: 'local' },
-                { label: t('settings.setup.otherModels'), value: t('settings.setup.otherModelsValue', { names: others.map((e) => e.name).join(', '), size: formatSize(othersGb) }), shown: others.length > 0 },
+                { label: t('settings.setup.models'), value: onThisPc ? t('settings.setup.modelsValue', { n: String(onThisPc.length), size: ltrIn(t.locale, formatSize(onThisPcGb)) }) : null, section: 'model', target: '[data-settings-target="models-on-pc"]', provider: 'local' },
+                { label: t('settings.setup.otherModels'), value: t('settings.setup.otherModelsValue', { names: others.map((e) => e.name).join(', '), size: ltrIn(t.locale, formatSize(othersGb)) }), shown: others.length > 0 },
                 { label: t('settings.setup.context'), value: null, section: 'agent', target: '#ctx-size', shown: !!active?.model && !active.remote && active.downloaded !== false },
             ],
         },

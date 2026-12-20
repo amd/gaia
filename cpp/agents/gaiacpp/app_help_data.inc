@@ -405,7 +405,7 @@ constexpr SectionEntry kSections[] = {
          "|---|---|\n"
          "| Chat | One model, from the ones that fit this PC. **Recommended** is what GAIA evaluated as the default for this PC, and **Verified** passed GAIA's evaluations. **Untested** models run at your own risk and wait behind **Show untested models**, which opens on its own when your chat model is one. **Experimental** marks a model GAIA offers but setup never picks, because it may crash mid-chat: Qwen4 35B A3B on Loom, on a PC where Lemonade runs Loom. Pick it and its warning says to switch to Qwen4 35B A3B if chat stops. A model too big for this PC isn't listed, unless it is already your chat model |\n"
          "| Reading images | Nothing, when the chat model reads images itself. Otherwise Gemma 4 E4B is preselected, and you can pick another or skip it. With **Experimental backends** on, a downloaded model Lemonade labels `vision` is listed too, marked **Untested**. On the NPU, Gemma 4 E4B NPU reads images itself and nothing else downloads. An NPU model that doesn't read images turns it off: setup says so and downloads nothing for it, and a chat with an image says the image won't be read. With **Experimental backends** on, you can still pick such an NPU model under **Reading images** in Settings if Lemonade labels it `vision` |\n"
-         "| Documents and memory | The embedding model. Full-featured searches with it; Fast and light searches by words, and the Ready screen says so |\n"
+         "| Documents and memory | The embedding model. Full-featured and the document library search with it; Fast and light chats search by words, and the Ready screen says so |\n"
          "| Optional extras | Speech to text, text to speech and creating images, off by default. Creating images isn't available with Gemma 4 E4B |",
      "",
      ""},
@@ -517,9 +517,10 @@ constexpr SectionEntry kSections[] = {
          "**Settings \342\206\222 Setup** lists everything setup chose, each with a link to where\n"
          "you change it, and **Run setup again** goes through it once more. Your\n"
          "models, keys and chats stay. Its **Models on this PC** count is the\n"
-         "**Downloaded** group of the model list it opens; **Other downloads** names the\n"
-         "search, speech and image models, and any chat model this PC can't run, so the\n"
-         "disk space adds up.\n"
+         "**Downloaded** group of the model list it opens. **Other downloads** names the\n"
+         "rest of setup's own models that are on this PC (search, speech and image models,\n"
+         "and any chat model this PC can't run); models setup doesn't know about aren't\n"
+         "listed there.\n"
          "\n"
          "Every choice can be changed later in **Settings \342\206\222 Model provider**: the default chat\n"
          "model and the models on this PC under **Manage downloads and disk space**\n"
@@ -3400,7 +3401,7 @@ constexpr SectionEntry kSections[] = {
          "you change it, and **Run setup again** goes through it once more. Your\n"
          "models, keys and chats stay. **Models on this PC** counts the same chat models\n"
          "as the **Downloaded** group in **Model provider**, and **Other downloads** names\n"
-         "everything else setup put on the PC. See Setup in detail.",
+         "the rest of setup's own models that are on this PC. See Setup in detail.",
      "settings.setup",
      "settings.setup"},
     {"agent_ui",

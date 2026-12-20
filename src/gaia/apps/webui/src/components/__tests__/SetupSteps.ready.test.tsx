@@ -20,8 +20,11 @@ describe('ReadySummary documents row', () => {
     });
 
     // #10946: Ready promised the search model while Settings said Fast and light searches by words.
-    it('says Fast and light searches by words, as Settings does, without claiming it uses the search model', () => {
+    it('says Fast and light chats search by words, as Settings does, and what the model serves', () => {
         render(<ReadySummary plan={ready} chatModel={QWEN.id} gpu={null} agent="gaiacpp" />);
-        expect(documentsRow()).toHaveTextContent('Word search on Fast and light. embeddinggemma-300m is downloaded for Full-featured.');
+        expect(documentsRow()).toHaveTextContent(
+            'embeddinggemma-300m · Fast and light chats search by words; this model serves Full-featured and the document library.',
+        );
+        expect(screen.getByText('embeddinggemma-300m').tagName).toBe('BDI');
     });
 });

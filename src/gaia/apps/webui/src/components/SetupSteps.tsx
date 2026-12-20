@@ -168,8 +168,7 @@ export function ReadySummary({ plan, chatModel, gpu, agent }: ReadyProps) {
             {docs && (
                 <div>
                     <dt>{t('setup.ready.documents')}</dt>
-                    {/* Fast and light searches by words; the embedder serves Full-featured. */}
-                    <dd>{agent === 'gaiacpp' ? t('setup.ready.documentsWords', { name: docs.name }) : <bdi>{docs.name}</bdi>}</dd>
+                    <dd><bdi>{docs.name}</bdi>{agent === 'gaiacpp' && <>{' · '}{t('setup.ready.documentsWordsNote')}</>}</dd>
                 </div>
             )}
             {skipped.length > 0 && (
