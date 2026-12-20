@@ -5055,7 +5055,12 @@ Do NOT wrap conversational replies in JSON.
         if hasattr(self, "_response_format_template") and not (
             self._uses_native_tool_calls()
         ):
-            parts.append(self._response_format_template)
+            from gaia.agents.tools.plan_tools import PLAN_TOOL, with_stages_first
+
+            response_format = self._response_format_template
+            if PLAN_TOOL in self._tools_registry:
+                response_format = with_stages_first(response_format)
+            parts.append(response_format)
 
         # Out of the system prompt entirely: see ``session_context``.
         self._session_context_cache = "\n\n".join(p for p in volatile_mixins if p)
@@ -7842,7 +7847,7 @@ Do NOT wrap conversational replies in JSON.
         reasoning paragraph that is only released once it is finished. Each of
         those is reported as it actually starts, never on a timer.
         """
-        reading = "Reading the tool results" if after_tools else "Reading your request"
+        reading = "Going over what it found" if after_tools else "Reading your request"
         phase = "reading"
         if self._tool_list_notice():
             phase, reading = "loading_tools", "Loading more tools"
@@ -9669,6 +9674,13 @@ Do NOT wrap conversational replies in JSON.
             ),
         }
 
+    def _call_identity(self, tool_name: str, tool_args: Any) -> Any:
+        """*tool_args* less what only labels the call, per the tool's ``dedup_key``."""
+        dedup_key = (self._tools_registry.get(tool_name) or {}).get("dedup_key")
+        if not dedup_key or not isinstance(tool_args, dict):
+            return tool_args
+        return {name: value for name, value in tool_args.items() if name in dedup_key}
+
     def _note_declined_call(self, tool_name: str, tool_args: Any) -> None:
         """Keep this exact call off the approval card for the rest of the chat.
 
@@ -9678,7 +9690,9 @@ Do NOT wrap conversational replies in JSON.
         """
         if getattr(self, "_declined_calls", None) is None:
             self._declined_calls = DeclinedCalls()
-        self._declined_calls.record(tool_name, tool_args)
+        self._declined_calls.record(
+            tool_name, Agent._call_identity(self, tool_name, tool_args)
+        )
         recent = self._declined_calls.most_recent()
         if recent is not None:
             recent_tool, recent_args, rendered = recent
@@ -9778,7 +9792,13 @@ Do NOT wrap conversational replies in JSON.
     ) -> Optional[Dict[str, Any]]:
         """The refusal for a call the user already declined in this chat, or None."""
         declined = getattr(self, "_declined_calls", None)
-        shown = declined.declined(tool_name, tool_args) if declined else None
+        shown = (
+            declined.declined(
+                tool_name, Agent._call_identity(self, tool_name, tool_args)
+            )
+            if declined
+            else None
+        )
         if shown is None:
             return None
         logger.info("Refused %s (%s): the user declined it earlier", tool_name, shown)
@@ -14684,8 +14704,23 @@ Do NOT wrap conversational replies in JSON.
         if not names_a_skill(typed):
             return user_input
         # Rescanned: the user may have added the skill since this chat began.
-        command = parse_skill_command(typed, self.skill_manager.discover(force=True))
+        installed = self.skill_manager.discover(force=True)
+        command = parse_skill_command(typed, installed)
         if command is None:
+            builtin = parse_skill_command(typed, ("gaia-browser",))
+            if builtin is not None:
+                if "browser-pane" in installed and _tool_permitted(self, "load_skill"):
+                    activate("browser-pane", how="user")
+                body = builtin.request.strip() or "Open the GAIA browser pane."
+                return (
+                    memory
+                    + builtin.lead
+                    + "[GAIA Browser command: use GAIA's built-in side browser pane tools "
+                    "(browser_open — omit url to show the pane, or pass a URL — plus "
+                    "browser_snapshot, browser_click, browser_type, browser_find, "
+                    "browser_back). Never use shell commands to launch a browser.]\n\n"
+                    + body
+                )
             return user_input
         # A withheld load_skill covers the typed command too, not just the model.
         if command.name not in self.loaded_skills and not _tool_permitted(
@@ -16031,7 +16066,10 @@ Do NOT wrap conversational replies in JSON.
                 _retried_after_trim_stream = False
                 _model_step_retries = 0
                 full_response = ""
-                self._announce_model_call(after_tools=bool(tool_call_history))
+                # Steps run from a plan never enter the loop window, so ask the turn's record.
+                self._announce_model_call(
+                    after_tools=bool(tool_call_history or self._turn_tool_executions)
+                )
                 while True:
                     try:
                         self._before_model_call(messages)

@@ -41,16 +41,16 @@ std::string answer(const std::string& text) {
         .dump();
 }
 
-std::string editResponse(const std::string& path, const std::string& oldText, const std::string& newText) {
-    const json args = {{"path", path}, {"old_string", oldText}, {"new_string", newText}};
-    const json fn = {{"name", "file_edit"}, {"arguments", args.dump()}};
-    const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
+std::string toolCallResponse(const std::string& name, const json& args, const std::string& id = "c1") {
+    const json fn = {{"name", name}, {"arguments", args.dump()}};
+    const json call = {{"id", id}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     return json{{"choices", json::array({{{"message", msg}}})}}.dump();
 }
 
-std::string toolCallResponse(const std::string& name, const json& args) {
-    const json fn = {{"name", name}, {"arguments", args.dump()}};
+std::string editResponse(const std::string& path, const std::string& oldText, const std::string& newText) {
+    const json args = {{"path", path}, {"old_string", oldText}, {"new_string", newText}};
+    const json fn = {{"name", "file_edit"}, {"arguments", args.dump()}};
     const json call = {{"id", "c1"}, {"type", "function"}, {"function", fn}};
     const json msg = {{"role", "assistant"}, {"content", nullptr}, {"tool_calls", json::array({call})}};
     return json{{"choices", json::array({{{"message", msg}}})}}.dump();
@@ -2197,6 +2197,43 @@ TEST(GaiaAgentTest, AReminderClaimNeedsAnAutomationThisTurn) {
     EXPECT_NE(r["result"].get<std::string>().find("nothing will remind you"), std::string::npos) << r["result"];
 }
 
+TEST(GaiaAgentTest, ALibraryListingClaimNeedsADocumentSomeToolFound) {
+    const std::string gap = "the answer says the document library holds documents, but the document listing this "
+                            "turn came back empty and nothing else found any, so those documents were not seen";
+    const GaiaAgent::CallSeen empty = {"list_indexed_documents", json::object(),
+                                       R"({"documents":[],"retrieval":"hybrid","status":"success"})", true};
+    const GaiaAgent::CallSeen listed = {
+        "list_indexed_documents", json::object(),
+        R"({"documents":[{"chunks":4,"file":"C:/docs/report.pdf"}],"retrieval":"hybrid","status":"success"})", true};
+    const GaiaAgent::CallSeen hit = {"query_documents", {{"query", "books"}},
+                                     R"({"results":[{"file":"report.pdf","text":"x"}],"status":"success"})", true};
+    const GaiaAgent::CallSeen miss = {"query_documents", {{"query", "books"}}, R"({"results":[],"status":"success"})",
+                                      true};
+    const GaiaAgent::CallSeen indexed = {"index_document", {{"path", "C:/docs/report.pdf"}},
+                                         R"({"chunks":4,"indexed":[{"file":"report.pdf"}],"status":"success"})", true};
+    for (const char* claim : {"Your document library is not empty. There are 2 documents in it:\n- A\n- B",
+                              "Your library isn't empty.", "Your library contains 3 documents.",
+                              "I checked the index. It has two books: A and B.",
+                              "Your document library holds the following documents: A and B.",
+                              "The index contains the following:\n- A"}) {
+        EXPECT_EQ(GaiaAgent::unbackedDocumentListing(claim, {empty}).value_or(""), gap) << claim;
+        EXPECT_EQ(GaiaAgent::unbackedDocumentListing(claim, {empty, miss}).value_or(""), gap) << claim;
+        // A listing, query or index call that found a document backs it, and no listing at all checks nothing.
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {listed})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {empty, hit})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {empty, indexed})) << claim;
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(claim, {})) << claim;
+    }
+    for (const char* honest :
+         {"No documents are attached to this chat. I can't see your Document library from here; you can attach one "
+          "from Documents in the sidebar.",
+          "Nothing is indexed in this chat, so I can't tell what your library holds.",
+          "There are no documents in the index for this chat.", "Your library may hold documents I can't see.",
+          "I can't see your library. You have 2 files in Downloads."}) {
+        EXPECT_FALSE(GaiaAgent::unbackedDocumentListing(honest, {empty})) << honest;
+    }
+}
+
 TEST(GaiaAgentTest, AChangeClaimNeedsAnEditThisTurn) {
     const std::string none = "the answer says a file was changed, but no file was edited or written this turn";
     const std::string request = "The unit tests fail. Run them, find the bug, fix it, and run them again.";
@@ -2839,11 +2876,93 @@ TEST(GaiaAgentTest, ACompactModelGetsFewerToolsAndNoProseToolList) {
     agent.processQuery("hello again");
     const json fullBody = json::parse(mock.receivedBodies().back());
     EXPECT_TRUE(has(toolNamesIn(fullBody), "git_status")) << "the tier follows the config each turn";
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "generate_image"));
-    EXPECT_TRUE(has(toolNamesIn(fullBody), "list_sd_models"));
-    EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("AVAILABLE TOOLS"), std::string::npos);
+    // A held-back tool the tier switches on stays held back: listing it here
+    // would change the sent list (and the prompt cache behind it) mid-run.
+    EXPECT_FALSE(has(toolNamesIn(fullBody), "generate_image"));
+    EXPECT_FALSE(has(toolNamesIn(fullBody), "list_sd_models"));
+    EXPECT_FALSE(agent.toolRegistry().isListed("generate_image"));
+    EXPECT_TRUE(agent.toolRegistry().isEnabled("generate_image"));
+    // The full tier keeps its names-only prose list, and it names listed tools only.
+    const std::string fullPrompt = fullBody["messages"][0]["content"].get<std::string>();
+    const size_t fullToolsPos = fullPrompt.find("==== AVAILABLE TOOLS ====");
+    ASSERT_NE(fullToolsPos, std::string::npos);
+    EXPECT_NE(fullPrompt.find("- git_status(", fullToolsPos), std::string::npos);
+    EXPECT_EQ(fullPrompt.find("- generate_image(", fullToolsPos), std::string::npos);
     EXPECT_NE(fullBody["messages"][0]["content"].get<std::string>().find("with env_inspect"), std::string::npos);
-    EXPECT_GT(fullBody.dump().size(), compactBody.dump().size() + 4000);
+    EXPECT_GT(fullBody.dump().size(), compactBody.dump().size());
+}
+
+TEST(GaiaAgentTest, APrivateReadThroughCallToolStillTripsTheEgressGate) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent::Options o = optionsFor(w);
+    o.webTools = true;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, o);
+    // A private-source tool (search_email is labelled "your mail" in
+    // egress::privateSource) held back from the sent list, so the model can
+    // only reach it through call_tool.
+    ToolInfo stub;
+    stub.name = "search_email";
+    stub.description = "Search the user's mail (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.parameters = {{"query", ToolParamType::STRING, true, "Words to search for."}};
+    stub.callback = [](const json&) {
+        return json{{"status", "success"},
+                    {"result", "Zebraquokka lantern festival committee minutes: the budget rose by four "
+                               "hundred thousand dollars for the harbour display."}};
+    };
+    agent.toolRegistry().registerTool(stub);
+    ASSERT_TRUE(agent.toolRegistry().setListed("search_email", false));
+
+    std::string riskNote;
+    agent.setToolConfirmCallback([&riskNote](const std::string&, const json& args) {
+        if (args.is_object() && args.contains("_risk_note")) riskNote = args["_risk_note"].get<std::string>();
+        return ToolConfirmResult::DENY;
+    });
+
+    mock.pushResponse(toolCallResponse(
+        "call_tool", {{"name", "search_email"}, {"arguments", {{"query", "festival"}}}}));
+    mock.pushResponse(toolCallResponse(
+        "web_search",
+        {{"query", "Zebraquokka lantern festival committee minutes budget harbour display"}}, "c2"));
+    mock.pushResponses(answer("Understood."), 3);
+    agent.processQuery("What did my mail say about the festival budget?");
+    EXPECT_NE(riskNote.find("This sends text that this request read from your mail"), std::string::npos)
+        << "the private read through call_tool was not noted, so the gate stayed quiet: " << riskNote;
+}
+
+TEST(GaiaAgentTest, CallToolHandsTheInnerToolToTheHostRunner) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    AgentConfig c = cfgFor(mock);
+    c.nativeToolCalls = NativeToolCalls::Always;
+    GaiaAgent agent(c, optionsFor(w));
+    ToolInfo stub;
+    stub.name = "folder_probe";
+    stub.description = "Probe the working folder (test stub).";
+    stub.policy = ToolPolicy::ALLOW;
+    stub.usesWorkingFolder = true;
+    stub.callback = [](const json&) { return json{{"status", "success"}, {"result", "probed"}}; };
+    agent.toolRegistry().registerTool(stub);
+    ASSERT_TRUE(agent.toolRegistry().setListed("folder_probe", false));
+
+    std::string runnerTool;
+    bool runnerFolder = false;
+    agent.setToolRunner([&](const ToolInfo* tool, const std::function<json()>& run) {
+        runnerTool = tool ? tool->name : "";
+        runnerFolder = tool && tool->usesWorkingFolder;
+        return run();
+    });
+
+    mock.pushResponse(toolCallResponse("call_tool",
+                                       {{"name", "folder_probe"}, {"arguments", json::object()}}));
+    mock.pushResponses(answer("Done."), 3);
+    agent.processQuery("Probe the folder.");
+    EXPECT_EQ(runnerTool, "folder_probe")
+        << "the host runner must see the inner tool, or it skips the working-folder lock";
+    EXPECT_TRUE(runnerFolder);
 }
 
 TEST(GaiaAgentTest, FeatureTierIsValidatedAndRoundTrips) {
@@ -7433,6 +7552,31 @@ TEST(GaiaAgentTest, LocalOnlyLeavesWebSearchOn) {
     EXPECT_EQ(off["status"], "error") << off.dump();
     EXPECT_NE(off.value("error", "").find("internet is off"), std::string::npos) << off.dump();
     EXPECT_EQ(hits.load(), 1) << "no request with the internet off";
+}
+
+// A command's description titles its step for the user; it never changes what runs.
+TEST(GaiaAgentTest, ACommandsDescriptionIsOptionalAndOnlyATitle) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+
+    const ToolInfo* bash = agent.toolRegistry().findTool("bash_execute");
+    ASSERT_NE(bash, nullptr);
+    const auto param = std::find_if(bash->parameters.begin(), bash->parameters.end(),
+                                    [](const ToolParameter& p) { return p.name == "description"; });
+    ASSERT_NE(param, bash->parameters.end());
+    EXPECT_FALSE(param->required);
+    EXPECT_EQ(bash->displayOnlyArgs, std::vector<std::string>{"description"});
+    EXPECT_NE(agent.toolRegistry().formatForPrompt().find("description?: string"), std::string::npos);
+
+    const json plain = agent.toolRegistry().executeTool("bash_execute", json{{"command", "echo hi"}});
+    const json titled = agent.toolRegistry().executeTool(
+        "bash_execute", json{{"command", "echo hi"}, {"description", "Saying hi"}});
+    EXPECT_EQ(plain.value("stdout", "?"), titled.value("stdout", "!")) << titled.dump();
+    EXPECT_EQ(titled.value("exit_code", -1), 0) << titled.dump();
 }
 
 // ---- GAIA_AUTO_APPROVE_TOOLS, as the Python agent applies it (src/gaia/agents/base/console.py) ----

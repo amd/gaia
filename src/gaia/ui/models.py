@@ -807,6 +807,8 @@ class AgentStepResponse(BaseModel):
     autoDeclined: Optional[bool] = None
     # A memory save was refused (private chat, memory off); nothing was stored, and it did not fail.
     skipped: Optional[bool] = None
+    # It ran without asking: "full_access" or "accept_edits" was on.
+    autoApproved: Optional[Literal["full_access", "accept_edits"]] = None
     # A structured warning's locale key and params (#7116), so a reopened chat
     # renders the saved warning in the reader's language, not its English label.
     key: Optional[str] = None
@@ -815,7 +817,11 @@ class AgentStepResponse(BaseModel):
     planSteps: Optional[List[str]] = None
     planNarrations: Optional[List[str]] = None
     currentStep: Optional[int] = None
+    # An update_plan list: each stage's "pending", "in_progress" or "completed".
+    stageStatuses: Optional[List[Literal["pending", "in_progress", "completed"]]] = None
     narration: Optional[str] = None
+    # The narration is the model's own words for the step, shown untranslated.
+    modelTitle: Optional[bool] = None
     timestamp: int = 0
     commandOutput: Optional[CommandOutputResponse] = None
     fileList: Optional[FileListResponse] = None
@@ -1010,7 +1016,8 @@ class DocumentResponse(BaseModel):
     # "corrupted", "encrypted", "empty" (no extractable text), "empty_file"
     # (nothing to index), "unsupported_workbook" (.xls or password-protected)
     # or "workbook_too_large" (past the .xlsx size, row or cell caps).
-    # "model_server_down" / "model_server_busy": the file is fine; retry later.
+    # "model_server_down" / "model_server_busy" / "model_server_failed": the
+    # file is fine; retry later.
     error_kind: Optional[str] = None
 
 
@@ -1107,8 +1114,8 @@ class FolderFailure(BaseModel):
 
     file: str
     # ``corrupted``, ``encrypted``, ``empty``, ``empty_file``,
-    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down`` or
-    # ``model_server_busy``;
+    # ``unsupported_workbook``, ``workbook_too_large``, ``model_server_down``,
+    # ``model_server_busy`` or ``model_server_failed``;
     # None when the failure has no kind and only ``errors`` explains it.
     kind: Optional[str] = None
 

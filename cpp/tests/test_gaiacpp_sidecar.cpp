@@ -5011,6 +5011,56 @@ TEST_F(GaiacppSidecar, AppChatLookingForTheLibraryInGaiasDocumentsFolderIsToldIt
     EXPECT_EQ(notesAfterSystem(reqs[7]), 0u) << reqs[7].dump();
 }
 
+// rc15, Agent UI, nothing attached: list_indexed_documents came back empty and the model answered with two
+// invented books as the library's contents.
+TEST_F(GaiacppSidecar, AppChatWithAnEmptyDocumentListingCannotInventLibraryDocuments) {
+    const std::string invented =
+        "Your document library is not empty. There are 2 documents in it:\n- The Silent Harbor\n- Echoes of Ash";
+    const std::string honest =
+        "No documents are attached to this chat. I can't see your Document library from here; you can attach "
+        "one from Documents in the sidebar.";
+    mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+    mock().pushResponse(answerReply(invented));
+    mock().pushResponse(answerReply(honest));
+    mock().pushResponse(toolReply("list_indexed_documents", json::object()));
+    mock().pushResponse(answerReply(invented));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const std::string question = "Is my document library empty? Check it for me.";
+    const auto chat = [&](const std::string& id, const std::string& surface) {
+        return json{{"session_id", id},
+                    {"surface", surface},
+                    {"documents", json::array()},
+                    {"allowed_paths", json::array({work_.string()})}};
+    };
+    Turn app(port_, queryBody("run-empty-index-app", question, chat("chat-empty-index-app", "agent_ui")));
+    ASSERT_TRUE(app.waitDone()) << app.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(app.events(), "final")) << app.describe();
+    Turn cli(port_, queryBody("run-empty-index-cli", question, chat("chat-empty-index-cli", "cli")));
+    ASSERT_TRUE(cli.waitDone()) << cli.describe();
+    ASSERT_NO_FATAL_FAILURE(expectSingleTerminal(cli.events(), "final")) << cli.describe();
+
+    const auto reqs = modelRequests();
+    ASSERT_EQ(reqs.size(), 5u);
+    const auto said = [](const json& req, const std::string& text) {
+        for (size_t i = 1; i < req["messages"].size(); ++i) {
+            const auto& m = req["messages"][i];
+            if (m.contains("content") && m["content"].is_string() &&
+                m["content"].get<std::string>().find(text) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    };
+    EXPECT_TRUE(said(reqs[1], "No documents are attached to or indexed in this chat")) << reqs[1].dump();
+    EXPECT_TRUE(said(reqs[1], "says nothing about the user's Document library")) << reqs[1].dump();
+    EXPECT_TRUE(said(reqs[2], "list_indexed_documents found none in this chat")) << reqs[2].dump();
+    EXPECT_EQ(app.events().back().value("answer", ""), honest) << app.describe();
+
+    // A terminal chat has no Document library: its listing and answer go through as before.
+    EXPECT_FALSE(said(reqs[4], "Document library")) << reqs[4].dump();
+    EXPECT_EQ(cli.events().back().value("answer", ""), invented) << cli.describe();
+}
+
 TEST_F(GaiacppSidecar, BlankQueryAndInvalidMaxStepsAreRejectedWith422) {
     ASSERT_NO_FATAL_FAILURE(startSidecar());
     const std::vector<json> bad = {
@@ -5151,6 +5201,35 @@ TEST_F(GaiacppSidecar, InvalidWorkingDirectoryIsRejectedAndDoesNotPoisonSession)
         EXPECT_NE(t.events()[resIdx]["data"].dump().find("hello from the work folder"), std::string::npos)
             << t.events()[resIdx].dump();
     }
+}
+
+TEST_F(GaiacppSidecar, CallToolOnAFolderUsingToolTakesTheWorkingFolder) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    // A chat whose shell tool sleeps holds the process's working folder. A
+    // second chat reaching a folder-using tool (check_cli_setup is held back
+    // by default) through call_tool must wait for that folder, not run in
+    // whatever folder the first chat left the process in.
+#ifdef _WIN32
+    mock().pushResponse(toolReply("bash_execute", {{"command", "ping -n 11 127.0.0.1 > nul"}}));
+#else
+    mock().pushResponse(toolReply("bash_execute", {{"command", "sleep 10"}}));
+#endif
+    mock().pushResponse(answerReply("Blocker done."));
+    Turn blocker(port_, queryBody("r-folder-blocker", "hold the working folder",
+                                  {{"surface", "cli"}, {"full_access", true}}));
+    ASSERT_TRUE(waitUntil([&] { return indexOf(blocker.events(), "tool_call") >= 0; }, seconds(30)))
+        << blocker.describe();
+
+    mock().pushResponse(toolReply("call_tool", {{"name", "check_cli_setup"},
+                                                {"arguments", {{"binary", "gh"}}}}));
+    mock().pushResponse(answerReply("Checked."));
+    const auto t0 = std::chrono::steady_clock::now();
+    Turn victim(port_, queryBody("r-folder-victim", "check the gh setup",
+                                 {{"surface", "cli"}, {"full_access", true}}));
+    ASSERT_TRUE(victim.waitDone()) << victim.describe();
+    ASSERT_TRUE(blocker.waitDone()) << blocker.describe();
+    const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    EXPECT_GT(waited, 5.0) << "call_tool ran a folder-using tool without taking the working folder";
 }
 
 TEST_F(GaiacppSidecar, IndexDocumentsReportsErrorPartialAndOkWithPlainSummary) {
@@ -6378,12 +6457,38 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
     Turn t(port_, queryBody("run-tier-full", "hi", {{"session_id", "chat-tier-full"}}));
     ASSERT_TRUE(t.waitDone()) << t.describe();
     ASSERT_GE(mock().requestCount(), 1);
-    const std::string prompt =
-        json::parse(mock().receivedBodies().back())["messages"][0]["content"].get<std::string>();
+    const json body = json::parse(mock().receivedBodies().back());
+    const std::string prompt = body["messages"][0]["content"].get<std::string>();
+    // The full tier lists the extra tools in its schemas and, by name, in the prose list.
     const size_t toolsPos = prompt.find("==== AVAILABLE TOOLS ====");
     ASSERT_NE(toolsPos, std::string::npos);
     EXPECT_NE(prompt.find("env_inspect", toolsPos), std::string::npos);
     EXPECT_NE(prompt.find("index_codebase", toolsPos), std::string::npos);
+    std::set<std::string> offered;
+    for (const auto& tool : body.value("tools", json::array())) {
+        offered.insert(tool["function"].value("name", ""));
+    }
+    EXPECT_TRUE(offered.count("env_inspect")) << "full tier must offer env_inspect";
+    EXPECT_TRUE(offered.count("index_codebase")) << "full tier must offer index_codebase";
+}
+
+TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
+    mock().pushResponse(toolReply(
+        "browser_wait_for_login", {{"url", "https://example.com/login"}, {"reason", "Sign in to Example"}}));
+    mock().pushResponse(answerReply("Sign-in cancelled."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+
+    Turn t(port_, queryBody("run-login-summary", "sign in", {{"session_id", "chat-login-summary"}}));
+    auto card = t.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << t.describe();
+    EXPECT_EQ(card->value("action", ""), "browser_wait_for_login");
+    EXPECT_EQ(card->value("summary", ""), "Open https://example.com/login in GAIA Browser for sign-in");
+    EXPECT_EQ(card->value("risk", ""), "read");
+    EXPECT_EQ(card->value("always_scope", ""), "browser_site:site:https://example.com");
+
+    auto r = decideFor("run-login-summary", "deny", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(r && r->status == 200);
+    ASSERT_TRUE(t.waitDone()) << t.describe();
 }
 
 // ---- The settings file's role ----

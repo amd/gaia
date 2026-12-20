@@ -14,7 +14,7 @@ export const SKILL_USE_TOOLS = new Set(['load_skill', 'use_skill']);
 // Silent memory reads stay in the background unless they fail; memory writes always show.
 const BACKGROUND_TOOLS = new Set(['recall']);
 
-function isBackgroundStep(step: AgentStep): boolean {
+export function isBackgroundStep(step: AgentStep): boolean {
     return step.type === 'tool' && step.success !== false && BACKGROUND_TOOLS.has(step.tool ?? '');
 }
 
@@ -396,27 +396,50 @@ export type TimelineItem =
     | { kind: 'note'; row: ActivityRow }
     | { kind: 'steps'; id: number; rows: ActivityRow[] };
 
+function isBrowserTool(tool?: string): boolean {
+    if (typeof tool !== 'string') return false;
+    const bare = tool.slice(tool.lastIndexOf('/') + 1);
+    return bare.startsWith('browser_');
+}
+
+function isPreBrowserCommentary(rows: ActivityRow[], index: number): boolean {
+    for (let i = index + 1; i < rows.length; i++) {
+        const candidate = rows[i];
+        if (candidate.type === 'status' || candidate.type === 'thinking' || candidate.type === 'commentary') {
+            continue;
+        }
+        return candidate.type === 'tool' && isBrowserTool(candidate.tool);
+    }
+    return false;
+}
+
 /**
  * Split display rows at the agent's notes, so the turn reads note, steps, note, steps.
+ * Pre-tool browser commentary folds into the steps group rather than cluttering the chat thread.
  * A note the answer opens with is left out: text written beside a closing call leads the answer.
  */
 export function toTimeline(rows: ActivityRow[], answer = ''): TimelineItem[] {
     const items: TimelineItem[] = [];
-    for (const row of rows) {
-        if (row.type === 'commentary') {
-            const text = row.detail?.trim();
-            if (text && !answer.trimStart().startsWith(text)) items.push({ kind: 'note', row });
-            continue;
-        }
+    const pushStep = (row: ActivityRow) => {
         const last = items[items.length - 1];
         if (last?.kind === 'steps') last.rows.push(row);
         else items.push({ kind: 'steps', id: row.id, rows: [row] });
-    }
+    };
+    rows.forEach((row, index) => {
+        if (row.type === 'commentary') {
+            const text = row.detail?.trim();
+            if (!text || answer.trimStart().startsWith(text)) return;
+            if (isPreBrowserCommentary(rows, index)) pushStep(row);
+            else items.push({ kind: 'note', row });
+            return;
+        }
+        pushStep(row);
+    });
     return items;
 }
 
 /** The skill a skill pickup's narration names. */
-function skillName(row: ActivityRow): string | undefined {
+export function skillName(row: ActivityRow): string | undefined {
     if (!SKILL_USE_TOOLS.has(row.tool ?? '')) return undefined;
     return /:\s*(.+)$/.exec(row.narration ?? '')?.[1]?.trim() || undefined;
 }

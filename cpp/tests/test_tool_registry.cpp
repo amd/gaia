@@ -153,6 +153,24 @@ TEST_F(ToolRegistryTest, FormatForPrompt) {
     EXPECT_TRUE(prompt.find("add(a: number, b?: number)") != std::string::npos);
 }
 
+TEST_F(ToolRegistryTest, AHeldBackToolIsHiddenButStillRuns) {
+    registerEchoTool();
+    ASSERT_TRUE(registry.setListed("echo", false));
+    EXPECT_FALSE(registry.isListed("echo"));
+    EXPECT_EQ(registry.formatForPrompt().find("echo("), std::string::npos);
+    EXPECT_TRUE(registry.buildOpenAiToolSchemas().empty());
+    // Runnable directly and through callHeldBackTool, with the same checks.
+    EXPECT_EQ(registry.executeTool("echo", {{"message", "hi"}})["echoed"], "hi");
+    EXPECT_EQ(registry.callHeldBackTool("echo", {{"message", "hi"}})["echoed"], "hi");
+}
+
+TEST_F(ToolRegistryTest, CallHeldBackToolRefusesAListedTool) {
+    registerEchoTool();
+    const json result = registry.callHeldBackTool("echo", {{"message", "hi"}});
+    EXPECT_EQ(result["status"], "error");
+    EXPECT_NE(result["error"].get<std::string>().find("already in your tool list"), std::string::npos);
+}
+
 TEST_F(ToolRegistryTest, AllTools) {
     registerEchoTool();
     const auto& all = registry.allTools();
