@@ -6989,6 +6989,33 @@ TEST_F(GaiacppSidecar, DesktopLookupLanguageHintsDoNotRestrictAppOperations) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json options = {{"session_id", "image-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int index = 0;
+    for (const auto& prompt : {
+             "In Clock, use the window image to find the three line navigation menu icon. Click it once with the mouse, "
+             "then check if the navigation pane opened. Leave it open.",
+             "Find the menu button in Clock. Do not use the window image.",
+             "Find the menu button in the screenshot.",
+             "Find the menu button in Clock."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn t(port_, queryBody("image-schema-" + std::to_string(++index), prompt, options));
+        ASSERT_TRUE(t.waitDone()) << t.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        const auto app = std::find_if(tools.begin(), tools.end(), [](const json& tool) {
+            return tool.at("function").at("name") == "pc_app";
+        });
+        ASSERT_NE(app, tools.end());
+        EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, index == 1) << prompt;
+        if (index == 1) {
+            const auto system = request.at("messages").at(0).at("content").get<std::string>();
+            EXPECT_NE(system.find("## Interaction"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "calc-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};

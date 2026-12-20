@@ -504,6 +504,9 @@ it('summarizes a single visual click with follow-up checks but preserves failed 
     const check = { ...reads[3], detail: 'app: Clock\noperation: controls' };
     const label = 'Clicked in Clock and checked the window';
     expect(stepsSummary([find, icon, click, check, check])).toBe(label);
+    const running = { ...find, detail: 'operation: find, query: running' };
+    expect(stepsSummary([running, icon, click, check])).toBe(label);
+    expect(stepsSummary([icon, click, running, check])).not.toContain(label);
     const controls = { ...check, detail: 'app: app:time, operation: controls' };
     expect(stepsSummary([find, controls, controls, click, controls])).toBe(label);
     expect(transcriptSummary([{ ...icon, success: false }, icon, click, check])).toContain('1 failed');

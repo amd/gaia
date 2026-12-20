@@ -817,6 +817,7 @@ function desktopClickSummary(rows: ActivityRow[], t: Translate): string | undefi
             || row.timedOut || row.declined || row.autoDeclined || desktopPaused(row) || desktopUnconfirmed(row)) return;
         const args = desktopArgs(row.detail);
         const lookup = args.operation === 'find';
+        if (lookup && !app && row.success && args.query === 'running') continue;
         const name = knownApp(lookup ? args.query : args.app);
         if (!name || (app && app !== name)) return;
         app = name;

@@ -2857,6 +2857,17 @@ void GaiaAgent::onToolCallRecorded(const ToolCallRecord& call) {
 
 namespace {
 
+// Explicit image requests need the visual query syntax even when the app
+// exposes a similarly named accessibility control. Keep normal turns unchanged.
+bool desktopImageRequest(const std::string& text) {
+    if (text.size() > 512) return false;
+    static const std::regex image(
+        R"(\b(use|using|from|in|look at|inspect) +(the +|a +)?(window image|window screenshot|screen image)\b|\bvisually +(find|locate|check)\b)");
+    static const std::regex negative(
+        R"(\b(never|avoid|without|do not|don't|don’t|no) +((use|using|take|taking) +)?(the +|a +)?(window image|window screenshot|screen image|visually)\b)");
+    return std::regex_search(text, image) && !std::regex_search(text, negative);
+}
+
 // Choose the context, never the action. Keep the full workflow for mixed and open-ended requests.
 bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
@@ -2869,8 +2880,10 @@ bool desktopLookupRequest(const std::string& request) {
     if (request.size() > 180) return false;
     // "Claude Code" names a desktop app, not a request to work on source code.
     static const std::regex claudeCode(R"(\bclaude +code\b)");
-    return (std::regex_search(text, starts) || inspectDesktopOnly(text)) &&
-           std::regex_search(text, target) &&
+    static const std::regex visualTarget(R"(\b(icon|button|menu|toolbar|checkbox|tab|control|label)\b)");
+    const bool image = desktopImageRequest(text) && std::regex_search(text, visualTarget);
+    return (image || ((std::regex_search(text, starts) || inspectDesktopOnly(text)) &&
+                      std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);
 }
 
@@ -2878,6 +2891,16 @@ bool desktopLookupRequest(const std::string& request) {
 
 json GaiaAgent::nativeToolSchemas() const {
     auto schemas = Agent::nativeToolSchemas();
+    if (desktopImageRequest(detail::lowerAscii(turnRequest()))) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["parameters"]["properties"]["query"]["description"] =
+                "For this image request, first use controls with app name and query 'visual icon <description>' "
+                "for icons or 'visual label <exact words>' for text. Only click a returned image target. "
+                "If unavailable report it. Verify afterward with ordinary controls. For find/open use app name.";
+        }
+    }
     if (inspectDesktopOnly(turnRequest())) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");

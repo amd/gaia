@@ -1331,6 +1331,11 @@ def test_icon_click_requires_a_stable_interactive_change(
     monkeypatch.setattr(c.time, "sleep", lambda _: None)
     outcome = provider.act(target.address, "click", {})
     assert outcome["confirmed"] is confirmed
+    if confirmed:
+        assert outcome["changed"] == ["Menu"]
+        assert "without a query" in outcome["detail"]
+    else:
+        assert "changed" not in outcome
     provider._win.click.assert_called_once()
     locate.assert_called_once()
 

@@ -2858,13 +2858,22 @@ class ControlProvider(Provider):
                 if effect is None or previous != effect:
                     previous = effect
                     continue
+                if ident.icon_pixels:
+                    # Use the ordinary press receipt so the planner can check a
+                    # newly visible destination without guessing its label.
+                    prior = list(before.values())
+                    changed = press_effect(prior, prior, list(effect.values()))
+                    return {
+                        "confirmed": True,
+                        "changed": changed or [],
+                        "detail": (
+                            "Clicked once. Check the changed controls against the request. "
+                            "If unclear, inspect controls once without a query. Do not click again."
+                        ),
+                    }
                 return {
                     "confirmed": True,
-                    "detail": (
-                        "Clicked once. The window controls changed. Verify the requested result separately."
-                        if ident.icon_pixels
-                        else "Clicked once. The label disappeared. Verify the requested result separately."
-                    ),
+                    "detail": "Clicked once. The label disappeared. Verify the requested result separately.",
                 }
         except ComputerError as exc:
             return {
