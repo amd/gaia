@@ -156,6 +156,25 @@ def test_the_rc_release_attaches_the_flagship():
     assert "gaiapy_rc_assets.py release" in attach["run"]
 
 
+def test_frozen_core_checks_its_own_native_build_before_publication():
+    jobs = _jobs("build_core.yml")
+    name = "${{ inputs.artifact_prefix }}engine-check-${{ matrix.key }}"
+    freeze = jobs["freeze"]["steps"]
+    real = jobs["real-engine"]["steps"]
+    assert any("--target gaiacpp" in step.get("run", "") for step in freeze)
+    for steps, action in ((freeze, "upload"), (real, "download")):
+        assert any(
+            step.get("uses", "").startswith(f"actions/{action}-artifact@")
+            and step["with"]["name"] == name
+            for step in steps
+        )
+    check = next(s for s in real if "real_engine_check.sh" in s.get("run", ""))
+    assert "export GAIA_GAIACPP_PATH=" in check["run"]
+    script = (REPO_ROOT / "installer/core/real_engine_check.sh").read_text()
+    assert "flagship_agent gaiacpp" in script
+    assert "chat --list-tools" in script
+
+
 def test_the_rc_real_engine_check_installs_this_runs_flagship():
     # rc14: every real-engine row 404'd on the pre-release its own run publishes.
     from gaia.hub import prerelease
