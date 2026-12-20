@@ -1007,6 +1007,19 @@ std::string errorKindOf(const std::exception& e) {
     return "";
 }
 
+std::optional<std::string> shellCommandFailure(const std::string& tool, const json& result) {
+    if (tool != "bash_execute" || !result.is_object()) return std::nullopt;
+    const auto flag = [&result](const char* key) { return result.contains(key) && result[key] == true; };
+    if (flag("timed_out")) return "the command was stopped at its time limit";
+    if (flag("cancelled")) return "the command was stopped";
+    if (!result.contains("exit_code") || !result["exit_code"].is_number_integer()) return std::nullopt;
+    const long long code = result["exit_code"].get<long long>();
+    const bool expected = result.contains("expected_exit") && result["expected_exit"].is_string() &&
+                          !result["expected_exit"].get<std::string>().empty();
+    if (code == 0 || expected) return std::nullopt;
+    return "the command exited with code " + std::to_string(code);
+}
+
 namespace {
 bool runsOnNpu(const std::string& modelId, const std::string& recipe) {
     if (recipe == "flm") return true;
@@ -2941,7 +2954,8 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
     turnToolCalls_.push_back({recordedName, deepArgs ? json::object() : recordedArgs,
                               !failure.has_value(), turnStep_, wall, startedOnDisk,
                               std::move(output), std::min(toolApprovalWait_, wall),
-                              executed, failure.value_or("")});
+                              executed, failure.value_or(""),
+                              failure ? "" : shellCommandFailure(recordedName, result).value_or("")});
     onToolCallRecorded(turnToolCalls_.back());
     if (stepLogger_) {
         const ToolCallRecord& call = turnToolCalls_.back();
@@ -2950,9 +2964,9 @@ json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, co
                      {"name", call.name},
                      {"args", clippedArgs(call.args)},
                      {"wall_s", std::round(wall * 1000) / 1000},
-                     {"ok", call.succeeded},
+                     {"ok", call.ok()},
                      {"result_chars", call.output.size()}};
-        if (!call.succeeded) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
+        if (!call.ok()) line["error"] = call.output.substr(0, utf8Boundary(call.output, 600));
         stepLogger_(line);
     }
     return result;
@@ -5934,7 +5948,9 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
         // finished, so an unattended run exits 0.
         {"caveats_only", !stopped && !budgetStopped && !failed && incomplete && caveated && !stoppedShort &&
                              !unresolvedNoted},
-        {"tool_errors", errorCount},
+        // A failed command isn't a tool error to the loop, but it is a failed call to the record.
+        {"tool_errors", errorCount + std::count_if(turnToolCalls_.begin(), turnToolCalls_.end(),
+                                                   [](const ToolCallRecord& c) { return !c.commandFailure.empty(); })},
         {"tool_calls", turnToolCalls_.size()},
         {"llm_calls", llmCallLog.size()},
         {"llm_retries", turnLlmRetries_},
@@ -5961,7 +5977,7 @@ json Agent::processQueryInternal(const std::vector<Message>& userMessages, int m
                                {"name", call.name},
                                {"args", std::move(args)},
                                {"wall_s", std::round(call.wallSeconds * 1000) / 1000},
-                               {"ok", call.succeeded},
+                               {"ok", call.ok()},
                                {"refused", !call.executed}});
         if (call.approvalWaitSeconds > 0) {
             toolCallLog.back()["wait_s"] = std::round(call.approvalWaitSeconds * 1000) / 1000;

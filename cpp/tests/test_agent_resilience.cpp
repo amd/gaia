@@ -82,6 +82,20 @@ protected:
                 return json{{"ok", false}, {"error", "disk full"}};
             },
             {});
+        toolRegistry().registerTool(
+            "bash_execute", "Return the result a shell command would",
+            [](const json& args) -> json {
+                const std::string outcome = args.value("outcome", "exit0");
+                json r{{"stdout", ""},
+                       {"stderr", outcome == "exit7" ? "boom" : ""},
+                       {"exit_code", outcome == "exit7" ? 7 : outcome == "nomatch" ? 1 : outcome == "timeout" ? -1 : 0},
+                       {"timed_out", outcome == "timeout"},
+                       {"cwd", "/task"}};
+                if (outcome == "stopped") r["cancelled"] = true;
+                if (outcome == "nomatch") r["expected_exit"] = "grep exits 1 when nothing matches";
+                return r;
+            },
+            {{"outcome", ToolParamType::STRING, true, "The result to return"}});
     }
     std::string getSystemPrompt() const override { return "test"; }
 };
@@ -2037,6 +2051,60 @@ TEST(AgentResilience, StepLoggerSaysWhatEachReplyAskedForAndWhyAToolFailed) {
     ASSERT_EQ(tools.size(), 1u);
     EXPECT_FALSE(tools[0]["ok"].get<bool>());
     EXPECT_FALSE(tools[0].value("error", "").empty()) << "a failed tool keeps what it said";
+}
+
+TEST(AgentResilience, AFailedShellCommandIsAFailedStepButNotAToolError) {
+    struct Case {
+        const char* outcome;
+        bool ok;
+    };
+    for (const Case& c : {Case{"exit0", true}, Case{"exit7", false}, Case{"timeout", false}, Case{"stopped", false},
+                          Case{"nomatch", true}}) {
+        bench::MockLlmServer mock;
+        mock.pushResponse(call("c1", "bash_execute", json{{"outcome", c.outcome}}.dump()));
+        mock.pushResponse(answer("done"));
+        ResilienceAgent agent(cfgFor(mock));
+        agent.initForTest();
+        std::vector<json> steps;
+        agent.setStepLogger([&steps](const json& step) {
+            if (step.value("kind", "") == "tool") steps.push_back(step);
+        });
+
+        const json r = agent.processQuery("run it");
+        ASSERT_EQ(steps.size(), 1u) << c.outcome << ": " << r.dump();
+        EXPECT_EQ(steps[0]["ok"], c.ok) << c.outcome << ": " << steps[0].dump();
+        EXPECT_EQ(steps[0].contains("error"), !c.ok) << c.outcome << ": a failed step keeps what the command said";
+        ASSERT_EQ(r["telemetry"]["tool_calls"].size(), 1u) << c.outcome;
+        EXPECT_EQ(r["telemetry"]["tool_calls"][0]["ok"], c.ok) << c.outcome;
+        EXPECT_EQ(r["tool_errors"], c.ok ? 0 : 1) << c.outcome;
+        ASSERT_EQ(agent.turnToolCalls().size(), 1u) << c.outcome;
+        EXPECT_TRUE(agent.turnToolCalls()[0].succeeded) << c.outcome << ": the command ran";
+        // The model reads the exit code itself; a failed command is not a broken tool to recover from.
+        EXPECT_EQ(r["status"], "success") << c.outcome << ": " << r.dump();
+        const auto bodies = mock.receivedBodies();
+        ASSERT_EQ(bodies.size(), 2u) << c.outcome;
+        EXPECT_EQ(bodies[1].find("TOOL EXECUTION FAILED"), std::string::npos) << c.outcome;
+    }
+}
+
+TEST(AgentResilience, ShellCommandFailureReadsTheExitTheTimeLimitAndAStop) {
+    EXPECT_FALSE(shellCommandFailure("bash_execute", {{"exit_code", 0}, {"timed_out", false}}).has_value());
+    EXPECT_EQ(shellCommandFailure("bash_execute", {{"exit_code", 2}, {"timed_out", false}}),
+              "the command exited with code 2");
+    EXPECT_EQ(shellCommandFailure("bash_execute", {{"exit_code", -9}}), "the command exited with code -9");
+    EXPECT_EQ(shellCommandFailure("bash_execute", {{"exit_code", -1}, {"timed_out", true}}),
+              "the command was stopped at its time limit");
+    EXPECT_EQ(shellCommandFailure("bash_execute", {{"exit_code", 0}, {"cancelled", true}}), "the command was stopped");
+    EXPECT_FALSE(shellCommandFailure("bash_execute", {{"exit_code", 1}, {"expected_exit", "no match"}}).has_value())
+        << "grep's 1 is its answer, not a failure";
+    EXPECT_TRUE(shellCommandFailure("bash_execute", {{"exit_code", 1}, {"expected_exit", ""}}).has_value());
+    EXPECT_FALSE(shellCommandFailure("bash_execute", {{"error", "command parameter is required"}}).has_value())
+        << "no exit code: the tool's own error is reported as one";
+    EXPECT_FALSE(shellCommandFailure("git_status", {{"exit_code", 1}}).has_value())
+        << "only the shell's result is read";
+    EXPECT_FALSE(shellCommandFailure("bash_execute", json("text")).has_value());
+    EXPECT_FALSE(shellCommandFailure("bash_execute", {{"exit_code", 0}, {"timed_out", "yes"}}).has_value())
+        << "a flag of the wrong type is not read as set, and doesn't throw";
 }
 
 TEST(AgentResilience, StepLoggerClipsLongArgumentsAndRecordsASendBack) {
