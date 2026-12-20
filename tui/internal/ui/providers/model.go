@@ -1094,6 +1094,9 @@ func (m Model) View() string {
 			if e.BackendUntested() {
 				label += " · " + lemonade.UntestedBackendTag
 			}
+			if e.Experimental() {
+				label += " · " + lemonade.ExperimentalTag
+			}
 			if rank, note, ok := lemonade.Rank(e.Model.ID); ok {
 				label += fmt.Sprintf(" · #%d %s", rank, note)
 			}
@@ -1135,6 +1138,9 @@ func (m Model) View() string {
 			}
 			if len(details) > 0 {
 				lines = append(lines, strings.Join(details, " · "))
+			}
+			if selected.Experimental() {
+				lines = append(lines, lipgloss.NewStyle().Foreground(theme.Warning).Render(lemonade.ExperimentalWarning))
 			}
 			if selected.Recommended != nil && selected.Recommended.Note != "" && selected.Selectable() {
 				lines = append(lines, dim.Render(selected.Recommended.Note))

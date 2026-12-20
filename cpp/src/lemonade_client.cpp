@@ -1291,6 +1291,7 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
     size_t outputSeen = 0;
     bool stalled = false;
     bool tooLarge = false;
+    bool flooded = false;
 
     httpPostStreaming(
         "/chat/completions",
@@ -1303,6 +1304,10 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
             }
             rawBytes.append(data, len);
             const bool more = parser.feed(data, len);
+            if (maxToolCalls_ > 0 && parser.toolCallCount() > maxToolCalls_) {
+                flooded = true;
+                return false;
+            }
             const auto now = std::chrono::steady_clock::now();
             if (parser.progressCount() != outputSeen) {
                 outputSeen = parser.progressCount();
@@ -1327,6 +1332,13 @@ std::string LemonadeClient::chatCompletionsStreaming(const json& requestBody,
                             "on. Check that the model server is still running and not stuck, then "
                             "send the message again.",
                         url);
+    }
+    if (flooded) {
+        throw ToolCallFlood("POST " + url + " streaming stopped: the reply began more than " +
+                                std::to_string(maxToolCalls_) +
+                                " tool calls, so the rest was not read and none of them ran. The model "
+                                "is repeating itself; the same request is sent again with that said.",
+                            maxToolCalls_);
     }
     if (tooLarge) {
         throw HttpError("POST " + url + " streaming stopped: the reply is larger than the " +

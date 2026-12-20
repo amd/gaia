@@ -1391,3 +1391,149 @@ def test_a_tab_still_loading_is_not_taken_for_a_closed_browser():
     with pytest.raises(ElementNotFound):
         driver._locator_for("g4e1")
     assert driver._locator_for("g5e1")
+
+
+# --- browser_upload safety gates -------------------------------------------
+
+
+class _FakeValidator:
+    def __init__(self, allowed_root):
+        self._root = allowed_root.resolve()
+
+    def validate_read(self, path):
+        try:
+            p = Path(path).resolve()
+            p.relative_to(self._root)
+            return True, ""
+        except ValueError:
+            return False, "outside workspace"
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_credential_file(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    secret = tmp_path / ".env"
+    secret.write_text("API_KEY=secret\n")
+    _full_access(handler, watching=True)
+    result, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(secret)]},
+        answer=(True, False),
+    )
+    assert "Upload blocked" in result
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_file_outside_workspace(pane, tmp_path):
+    agent, handler, bridge = pane
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("private")
+    agent.path_validator = _FakeValidator(workspace)
+    _full_access(handler, watching=True)
+    result, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(outside)]},
+        answer=(True, False),
+    )
+    assert "Upload blocked by workspace policy" in result
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_when_no_path_validator_configured(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = None
+    agent._path_validator = None
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+    _full_access(handler, watching=True)
+    result, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(doc)]},
+        answer=(True, False),
+    )
+    assert "no workspace path validator configured" in result
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_always_asks_even_under_full_access(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+
+    assert (
+        agent.pane_call_needs_person(
+            "browser_upload", {"ref": "g1e1", "paths": [str(doc)]}
+        )
+        is True
+    )
+
+    _full_access(handler, watching=True)
+    result, prompts = _drive(
+        agent, handler, "browser_upload", {"ref": "g1e1", "paths": [str(doc)]}
+    )
+    assert len(prompts) == 1
+    assert result["status"] == "denied"
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_under_full_access_with_nobody_to_ask(pane, tmp_path):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    doc = tmp_path / "report.txt"
+    doc.write_text("hello")
+    _full_access(handler, watching=False)
+    result, prompts = _drive(
+        agent, handler, "browser_upload", {"ref": "g1e1", "paths": [str(doc)]}
+    )
+    assert prompts == []
+    assert "needs your approval and nobody can answer" in result["error"]
+    assert "act" not in bridge.ops()
+
+
+@pytest.mark.allow_network
+def test_browser_upload_refuses_more_than_ten_paths_and_non_regular_files(
+    pane, tmp_path
+):
+    agent, handler, bridge = pane
+    agent.path_validator = _FakeValidator(tmp_path)
+    _full_access(handler, watching=True)
+
+    files = []
+    for i in range(11):
+        f = tmp_path / f"f{i}.txt"
+        f.write_text("ok")
+        files.append(str(f))
+    too_many, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": files},
+        answer=(True, False),
+    )
+    assert "1 to 10 local file paths" in too_many
+
+    subdir = tmp_path / "folder"
+    subdir.mkdir()
+    not_file, _ = _drive(
+        agent,
+        handler,
+        "browser_upload",
+        {"ref": "g1e1", "paths": [str(subdir)]},
+        answer=(True, False),
+    )
+    assert "does not exist or is not a regular file" in not_file
+    assert "act" not in bridge.ops()

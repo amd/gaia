@@ -34,6 +34,9 @@ import pytest
 ALLOW_ENV = "GAIA_ALLOW_REAL_HOME_WRITES"
 #: Set to ``1`` to fail the session outside CI as well.
 ENFORCE_ENV = "GAIA_ENFORCE_REAL_HOME_GUARD"
+#: The per-session HOME the root conftest gives a test run; a test home like a
+#: temporary one.
+TEST_HOME_ENV = "_GAIA_TEST_HOME"
 
 SKIP, WARN, FAIL = "skip", "warn", "fail"
 _FALSY = ("", "0", "false", "no", "off")
@@ -139,11 +142,15 @@ def is_within(path, root) -> bool:
 
 
 def is_temporary_home(path) -> bool:
-    """Whether *path* is the system temporary folder or sits inside it.
+    """Whether *path* is the system temporary folder or sits inside it, or is
+    the test HOME the root conftest made for this run.
 
     A run started with a temporary HOME has no developer install to protect:
     ``<that HOME>/.gaia`` belongs to the test run, not to the person.
     """
+    test_home = os.environ.get(TEST_HOME_ENV, "").strip()
+    if test_home and is_within(path, test_home):
+        return True
     return is_within(path, tempfile.gettempdir())
 
 

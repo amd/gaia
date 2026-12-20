@@ -265,7 +265,8 @@ public:
     /// Request cancellation of the current processQuery() run.
     /// The agent loop checks this flag between steps and exits early
     /// with a partial result. Safe to call from any thread.
-    /// The flag is automatically reset at the start of the next processQuery().
+    /// The flag is automatically reset at the start of the next processQuery(),
+    /// and counts only while a turn runs: requests made between turns are not cancelled.
     void requestCancel() {
         cancelled_.store(true);
         std::lock_guard<std::mutex> lock(followupMutex_);
@@ -525,6 +526,10 @@ protected:
     /// Override to customize agent behavior.
     virtual std::string getSystemPrompt() const { return ""; }
 
+    /// A rule about how to call tools, kept next to the reply format where the model reads it
+    /// last; with native tool calls (no format section) it ends the prompt instead.
+    virtual std::string toolCallRule() const { return ""; }
+
     /// What differs from one session to the next (the folder, the date). It goes
     /// after the tool list, so a model server can reuse everything before it.
     virtual std::string getSystemPromptTail() const { return ""; }
@@ -576,6 +581,11 @@ protected:
     /// multi-package project (one Cargo package of a workspace), as a note naming the command for
     /// the whole of it; nullopt when the record shows nothing missing.
     virtual std::optional<std::string> partialSuiteNote() { return std::nullopt; }
+
+    /// For a subclass acting on the turn's answer: run a tool as the loop would, recorded in the turn.
+    json runToolForTurn(const std::string& name, const json& args) { return executeTool(name, args); }
+    /// One plain reply from the model with no tools offered and thinking off: a short side answer.
+    std::string askModelPlain(const std::vector<Message>& messages, const std::string& systemPrompt);
 
     /// Whether this turn's tool calls may have changed a file. Unattended, a turn of one call
     /// that changed nothing (a question answered by one lookup) is not sent back to be checked.
@@ -728,7 +738,8 @@ private:
     /// Fold the oldest turns of `messages` into a summary once they pass 90% of the
     /// history budget, down to half of it. `turnStart` (where this turn's own
     /// messages begin) moves with them; the count removed is added to `removed`.
-    /// A failed summary drops turns only when they no longer fit, and says so.
+    /// A failed summary drops turns only when they no longer fit, and says so; a chat resent
+    /// unchanged keeps them dropped until the turns after them outgrow the room.
     /// False when `window` is too small to summarize in, so old turns drop as before.
     bool foldOlderTurns(std::vector<Message>& messages, size_t& turnStart, const AgentConfig& cfg, int window,
                         size_t overheadBytes, size_t& removed);
@@ -858,7 +869,9 @@ private:
     RunBudget* paidBy_ = nullptr;  // countTokensToward()
     void nameBudgetStop(json& toolResult) const;
     bool userCancelRequested() const {
-        if (cancelled_.load() || (cancelCheck_ && cancelCheck_())) return true;
+        // A stopped turn's flag stays set until the next turn starts; between turns it must not
+        // cancel a model-list or load request made outside one.
+        if ((cancelled_.load() && inFlight_.load()) || (cancelCheck_ && cancelCheck_())) return true;
         std::shared_ptr<const std::vector<AddedCancelCheck>> added;
         {
             std::lock_guard<std::mutex> lock(addedCancelChecksMutex_);

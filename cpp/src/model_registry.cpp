@@ -280,11 +280,6 @@ const std::vector<std::string>& fullFeaturedOnlyTools() {
 
 std::string skillUnavailableReason(const std::string& skillName, const std::vector<std::string>& toolsRequired,
                                    const std::string& modelId, bool compact, bool imageModelSet) {
-    const auto join = [](const std::vector<std::string>& names) {
-        std::string out;
-        for (const auto& n : names) out += (out.empty() ? "" : ", ") + n;
-        return out;
-    };
     const auto has = [](const std::vector<std::string>& list, const std::string& name) {
         return std::find(list.begin(), list.end(), name) != list.end();
     };
@@ -293,9 +288,10 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
         if (has(fullFeaturedOnlyTools(), tool) && !has(missing, tool)) missing.push_back(tool);
     }
     if (!missing.empty()) {
-        return "Skill '" + skillName + "' needs " + join(missing) +
+        return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") +
                ", which only GAIA's Full-featured agent (gaiapy) has. Tell the user this; they can "
-               "switch in Settings > Agent. Don't do the task another way.";
+               "switch in Settings > Agent, or with /agent in the terminal app. Don't do the task another "
+               "way.";
     }
     if (!compact) return "";
     // Only image creation is a feature a compact model lacks; the rest of compactWithheldTools has a stand-in.
@@ -304,8 +300,8 @@ std::string skillUnavailableReason(const std::string& skillName, const std::vect
         if (imageTool && !imageModelSet && !has(missing, tool)) missing.push_back(tool);
     }
     if (missing.empty()) return "";
-    return "Skill '" + skillName + "' needs " + join(missing) + ", which " + modelId +
-           " is not offered. Tell the user this needs a larger model; they can pick one in the model "
+    return "Skill '" + skillName + "' needs " + detail::join(missing, ", ") + ", which isn't offered on " +
+           modelId + ". Tell the user this needs a larger model; they can pick one in the model "
            "list. Don't do the task another way.";
 }
 
@@ -324,8 +320,9 @@ std::string unavailableFeaturesPrompt(const std::string& modelId, bool compact, 
     }
     std::string block = "\n\n## Not available here\nYou can't " + list +
                         ": only GAIA's Full-featured agent (gaiapy) can, and the user switches to it in "
-                        "Settings > Agent. You can't search for or install new skills from the skill "
-                        "library either: the user adds them in Settings > Skills > Add skills.";
+                        "Settings > Agent, or with /agent in the terminal app. You can't search for or install "
+                        "new skills from the skill library either: the user adds them in Settings > Skills > "
+                        "Add skills.";
     if (compact && !imageModelSet) {
         block += " The model in use, " + modelId +
                  ", isn't offered creating pictures: that needs a larger model, which the user picks in the "

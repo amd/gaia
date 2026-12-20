@@ -25,7 +25,7 @@ export interface SearchEntry {
 }
 
 export const SETTINGS_SECTIONS: SettingsSection[] = [
-    'general', 'setup', 'agent', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
+    'general', 'setup', 'agent', 'model', 'features', 'images', 'permissions', 'skills', 'connectors', 'messaging', 'devices', 'automations', 'memory', 'browser', 'notifications', 'voice', 'privacy', 'advanced', 'developer', 'about',
 ];
 
 const inDesktopApp = () => !!window.gaiaAPI;

@@ -227,9 +227,11 @@ public:
     static ToolInfo fileRead();
 
     /// file_write: Write content to a file (creates parent dirs).
-    /// Args: {"path": string, "content": string}
+    /// Args: {"path": string, "content": string, "append"?: bool, "new_line"?: bool}
     /// Returns: {"success": true, "path": string, "bytes_written": int,
-    ///           "content_hash": string}
+    ///           "content_hash": string, "line_break_added"?: true}
+    /// An append adds the content byte for byte; with new_line it first adds
+    /// the line break the file lacks (see breakBeforeAppend).
     /// Rejected with {"error": ..., "stale": true} when the file changed
     /// since it was read.
     /// On error: {"error": string}
@@ -274,6 +276,19 @@ public:
     /// home or root folder, a hidden or .git part, a folder on PATH, a link out
     /// of the folder, a file with another name). The Python agent's folder grant.
     static std::string changeScope(const std::string& path);
+
+    /// The line break a new_line append puts before `content` on a file holding
+    /// `existing`: "\n" or "\r\n" (the file's own style) when the file has text
+    /// and neither it ends nor `content` starts with a line break; "" otherwise.
+    static std::string breakBeforeAppend(const std::string& existing, const std::string& content);
+
+    /// Where an append of `content` to `path` lands, for the approval card.
+    struct AppendLanding {
+        bool fileHasText = false;  ///< the file exists, can be read, and isn't empty
+        std::string lastLine;      ///< its last line, without the line break
+        bool newLine = false;      ///< the content starts on a line of its own
+    };
+    static AppendLanding appendLanding(const std::string& path, const std::string& content, bool newLine);
 
 private:
     // Implementation callbacks

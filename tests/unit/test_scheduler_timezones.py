@@ -134,6 +134,61 @@ def test_window_edges(text, now, expected):
 
 
 @pytest.mark.parametrize(
+    "text,after,expected",
+    [
+        # The second 1am in LA is outside the set of distinct wall times.
+        ("every hour from 1am to 2am", "2026-11-01T08:00", "2026-11-02T09:00"),
+        # A repeated 1:30 outside the window still waits for the 2am opening.
+        ("every hour from 2am to 3am", "2026-11-01T08:30", "2026-11-01T10:00"),
+        # Skip both repeated half hours and continue within the Sunday window.
+        (
+            "every 30m from 1am to 3am on sunday",
+            "2026-11-01T08:30",
+            "2026-11-01T10:00",
+        ),
+        # The repeated hour belongs to Saturday night's window.
+        (
+            "every hour from 10pm to 2am on saturday",
+            "2026-11-01T08:00",
+            "2026-11-08T06:00",
+        ),
+        # Resuming inside the repeat skips only the remaining duplicate slots.
+        ("every 15m from 1am to 3am", "2026-11-01T09:30", "2026-11-01T10:00"),
+        # Longer and uneven cadences did not run these local times earlier.
+        ("every 2h from midnight to 4am", "2026-11-01T07:00", "2026-11-01T09:00"),
+        ("every 45m from midnight to 4am", "2026-11-01T08:30", "2026-11-01T09:15"),
+        # Spring still advances from 1am PST to 3am PDT.
+        ("every hour from 1am to 4am", "2026-03-08T09:00", "2026-03-08T10:00"),
+        # An elapsed interval without a window still runs every 60 minutes.
+        ("every hour", "2026-11-01T08:00", "2026-11-01T09:00"),
+    ],
+)
+def test_windowed_runs_respect_clock_changes(text, after, expected):
+    assert compute_next_run(_config(text, LA), after=_utc(after)) == _utc(expected)
+
+
+@pytest.mark.parametrize(
+    "interval,after,expected",
+    [
+        # 01:45 daylight -> skip 01:30 and 01:45 standard -> 02:00.
+        ("15m", "2026-04-04T14:45", "2026-04-04T15:30"),
+        # 01:00 daylight -> 01:30 standard, the first scheduled 01:30.
+        ("hour", "2026-04-04T14:00", "2026-04-04T15:00"),
+    ],
+)
+def test_window_with_half_hour_rollback(interval, after, expected):
+    config = _config(f"every {interval} from 1am to 3am", "Australia/Lord_Howe")
+    assert compute_next_run(config, after=_utc(after)) == _utc(expected)
+
+
+def test_window_rejects_nonadvancing_interval():
+    config = _config("every hour from 1am to 2am", LA)
+    config.interval_seconds = 0
+    with pytest.raises(ValueError, match="positive interval"):
+        compute_next_run(config, after=_utc("2026-11-01T09:00"))
+
+
+@pytest.mark.parametrize(
     "start", ["2026-03-01T00:00", "2026-10-25T00:00"], ids=["spring", "fall"]
 )
 def test_wrapping_window_holds_across_a_dst_change(start):
@@ -149,6 +204,7 @@ def test_wrapping_window_holds_across_a_dst_change(start):
         local = run.astimezone(zone)
         assert local.hour in (22, 23, 0, 1), local
         assert previous is None or run > previous
+        assert local.fold == 0, local
         hours.add(local.hour)
         if local.hour == 22:
             nights.add(local.date())

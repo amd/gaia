@@ -168,6 +168,13 @@ describe('open buttons', () => {
         expect(useChatStore.getState().settingsJump).toBeNull();
     });
 
+    it('opens Browser settings from the help card', () => {
+        show({ open: 'settings.browser' });
+        fireEvent.click(button('Open Settings › Browser')!);
+        expect(useChatStore.getState().settingsSection).toBe('browser');
+        expect(useChatStore.getState().settingsJump).toBeNull();
+    });
+
     it('open the Memory dashboard', () => {
         show({ open: 'page.memory' });
         fireEvent.click(button('Open Memory')!);

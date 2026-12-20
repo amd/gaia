@@ -77,6 +77,33 @@ TEST(SearchToolsTest, AFourthSearchInOneTurnIsRefused) {
     EXPECT_EQ(out["executed"], false);
 }
 
+TEST(SearchToolsTest, AHeldBackToolIsFoundAndRunThroughCallTool) {
+    ToolRegistry r = sampleRegistry();
+    ASSERT_TRUE(r.setListed("take_screenshot", false));
+    json out = searchTools(r, {}, "take screenshots of my screen");
+    ASSERT_FALSE(out["tools"].empty());
+    EXPECT_EQ(out["tools"][0], "take_screenshot");
+
+    ToolInfo caller = callToolTool(r);
+    json ran = caller.callback(json{{"name", "take_screenshot"}, {"arguments", {{"target", "screen"}}}});
+    EXPECT_FALSE(ran.contains("error")) << ran.dump();
+    // The sent list did not grow: call_tool is the route, not a re-listing.
+    EXPECT_FALSE(r.isListed("take_screenshot"));
+}
+
+TEST(SearchToolsTest, StartingSetPicksLongNameMatchesFromTheFirstRequest) {
+    ToolRegistry r = sampleRegistry();
+    ASSERT_TRUE(r.setListed("take_screenshot", false));
+    ASSERT_TRUE(r.setListed("web_search", false));
+    const auto picked = startingToolSet(r, "take screenshots of my screen and search the web");
+    EXPECT_EQ(picked, std::vector<std::string>({"take_screenshot", "web_search"}));
+    EXPECT_TRUE(r.isListed("take_screenshot"));
+    // A short or unrelated request picks nothing.
+    ToolRegistry quiet = sampleRegistry();
+    ASSERT_TRUE(quiet.setListed("take_screenshot", false));
+    EXPECT_TRUE(startingToolSet(quiet, "hello there").empty());
+}
+
 TEST(SearchToolsTest, TheGaiaAgentOffersIt) {
     bench::MockLlmServer mock;
     AgentConfig c;
