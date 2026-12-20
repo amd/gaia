@@ -106,7 +106,7 @@ def _preview(text: str) -> str:
     pages = split_reply(
         text, TELEGRAM_MESSAGE_LIMIT - len(MORE_COMING), telegram_length
     )
-    return pages[0] + MORE_COMING if len(pages) > 1 else text
+    return pages[0] + MORE_COMING if len(pages) > 1 else pages[0]
 
 
 def _upload_suffix(file_name: Optional[str]) -> str:
@@ -613,6 +613,8 @@ class TelegramAdapter:
             elif outcome is EditOutcome.CONTENT_REJECTED:
                 rejected = preview
 
+        if not accumulated.strip():
+            accumulated = "The model returned no text."
         first, *rest = split_reply(accumulated, TELEGRAM_MESSAGE_LIMIT, telegram_length)
         outcome = EditOutcome.DELIVERED
         if first == rejected:
