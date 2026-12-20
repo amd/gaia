@@ -1274,6 +1274,100 @@ TEST(ComputerUseAgentTest, BareDateGridRequiresOneClickableButtonOnALoadedListin
     }
 }
 
+TEST(ComputerUseAgentTest, BareCloseDialogRequiresTheConfirmedBaggagePopup) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
+    backend.set("sim");
+    for (bool bags : {true, false}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        options.webTools = true;
+        GaiaAgent agent(rig.config(), options);
+        auto& tools = agent.toolRegistry();
+        ASSERT_NE(tools.findTool("pc_app"), nullptr);
+        auto app = *tools.findTool("pc_app");
+        ASSERT_TRUE(tools.removeTool("pc_app"));
+        int calls = 0;
+        app.callback = [&](const json& args) -> json {
+            if (++calls == 1) {
+                const json row = {{"address", "Close dialog [0123456789ab]"}, {"actions", {"click"}}};
+                return {{"app", "app:managedchrome"}, {"confirmed", true}, {"bags_dialog", bags},
+                        {"address", "Cancel [abcdef012345]"}, {"results", {row}}};
+            }
+            EXPECT_EQ(args.at("control"), bags ? "Close dialog [0123456789ab]" : "Close dialog");
+            return {{"confirmed", true}};
+        };
+        tools.registerTool(std::move(app));
+        tools.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+        for (const auto* label : {"Cancel [abcdef012345]", "Close dialog"})
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:managedchrome"},
+                                                      {"control", label}}));
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Compare five-night trips in the Google Flights grid in Chrome.");
+        EXPECT_EQ(calls, 2);
+    }
+}
+
+TEST(ComputerUseAgentTest, TripPanBatchesOnlyConsecutiveVerifiedMovesOnOneAxis) {
+    const std::string ask = "Compare five-night trips leaving February 9 through 13 in the Google Flights grid.";
+    const auto week = [](int first) {
+        json days = json::array();
+        for (int i = first; i < first + 7; ++i) days.push_back("Feb " + std::to_string(i));
+        return days;
+    };
+    const auto arrow = [](int day) { return "Scroll right [123456789ab" + std::to_string(day) + "]"; };
+    const auto page = [&](int day) {
+        const json grid = {{"nights", 5}, {"departures", week(day)}, {"returns", week(8)},
+                           {"lowest_first", json::array()}, {"visible_pairs", 0}};
+        const json row = {{"address", arrow(day)}, {"actions", {"click"}}};
+        const json down = {{"address", "Scroll down [123456abcdef]"}, {"actions", {"click"}}};
+        return json{{"app", "app:managedchrome"}, {"address", arrow(day - 1)}, {"confirmed", true},
+                    {"calendar", grid}, {"axis", "departure"}, {"visible_dates", week(day)},
+                    {"results", {row, down}}};
+    };
+    for (const std::string mode : {"advance", "stall", "jump", "cancel", "takeover", "other week",
+                                   "wrong identity", "reused", "explicit", "missing arrow", "lookup"}) {
+        SCOPED_TRACE(mode);
+        auto prior = page(3);
+        prior["window_axis"] = "departure";
+        prior["suggested_click"] = {{"app", "app:managedchrome"}, {"operation", "click"}, {"control", arrow(3)}};
+        auto args = prior["suggested_click"];
+        args["_turn"] = 12;
+        args["_grid_pan"] = true;
+        auto result = page(4);
+        if (mode == "stall") result["calendar"]["departures"] = result["visible_dates"] = week(3);
+        if (mode == "jump") result["calendar"]["departures"] = result["visible_dates"] = week(5);
+        if (mode == "other week") result["calendar"]["returns"] = week(9);
+        if (mode == "wrong identity") result["address"] = arrow(1);
+        if (mode == "reused") result["results"][0]["address"] = arrow(3);
+        if (mode == "missing arrow") result["results"].erase(0);
+        if (mode == "lookup") result["lookup_only"] = true;
+        int calls = 0;
+        finishTripPan(prior, args, result, mode == "explicit" ? ask + " Scroll only once." : ask,
+            [&](const json& next) -> json {
+                ++calls;
+                EXPECT_EQ(next.at("_turn"), 12);
+                EXPECT_EQ(next.at("_grid_pan"), true);
+                EXPECT_EQ(next.at("control"), arrow(3 + calls));
+                if (mode == "takeover")
+                    return {{"status", "error"}, {"error", "The user is active. Pause until they ask to resume."}};
+                return page(4 + calls);
+            }, [&] { return mode == "cancel"; });
+        if (mode == "advance") {
+            EXPECT_EQ(calls, 3);
+            EXPECT_EQ(result.at("confirmed_scrolls").size(), 4u);
+            EXPECT_EQ(result.at("window_axis"), "return");
+            EXPECT_EQ(result.at("calendar").at("departures"), week(7));
+        } else if (mode == "takeover") {
+            EXPECT_EQ(calls, 1);
+            EXPECT_TRUE(result.contains("error"));
+            EXPECT_EQ(result.at("confirmed_scrolls").size(), 1u);
+        } else {
+            EXPECT_EQ(calls, 0);
+        }
+    }
+}
+
 TEST(ComputerUseAgentTest, EarlyPartialAnswerGetsOneChanceToRevealTheLastReturnDate) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};
     backend.set("sim");

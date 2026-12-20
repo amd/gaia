@@ -394,7 +394,9 @@ bool baggageDismissal(const json& cancelResult, const json& current, const std::
     // replacement address. Neither observation may contain other buttons.
     for (const auto* page : {&cancelResult, &current}) {
         if (!page->contains("app") || page->at("app") != "app:managedchrome" ||
-            page->contains("error") || page->contains("more") || !page->contains("results")) return false;
+            page->contains("error") || page->contains("more") || page->contains("not_granted") ||
+            page->contains("observation_error") || page->contains("lookup_only") ||
+            !page->contains("results")) return false;
         const auto& rows = page->at("results");
         if (!rows.is_array() || rows.size() != 1 || !rows[0].contains("actions") ||
             rows[0].at("actions") != json::array({"click"}) || !rows[0].contains("address") ||
@@ -1312,6 +1314,74 @@ std::string suggestedWindowReference(const json& prior, const std::string& label
     const bool horizontal = label == "Scroll right" || label == "Scroll left";
     if (prior.at("window_axis") != (horizontal ? "departure" : "return")) return {};
     return ref;
+}
+
+namespace {
+bool advancedOneDay(const json& before, const json& after, const std::string& direction) {
+    const bool horizontal = direction == "Scroll left" || direction == "Scroll right";
+    const bool forward = direction == "Scroll right" || direction == "Scroll down";
+    const char* axis = horizontal ? "departure" : "return";
+    const char* moving = horizontal ? "departures" : "returns";
+    const char* fixed = horizontal ? "returns" : "departures";
+    if (!before.contains("calendar") || !after.contains("calendar") || !after.contains("visible_dates") ||
+        !after.contains("axis") || after.at("axis") != axis) return false;
+    const auto& a = before.at("calendar");
+    const auto& b = after.at("calendar");
+    for (const auto* key : {moving, fixed}) {
+        for (const auto* grid : {&a, &b}) {
+            if (!grid->contains(key) || !grid->at(key).is_array() || grid->at(key).size() != 7) return false;
+        }
+    }
+    if (a.at(fixed) != b.at(fixed) || b.at(moving) != after.at("visible_dates") ||
+        !a.contains("nights") || !b.contains("nights") || a.at("nights") != b.at("nights")) return false;
+    for (const auto* key : {"year", "selected"})
+        if (a.contains(key) && b.contains(key) && a.at(key) != b.at(key)) return false;
+    for (size_t i = 0; i < 6; ++i)
+        if (a.at(moving)[i + forward] != b.at(moving)[i + !forward]) return false;
+    return true;
+}
+}  // namespace
+
+bool finishTripPan(const json& prior, json params, json& result, const std::string& request,
+                   const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop) {
+    // The model chose the first scroll. A fixed-stay comparison can need
+    // several one-day moves. Never cross an axis or a change of direction.
+    const auto first = params.value("control", "");
+    const auto label = first.substr(0, first.find(" ["));
+    json previous = prior;
+    json moves = json::array();
+    bool filtered = false;
+    for (;;) {
+        filtered = (!result.contains("calendar") && guideTripWindow(params, result, request, true)) ||
+                   filterDesktopObservation(params, result, false, false, request) ||
+                   guideTripWindow(params, result, request, true);
+        if (!result.contains("confirmed") || result.at("confirmed") != true ||
+            !result.contains("address") || result.at("address") != params.at("control")) break;
+        moves.push_back(result.at("address"));
+        if (!filtered || !result.contains("window_axis") || !result.contains("calendar") || stop()) break;
+        auto ref = suggestedWindowReference(result, label);
+        if (result.at("suggested_click").at("control").get_ref<const std::string&>().find('[') == std::string::npos) {
+            const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
+                               {"query", "Scroll"}, {"_turn", params.at("_turn")},
+                               {"_stay_nights", result.at("calendar").at("nights")}};
+            const auto fresh = dispatch(read);
+            attachWindowArrow(result, fresh);
+            if (fresh.contains("error")) result["observation_error"] = fresh.at("error");
+            ref = suggestedWindowReference(result, label);
+        }
+        if (moves.size() >= 4 || ref.empty() || result.contains("unpriced_edge") ||
+            previous.contains("unpriced_edge") || !followsWindowArrow(previous, params.at("control")) ||
+            !advancedOneDay(previous, result, label) ||
+            std::find(moves.begin(), moves.end(), ref) != moves.end() || stop()) break;
+        params["control"] = ref;
+        previous = std::move(result);
+        result = dispatch(params);
+    }
+    // The worker journal records each individual click. Report only the
+    // final page's prices and retain the path for the agent trace.
+    if (moves.size() > 1 || (!moves.empty() && result.contains("error")))
+        result["confirmed_scrolls"] = std::move(moves);
+    return filtered;
 }
 
 void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read,

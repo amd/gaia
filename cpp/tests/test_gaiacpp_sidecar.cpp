@@ -7123,6 +7123,8 @@ TEST_F(GaiacppSidecar, DesktopLookupKeepsPriorGridPricesWithoutReplayingNavigati
         EXPECT_NE(prompt.find("The previous comparison cost $157."), std::string::npos);
         EXPECT_EQ(prompt.find("superseded") == std::string::npos, grid);
         EXPECT_EQ(prompt.find("First read the current grid") != std::string::npos, grid);
+        const auto tools = modelRequests().back().at("tools").dump();
+        EXPECT_EQ(tools.find("Read the current Google Flights date grid before navigating") != std::string::npos, grid);
         EXPECT_EQ(prompt.find("For a new Google Flights search"), std::string::npos);
         EXPECT_EQ(prompt.find("obsolete instruction") == std::string::npos, grid);
     }

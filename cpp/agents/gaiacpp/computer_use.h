@@ -128,6 +128,9 @@ bool guideGridComparison(const json& args, json& result, const std::string& requ
 bool guideTripWindow(const json& args, json& result, const std::string& request, bool continuing);
 std::string suggestedWindowReference(const json& prior, const std::string& label);
 bool followsWindowArrow(const json& prior, const std::string& control);
+// Continue only a verified same-axis window move, with a live check after each click.
+bool finishTripPan(const json& prior, json params, json& result, const std::string& request,
+                   const std::function<json(const json&)>& dispatch, const std::function<bool()>& stop);
 // Recheck a partly painted grid at the end of navigation, without another click.
 void settleTripWindow(json& result, const std::string& request, const std::function<json(int)>& read,
                       bool alreadyClosed = false);

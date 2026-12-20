@@ -1022,23 +1022,29 @@ void GaiaAgent::registerTools() {
                     if (!ref.empty()) args["control"] = ref;
                 }
             }
+            const auto& calls = turnToolCalls();
+            auto control = args.value("control", "");
+            bool dismiss = false;
+            if (op == "click" && args.at("app") == "app:managedchrome" && !calls.empty() &&
+                (control == "Close dialog" || control.rfind("Close dialog [", 0) == 0)) {
+                const auto& last = calls.back();
+                const bool reread = last.args.is_object() && last.args.value("operation", "") == "controls";
+                if (last.name == "pc_app" && last.succeeded && (!reread || calls.size() >= 2)) {
+                    const auto& source = calls[calls.size() - (reread ? 2 : 1)];
+                    const auto page = json::parse(last.output, nullptr, false);
+                    if (control == "Close dialog" && page.contains("results") && page.at("results").is_array() &&
+                        page.at("results").size() == 1 && page.at("results")[0].contains("address") &&
+                        page.at("results")[0].at("address").is_string())
+                        control = page.at("results")[0].at("address").get<std::string>();
+                    dismiss = source.name == "pc_app" && source.succeeded &&
+                        baggageDismissal(json::parse(source.output, nullptr, false), page, control);
+                    if (dismiss) args["control"] = control;
+                }
+            }
             if (closeGridKeepingDates(turnRequest())) {
                 static const std::regex cancel(R"(Cancel \[[a-f0-9]{12}\])");
-                const auto control = args.value("control", "");
-                const auto& calls = turnToolCalls();
-                bool dismiss = false;
-                if (control.rfind("Close dialog [", 0) == 0 && !calls.empty()) {
-                    const auto& last = calls.back();
-                    const bool reread = last.args.is_object() && last.args.value("operation", "") == "controls";
-                    if (last.name == "pc_app" && last.succeeded && (!reread || calls.size() >= 2)) {
-                        const auto& source = calls[calls.size() - (reread ? 2 : 1)];
-                        dismiss = source.name == "pc_app" && source.succeeded &&
-                            baggageDismissal(json::parse(source.output, nullptr, false),
-                                             json::parse(last.output, nullptr, false), control);
-                    }
-                }
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
-                    (!dismiss && !std::regex_match(control, cancel)))
+                    (!dismiss && !std::regex_match(args.value("control", ""), cancel)))
                     throw std::invalid_argument("Use only the date grid's Cancel button. Preserve the current dates.");
             } else if (gridViewOnly(turnRequest())) {
                 if (op != "click" || args.at("app") != "app:managedchrome" ||
@@ -1104,13 +1110,14 @@ void GaiaAgent::registerTools() {
                 const bool managed = args.value("app", "") == "app:managedchrome";
                 params.erase("_grid_pan");
                 const bool navigate = managed && !gridOnly && !lookupOnly && !options_.scheduledDesktop;
+                json priorWindow;
                 bool continuingWindow = false;
                 if (navigate && args.at("operation") == "click") {
                     if (!turnToolCalls().empty() && args.value("control", "").rfind("Scroll ", 0) == 0) {
                         const auto& prior = turnToolCalls().back();
                         if (prior.succeeded && prior.name == "pc_app") {
-                            const auto page = json::parse(prior.output, nullptr, false);
-                            continuingWindow = followsWindowArrow(page, args.value("control", ""));
+                            priorWindow = json::parse(prior.output, nullptr, false);
+                            continuingWindow = followsWindowArrow(priorWindow, args.value("control", ""));
                         }
                     }
                     if (continuingWindow || panGridKeepingDates(turnRequest())) params["_grid_pan"] = true;
@@ -1196,10 +1203,18 @@ void GaiaAgent::registerTools() {
                     result.erase("results");
                     result["note"] = "Grid closed. Report the visible listing and tab status now. A pending label has no verified price.";
                 }
-                const bool filtered = (navigate && continuingWindow && !result.contains("calendar") &&
-                                       guideTripWindow(params, result, turnRequest(), true)) ||
-                    filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest()) ||
-                    (navigate && guideTripWindow(params, result, turnRequest(), continuingWindow));
+                const bool filtered = continuingWindow
+                    ? finishTripPan(priorWindow, params, result, turnRequest(), [&](const json& next) -> json {
+                          try {
+                              return pipe->sendRequest("app.dispatch", next).at("result");
+                          } catch (const std::exception& e) {
+                              pipe.reset();
+                              return {{"status", "error"}, {"error", std::string("Desktop observation or action failed. "
+                                  "Check the app before continuing. Do not repeat the click. ") + e.what()}};
+                          }
+                      }, [&] { return isCancelled() || (unattendedCheck_ && unattendedCheck_()); })
+                    : filterDesktopObservation(args, result, gridOnly, lookupOnly, turnRequest()) ||
+                      (navigate && guideTripWindow(params, result, turnRequest(), false));
                 if (!filtered && navigate && continuingWindow && !isCancelled()) {
                     const bool alreadyClosed = std::any_of(turnToolCalls().begin(), turnToolCalls().end(),
                         [](const auto& call) {
@@ -1220,7 +1235,7 @@ void GaiaAgent::registerTools() {
                         }
                     }, alreadyClosed);
                 }
-                if (filtered && navigate && result.contains("window_axis") && result.contains("calendar") &&
+                if (filtered && !continuingWindow && navigate && result.contains("window_axis") && result.contains("calendar") &&
                     args.at("operation") == "click" && !isCancelled() &&
                     result.at("suggested_click").at("control").get_ref<const std::string&>().find('[') == std::string::npos) {
                     const json read = {{"operation", "controls"}, {"app", "app:managedchrome"},
@@ -3129,8 +3144,30 @@ bool desktopLookupRequest(const std::string& request, const std::vector<Message>
 
 json GaiaAgent::nativeToolSchemas() const {
     auto schemas = Agent::nativeToolSchemas();
-    if (!desktopLookup_ || options_.scheduledDesktop || calculatorExpression(turnRequest()).empty())
+    if (!desktopLookup_ || options_.scheduledDesktop) return schemas;
+    const auto request = detail::lowerAscii(turnRequest());
+    // The first step for a continuation is a fresh observation. Do not
+    // advertise app discovery or launch until the model has seen the grid.
+    static const std::regex newSearch(R"(\b(open|launch|new|start|from|instead|refresh|reload|[a-z]{3} to [a-z]{3})\b)");
+    if (turnToolCalls().empty() && request.find("google flights") != std::string::npos &&
+        request.find("grid") != std::string::npos && requestedStayNights(request) &&
+        gridSearchDates(request).empty() && !std::regex_search(request, newSearch) &&
+        !gridViewOnly(request) && !observeDesktopControls(request) && previousManagedWindow(history())) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Read the current Google Flights date grid before navigating. The search is already open.";
+            fn["parameters"] = {
+                {"type", "object"}, {"additionalProperties", false},
+                {"properties", {
+                    {"operation", {{"type", "string"}, {"enum", {"controls"}}}},
+                    {"app", {{"type", "string"}, {"enum", {"app:managedchrome"}}}},
+                    {"query", {{"type", "string"}, {"enum", {"Scroll"}}}}}},
+                {"required", {"operation", "app", "query"}}};
+        }
         return schemas;
+    }
+    if (calculatorExpression(turnRequest()).empty()) return schemas;
     // The generic action list led local models to plan each button separately.
     // Keep the expression model-supplied. The dispatcher checks it against the
     // request before approval and verifies each physical click independently.
