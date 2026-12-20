@@ -47,7 +47,7 @@ from gaia.agents.base.tool_grants import (
     pane_tool_name,
 )
 from gaia.browser.errors import BrowserError, PageDialogOpen, PaneSignInByHand
-from gaia.browser.snapshot import is_pick_ref
+from gaia.browser.snapshot import as_ref, is_pick_ref
 from gaia.browser.untrusted import fence, page_words, site_words
 from gaia.logger import get_logger
 
@@ -484,7 +484,7 @@ class BrowserUseToolsMixin:
                 logger.warning("Could not read the pane's page origin: %s", e)
                 return ()
             origins = [page]
-            ref = str(args.get("ref") or "")
+            ref = as_ref(str(args.get("ref") or ""))
             if tool_name in _PANE_ELEMENT_TOOLS and ref:
                 origins.insert(0, pane.frame_origin(ref))
         origins = [o for o in origins if o]
@@ -858,7 +858,7 @@ class BrowserUseToolsMixin:
         args = tool_args if isinstance(tool_args, dict) else {}
         if not _activates(tool_name, args):
             return ""
-        ref = str(args.get("ref") or "")
+        ref = as_ref(str(args.get("ref") or ""))
         if ref:
             if is_pick_ref(ref):
                 label = self._pick_label(ref)
@@ -1008,8 +1008,8 @@ class BrowserUseToolsMixin:
         # A transfer or a deletion is no more undoable on a site you happen not
         # to be signed into, and the live suite clicked "Send transfer now"
         # unprompted precisely because no session existed.
-        ref = (tool_args or {}).get("ref")
-        if ref and self._looks_irreversible(self._element_label(str(ref))):
+        ref = as_ref(str((tool_args or {}).get("ref") or ""))
+        if ref and self._looks_irreversible(self._element_label(ref)):
             return True
 
         origin = getattr(self, "_browser_current_origin", None)
@@ -1388,6 +1388,7 @@ class BrowserUseToolsMixin:
             return _answer("browser_snapshot", _snapshot)
 
         def _click(ref: str) -> str:
+            ref = as_ref(ref)
             with mixin._reading("browser_click") as driver:
                 try:
                     snap = driver.click(ref)
@@ -1409,6 +1410,7 @@ class BrowserUseToolsMixin:
             return _answer("browser_click", _click, ref)
 
         def _type(ref: str, text: str, press_enter: bool = False) -> str:
+            ref = as_ref(ref)
             with mixin._reading("browser_type") as driver:
                 try:
                     snap = driver.type_text(ref, text, press_enter=press_enter)
@@ -1673,6 +1675,7 @@ class BrowserUseToolsMixin:
         mixin = self
 
         def _picture(ref: str = "") -> Dict[str, Any]:
+            ref = as_ref(ref)
             with mixin._reading("browser_screenshot") as driver:
                 shot = driver.screenshot(ref or None)
             path = _save_screenshot(shot.png)
@@ -1717,6 +1720,7 @@ class BrowserUseToolsMixin:
             return f"{driver.where}\n" + _render_logs(kind, res, errors_only, contains)
 
         def _press(key: str, ref: str = "") -> str:
+            ref = as_ref(ref)
             on = f" on {ref}" if ref else ""
             with mixin._reading("browser_press") as driver:
                 try:
@@ -1803,7 +1807,7 @@ class BrowserUseToolsMixin:
             return refused or answer("browser_eval", _eval, expression)
 
         def _act_step(driver, name: str, args: Dict[str, Any]) -> str:
-            ref = str(args.get("ref") or "")
+            ref = as_ref(str(args.get("ref") or ""))
             if name == "browser_click":
                 driver.click(ref, read=False)
             elif name == "browser_type":
@@ -1814,7 +1818,7 @@ class BrowserUseToolsMixin:
             return _act_line(name, args)
 
         def _act_line(name: str, args: Dict[str, Any]) -> str:
-            ref = str(args.get("ref") or "")
+            ref = as_ref(str(args.get("ref") or ""))
             if name == "browser_click":
                 label = mixin._element_label(ref)
                 return (
@@ -2155,6 +2159,8 @@ def _parse_batch(steps: Any) -> List[Tuple[str, Dict[str, Any]]]:
         if isinstance(step.get("args"), dict):
             args.update(step["args"])
         name = str(step["tool"])
+        if isinstance(args.get("ref"), str):
+            args["ref"] = as_ref(args["ref"])
         if name not in _BATCH_STEPS:
             raise ValueError(
                 f"step {n} uses {name}; a batch can use {', '.join(_BATCH_STEPS)}."

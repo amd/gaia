@@ -5959,6 +5959,12 @@ TEST(GaiaAgentTest, ACompactModelIsNotOfferedASkillItCannotRun) {
     std::ofstream(skillDir / "SKILL.md") << "---\nname: table-math\ndescription: Sum columns in tables.\nmetadata:\n"
                                             "  gaia:\n    tools_required:\n      - create_table\n      - query_data\n"
                                             "---\n\nMake a table.\n";
+    // Tables are native on both tiers. Image generation still depends on the model.
+    const fs::path artDir = home.path / "skills" / "draw-poster";
+    fs::create_directories(artDir);
+    std::ofstream(artDir / "SKILL.md") << "---\nname: draw-poster\ndescription: Draw a poster.\nmetadata:\n"
+                                         "  gaia:\n    tools_required:\n      - generate_image\n"
+                                         "---\n\nDraw a poster.\n";
     // Like price-watch: it saves to memory as an extra, so a private or memory-off chat keeps it.
     const fs::path watchDir = home.path / "skills" / "price-note";
     fs::create_directories(watchDir);
@@ -5979,8 +5985,12 @@ TEST(GaiaAgentTest, ACompactModelIsNotOfferedASkillItCannotRun) {
         const auto bodies = mock.receivedBodies();
         return bodies.empty() ? std::string() : bodies[0];
     };
-    EXPECT_EQ(promptFor("Gemma-4-E4B-it-GGUF").find("table-math"), std::string::npos);
-    EXPECT_NE(promptFor("Qwen4-35B-A3B-GGUF").find("table-math"), std::string::npos);
+    const auto compact = promptFor("Gemma-4-E4B-it-GGUF");
+    const auto full = promptFor("Qwen4-35B-A3B-GGUF");
+    EXPECT_NE(compact.find("table-math"), std::string::npos);
+    EXPECT_NE(full.find("table-math"), std::string::npos);
+    EXPECT_EQ(compact.find("draw-poster"), std::string::npos);
+    EXPECT_NE(full.find("draw-poster"), std::string::npos);
     for (const char* model : {"Gemma-4-E4B-it-GGUF", "Qwen4-35B-A3B-GGUF"}) {
         const std::string off = promptFor(model, true);
         EXPECT_NE(off.find("price-note"), std::string::npos) << model;

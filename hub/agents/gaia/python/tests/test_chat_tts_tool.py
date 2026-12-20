@@ -225,3 +225,22 @@ def test_tts_failed_synthesis_gets_no_player(tts_tool):
     assert "500" in result["error"]
     assert "audio_path" not in result
     assert _card(result) is None
+
+
+def test_tts_tool_never_saves_where_the_chat_deletes_it(
+    tts_tool, tmp_path, monkeypatch
+):
+    import tempfile
+
+    tool, _allowed = tts_tool
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    scratch = tmp_path / "gaia-scratch-abc123"
+    scratch.mkdir()
+
+    with patch("gaia.audio.lemonade_tts.LemonadeTTSClient") as client:
+        result = tool("hello", str(scratch / "speech.mp3"))
+        client.assert_not_called()
+
+    assert result["status"] == "error"
+    assert "deleted when the chat ends" in result["error"]
+    assert not (scratch / "speech.mp3").exists()

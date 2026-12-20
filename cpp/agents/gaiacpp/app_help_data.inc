@@ -743,9 +743,9 @@ constexpr SectionEntry kSections[] = {
      ""},
     {"agent_ui",
      "What you can do \342\200\272 Stay in control \342\200\272 Choose your model",
-     "Pick the model on this PC's graphics chip (GPU) or the AI chip in a Ryzen AI PC (NPU), or one of a cloud provider's models.\n"
+     "Pick the model on this PC's graphics chip (GPU) or the AI chip in a Ryzen AI PC (NPU), or one of a cloud provider's models. The tools available for images, audio and skills depend on your model and settings.\n"
          "\n"
-         "**Good for:** matching the model to the task and the PC. \302\267 Choose a model",
+         "**Good for:** matching the model to the task and the PC. \302\267 Choose a model \302\267 What each model can do",
      "",
      ""},
     {"agent_ui",
@@ -1977,6 +1977,21 @@ constexpr SectionEntry kSections[] = {
      "",
      ""},
     {"agent_ui",
+     "Models, control and privacy \342\200\272 Choose a model \342\200\272 What each model can do",
+     "GAIA offers fewer tools to smaller models such as Gemma 4 E4B and Qwen3.5 4B or 2B. If a tool is missing, check the model list and the settings for that feature.\n"
+         "\n"
+         "| Task | What to check |\n"
+         "|---|---|\n"
+         "| Create pictures | On a smaller model, select an image model to enable image creation. |\n"
+         "| Generate music or sound effects | Choose a larger chat model and set up audio generation. |\n"
+         "| Read mail | Connect a mailbox and approve each request. |\n"
+         "| Install a skill | Use an interactive chat with web access and the skill service available. |\n"
+         "| Save skill corrections | Choose a larger model and enable learning in a saved chat. |\n"
+         "\n"
+         "Smaller models can mix up tools. Check important answers against the source documents. For account and permission options, see Settings.",
+     "",
+     ""},
+    {"agent_ui",
      "Models, control and privacy \342\200\272 Choose a model \342\200\272 The model in use",
      "**Settings \342\206\222 Agent** shows the model in use: what it runs on, and **Context size**. Pick another model in the composer's menu or under **Settings \342\206\222 Model provider**.",
      "",
@@ -2607,6 +2622,8 @@ constexpr SectionEntry kSections[] = {
      "You don't turn a skill on. GAIA loads one when it fits, and the chat shows a highlighted line when it does. Skills cover summarizing, coding, working with files and more.\n"
          "\n"
          "**Settings \342\206\222 Skills** lists what GAIA can load, grouped by where each came from: built into GAIA, your `~/.gaia/skills` folder, the `.claude/skills` folder of the project GAIA is working in (chat uses those only once you trust the folder), or your other Claude Code skill folders and enabled Claude Code plugins. Type `/` anywhere in a message to run any of them; a plugin's skill is `/<plugin>:<skill>`, as in Claude Code. **Remove** deletes a skill you added to `~/.gaia/skills`. A skill added or removed reaches chats already open with their next message.\n"
+         "\n"
+         "GAIA checks which tools a skill needs before loading it. If image generation is unavailable, for example, GAIA explains why it cannot load the image-gen skill. See What each model can do.\n"
          "\n"
          "See Starter Skills and Add skills from a link.",
      "",

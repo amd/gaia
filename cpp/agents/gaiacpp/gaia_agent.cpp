@@ -69,6 +69,13 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
+        // Read per call: the model, and with it the feature tier, can change between turns.
+        skills_->setAvailabilityCheck([this](const Skill& skill) {
+            const AgentConfig now = this->config();
+            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+                                          now.compactFeatures(), !options_.imageModel.empty(),
+                                          [this](const auto& name) { return featureAvailable(name); });
+        });
     }
     if (options_.memory) {
         const std::string memoryPath =
@@ -1097,7 +1104,9 @@ void GaiaAgent::registerTools() {
             std::map<std::string, std::string> unloaded;
             if (skills_ && options_.skills) {
                 for (const auto& [name, skill] : skills_->skills()) {
-                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                    if (!skills_->isLoaded(name) && skills_->unavailableReason(skill).empty()) {
+                        unloaded[name] = skill.description;
+                    }
                 }
             }
             return unloaded;
@@ -1903,6 +1912,11 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
            "of files, documents or memory. Those are stored and searched on this machine.";
 }
 
+bool GaiaAgent::featureAvailable(const std::string& name) const {
+    const auto* tool = tools().findTool(name);
+    return tool && tool->enabled && tool->policy != ToolPolicy::DENY && !tools().isWithheld(name);
+}
+
 std::string GaiaAgent::toolCallRule() const {
     // Only the apps' agent has update_plan to call.
     if (!options_.stepList) return "";
@@ -2032,6 +2046,8 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
                       "without pretending an image was created.")
                 : std::string()) +
+           unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
+                                     [this](const auto& name) { return featureAvailable(name); }) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -2535,6 +2551,12 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             return;
         }
         try {
+            if (!skills_->isLoaded(cmd->name)) {
+                if (const std::string why = skills_->unavailableReason(skills_->loadFull(cmd->name)); !why.empty()) {
+                    *textField = skillCommandMessage(*cmd, false, "", why);
+                    return;
+                }
+            }
             const Skill loaded = skills_->activateSkill(cmd->name);
             *textField = skillCommandMessage(*cmd, true, loaded.directory(), "");
             rebuildSystemPrompt();
