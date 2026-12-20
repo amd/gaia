@@ -205,8 +205,11 @@ void processWindows(const MediaToolsOptions& opts, json& segments, const json& a
 json run(const MediaToolsOptions& opts, const std::string& name, const json& args, const Transcribe& timed) {
     const bool raw = name == "transcribe_media", refine = name == "refine_transcript";
     const bool analyze = name == "analyze_transcript";
-    const auto source = absolutePath(args.at(raw ? "file_path" : "transcript_path").get<std::string>());
-    check(opts, source, false);
+    const auto input = args.at(raw ? "file_path" : "transcript_path").get<std::string>();
+    const bool remote = raw && MediaTools::onlineRecording(input);
+    // Never let the server, its filename or a URL query choose a local output path.
+    const auto source = absolutePath(remote ? "recording" : input);
+    if (!remote) check(opts, source, false);
     const auto timings = fs::u8path(source.u8string() + ".timing.json");
     if (!raw) check(opts, timings, false);
     auto stem = source.stem();
@@ -235,7 +238,7 @@ json run(const MediaToolsOptions& opts, const std::string& name, const json& arg
     if (raw) {
         const auto count = args.value("speakers", json(0));
         require(count.is_number_integer() && count >= 0 && count <= 2147483647, "Use a nonnegative speaker count");
-        const auto result = timed({{"path", source.u8string()}, {"language", args.value("language", "")},
+        const auto result = timed({{"path", remote ? input : source.u8string()}, {"language", args.value("language", "")},
                                    {"speakers", count}});
         if (result.value("status", "") != "success") return result;
         const auto& response = result.at("response");
@@ -311,8 +314,8 @@ void registerTools(ToolRegistry& reg, std::shared_ptr<MediaToolsOptions> opts, T
         };
         reg.registerTool(std::move(tool));
     };
-    if (timed) add("transcribe_media", "Save a local recording as text with Whisper segment timings. Use before refining, analyzing or exporting.",
-                   {{"file_path", ToolParamType::STRING, true, "Local audio or video. Long files and extra formats such as MKV and MOV need FFmpeg."},
+    if (timed) add("transcribe_media", "Save a local recording or public media link as text with Whisper segment timings. Use before refining, analyzing or exporting.",
+                   {{"file_path", ToolParamType::STRING, true, "Local audio/video or a public HTTPS link. Links, long files and MKV/MOV need FFmpeg."},
                     {"language", ToolParamType::STRING, false, "Optional ISO language code."},
                     {"speakers", ToolParamType::INTEGER, false, "0 auto-detects local voices when available, 1 skips, otherwise the known speaker count."}});
     const ToolParameter path{"transcript_path", ToolParamType::STRING, true, "Transcript file with adjacent .timing.json."};

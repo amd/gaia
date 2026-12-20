@@ -130,3 +130,54 @@ def test_failed_separation_removes_the_recording(decoder, monkeypatch):
     with pytest.raises(RuntimeError, match="engine failed"):
         service.dispatch("speaker_spans", {})
     assert recording.closed
+
+
+def test_public_recording_stays_private_and_is_deleted_after_decoding(
+    decoder, monkeypatch
+):
+    from gaia.audio import media_url
+
+    service, _, _ = decoder
+    url = "https://example.org/audio.mp3"
+
+    def fetch(address, root, progress, *, install_downloader):
+        assert address == url and not install_downloader
+        source = root / "episode.mp3"
+        source.write_bytes(b"audio")
+        return media_url.DownloadedMedia(source, url, False)
+
+    monkeypatch.setattr(media_url, "fetch_media", fetch)
+    downloaded = service.dispatch("fetch_recording", {"url": url})
+    assert downloaded["bytes"] == 5
+    folder = service.download.name
+    service.dispatch("decode_audio", downloaded)
+    service.dispatch("next_audio", {})
+    assert not media_service.Path(folder).exists()
+
+
+def test_private_address_never_reaches_downloader(decoder, monkeypatch):
+    from gaia.audio import media_url
+
+    service, _, launch = decoder
+    monkeypatch.setattr(
+        media_url, "_fetch_direct", lambda *_: pytest.fail("unexpected fetch")
+    )
+    with pytest.raises(media_url.MediaUrlError, match="Cannot fetch"):
+        service.dispatch("fetch_recording", {"url": "http://127.0.0.1/audio.mp3"})
+    assert service.download is None
+    launch.assert_not_called()
+
+
+def test_site_needing_downloader_never_installs_it_during_chat(decoder, monkeypatch):
+    from gaia.audio import media_url
+
+    service, _, launch = decoder
+    monkeypatch.setattr(media_url, "_validated", lambda url: url)
+    monkeypatch.setattr(media_url, "_package_installed", lambda: False)
+    monkeypatch.setattr(
+        media_url, "ensure_downloader", lambda *_: pytest.fail("unexpected installer")
+    )
+    with pytest.raises(media_url.MediaUrlError, match="yt-dlp"):
+        service.dispatch("fetch_recording", {"url": "https://example.org/video"})
+    assert service.download is None
+    launch.assert_not_called()

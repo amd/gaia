@@ -200,6 +200,50 @@ TEST(MediaToolsTest, DecoderFailureAndWorkspaceRefusalDoNotPublishPartialTranscr
     EXPECT_FALSE(fs::exists(d.path / "movie.txt.timing.json"));
 }
 
+TEST(MediaToolsTest, PublicRecordingNeedsApprovalAndOnlyWritesTheLocalDestination) {
+    MediaServer server("", R"({"segments":[{"start":0,"end":0.75,"text":"Speech."}]})");
+    Dir d;
+    const std::string link = "https://example.org/track.mp3?q=private";
+    MediaToolsOptions opts;
+    opts.transcribeModel = "Whisper-Base";
+    opts.chatEndpoint = [&] { return MediaEndpoint{server.url(), ""}; };
+    int downloads = 0;
+    opts.decodeAudio = [&](const std::string& url, uint64_t, int, bool required) {
+        EXPECT_TRUE(required);
+        EXPECT_EQ(url, link);
+        ++downloads;
+        MediaToolsOptions::AudioStream stream;
+        stream.downloadedBytes = 12345;
+        stream.read = [first = true]() mutable {
+            if (!first) return std::string();
+            first = false;
+            return std::string(32000, '\0');
+        };
+        return stream;
+    };
+    ToolRegistry reg;
+    MediaTools::registerAll(reg, opts);
+    auto run = [&] {
+        return reg.executeTool("transcribe_media", {{"file_path", link}, {"output_path", (d.path / "talk.txt").u8string()}});
+    };
+    ToolRegistry declined;
+    MediaTools::registerAll(declined, opts);
+    declined.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::DENY; });
+    EXPECT_EQ(declined.executeTool("transcribe_media", {{"file_path", link}})["status"], "denied");
+    EXPECT_EQ(downloads, 0);
+    reg.setConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    const auto result = run();
+    ASSERT_EQ(result.at("status"), "success") << result;
+    EXPECT_EQ(downloads, 1);
+    std::ifstream input(d.path / "talk.txt.timing.json");
+    const auto timing = json::parse(input);
+    EXPECT_EQ(timing["source"]["size"], 12345);
+    EXPECT_EQ(timing.dump().find("private"), std::string::npos);
+    EXPECT_EQ(server.lastFileName, "chunk.wav");
+    EXPECT_EQ(run()["status"], "error");
+    EXPECT_EQ(downloads, 1);
+}
+
 TEST(MediaToolsTest, SpeakerCountControlsSeparationAndDoesNotSilentlyIgnoreMissingModels) {
     MediaServer server("", R"({"segments":[{"start":0,"end":1,"text":"Speech."}]})");
     Dir d;

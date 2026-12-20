@@ -39,6 +39,17 @@ _CALL_TIP = {
 
 _SCRIPT = [
     {
+        "when": "transcribe this podcast link",
+        "tool_calls": [
+            {
+                "name": "transcribe_media",
+                "arguments": {"file_path": "https://example.org/talk.mp3"},
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {
         "when": "save the video transcript",
         "tool_calls": [
             {"name": "transcribe_media", "arguments": {"file_path": "clip.mkv"}}
@@ -519,6 +530,26 @@ def test_native_transcript_export_checks_approval_and_media_setting(pc, decision
             }
             & agent.get_tools_info().keys()
         )
+
+
+def test_native_recording_download_needs_fresh_approval_even_with_full_access(pc):
+    work, common = pc
+    asked = []
+    common["args"] = ["--full-access", "--transcribe-model", "Whisper-Large-v3-Turbo"]
+
+    def deny(event):
+        asked.append(event)
+        return "deny"
+
+    with Session(on_confirmation=deny, **common) as agent:
+        agent.ask("transcribe this podcast link", timeout=60)
+    assert [event["action"] for event in asked] == ["transcribe_media"]
+    assert not (work / "recording.txt").exists()
+    common["args"].append("--no-web")
+    with Session(on_confirmation=deny, **common) as agent:
+        reply = agent.ask("transcribe this podcast link", timeout=60)
+    assert "web access" in reply.answer, reply.answer
+    assert len(asked) == 1
 
 
 def test_native_decoder_uses_installed_ffmpeg_or_reports_missing_dependency(

@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Decode one local recording for gaiacpp. Optional local speaker separation."""
+"""Fetch or decode one approved recording for gaiacpp. Optional local speaker separation."""
 
 import base64
 import os
@@ -36,6 +36,7 @@ class Decoder:
         self.recording = None
         self.speakers = None
         self.finished = False
+        self.download = None
 
     def _start(self, params):
         path = Path(params["path"])
@@ -91,6 +92,33 @@ class Decoder:
         )
 
     def dispatch(self, method, params):
+        if (
+            method == "fetch_recording"
+            and self.source is None
+            and self.download is None
+        ):
+            from gaia.audio.media_url import fetch_media
+
+            _ffmpeg()
+            self.download = tempfile.TemporaryDirectory(prefix="gaia-recording-")
+            root = Path(self.download.name).resolve()
+            try:
+                media = fetch_media(
+                    params["url"], root, lambda _line: None, install_downloader=False
+                )
+                file = media.path.resolve(strict=True)
+                if (
+                    not file.is_relative_to(root)
+                    or not file.is_file()
+                    or media.path.is_symlink()
+                ):
+                    raise ValueError(
+                        "The downloader returned a file outside its private directory"
+                    )
+                return {"path": str(file), "bytes": file.stat().st_size}
+            except Exception:
+                self.close()
+                raise
         if method == "speaker_status":
             from gaia.audio import diarize
 
@@ -144,10 +172,16 @@ class Decoder:
                 self.process.stdout.close()
                 self.process = None
                 self.finished = True
+                self._remove_download()
             return {"pcm": base64.b64encode(data).decode("ascii"), "done": done}
         except Exception:
             self.close()
             raise
+
+    def _remove_download(self):
+        if self.download is not None:
+            self.download.cleanup()
+            self.download = None
 
     def close(self):
         if self.recording is not None:
@@ -159,6 +193,7 @@ class Decoder:
             self.process.wait()
             self.process.stdout.close()
             self.process = None
+        self._remove_download()
 
 
 def serve(reader, writer):

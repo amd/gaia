@@ -277,7 +277,7 @@ model. Disabling media also turns off transcription.
 
 ### Timed transcripts and subtitles
 
-Use `transcribe_media` for a local recording when you want a file. The
+Use `transcribe_media` for a local recording or public media link when you want a file. The
 speech endpoint must return segment times in its `verbose_json` response.
 Keep the resulting text file and its `.timing.json` companion together.
 The tools can also open timed transcripts saved by earlier GAIA versions.
@@ -318,8 +318,16 @@ stops the operation before GAIA saves the transcript.
 
 The SDK and desktop daemon pass the decoder interpreter automatically.
 For direct native launches, set `GAIA_MEDIA_PYTHON` to the absolute path
-of a Python interpreter with `amd-gaia` installed. Download online videos
-to the workspace first. The decoder accepts local recordings only.
+of a Python interpreter with `amd-gaia` installed.
+
+For public links, use a complete HTTP or HTTPS URL in an interactive chat
+with web access enabled. Check the address and approve the download each
+time. GAIA checks the destination before fetching a direct media file and
+checks each redirect. For video sites such as YouTube, the Python helper
+also needs `yt-dlp` installed. The frozen core supports direct media links.
+GAIA keeps the download in temporary storage while decoding with FFmpeg.
+The transcript defaults to `recording.txt` in the working folder. Choose a
+new `output_path` if that file already exists.
 
 ### Reading connected mail
 

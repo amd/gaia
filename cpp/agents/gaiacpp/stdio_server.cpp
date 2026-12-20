@@ -636,7 +636,7 @@ ToolConfirmResult StdioServer::decide(const std::string& tool, const json& args,
         std::lock_guard<std::mutex> lock(mutex_);
         // Full access here turns tool prompts off; it never opens another folder unasked. A command GAIA
         // can't check could reach one, so its card still shows.
-        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool) && !agent_.sendsAttachment(tool) &&
+        if (fullAccess_ && !pathAccess && !needsPersonToApprove(tool, args) && !agent_.sendsAttachment(tool) &&
             unchecked.empty()) {
             return ToolConfirmResult::ALLOW_ONCE;
         }

@@ -63,6 +63,7 @@ struct GAIA_API MediaToolsOptions {
         std::function<std::string()> read;
         std::function<json()> speakerSpans;
         std::string notice;
+        uint64_t downloadedBytes = 0;
     };
     std::function<AudioStream(const std::string&, uint64_t, int, bool)> decodeAudio;
     /// System instructions and one untrusted transcript window. No tools.
@@ -88,6 +89,9 @@ public:
     /// (PowerShell + System.Drawing, screencapture, grim / gnome-screenshot /
     /// scrot / ImageMagick). CONFIRM: a screenshot can show anything.
     static ToolInfo screenshotTool(std::function<std::string(const std::string&)> checkPath = {});
+
+    /// Use the same classification for approval, web policy and the decoder.
+    static bool onlineRecording(const std::string& path);
 
     /// Standard base64 decode; throws std::invalid_argument on bad input.
     static std::string base64Decode(const std::string& in);

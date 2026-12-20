@@ -868,6 +868,11 @@ std::string MediaTools::defaultImageOutputDir() {
     return dir.empty() ? std::string() : (dir / "cache" / "sd" / "images").u8string();
 }
 
+bool MediaTools::onlineRecording(const std::string& path) {
+    const auto prefix = detail::lowerAscii(path.substr(0, 8));
+    return prefix.rfind("https://", 0) == 0 || prefix.rfind("http://", 0) == 0;
+}
+
 std::string MediaTools::base64Decode(const std::string& in) {
     static const std::string chars =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1007,39 +1012,46 @@ void MediaTools::registerAll(ToolRegistry& registry, MediaToolsOptions options, 
             const std::string path = paths::expandUser(a.value("path", ""));
             if (path.empty() || path.find('\0') != std::string::npos)
                 return {{"status", "error"}, {"error", "Invalid audio path"}};
-            const auto& check = opts->checkDocument ? opts->checkDocument : opts->checkPath;
-            if (check) {
-                const std::string why = check(path);
-                if (!why.empty()) return {{"status", "error"}, {"error", why}};
-            }
-            const auto refusal = credentialFileReason(path);
-            if (!refusal.empty()) return {{"status", "error"}, {"error", refusal}};
-            const auto ext = lowerExt(path);
-            const std::string mime = audioMime(ext);
-            static const std::set<std::string> containers = {
-                ".mkv", ".mov", ".avi", ".wmv", ".wma", ".aac", ".mpeg", ".mpg", ".ts", ".aiff", ".aif", ".m4v"};
-            if (mime.empty() && (!segments || !containers.count(ext))) {
-                return {{"status", "error"}, {"error", "Not an audio file this tool reads: " + path}};
-            }
-            std::error_code ec;
-            const auto file = fs::canonical(fs::u8path(path), ec);
-            if (ec || !fs::is_regular_file(file, ec))
-                return {{"status", "error"}, {"error", "Can't read regular audio file: " + path}};
-            if (check && file != fs::u8path(path)) {
-                const auto denied = check(file.u8string());
+            const bool remote = segments && MediaTools::onlineRecording(path);
+            uint64_t size = 0;
+            std::string mime;
+            fs::path file;
+            if (!remote) {
+                const auto& check = opts->checkDocument ? opts->checkDocument : opts->checkPath;
+                if (check) {
+                    const std::string why = check(path);
+                    if (!why.empty()) return {{"status", "error"}, {"error", why}};
+                }
+                const auto refusal = credentialFileReason(path);
+                if (!refusal.empty()) return {{"status", "error"}, {"error", refusal}};
+                const auto ext = lowerExt(path);
+                mime = audioMime(ext);
+                static const std::set<std::string> containers = {
+                    ".mkv", ".mov", ".avi", ".wmv", ".wma", ".aac", ".mpeg", ".mpg", ".ts", ".aiff", ".aif", ".m4v"};
+                if (mime.empty() && (!segments || !containers.count(ext))) {
+                    return {{"status", "error"}, {"error", "Not an audio file this tool reads: " + path}};
+                }
+                std::error_code ec;
+                file = fs::canonical(fs::u8path(path), ec);
+                if (ec || !fs::is_regular_file(file, ec))
+                    return {{"status", "error"}, {"error", "Can't read regular audio file: " + path}};
+                if (check && file != fs::u8path(path)) {
+                    const auto denied = check(file.u8string());
+                    if (!denied.empty()) return {{"status", "error"}, {"error", denied}};
+                }
+                const auto denied = credentialFileReason(file.u8string());
                 if (!denied.empty()) return {{"status", "error"}, {"error", denied}};
+                size = fs::file_size(file, ec);
+                if (ec) return {{"status", "error"}, {"error", "Can't read " + path + ": " + ec.message()}};
             }
-            const auto denied = credentialFileReason(file.u8string());
-            if (!denied.empty()) return {{"status", "error"}, {"error", denied}};
-            const auto size = fs::file_size(file, ec);
-            if (ec) return {{"status", "error"}, {"error", "Can't read " + path + ": " + ec.message()}};
-            const bool required = segments && (size > kMaxAudioBytes || mime.empty());
+            const bool required = segments && (remote || size > kMaxAudioBytes || mime.empty());
             const int count = segments ? a.value("speakers", 0) : 1;
             MediaToolsOptions::AudioStream stream;
             if (opts->decodeAudio && (required || count != 1))
-                stream = opts->decodeAudio(file.u8string(), size, count, required);
+                stream = opts->decodeAudio(remote ? path : file.u8string(), size, count, required);
             else if (count == 0)
                 stream.notice = "Local speaker separation requires the GAIA media helper.";
+            if (remote) size = stream.downloadedBytes;
             const bool decode = static_cast<bool>(stream.read);
             if (count > 1 && !stream.speakerSpans)
                 return {{"status", "error"}, {"error", "Speaker separation requires the GAIA media helper and local models."}};

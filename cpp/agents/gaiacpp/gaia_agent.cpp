@@ -1341,10 +1341,19 @@ void GaiaAgent::registerTools() {
                     }
                 }
                 if (!required && count == 1) return stream;
-                stream.read = [service, path, bytes, count, first = true, done = false]() mutable -> std::string {
+                std::string recording = path;
+                if (MediaTools::onlineRecording(path)) {
+                    if (!options_.desktop || options_.unattended || options_.webOff ||
+                        (unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load()))
+                        throw std::runtime_error("Online recording access is disabled for this turn");
+                    const auto download = service->request("fetch_recording", {{"url", path}});
+                    recording = download.at("path").get<std::string>();
+                    bytes = stream.downloadedBytes = download.at("bytes").get<uint64_t>();
+                }
+                stream.read = [service, recording, bytes, count, first = true, done = false]() mutable -> std::string {
                     if (done) return {};
                     const json reply = first
-                        ? service->request("decode_audio", {{"path", path}, {"bytes", bytes}, {"speakers", count}})
+                        ? service->request("decode_audio", {{"path", recording}, {"bytes", bytes}, {"speakers", count}})
                         : service->request("next_audio", json::object());
                     first = false;
                     done = reply.at("done").get<bool>();
@@ -1664,8 +1673,8 @@ void GaiaAgent::setPreApproval(std::function<bool()> active) {
         return;
     }
     // The operator's yes covers the shell too: what stays blocked is refused before this is asked.
-    toolRegistry().setPreApproval([this](const ToolInfo& tool, const json&) {
-        if (!preApprovalActive() || needsPersonToApprove(tool.name) || sendsAttachment(tool.name)) return false;
+    toolRegistry().setPreApproval([this](const ToolInfo& tool, const json& args) {
+        if (!preApprovalActive() || needsPersonToApprove(tool.name, args) || sendsAttachment(tool.name)) return false;
         std::cerr << "[gaiacpp] auto-approved " << tool.name << ": " << kAutoApproveToolsVar
                   << " pre-approves gated tools for this run\n";
         return true;
@@ -1874,6 +1883,10 @@ std::optional<json> GaiaAgent::switchRefusal(const ToolInfo& tool, const json& a
     auto refuse = [](const std::string& why) {
         return json{{"status", "error"}, {"error", why}, {"executed", false}};
     };
+    if (tool.name == "transcribe_media" && needsPersonToApprove(tool.name, args) &&
+        (!options_.desktop || options_.unattended || options_.webOff ||
+         (unattendedCheck_ && unattendedCheck_()) || (options_.internetOff && options_.internetOff->load())))
+        return refuse("Transcribing a link requires an interactive chat with web access enabled.");
     // What an earlier command exported decides which program a later `$TOOL` is.
     std::map<std::string, std::string> shellEnv;
     std::string shellDir;

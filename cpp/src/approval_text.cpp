@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "gaia/file_tools.h"
+#include "gaia/media_tools.h"
 #include "gaia/shell_guard.h"
 #include "gaia/utf8.h"
 #include "gaia/web_tools.h"
@@ -226,6 +227,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
     if (tool == "transcribe_media" || tool == "refine_transcript" || tool == "analyze_transcript" ||
         tool == "export_transcript") {
         const auto output = one("output_path");
+        if (tool == "transcribe_media" && MediaTools::onlineRecording(argOf(args, "file_path")))
+            return "Download this public recording and send its audio to the speech model? " + one("file_path") +
+                   ". Save the transcript and timings to " + (output.empty() ? "recording.txt" : output);
         std::string action = tool == "transcribe_media" ? "Send this recording to the speech model: " + one("file_path")
             : tool == "export_transcript" ? "Export subtitles or text from " + one("transcript_path")
             : "Send the full timed transcript to the chat model: " + one("transcript_path");
