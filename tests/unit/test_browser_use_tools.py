@@ -19,7 +19,7 @@ import pytest
 from gaia.agents.tools.browser_use_tools import BrowserUseToolsMixin
 from gaia.browser import session as session_store
 from gaia.browser.errors import SessionStoreError
-from gaia.browser.snapshot import REF_ATTR, ref_selector, render
+from gaia.browser.snapshot import REF_ATTR, as_ref, ref_selector, render
 
 # --------------------------------------------------------------------- refs
 
@@ -671,6 +671,45 @@ def test_an_irreversible_click_is_gated_with_no_session_at_all():
     a = _Agent()
     a._browser_last_elements = {"g1e1": "Send transfer now"}
     assert a.browser_call_needs_confirmation("browser_click", {"ref": "g1e1"}) is True
+
+
+@pytest.mark.parametrize(
+    "sent, ref",
+    [
+        ('g1e1 button "Show specials"', "g1e1"),
+        ("g4f2e12 link Home", "g4f2e12"),
+        ("p3 picked", "p3"),
+        ("g1e1", "g1e1"),
+        # Anything not led by a ref is left for ref_selector to refuse.
+        ('button "Show specials"', 'button "Show specials"'),
+        ('g1e1"] , [href^="http', 'g1e1"] , [href^="http'),
+        ("", ""),
+    ],
+)
+def test_a_copied_snapshot_line_is_read_as_its_ref(sent, ref):
+    assert as_ref(sent) == ref
+
+
+def test_a_copied_line_for_an_irreversible_control_is_still_gated():
+    a = _Agent()
+    a._browser_last_elements = {"g1e1": "Send transfer now"}
+    sent = 'g1e1 button "Send transfer now"'
+    assert a.browser_call_needs_confirmation("browser_click", {"ref": sent}) is True
+
+
+def test_a_copied_line_for_a_harmless_control_is_not_gated():
+    a = _Agent()
+    a._browser_last_elements = {"g1e1": "Send transfer now", "g1e2": "Back to account"}
+    sent = 'g1e2 link "Back to account"'
+    assert a.browser_call_needs_confirmation("browser_click", {"ref": sent}) is False
+
+
+def test_a_batch_step_with_a_copied_line_is_read_as_its_ref():
+    from gaia.agents.tools.browser_use_tools import _parse_batch
+
+    plan = _parse_batch([{"tool": "browser_click", "ref": 'g1e1 button "Go"'}])
+
+    assert plan == [("browser_click", {"ref": "g1e1"})]
 
 
 def test_a_harmless_click_on_the_same_page_is_not_gated():

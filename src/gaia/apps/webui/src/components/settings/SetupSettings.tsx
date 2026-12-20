@@ -12,7 +12,8 @@ import { formatMemorySize, formatSize, ltrIn, totalMemory } from '../setup/forma
 import { isServerDown } from './ErrorNotice';
 import { restoreFailedText } from '../../utils/restoreNotice';
 import { gpuNames } from '../../utils/modelLabels';
-import type { GpuMemoryStatus, PreflightReport, ProviderId, SetupPlan } from '../../types';
+import { groupModels, sameModelId } from '../../utils/modelList.core';
+import type { GpuMemoryStatus, PreflightReport, ProviderId, ProviderModel, SetupPlan } from '../../types';
 
 interface Row {
     label: string;
@@ -45,6 +46,7 @@ export function SetupSettings() {
     const [hardware, setHardware] = useState<PreflightReport | null>(null);
     const [gpu, setGpu] = useState<GpuMemoryStatus | null>(null);
     const [gpuError, setGpuError] = useState<string | null>(null);
+    const [localModels, setLocalModels] = useState<ProviderModel[] | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [asking, setAsking] = useState(false);
 
@@ -53,6 +55,11 @@ export function SetupSettings() {
         api.getOnboardingPreflight().then(setHardware).catch((err) => setError(err instanceof Error ? err.message : String(err)));
         // Settings > Model reports this failure under its own GPU memory heading.
         api.getGpuMemory().then((status) => setGpu(status ?? null)).catch((err) => setGpuError(err instanceof Error ? err.message : String(err)));
+        api.listProviderModels('local').then((r) => setLocalModels(r.models)).catch((err) => {
+            const text = err instanceof Error ? err.message : String(err);
+            // A stopped model server is the status line's to report.
+            if (!isServerDown(text)) setError(text);
+        });
     }, []);
 
     // The plan's chat model is setup's local pick; a cloud user runs something else.
@@ -60,8 +67,12 @@ export function SetupSettings() {
     // A local model's label is its raw id and an English place word; a cloud one names its provider.
     const activeName = active?.model ? (active.remote ? active.label ?? displayModelName(active.model) : displayModelName(active.model)) : null;
     const chatName = activeName ?? planned?.name ?? null;
-    const installed = (plan?.catalog ?? []).filter((e) => e.downloaded);
-    const installedGb = installed.reduce((sum, e) => sum + (e.full_size_gb ?? 0), 0);
+    // The Models panel's Downloaded group, counted from the same list so the two can't disagree.
+    const onThisPc = localModels ? groupModels(localModels, { query: '', provider: 'local', showAll: true, activeModel: active?.model }).onThisPc : null;
+    const onThisPcGb = (onThisPc ?? []).reduce((sum, m) => sum + (m.size_gb ?? 0), 0);
+    // Everything else setup downloaded (search, speech and image models), named so the disk use adds up.
+    const others = onThisPc ? (plan?.catalog ?? []).filter((e) => e.downloaded && !onThisPc.some((m) => sameModelId(m.id, e.id))) : [];
+    const othersGb = others.reduce((sum, e) => sum + (e.full_size_gb ?? 0), 0);
     const device = [...gpuNames(hardware), hardware?.npu_detected ? t('setup.checks.npu') : null].filter(Boolean).join(' · ');
     // The figures setup showed: memory models can use, of the PC's total.
     const shownTotal = totalMemory(plan?.system?.physical_memory, hardware?.ram_gb);
@@ -89,7 +100,8 @@ export function SetupSettings() {
         {
             title: t('setup.models.step'),
             rows: [
-                { label: t('settings.setup.models'), value: plan?.catalog ? t('settings.setup.modelsValue', { n: String(installed.length), size: formatSize(installedGb) }) : null, section: 'model', target: '[data-settings-target="models-on-pc"]', provider: 'local' },
+                { label: t('settings.setup.models'), value: onThisPc ? t('settings.setup.modelsValue', { n: String(onThisPc.length), size: ltrIn(t.locale, formatSize(onThisPcGb)) }) : null, section: 'model', target: '[data-settings-target="models-on-pc"]', provider: 'local' },
+                { label: t('settings.setup.otherModels'), value: t('settings.setup.otherModelsValue', { names: others.map((e) => e.name).join(', '), size: ltrIn(t.locale, formatSize(othersGb)) }), shown: others.length > 0 },
                 { label: t('settings.setup.context'), value: null, section: 'agent', target: '#ctx-size', shown: !!active?.model && !active.remote && active.downloaded !== false },
             ],
         },

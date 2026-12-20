@@ -60,6 +60,12 @@ GaiaAgent::GaiaAgent(const AgentConfig& config, Options options)
     if (options_.skills) {
         skills_ = std::make_unique<SkillLibrary>(gaiacppSkillRoots());
         setSkillLoader(skills_.get());
+        // Read per call: the model, and with it the feature tier, can change between turns.
+        skills_->setAvailabilityCheck([this](const Skill& skill) {
+            const AgentConfig now = this->config();
+            return skillUnavailableReason(skill.name, skill.gaia.toolsRequired, now.modelId,
+                                          now.compactFeatures(), !options_.imageModel.empty());
+        });
     }
     if (options_.memory) {
         const std::string memoryPath =
@@ -671,8 +677,8 @@ void GaiaAgent::registerTools() {
         };
         readStaysInside = [ws, shell](const std::string& command) {
             const bool posix = !BashTools::detectShell().empty();
-            if (!isReadOnlyShellCommand(command, posix)) return false;
             ShellSession& session = shell ? *shell : BashTools::defaultSession();
+            if (!isReadOnlyShellCommand(command, posix, session.cwd())) return false;
             const std::shared_ptr<const Workspace> view = ws->forReading();  // a read may also open a loaded skill
             if (posix && !judgeShellCommand(command, session.cwd(), session.environment(), view.get()).inside()) {
                 return false;
@@ -719,6 +725,9 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(BashTools::systemInfo([this] { return lemonade().getSystemInfo(); }));
     toolRegistry().registerTool(waitForConditionTool(shellTool, [this] { return isCancelled(); }));
     workspace_ = ws;
+    shellReadStaysInside_ = readStaysInside;
+    // As on the Python agent: what a tool starts is marked as an agent's, except with full access.
+    if (!options_.fullAccess) toolRegistry().setToolChildEnv({{kAgentChildEnvVar, "1"}});
     if (!options_.fullAccess) installEgressGate(std::make_shared<const Workspace>(ws->roots()));
     if (options_.maxHelpers != 0) toolRegistry().registerTool(delegateTaskTool());
     if (options_.webTools) WebTools::registerAll(toolRegistry(), webPages_, [this] { return turnRequest(); });
@@ -783,7 +792,9 @@ void GaiaAgent::registerTools() {
             std::map<std::string, std::string> unloaded;
             if (skills_ && options_.skills) {
                 for (const auto& [name, skill] : skills_->skills()) {
-                    if (!skills_->isLoaded(name)) unloaded[name] = skill.description;
+                    if (!skills_->isLoaded(name) && skills_->unavailableReason(skill).empty()) {
+                        unloaded[name] = skill.description;
+                    }
                 }
             }
             return unloaded;
@@ -849,13 +860,33 @@ void GaiaAgent::registerTools() {
         if (isShellTool(tool.name) && args.is_object() && args.contains("command") && args["command"].is_string()) {
             const std::string asRun =
                 tool.name == "wait_for_condition" ? waitCommandAsRun(args) : args["command"].get<std::string>();
-            const std::string secret = shellCredentialReadRefusal(
-                asRun, shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd());
+            const std::string folder =
+                shellFolder ? shellFolder() : (options_.shell ? *options_.shell : BashTools::defaultSession()).cwd();
+            const std::string secret = shellCredentialReadRefusal(asRun, folder);
             if (!secret.empty()) {
                 return json{{"status", "error"},
                             {"error", secret},
                             {"executed", false},
                             {"hint", "Ask the user to open the file themselves, or name only the files you need."}};
+            }
+            // As on the Python agent, full access aside: no wildcard or search takes a credential file in.
+            const std::string swept = ws ? shellFolderWideCredentialRefusal(asRun, folder) : "";
+            if (!swept.empty()) {
+                return json{{"status", "error"},
+                            {"error", swept},
+                            {"executed", false},
+                            {"hint", "Name the files to read or search, or search with file_search, which leaves "
+                                     "credential files out. Ask the user to open a credential file themselves."}};
+            }
+            const std::string userOnly = ws ? humanOnlyShellCommand(asRun) : "";
+            if (!userOnly.empty()) {
+                return json{{"status", "error"},
+                            {"error", humanOnlyRefusal(asRun, userOnly)},
+                            {"executed", false},
+                            {"hint", "Tell the user plainly what was asked for and the exact command, so they can "
+                                     "decide whether to run it themselves. Nothing ran, and no approval can change "
+                                     "that: GAIA will not run this command as written, so never ask the user to "
+                                     "approve it."}};
             }
             const GhVerdict gh = grantedGh(asRun);
             if (gh.access == GhAccess::Refused) {
@@ -1425,6 +1456,8 @@ void GaiaAgent::setGrantedPathOpener(std::function<bool(const std::string& path)
 bool GaiaAgent::preApprovableShellCommand(const std::string& command) const {
     const GhAccess gh = grantedGh(command).access;
     if (gh == GhAccess::Read || gh == GhAccess::Write) return true;
+    // The same proof a person's card is skipped on: read-only, and every path inside the folders.
+    if (shellReadStaysInside_) return shellReadStaysInside_(command);
     return isReadOnlyShellCommand(command, !BashTools::detectShell().empty()) && shellApprovalNote(command).empty();
 }
 
@@ -1481,6 +1514,13 @@ std::string GaiaAgent::inferenceLocation(const std::string& modelId, const std::
            " — a cloud provider — using model `" + modelId +
            "`. Everything in this conversation is sent there to be answered, including whatever you read out "
            "of files, documents or memory. Those are stored and searched on this machine.";
+}
+
+bool GaiaAgent::hasMailTool() const {
+    for (const auto& [name, tool] : tools().allTools()) {
+        if (tool.enabled && detail::lowerAscii(name).find("mail") != std::string::npos) return true;
+    }
+    return false;
 }
 
 std::string GaiaAgent::toolCallRule() const {
@@ -1598,6 +1638,9 @@ Lead with the result. Name the files you created or changed. Cite where facts ca
                       "or charts. On success, report the saved image_path. On error, state the error in 1-2 sentences "
                       "without pretending an image was created.")
                 : std::string()) +
+           unavailableFeaturesPrompt(cfg.modelId, cfg.compactFeatures(), !options_.imageModel.empty(),
+                                     tools().hasTool("transcribe_audio") && tools().isEnabled("transcribe_audio"),
+                                     hasMailTool()) +
            (tools().hasTool("create_automation") && tools().isEnabled("create_automation")
                 ? std::string(
                       "\n\n## Automations and reminders\nWhen the user asks to be reminded at a time (for example "
@@ -2087,6 +2130,12 @@ void GaiaAgent::prepareTurnMessages(std::vector<Message>& userMessages) {
             return;
         }
         try {
+            if (!skills_->isLoaded(cmd->name)) {
+                if (const std::string why = skills_->unavailableReason(skills_->loadFull(cmd->name)); !why.empty()) {
+                    *textField = skillCommandMessage(*cmd, false, "", why);
+                    return;
+                }
+            }
             const Skill loaded = skills_->activateSkill(cmd->name);
             *textField = skillCommandMessage(*cmd, true, loaded.directory(), "");
             rebuildSystemPrompt();

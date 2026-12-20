@@ -624,6 +624,21 @@ def test_split_message_fits_and_keeps_code_fences_balanced():
         assert chunk.count("```") % 2 == 0, chunk[:80]
 
 
+def test_blank_reply_uses_the_no_answer_message():
+    assert da.split_message(" " * 5000) == ["-# (no answer)"]
+
+
+def test_short_messages_keep_fences_when_they_fit():
+    pages = da.split_message("```py\n" + "a" * 100 + "\n```", limit=64)
+    assert all(len(page) <= 64 and page.count("```") == 2 for page in pages)
+
+
+def test_small_message_limit_still_makes_progress():
+    assert da.split_message("abcdef", limit=3) == ["abc", "def"]
+    with pytest.raises(ValueError, match="limit"):
+        da.split_message("a", limit=0)
+
+
 def test_split_message_handles_one_huge_line():
     chunks = da.split_message("z" * 5000)
     assert all(len(c) <= da.DISCORD_MESSAGE_LIMIT for c in chunks)

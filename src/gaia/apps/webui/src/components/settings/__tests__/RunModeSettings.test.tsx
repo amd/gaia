@@ -297,7 +297,7 @@ describe('RunModeSettings', () => {
             expect(within(section).queryByText(/Whisper/i)).not.toBeInTheDocument();
             expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
             expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(1);
-            expect(within(section).getByText('This PC · Word search (no search model)')).toBeInTheDocument();
+            expect(within(section).getByText('This PC · Word search in Fast and light chats (the search model serves Full-featured and the document library)')).toBeInTheDocument();
         }
     });
     it('offers image creation on Fast and light, which makes pictures too', async () => {

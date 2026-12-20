@@ -51,6 +51,7 @@ from gaia.rag.sdk import (
 from gaia.rag.text_units import count_units, split_by_units
 from gaia.tool_cancellation import ToolCancelled, raise_if_cancelled
 from gaia.upload_names import display_file_name
+from gaia.utils.thread_switching import fast_thread_switching
 
 logger = get_logger(__name__)
 
@@ -319,7 +320,7 @@ def _index_within_budget(
 
                 try:
                     # Outlives the turn that started it: not its Stop, not its stream.
-                    with detached_from_turn():
+                    with detached_from_turn(), fast_thread_switching():
                         job.result = rag.index_document(
                             path,
                             progress_callback=job.progress,
@@ -3399,7 +3400,8 @@ references from the section summaries.
                     if skip_reason is None:
                         try:
                             # Use the RAG SDK to index the file
-                            result = self.rag.index_document(str(file_path))
+                            with fast_thread_switching():
+                                result = self.rag.index_document(str(file_path))
                             if result.get("success"):
                                 indexed_files.append(str(file_path))
                                 logger.info(f"Indexed: {file_path.name}")

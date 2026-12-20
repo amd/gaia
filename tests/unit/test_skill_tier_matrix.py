@@ -167,6 +167,7 @@ def test_compact_list_skills_says_installing_needs_a_larger_model(library_agent)
 
     assert payload["count"] == len(SKILL_DIRS)
     assert "needs a larger model" in payload["hint"]
+    assert "Settings > Skills > Add skills" in payload["hint"]
 
 
 def test_full_list_skills_has_no_hub_hint(library_agent):

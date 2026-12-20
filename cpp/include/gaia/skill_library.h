@@ -120,6 +120,12 @@ public:
     using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
     void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
 
+    /// Why this agent can't run a skill (a tool it needs isn't offered here), or "" when it can.
+    /// load_skill refuses with that reason instead of handing over instructions the model can't follow.
+    using AvailabilityCheck = std::function<std::string(const Skill& skill)>;
+    void setAvailabilityCheck(AvailabilityCheck check) { availability_ = std::move(check); }
+    std::string unavailableReason(const Skill& skill) const { return availability_ ? availability_(skill) : ""; }
+
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
     /// `applied` receives how many changes took effect.
@@ -196,6 +202,7 @@ private:
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    AvailabilityCheck availability_;
     Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
     /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.

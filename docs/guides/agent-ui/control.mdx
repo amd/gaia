@@ -32,6 +32,8 @@ The gateway and Cloud move chat, and reading images when the selected hosted mod
 <Accordion title="How switching behaves">
 
 - **Each mode remembers its own chat model**, the gateway and Cloud included: going from one to the other and back reopens each on its model. Open a mode in the menu (the arrow beside it) to pick from its models; picking one under another mode switches to that mode too.
+- **Type in the menu's search box** to filter every mode by model or provider name. Matching modes open on their own, and the search also finds Fireworks models the short list hides.
+- **New cloud models show up on Refresh.** Click the refresh icon beside a connected cloud provider in the menu, or **Refresh** under **Settings → Agent & model**, to pull newly released models without restarting GAIA.
 - **A switch that can't work is refused, and you stay where you were.** Cloud needs a working key, the gateway needs connecting, and Local needs its model downloaded. The menu says which, and what to do.
 - **GAIA never changes mode on its own.** If a cloud reply fails, it says so; it doesn't answer from a local model instead.
 - While GAIA is answering, a switch waits for your next message, and the chip shows what comes next.
@@ -63,6 +65,22 @@ Open **Settings → Model provider** to pick the model and provider. Local model
 On this PC, GAIA offers the two ways to run a model it has tested: the graphics chip (GPU), and the AI chip in a Ryzen AI PC (NPU). See [NPU Acceleration](/guides/npu) for the NPU.
 
 </Accordion>
+
+### What each model can do
+
+The smaller models GAIA picks for most PCs (Gemma 4 E4B, on the graphics chip or the NPU, and Qwen3.5 4B and 2B) leave out the features they haven't passed GAIA's tests with. Ask for one and GAIA says the model can't do it and that a larger model can; pick one in the model list.
+
+| Feature | Large model (Qwen4) or a cloud model | Gemma 4 E4B, Qwen3.5 4B and 2B |
+|---|---|---|
+| Chat, documents, files, web, memory, reading pictures, skills | Yes | Yes |
+| Creating pictures | Yes | No |
+| Mail and calendar | Yes | No |
+| Tables you build up across a chat | Yes | No |
+| Installing skills from the skill library | Yes | No |
+
+Qwen3.5 2B is the smallest: it mixes up tools more often than the others, so check its answers about your documents.
+
+Some features also depend on the agent program. The **Fast and light** agent (gaiacpp) doesn't transcribe recordings, save speech to a file, make music, read your mail or use pages in the browser pane on any model, and it can't find and install skills from the skill library for you (add them yourself in **Settings → Skills**); see [Agent](/guides/agent-ui/settings).
 
 ### The model in use
 

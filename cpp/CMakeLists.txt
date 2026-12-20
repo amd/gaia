@@ -316,6 +316,7 @@ add_library(gaia_core
     src/internet_refusal.cpp
     src/sse_parser.cpp
     src/process.cpp
+    src/child_env.cpp
     src/file_tools.cpp
     src/ignore.cpp
     src/git_tools.cpp
@@ -347,6 +348,7 @@ add_library(gaia_core
     src/keyring.cpp
     src/mcp_stdio_server.cpp
     src/secrets.cpp
+    src/shell_audit.cpp
 )
 
 # SQLite is compiled straight into gaia_core. Consuming the OBJECT library via
@@ -699,6 +701,7 @@ if(GAIA_BUILD_TESTS)
         tests/test_mcp_registry.cpp
         tests/test_mcp_stdio_server.cpp
         tests/test_secrets.cpp
+        tests/test_shell_audit.cpp
         tests/test_windows_file_names.cpp
         tests/test_mcp_http.cpp
         tests/test_mcp_liveness.cpp
