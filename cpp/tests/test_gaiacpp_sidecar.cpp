@@ -7180,6 +7180,24 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupNamesOnlyTheRequestedMenuDirection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "menus"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    for (const std::string verb : {"open", "close"}) {
+        mock().pushResponse(answerReply("Unable to verify."));
+        Turn turn(port_, queryBody("menu-" + verb, "In Notepad, " + verb + " the View menu in the Budget.txt window.", chat));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto tools = modelRequests().back().at("tools");
+        ASSERT_EQ(tools.size(), 1u);
+        const auto& fn = tools.at(0).at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        const auto& params = fn.at("parameters");
+        EXPECT_EQ(params.at("required"), json::array({"operation", "app"}));
+        EXPECT_EQ(params.at("properties").at("operation").at("enum"),
+                  json::array({"controls", verb == "open" ? "expand" : "collapse"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLimitsCalculatorSchemaToOneTurn) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json options = {{"session_id", "calc-schema"}, {"model", "Qwen4-35B-A3B-GGUF"}};

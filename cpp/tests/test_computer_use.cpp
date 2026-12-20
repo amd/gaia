@@ -1030,13 +1030,9 @@ TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
             return ToolConfirmResult::ALLOW_ONCE;
         });
         rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", "View"}}));
-        rig.mock.pushResponse(toolCall("pc_app", {{"operation", operation}, {"app", "app:notepad"}, {"control", "View [123456abcdef]"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", operation}, {"app", "Notepad"}, {"query", "View [123456abcdef]"}}));
         rig.mock.pushResponse(answer("Done."));
         agent.processQuery("In Notepad, close the View menu in the Budget.txt window.");
-        const auto schema = json::parse(rig.wholeRequest(0)).at("tools");
-        ASSERT_EQ(schema.size(), 1u);
-        EXPECT_EQ(schema.at(0).at("function").at("parameters").at("properties").at("operation").at("enum"),
-                  json::array({"controls", "collapse"}));
         const auto log = rig.starts();
         EXPECT_EQ(contains(log, std::string("\"operation\":\"") + operation + "\""), std::string(operation) == "collapse") << log;
     }

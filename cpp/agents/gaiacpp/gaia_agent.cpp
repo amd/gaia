@@ -938,10 +938,24 @@ void GaiaAgent::registerTools() {
                     throw std::invalid_argument("Use calculate once for the requested Windows Calculator expression.");
                 return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
             }
-            if (desktopLookup_ && !options_.scheduledDesktop && op != "controls") {
+            if (!options_.scheduledDesktop && op != "controls") {
                 const auto menu = namedMenuOperation(detail::lowerAscii(turnRequest()));
                 if (!menu.empty() && op != menu)
                     throw std::invalid_argument("Inspect the existing menu with controls, then use " + menu + ".");
+                // Some models echo the freshly returned reference into query
+                // instead of control. Never resolve a bare label or stale ID.
+                if (!menu.empty() && !args.contains("control") && args.contains("query") &&
+                    !turnToolCalls().empty()) {
+                    const auto& prior = turnToolCalls().back();
+                    const auto ref = args.value("query", "");
+                    static const std::regex listedRef(R"(.+ \[[0-9a-f]{12}\])");
+                    if (prior.succeeded && prior.name == "pc_app" && prior.args.is_object() &&
+                        prior.args.value("operation", "") == "controls" && std::regex_match(ref, listedRef) &&
+                        listedDesktopControl(json::parse(prior.output, nullptr, false), ref)) {
+                        args["control"] = ref;
+                        args.erase("query");
+                    }
+                }
             }
             if (op == "find") return args;
             // Models sometimes omit the app when inspecting what they just
@@ -3108,7 +3122,7 @@ json GaiaAgent::nativeToolSchemas() const {
             params["properties"] = {
                 {"operation", {{"type", "string"}, {"enum", {"controls", menu}}}},
                 {"app", {{"type", "string"}, {"description", "App name for inspection, returned app: address for action."}}},
-                {"query", {{"type", "string"}, {"description", "Menu name for controls."}}},
+                {"query", {{"type", "string"}, {"description", "Only for controls. Menu name without brackets."}}},
                 {"control", {{"type", "string"}, {"description", "Full listed menu reference including brackets."}}}};
             params["required"] = {"operation", "app"};
             params["additionalProperties"] = false;
