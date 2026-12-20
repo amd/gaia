@@ -7069,6 +7069,8 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
         });
         ASSERT_NE(app, tools.end());
         EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, index == 1 || index == 4) << prompt;
+        EXPECT_EQ(app->dump().find("only for icons without text") != std::string::npos, index == 1 || index == 4)
+            << prompt;
         if (index == 1) {
             const auto system = request.at("messages").at(0).at("content").get<std::string>();
             EXPECT_NE(system.find("one short spoken sentence"), std::string::npos);

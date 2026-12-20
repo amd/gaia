@@ -37,6 +37,8 @@ export type StageStatus = 'pending' | 'in_progress' | 'completed';
 export interface AgentStep {
     /** Live desktop context without page text, prices or control references. */
     reusedWindow?: boolean;
+    /** Index in a 3×3 grid over the observed window. No screen text or coordinates. */
+    windowRegion?: number;
     desktopObservation?: 'grid' | 'prices' | 'search' | 'pending' | 'unconfirmed';
     id: number;
     type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';

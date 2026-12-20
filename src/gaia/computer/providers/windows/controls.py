@@ -265,6 +265,9 @@ class Identity:
     standalone: bool = False
     icon_pixels: bytes = field(default=b"", repr=False)
     dismissible: bool = False
+    window_region: str = ""
+    # UIA identity corroborating an OCR fragment beside a navigation glyph.
+    visual_peer: tuple[int, ...] = ()
 
     @property
     def role(self) -> str:
@@ -276,7 +279,10 @@ class Identity:
     def actions(self) -> List[str]:
         if self.visual:
             return (
-                ["click"] if self.standalone and not looks_secret(self.name, "") else []
+                ["click"]
+                if (self.standalone or self.visual_peer)
+                and not looks_secret(self.name, "")
+                else []
             )
         if self.date_step:
             return ["click"]
@@ -440,6 +446,8 @@ def control_properties(
     props: Dict[str, Any] = {"role": role}
     if ident.visual:
         props["source"] = "window image"
+        if ident.window_region:
+            props["window_region"] = ident.window_region
     toggle = state.get("toggle")
     if TOGGLE in ident.patterns and toggle is not None:
         props["value"] = TOGGLE_STATES.get(int(toggle), str(toggle))
@@ -609,7 +617,14 @@ def best_match(ident: Identity, candidates: Sequence[Identity]) -> Optional[int]
 
 def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
     if ident.visual:
-        return ("visual", ident.name, ident.rect, ident.standalone, ident.icon_pixels)
+        return (
+            "visual",
+            ident.name,
+            ident.rect,
+            ident.standalone,
+            ident.icon_pixels,
+            ident.visual_peer,
+        )
     return ("sem", ident.control_type, ident.automation_id, ident.name)
 
 
@@ -2129,7 +2144,53 @@ class ControlProvider(Provider):
             "calculator_expression": expressions[0] if expressions else "",
         }
 
-    def _visual_match(self, info, query, *, icon=False):
+    @staticmethod
+    def _window_region(rect, origin, size):
+        """Describe the observed center relative to the captured frame, never a click address."""
+        left, top, right, bottom = rect
+        x, y = origin
+        width, height = size
+        if not (x <= left < right <= x + width and y <= top < bottom <= y + height):
+            raise ComputerError("The visual match was outside the captured window.")
+        column = (left + right - 2 * x) * 3 // (2 * width)
+        row = (top + bottom - 2 * y) * 3 // (2 * height)
+        return (
+            ("top left", "top center", "top right"),
+            ("middle left", "center", "middle right"),
+            ("bottom left", "bottom center", "bottom right"),
+        )[row][column]
+
+    @staticmethod
+    def _selection_peer(ui, hwnd, name, rect, *, selected):
+        """Confirm a full navigation label when OCR groups it with an adjacent icon."""
+        left, top, right, bottom = rect
+        peers = []
+        for item, state, _ in ui.walk(hwnd, listing=True):
+            if (
+                item.name.casefold() != name.casefold()
+                or item.control_type not in INTERACTIVE_TYPES
+            ):
+                continue
+            x, y, r, b = item.rect
+            if x <= left < right <= r and y <= top < bottom <= b:
+                peers.append((item, state))
+        if len(peers) != 1:
+            return ()
+        item, state = peers[0]
+        if (
+            item.control_type not in (TREEITEM, TABITEM, LISTITEM)
+            or not item.runtime_id
+            or item.is_password
+            or SELECT not in item.patterns
+            or state.get("enabled") is not True
+            or state.get("offscreen") is not False
+            or state.get("selected") is not selected
+            or action_risk(item, "click") is not Risk.REVERSIBLE
+        ):
+            return ()
+        return item.runtime_id
+
+    def _visual_match(self, info, query, *, icon=False, ui=None):
         from gaia.computer.providers.windows import visual
 
         if not query or len(query) > 64 or not any(ch.isalnum() for ch in query):
@@ -2168,16 +2229,29 @@ class ControlProvider(Provider):
                 visual=True,
                 standalone=True,
                 icon_pixels=icons.fingerprint(frame, origin, rect),
+                window_region=self._window_region(rect, origin, frame.size),
             )
         found = visual.read(frame, origin, query)
         if not found:
             return None
+        peer = ()
+        if chromium and not found.standalone:
+
+            def corroborate(reader):
+                return self._selection_peer(
+                    reader, info.hwnd, found.text, found.rect, selected=False
+                )
+
+            peer = corroborate(ui) if ui is not None else self._com(corroborate)
+            check_owner()
         return Identity(
             name=found.text,
+            visual_peer=peer,
             rect=found.rect,
             automation_id="visual label",
             visual=True,
             standalone=found.standalone,
+            window_region=self._window_region(found.rect, origin, frame.size),
         )
 
     def _visual_list(self, info, words, *, icon=False):
@@ -2464,7 +2538,7 @@ class ControlProvider(Provider):
                 raise NotFound(ident.name, "Icon changed or moved. Find it again.")
             return None, ident, {"enabled": True}
         if ident.visual:
-            current = self._visual_match(self._window_info(hwnd), ident.name)
+            current = self._visual_match(self._window_info(hwnd), ident.name, ui=ui)
             if current != ident:
                 raise NotFound(
                     ident.name, "The visual label changed or moved. Find it again."
@@ -2935,7 +3009,14 @@ class ControlProvider(Provider):
                     break
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
-                if ident.icon_pixels:
+                if ident.visual_peer:
+                    selected = self._com(
+                        lambda ui: self._selection_peer(
+                            ui, hwnd, ident.name, ident.rect, selected=True
+                        )
+                    )
+                    effect = True if selected == ident.visual_peer else None
+                elif ident.icon_pixels:
                     after = icon_state()
                     effect = after if before and after and before != after else None
                 else:
@@ -2949,6 +3030,11 @@ class ControlProvider(Provider):
                 if effect is None or previous != effect:
                     previous = effect
                     continue
+                if ident.visual_peer:
+                    return {
+                        "confirmed": True,
+                        "detail": "Clicked once. The same item now reads as selected. Do not click again.",
+                    }
                 if ident.icon_pixels:
                     # Use the ordinary press receipt so the planner can check a
                     # newly visible destination without guessing its label.

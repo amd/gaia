@@ -832,6 +832,7 @@ class AgentStepResponse(BaseModel):
     latencyMs: Optional[float] = None
     permissionWaitMs: Optional[float] = None
     reusedWindow: Optional[bool] = None
+    windowRegion: int | None = Field(default=None, ge=0, le=8, strict=True)
     # Render-map card persistence (#2109): populated ONLY when the source
     # tool_result event carried a ``render`` kind (e.g. "table") —
     # render-less tool results keep today's summary-only persistence, a

@@ -72,3 +72,24 @@ def test_desktop_step_context_reloads_without_window_data():
         _desktop_step_context(dict(event, data={}, permission_wait_ms=float("nan")))
         == {}
     )
+
+
+def test_visual_search_keeps_only_one_observed_region():
+    from gaia.ui._chat_helpers import _desktop_step_context
+
+    props = {"source": "window image", "window_region": "top left"}
+    row = {"name": "private", "properties": props}
+    event = {"tool": "pc_app", "success": True, "data": {"results": [row]}}
+    context = _desktop_step_context(event)
+    assert context == {"windowRegion": 0}
+    step = AgentStepResponse(id=1, type="tool", label="Desktop", **context)
+    assert step.windowRegion == 0
+    assert _desktop_step_context(dict(event, success=False)) == {}
+    assert _desktop_step_context(dict(event, data={"results": [row, row]})) == {}
+    assert (
+        _desktop_step_context(dict(event, data={"results": [row], "more": True})) == {}
+    )
+    props["window_region"] = "private"
+    assert _desktop_step_context(event) == {}
+    props.update(source="other", window_region="center")
+    assert _desktop_step_context(event) == {}

@@ -4110,7 +4110,7 @@ def _skipped(event: dict) -> bool:
 
 
 def _desktop_step_context(event: dict) -> dict:
-    """Only save timing and the reuse flag, never window names or handles."""
+    """Save only timing, reuse and a coarse region, never window text or handles."""
     if event.get("tool") != "pc_app":
         return {}
     context = {}
@@ -4122,9 +4122,28 @@ def _desktop_step_context(event: dict) -> dict:
         event.get("success") is not False
         and isinstance(data, dict)
         and data.get("unconfirmed_change") is not True
-        and all(data.get(key) is True for key in ("reused", "running", "confirmed"))
     ):
-        context["reusedWindow"] = True
+        if all(data.get(key) is True for key in ("reused", "running", "confirmed")):
+            context["reusedWindow"] = True
+        rows = data.get("results")
+        if isinstance(rows, list) and len(rows) == 1 and not data.get("more"):
+            props = rows[0].get("properties") if isinstance(rows[0], dict) else None
+            if isinstance(props, dict) and props.get("source") == "window image":
+                # Row-major 3x3 grid, matching the live tool event.
+                regions = (
+                    "top left",
+                    "top center",
+                    "top right",
+                    "middle left",
+                    "center",
+                    "middle right",
+                    "bottom left",
+                    "bottom center",
+                    "bottom right",
+                )
+                region = props.get("window_region")
+                if region in regions:
+                    context["windowRegion"] = regions.index(region)
     return context
 
 

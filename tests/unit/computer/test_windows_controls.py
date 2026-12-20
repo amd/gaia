@@ -1117,6 +1117,29 @@ def test_window_label_coordinates_and_partial_matches():
     ).standalone
 
 
+@pytest.mark.parametrize("origin", [(0, 0), (-1920, -240), (260, 40)])
+def test_visual_region_tracks_window_not_monitor(origin):
+    x, y = origin
+    expected = (
+        "top left",
+        "top center",
+        "top right",
+        "middle left",
+        "center",
+        "middle right",
+        "bottom left",
+        "bottom center",
+        "bottom right",
+    )
+    for index, label in enumerate(expected):
+        left = x + 100 * (index % 3)
+        top = y + 60 * (index // 3)
+        rect = (left, top, left + 19, top + 21)
+        assert c.ControlProvider._window_region(rect, origin, (300, 180)) == label
+    with pytest.raises(ComputerError, match="outside"):
+        c.ControlProvider._window_region((x - 1, y, x + 4, y + 8), origin, (300, 180))
+
+
 def _window_ocr(monkeypatch):
     from types import SimpleNamespace
 
@@ -1134,7 +1157,12 @@ def _window_ocr(monkeypatch):
         SimpleNamespace(cancel=SimpleNamespace(check=lambda: None))
     )
     seen = []
-    monkeypatch.setattr(visual, "capture", lambda hwnd: (seen.append(hwnd), (0, 0)))
+
+    def capture(hwnd):
+        seen.append(hwnd)
+        return SimpleNamespace(size=(300, 200)), (0, 0)
+
+    monkeypatch.setattr(visual, "capture", capture)
     result = visual.Label("Timer", (40, 40, 60, 60), True)
     monkeypatch.setattr(visual, "read", lambda *a, **kw: result)
     return provider, result, seen
@@ -1177,6 +1205,7 @@ def test_visual_click_rechecks_before_input_and_verifies_after(monkeypatch, chan
     monkeypatch.setattr(visual, "read", read)
     (row,) = provider.find("control", "app visual label Timer")
     assert row.properties["source"] == "window image"
+    assert row.properties["window_region"] == "top left"
     if change == "partial":
         assert not row.actions
         return
@@ -1386,8 +1415,82 @@ def _icon_window(monkeypatch):
     provider._win.click = Mock()
     (row,) = provider.find("control", "app visual icon menu")
     assert row.properties["role"] == "visual icon"
+    assert row.properties["window_region"] == "top left"
     assert row.actions == ["click"]
     return provider, row, frame, locate
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "selected",
+        "unchanged",
+        "replaced",
+        "moved",
+        "disabled",
+        "ambiguous",
+        "nested button",
+        "other",
+        "already selected",
+        "password",
+        "hidden",
+        "no selection",
+    ],
+)
+def test_visual_navigation_fragment_requires_matching_selection(monkeypatch, change):
+    from types import SimpleNamespace
+
+    from gaia.computer.providers.windows import visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    provider._win.classes[10] = "Chrome_WidgetWin_1"
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    monkeypatch.setattr(visual, "blank_content", lambda _: False)
+    label = visual.Label("Threads", (40, 40, 60, 60), False)
+    monkeypatch.setattr(visual, "read", lambda *args, **kwargs: label)
+    clicks = []
+    provider._win.click = lambda x, y, h, **kw: clicks.append((x, y, h))
+    walks = []
+
+    def walk(hwnd, *, listing):
+        walks.append(hwnd)
+        item = Identity(
+            control_type=c.TREEITEM,
+            runtime_id=(2,) if change == "replaced" and len(walks) > 1 else (1,),
+            name="Other" if change == "other" else "Threads",
+            rect=(41, 40, 70, 70) if change == "moved" else (20, 30, 100, 70),
+            patterns=frozenset() if change == "no selection" else frozenset({c.SELECT}),
+            is_password=change == "password",
+        )
+        state = {
+            "enabled": change != "disabled",
+            "offscreen": change == "hidden",
+            "selected": change == "already selected"
+            or (bool(clicks) and change == "selected"),
+        }
+        if change == "nested button":
+            from dataclasses import replace
+
+            button = replace(item, control_type=c.BUTTON, runtime_id=(3,))
+            return [(item, state, None), (button, state, None)]
+        return [(item, state, None)] * (2 if change == "ambiguous" else 1)
+
+    ui = SimpleNamespace(walk=walk, cancel=SimpleNamespace(check=lambda: None))
+    provider._com = lambda fn: fn(ui)
+    (row,) = provider.find("control", "app visual label Threads")
+    assert row.properties["source"] == "window image"
+    if change not in ("selected", "unchanged", "replaced"):
+        assert not row.actions
+        return
+    assert row.actions == ["click"]
+    if change == "replaced":
+        with pytest.raises(ComputerError):
+            provider.act(row.address, "click", {})
+        assert not clicks
+        return
+    result = provider.act(row.address, "click", {})
+    assert clicks == [(50, 50, 10)]
+    assert result["confirmed"] is (change == "selected")
 
 
 def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):

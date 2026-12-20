@@ -2941,8 +2941,9 @@ json GaiaAgent::nativeToolSchemas() const {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
             fn["parameters"]["properties"]["query"]["description"] =
-                "For this image request, first use controls with app name and query 'visual icon <description>' "
-                "e.g. 'visual icon navigation menu', or 'visual label <exact words>'. Only click an image target. "
+                "Use controls with the app name. For a text label use 'visual label <exact words>' without "
+                "location or role. Use 'visual icon <description>' only for icons without text. "
+                "Only click a window image result offering click. "
                 "If unavailable report it. Verify afterward with ordinary controls. For find/open use app name.";
         }
     }

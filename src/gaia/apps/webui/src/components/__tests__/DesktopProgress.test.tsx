@@ -484,6 +484,27 @@ it('names both Settings changes when Qwen checks both controls before acting', (
     expect(transcriptSummary([...steps, steps[3]])).not.toBe('Adjusted volume, changed Night Light');
 });
 
+it('shows only an observed window region for a single visual match', () => {
+    const row = (region: unknown, source = 'window image', more = false) => ({
+        ...reads[0], detail: 'app: Clock, operation: controls, query: visual label private',
+        ...toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true,
+            data: { results: [{ properties: { source, window_region: region } }], more } } as StreamEvent),
+    });
+    const match = row('top left');
+    expect(match.windowRegion).toBe(0);
+    const find = { ...reads[0], detail: 'operation: find, query: Clock' };
+    expect(stepsSummary([find, match])).toBe('Found a match in Clock · Top left');
+    expect(stepsSummary([find, { ...match, count: 2 }])).not.toContain('Top left');
+    expect(stepsSummary([{ ...find, detail: 'operation: find, query: Slack' }, match])).not.toContain('Top left');
+    expect(stepsSummary([{ ...find, success: false }, match])).not.toContain('Top left');
+    render(<AgentActivity isActive={false} steps={[JSON.parse(JSON.stringify(match))]} />);
+    expect(screen.getByText('Found a match in Clock · Top left')).toBeTruthy();
+    expect(screen.queryByText(/private/)).toBeNull();
+    expect(row('private').windowRegion).toBeUndefined();
+    expect(row('center', 'other').windowRegion).toBeUndefined();
+    expect(row('center', 'window image', true).windowRegion).toBeUndefined();
+});
+
 it('identifies a window image check without echoing the captured label', () => {
     const detail = JSON.stringify({ operation: 'controls', app: 'Slack', query: 'visual label private' });
     const row = { ...reads[0], detail };

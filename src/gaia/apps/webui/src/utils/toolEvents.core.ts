@@ -120,6 +120,12 @@ export function denial(event: StreamEvent): 'declined' | 'timedOut' | 'refused' 
     return (event.declined_by ?? data.declined_by) === 'agent' ? 'autoDeclined' : 'declined';
 }
 
+const windowRegions = [
+    'top left', 'top center', 'top right',
+    'middle left', 'center', 'middle right',
+    'bottom left', 'bottom center', 'bottom right',
+];
+
 /** What a `tool_result` adds to the tool step it finishes. */
 export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     const updates: Partial<AgentStep> = {
@@ -140,6 +146,13 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         const observation = event.data as Record<string, unknown>;
         if (observation.reused === true && observation.running === true && observation.confirmed === true)
             updates.reusedWindow = true;
+        if (Array.isArray(observation.results) && observation.results.length === 1 && !observation.more) {
+            const props = observation.results[0]?.properties;
+            if (props?.source === 'window image' && typeof props.window_region === 'string') {
+                const index = windowRegions.indexOf(props.window_region);
+                if (index >= 0) updates.windowRegion = index;
+            }
+        }
         if (observation.calendar) updates.desktopObservation = 'prices';
         else if (observation.calendar_status === 'loading' || (observation.status === 'loading'
             && observation.app === 'app:managedchrome')) updates.desktopObservation = 'pending';
