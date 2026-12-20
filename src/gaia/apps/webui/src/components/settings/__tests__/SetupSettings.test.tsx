@@ -7,7 +7,7 @@ import { SetupSettings } from '../SetupSettings';
 import * as api from '../../../services/api';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
-import type { ActiveModel, SetupPlan } from '../../../types';
+import type { ActiveModel, ProviderModel, SetupPlan } from '../../../types';
 
 vi.mock('../../../services/api');
 const mockedApi = vi.mocked(api);
@@ -33,6 +33,7 @@ beforeEach(() => {
     mockedApi.getSetupPlan.mockResolvedValue(plan);
     mockedApi.getOnboardingPreflight.mockResolvedValue({ gpu_name: 'Radeon', npu_detected: false, ram_gb: 64 } as never);
     mockedApi.getGpuMemory.mockResolvedValue({ applies: true } as never);
+    mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models: [] } as never);
     useModelStore.setState({ active: LOCAL });
 });
 
@@ -158,8 +159,62 @@ describe('SetupSettings', () => {
         expect(screen.getAllByRole('button', { name: /Model server/ })).toHaveLength(1);
     });
 
-    it('counts only the models the plan says are on this PC', async () => {
+    // #10948: Setup said 16 installed while the Models panel it opens said 2 downloaded.
+    it('counts the chat models the Models panel lists as downloaded, and names the rest', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue({
+            ...plan,
+            catalog: [
+                { id: 'Qwen4-35B-A3B-GGUF', name: 'Qwen4 35B A3B', downloaded: true, full_size_gb: 38.2 },
+                { id: 'gemma4-it-e4b-FLM', name: 'Gemma 4 E4B NPU', downloaded: true, full_size_gb: 9.1 },
+                { id: 'user.embeddinggemma-300m-GGUF', name: 'EmbeddingGemma 300M', downloaded: true, full_size_gb: 0.3 },
+                { id: 'Whisper-Base', name: 'Whisper Base', downloaded: true, full_size_gb: 0.1 },
+            ],
+        } as unknown as SetupPlan);
+        const models: ProviderModel[] = [
+            { id: 'Qwen4-35B-A3B-GGUF', downloaded: true, size_gb: 38.2 },
+            { id: 'gemma4-it-e4b-FLM', downloaded: true, size_gb: 9.1 },
+            { id: 'Gemma-4-E4B-it-GGUF', downloaded: false, size_gb: 6 },
+        ] as ProviderModel[];
+        mockedApi.listProviderModels.mockResolvedValue({ provider: 'local', models } as never);
         render(<SetupSettings />);
-        expect(await screen.findByText(/Installed: 1,/)).toBeTruthy();
+        expect(await screen.findByText('Downloaded: 2, 47.3 GB')).toBeTruthy();
+        expect(screen.getByText('Other downloads')).toBeTruthy();
+        expect(screen.getByText('EmbeddingGemma 300M, Whisper Base · 400 MB')).toBeTruthy();
+        expect(screen.queryByText(/Installed:/)).toBeNull();
+    });
+
+    it('keeps the sizes left to right in Arabic', async () => {
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', models: [{ id: QWEN, downloaded: true, size_gb: 23.3 }],
+        } as never);
+        useChatStore.setState({ locale: 'ar' });
+        try {
+            render(<SetupSettings />);
+            // Each size is its own left-to-right isolate, so it never reads "GB 23.3".
+            expect(await screen.findByText(/تم تنزيلها.*\u206623\.3 GB\u2069/)).toBeTruthy();
+            expect(screen.getByText(/EmbeddingGemma 300M.*\u2066300 MB\u2069/)).toBeTruthy();
+        } finally {
+            useChatStore.setState({ locale: 'en' });
+        }
+    });
+
+    it('leaves a downloaded model the Models panel shows as unable to run out of its count', async () => {
+        mockedApi.getSetupPlan.mockResolvedValue({
+            ...plan,
+            catalog: [{ id: 'Big-GGUF', name: 'Big', downloaded: true, full_size_gb: 90 }],
+        } as unknown as SetupPlan);
+        mockedApi.listProviderModels.mockResolvedValue({
+            provider: 'local', models: [{ id: 'Big-GGUF', downloaded: true, size_gb: 90, available: false }],
+        } as never);
+        render(<SetupSettings />);
+        expect(await screen.findByText('Downloaded: 0, 0.0 GB')).toBeTruthy();
+        expect(screen.getByText('Big · 90.0 GB')).toBeTruthy();
+    });
+
+    it('says why the count is missing when the model list cannot be read', async () => {
+        mockedApi.listProviderModels.mockRejectedValue(new Error('Lemonade answered /models with HTTP 404.'));
+        render(<SetupSettings />);
+        expect(await screen.findByRole('alert')).toHaveTextContent('Lemonade answered /models with HTTP 404.');
+        expect(screen.queryByText(/Downloaded:/)).toBeNull();
     });
 });
