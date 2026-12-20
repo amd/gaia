@@ -390,3 +390,33 @@
 .run-mode-search::placeholder {
     color: var(--text-muted);
 }
+
+.popover-heading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.popover-heading-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    inline-size: 22px;
+    block-size: 22px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.popover-heading-action:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+}
+
+.popover-heading-action:disabled {
+    opacity: 0.5;
+    cursor: default;
+}

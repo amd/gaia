@@ -122,7 +122,7 @@
 .sb-actions {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     padding: 4px 8px 8px;
 }
 
@@ -131,11 +131,12 @@
     align-items: center;
     gap: 10px;
     width: 100%;
-    min-height: 34px;
-    padding: 6px 8px;
-    border-radius: var(--radius-md);
+    padding: 10px 12px;
+    border-radius: var(--radius-lg);
     color: var(--text-primary);
-    font-size: 13.5px;
+    font-size: var(--fs-body);
+    font-weight: 600;
+    line-height: 1.4;
     text-align: start;
 }
 
@@ -148,31 +149,17 @@
     flex-shrink: 0;
 }
 
-.sb-nav-item:hover,
-.sb-nav-item.is-active {
+.sb-nav-item:hover {
     background: var(--bg-hover);
+}
+
+.sb-nav-item.is-active {
+    background: var(--accent-dim);
 }
 
 .sb-nav-label {
     flex: 1;
     min-width: 0;
-}
-
-.sb-nav-kbd {
-    flex-shrink: 0;
-    padding: 1px 5px;
-    border: 1px solid var(--border-light);
-    border-radius: var(--radius-xs);
-    color: var(--text-muted);
-    font-family: var(--font-sans);
-    font-size: var(--fs-caption);
-    line-height: 1.3;
-    white-space: nowrap;
-}
-
-.sb-nav-item:hover .sb-nav-kbd {
-    border-color: var(--border);
-    color: var(--text-secondary);
 }
 
 .sb-search {
@@ -215,42 +202,42 @@
 .sb-list {
     flex: 1;
     overflow-y: auto;
-    padding: 0 8px 8px;
+    padding: 16px 8px 8px;
 }
 
 .sb-group + .sb-group {
-    margin-top: 10px;
+    margin-top: 24px;
 }
 
 .sb-group-label {
-    padding: 6px 8px 4px;
+    padding: 0 12px 6px;
     color: var(--text-muted);
-    font-size: 11.5px;
-    font-weight: 500;
+    font-size: var(--fs-caption);
+    font-weight: 600;
 }
 
 .sb-group ul {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     list-style: none;
 }
 
 .sb-row {
-    --sb-row-bg: var(--bg-sidebar);
     position: relative;
     display: flex;
     align-items: center;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-lg);
 }
 
 .sb-row:hover,
 .sb-row:focus-within,
-.sb-row.is-menu-open,
-.sb-row.is-active {
-    --sb-row-bg: var(--bg-hover);
-    background: var(--sb-row-bg);
+.sb-row.is-menu-open {
+    background: var(--bg-hover);
 }
 
 .sb-row.is-active {
-    --sb-row-bg: var(--bg-active);
+    background: var(--accent-dim);
 }
 
 /* Hidden, they leave the title the whole row; shown, they take room from it rather
@@ -283,10 +270,10 @@
     gap: 6px;
     flex: 1;
     min-width: 0;
-    min-height: 32px;
-    padding: 5px 8px;
+    padding: 10px 12px;
     color: var(--text-primary);
-    font-size: 13.5px;
+    font-size: var(--fs-body);
+    line-height: 1.4;
     text-align: start;
 }
 
@@ -301,7 +288,8 @@
     background: var(--bg-primary);
     color: var(--text-primary);
     font: inherit;
-    font-size: 13.5px;
+    font-size: var(--fs-body);
+    font-weight: 600;
     outline: none;
 }
 
@@ -317,6 +305,7 @@
 .sb-row-title {
     flex: 1;
     min-width: 0;
+    font-weight: 600;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: clip;
@@ -361,8 +350,9 @@
     background: var(--accent-yellow);
 }
 
+/* Done shows only while unread. */
 .sb-dot.is-done {
-    background: var(--accent);
+    background: var(--accent-orange);
 }
 
 .sb-dot.is-failed {
@@ -387,14 +377,14 @@
 .sb-row-text {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
 }
 
 .sb-row-snippet {
     overflow: hidden;
     color: var(--text-muted);
-    font-size: 12px;
+    font-size: var(--fs-label);
     white-space: nowrap;
     text-overflow: clip;
     animation: fade-cut-inline both;
@@ -422,7 +412,7 @@
     column-gap: 8px;
     min-width: 0;
     color: var(--text-muted);
-    font-size: 11.5px;
+    font-size: var(--fs-label);
 }
 
 .sb-row-note {
@@ -444,7 +434,7 @@
 }
 
 .sb-group.is-needs-you .sb-group-label {
-    color: var(--accent-yellow);
+    color: var(--accent-orange);
 }
 
 .sb-filter {

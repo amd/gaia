@@ -6473,6 +6473,17 @@ TEST_F(GaiacppSidecar, FeatureTierFullOffersFullToolsOnCompactModel) {
 }
 
 TEST_F(GaiacppSidecar, BrowserWaitForLoginConfirmSummaryNamesUrl) {
+    const fs::path discovery = root_ / "home" / "run" / "browser-pane.json";
+    fs::create_directories(discovery.parent_path());
+#ifdef _WIN32
+    const long long pid = _getpid();
+#else
+    const long long pid = getpid();
+#endif
+    std::ofstream(discovery) << json{{"port", 1}, {"token", "sidecar-browser-test"},
+                                     {"pid", pid}, {"protocol", 1}}
+                                    .dump();
+
     mock().pushResponse(toolReply(
         "browser_wait_for_login", {{"url", "https://example.com/login"}, {"reason", "Sign in to Example"}}));
     mock().pushResponse(answerReply("Sign-in cancelled."));

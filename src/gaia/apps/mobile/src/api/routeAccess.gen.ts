@@ -232,6 +232,7 @@ export const ROUTE_ACCESS: Readonly<Record<string, RouteAccessClass>> = {
     'POST /api/providers/local/restart': 'not_on_listener',
     'POST /api/providers/select': 'not_on_listener',
     'POST /api/providers/{provider}/connect': 'not_on_listener',
+    'POST /api/providers/{provider}/refresh': 'not_on_listener',
     'POST /api/run-modes/select': 'not_on_listener',
     'POST /api/run-modes/{mode}/reset': 'not_on_listener',
     'POST /api/schedules': 'pc',

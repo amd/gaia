@@ -1029,6 +1029,89 @@ for (const locale of ['en', 'ar']) {
         expect(overlap, 'pin and delete cover the name being typed').toBeLessThanOrEqual(0);
     });
 
+    // The sidebar once read as one blob: same size and weight everywhere, a gold unread dot.
+    test(`sidebar rows have a type hierarchy, a selection pill and an orange unread dot (${locale})`, async ({ page }) => {
+        const unreadTitle = SESSIONS[1].title;
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.route((url) => url.pathname === '/api/sessions', (route) => (route.request().method() === 'GET'
+                ? route.fulfill({ json: { sessions: SESSIONS.map((s) => (s.title === unreadTitle ? { ...s, unread: true, last_run_status: 'done' } : s)), total: SESSIONS.length } })
+                : route.fallback()));
+        });
+        const active = page.locator('.sb-row.is-active');
+        await expect(active).toBeVisible();
+        await expect(page.locator('.sb-row.is-unread .sb-dot')).toBeVisible();
+        await page.mouse.move(700, 450);
+        await shot(page, `sidebar-hierarchy-${locale}`);
+        const m = await page.evaluate(() => {
+            const probe = document.createElement('span');
+            probe.style.cssText = 'position:absolute;background:var(--accent-orange);color:var(--accent-dim)';
+            document.body.append(probe);
+            const want = getComputedStyle(probe);
+            const orange = want.backgroundColor;
+            const pill = want.color;
+            probe.remove();
+            const css = (sel: string) => getComputedStyle(document.querySelector(sel)!);
+            const groups = [...document.querySelectorAll('.sb-group')];
+            const gaps = groups.slice(1).map((g, i) => g.getBoundingClientRect().top - groups[i].getBoundingClientRect().bottom);
+            const row = css('.sb-row.is-active');
+            return {
+                titleSize: css('.sb-row-title').fontSize, titleWeight: css('.sb-row-title').fontWeight,
+                navSize: css('.sb-nav-item').fontSize, navWeight: css('.sb-nav-item').fontWeight,
+                labelSize: css('.sb-group-label').fontSize,
+                dot: css('.sb-row.is-unread .sb-dot').backgroundColor, orange,
+                pillFill: row.backgroundColor, pill, pillBorder: row.borderTopWidth,
+                gaps,
+                kbd: document.querySelectorAll('.sb-nav-kbd').length,
+            };
+        });
+        expect(m.titleSize, 'chat title size').toBe('14px');
+        expect(Number(m.titleWeight), 'chat title weight').toBeGreaterThanOrEqual(600);
+        expect(m.navSize, 'nav label size').toBe('14px');
+        expect(Number(m.navWeight), 'nav label weight').toBeGreaterThanOrEqual(600);
+        expect(m.labelSize, 'group label size').toBe('11px');
+        expect(m.dot, 'unread dot is not the warm orange').toBe(m.orange);
+        expect(m.pillFill, 'selected row is not the accent pill').toBe(m.pill);
+        expect(m.pillBorder, 'selected row has a border').toBe('0px');
+        for (const gap of m.gaps) expect(gap, 'groups sit too close together').toBeGreaterThanOrEqual(23);
+        expect(m.kbd, 'New chat still shows a shortcut box').toBe(0);
+        expect(await audit(page)).toEqual([]);
+
+        // A message hit shows a second line: smaller and lighter than the title above it.
+        await page.route((url) => url.pathname === '/api/sessions/search', (route) => route.fulfill({ json: {
+            query: 'permit', truncated: false,
+            results: [{ session_id: ANSWER_SESSION, title: SESSIONS[0].title, field: 'message', snippet: { before: 'Maya: send the trail-', match: 'permit', after: ' renewal to the county by Sep 5.' } }],
+        } }));
+        await page.locator('.sb-search input').fill('permit');
+        const snippet = page.locator('.sb-row-snippet');
+        await expect(snippet).toBeVisible();
+        await shot(page, `sidebar-hierarchy-snippet-${locale}`);
+        const line = await snippet.evaluate((el) => ({ size: getComputedStyle(el).fontSize, weight: getComputedStyle(el).fontWeight }));
+        expect(line.size, 'second line size').toBe('12px');
+        expect(Number(line.weight), 'second line weight').toBeLessThan(600);
+        expect(await audit(page)).toEqual([]);
+    });
+
+    test(`the collapsed sidebar keeps its icons centred (${locale})`, async ({ page }) => {
+        await open(page, `#${ANSWER_SESSION}`, locale, async (p) => {
+            await p.addInitScript(() => window.localStorage.setItem('gaia-chat-sidebar-collapsed', 'true'));
+        });
+        const sb = page.locator('.sb.is-collapsed');
+        await expect(sb).toBeVisible();
+        await page.mouse.move(700, 450);
+        await shot(page, `sidebar-collapsed-${locale}`);
+        const off = await sb.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            const mid = box.left + (box.width - 1) / 2;
+            return [...el.querySelectorAll('.sb-nav-item svg')].map((svg) => {
+                const r = svg.getBoundingClientRect();
+                return Math.abs(r.left + r.width / 2 - mid);
+            });
+        });
+        expect(off.length).toBeGreaterThan(0);
+        for (const d of off) expect(d, 'a collapsed nav icon is off centre').toBeLessThanOrEqual(2);
+        expect(await audit(page)).toEqual([]);
+    });
+
     test(`right-clicking a sidebar chat opens its context menu cleanly (${locale})`, async ({ page }) => {
         await open(page, '', locale);
         const row = page.locator('.sb-row').filter({ hasText: 'Compare two lease PDFs' });

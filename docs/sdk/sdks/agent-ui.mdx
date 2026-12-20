@@ -3759,6 +3759,18 @@ credential store (the slot the TUI uses). A key is never echoed back or logged.
     `source_url`, and is listed before it is downloaded.
   </Accordion>
 
+  <Accordion title="POST /api/providers/{provider}/refresh">
+    Ask a connected cloud provider for its model list again, so a newly
+    released model shows without restarting GAIA. GAIA hands Lemonade the
+    saved key again and returns the same body as
+    `GET /api/providers/{provider}/models`. On a Lemonade the user runs, it
+    re-reads the list without sending a key; while Fireworks is on its known
+    models list it returns that list as is. **422** for `local`; **409** in
+    local-only mode, with no saved key, or while the OS asks to open the key
+    store; **423** when the key store is locked; **502** when the provider
+    returns no models, so a list that is down never replaces a working one.
+  </Accordion>
+
   <Accordion title="POST /api/providers/local/custom/check">
     Check a pasted Hugging Face link without saving or downloading anything.
     Body: `{"url", "quant"}`; `quant` (such as `Q4_K_M`) is optional, and

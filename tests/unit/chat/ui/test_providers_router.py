@@ -3550,3 +3550,58 @@ def test_a_failed_add_says_what_it_could_not_take_back(client, lemonade, keys):
     assert "its registration in Lemonade" in detail
     # The other steps still ran.
     assert "cloud_providers" not in _saved_config()
+
+
+def test_refresh_provider_models_rediscovers_via_lemonade(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    lemonade.models = [
+        {"id": "venice.deepseek-v4-1-flash-1214", "recipe": "cloud", "labels": []},
+    ]
+    lemonade.calls.clear()
+
+    resp = client.post("/api/providers/venice/refresh")
+    assert resp.status_code == 200, resp.text
+    auth_call = lemonade.call("POST", "cloud/auth")
+    assert auth_call["json"] == {"provider": "venice", "api_key": ADD_BODY["api_key"]}
+    ids = [m["id"] for m in resp.json()["models"]]
+    assert ids == ["venice.deepseek-v4-1-flash-1214"]
+
+
+def test_refresh_local_provider_rejected(client, lemonade, keys):
+    resp = client.post("/api/providers/local/refresh")
+    assert resp.status_code == 422
+
+
+def test_refresh_provider_requires_saved_or_env_key(client, lemonade, keys):
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 409
+    assert "No saved key" in resp.json()["detail"]
+
+
+def test_refresh_provider_blocked_in_local_only_mode(
+    client, lemonade, keys, monkeypatch
+):
+    monkeypatch.setattr(providers, "cloud_blocked", lambda: True)
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 409
+
+
+def test_refresh_provider_errors_when_no_models_discovered(client, lemonade, keys):
+    assert client.post("/api/providers", json=ADD_BODY).status_code == 200
+    lemonade.answers[("POST", "cloud/auth")] = (200, {"models_discovered": False})
+    resp = client.post("/api/providers/venice/refresh")
+    assert resp.status_code == 502
+    assert "Venice" in resp.json()["detail"]
+
+
+def test_refresh_leaves_a_known_models_list_alone(client, lemonade, keys, monkeypatch):
+    monkeypatch.setattr(providers, "_known_models_active", lambda p: p == "fireworks")
+    lemonade.models = [
+        {"id": "fireworks.glm-5p3-flash", "recipe": "cloud", "labels": []}
+    ]
+    lemonade.calls.clear()
+
+    resp = client.post("/api/providers/fireworks/refresh")
+    assert resp.status_code == 200, resp.text
+    assert "cloud/auth" not in lemonade.paths("POST")
+    assert [m["id"] for m in resp.json()["models"]] == ["fireworks.glm-5p3-flash"]

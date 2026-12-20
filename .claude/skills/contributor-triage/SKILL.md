@@ -1,6 +1,6 @@
 ---
 name: contributor-triage
-description: "Load whenever the user is auditing, triaging, reviewing, or completing amd/gaia pull requests or issues — 'audit/triage PRs', 'what's outstanding', 'complete the ready PRs', 'merge what's ready', 'check third-party/external/community PRs or issues', 'approve workflows for contributors', 'what's left for the release', 'label good first issues', 'close stale issues', 'are contributor fixes in main/the release notes'. Outside contributors come first, bug fixes before features. A PR merges on the review verdict: an approving review (or every requested change confirmed fixed), CI green or every red proven unrelated, and no conflicts (the merge bar in pr-backlog-triage). Runs a scanner for the ranked worklist, approves stalled fork CI for reviewed commits, drives the per-PR loop, and cuts release candidates at checkpoints. Parallel subagent mechanics: pr-backlog-triage. Reply wording: github-issue-response."
+description: "Load whenever the user is auditing, triaging, reviewing, or completing amd/gaia pull requests or issues — 'audit/triage PRs', 'what's outstanding', 'complete the ready PRs', 'merge what's ready', 'check third-party/external/community PRs or issues', 'approve workflows for contributors', 'what's left for the release', 'label good first issues', 'close stale issues', 'are contributor fixes in main/the release notes'. Outside contributors come first, bug fixes before features. A PR merges on the review verdict: an approving review (or every requested change confirmed fixed), CI read with failing tests handled by the bias-to-velocity rule (merge, then fix forward), and no conflicts (the merge bar in pr-backlog-triage). Runs a scanner for the ranked worklist, approves stalled fork CI for reviewed commits, drives the per-PR loop, and cuts release candidates at checkpoints. Parallel subagent mechanics: pr-backlog-triage. Reply wording: github-issue-response."
 ---
 
 # Contributor-first PR and issue triage
@@ -26,9 +26,11 @@ holds. Both skills use that one bar:
   own). The bot's per-push re-review is silent unless it finds a new regression, so an old
   "Request changes" never clears itself; confirming the items yourself is enough.
 - every human comment and inline thread is addressed
-- CI on the *current* head commit is green, or every red is proven unrelated by its log (it
-  fails the same way on bare `origin/main`, is a known flake, or is an infra lane). A test
-  job that never ran is re-run, never skipped.
+- CI on the *current* head commit has been read. **Bias to velocity:** a failing test,
+  especially one unrelated to the change, doesn't hold a reviewed PR. Read its log, merge
+  through the queue, and make sure a fix PR or issue names the failure. A test job that never
+  ran is re-run, never skipped. The exceptions (a break that hits all of `main`, a security or
+  data risk) are in the "Bias to velocity" rule in pr-backlog-triage.
 - no merge conflicts
 
 Two rules still apply: an LLM-behaviour change follows item 7 of the per-PR loop, and an
@@ -99,7 +101,7 @@ Approving CI is not approving the PR; Step 3 still applies.
 Hand each PR (or a batch that touches the same files) to a subagent using
 [`references/pr-agent-prompt.md`](references/pr-agent-prompt.md); fan-out mechanics are in
 [`pr-backlog-triage`](../pr-backlog-triage/SKILL.md). Scale depth to risk: a docs or test-only
-PR needs the read plus green CI; a behavior change needs its tests run in the worktree; an
+PR needs the read and its CI logs read; a behavior change needs its tests run in the worktree; an
 installer, UI or init change needs a cold-state check. Whole-backlog sweeps that spend 20+
 minutes per PR are too slow.
 
@@ -119,7 +121,7 @@ minutes per PR are too slow.
    authorship; small catch-up commits are fine, rewriting their change is not. Run `git diff
    --check` before pushing: Windows CRLF has hidden conflict markers before.
 4. **Root-cause red CI from the job log, not the job name.** Reproduces on bare `main`: not the
-   PR's fault, wait for the fix or use `--auto`. Outages count as "never ran": a review bot out
+   PR's fault, so merge it and make sure an issue or fix PR names the failure. Outages count as "never ran": a review bot out
    of quota, `API rate limit exceeded` for the GitHub App, a bad runner image, a docs-host 404.
    Re-run those in small batches (about 8, spaced a couple of minutes apart) instead of
    pushing every PR at once.
@@ -186,7 +188,7 @@ and CLAUDE.md "How You Communicate": outcome first in plain words, mechanics in 
 - Re-run the scanner at the start of every round and before tagging. New PRs land mid-triage,
   held PRs return with a new commit (re-read the diff; a plausible follow-up often fixes a
   different thing), and `main` can go red under the whole batch. If `main` is red, one agent
-  fixes that in its own PR and the rest wait or use `--auto`; never fix main-wide breakage
+  fixes that in its own PR and the rest keep merging past that red; never fix main-wide breakage
   inside an unrelated PR.
 - Before the release closes: every merged outside-contributor PR since the last release is in
   the release notes (credit by commit author, `git log <last-tag>..origin/main`, not only a
@@ -222,8 +224,8 @@ to step 1 with the next RC number.
 ## What to tell the user
 
 Open with the counts and the shortlist: merged, queued, held, and for each held PR one line
-with its concrete reason (waiting on contributor / incomplete fix / needs eval / waiting
-on `main`) and its URL. Outside contributors' items come first, by handle. Say what you
+with its concrete reason (waiting on contributor / incomplete fix / needs eval / security
+or data risk) and its URL. Outside contributors' items come first, by handle. Say what you
 approved CI for, and what you did not and why.
 
 ## Mistakes this skill exists to prevent

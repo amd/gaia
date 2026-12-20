@@ -1,0 +1,59 @@
+---
+title: "v0.28.2"
+description: "Fast and light drives the GAIA Browser pane, browser sign-in import on macOS, a live step line for long tasks, and messaging fixes."
+---
+
+# GAIA v0.28.2 Release Notes
+
+## Summary
+
+- Fast and light can browse in the desktop app's side browser, and on macOS the GAIA Browser can bring in your existing sign-ins.
+- A long task shows its stages as a checklist, with one live line for the current step.
+- Long Telegram answers arrive, and Slack and Discord recover after the agent crashes.
+- `gaia chat --device` runs the model setup picked for this PC.
+- 7 contributors merged 33 PRs and closed 27 issues since v0.28.1.
+
+## What's New
+
+- **Import your browser sign-ins into GAIA Browser** — on macOS, from Chrome, Arc, Brave, Edge or Dia, with history optional; Settings › Browser manages them. (PR [#10026](https://github.com/amd/gaia/pull/10026))
+- **Fast and light can use the GAIA Browser pane** — it opens, reads and clicks pages in the desktop app's side browser, and `/gaia-browser` opens the pane. (PR [#9571](https://github.com/amd/gaia/pull/9571))
+- **Long tasks show their stages as a checklist** — one live line shows the current step and elapsed time; click it to see every step. (PR [#9936](https://github.com/amd/gaia/pull/9936))
+- **Choose your own Lemonade vision model for reading images** — downloaded models with Lemonade's vision label appear in Setup and Settings, marked Untested. (PR [#10811](https://github.com/amd/gaia/pull/10811))
+
+## Bug Fixes
+
+- **Long Telegram answers arrive, and Slack and Discord recover from a crash** — Telegram answers over 4,096 characters are split and rate limits are waited out; on Slack and Discord the next message restarts the agent. (PR [#10809](https://github.com/amd/gaia/pull/10809))
+- **`gaia chat --device` runs this PC's model** — `gpu` uses the chat model setup picked, `npu` its NPU build, and `cpu` explains how to turn on the untested CPU backend. (PR [#11101](https://github.com/amd/gaia/pull/11101))
+- **A model too big for the free graphics memory is refused before it loads** — instead of crashing the model server; the message says how much other programs hold. (PR [#11102](https://github.com/amd/gaia/pull/11102))
+- **People can message the Slack app `gaia slack setup` creates** — setup turns on its Messages tab. (PR [#11099](https://github.com/amd/gaia/pull/11099))
+- **Discord explains a GitHub error in one line** — instead of printing a traceback. (PR [#11100](https://github.com/amd/gaia/pull/11100))
+- **Only one GAIA daemon runs per GAIA home** — a second one no longer takes over and stops the first one's Lemonade Server. (PR [#10605](https://github.com/amd/gaia/pull/10605))
+- **Fast and light sends a smaller, fixed tool list** — other tools are found by search, so the prompt cache survives long tasks. (PR [#10982](https://github.com/amd/gaia/pull/10982))
+- **An image sent to an added cloud model with vision is read by that model** — not passed to a local vision model. (PR [#10979](https://github.com/amd/gaia/pull/10979))
+- **`gaia uninstall --purge --purge-hf-cache` frees the downloaded models on Windows** (PR [#10904](https://github.com/amd/gaia/pull/10904))
+- **The Document library says the model server stopped** — instead of showing its raw JSON error, and the file can be retried. (PR [#11037](https://github.com/amd/gaia/pull/11037))
+- **Settings shows Phones and tablets once the backend answers** — without reloading the window. (PR [#11035](https://github.com/amd/gaia/pull/11035))
+- **German warnings use "du" and point to the Connectors tab** (PR [#11030](https://github.com/amd/gaia/pull/11030))
+- **CSV and TSV files that start with a blank line index** (PR [#11094](https://github.com/amd/gaia/pull/11094))
+- **Windows `cmd` built-ins are not reported as missing programs** (PR [#11097](https://github.com/amd/gaia/pull/11097))
+- **`gaia gateway auth` without a terminal exits at once** — instead of hanging. (PR [#10903](https://github.com/amd/gaia/pull/10903))
+- **Sizes just under a unit read as the next unit** — `1.0 MB`, not `1024.0 KB`. (PR [#10895](https://github.com/amd/gaia/pull/10895))
+- **A quoted think-tag example stays in a non-streamed answer** (PR [#10894](https://github.com/amd/gaia/pull/10894))
+- **Scheduled windows skip a repeated hour when clocks go back** (PR [#11070](https://github.com/amd/gaia/pull/11070))
+
+## Contributors
+
+Thanks to the community members who contributed to this release:
+
+- [@tylerbea](https://github.com/tylerbea) — GAIA Browser sign-in import, the GAIA Browser pane on Fast and light, the live step line, your own vision model for images, and cloud vision models reading images. (PRs [#10026](https://github.com/amd/gaia/pull/10026), [#9571](https://github.com/amd/gaia/pull/9571), [#9936](https://github.com/amd/gaia/pull/9936), [#10811](https://github.com/amd/gaia/pull/10811), [#10979](https://github.com/amd/gaia/pull/10979))
+- [@bniladridas](https://github.com/bniladridas) — a smaller, fixed tool list on Fast and light, `cmd` built-ins in the shell tool, and an earlier check of eval answer keys. (PRs [#10982](https://github.com/amd/gaia/pull/10982), [#11097](https://github.com/amd/gaia/pull/11097), [#10989](https://github.com/amd/gaia/pull/10989))
+- [@rapuckett](https://github.com/rapuckett) — one daemon per GAIA home, and tests that never touch the real one. (PR [#10605](https://github.com/amd/gaia/pull/10605))
+- [@nabeelbaghoor](https://github.com/nabeelbaghoor) — docs for image creation and the context meter on Fast and light. (PR [#11083](https://github.com/amd/gaia/pull/11083))
+- [@miladsaraf](https://github.com/miladsaraf) — CSV files that start with a blank line. (PR [#11094](https://github.com/amd/gaia/pull/11094))
+- [@theonlychant](https://github.com/theonlychant) — repeatable repo sizes in the nightly code retrieval eval. (PR [#11084](https://github.com/amd/gaia/pull/11084))
+
+## Full Changelog
+
+**34 commits** since v0.28.1. The PR links above are the changelog.
+
+Full Changelog: [v0.28.1...v0.28.2](https://github.com/amd/gaia/compare/v0.28.1...v0.28.2)
