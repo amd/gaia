@@ -43,6 +43,7 @@ public:
     json shownResult;  // when set, returned instead of shownFile as content
 
     void initForTest() { init(); }
+    using Agent::turnToolCalls;
 
 protected:
     void registerTools() override {
