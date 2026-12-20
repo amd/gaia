@@ -1676,6 +1676,45 @@ std::vector<std::string> documentSearchKeys(const std::string& question) {
     return keys;
 }
 
+// Match the Python retrieval budgets in rag_tools.py. Count only passages in
+// scope, so another file cannot change an exact-file query's result limit.
+constexpr size_t kPassageCharacters = 2000;
+constexpr size_t kLargestPassageLimit = 25;
+size_t passageLimit(size_t count) {
+    if (count > 200) return kLargestPassageLimit;
+    if (count > 100) return 20;
+    if (count > 50) return 10;
+    return 5;
+}
+
+// Keep the strongest passage from each file even when one long document
+// dominates the global ranking. A view is valid while the index lock is held.
+struct PassageCoverage {
+    std::map<std::string_view, std::pair<double, size_t>> leaders;
+
+    void consider(const DocumentChunk& chunk, size_t index, double score) {
+        auto [it, inserted] = leaders.try_emplace(chunk.file, score, index);
+        if (!inserted && score > it->second.first) it->second = {score, index};
+    }
+
+    void append(std::vector<DocumentHit>& hits, const std::vector<DocumentChunk>& chunks,
+                size_t limit, size_t depth) {
+        if (hits.empty() || leaders.size() < 2) return;
+        for (const auto& hit : hits) leaders.erase(hit.chunk.file);
+        std::vector<std::pair<double, size_t>> candidates;
+        for (const auto& entry : leaders) candidates.push_back(entry.second);
+        const size_t extra = std::min(limit / 2, candidates.size());
+        std::partial_sort(candidates.begin(), candidates.begin() + extra, candidates.end(),
+                          [](const auto& a, const auto& b) {
+                              return a.first != b.first ? a.first > b.first : a.second < b.second;
+                          });
+        for (size_t i = 0; i < extra; ++i) {
+            const double score = std::min(hits.back().score, 1.0 / (kRrfK + depth + i + 1));
+            hits.push_back({chunks[candidates[i].second], score});
+        }
+    }
+};
+
 // The old evaluate_retrieval heuristic measures word overlap, not factual accuracy.
 // Only use passages actually returned to the caller, without filenames or hidden hits.
 json retrievalResult(const json& args, const std::string& mode, json results) {
@@ -2042,9 +2081,21 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     for (const auto& t : std::set<std::string>(qt.begin(), qt.end())) {
         if (const auto it = terms_.find(t); it != terms_.end()) wanted.push_back(it->second);
     }
+    const bool automatic = expand && k == 0;
+    constexpr size_t maxCharacters = kLargestPassageLimit * kPassageCharacters;
+    size_t eligible = 0, characters = 0;
     std::vector<std::pair<double, size_t>> bm25;
     for (size_t i = 0; i < chunks_.size(); ++i) {
         if (!allowed(i)) continue;
+        if (automatic) {
+            ++eligible;
+            // Once past the largest budget, stop scanning the text.
+            if (characters <= maxCharacters) {
+                for (unsigned char c : chunks_[i].text) {
+                    if ((c & 0xc0) != 0x80 && ++characters > maxCharacters) break;
+                }
+            }
+        }
         double s = 0;
         for (const Term& t : wanted) {
             const auto tf = std::lower_bound(termFreq_[i].begin(), termFreq_[i].end(), t.id,
@@ -2061,16 +2112,31 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     std::sort(bm25.rbegin(), bm25.rend());
 
     std::map<size_t, double> fused;
-    const size_t depth = std::max<size_t>(k * 4, 20);
+    if (automatic) k = passageLimit(eligible);
+    const bool compact = automatic && characters <= k * kPassageCharacters;
+    const bool balance = automatic && !compact && !exactFile && eligible > k;
+    PassageCoverage coverage;
+    if (balance && !vectors_) {
+        for (const auto& [score, i] : bm25) coverage.consider(chunks_[i], i, score);
+    }
+    const size_t depth = compact ? eligible : std::max<size_t>(k * 4, 20);
     for (size_t r = 0; r < bm25.size() && r < depth; ++r) fused[bm25[r].second] += 1.0 / (kRrfK + r + 1);
     if (vectors_) {
         // Keep the best cosine score per passage across keys. Fuse a single
         // dense ranking so extra keys cannot outvote the keyword channel.
         std::map<size_t, float> best;
+        std::function<bool(const std::string&)> include;
+        if (!fileFilter.empty()) include = [&](const auto& id) { return allowed(std::stoul(id)); };
+        std::function<void(const std::string&, float)> visit;
+        if (balance) {
+            visit = [&](const auto& id, float score) {
+                const size_t i = std::stoul(id);
+                coverage.consider(chunks_[i], i, score);
+            };
+        }
         for (const auto& query : queries) {
-            const auto nearest = fileFilter.empty()
-                ? vectors_->search(query, depth)
-                : vectors_->searchFiltered(query, depth, [&](const std::string& id) { return allowed(std::stoul(id)); });
+            const auto nearest = vectors_->searchFiltered(query, depth, include, visit);
+            visit = {};  // Per-file scores use only the original question.
             for (const auto& [id, score] : nearest) {
                 auto it = best.emplace(std::stoul(id), score).first;
                 it->second = std::max(it->second, score);
@@ -2084,7 +2150,8 @@ std::vector<DocumentHit> DocumentIndex::rank(const std::string& q, size_t k,
     for (const auto& [i, s] : fused) hits.push_back({chunks_[i], s});
     std::sort(hits.begin(), hits.end(),
               [](const DocumentHit& a, const DocumentHit& b) { return a.score > b.score; });
-    if (hits.size() > k) hits.resize(k);
+    if (!compact && hits.size() > k) hits.resize(k);
+    if (balance) coverage.append(hits, chunks_, k, depth);
     return hits;
 }
 
@@ -2301,7 +2368,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
         "relevant comes back, say the documents don't contain it.";
     query.parameters = {
         {"query", ToolParamType::STRING, true, "The question or key terms."},
-        {"top_k", ToolParamType::INTEGER, false, "Passages to return (default 5, max 20)."},
+        {"top_k", ToolParamType::INTEGER, false, "Limit passages (1-20). Omit for automatic coverage across files. Literal search defaults to 5."},
         {"literal", ToolParamType::BOOLEAN, false,
          "Match a phrase or identifier ignoring case and digit variants, without embeddings."},
         {"file", ToolParamType::STRING, false, "Only search files whose path contains this."},
@@ -2311,6 +2378,9 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
          "Report keyword coverage of returned passages. This cannot verify an answer."},
     };
     query.policy = ToolPolicy::ALLOW;
+    // Multilingual reports can fit in the context window but exceed the
+    // usual byte cutoff. Use the wider limit and keep normal paging beyond it.
+    query.wideResult = true;
     query.usesWorkingFolder = false;
     query.callback = [this, mode](const json& args) -> json {
         if (files().empty()) {
@@ -2351,7 +2421,7 @@ void DocumentIndex::registerTools(ToolRegistry& registry,
                 response["count"] = count;
                 return response;
             }
-            hits = rank(text, k, filter, exact, true);
+            hits = rank(text, args.contains("top_k") ? k : 0, filter, exact, true);
         } catch (const std::exception& e) {
             return {{"status", "error"}, {"error", std::string("Retrieval failed: ") + e.what()}};
         }

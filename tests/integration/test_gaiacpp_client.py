@@ -92,6 +92,14 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "compare all regional reports",
+        "tool_calls": [
+            {"name": "query_documents", "arguments": {"query": "quarterly revenue"}}
+        ],
+        "then": "Read reports.",
+        "echo_results": True,
+    },
+    {
         "when": "check the glossary with semantic search",
         "tool_calls": [
             {"name": "query_documents", "arguments": {"query": "What is GPU?"}}
@@ -1094,6 +1102,27 @@ def test_native_watch_refreshes_after_startup(pc):
         turn = agent.ask("find the literal invoice identifier", timeout=60)
     assert "Updated order" in turn.answer, turn.answer
     assert "Expired offer" not in turn.answer, turn.answer
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_native_query_reaches_all_eight_short_reports(pc, hybrid):
+    work, common = pc
+    reports = work / "reports"
+    reports.mkdir()
+    for region in range(8):
+        # Less than 10,000 characters together but over 16,000 UTF-8 bytes.
+        details = "".join(f"売上金額{entry}円。" for entry in range(120))
+        (reports / f"region-{region}.txt").write_text(
+            f"Quarterly revenue was USD {1200 + region}. {details}", encoding="utf-8"
+        )
+    common["args"].extend(["--index", "reports", "--ctx-size", "65536"])
+    if hybrid:
+        common["args"].extend(["--embedding-model", "test-embed"])
+    with Session(on_confirmation=lambda _: "allow", **common) as agent:
+        reply = agent.ask("compare all regional reports", timeout=60)
+    assert "clipped: chars" not in reply.answer
+    for region in range(8):
+        assert f"USD {1200 + region}" in reply.answer, reply.answer[:300]
 
 
 def test_native_hybrid_document_question_uses_batched_embeddings(pc):

@@ -497,6 +497,97 @@ TEST(DocumentIndexTest, FolderToolSaysWhatItSkippedAndFailsWhenThatIsEverything)
     EXPECT_EQ(byPath["status"], "success") << byPath.dump();
 }
 
+TEST(DocumentIndexTest, EightShortReportsFitWithoutOverridingAnExplicitLimit) {
+    TempDir d;
+    DocumentIndex idx;
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    std::string text = "Revenue ";
+    for (int i = 0; i < 500; ++i) text += u8"金";
+    for (int i = 0; i < 8; ++i) idx.indexFile(d.write("region" + std::to_string(i) + ".txt", text));
+    idx.indexFile(d.write("unrelated.txt", "PISTACHIOS"));
+    json args = {{"query", "revenue"}};
+    auto result = reg.executeTool("query_documents", args);
+    EXPECT_EQ(result["results"].size(), 8u);
+    EXPECT_EQ(result.dump().find("PISTACHIOS"), std::string::npos);
+    args["top_k"] = 3;
+    EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 3u);
+    args.erase("top_k");
+    args["literal"] = true;
+    EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 5u);
+}
+
+TEST(DocumentIndexTest, AutomaticBudgetGrowsWithTheSelectedFileAndExplicitLimitsStillWin) {
+    TempDir d;
+    DocumentIndex idx({}, "", ChunkingConfig{80, 0});
+    ToolRegistry reg;
+    idx.registerTools(reg);
+    const auto other = d.write("other.txt", "revenue");
+    idx.indexFile(other);
+    for (const auto& [sections, limit] : std::vector<std::pair<int, size_t>>{{2800, 20}, {4800, 25}}) {
+        std::string report;
+        for (int i = 0; i < sections; ++i) report += "Total quote price. ";
+        ASSERT_GT(report.size(), limit * 2000) << "exercise the ranked budget, not whole-index coverage";
+        const auto path = d.write("large.txt", report);
+        const auto count = idx.indexFile(path);
+        ASSERT_GT(count, limit == 20 ? 100u : 200u);
+        if (limit == 20) ASSERT_LE(count, 200u);
+        json args = {{"query", "quote"}, {"exact_file", path}};
+        const auto result = reg.executeTool("query_documents", args);
+        EXPECT_EQ(result["results"].size(), limit);
+        args["top_k"] = 50;
+        EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 20u);
+    }
+}
+
+TEST(DocumentIndexTest, ALongQuoteCannotCrowdOutTheOtherFiveFiles) {
+    TempDir d;
+    std::string quote;
+    for (int i = 0; i < 1400; ++i) quote += "Total quote price. ";
+    for (const bool hybrid : {false, true}) {
+        const auto embed = [](const std::vector<std::string>& inputs) {
+            std::vector<std::vector<float>> out;
+            for (const auto& text : inputs) {
+                if (text.find("due") != std::string::npos) out.push_back({0, 1});
+                else out.push_back({1, 0});
+            }
+            return out;
+        };
+        DocumentIndex idx(hybrid ? EmbedFunction(embed) : EmbedFunction{}, "quotes", ChunkingConfig{80, 0});
+        ToolRegistry reg;
+        idx.registerTools(reg);
+        const auto main = d.write("vendorA.txt", quote);
+        const auto large = idx.indexFile(main);
+        ASSERT_GT(large, 50u);
+        ASSERT_LE(large + 5, 100u);
+        for (int i = 1; i <= 5; ++i) {
+            const auto offer = hybrid ? "Amount due " : "Amount due for this quote ";
+            idx.indexFile(d.write("vendor" + std::to_string(i) + ".txt", offer + std::to_string(i * 100)));
+        }
+        idx.indexFile(d.write("excluded.txt", "Total quote price. PRIVATE"));
+        json args = {{"query", "total quote price"}, {"file", "vendor"}};
+        const auto balanced = reg.executeTool("query_documents", args);
+        const auto& hits = balanced.at("results");
+        ASSERT_EQ(hits.size(), 15u) << balanced.dump().substr(0, 300);
+        EXPECT_EQ(hits.dump().find("PRIVATE"), std::string::npos);
+        for (size_t j = 1; j < hits.size(); ++j)
+            EXPECT_LE(hits[j]["score"], hits[j - 1]["score"]);
+        for (int i = 1; i <= 5; ++i)
+            EXPECT_NE(hits.dump().find("vendor" + std::to_string(i) + ".txt"), std::string::npos);
+        args["top_k"] = 10;
+        const auto limited = reg.executeTool("query_documents", args);
+        ASSERT_EQ(limited["results"].size(), 10u);
+        for (size_t j = 0; j < 10; ++j) {
+            EXPECT_EQ(hits[j], limited["results"][j]);
+            EXPECT_EQ(hits[j]["file"], main);
+        }
+        args.erase("file");
+        args.erase("top_k");
+        args["exact_file"] = main;
+        EXPECT_EQ(reg.executeTool("query_documents", args)["results"].size(), 10u);
+    }
+}
+
 TEST(DocumentIndexTest, DocumentQuestionsBatchVariantsAndGiveEachPassageOneDenseRank) {
     TempDir d;
     using Vectors = std::vector<std::vector<float>>;

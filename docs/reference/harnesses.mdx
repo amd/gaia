@@ -165,6 +165,17 @@ single document, copy its full path from `list_indexed_documents` into
 `query_documents.exact_file`. The older `file` parameter matches part of a
 path and can return results from several files. Choose one filter per call.
 
+For comparisons across files, omit `top_k`. GAIA ranks 5 passages by default,
+10 above 50 indexed passages, 20 above 100, and 25 above 200. The count
+includes only files in the search. If their combined text fits within 2,000
+characters per slot, GAIA returns all matching passages. Otherwise it keeps
+the highest-ranked passages and can add up to half as many from other files,
+one per file. Keyword-only search requires a matching term. For a complete
+total, check which files contributed evidence and search any missing files
+individually. Set `top_k` from 1 to 20 to impose a fixed limit. If a result
+is too long for the model window, the clipping notice tells the agent how
+to read the rest with `read_tool_output`.
+
 Set `evaluate=true` in `query_documents` for a local estimate of keyword
 coverage. GAIA compares unique words in the query with the returned passages,
 ignoring case and normalizing digit variants. The heuristic reports `sufficient`

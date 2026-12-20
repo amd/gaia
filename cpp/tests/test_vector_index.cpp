@@ -245,6 +245,22 @@ TEST_F(VectorIndexTest, FilterBeforeRankingAndLimit) {
     EXPECT_TRUE(index.searchFiltered({1.f, 0.f}, 3, [](const auto&) { return false; }).empty());
 }
 
+TEST_F(VectorIndexTest, VisitsFilteredScoresEvenBelowTheGlobalCutoff) {
+    VectorIndex index(1, Metric::L2);
+    index.add("first", {0.0f});
+    index.add("excluded", {0.0f});
+    index.add("second", {1.0f});
+    std::vector<std::pair<std::string, float>> scores;
+    auto visit = [&](const auto& id, float score) { scores.emplace_back(id, score); };
+    auto include = [](const auto& id) { return id != "excluded"; };
+    const auto hits = index.searchFiltered({0.0f}, 1, include, visit);
+    EXPECT_EQ(idsOf(hits), (std::vector<std::string>{"first"}));
+    EXPECT_EQ(scores, (std::vector<std::pair<std::string, float>>{{"first", 1.f}, {"second", 0.5f}}));
+    scores.clear();
+    EXPECT_TRUE(index.searchFiltered({0.0f}, 0, include, visit).empty());
+    EXPECT_TRUE(scores.empty());
+}
+
 TEST_F(VectorIndexTest, KLargerThanIndexReturnsEverything) {
     VectorIndex index(1, Metric::L2);
     index.add("a", {0.0f});

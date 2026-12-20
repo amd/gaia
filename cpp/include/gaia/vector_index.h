@@ -152,6 +152,13 @@ public:
     std::vector<std::pair<Id, float>> searchFiltered(const std::vector<float>& query, size_t k,
                                                       const std::function<bool(const Id&)>& include) const;
 
+    /// Also visit each eligible score before the top-k cutoff, in insertion
+    /// order. A caller can track the best result per file in the same scan.
+    /// The visitor must not modify the index. No scores are visited for k=0.
+    std::vector<std::pair<Id, float>> searchFiltered(
+        const std::vector<float>& query, size_t k, const std::function<bool(const Id&)>& include,
+        const std::function<void(const Id&, float)>& visit) const;
+
     /// Remove the vector stored under @p id.
     /// @return true if it was removed, false if the id was not present.
     /// @note O(size()) -- the remaining vectors keep their relative order.
