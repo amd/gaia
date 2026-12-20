@@ -113,6 +113,8 @@ class ActionSpec:
     description: str = ""
     #: Provider verifies wheel movement on a scroll pane, never a value field.
     viewport_only: bool = False
+    #: Provider verifies a Settings sidebar item and its selection after input.
+    navigation_only: bool = False
 
 
 @dataclass

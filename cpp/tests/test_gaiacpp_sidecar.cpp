@@ -7190,6 +7190,43 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupStopsWhenExactScreenshotLabelIsMissing) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:systemsettings","total":0,"results":[]})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "missing-image"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Settings"},
+                                                  {"query", "visual label Time & language"}}));
+    mock().pushResponse(answerReply("Unexpected second call."));
+    Turn run(port_, queryBody("missing-image", "Use the Windows Settings screenshot to click the Time & language label "
+                                         "with the mouse. Tell me if it opened.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("missing-image", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result);
+    EXPECT_EQ(result->value("answer", ""), "I couldn't locate that exact label in the window. I didn't click.");
+    EXPECT_EQ(modelRequests().size(), 1u);
+}
+
+TEST_F(GaiacppSidecar, DesktopLookupPhysicalLabelClickDoesNotOfferLaunch) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "visual"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(answerReply("I could not verify that."));
+    mock().pushResponse(answerReply("I could not verify that."));
+    Turn run(port_, queryBody("visual", "Use the Windows Settings screenshot to click the Accessibility label "
+                                       "with the mouse. Tell me if it opened.", opts));
+    ASSERT_TRUE(run.waitDone()) << run.describe();
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    const auto& props = tools.at(0).at("function").at("parameters").at("properties");
+    EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls", "click"}));
+    EXPECT_EQ(props.at("query").at("enum"), json::array({"visual label Accessibility"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupKeepsSplitToolTagsOutOfLiveAnswer) {
     mock().enableSseStreaming(true);
     mock().pushSseStream(contentPieces({"<to", "ol_call>\n", "<function=pc_app>\n",

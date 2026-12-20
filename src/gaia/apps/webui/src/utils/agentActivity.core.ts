@@ -1016,6 +1016,16 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     }
     if (app === 'Calculator' && !checked && clicks > 1 && !failures && !rejected && !imageRequired)
         return t('activity.desktopClicks', { app, count: clicks });
+    // A single image match has a measured region. Retain it after the
+    // click without exposing the captured label or claiming a setting changed.
+    if (app === 'Settings' && performed === 'click' && visualTarget && clicks === 1
+        && !checked && !failures && !rejected && !imageRequired) {
+        const tools = rows.filter(row => row.type === 'tool');
+        if (tools.length === 2 && tools[1].desktopObservation !== 'unconfirmed' && visualMatchLabel(tools[0], t)) {
+            const key = 'activity.desktopRegion' + tools[0].windowRegion;
+            if (isMessageKey(key)) return t('activity.desktopClickedIn', { app }) + ' · ' + t(key);
+        }
+    }
     if (!checked && clicks === 1 && !failures && !rejected && app !== 'Chrome' && app !== 'Settings'
         && !rows.some(row => row.desktopObservation === 'unconfirmed'))
         return t('activity.desktopClickedIn', { app });

@@ -270,6 +270,7 @@ class Identity:
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
+    settings_navigation: bool = False
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
@@ -549,6 +550,15 @@ def _words(text: str) -> List[str]:
     return [w for w in _WORD.split(str(text).lower()) if w]
 
 
+def _image_terms(query: str, words: Sequence[str]) -> Sequence[str]:
+    """Retain literal punctuation after the visual label or menu directive."""
+    if list(words[:2]) in (["visual", "label"], ["visual", "menu"]):
+        match = re.search(r"\bvisual\s+(?:label|menu)\s+(.+)$", query, re.I)
+        if match and _words(match[1]) == list(words[2:]):
+            return match[1].split()
+    return words[2:]
+
+
 def matches_words(words: Sequence[str], *texts: Any) -> bool:
     """Whether every query word appears in the texts (case-insensitive)."""
     if not words:
@@ -684,6 +694,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.icon_pixels,
             ident.icon_frame,
             ident.visual_peer,
+            ident.settings_navigation,
             ident.menu_open,
             ident.runtime_id,
         )
@@ -2195,7 +2206,9 @@ class ControlProvider(Provider):
             return self._visual_resource(info, ident)
         for info in open_:
             if visual and info.app != "managedchrome":
-                out += self._visual_list(info, plan.words[2:], icon=icon, menu=menu)
+                out += self._visual_list(
+                    info, _image_terms(query, plan.words), icon=icon, menu=menu
+                )
             else:
                 out += self._find_in(info, plan.words)
         if self.title_bar_only and not out and len(open_) == 1 and plan.words:
@@ -2338,11 +2351,13 @@ class ControlProvider(Provider):
         )[row][column]
 
     @staticmethod
-    def _selection_peer(ui, hwnd, name, rect, *, selected):
+    def _selection_peer(
+        ui, hwnd, name, rect, *, selected, settings=False, aiming=False
+    ):
         """Confirm a full navigation label when OCR groups it with an adjacent icon."""
         left, top, right, bottom = rect
         peers = []
-        for item, state, _ in ui.walk(hwnd, listing=True):
+        for item, state, el in ui.walk(hwnd, listing=True):
             if (
                 item.name.casefold() != name.casefold()
                 or item.control_type not in INTERACTIVE_TYPES
@@ -2350,10 +2365,10 @@ class ControlProvider(Provider):
                 continue
             x, y, r, b = item.rect
             if x <= left < right <= r and y <= top < bottom <= b:
-                peers.append((item, state))
+                peers.append((item, state, el))
         if len(peers) != 1:
             return ()
-        item, state = peers[0]
+        item, state, el = peers[0]
         if (
             item.control_type not in (TREEITEM, TABITEM, LISTITEM)
             or not item.runtime_id
@@ -2365,6 +2380,23 @@ class ControlProvider(Provider):
             or action_risk(item, "click") is not Risk.REVERSIBLE
         ):
             return ()
+        if settings:
+            if (
+                item.control_type != LISTITEM
+                or item.class_name != "Microsoft.UI.Xaml.Controls.NavigationViewItem"
+                or item.patterns != {SELECT}
+            ):
+                return ()
+            parent = ui.auto.ControlViewWalker.GetParentElement(el)
+            if not parent or parent.CurrentAutomationId != "MenuItemsHost":
+                return ()
+            if aiming:
+                point = ui.U.tagPOINT((left + right) // 2, (top + bottom) // 2)
+                hit = ui.auto.ElementFromPoint(point)
+                if not hit or not ui.auto.CompareElements(hit, el):
+                    raise Refused(
+                        "The Settings navigation item is covered. Did not click."
+                    )
         return item.runtime_id
 
     @staticmethod
@@ -2463,33 +2495,52 @@ class ControlProvider(Provider):
             check_owner()
             return target
         found = visual.read(frame, origin, query)
-        if chromium and not found:
+        settings = info.app == "systemsettings"
+        if (chromium or settings) and not found:
             # A compact sidebar label can be below the OCR resolution of
             # the full frame. Accessibility suggests a crop, never the text
             # or the click point. Re-read the pixels even on revalidation.
-            def tab_region(reader):
+            def navigation_region(reader):
                 matches = [
                     item.rect
                     for item, state, _ in reader.walk(info.hwnd, listing=True)
-                    if item.control_type == TABITEM
+                    if (
+                        (chromium and item.control_type == TABITEM)
+                        or (
+                            settings
+                            and item.control_type == LISTITEM
+                            and item.class_name
+                            == "Microsoft.UI.Xaml.Controls.NavigationViewItem"
+                        )
+                    )
                     and not item.is_password
                     and item.name.casefold() == query.casefold()
                     and state.get("offscreen") is False
                 ]
                 return matches[0] if len(matches) == 1 else None
 
-            region = tab_region(ui) if ui is not None else self._com(tab_region)
+            region = (
+                navigation_region(ui)
+                if ui is not None
+                else self._com(navigation_region)
+            )
             check_owner()
             if region:
                 found = visual.read_small_label(frame, origin, region, query)
         if not found:
             return None
         peer = ()
-        if chromium and not found.standalone:
+        if settings or (chromium and not found.standalone):
 
             def corroborate(reader):
                 return self._selection_peer(
-                    reader, info.hwnd, found.text, found.rect, selected=False
+                    reader,
+                    info.hwnd,
+                    found.text,
+                    found.rect,
+                    selected=False,
+                    settings=settings,
+                    aiming=ui is not None,
                 )
 
             peer = corroborate(ui) if ui is not None else self._com(corroborate)
@@ -2497,10 +2548,11 @@ class ControlProvider(Provider):
         return Identity(
             name=found.text,
             visual_peer=peer,
+            settings_navigation=settings and bool(peer),
             rect=found.rect,
             automation_id="visual label",
             visual=True,
-            standalone=found.standalone,
+            standalone=found.standalone and not settings,
             window_region=self._window_region(found.rect, origin, frame.size),
         )
 
@@ -3001,6 +3053,12 @@ class ControlProvider(Provider):
             risk,
             typing=name == "type",
             viewport_only=name == "scroll" and ident.scroll_position is not None,
+            navigation_only=(
+                name == "click"
+                and ident.settings_navigation
+                and ident.visual
+                and bool(ident.visual_peer)
+            ),
             description=risk_description(ident, risk, name),
         )
 
@@ -3436,7 +3494,12 @@ class ControlProvider(Provider):
                 elif ident.visual_peer:
                     selected = self._com(
                         lambda ui: self._selection_peer(
-                            ui, hwnd, ident.name, ident.rect, selected=True
+                            ui,
+                            hwnd,
+                            ident.name,
+                            ident.rect,
+                            selected=True,
+                            settings=ident.settings_navigation,
                         )
                     )
                     effect = True if selected == ident.visual_peer else None
@@ -3473,6 +3536,12 @@ class ControlProvider(Provider):
                         "menu_click": True,
                         "now": "collapsed" if ident.menu_open else "expanded",
                         "detail": "Clicked the menu label once and verified its state twice. Do not repeat.",
+                    }
+                if ident.settings_navigation and ident.visual_peer:
+                    return {
+                        "confirmed": True,
+                        "navigation_selected": True,
+                        "detail": "Clicked once and verified the same Settings item is selected twice.",
                     }
                 if ident.visual_peer:
                     return {

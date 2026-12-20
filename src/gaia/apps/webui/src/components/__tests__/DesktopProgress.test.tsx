@@ -70,6 +70,16 @@ it('summarizes a single read by app without repeating the private query', () => 
         .toBe('Inspected controls');
 });
 
+it('keeps the measured region after one Settings screenshot click', () => {
+    const read = { ...reads[0], detail: 'operation: controls, app: Settings, query: visual label Private', windowRegion: 3 };
+    const click = { ...reads[1], detail: 'operation: click, app: app:systemsettings, control: [abcdef123456]' };
+    const expected = 'Clicked in Settings · Middle left';
+    expect(stepsSummary([read, click])).toBe(expected);
+    expect(stepsSummary([read, { ...click, success: false }])).not.toBe(expected);
+    expect(stepsSummary([read, { ...click, desktopObservation: 'unconfirmed' }])).not.toBe(expected);
+    expect(stepsSummary([{ ...read, windowRegion: undefined }, click])).not.toBe(expected);
+});
+
 it('names known app searches without claiming a match or echoing arbitrary queries', () => {
     const lookup = { ...reads[0], detail: 'operation: find, query: Notepad' };
     expect(desktopProgress([{ ...lookup, active: true }], false)?.label).toBe('Looking for Notepad');

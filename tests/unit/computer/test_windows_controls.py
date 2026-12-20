@@ -2481,3 +2481,148 @@ def test_title_selection_checks_access_before_enumeration():
     p.win.top_windows = lambda: pytest.fail("enumerated without permission")
     with pytest.raises(c.AppNotGranted):
         p.target_window("notepad", "Plan")
+
+
+def test_settings_sidebar_requires_a_visible_uncovered_navigation_item():
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    ui = Mock()
+    peer = Identity(
+        name="Accessibility",
+        class_name="Microsoft.UI.Xaml.Controls.NavigationViewItem",
+        runtime_id=(42, 123),
+        control_type=c.LISTITEM,
+        patterns=frozenset({c.SELECT}),
+        rect=(10, 10, 200, 50),
+    )
+    state = {"enabled": True, "offscreen": False, "selected": False}
+    element = Mock()
+    parent = ui.auto.ControlViewWalker.GetParentElement.return_value
+    parent.CurrentAutomationId = "MenuItemsHost"
+    ui.auto.CompareElements.return_value = True
+
+    def locate(item, *, selected=False):
+        ui.walk.return_value = [(item, state, element)]
+        return ControlProvider._selection_peer(
+            ui,
+            10,
+            peer.name,
+            (20, 15, 130, 40),
+            selected=selected,
+            settings=True,
+            aiming=True,
+        )
+
+    assert locate(peer) == peer.runtime_id
+    for different in (
+        replace(peer, rect=(11, 60, 220, 80)),
+        replace(peer, class_name="ListBoxItem"),
+        replace(peer, patterns=frozenset({c.SELECT, c.TOGGLE})),
+        replace(peer, control_type=c.BUTTON),
+        replace(peer, is_password=True),
+    ):
+        assert not locate(different)
+    parent.CurrentAutomationId = "OtherList"
+    assert not locate(peer)
+    parent.CurrentAutomationId = "MenuItemsHost"
+    ui.auto.CompareElements.return_value = False
+    with pytest.raises(Refused, match="covered"):
+        locate(peer)
+    ui.auto.CompareElements.return_value = True
+    state["selected"] = True
+    assert not locate(peer)
+    assert locate(peer, selected=True) == peer.runtime_id
+
+
+def test_settings_grant_only_covers_verified_sidebar_navigation(monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import Mock
+
+    from gaia.computer.engine import Computer
+    from gaia.computer.gate import Gate, PersonApproval
+    from gaia.computer.model import Level
+
+    approval = PersonApproval("test prompt")
+    gate = Gate()
+    gate.set_level(Level.APPS, approval, keep=False)
+    pc = Computer([], gate=gate)
+    provider = Mock(level=Level.APPS)
+    provider.app_of.return_value = "systemsettings"
+    provider.act.return_value = {"confirmed": True}
+    monkeypatch.setattr(pc, "_lookup", lambda address: provider)
+    monkeypatch.setattr(pc, "_resolve", lambda address: (provider, None))
+    item = Identity(
+        name="Accessibility",
+        visual=True,
+        standalone=True,
+        visual_peer=(42, 123),
+        settings_navigation=True,
+    )
+
+    def spec(target):
+        provider._entry.return_value = (10, 1, 0, target)
+        provider.action_spec.return_value = ControlProvider.action_spec(
+            provider, "control:1", "click"
+        )
+
+    spec(item)
+    with pytest.raises(AppNotGranted):
+        pc.act("control:1", "click", {})
+    gate.grant_app("systemsettings", approval)
+    assert pc.act("control:1", "click", {})["confirmed"]
+    for target in (
+        replace(item, settings_navigation=False),
+        replace(item, visual_peer=()),
+        replace(item, name="Delete"),
+    ):
+        spec(target)
+        assert pc.needs_person("act", {"address": "control:1", "action": "click"})
+    provider.act.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "samples, expected",
+    [
+        ([(42,), (42,)], True),
+        ([(), (42,), (42,)], True),
+        ([(42,), (), (42,), ()], False),
+        ([(43,)] * 4, False),
+    ],
+)
+def test_settings_navigation_click_requires_two_stable_selections(
+    monkeypatch, samples, expected
+):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    item = Identity(
+        name="System",
+        visual=True,
+        settings_navigation=True,
+        visual_peer=(42,),
+        rect=(20, 20, 40, 40),
+    )
+    provider = Mock()
+    provider.win.foreground.return_value = 10
+    provider.win.class_name.return_value = "ApplicationFrameWindow"
+    provider.win.pid.return_value = 5
+    provider._table.owner.return_value = (5, "ApplicationFrameWindow")
+    provider._com.side_effect = lambda fn: fn(Mock())
+    provider._fresh_or_refuse.return_value = (None, item, {})
+    provider._selection_peer.side_effect = samples
+    result = ControlProvider._visual_click(
+        provider, 10, 1, 1, item, Risk.REVERSIBLE, None
+    )
+    assert result["confirmed"] is expected
+    assert result.get("navigation_selected", False) is expected
+    provider.win.click.assert_called_once()
+
+
+@pytest.mark.parametrize("label", ["Time & language", "Wi-Fi", "2:45 PM", "C++", "Save as…"])
+def test_image_query_preserves_punctuation_only_for_visual_text(label):
+    query = f"systemsettings visual label {label}"
+    words = c._words(query)[1:]
+    assert " ".join(c._image_terms(query, words)) == label
+    icon = f"systemsettings visual icon {label}"
+    assert c._image_terms(icon, c._words(icon)[1:]) == c._words(label)

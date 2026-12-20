@@ -345,6 +345,16 @@ class Computer:
         return provider.app_bound and not provider.app_of(address)
 
     def _action_risk(self, provider: Provider, address: str, spec: ActionSpec) -> Risk:
+        # Only the Windows Settings sidebar provider attests to a matched
+        # navigation item. Regular clicks and setting edits retain the floor.
+        if (
+            spec.name == "click"
+            and spec.navigation_only
+            and not spec.typing
+            and spec.risk is Risk.REVERSIBLE
+            and provider.app_of(address) == "systemsettings"
+        ):
+            return spec.risk
         # A wheel step on a verified viewport changes no system setting.
         # The app grant and normal input checks still apply.
         if (
