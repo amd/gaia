@@ -81,6 +81,9 @@ bool desktopSettingsRequest(const std::string& request);
 /// Compact native app context for explicit Windows Settings requests.
 bool settingsAppRequest(const std::string& request);
 
+/// One reversible selection. The worker still revalidates the screenshot at the pointer.
+json clickSettingsSection(const std::string& label, const std::function<json(const json&)>& dispatch);
+
 /// Whether this control reference was issued on a specific app's result page.
 bool listedDesktopControl(const json& page, const std::string& control);
 /// Resolve an ID-first reference against one clickable result on the named app.

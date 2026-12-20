@@ -299,6 +299,11 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent };
     }
     const op = desktopOperation(last.detail);
+    if (op === '_click' && desktopAppName(last.detail ?? '') === 'Settings') {
+        const query = desktopArgs(last.detail).query;
+        if (typeof query === 'string' && query.startsWith('visual label '))
+            return { label: last.active ? t('activity.desktopClickingIn', { app: 'Settings' }) : toolRowText(last, t), urgent };
+    }
     if (op === '_reorder' && last.success && !last.active && last.desktopObservation === 'transferred')
         return { label: t('activity.desktopTransferred'), urgent };
     if (op === '_find') {
@@ -542,6 +547,10 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     const region = 'activity.desktopRegion' + index;
     // The harness may supply the visual query after the model emitted its arguments.
     // windowRegion is set only for a single verified window image result.
+    if (app === 'Settings' && args.operation === 'click' && isMessageKey(region)
+        && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
+        && typeof args.query === 'string' && args.query.startsWith('visual label '))
+        return t('activity.desktopClickedIn', { app }) + ' · ' + t(region);
     if (app && args.operation === 'controls' && isMessageKey(region))
         return t('activity.desktopMatched', { app, region: t(region) });
 }
@@ -558,6 +567,12 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
         if (step.success === true && !step.active && !step.skipped && !step.declined
             && !step.refused && !step.timedOut && !step.autoDeclined) {
             const match = visualMatchLabel(step, t);
+            if (!match && step.windowRegion == null) {
+                const args = desktopArgs(step.detail);
+                if (args.operation === 'click' && knownApp(args.app) === 'Settings'
+                    && typeof args.query === 'string' && args.query.startsWith('visual label '))
+                    return t('activity.desktopChecked', { app: 'Settings' });
+            }
             if (match) return match;
             const context = flightSummary(step);
             if (context) return t(context);
@@ -1048,6 +1063,9 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
         break;
     }
     if (pausedDesktopRun(rows)) return t('activity.desktopPaused');
+    if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
+        && desktopAppName(rows[0].detail ?? '') === 'Settings' && typeof desktopArgs(rows[0].detail).query === 'string')
+        return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;
     // A rejected scroll followed by a fresh read is still one grid check.

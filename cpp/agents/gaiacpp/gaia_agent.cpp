@@ -1077,6 +1077,12 @@ void GaiaAgent::registerTools() {
                         if (app != "settings" && app != "windows settings" && app != "app:systemsettings" &&
                             app != "systemsettings")
                             throw std::invalid_argument("Use Settings for this navigation request.");
+                        if (op != "click" || args.size() != 3 ||
+                            detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label))
+                            throw std::invalid_argument("Use click with only Settings and the requested visual label.");
+                        if (!turnToolCalls().empty())
+                            throw std::invalid_argument("Settings navigation was already attempted. Do not repeat.");
+                        return args;
                     }
                     if (op != "click" && (op != "controls" ||
                         detail::lowerAscii(args.value("query", "")) != "visual label " + detail::lowerAscii(label)))
@@ -1324,6 +1330,15 @@ void GaiaAgent::registerTools() {
                 {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
+                }
+                if (args.at("operation") == "click" && desktopLookup_ && !options_.scheduledDesktop &&
+                    !args.contains("control") && !settingsNavigationLabel(turnRequest()).empty()) {
+                    return clickSettingsSection(settingsNavigationLabel(turnRequest()), [&](json step) -> json {
+                        if (isCancelled() || (unattendedCheck_ && unattendedCheck_()))
+                            return {{"status", "error"}, {"error", "Stopped before Settings input."}};
+                        step["_turn"] = params.at("_turn");
+                        return pipe->sendRequest("app.dispatch", step).at("result");
+                    });
                 }
                 if (args.at("operation") == "calculate") {
                     const auto request = detail::lowerAscii(turnRequest());
@@ -2393,6 +2408,10 @@ std::string GaiaAgent::getSystemPrompt() const {
                        "\nResume using pc_app once with operation calculate, app Calculator, value " + resume.expression +
                        ". It checks the live display and clicks only remaining buttons. Stop on error.";
         }
+        if (const auto label = settingsNavigationLabel(turnRequest()); !label.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app click once with app Settings and query 'visual label " + label +
+                   "'. It locates and verifies the selection. Never retry or use a shell.";
         if (const auto label = screenshotClickLabel(turnRequest()); !label.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app controls directly on the named app with query 'visual label " + label +
@@ -3382,9 +3401,16 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"query", {{"type", "string"}, {"enum", {"visual label " + label}},
                            {"description", "Required only for controls."}}},
                 {"control", {{"type", "string"}, {"description", "For click only. Full reference with brackets."}}}};
-            if (!settingsNavigationLabel(turnRequest()).empty())
-                params["properties"]["app"]["enum"] = {"Settings", "app:systemsettings"};
             params["required"] = {"operation", "app"};
+            if (!settingsNavigationLabel(turnRequest()).empty()) {
+                fn["description"] = "Find the section in the Settings screenshot, click once and verify selection.";
+                params["properties"] = {
+                    {"operation", {{"type", "string"}, {"enum", {"click"}}}},
+                    {"app", {{"type", "string"}, {"enum", {"Settings"}}}},
+                    {"query", {{"type", "string"}, {"enum", {"visual label " + label}}}}};
+                params["required"] = {"operation", "app", "query"};
+                params["additionalProperties"] = false;
+            }
         }
         return schemas;
     }
@@ -3538,6 +3564,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
     if (error == kBlankAppWindow) return kBlankAppWindow;
+    if (desktopLookup_ && !options_.scheduledDesktop && !settingsNavigationLabel(turnRequest()).empty() &&
+        error == "More than one visual match. Specify a longer label.")
+        return "I couldn't distinguish the Settings section from another label. I didn't click.";
+    if (error == "No unique clickable Settings section in the window image.")
+        return "I couldn't verify a single clickable section in Settings. I didn't click.";
+    if (error == "Settings selection was not verified.")
+        return "I couldn't verify the selection in Settings. I didn't repeat the click.";
     if (error == "Cannot identify a separate scroll area on that side.")
         return "I couldn't distinguish that pane from the others. I didn't scroll.";
     if (error == "The pointer is not over the scroll area.")
@@ -3633,7 +3666,15 @@ std::string GaiaAgent::completedToolAnswer() const {
     if (last.args.value("operation", "") == "click") {
         const auto label = screenshotClickLabel(turnRequest());
         if (!label.empty()) {
-            const auto result = json::parse(last.output, nullptr, false);
+            auto result = json::parse(last.output, nullptr, false);
+            if (result.is_object() && !result.contains("error") && !result.contains("unconfirmed_change") &&
+                result["already_selected"] == true && result["confirmed"] == true && result["action"] == "controls" &&
+                result["address"].is_string() && !settingsNavigationLabel(turnRequest()).empty()) {
+                const auto address = result["address"].get<std::string>();
+                if (detail::lowerAscii(address).find(detail::lowerAscii(label) + " [") == 0)
+                    return label + " is already selected in Settings.";
+                return {};
+            }
             if (!result.is_object() || result.contains("error") || result.contains("unconfirmed_change") ||
                 !result.contains("action") || result.at("action") != "click" ||
                 !result.contains("confirmed") || result.at("confirmed") != true ||

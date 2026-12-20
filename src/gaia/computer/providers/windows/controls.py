@@ -271,6 +271,7 @@ class Identity:
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
     settings_navigation: bool = False
+    settings_selected: bool = False
     # OCR supplies the point. The menu peer supplies a checkable state.
     menu_open: Optional[bool] = None
     scroll_position: Optional[float] = None
@@ -496,6 +497,8 @@ def control_properties(
         props["vertical_percent"] = ident.scroll_position
     if ident.visual:
         props["source"] = "window image"
+        if ident.settings_selected:
+            props["selected"] = True
         if ident.menu_open is not None:
             props["expanded"] = ident.menu_open
         if ident.window_region:
@@ -695,6 +698,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.icon_frame,
             ident.visual_peer,
             ident.settings_navigation,
+            ident.settings_selected,
             ident.menu_open,
             ident.runtime_id,
         )
@@ -2494,8 +2498,10 @@ class ControlProvider(Provider):
             target = match_menu(ui) if ui is not None else self._com(match_menu)
             check_owner()
             return target
-        found = visual.read(frame, origin, query)
         settings = info.app == "systemsettings"
+        # The selected sidebar label also appears as a page heading.
+        # Prefer the unique sidebar crop before searching the full frame.
+        found = None if settings else visual.read(frame, origin, query)
         if (chromium or settings) and not found:
             # A compact sidebar label can be below the OCR resolution of
             # the full frame. Accessibility suggests a crop, never the text
@@ -2527,12 +2533,29 @@ class ControlProvider(Provider):
             check_owner()
             if region:
                 found = visual.read_small_label(frame, origin, region, query)
+        if settings and not found:
+            found = visual.read(frame, origin, query)
         if not found:
             return None
         peer = ()
+        already_selected = False
         if settings or (chromium and not found.standalone):
 
             def corroborate(reader):
+                nonlocal already_selected
+                if settings and ui is None:
+                    already_selected = bool(
+                        self._selection_peer(
+                            reader,
+                            info.hwnd,
+                            found.text,
+                            found.rect,
+                            selected=True,
+                            settings=True,
+                        )
+                    )
+                    if already_selected:
+                        return ()
                 return self._selection_peer(
                     reader,
                     info.hwnd,
@@ -2549,6 +2572,7 @@ class ControlProvider(Provider):
             name=found.text,
             visual_peer=peer,
             settings_navigation=settings and bool(peer),
+            settings_selected=already_selected,
             rect=found.rect,
             automation_id="visual label",
             visual=True,

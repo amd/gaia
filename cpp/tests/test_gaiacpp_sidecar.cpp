@@ -7243,7 +7243,9 @@ TEST_F(GaiacppSidecar, DesktopLookupSpokenSettingsNavigationRetainsOnlyTheNamedS
         ASSERT_EQ(tools.size(), 1u) << prompt;
         const auto& props = tools.at(0).at("function").at("parameters").at("properties");
         EXPECT_EQ(props.at("query").at("enum"), json::array({"visual label " + label})) << prompt;
-        EXPECT_EQ(props.at("app").at("enum"), json::array({"Settings", "app:systemsettings"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({"Settings"}));
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"click"}));
+        EXPECT_FALSE(props.contains("control"));
     }
 }
 

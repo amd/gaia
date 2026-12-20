@@ -407,6 +407,46 @@ std::string issuedClickReference(const json& page, const std::string& app, const
     return match;
 }
 
+json clickSettingsSection(const std::string& label, const std::function<json(const json&)>& dispatch) {
+    const auto page = dispatch({{"operation", "controls"}, {"app", "Settings"}, {"query", "visual label " + label}});
+    if (page.contains("error")) return page;
+    const json missing = {{"status", "error"}, {"error", "No unique clickable Settings section in the window image."}};
+    if (!page.is_object() || !page.contains("app") || page.at("app") != "app:systemsettings" ||
+        !page.contains("total") || page.at("total") != 1 || (page.contains("more") && page.at("more") != false) ||
+        !page.contains("results") || !page.at("results").is_array() || page.at("results").size() != 1) return missing;
+    const auto& row = page.at("results").front();
+    if (!row.is_object() || !row.contains("properties") || !row.at("properties").is_object() ||
+        !row.contains("name") || !row.at("name").is_string() ||
+        detail::lowerAscii(row.at("name").get<std::string>()) != detail::lowerAscii(label) ||
+        !row.contains("address") || !row.at("address").is_string()) return missing;
+    const auto& props = row.at("properties");
+    if (!props.contains("source") || props.at("source") != "window image" ||
+        !props.contains("role") || props.at("role") != "visible text" ||
+        !props.contains("enabled") || props.at("enabled") != true ||
+        !props.contains("app") || props.at("app") != "systemsettings") return missing;
+    const auto ref = row.at("address").get<std::string>();
+    const auto prefix = row.at("name").get<std::string>() + " ";
+    static const std::regex id(R"(\[[a-f0-9]{12}\])");
+    if (ref.find(prefix) != 0 || !std::regex_match(ref.substr(prefix.size()), id)) return missing;
+
+    if (props.contains("selected") && props.at("selected") == true) {
+        if (row.contains("actions") && row.at("actions") != json::array()) return missing;
+        return {{"confirmed", true}, {"action", "controls"}, {"already_selected", true}, {"address", ref}};
+    }
+    if (!row.contains("actions") || row.at("actions") != json::array({"click"})) return missing;
+    auto result = dispatch({{"operation", "click"}, {"app", page.at("app")}, {"control", ref}, {"_image_request", true}});
+    if (result.contains("error")) return result;
+    if (!result.is_object() || result.contains("unconfirmed_change") ||
+        !result.contains("action") || result.at("action") != "click" ||
+        !result.contains("address") || result.at("address") != ref ||
+        !result.contains("confirmed") || result.at("confirmed") != true ||
+        !result.contains("navigation_selected") || result.at("navigation_selected") != true)
+        return {{"status", "error"}, {"unconfirmed_change", true}, {"error", "Settings selection was not verified."}};
+    // Carry the single measured region through live and persisted activity.
+    result["results"] = page.at("results");
+    return result;
+}
+
 bool listedDesktopControl(const json& page, const std::string& control) {
     if (control.empty() || !page.is_object() || !page.contains("app") || !page.at("app").is_string() ||
         !page.contains("results") || !page.at("results").is_array()) return false;

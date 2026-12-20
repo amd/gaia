@@ -70,6 +70,20 @@ it('summarizes a single read by app without repeating the private query', () => 
         .toBe('Inspected controls');
 });
 
+it('shows the verified region for a combined Settings lookup and click', () => {
+    const row = { ...reads[0], windowRegion: 3, detail: JSON.stringify({
+        operation: 'click', app: 'Settings', query: 'visual label Accessibility',
+    }) };
+    const label = 'Clicked in Settings · Middle left';
+    expect(transcriptSummary([row])).toBe(label);
+    expect(desktopProgress([row], false)?.label).toBe(label);
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking in Settings');
+    expect(transcriptSummary([{ ...row, windowRegion: undefined }])).toBe('Checked Settings');
+    expect(transcriptSummary([{ ...row, success: false }])).not.toBe(label);
+    expect(transcriptSummary([{ ...row, desktopObservation: 'unconfirmed' }])).not.toBe(label);
+    expect(transcriptSummary([{ ...row, refused: true }])).not.toBe(label);
+});
+
 it('keeps the measured region after one Settings screenshot click', () => {
     const read = { ...reads[0], detail: 'operation: controls, app: Settings, query: visual label Private', windowRegion: 3 };
     const click = { ...reads[1], detail: 'operation: click, app: app:systemsettings, control: [abcdef123456]' };

@@ -2626,3 +2626,44 @@ def test_image_query_preserves_punctuation_only_for_visual_text(label):
     assert " ".join(c._image_terms(query, words)) == label
     icon = f"systemsettings visual icon {label}"
     assert c._image_terms(icon, c._words(icon)[1:]) == c._words(label)
+
+
+def test_selected_settings_section_uses_sidebar_crop_without_offering_click(
+    monkeypatch,
+):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import visual
+
+    provider = ControlProvider()
+    provider._win = Mock()
+    provider._win.pid.return_value = 20
+    provider._require_visible = Mock(return_value="systemsettings")
+    provider._check_window = Mock()
+    ui = Mock()
+    provider._com = lambda fn: fn(ui)
+    item = Identity(
+        name="Apps",
+        runtime_id=(42, 123),
+        control_type=c.LISTITEM,
+        patterns=frozenset({c.SELECT}),
+        rect=(10, 10, 200, 50),
+        class_name="Microsoft.UI.Xaml.Controls.NavigationViewItem",
+    )
+    state = {"enabled": True, "offscreen": False, "selected": True}
+    ui.walk.return_value = [(item, state, Mock())]
+    ui.auto.ControlViewWalker.GetParentElement.return_value.CurrentAutomationId = (
+        "MenuItemsHost"
+    )
+    frame = Mock(size=(700, 600))
+    monkeypatch.setattr(visual, "capture", lambda _: (frame, (0, 0)))
+    crop = Mock(return_value=visual.Label("Apps", (40, 20, 100, 30), False))
+    monkeypatch.setattr(visual, "read_small_label", crop)
+    monkeypatch.setattr(
+        visual, "read", Mock(side_effect=AssertionError("duplicate heading"))
+    )
+    match = provider._visual_match(WindowInfo(10, 20, "systemsettings"), "Apps")
+    crop.assert_called_once_with(frame, (0, 0), item.rect, "Apps")
+    assert match.settings_selected and not match.actions
+    assert control_properties(match, {})["selected"] is True
+    assert not match.settings_navigation

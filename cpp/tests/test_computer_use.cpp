@@ -632,6 +632,62 @@ TEST(ComputerUseCardTest, AListThatIsNotFlatObjectsStaysAsItWas) {
     EXPECT_TRUE(contains(approvalSummary("mcp_x_y", {{"items", nested}}), "items: [{\"a\":{\"b\":1}}]"));
 }
 
+TEST(ComputerUseAgentTest, SettingsSelectionUsesOneFreshVerifiedImageReference) {
+    const std::string ref = "Apps [abcdef123456]";
+    const json row = {{"address", ref}, {"name", "Apps"}, {"actions", {"click"}},
+        {"properties", {{"app", "systemsettings"}, {"source", "window image"}, {"role", "visible text"},
+                        {"enabled", true}, {"window_region", "middle left"}}}};
+    const json valid = {{"app", "app:systemsettings"}, {"total", 1}, {"results", json::array({row})}};
+    const json clicked = {{"action", "click"}, {"address", ref}, {"confirmed", true}, {"navigation_selected", true}};
+    auto run = [&](json page, json receipt, int count) {
+        int calls = 0;
+        auto result = clickSettingsSection("Apps", [&](const json& step) {
+            if (++calls == 1) {
+                EXPECT_EQ(step.at("query"), "visual label Apps");
+                EXPECT_EQ(step.at("operation"), "controls");
+                return page;
+            }
+            EXPECT_EQ(step.at("_image_request"), true);
+            EXPECT_EQ(step.at("control"), ref);
+            EXPECT_EQ(step.at("app"), "app:systemsettings");
+            return receipt;
+        });
+        EXPECT_EQ(calls, count);
+        return result;
+    };
+    const auto result = run(valid, clicked, 2);
+    EXPECT_EQ(result.at("results"), valid.at("results"));
+    auto selected = valid;
+    selected["results"][0]["properties"]["selected"] = true;
+    EXPECT_TRUE(run(selected, clicked, 1).contains("error"));
+    selected["results"][0].erase("actions");
+    EXPECT_TRUE(run(selected, clicked, 1).at("already_selected").get<bool>());
+    for (const auto& bad : std::vector<json>{{{"source", "UI Automation"}}, {{"enabled", false}},
+                                            {{"app", "other"}}, {{"role", "button"}}}) {
+        auto page = valid;
+        page["results"][0]["properties"].update(bad);
+        EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    }
+    for (const auto& bad : std::vector<json>{{{"name", "System"}}, {{"address", "Apps"}},
+                                            {{"actions", json::array()}}}) {
+        auto page = valid;
+        page["results"][0].update(bad);
+        EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    }
+    auto page = valid;
+    page["more"] = true;
+    EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    page["results"].push_back(row);
+    page["more"] = false;
+    EXPECT_TRUE(run(page, clicked, 1).contains("error"));
+    for (const auto& bad : std::vector<json>{{{"address", "Other"}}, {{"confirmed", false}},
+                                            {{"navigation_selected", false}}}) {
+        auto receipt = clicked;
+        receipt.update(bad);
+        EXPECT_TRUE(run(valid, receipt, 2).contains("unconfirmed_change"));
+    }
+}
+
 TEST(ComputerUseAgentTest, ResolveOnlyUniqueIssuedClickIdsOnTheSameApp) {
     const std::string id = "[489ce810bfc2]", app = "app:clock";
     const json button = {{"address", "Stopwatch " + id}, {"actions", json::array({"click"})}};
