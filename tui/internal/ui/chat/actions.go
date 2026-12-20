@@ -77,6 +77,10 @@ func categoryOf(tool string) string {
 
 // callInfo is what one tool call says about itself, parsed once when it arrives.
 type callInfo struct {
+	// Only for matching steps. Never display the raw desktop app identifier.
+	desktopTarget string
+	desktopStep   string
+
 	Category    string
 	Description string
 	Command     string
@@ -109,7 +113,10 @@ func desktopCall(args json.RawMessage) callInfo {
 	target := strings.TrimPrefix(strings.ToLower(argValue(args, "app")), "app:")
 	app := computerApp(target)
 	op := argValue(args, "operation")
-	info := callInfo{Category: "desktop"}
+	info := callInfo{Category: "desktop", desktopTarget: target, desktopStep: op}
+	if op == "find" {
+		info.desktopTarget = strings.TrimPrefix(strings.ToLower(argValue(args, "query")), "app:")
+	}
 	switch op {
 	case "find":
 		info.Category = "desktop-read"
@@ -126,7 +133,11 @@ func desktopCall(args json.RawMessage) callInfo {
 		info.Derived = "Read " + app
 		query := strings.ToLower(argValue(args, "query"))
 		if strings.HasPrefix(query, "visual icon ") || strings.HasPrefix(query, "visual label ") {
-			info.Derived = "Check the window image in " + app
+			info.desktopStep = "image"
+			info.Derived = "Check the screen"
+			if app != "the app" {
+				info.Derived = "Check the window image in " + app
+			}
 		}
 		if target == "managedchrome" || target == "managed chrome" {
 			switch argValue(args, "query") {

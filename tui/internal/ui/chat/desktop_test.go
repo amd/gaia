@@ -26,7 +26,7 @@ func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"dismiss","app":"app:slack","control":"private [012345abcdef]"}`: "Dismiss dropdown in Slack",
 		`{"operation":"controls","app":"Clock","query":"visual icon private"}`:         "Check the window image in Clock",
-		`{"operation":"controls","app":"unknown","query":"visual label private"}`:      "Check the window image in the app",
+		`{"operation":"controls","app":"unknown","query":"visual label private"}`:      "Check the screen",
 	} {
 		if got := toolNarration("pc_app", json.RawMessage(raw), "private"); got != want {
 			t.Errorf("got %q, want %q", got, want)
@@ -279,5 +279,69 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 		if !failedItem(m.activity[0]) || !strings.Contains(m.activity[0].Detail, tc.reason) {
 			t.Errorf("lost the original result for %s", tc.reason)
 		}
+	}
+}
+
+func TestDesktopImageClickSummary(t *testing.T) {
+	step := func(op, app, query string) ActivityItem {
+		args, _ := json.Marshal(map[string]string{"operation": op, "app": app, "query": query})
+		return ActivityItem{Kind: "tool", Tool: "pc_app", Call: desktopCall(args), Done: true}
+	}
+	find := step("find", "", "PrivateEditor")
+	icon := step("controls", "app:privateeditor", "visual icon play")
+	icon.Detail = "Window match · bottom center"
+	click := step("click", "privateeditor", "")
+	check := step("controls", "privateeditor", "visual label secret")
+	check.Detail = "Window match · top left"
+	read := step("controls", "privateeditor", "secret")
+	miss := icon
+	miss.Detail = ""
+	miss.Approval = "approved"
+	search := []ActivityItem{miss, icon}
+	folded := buildEntries(search, false, true)
+	if len(folded) != 1 || len(folded[0].items) != 2 || entryText(folded[0]) != "Check the screen" ||
+		len(buildEntries(search, true, true)) != 2 {
+		t.Fatalf("image search did not retain its history: %+v", folded)
+	}
+	if len(buildEntries([]ActivityItem{icon, check}, false, true)) != 2 {
+		t.Fatal("lost distinct matches")
+	}
+	miss.Success = new(bool)
+	if len(buildEntries([]ActivityItem{miss, icon}, false, true)) != 2 {
+		t.Fatal("lost failed observation")
+	}
+	items := []ActivityItem{find, read, icon, click, read, check}
+	entries := buildEntries(items, false, true)
+	if len(entries) != 1 || len(entries[0].items) != len(items) || entryText(entries[0]) != "Clicked and checked the screen" {
+		t.Fatalf("bad image summary: %+v", entries)
+	}
+	if len(buildEntries(items, true, true)) != len(items) || len(buildEntries(items, false, false)) < 2 {
+		t.Fatal("lost expanded or live activity")
+	}
+	for _, fail := range []string{"failure", "interrupted", "unconfirmed", "declined", "different", "missing", "repeat", "open"} {
+		t.Run(fail, func(t *testing.T) {
+			bad := append([]ActivityItem(nil), items...)
+			switch fail {
+			case "failure":
+				bad[5].Success = new(bool)
+			case "interrupted":
+				bad[3].DesktopPaused = true
+			case "unconfirmed":
+				bad[3].DesktopUnconfirmed = true
+			case "declined":
+				bad[3].Approval = "declined"
+			case "different":
+				bad[5].Call.desktopTarget = "another"
+			case "missing":
+				bad[2].Detail = ""
+			case "repeat":
+				bad = append(bad, click, check)
+			case "open":
+				bad[5].Done = false
+			}
+			if len(buildEntries(bad, false, true)) < 2 {
+				t.Fatal("summarized an incomplete or different action")
+			}
+		})
 	}
 }

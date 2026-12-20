@@ -80,7 +80,7 @@ var (
 
 // workEntry is one bullet.
 type workEntry struct {
-	sectionSummary string
+	desktopSummary string
 	supersededWait bool
 	kind           string // "say", "act", "stage", "fold"
 	text           string
@@ -229,9 +229,87 @@ func foldSectionChecks(entries []workEntry) []workEntry {
 	default:
 		return entries
 	}
-	window[0].sectionSummary = summary
+	window[0].desktopSummary = summary
 	window[0].items = []ActivityItem{before, change, after}
 	return entries[:len(entries)-2]
+}
+
+func settledDesktopStep(it ActivityItem) bool {
+	return it.Tool == "pc_app" && it.Done && !failedItem(it) && approvalClass(it.Approval) == "" &&
+		!it.DesktopPaused && !it.DesktopUnconfirmed && len(it.Helpers) == 0
+}
+
+// Keep the complete log for expansion and timing. Only summarize an
+// uninterrupted single click with image evidence and a later screen read.
+func foldImageClick(entries []workEntry) []workEntry {
+	var calls []ActivityItem
+	var target string
+	located, clicked, checked := false, false, false
+	for _, entry := range entries {
+		if entry.kind != "act" || entry.src != headDerived || entry.desktopSummary != "" {
+			return entries
+		}
+		for _, it := range entry.items {
+			if !settledDesktopStep(it) {
+				return entries
+			}
+			key := it.Call.desktopTarget
+			if key == "" || (target != "" && key != target) {
+				return entries
+			}
+			target = key
+			match := strings.HasPrefix(it.Detail, "Window match · ")
+			if it.Detail != "" && !(it.Call.desktopStep == "image" && match) {
+				return entries
+			}
+			switch it.Call.desktopStep {
+			case "find":
+				if len(calls) != 0 {
+					return entries
+				}
+			case "controls":
+				if !clicked {
+					located = false
+				}
+			case "image":
+				if clicked {
+					checked = true
+				} else {
+					located = match
+				}
+			case "click":
+				if !located || clicked {
+					return entries
+				}
+				clicked = true
+			default:
+				return entries
+			}
+			calls = append(calls, it)
+		}
+	}
+	if !checked {
+		return entries
+	}
+	summary := "Clicked and checked the screen"
+	if app := computerApp(target); app != "" {
+		summary = "Clicked in " + app + " and checked the screen"
+	}
+	return []workEntry{{kind: "act", src: headDerived, desktopSummary: summary, items: calls}}
+}
+
+// A failed action must stay visible, but a sequence of empty OCR
+// lookups leading to a match only needs the final region in compact mode.
+func joinImageSearch(e workEntry, it ActivityItem, src int) bool {
+	if src != headDerived || e.src != src || e.kind != "act" || e.desktopSummary != "" || len(e.items) == 0 {
+		return false
+	}
+	last := e.items[len(e.items)-1]
+	if last.Call.desktopStep != "image" || it.Call.desktopStep != "image" || !settledDesktopStep(last) || !settledDesktopStep(it) {
+		return false
+	}
+	return last.Detail == "" && last.Call.desktopTarget != "" && last.Call.desktopTarget == it.Call.desktopTarget &&
+		(it.Detail == "" || strings.HasPrefix(it.Detail, "Window match · "))
 }
 
 // buildEntries turns the activity log into bullets. While the turn runs, the
@@ -285,7 +363,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 				it.Call.Derived = it.Detail
 			}
 			head, src := headline(it)
-			if n := len(out); n > 0 && canJoin(out[n-1], it, head, src) {
+			if n := len(out); n > 0 && ((!expanded && joinImageSearch(out[n-1], it, src)) || canJoin(out[n-1], it, head, src)) {
 				out[n-1].items = append(out[n-1].items, it)
 				continue
 			}
@@ -321,6 +399,9 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 			}
 		}
 	}
+	if finished && !expanded {
+		return foldImageClick(out)
+	}
 	return out
 }
 
@@ -328,7 +409,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 // bullet: the retry after it is a new event, and folding it in would hide that
 // anything went wrong.
 func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
-	if e.kind != "act" || e.src != src || e.sectionSummary != "" {
+	if e.kind != "act" || e.src != src || e.desktopSummary != "" {
 		return false
 	}
 	last := e.items[len(e.items)-1]
@@ -343,6 +424,9 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 		return false
 	}
 	if last.Tool == "pc_app" || it.Tool == "pc_app" {
+		if last.Call.desktopStep == "image" || it.Call.desktopStep == "image" {
+			return false // joinImageSearch keeps expanded image observations separate
+		}
 		return last.Tool == it.Tool && it.Call.Category == "desktop-read" &&
 			last.Call.Category == it.Call.Category && !failedItem(it) &&
 			it.Approval == "" && last.Approval == "" && head == e.text && last.Call.Derived == it.Call.Derived
@@ -370,12 +454,15 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 // entryText is the bullet's headline as shown: a run of derived calls of one
 // kind is counted ("Read 3 files"), and a described one repeated says so.
 func entryText(e workEntry) string {
-	if e.sectionSummary != "" {
-		return e.sectionSummary
+	if e.desktopSummary != "" {
+		return e.desktopSummary
 	}
 	n := len(e.items)
 	if n > 1 {
 		text := e.text
+		if e.items[0].Call.desktopStep == "image" && e.items[0].Tool == "pc_app" {
+			return text
+		}
 		if e.items[0].Tool == "pc_app" && e.items[0].Detail == "Waiting for calendar prices" &&
 			e.items[n-1].Call.Category == "desktop-read" && e.items[n-1].Detail == e.items[0].Detail {
 			return text
