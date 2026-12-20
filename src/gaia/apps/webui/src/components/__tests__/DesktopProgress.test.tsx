@@ -152,6 +152,14 @@ it('names only recognized Notepad menus after a confirmed action', () => {
     }
 });
 
+it('explains window ambiguity once without a duplicate failure badge', () => {
+    const row = { ...reads[0], detail: 'app: Notepad, operation: controls, query: View', success: false,
+        result: 'error: No unique visible window matches that title. Check the title or bring the document into view.' };
+    const { container } = render(<AgentActivity isActive={false} steps={[row]} />);
+    expect(screen.getByText('Couldn’t identify the window')).toBeInTheDocument();
+    expect(container.querySelector('.flow-tool-failure')).toBeNull();
+});
+
 it('describes Calculator clicks without exposing the expression', () => {
     const row = { ...reads[0], detail: '{"operation":"calculate","value":"58*16"}' };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Clicking Calculator buttons');

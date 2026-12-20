@@ -1067,6 +1067,7 @@ const messages: Messages = {
     'activity.desktopFind': 'Prüfe installierte Apps',
     'activity.desktopScreen': 'Lese den Bildschirm',
     'activity.desktopClickUnconfirmed': 'Klick nicht bestätigt',
+    'activity.windowUnclear': 'Fenster nicht eindeutig erkannt',
     'activity.desktopCondition': 'Bedingung nicht erfüllt',
     'activity.desktopStopped': 'Bei Schritt {n} von {total} gestoppt',
     'activity.desktopStepsUnconfirmed': 'Desktop-Schritte konnten nicht bestätigt werden',

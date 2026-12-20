@@ -1226,6 +1226,7 @@ const messages: Messages = {
     'activity.desktopFind': 'Verificando apps instalados',
     'activity.desktopScreen': 'Lendo a tela',
     'activity.desktopClickUnconfirmed': 'Clique não confirmado',
+    'activity.windowUnclear': 'Não foi possível identificar a janela',
     'activity.desktopCondition': 'Condição não atendida',
     'activity.desktopStopped': 'Parou na etapa {n} de {total}',
     'activity.desktopStepsUnconfirmed': 'Não foi possível verificar as etapas na área de trabalho',

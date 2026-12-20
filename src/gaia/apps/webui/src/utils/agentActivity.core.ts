@@ -69,6 +69,10 @@ export function desktopConnectorFailure(step: AgentStep | undefined, t: Translat
     if (!step || step.type !== 'tool' || step.success !== false || step.active || step.skipped ||
         step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     switch (step.tool) {
+        case 'pc_app':
+            if (step.result?.replace(/^error: /, '') === 'No unique visible window matches that title. Check the title or bring the document into view.')
+                return t('activity.windowUnclear');
+            break;
         case 'mcp_gaia-computer_pc_wait':
             if (step.result === 'Condition not met') return t('activity.desktopCondition');
             break;
