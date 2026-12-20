@@ -1184,6 +1184,8 @@ const messages: Messages = {
     'activity.nightLightChanging': 'جارٍ تغيير الإضاءة الليلية',
     'activity.nightLightChanged': 'غيّر الإضاءة الليلية',
     'activity.desktopRead': 'قراءة {app}',
+    'activity.desktopReused': 'تم استخدام نافذة {app} الحالية',
+    'activity.desktopExisting': 'تم استخدام نافذة موجودة',
     'activity.desktopChecked': 'تم فحص {app}',
     'activity.desktopReview': 'مراجعة نتائج {app}',
     'activity.flightOpen': 'تم فتح Google Flights',

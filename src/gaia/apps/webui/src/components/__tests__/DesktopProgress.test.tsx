@@ -483,3 +483,16 @@ it('keeps a click and an earlier failed launch visible in long desktop turns', (
     expect(stepsSummary(rows)).toMatch(/opening app failed.*clicked control/i);
     expect(stepsSummary(rows)).not.toContain('navigation menu');
 });
+
+it('distinguishes confirmed window reuse from launch without displaying arbitrary window names', () => {
+    const open = (query: string, reused: unknown) => ({
+        ...reads[0], detail: 'operation: open, query: ' + query,
+        ...toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true,
+            data: { reused, running: true, confirmed: true } } as StreamEvent),
+    });
+    const row = open('Clock', true);
+    expect(desktopProgress([row], false)?.label).toBe('Used the existing Clock window');
+    expect(transcriptSummary([JSON.parse(JSON.stringify(row))])).toContain('Used the existing Clock window');
+    expect(stepsSummary([open('private project', true)])).toBe('Used an existing window');
+    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app');
+});

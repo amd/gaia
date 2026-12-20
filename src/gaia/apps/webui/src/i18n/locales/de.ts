@@ -990,6 +990,8 @@ const messages: Messages = {
     'activity.nightLightChanging': 'Nachtmodus wird geändert',
     'activity.nightLightChanged': 'Nachtmodus geändert',
     'activity.desktopRead': 'Lese {app}',
+    'activity.desktopReused': 'Vorhandenes Fenster von {app} verwendet',
+    'activity.desktopExisting': 'Vorhandenes Fenster verwendet',
     'activity.desktopChecked': '{app} geprüft',
     'activity.desktopReview': 'Prüfe Ergebnisse aus {app}',
     'activity.flightOpen': 'Google Flights geöffnet',

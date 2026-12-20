@@ -1186,6 +1186,8 @@ export const enMessages = {
     'activity.nightLightChanging': 'Changing Night Light',
     'activity.nightLightChanged': 'Changed Night Light',
     'activity.desktopRead': 'Reading {app}',
+    'activity.desktopReused': 'Used the existing {app} window',
+    'activity.desktopExisting': 'Used an existing window',
     'activity.desktopChecked': 'Checked {app}',
     'activity.desktopReview': 'Reviewing results from {app}',
     'activity.flightOpen': 'Opened Google Flights',

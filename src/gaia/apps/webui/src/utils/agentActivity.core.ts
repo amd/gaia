@@ -21,7 +21,7 @@ export function isBackgroundStep(step: AgentStep): boolean {
 export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 
 /** Which connector an MCP call went to, as the server names it. */
-type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail'>;
+type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail' | 'reusedWindow'>;
 
 function desktopArgs(detail = ''): Record<string, unknown> {
     if (!detail.trimStart().startsWith('{'))
@@ -360,6 +360,13 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             };
         }
         const op = operationKey(args);
+        if (op === '_open' && mcp?.reusedWindow) {
+            const app = knownApp(args.query);
+            return {
+                label: app ? ref('activity.desktopReused', { app }) : ref('activity.desktopExisting'),
+                activeLabel: ref('activity.desktop_open.active'),
+            };
+        }
         const target = settingsStep(args);
         if (target && target !== 'open') return settingsLabels(target, op !== '_controls');
         const key = op ? 'activity.desktop' + op : 'tool.pc_app';

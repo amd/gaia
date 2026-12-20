@@ -136,6 +136,8 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
     }
     if (event.tool === 'pc_app' && updates.success && event.data && typeof event.data === 'object') {
         const observation = event.data as Record<string, unknown>;
+        if (observation.reused === true && observation.running === true && observation.confirmed === true)
+            updates.reusedWindow = true;
         if (observation.calendar) updates.desktopObservation = 'prices';
         else if (observation.calendar_status === 'loading' || (observation.status === 'loading'
             && observation.app === 'app:managedchrome')) updates.desktopObservation = 'pending';
