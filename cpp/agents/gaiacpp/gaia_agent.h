@@ -319,6 +319,8 @@ public:
         clearHistory();
         if (clearImages_) clearImages_();
         if (clearScratchpad_) clearScratchpad_();
+        if (clearEngineering_) clearEngineering_();
+        if (clearMail_) clearMail_();
     }
 
     /// Split a `/research` or `/research-report` turn into `{notes, topic}`,
@@ -733,6 +735,8 @@ private:
     std::function<bool(const std::string& path)> openGrantedPath_;
     std::function<bool()> goalRunCheck_;
     std::function<void()> clearScratchpad_;
+    std::function<void()> clearEngineering_;
+    std::function<void()> clearMail_;
     std::function<bool()> unattendedCheck_;
     std::function<bool()> preApproved_;  // GAIA_AUTO_APPROVE_TOOLS is answering approvals now
     bool preApprovalActive() const { return preApproved_ && preApproved_(); }

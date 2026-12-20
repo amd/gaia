@@ -242,6 +242,14 @@ export function isPathAccessFollowUp(
 
 export function requiresFreshConsent(tool: string | undefined): boolean {
   return tool === 'read_clipboard'
+    || tool === 'list_connected_mailboxes'
+    || tool === 'check_mailbox_access'
+    || tool === 'list_inbox'
+    || tool === 'search_email'
+    || tool === 'read_email'
+    || tool === 'get_thread'
+    || tool === 'list_mail_folders'
+    || tool === 'list_waiting_on_you'
     || tool === 'write_clipboard'
     || tool === 'list_windows'
     || tool === 'notify_desktop'

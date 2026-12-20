@@ -191,9 +191,14 @@ var toolPhrases = map[string]toolPhrase{
 	"download_file": {With: "Downloading %s", Without: "Downloading a file", Arg: "url"},
 
 	// Mail
-	"list_inbox":   {Without: "Reading your inbox"},
-	"read_email":   {With: "Opening message %s", Without: "Opening a message", Arg: "message_id"},
-	"search_email": {With: "Searching your mail for %s", Without: "Searching your mail", Arg: "query"},
+	"list_connected_mailboxes": {Without: "Checking your connected mailboxes"},
+	"check_mailbox_access":     {Without: "Checking mailbox access"},
+	"get_thread":               {Without: "Reading an email thread"},
+	"list_mail_folders":        {Without: "Listing your mail folders"},
+	"list_waiting_on_you":      {Without: "Finding mail waiting for your reply"},
+	"list_inbox":               {Without: "Reading your inbox"},
+	"read_email":               {With: "Opening message %s", Without: "Opening a message", Arg: "message_id"},
+	"search_email":             {With: "Searching your mail for %s", Without: "Searching your mail", Arg: "query"},
 
 	// Not tools: the agent checking in on a long turn, and asking to reach a
 	// path outside the session.

@@ -8,6 +8,16 @@
 
 namespace gaia {
 
+TEST(MailTools, ReadOnlyActionsAlwaysNeedAPerson) {
+    for (const char* name : {"list_connected_mailboxes", "check_mailbox_access", "list_inbox",
+                             "search_email", "read_email", "get_thread", "list_mail_folders", "list_waiting_on_you"}) {
+        EXPECT_TRUE(isMailRead(name));
+        EXPECT_TRUE(needsPersonToApprove(name));
+    }
+    EXPECT_FALSE(isMailRead("send_now"));
+    EXPECT_FALSE(isMailRead("send_draft"));
+}
+
 TEST(EngineeringTools, OnlyTheEvaluatedModelMayUseTheService) {
     EXPECT_TRUE(developerModel(" FIREWORKS.accounts/fireworks/models/deepseek-v4p1-flash "));
     EXPECT_FALSE(developerModel("fireworks.accounts/elsewhere/models/deepseek-v4p1-flash"));

@@ -205,6 +205,22 @@ model recipe before uploading audio. The transcript becomes part of the
 chat model's context. A remote server requires an explicit transcription
 model. Disabling media also turns off transcription.
 
+### Reading connected mail
+
+In an interactive chat, ask which mailbox is connected, list folders or inbox
+previews, search for a message, read a thread or find mail waiting for a reply.
+Each read asks for approval, including in full access. The result goes to the
+chat model, which may run in the cloud. Search terms go to the mail provider.
+The eight read tools cannot send, draft, forward or delete messages.
+
+Connect Gmail or Outlook in Settings and grant GAIA read access first. The
+service uses the existing connector grants and checks for suspicious messages.
+The SDK, CLI and daemon provide the interpreter from the installed core.
+For a direct terminal or frozen launch, set `GAIA_MAIL_PYTHON` to an absolute
+path to a trusted Python interpreter with `amd-gaia` installed. The service
+starts only after approval. The tools are absent with `--no-web`, in unattended
+print mode and in the messaging bridge.
+
 ### Temporary tables
 
 Ask GAIA to collect rows from several documents and calculate a total. The

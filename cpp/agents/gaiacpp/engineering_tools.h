@@ -10,6 +10,6 @@ namespace gaia {
 bool developerModel(std::string model);
 bool updateEngineeringTools(ToolRegistry& registry, bool enabled);
 using EngineeringRequest = std::function<json(const std::string&, const json&)>;
-void registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
+std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
                               EngineeringRequest request = {});
 }  // namespace gaia

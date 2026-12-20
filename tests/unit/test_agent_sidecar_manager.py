@@ -1192,10 +1192,11 @@ def _use_users_server(monkeypatch, url="http://10.0.0.5:13305", key="users-key")
     )
 
 
-def _workspace_environment():
+def _helper_environment():
+    env = {"GAIA_MAIL_PYTHON": sys.executable}
     if sys.platform == "linux":
-        return {"GAIA_WORKSPACE_PYTHON": sys.executable}
-    return {}
+        env["GAIA_WORKSPACE_PYTHON"] = sys.executable
+    return env
 
 
 def test_gaiacpp_gets_the_key_of_the_users_own_lemonade_with_its_address(
@@ -1205,7 +1206,7 @@ def test_gaiacpp_gets_the_key_of_the_users_own_lemonade_with_its_address(
     _use_users_server(monkeypatch)
     _argv, kwargs = m.build_spawn_command(port=45678)
     assert kwargs["env"] == {
-        **_workspace_environment(),
+        **_helper_environment(),
         "LEMONADE_BASE_URL": "http://10.0.0.5:13305/api/v1",
         "LEMONADE_API_KEY": "users-key",
         "GAIA_LEMONADE_EMBEDDED": "",
@@ -1227,13 +1228,9 @@ def test_gaiacpp_is_restarted_once_gaia_uses_another_server(monkeypatch, tmp_pat
 
 def test_gaiacpp_gets_no_key_without_a_saved_one(monkeypatch, tmp_path):
     m = _native_manager(monkeypatch, tmp_path)
-    assert (
-        m.build_spawn_command(port=45678)[1].get("env", {}) == _workspace_environment()
-    )
+    assert m.build_spawn_command(port=45678)[1].get("env", {}) == _helper_environment()
     _use_users_server(monkeypatch, key="")
-    assert (
-        m.build_spawn_command(port=45678)[1].get("env", {}) == _workspace_environment()
-    )
+    assert m.build_spawn_command(port=45678)[1].get("env", {}) == _helper_environment()
     assert not m.uses_ignored_lemonade
 
 
@@ -1241,9 +1238,7 @@ def test_the_users_own_lemonade_key_in_the_environment_wins(monkeypatch, tmp_pat
     m = _native_manager(monkeypatch, tmp_path)
     _use_users_server(monkeypatch)
     monkeypatch.setenv("LEMONADE_API_KEY", "from-the-shell")
-    assert (
-        m.build_spawn_command(port=45678)[1].get("env", {}) == _workspace_environment()
-    )
+    assert m.build_spawn_command(port=45678)[1].get("env", {}) == _helper_environment()
     # GAIA's own export is not the user's key: the saved one still goes.
     monkeypatch.setenv("GAIA_LEMONADE_EMBEDDED", "1")
     assert (

@@ -817,9 +817,17 @@ void GaiaAgent::registerTools() {
     toolRegistry().registerTool(appHelpTool([this] { return appSurface(); }));
     toolRegistry().registerTool(checkCliSetupTool());
     clearScratchpad_ = registerScratchpadTools(toolRegistry());
-    if (!options_.unattended && !options_.webOff) {
-        registerEngineeringTools(toolRegistry(), [this]() -> std::string {
-            if (unattendedCheck_ && unattendedCheck_()) return {};
+    if (options_.desktop && !options_.unattended && !options_.webOff) {
+        const auto available = [this] {
+            return !(unattendedCheck_ && unattendedCheck_()) &&
+                   !(options_.internetOff && options_.internetOff->load());
+        };
+        clearMail_ = registerMailTools(toolRegistry(), [this, available] {
+            if (!available()) throw std::runtime_error("Mail needs an interactive chat with internet access enabled");
+            return json{{"turn", turnCount_}, {"surface", appSurface()}};
+        });
+        clearEngineering_ = registerEngineeringTools(toolRegistry(), [this, available]() -> std::string {
+            if (!available()) return {};
             return config().modelId;
         });
     }
@@ -877,6 +885,10 @@ void GaiaAgent::registerTools() {
     toolRegistry().setPreCheck([this, ws, readStaysInside, shellFolder, shellScope](
                                    const ToolInfo& tool, const json& args) -> std::optional<json> {
         if (auto refusal = switchRefusal(tool, args)) return refusal;
+        if (isMailRead(tool.name) && ((options_.internetOff && options_.internetOff->load()) ||
+                                      (unattendedCheck_ && unattendedCheck_()))) {
+            return json{{"status", "error"}, {"error", "Mailbox access is disabled for this turn"}};
+        }
         if (tool.name == "review_skill_suggestion" && args.is_object() && args.contains("id") &&
             args["id"].is_string()) {
             // A card from an earlier ask is not this ask's card.
@@ -2477,6 +2489,7 @@ void GaiaAgent::onTurnStart() {
     }
     // The sidecar may pick its chat model after the agent was constructed.
     if (updateEngineeringTools(toolRegistry(), developerModel(config().modelId) &&
+                               !(options_.internetOff && options_.internetOff->load()) &&
                                !(unattendedCheck_ && unattendedCheck_()))) {
         rebuildSystemPrompt();
     }

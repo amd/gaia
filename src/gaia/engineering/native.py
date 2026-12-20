@@ -4,16 +4,13 @@
 
 from __future__ import annotations
 
-import json
-import os
-import sys
 import threading
 import uuid
-from contextlib import redirect_stdout
 
 from gaia import developer_mode
 from gaia.engineering import coder
 from gaia.engineering.service import EngineeringService
+from gaia.native_service import run_service, serve_requests
 
 
 class EngineeringHost:
@@ -147,35 +144,20 @@ class EngineeringHost:
 
 def serve(reader, writer):
     host = None
-    for line in reader:
-        reply = {"jsonrpc": "2.0", "id": None}
-        try:
-            request = json.loads(line)
-            reply["id"] = request["id"]
-            params = request["params"]
-            if (
-                not developer_mode.is_requested()
-                or not developer_mode.is_developer_model(params["model"])
-            ):
-                raise PermissionError("Developer mode requires DeepSeek on Fireworks")
-            if host is None:
-                host = EngineeringHost()
-            operation = {"prepare": host.prepare, "execute": host.execute}[
-                request["method"]
-            ]
-            reply["result"] = operation(params["name"], params["args"])
-        except Exception as exc:  # Surface every service error to the native tool.
-            reply["error"] = {"code": -32000, "message": str(exc)}
-        print(json.dumps(reply), file=writer, flush=True)
+
+    def dispatch(method, params):
+        nonlocal host
+        if not developer_mode.is_requested() or not developer_mode.is_developer_model(
+            params["model"]
+        ):
+            raise PermissionError("Developer mode requires DeepSeek on Fireworks")
+        if host is None:
+            host = EngineeringHost()
+        operation = {"prepare": host.prepare, "execute": host.execute}[method]
+        return operation(params["name"], params["args"])
+
+    serve_requests(reader, writer, dispatch)
 
 
 if __name__ == "__main__":
-    from gaia.env import child_env
-
-    # A fix or coding app must never inherit private daemon credentials.
-    safe = child_env()
-    for key in set(os.environ) - safe.keys():
-        del os.environ[key]
-    stdout = sys.stdout
-    with redirect_stdout(sys.stderr):
-        serve(sys.stdin.buffer, stdout)
+    run_service(serve)

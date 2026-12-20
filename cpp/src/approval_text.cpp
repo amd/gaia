@@ -179,6 +179,19 @@ std::string promptSummary(const std::string& tool, const json& args) {
     if (tool.rfind("git_", 0) == 0) {
         return "This repository's own git settings name a program for git to start. Run git here anyway?";
     }
+    if (tool == "list_connected_mailboxes" || tool == "check_mailbox_access" || tool == "list_inbox" ||
+        tool == "search_email" || tool == "read_email" || tool == "get_thread" ||
+        tool == "list_mail_folders" || tool == "list_waiting_on_you") {
+        std::string action = tool;
+        std::replace(action.begin(), action.end(), '_', ' ');
+        std::string text = "Use the mailbox to " + action +
+                           ". Results go to the chat model, which may run in the cloud.";
+        for (const auto& [key, value] : args.items()) {
+            text += "\n" + visible(key, Shown::Name) + ": " +
+                    visible(value.is_string() ? value.get<std::string>() : dumps(value), Shown::Line);
+        }
+        return text;
+    }
     if (tool == "read_clipboard") return "Share the clipboard text with the chat model. It may contain private data.";
     if (tool == "notify_desktop") return "Show a GAIA desktop notification: " + one("title") + " - " + one("message");
     if (tool == "list_windows") return "Share window titles and process IDs with the chat model.";

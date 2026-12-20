@@ -23,6 +23,12 @@ NOTE = "client-note.txt"
 
 _SCRIPT = [
     {
+        "when": "inspect the test inbox",
+        "tool_calls": [{"name": "list_inbox", "arguments": {"limit": 3}}],
+        "then": "Inbox inspected.",
+        "echo_results": True,
+    },
+    {
         "when": "scratchpad totals",
         "tool_calls": [
             {
@@ -672,8 +678,8 @@ def test_developer_tools_require_opt_in_and_the_evaluated_model(pc, monkeypatch)
         assert "start_gaia_fix" not in agent.get_tools_info()
 
 
-@pytest.mark.parametrize("decision", ["deny", "allow"])
-def test_native_engineering_service_round_trip(pc, monkeypatch, tmp_path, decision):
+@pytest.fixture
+def service_python(tmp_path):
     import sysconfig
     import venv
 
@@ -701,6 +707,63 @@ def test_native_engineering_service_round_trip(pc, monkeypatch, tmp_path, decisi
         f"{source}\nimport site; site.addsitedir({sysconfig.get_path('purelib')!r})\n",
         encoding="utf8",
     )
+    return str(python)
+
+
+@pytest.mark.parametrize("decision", ["deny", "allow"])
+def test_mail_reads_require_fresh_consent_even_with_full_access(
+    pc, tmp_path, service_python, decision
+):
+    import mailbox
+    from email.message import EmailMessage
+
+    _, common = pc
+    fixture = tmp_path / "example.mbox"
+    message = EmailMessage()
+    message["From"] = "sender@example.org"
+    message["To"] = "user@example.com"
+    message["Subject"] = "Tulip Shipment"
+    message["Message-ID"] = "<shipment@example.org>"
+    message["Date"] = "Tue, 12 May 2026 12:00:00 +0000"
+    message["X-Gmail-Labels"] = "Inbox,Unread"
+    message.set_content("Tulips arrive Monday.")
+    box = mailbox.mbox(str(fixture))
+    try:
+        box.add(message)
+    finally:
+        box.close()
+    common["env"].update(
+        GAIA_EVAL_MAILBOX=str(fixture), GAIA_MAIL_PYTHON=service_python
+    )
+    common["args"] = ["--no-memory", "--full-access"]
+    asked = []
+
+    def confirm(event):
+        asked.append(event)
+        return decision
+
+    with Session(on_confirmation=confirm, **common) as agent:
+        tools = agent.get_tools_info()
+        assert tools["list_inbox"]["requires_confirmation"]
+        assert not {"send_now", "send_draft", "forward_message"} & tools.keys()
+        turn = agent.ask("inspect the test inbox", timeout=120)
+    assert len(asked) == 1, turn.answer
+    assert asked[0]["action"] == "list_inbox"
+    assert "chat model" in asked[0]["summary"]
+    assert not asked[0].get("always_scope")
+    assert ("Tulip Shipment" in turn.answer) == (decision == "allow"), turn.answer
+    common["args"].append("--no-web")
+    with Session(**common) as agent:
+        assert "list_inbox" not in agent.get_tools_info()
+
+
+@pytest.mark.parametrize("decision", ["deny", "allow"])
+def test_native_engineering_service_round_trip(
+    pc, monkeypatch, tmp_path, decision, service_python
+):
+    from gaia import developer_mode
+
+    python = service_python
     _, common = pc
     common["model"] = developer_mode.RECOMMENDED_MODEL
     common["args"] = ["--no-memory"]

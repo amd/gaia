@@ -3,13 +3,11 @@
 
 #include "engineering_tools.h"
 
-#include <gaia/mcp_client.h>
+#include "python_service.h"
 #include <algorithm>
 #include <cctype>
-#include <cstdlib>
 #include <filesystem>
 #include <memory>
-#include <mutex>
 
 namespace gaia {
 
@@ -35,25 +33,16 @@ bool updateEngineeringTools(ToolRegistry& registry, bool enabled) {
     return changed;
 }
 
-void registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
+std::function<void()> registerEngineeringTools(ToolRegistry& registry, std::function<std::string()> currentModel,
                               EngineeringRequest request) {
     const bool enabledForModel = developerModel(currentModel());
+    std::function<void()> clear;
     if (!request) {
-        const char* enabled = std::getenv("GAIA_DEVELOPER_MODE");
-        const char* python = std::getenv("GAIA_ENGINEERING_PYTHON");
-        if (!enabled || std::string(enabled) != "1" || !python || !std::filesystem::u8path(python).is_absolute()) return;
-        // One private service per chat. Only the fixed module name reaches the command line.
-        auto host = std::make_shared<StdioTransport>(python,
-            std::vector<std::string>{"-I", "-B", "-m", "gaia.engineering.native"},
-            std::map<std::string, std::string>{{"GAIA_NO_DOTENV", "1"}}, 60);
-        auto mutex = std::make_shared<std::mutex>();
-        request = [host, mutex](const std::string& method, const json& params) {
-            std::lock_guard<std::mutex> lock(*mutex);
-            if (!host->isConnected() && !host->connect()) throw std::runtime_error("Cannot start GAIA engineering service");
-            const auto reply = host->sendRequest(method, params);
-            if (reply.contains("error")) throw std::runtime_error(reply.at("error").at("message").get<std::string>());
-            return reply.at("result");
-        };
+        const auto python = getEnvVar("GAIA_ENGINEERING_PYTHON");
+        if (getEnvVar("GAIA_DEVELOPER_MODE") != "1" || !std::filesystem::u8path(python).is_absolute()) return {};
+        auto host = std::make_shared<PythonService>(python, "gaia.engineering.native");
+        request = [host](const std::string& method, const json& params) { return host->request(method, params); };
+        clear = [host] { host->clear(); };
     }
     auto add = [&](const std::string& name, const std::string& help, std::vector<ToolParameter> params, bool ask = true) {
         ToolInfo tool;
@@ -103,5 +92,6 @@ void registerEngineeringTools(ToolRegistry& registry, std::function<std::string(
          {"coder", text, false, "Use the saved choice unless the user explicitly asks for gaia or claude-code."}});
     add("gaia_fix_status", "Check fixes started by this chat.",
         {{"fix_id", text, false, "Omit to list this chat's fixes."}}, false);
+    return clear;
 }
 }  // namespace gaia
