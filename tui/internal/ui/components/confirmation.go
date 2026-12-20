@@ -1091,7 +1091,11 @@ func (m ConfirmationModel) styledKeyHint() string {
 	}
 	choices := []confirmChoice{{ConfirmationApproved, "y", approve}}
 	if m.allowAlways() {
-		choices = append(choices, confirmChoice{ConfirmationAlways, "a", "always: " + m.alwaysScope + " (this session)"})
+		label := "always: " + m.alwaysScope + " (this session)"
+		if m.action == "pc_app" && m.alwaysScope == "desktop app control in this chat" {
+			label = "always: desktop control in this chat session"
+		}
+		choices = append(choices, confirmChoice{ConfirmationAlways, "a", label})
 	}
 	choices = append(choices, confirmChoice{ConfirmationDenied, "n/esc", "deny"})
 	return m.renderChoices(choices)

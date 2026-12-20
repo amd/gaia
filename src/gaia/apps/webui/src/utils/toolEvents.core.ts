@@ -153,7 +153,11 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
                 if (index >= 0) updates.windowRegion = index;
             }
         }
-        if (observation.calendar) updates.desktopObservation = 'prices';
+        if (observation.confirmed === true && observation.action === 'expand' && observation.now === 'expanded')
+            updates.desktopObservation = 'expanded';
+        else if (observation.confirmed === true && observation.action === 'collapse' && observation.now === 'collapsed')
+            updates.desktopObservation = 'collapsed';
+        else if (observation.calendar) updates.desktopObservation = 'prices';
         else if (observation.calendar_status === 'loading' || (observation.status === 'loading'
             && observation.app === 'app:managedchrome')) updates.desktopObservation = 'pending';
         else if (observation.flight_search) updates.desktopObservation = 'search';

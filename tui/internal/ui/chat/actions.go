@@ -162,7 +162,11 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived += " in " + app
 		}
 	case "click", "press", "select", "focus", "expand", "collapse", "toggle":
-		info.Derived = strings.ToUpper(op[:1]) + op[1:] + " control"
+		targetKind := " control"
+		if op == "expand" || op == "collapse" {
+			targetKind = " section"
+		}
+		info.Derived = strings.ToUpper(op[:1]) + op[1:] + targetKind
 		if app != "" {
 			info.Derived += " in " + app
 		}

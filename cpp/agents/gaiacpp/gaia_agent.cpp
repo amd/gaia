@@ -662,9 +662,9 @@ bool inspectDesktopOnly(const std::string& request) {
     // A shared negation can cover two verbs ("don't click anything or change ...").
     // Stop at the conjunction so a later positive instruction remains actionable.
     static const std::regex negative(
-        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open)\b)?|\bthe open\b)");
+        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\bthe open\b)");
     static const std::regex action(
-        R"(\b(open|launch|start|switch|click|press|select|toggle|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
+        R"(\b(open|launch|start|switch|click|press|select|toggle|expand|collapse|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
     return !std::regex_search(std::regex_replace(text, negative, " "), action);
 }
 
@@ -2926,7 +2926,13 @@ bool desktopLookupRequest(const std::string& request) {
     static const std::regex appContext(
         R"(\b(?:in|on) +(?:the +)?(?:clock|calculator|notepad|slack|claude(?: +code)?|outlook|[a-z0-9-]+ +(?:app|window))\b)");
     const bool inspect = inspectDesktopOnly(text);
-    return (image || (inspect && std::regex_search(text, appContext)) ||
+    // A section in a desktop sidebar is a control. "Expand the section"
+    // on its own could just as easily be an editing request.
+    static const std::regex disclosure(R"(^(?:please +)?(?:expand|collapse)\b)");
+    static const std::regex navigation(R"(\b(?:side ?bar|navigation pane|tree view)\b)");
+    const bool section = std::regex_search(text, disclosure) &&
+                         std::regex_search(text, navigation);
+    return (image || section || (inspect && std::regex_search(text, appContext)) ||
             ((std::regex_search(text, starts) || inspect) &&
              std::regex_search(text, target))) &&
            !std::regex_search(std::regex_replace(text, claudeCode, "claude"), mixed);

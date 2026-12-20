@@ -80,6 +80,7 @@ var (
 
 // workEntry is one bullet.
 type workEntry struct {
+	sectionSummary string
 	supersededWait bool
 	kind           string // "say", "act", "stage", "fold"
 	text           string
@@ -195,6 +196,44 @@ func foldPendingGrid(out []workEntry, it ActivityItem) ([]workEntry, bool) {
 	return out[:i+1], true
 }
 
+// Fold only a complete read/change/read sequence. Keep the calls for timing
+// and leave the expanded log, approvals, failures and distinct changes intact.
+func foldSectionChecks(entries []workEntry) []workEntry {
+	if len(entries) < 3 {
+		return entries
+	}
+	window := entries[len(entries)-3:]
+	for _, e := range window {
+		if e.kind != "act" || e.src != headDerived || len(e.items) != 1 {
+			return entries
+		}
+		it := e.items[0]
+		if it.Tool != "pc_app" || !it.Done || failedItem(it) || it.Approval != "" || it.DesktopPaused ||
+			it.DesktopUnconfirmed || len(it.Helpers) != 0 {
+			return entries
+		}
+	}
+	before, change, after := window[0].items[0], window[1].items[0], window[2].items[0]
+	if before.Call.Category != "desktop-read" || after.Call.Category != "desktop-read" ||
+		before.Detail != "" || after.Detail != "" || before.Call.Derived != after.Call.Derived ||
+		!strings.HasPrefix(before.Call.Derived, "Read ") {
+		return entries
+	}
+	app := strings.TrimPrefix(before.Call.Derived, "Read ")
+	var summary string
+	switch {
+	case change.Call.Derived == "Expand section in "+app && change.Detail == "Section expanded":
+		summary = "Expanded a section in " + app
+	case change.Call.Derived == "Collapse section in "+app && change.Detail == "Section collapsed":
+		summary = "Collapsed a section in " + app
+	default:
+		return entries
+	}
+	window[0].sectionSummary = summary
+	window[0].items = []ActivityItem{before, change, after}
+	return entries[:len(entries)-2]
+}
+
 // buildEntries turns the activity log into bullets. While the turn runs, the
 // open action is left out: the status line carries it. Once it is over
 // (finished), every step is a bullet — including one that never got a result,
@@ -261,6 +300,9 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 				}
 			}
 			out = append(out, workEntry{kind: "act", text: head, items: []ActivityItem{it}, src: src})
+			if finished && !expanded && it.Tool == "pc_app" && it.Call.Category == "desktop-read" {
+				out = foldSectionChecks(out)
+			}
 		}
 	}
 	// Keep every click, but show a transient wait only under the latest
@@ -286,7 +328,7 @@ func buildEntries(items []ActivityItem, expanded, finished bool) []workEntry {
 // bullet: the retry after it is a new event, and folding it in would hide that
 // anything went wrong.
 func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
-	if e.kind != "act" || e.src != src {
+	if e.kind != "act" || e.src != src || e.sectionSummary != "" {
 		return false
 	}
 	last := e.items[len(e.items)-1]
@@ -328,6 +370,9 @@ func canJoin(e workEntry, it ActivityItem, head string, src int) bool {
 // entryText is the bullet's headline as shown: a run of derived calls of one
 // kind is counted ("Read 3 files"), and a described one repeated says so.
 func entryText(e workEntry) string {
+	if e.sectionSummary != "" {
+		return e.sectionSummary
+	}
 	n := len(e.items)
 	if n > 1 {
 		text := e.text

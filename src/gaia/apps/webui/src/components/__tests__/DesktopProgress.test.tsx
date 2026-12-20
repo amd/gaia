@@ -609,3 +609,27 @@ it('groups verified clicks in one app only when each is followed by a read', () 
     expect(transcriptSummary([...pair, { ...click, success: false }])).toMatch(/failed/i);
     expect(transcriptSummary([...pair, reads[3]])).not.toBe(summary);
 });
+
+it.each(['expand', 'collapse'])('summarizes a verified %s without revealing section names', operation => {
+    const expand = operation === 'expand';
+    const now = expand ? 'expanded' : 'collapsed';
+    const found = { ...reads[0], detail: 'operation: find, query: Slack' };
+    const check = { ...reads[0], id: 2, detail: 'app: Slack, operation: controls, query: private' };
+    const action = (confirmed: unknown, state = now) => ({
+        ...reads[0], id: 3, detail: JSON.stringify({ operation, app: 'app:slack', control: 'private' }),
+        ...toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true,
+            data: { action: operation, now: state, confirmed } } as StreamEvent),
+    });
+    const headline = expand ? 'Expanded a section in Slack' : 'Collapsed a section in Slack';
+    const rows = [found, check, action(true), { ...check, id: 4 }];
+    expect(stepsSummary(rows)).toBe(headline);
+    expect(transcriptSummary(JSON.parse(JSON.stringify(rows)))).toBe(headline);
+    expect(desktopProgress([{ ...action(false), active: true }], false)?.label)
+        .toBe(expand ? 'Expanding section' : 'Collapsing section');
+    expect(stepsSummary([check, action('true')])).not.toContain(headline);
+    expect(stepsSummary([check, action(true, 'selected')])).not.toContain(headline);
+    expect(stepsSummary([...rows, { ...check, success: false }])).not.toBe(headline);
+    expect(stepsSummary([...rows, action(true)])).not.toBe(headline);
+    expect(stepsSummary([...rows, { ...check, detail: 'app: Clock, operation: controls' }])).not.toBe(headline);
+    expect(stepsSummary(rows)).not.toContain('private');
+});

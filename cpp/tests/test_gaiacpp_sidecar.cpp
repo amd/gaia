@@ -6965,6 +6965,37 @@ TEST_F(GaiacppSidecar, DesktopLookupScopesSpokenStatusChecksToReadOnlyApps) {
     }
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupKeepsSidebarChangesSeparateFromEditingAndInspection) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    const json chat = {{"session_id", "sidebar-controls"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    int id = 0;
+    for (const auto& prompt : {
+             "Collapse the Channels section of the Slack sidebar if it's expanded. Check that it's collapsed.",
+             "Please expand Projects in the Claude sidebar.",
+             "Expand the section on project planning.",
+             "Collapse the sidebar in the browser and save the page.",
+             "Is Channels expanded in Slack? Just look. Don't expand or collapse anything."}) {
+        SCOPED_TRACE(prompt);
+        mock().pushResponse(answerReply("Unable to verify."));
+        Turn turn(port_, queryBody("sidebar-" + std::to_string(++id), prompt, chat));
+        ASSERT_TRUE(turn.waitDone()) << turn.describe();
+        const auto request = modelRequests().back();
+        const auto& tools = request.at("tools");
+        const auto system = request.at("messages").front().at("content").get<std::string>();
+        if (id <= 2) {
+            EXPECT_NE(system.find("For sidebar sections"), std::string::npos);
+            EXPECT_EQ(tools.dump().find("file_write"), std::string::npos);
+            EXPECT_NE(tools.dump().find("collapse"), std::string::npos);
+        } else if (id == 5) {
+            ASSERT_EQ(tools.size(), 1u);
+            EXPECT_EQ(tools.front().at("function").at("parameters").at("properties").at("operation").at("enum"),
+                      json::array({"controls", "find"}));
+        } else {
+            EXPECT_NE(tools.dump().find("file_write"), std::string::npos);
+        }
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupLoadsOnlyTheBundledGuideAndResetsOnMixedWork) {
     mock().pushResponse(answerReply("Found."));
     mock().pushResponse(answerReply("Done."));

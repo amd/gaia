@@ -333,6 +333,25 @@ func toolResultDetail(e event.CanonicalToolResultEvent) string {
 	}
 	if e.Tool == "pc_app" && toolResultSucceeded(e.Data) {
 		data := decodeObject(e.Data)
+		if data["unconfirmed_change"] != true && data["confirmed"] == true {
+			if data["action"] == "expand" && data["now"] == "expanded" {
+				return "Section expanded"
+			}
+			if data["action"] == "collapse" && data["now"] == "collapsed" {
+				return "Section collapsed"
+			}
+		}
+		// Only a single match has a meaningful region. Never echo OCR text.
+		if results, ok := data["results"].([]interface{}); ok && len(results) == 1 && data["more"] != true {
+			row, _ := results[0].(map[string]interface{})
+			props, _ := row["properties"].(map[string]interface{})
+			if region, ok := props["window_region"].(string); ok && props["source"] == "window image" {
+				switch region {
+				case "top left", "top center", "top right", "middle left", "center", "middle right", "bottom left", "bottom center", "bottom right":
+					return "Window match · " + region
+				}
+			}
+		}
 		if data["confirmed"] == true && data["applied"] == false && data["selected"] != nil {
 			return "Previewed dates without applying them"
 		}

@@ -21,7 +21,7 @@ export function isBackgroundStep(step: AgentStep): boolean {
 export const say = (t: Translate, m: MessageRef) => t(m.ref, m.params);
 
 /** Which connector an MCP call went to, as the server names it. */
-type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail' | 'reusedWindow'>;
+type McpIdentity = Pick<AgentStep, 'mcpServerLabel' | 'mcpTool' | 'detail' | 'reusedWindow' | 'desktopObservation'>;
 
 function desktopArgs(detail = ''): Record<string, unknown> {
     if (!detail.trimStart().startsWith('{'))
@@ -46,7 +46,7 @@ function visualLookup(args: Record<string, unknown>): boolean {
 function operationKey(args: Record<string, unknown>): string {
     const op = args.operation;
     if (op === 'launch') return '_open';
-    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'dismiss', 'calculate'].includes(op)
+    return typeof op === 'string' && ['find', 'open', 'refresh', 'controls', 'press', 'select', 'click', 'dismiss', 'calculate', 'expand', 'collapse'].includes(op)
         ? '_' + op : '';
 }
 
@@ -376,6 +376,17 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
             if (app) return {
                 label: ref('activity.desktopLookedFor', { app }),
                 activeLabel: ref('activity.desktopLookingFor', { app }),
+            };
+        }
+        if (op === '_expand' || op === '_collapse') {
+            const app = knownApp(args.app);
+            const expand = op === '_expand';
+            const confirmed = mcp?.desktopObservation === (expand ? 'expanded' : 'collapsed');
+            return {
+                label: confirmed && app
+                    ? ref(expand ? 'activity.desktopExpandedIn' : 'activity.desktopCollapsedIn', { app })
+                    : ref(expand ? 'activity.desktopExpandSent' : 'activity.desktopCollapseSent'),
+                activeLabel: ref(expand ? 'activity.desktopExpanding' : 'activity.desktopCollapsing'),
             };
         }
         if (op === '_open' && mcp?.reusedWindow) {
@@ -954,6 +965,17 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
             return t('activity.flightCompared');
         if (last) return t(last);
         const reads = rows.filter(r => r.type === 'tool');
+        // Fold discovery and checks around one confirmed change in the same app.
+        const section = reads.find(row => row.desktopObservation === 'expanded' || row.desktopObservation === 'collapsed');
+        if (section && (section.count ?? 1) === 1) {
+            const app = desktopAppName(section.detail ?? '');
+            if (app && reads.every(row => {
+                const args = desktopArgs(row.detail);
+                if (row === section) return args.operation === (section.desktopObservation === 'expanded' ? 'expand' : 'collapse');
+                return args.operation === 'find' ? knownApp(args.query) === app
+                    : args.operation === 'controls' && knownApp(args.app) === app;
+            })) return toolRowText(section, t);
+        }
         const lastRead = reads[reads.length - 1];
         if (lastRead?.windowRegion != null) {
             const app = knownApp(desktopArgs(lastRead.detail).app);

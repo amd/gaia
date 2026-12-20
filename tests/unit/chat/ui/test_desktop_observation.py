@@ -15,6 +15,11 @@ from gaia.ui.models import AgentStepResponse
         ({"app": "app:managedchrome", "status": "loading"}, "pending"),
         ({"flight_search": {"from": "private"}}, "search"),
         ({"app": "app:other", "status": "loading"}, None),
+        ({"action": "expand", "confirmed": True, "now": "expanded"}, "expanded"),
+        ({"action": "collapse", "confirmed": True, "now": "collapsed"}, "collapsed"),
+        ({"action": "collapse", "confirmed": True, "now": "expanded"}, None),
+        ({"action": "expand", "confirmed": False, "now": "expanded"}, None),
+        ({"action": "expand", "confirmed": 1, "now": "expanded"}, None),
         ("private", None),
     ],
 )

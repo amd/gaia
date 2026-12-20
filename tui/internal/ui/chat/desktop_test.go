@@ -34,6 +34,25 @@ func TestDesktopWindowActionsKeepPrivateTextOutOfProgress(t *testing.T) {
 	}
 }
 
+func TestDesktopSectionAndWindowReceipts(t *testing.T) {
+	for raw, want := range map[string]string{
+		`{"action":"expand","now":"expanded","confirmed":true}`:                                                 "Section expanded",
+		`{"action":"collapse","now":"collapsed","confirmed":true}`:                                              "Section collapsed",
+		`{"action":"collapse","now":"expanded","confirmed":true}`:                                               "",
+		`{"action":"expand","now":"expanded","confirmed":false}`:                                                "",
+		`{"results":[{"name":"private","properties":{"source":"window image","window_region":"middle left"}}]}`: "Window match · middle left",
+		`{"results":[{"properties":{"source":"window image","window_region":"private"}}]}`:                      "",
+		`{"results":[{"properties":{"source":"window image","window_region":"center"}}],"more":true}`:           "",
+	} {
+		if got := toolResultDetail(event.CanonicalToolResultEvent{Tool: "pc_app", Data: json.RawMessage(raw)}); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	if got := desktopCall(json.RawMessage(`{"operation":"collapse","app":"app:slack","control":"private"}`)).Derived; got != "Collapse section in Slack" {
+		t.Errorf("unexpected section narration %q", got)
+	}
+}
+
 func TestDesktopFlightProgress(t *testing.T) {
 	for raw, want := range map[string]string{
 		`{"operation":"controls","app":"app:managedchrome","query":"Scroll right"}`:                                        "Check the date grid",
@@ -106,6 +125,23 @@ func TestDesktopWorkLog(t *testing.T) {
 			t.Fatalf("inconsistent narration: %q vs %q", content, call.Derived)
 		}
 		return ActivityItem{Kind: "tool", Tool: "pc_app", Content: content, Call: call, Done: true}
+	}
+	section := []ActivityItem{item("controls", "Slack"), item("collapse", "app:slack"), item("controls", "Slack")}
+	section[1].Detail = "Section collapsed"
+	if entries := buildEntries(section, false, true); len(entries) != 1 || len(entries[0].items) != 3 || entryText(entries[0]) != "Collapsed a section in Slack" {
+		t.Fatalf("missing verified section summary: %+v", entries)
+	}
+	if len(buildEntries(section, true, true)) != 3 {
+		t.Fatal("expanded log lost checks")
+	}
+	for _, different := range []ActivityItem{item("controls", "Clock"), item("collapse", "Slack")} {
+		if len(buildEntries(append(section[:2:2], different), false, true)) != 3 {
+			t.Fatal("folded distinct activity")
+		}
+	}
+	section[1].DesktopUnconfirmed = true
+	if len(buildEntries(section, false, true)) != 3 {
+		t.Fatal("unconfirmed change was folded")
 	}
 	settings := []ActivityItem{item("controls", "Settings"), item("controls", "app:settings"), item("toggle", "Settings"), item("controls", "Settings")}
 	if entries := buildEntries(settings, false, true); len(entries) != 3 || len(entries[0].items) != 2 || entries[0].text != "Read Settings" || entries[1].text != "Toggle control in Settings" {
