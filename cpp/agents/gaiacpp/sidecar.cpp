@@ -432,7 +432,7 @@ std::string toolCategory(const ToolInfo& t) {
         {"browser_type", "browser"}, {"browser_upload", "browser"}, {"browser_scroll", "browser"}, {"browser_batch", "browser"},
         {"browser_find", "browser"}, {"browser_back", "browser"}, {"browser_tabs", "browser"},
         {"browser_browse", "browser"}, {"browser_wait_for_login", "browser"},
-        {"add_watch_directory", "rag"}, {"index_document", "rag"}, {"query_documents", "rag"},
+        {"summarize_document", "rag"}, {"add_watch_directory", "rag"}, {"index_document", "rag"}, {"query_documents", "rag"},
         {"list_indexed_documents", "rag"}, {"index_codebase", "code_index"}, {"search_code", "code_index"},
         {"get_index_status", "code_index"}, {"clear_code_index", "code_index"},
         {"analyze_image", "vlm"}, {"generate_image", "sd"}, {"list_sd_models", "sd"},
@@ -484,11 +484,15 @@ void dropRemovedPassages(std::vector<Message>& history, const std::map<std::stri
     static const std::regex fileField(R"re("file":"((?:[^"\\]|\\.)*)")re");
     // A tool call the model wrote as text comes back as a user message with this prefix (Message::toJson).
     static const std::string textResult = "[Result from query_documents]: ";
+    static const std::string summaryResult = "[Result from summarize_document]: ";
     for (auto& m : history) {
         std::string prefix;
         if (m.role == MessageRole::USER && m.content.rfind(textResult, 0) == 0) {
             prefix = textResult;
-        } else if (m.role != MessageRole::TOOL || m.name.value_or("") != "query_documents") {
+        } else if (m.role == MessageRole::USER && m.content.rfind(summaryResult, 0) == 0) {
+            prefix = summaryResult;
+        } else if (m.role != MessageRole::TOOL ||
+                   (m.name.value_or("") != "query_documents" && m.name.value_or("") != "summarize_document")) {
             continue;
         }
         const std::string content = m.content.substr(prefix.size());
@@ -1400,7 +1404,7 @@ private:
         }
         const bool exportText = tool == "file_write" && args.contains("from_document");
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || standalone || isDesktopTool(tool) || exportText || tool == "download_file" || tool == "add_watch_directory"
+                                    : pathAccess || standalone || isDesktopTool(tool) || exportText || tool == "download_file" || tool == "add_watch_directory" || tool == "summarize_document"
                                         ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
@@ -2447,7 +2451,7 @@ private:
                                             {"forget", "forget_everything", "recall", "remember", "update_memory"});
                         if (opts_.noDocuments) {
                             withheld.insert(withheld.end(), {"index_codebase", "index_document", "list_indexed_documents",
-                                                             "query_documents", "search_code"});
+                                                             "query_documents", "summarize_document", "search_code"});
                         }
                         if (opts_.noVision) withheld.push_back("analyze_image");
                         withheld.insert(withheld.end(), s->roleWithheld.begin(), s->roleWithheld.end());

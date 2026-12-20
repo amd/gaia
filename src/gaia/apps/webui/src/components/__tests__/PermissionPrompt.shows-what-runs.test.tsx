@@ -50,6 +50,19 @@ afterEach(() => {
 });
 
 describe('a permission card shows what will run', () => {
+    it('identifies the entire document sent to the chat model', () => {
+        const card = show({
+            tool: 'summarize_document',
+            toolArgs: {
+                file_path: '/reports/budget.pdf',
+                _risk_note: 'Send the full indexed text to the configured chat model? This can use multiple model requests.',
+            },
+        });
+        expect(card).toHaveTextContent('/reports/budget.pdf');
+        expect(card).toHaveTextContent('full indexed text');
+        expect(card).toHaveTextContent('multiple model requests');
+    });
+
     it('shows the folder and explains what will happen on future turns', () => {
         const card = show({
             tool: 'add_watch_directory',

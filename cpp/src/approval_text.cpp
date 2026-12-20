@@ -170,6 +170,9 @@ std::string promptSummary(const std::string& tool, const json& args) {
         return "Sign in to GitHub CLI on this PC with repository and organization read access? "
                "The repo scope also allows writing to repositories.\n" + visible(argOf(args, "command"), Shown::Command);
     if (isShellTool(tool)) return visible(argOf(args, "command"), Shown::Command);
+    if (tool == "summarize_document")
+        return "Send the full indexed text of " + one("file_path") +
+               " to the configured chat model for a summary? This can use multiple model requests.";
     if (tool == "add_watch_directory")
         return "Index " + one("directory") + " and its subfolders now and before each turn in this chat? "
                "New and changed documents can be sent to the configured models.";
@@ -390,6 +393,7 @@ std::string toolNarration(const std::string& tool, const json& args) {
     if (tool == "skill_status") return "Checking which skills are active";
     if (tool == "unload_skill") return "Closing the " + argOf(args, "name") + " skill";
     if (tool == "load_skill") return "Loading the " + argOf(args, "name") + " skill";
+    if (tool == "summarize_document") return "Summarizing " + argOf(args, "file_path");
     if (tool == "query_documents") return "Searching the documents";
     if (tool == "add_watch_directory") return "Watching " + argOf(args, "directory");
     if (tool == "index_document") return "Indexing " + argOf(args, "path");

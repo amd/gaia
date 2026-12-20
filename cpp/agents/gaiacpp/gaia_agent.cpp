@@ -36,6 +36,7 @@
 #include <gaia/workspace.h>
 
 #include "app_help.h"
+#include "document_summary.h"
 #include "auto_approve.h"
 #include "bash_tools.h"
 #include "cli_setup.h"
@@ -968,6 +969,83 @@ void GaiaAgent::registerTools() {
                                                       [ws](const std::string& p) { return ws->checkPath(p); })
                                                 : std::function<std::string(const std::string&)>());
     }
+    if (docs_ && !options_.unattended && !options_.documentsOff) {
+        const auto check = [this](const std::string& file) {
+            const auto* read = tools().findTool("query_documents");
+            if (!read || !featureAvailable("query_documents") || read->policy != ToolPolicy::ALLOW ||
+                (unattendedCheck_ && unattendedCheck_()))
+                throw std::invalid_argument("Summaries require interactive document access.");
+            if (isCancelled()) throw std::invalid_argument("Document summary stopped.");
+            return docs_->exportRevision(file);
+        };
+        ToolInfo summary;
+        summary.name = "summarize_document";
+        summary.description = "Summarize an entire indexed document with approval, processing all sections. "
+                              "For specific questions use query_documents.";
+        summary.policy = ToolPolicy::CONFIRM;
+        summary.usesWorkingFolder = false;
+        summary.allowAlways = false;
+        summary.parameters = {
+            {"file_path", ToolParamType::STRING, true, "Exact indexed path or unique filename."},
+            {"summary_type", ToolParamType::STRING, false, "brief, detailed (default), or bullets."},
+            {"max_words_per_section", ToolParamType::INTEGER, false, "Word limit per section (default 20000)."},
+        };
+        summary.validateArgs = [this, check, schema = summary.parameters](const std::string&, const json& args) {
+            const auto error = ToolRegistry::validateArgsAgainstSchema(schema, args);
+            if (!error.empty()) throw std::invalid_argument(error);
+            const auto type = args.value("summary_type", "detailed");
+            document_summary::style(type);
+            const auto limit = args.value("max_words_per_section", int64_t{20000});
+            if (limit < 1 || limit > 20000) throw std::invalid_argument("Choose a word limit from 1 to 20000.");
+            auto file = args.at("file_path").get<std::string>();
+            const auto files = docs_->files();
+            if (!files.count(file)) {
+                std::string match;
+                for (const auto& entry : files) {
+                    if (fs::u8path(entry.first).filename().u8string() != file) continue;
+                    if (!match.empty()) throw std::invalid_argument("Ambiguous filename. Use an exact indexed path.");
+                    match = entry.first;
+                }
+                if (match.empty()) throw std::invalid_argument("Use a file from list_indexed_documents.");
+                file = match;
+            }
+            return json{{"file_path", file}, {"indexed_revision", check(file)}, {"summary_type", type},
+                        {"max_words_per_section", limit}};
+        };
+        summary.callback = [this, check](const json& args) -> json {
+            const auto file = args.at("file_path").get<std::string>();
+            const auto revision = args.at("indexed_revision").get<uint64_t>();
+            const auto type = args.at("summary_type").get<std::string>();
+            try {
+                const auto current = [&] {
+                    if (check(file) != revision) throw std::runtime_error("Document changed. Request a new summary.");
+                };
+                current();
+                const auto text = docs_->exportText(file, revision);
+                const int context = config().contextSize;
+                const size_t bytes = context > 0 ? std::min(context / 2, 48000) : 8192;
+                auto sections = document_summary::split(text, args.at("max_words_per_section").get<size_t>(), bytes);
+                size_t calls = 0;
+                const auto result = document_summary::summarize(sections, type, bytes,
+                    [&](const std::string& instruction, const std::string& source) {
+                        current();
+                        ++calls;
+                        console().printToolProgress("summarize_document", "Summarizing document, step " + std::to_string(calls));
+                        Message ask;
+                        ask.role = MessageRole::USER;
+                        ask.content = source;
+                        return stripReasoning(askModelPlain({ask}, instruction));
+                    });
+                current();
+                return {{"status", "success"}, {"file", file}, {"document", fs::u8path(file).filename().u8string()},
+                        {"summary", result}, {"summary_type", type}, {"sections_processed", sections.parts.size()},
+                        {"total_words", sections.words}, {"model_calls", calls}};
+            } catch (const std::exception& e) {
+                return {{"status", "error"}, {"error", e.what()}};
+            }
+        };
+        toolRegistry().registerTool(std::move(summary));
+    }
     if (docs_ && options_.desktop && !options_.unattended && !options_.documentsOff) {
         ToolInfo watch;
         watch.name = "add_watch_directory";
@@ -1090,7 +1168,7 @@ void GaiaAgent::registerTools() {
     registerLoopControlTools();
     if (options_.stepList) registerPlanTool();
     if (options_.documentsOff) {
-        for (const char* name : {"index_document", "query_documents", "list_indexed_documents", "index_codebase",
+        for (const char* name : {"index_document", "query_documents", "summarize_document", "list_indexed_documents", "index_codebase",
                                  "search_code"}) {
             toolRegistry().setOffNotice(name, documentsOffNotice());
         }
@@ -1618,7 +1696,7 @@ void GaiaAgent::registerTools() {
             "search_tools", "call_tool", "list_skills", "skill_status", "load_skill", "unload_skill",
             "set_loop_state", "update_plan", "delegate_task", "app_help",
             "get_current_time", "web_search", "web_fetch", "download_file",
-            "index_document", "query_documents", "list_indexed_documents",
+            "index_document", "query_documents", "summarize_document", "list_indexed_documents",
             "index_codebase", "search_code", "get_index_status", "clear_code_index", "analyze_image",
             "env_inspect", "get_shell_state", "reset_shell_session", "wait_for_condition",
             "git_status", "git_diff", "git_log", "git_show",
@@ -1629,7 +1707,7 @@ void GaiaAgent::registerTools() {
         // A switch that was turned off comes out of the critical set with its
         // notice: listed-but-refused would name tools the run may not use.
         static const std::set<std::string> kDocumentsOff = {
-            "index_document", "query_documents", "list_indexed_documents",
+            "index_document", "query_documents", "summarize_document", "list_indexed_documents",
             "index_codebase", "search_code", "get_index_status", "clear_code_index",
         };
         // Only the built-in tools registered above are held back. Tools added
@@ -1765,6 +1843,7 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
+        if (tool.name == "summarize_document") return approvalSummary(tool.name, args);
         if (tool.name == "add_watch_directory")
             return "New and changed files in this folder and its subfolders will be indexed before each turn. "
                    "Their contents can reach the configured models.";
@@ -4150,7 +4229,7 @@ std::string strArg(const json& args, const char* key) {
 
 // Tools that open a file's contents, as opposed to listing names.
 bool readsContents(const std::string& tool) {
-    static const std::set<std::string> readers = {"analyze_data_file", "file_read", "bash_execute", "query_documents",
+    static const std::set<std::string> readers = {"analyze_data_file", "file_read", "bash_execute", "query_documents", "summarize_document",
                                                   "index_document", "analyze_image", "read_tool_output"};
     return readers.count(tool) > 0;
 }
@@ -4436,7 +4515,7 @@ std::optional<std::string> GaiaAgent::unlookedAbsentNote(const std::string& requ
                                                          const std::vector<CallSeen>& calls) {
     if (asksForNoAction(request)) return std::nullopt;
     static const std::set<std::string> lookupTools = {
-        "analyze_data_file", "file_search", "list_files", "file_read", "bash_execute", "list_skills", "query_documents",
+        "analyze_data_file", "file_search", "list_files", "file_read", "bash_execute", "list_skills", "query_documents", "summarize_document",
         "index_document", "read_mcp_resource", "list_mcp_resources", "web_fetch", "web_search", "recall",
     };
     if (std::any_of(calls.begin(), calls.end(),

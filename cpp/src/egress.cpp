@@ -644,6 +644,7 @@ std::string privateSource(const std::string& toolName) {
         {"analyze_transcript", "your transcript"},
         {"refine_transcript", "your transcript"},
         {"query_documents", "your documents"},
+        {"summarize_document", "your documents"},
         {"dictate_document", "your documents"},
         {"query_specific_file", "your documents"},
         {"search_indexed_chunks", "your documents"},

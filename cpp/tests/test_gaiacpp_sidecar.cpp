@@ -5938,6 +5938,40 @@ TEST_F(GaiacppSidecar, ACommandRedirectedToFileReadIsASkippedStepNotAFailure) {
     EXPECT_EQ(data.value("declined_by", ""), "agent") << data.dump();
 }
 
+TEST_F(GaiacppSidecar, DocumentSummaryNeedsPersonalApprovalAndDropsDetachedEvidence) {
+    const auto file = root_ / "outside" / "plan.txt";
+    std::ofstream(file) << "The acquisition target is Alpha.";
+    mock().pushResponse(toolReply("summarize_document", {{"file_path", "plan.txt"}}));
+    mock().pushResponse(answerReply("Confidential-summary-8523"));
+    mock().pushResponse(answerReply("I summarized the document."));
+    mock().pushResponse(answerReply("Please attach it again."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    Turn first(port_, queryBody("sum1", "Summarize the whole plan.",
+                                {{"session_id", "chat-summary"}, {"turns", json::array()},
+                                 {"allowed_paths", json::array({work_.string(), file.string()})},
+                                 {"documents", json::array({file.string()})}}));
+    const auto card = first.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << first.describe();
+    EXPECT_TRUE(card->value("needs_person", false));
+    EXPECT_FALSE(card->contains("always_scope"));
+    EXPECT_NE(card->value("summary", "").find("plan.txt"), std::string::npos);
+    EXPECT_EQ(card->dump().find("Alpha"), std::string::npos);
+    const auto allow = decide("sum1", "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(allow && allow->status == 200);
+    ASSERT_TRUE(first.waitDone()) << first.describe();
+    const auto history = first.events().back().at("model_messages");
+    ASSERT_NE(history.dump().find("Confidential-summary-8523"), std::string::npos);
+    const auto before = mock().receivedBodies().size();
+    Turn second(port_, queryBody("sum2", "What was the target?",
+                                 {{"session_id", "chat-summary"}, {"turns", json::array({history})},
+                                  {"allowed_paths", json::array({work_.string()})}, {"documents", json::array()}}));
+    ASSERT_TRUE(second.waitDone()) << second.describe();
+    const auto bodies = mock().receivedBodies();
+    ASSERT_GT(bodies.size(), before);
+    EXPECT_EQ(bodies[before].find("Confidential-summary-8523"), std::string::npos);
+    EXPECT_NE(bodies[before].find("No longer attached"), std::string::npos);
+}
+
 TEST_F(GaiacppSidecar, DetachingADocumentDropsItsPassagesFromEarlierTurns) {
     const fs::path plan = root_ / "outside" / "plan.txt";
     const fs::path policy = root_ / "outside" / "policy.txt";

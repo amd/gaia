@@ -2835,7 +2835,13 @@ std::string Agent::askModelPlain(const std::vector<Message>& messages, const std
     // Streaming them would expose private document text as the user's chat answer.
     auto cfg = config();
     cfg.streaming = false;
-    return callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false).content;
+    // A fresh text request has no historical tool calls to validate. Leave
+    // space for the source material instead of resending the tool catalog.
+    if (messages.size() == 1 && messages.front().role == MessageRole::USER)
+        cfg.nativeToolCalls = NativeToolCalls::Never;
+    auto result = callLlm(messages, systemPrompt, cfg, /*allowTools=*/false, /*thinkingOverride=*/false);
+    if (result.finishReason == "length") throw std::runtime_error("The model response was cut short.");
+    return std::move(result.content);
 }
 
 json Agent::executeTool(const std::string& toolName, const json& rawToolArgs, const std::string& callId) {

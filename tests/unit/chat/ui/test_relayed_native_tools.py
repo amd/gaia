@@ -605,6 +605,7 @@ class TestEveryGaiacppToolHasWords:
     def test_every_gated_tool_is_marked_as_a_change_or_a_read(self, listed):
         """A gated call writes or runs something, except those that only read."""
         reads = {
+            "summarize_document",
             "list_tables",
             "query_data",
             "list_connected_mailboxes",

@@ -21,6 +21,7 @@
 #include "../agents/gaiacpp/auto_approve.h"
 #include "../agents/gaiacpp/cli_setup.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "../agents/gaiacpp/document_summary.h"
 #include "../agents/gaiacpp/turn_snapshots.h"
 #include "../agents/gaiacpp/bash_tools.h"
 #include <gaia/file_tools.h>
@@ -459,6 +460,98 @@ TEST(GaiaAgentTest, UndoKeepsTheFirstCopyAndDropsFailedEdits) {
     EXPECT_EQ(manifest.at("untracked").at(0).at("kind"), "bash_execute");
     gaia::TurnSnapshots reused(w.path.u8string(), "chat", turn);
     EXPECT_THROW(reused.capture(path.u8string(), "other", "file_edit"), std::runtime_error);
+}
+
+TEST(DocumentSummaryTest, PreservesUtf8AndEverySectionThroughRepeatedReduction) {
+    using namespace document_summary;
+    const std::string word = u8"明細書の合計金額";
+    auto longWord = split(word, 2, 7);
+    std::string joined;
+    for (const auto& part : longWord.parts) {
+        EXPECT_LE(part.size(), 7u);
+        EXPECT_NO_THROW(json(part).dump());
+        joined += part;
+    }
+    EXPECT_EQ(joined, word);
+    EXPECT_EQ(longWord.words, 1u);
+    EXPECT_THROW(split(std::string(101, 'a'), 1, 4), std::invalid_argument);
+    EXPECT_THROW(split("  \n", 1, 4), std::invalid_argument);
+    EXPECT_THROW(style("invented"), std::invalid_argument);
+    const auto sections = split("a b c d", 1, 16);
+    ASSERT_EQ(sections.parts.size(), 4u);
+    const auto result = summarize(sections, "bullets", 16, [](const std::string& prompt, const std::string& input) {
+        if (input.size() == 1) return input + " note";
+        if (input == "a note\n\nb note") return std::string("ab");
+        if (input == "c note\n\nd note") return std::string("cd");
+        EXPECT_NE(prompt.find("bullets"), std::string::npos);
+        return input;
+    });
+    EXPECT_EQ(result, "ab\n\ncd");
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return " "; }), std::runtime_error);
+    EXPECT_THROW(summarize(sections, "brief", 16, [](auto&, auto&) { return std::string(10, 'x'); }), std::runtime_error);
+}
+
+TEST(GaiaAgentTest, SummarizeDocumentBindsApprovalToTheIndexedRevision) {
+    Workdir w;
+    bench::MockLlmServer mock;
+    GaiaAgent agent(cfgFor(mock), optionsFor(w));
+    auto& registry = agent.toolRegistry();
+    const auto file = w.path / "report.txt";
+    std::ofstream(file) << "first passage last passage";
+    agent.documents()->indexFile(file.string());
+    auto request = [&]() {
+        return registry.executeTool("summarize_document",
+            {{"file_path", "report.txt"}, {"max_words_per_section", 2}, {"summary_type", "brief"}});
+    };
+    int cards = 0;
+    registry.setConfirmCallback([&](const std::string&, const json& args) {
+        ++cards;
+        EXPECT_EQ(args.at("file_path"), file.string());
+        EXPECT_EQ(args.dump().find("first passage"), std::string::npos);
+        if (cards == 1) agent.documents()->indexFile(file.string());
+        return ToolConfirmResult::ALLOW_ONCE;
+    });
+    EXPECT_TRUE(request().contains("error"));
+    EXPECT_TRUE(mock.receivedBodies().empty());
+    mock.pushResponse(answer("first evidence"));
+    mock.pushResponse(answer("last evidence"));
+    mock.pushResponse(answer("Combined facts."));
+    auto result = request();
+    ASSERT_EQ(result.value("status", ""), "success") << result.dump();
+    EXPECT_EQ(result.at("sections_processed"), 2);
+    EXPECT_EQ(result.at("summary"), "Combined facts.");
+    EXPECT_EQ(cards, 2);
+    const auto calls = mock.receivedBodies();
+    ASSERT_EQ(calls.size(), 3u);
+    EXPECT_NE(calls.front().find("first passage"), std::string::npos);
+    EXPECT_NE(calls[1].find("last passage"), std::string::npos);
+    EXPECT_NE(calls.back().find("first evidence"), std::string::npos);
+    EXPECT_NE(calls.back().find("last evidence"), std::string::npos);
+    EXPECT_NE(calls.back().find("three complete sentences"), std::string::npos);
+    for (const auto& call : calls) {
+        const auto body = json::parse(call);
+        EXPECT_FALSE(body.contains("tools"));
+        EXPECT_FALSE(body.value("stream", false));
+    }
+    agent.setUnattendedCheck([] { return true; });
+    EXPECT_TRUE(request().contains("error"));
+    agent.setUnattendedCheck([] { return false; });
+    registry.setEnabled("query_documents", false);
+    EXPECT_TRUE(request().contains("error"));
+    registry.setEnabled("query_documents", true);
+    auto clipped = json::parse(answer("Partial and misleading."));
+    clipped["choices"][0]["finish_reason"] = "length";
+    mock.pushResponse(clipped.dump());
+    const auto failed = request();
+    EXPECT_TRUE(failed.contains("error")) << failed.dump();
+    EXPECT_FALSE(failed.contains("summary"));
+    fs::create_directories(w.path / "sub");
+    const auto other = w.path / "sub" / "report.txt";
+    std::ofstream(other) << "wrong source";
+    agent.documents()->indexFile(other.string());
+    EXPECT_NE(request().value("error", "").find("Ambiguous"), std::string::npos);
+    EXPECT_EQ(cards, 3);
+    EXPECT_EQ(mock.receivedBodies().size(), 4u);
 }
 
 TEST(GaiaAgentTest, ChatWatchRequiresLiveConsentAndStopsOnHistoryReset) {

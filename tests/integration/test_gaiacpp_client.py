@@ -103,6 +103,20 @@ _SCRIPT = [
         "echo_results": True,
     },
     {
+        "when": "summarize the entire invoice file",
+        "tool_calls": [
+            {
+                "name": "summarize_document",
+                "arguments": {"file_path": "invoice.txt", "max_words_per_section": 2},
+            }
+        ],
+        "then": "Checked.",
+        "echo_results": True,
+    },
+    {"when": "beginning INV-1", "then": "Opening evidence"},
+    {"when": "ending INV-2", "then": "Closing evidence"},
+    {"when": "Opening evidence", "then": "Joint invoice findings"},
+    {
         "when": "watch the report folder",
         "tool_calls": [
             {"name": "add_watch_directory", "arguments": {"directory": "reports"}}
@@ -954,6 +968,32 @@ def test_native_watch_directory_requires_fresh_approval(pc, decision):
     common["args"].append("--no-documents")
     with Session(**common) as agent:
         assert "add_watch_directory" not in agent.get_tools_info()
+
+
+@pytest.mark.parametrize("decision", ["allow", "deny"])
+def test_native_document_summary_requires_live_consent(pc, decision):
+    work, common = pc
+    (work / "invoice.txt").write_text("beginning INV-1 ending INV-2")
+    common["args"].extend(["--index", "invoice.txt", "--full-access"])
+    asked = []
+
+    def confirm(event):
+        asked.append(event)
+        return decision
+
+    with Session(on_confirmation=confirm, **common) as agent:
+        turn = agent.ask("summarize the entire invoice file", timeout=60)
+        assert len(asked) == 1, turn.answer
+        assert asked[0]["action"] == "summarize_document"
+        assert "invoice.txt" in asked[0]["summary"]
+        assert "configured chat model" in asked[0]["summary"]
+        assert "INV-1" not in str(asked)
+        assert ("Joint invoice findings" in turn.answer) == (
+            decision == "allow"
+        ), turn.answer
+    common["args"] = ["--no-documents"]
+    with Session(**common) as agent:
+        assert "summarize_document" not in agent.get_tools_info()
 
 
 def test_native_watch_refreshes_after_startup(pc):

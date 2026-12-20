@@ -166,6 +166,16 @@ when the passages contain more than 50 characters and match more than 30% of
 query words. Check the evidence directly. Even a high score can describe a
 passage that contradicts the proposed answer.
 
+To summarize a whole indexed document, use `summarize_document` with an exact
+`file_path` from `list_indexed_documents` or a unique filename. Choose `brief`,
+`detailed` (the default) or `bullets` for `summary_type`. Each request needs
+approval, including in full access mode. The configured chat model receives
+the complete indexed text, which can include private information. Long files
+use multiple model requests. The agent processes up to 24 sections, each
+bounded by `max_words_per_section` (default 20,000) and the model window.
+Split a larger file first. If the index changes during processing or a section
+fails, the tool reports an error instead of presenting an incomplete summary.
+
 For an identifier or phrase, set `literal=true` in `query_documents`.
 This searches indexed passages without sending the query to an embedding
 model. For example, `inv-487` matches `INV-४८७` and excludes `INV 487`.

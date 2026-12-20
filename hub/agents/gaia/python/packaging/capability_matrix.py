@@ -606,11 +606,6 @@ MIGRATION_ROUTES = (
         "Use from_document and a separate text or Markdown destination. Requires approval.",
     ),
     (
-        "summarize_document",
-        "query_documents",
-        "Partial. A model can summarize selected passages. No automatic section-by-section synthesis.",
-    ),
-    (
         "search_documentation",
         "web_search web_fetch",
         "Partial. Search published docs or configure a documentation MCP server. No automatic Context7 installation.",
