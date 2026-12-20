@@ -1638,6 +1638,74 @@ def test_visual_navigation_fragment_requires_matching_selection(monkeypatch, cha
     assert result["confirmed"] is (change == "selected")
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "selected",
+        "rebuilt",
+        "covered",
+        "other",
+        "already",
+        "ambiguous",
+        "transient",
+        "unrelated",
+        "disabled",
+        "missing",
+    ],
+)
+def test_icon_click_verifies_the_tab_under_the_image_point(monkeypatch, case):
+    from unittest.mock import Mock
+
+    provider, target, _, locate = _icon_window(monkeypatch)
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    ui, el = Mock(), Mock()
+    provider._com = lambda fn: fn(ui)
+    ui.fingerprint.return_value = [row(c.TABITEM, "menu", "Menu", sel=False)]
+    ui.auto.CompareElements.side_effect = lambda a, b: a is b
+    ui.auto.ElementFromPoint.return_value = (
+        Mock(CurrentControlType=c.BUTTON) if case == "covered" else el
+    )
+
+    def walk(hwnd, *, listing):
+        clicked = provider._win.click.called
+        if clicked and case == "missing":
+            return []
+        live = ident(
+            "Other" if case == "other" else "Menu",
+            c.TABITEM,
+            (c.SELECT,),
+            rect=(0, 0, 100, 80),
+            runtime_id=(2,) if clicked and case == "rebuilt" else (1,),
+            automation_id="menu",
+        )
+        state = {
+            "selected": case == "already"
+            or (
+                clicked
+                and (
+                    case in ("selected", "rebuilt")
+                    or (case == "transient" and ui.walk.call_count == 2)
+                )
+            ),
+            "enabled": case != "disabled",
+            "offscreen": False,
+        }
+        return [(live, state, el)] * (2 if case == "ambiguous" else 1)
+
+    ui.walk.side_effect = walk
+    if case in ("covered", "other", "already", "ambiguous", "disabled"):
+        with pytest.raises(ComputerError, match="Did not click"):
+            provider.act(target.address, "click", {})
+        provider._win.click.assert_not_called()
+    else:
+        result = provider.act(target.address, "click", {})
+        assert result["confirmed"] is (case in ("selected", "rebuilt"))
+        provider._win.click.assert_called_once()
+        assert provider._win.click.call_args.args == (25, 25, 10)
+    locate.assert_called_once()
+    ui.fingerprint.assert_called_once()
+
+
 def test_changed_icon_rejected_without_a_second_model_call(monkeypatch):
     provider, row, frame, locate = _icon_window(monkeypatch)
     frame.paste((255, 255, 255), (30, 30, 35, 35))

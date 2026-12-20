@@ -2975,6 +2975,50 @@ class ControlProvider(Provider):
             + (f" ({detail})" if detail else ""),
         }
 
+    @staticmethod
+    def _visual_tab(ui, hwnd, icon):
+        """Corroborate an image point without redirecting it to a different control."""
+        x, y = icon.centre()
+        tabs = []
+        for item, state, el in ui.walk(hwnd, listing=True):
+            if item.control_type != TABITEM or state.get("offscreen"):
+                continue
+            left, top, right, bottom = item.rect
+            if left <= x < right and top <= y < bottom:
+                tabs.append((item, state, el))
+        if not tabs:
+            return None
+        if len(tabs) != 1:
+            raise ComputerError("Multiple tabs cover the icon. Did not click.")
+        item, state, el = tabs[0]
+        label = item.name.strip().casefold()
+        if not label or not re.search(
+            r"(?<!\w)" + re.escape(label) + r"(?!\w)", icon.name.casefold()
+        ):
+            raise ComputerError("The icon points to a different tab. Did not click.")
+        # Chrome and other tab strips may also expose a close button.
+        hit = ui.auto.ElementFromPoint(ui.U.tagPOINT(x, y))
+        for _ in range(8):
+            if not hit:
+                break
+            if ui.auto.CompareElements(hit, el):
+                if SELECT not in item.patterns:
+                    return None
+                if (
+                    "click" not in item.actions
+                    or not item.runtime_id
+                    or state.get("enabled") is not True
+                    or state.get("selected") is not False
+                ):
+                    raise ComputerError(
+                        "The tab is unavailable or already selected. Did not click."
+                    )
+                return item
+            if hit.CurrentControlType in INTERACTIVE_TYPES:
+                break
+            hit = ui.auto.ControlViewWalker.GetParentElement(hit)
+        raise ComputerError("Something covers the tab icon. Did not click.")
+
     def _visual_click(self, hwnd, gen, n, ident, expected, guard):
         """Re-read after the glide, then deliver at most one foreground click."""
         from gaia.computer.providers.windows import visual
@@ -2987,13 +3031,28 @@ class ControlProvider(Provider):
 
         before = icon_state() if ident.icon_pixels else None
 
+        has_tabs = before and any(row[0] == TABITEM for row in before.values())
+        aimed = None
+        sampled = False
+
         def aim():
-            _, fresh, _ = self._com(
-                lambda ui: self._fresh_or_refuse(
+            nonlocal aimed, sampled
+
+            def read(ui):
+                _, fresh, _ = self._fresh_or_refuse(
                     ui, hwnd, gen, n, ident, "click", expected
                 )
-            )
-            return fresh.centre()
+                return fresh.centre(), (
+                    self._visual_tab(ui, hwnd, fresh) if has_tabs else None
+                )
+
+            point, tab = self._com(read)
+            if sampled and tab != aimed:
+                raise ComputerError(
+                    "The tab changed during the preview. Did not click."
+                )
+            sampled, aimed = True, tab
+            return point
 
         if guard:
             marker, check = guard
@@ -3012,6 +3071,8 @@ class ControlProvider(Provider):
         )
         if guard and isinstance(release, int) and not isinstance(release, bool):
             self.input_guard.note_click(release)
+        if aimed is not None:
+            return self._verify_navigation_click(hwnd, aimed)
         # A slow pane can still be animating at the first sample. Require the
         # same transition twice, never retry the click itself.
         previous = None
@@ -3078,6 +3139,37 @@ class ControlProvider(Provider):
         return {
             "confirmed": False,
             "detail": "Click sent. No verified transition. Inspect before continuing. Do not click again.",
+        }
+
+    def _verify_navigation_click(self, hwnd, aimed):
+        # Selection is a stronger, cheaper signal than whole-window
+        # fingerprints. An unrelated redraw must never confirm a click.
+        previous = None
+        for delay in (0.06, 0.10, 0.18, 0.28, 0.4):
+            time.sleep(delay)
+            try:
+                if self.win.foreground() != hwnd:
+                    break
+                observed = self._selected_navigation_id(hwnd, aimed)
+            except NotFound:
+                previous = None
+                continue
+            except ComputerError as exc:
+                return {
+                    "confirmed": False,
+                    "detail": f"Click sent. Could not verify selection: {exc}",
+                }
+            stable = observed and observed == previous
+            previous = observed
+            if stable:
+                return {
+                    "confirmed": True,
+                    "now": "selected",
+                    "detail": "Clicked once and verified selection. Do not click again.",
+                }
+        return {
+            "confirmed": False,
+            "detail": "Click sent. Selection not verified. Do not click again.",
         }
 
     def _selected_navigation_id(self, hwnd, target):
@@ -3345,35 +3437,7 @@ class ControlProvider(Provider):
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()
         if navigation:
-            # Selection is a stronger, cheaper signal than whole-window
-            # fingerprints. An unrelated redraw must never confirm a click.
-            previous = None
-            for delay in (0.06, 0.10, 0.18, 0.28, 0.4):
-                time.sleep(delay)
-                try:
-                    if win.foreground() != hwnd:
-                        break
-                    observed = self._selected_navigation_id(hwnd, aimed)
-                except NotFound:
-                    previous = None
-                    continue
-                except ComputerError as exc:
-                    return {
-                        "confirmed": False,
-                        "detail": f"Click sent. Could not verify selection: {exc}",
-                    }
-                stable = observed and observed == previous
-                previous = observed
-                if stable:
-                    return {
-                        "confirmed": True,
-                        "now": "selected",
-                        "detail": "Clicked once and verified selection. Do not click again.",
-                    }
-            return {
-                "confirmed": False,
-                "detail": "Click sent. Selection not verified. Do not click again.",
-            }
+            return self._verify_navigation_click(hwnd, aimed)
         if calendar_action:
             if step:
                 return _observe_day_step(

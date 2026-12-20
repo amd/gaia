@@ -7109,7 +7109,8 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
              "Find the menu button in the screenshot.",
              "Use the Clock window image to find the three-line navigation menu icon and click it once.",
              "Find the menu button in Clock. Do not use the Clock window image.",
-             "Find the menu button in Clock."}) {
+             "Find the menu button in Clock.",
+             "Read the Files label from Slack's window image and click that label once."}) {
         mock().pushResponse(answerReply("Unable to confirm."));
         Turn t(port_, queryBody("image-schema-" + std::to_string(++index), prompt, options));
         ASSERT_TRUE(t.waitDone()) << t.describe();
@@ -7119,9 +7120,12 @@ TEST_F(GaiacppSidecar, DesktopLookupImageInstructionsAreTurnLocal) {
             return tool.at("function").at("name") == "pc_app";
         });
         ASSERT_NE(app, tools.end());
-        EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, index == 1 || index == 4) << prompt;
-        EXPECT_EQ(app->dump().find("only for icons without text") != std::string::npos, index == 1 || index == 4)
-            << prompt;
+        const bool image = index == 1 || index == 4 || index == 7;
+        EXPECT_EQ(app->dump().find("visual icon") != std::string::npos, image) << prompt;
+        EXPECT_EQ(app->dump().find("visual label") != std::string::npos, image) << prompt;
+        const auto description = app->at("function").at("description").get<std::string>();
+        EXPECT_EQ(description.find("Start with operation controls") != std::string::npos, image) << prompt;
+        if (image) EXPECT_EQ(description.find("query filters by control label"), std::string::npos);
         if (index == 1) {
             const auto system = request.at("messages").at(0).at("content").get<std::string>();
             EXPECT_NE(system.find("one short spoken sentence"), std::string::npos);

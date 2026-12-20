@@ -2950,11 +2950,14 @@ json GaiaAgent::nativeToolSchemas() const {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
+            fn["description"] =
+                "The user requested the window image. Start with operation controls, app name and a visual query. "
+                "A plain label returns the wrong source. Only click a window image result offering click. "
+                "Never launch for inspection. Never repeat uncertain input. Use ordinary controls to verify afterward.";
             fn["parameters"]["properties"]["query"]["description"] =
-                "Use controls with the app name. For a text label use 'visual label <exact words>' without "
-                "location or role. Use 'visual icon <description>' only for icons without text. "
-                "Only click a window image result offering click. "
-                "If unavailable report it. Verify afterward with ordinary controls. For find/open use app name.";
+                "For controls use 'visual label <exact words>' for text or 'visual icon <description>' for icons. "
+                "If the label is unreadable, use an icon only if it is clearly identifiable. "
+                "For find/open use the app name.";
         }
     }
     if (inspectDesktopOnly(turnRequest())) {
