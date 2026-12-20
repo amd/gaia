@@ -22,7 +22,9 @@
 #      outcome gets its OWN named step, because the step name is what a reader sees in
 #      the checks list. `not_started` — is_error with zero billable usage — means the
 #      request was refused before reaching a model, so it must never render like a
-#      review that ran and failed. It keys on those numbers, never on the rejection
+#      review that ran and failed. A `not_started` verdict fails every caller,
+#      whatever `require_comment` is: the model was never invoked, so there is
+#      no legitimate silence for it to be. It keys on those numbers, never on the rejection
 #      wording: that text quotes a moving reset date, embeds a U+00B7, and in the
 #      observed cases (#4080) was absent entirely.
 #      CAVEAT: the retry gate (attempt 2) and this classification both depend on the
@@ -100,7 +102,7 @@ on:
         type: string
         default: ""
       require_comment:
-        description: "With comment_file set: true fails the job when Claude produced no comment (pr-review — a review is mandatory); false treats an absent file as legitimate silence (pr-rereview)."
+        description: "With comment_file set: true fails the job when Claude produced no comment (pr-review, a review is mandatory); false treats an absent file as legitimate silence (pr-rereview). A not_started run fails every caller regardless, because the model never ran so there was no silence to judge."
         required: false
         type: boolean
         default: false
@@ -498,8 +500,8 @@ jobs:
           echo "Evidence harness failed: $cause"
 
       # --- Attempt 1 ---
-      # continue-on-error: a rate-limit / expired-token / outage / install-crash must
-      # not red-X a contributor's PR CI. Visibility comes from the verification step.
+      # continue-on-error: the verdict steps below decide red vs. warning per outage
+      # class (not_started fails every lane; no_output only require_comment lanes).
       - name: Run Claude (attempt 1)
         id: a1
         uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f  # v1.0.296
@@ -739,12 +741,16 @@ jobs:
       # reader sees in the checks list, so the cause has to be in the name. !cancelled()
       # so a superseded run doesn't report spuriously.
       #
-      # Only `require_comment` callers FAIL on a missing or errored run. That is deliberate
-      # and unchanged from before: pr-review must not silently pass without a review, while
-      # an outage on the optional lanes must not red-X a contributor's PR (see the attempt-1
-      # comment). `ok` also asserts the model, and a mismatch fails EVERY lane — a
-      # substituted model is not an outage. The CLI bills helper models (Haiku) into the
-      # usage map, so the pinned `--model` must be AMONG them. Its absence means another
+      # Failure is split by classification, not only by caller. A `not_started`
+      # run fails EVERY lane: the model was never invoked, so there is no
+      # legitimate silence for it to be. `no_output` stays gated on
+      # `require_comment`: with no execution log, the cause is the transient
+      # crash or rate limit the retry already had its chance at, so only a
+      # mandatory-review lane goes red on it. `errored` warns on every lane,
+      # since the model did start. `ok` also asserts the model, and a mismatch
+      # fails EVERY lane: a substituted model is not an outage. The CLI bills
+      # helper models (Haiku) into the usage map, so the pinned `--model` must
+      # be AMONG them. Its absence means another
       # model did the work — a silent downgrade unless this step goes red. The comment is
       # already posted by then; the red check is what flags it.
       - name: Claude run completed on the requested model
@@ -832,7 +838,6 @@ jobs:
       - name: Claude never reached a model — budget or credential, not this PR
         if: "!cancelled() && steps.harness.outputs.status == 'not_started'"
         env:
-          REQUIRE_COMMENT: ${{ inputs.require_comment }}
           TURNS: ${{ steps.harness.outputs.turns }}
           COST: ${{ steps.harness.outputs.cost }}
           DETAIL: ${{ steps.harness.outputs.detail }}
@@ -860,11 +865,8 @@ jobs:
           msg="$msg CAUSE: $cause. CLI reported: $said."
           msg="$msg WHAT TO DO: $todo. Re-running this job changes nothing until that does."
           msg="$msg Log: $RUN_URL"
-          if [ "$REQUIRE_COMMENT" = "true" ]; then
-            echo "::error title=Claude $KIND never ran (harness outage)::$msg"
-            exit 1
-          fi
-          echo "::warning title=Claude $KIND never ran (harness outage)::$msg"
+          echo "::error title=Claude $KIND never ran (harness outage)::$msg"
+          exit 1
 
       - name: Claude action crashed before starting — no execution log at all
         if: "!cancelled() && steps.harness.outputs.status == 'no_output'"
@@ -888,8 +890,8 @@ jobs:
           fi
           echo "::warning title=Claude $KIND crashed before starting::$msg"
 
-      # Last, so the review has already posted. Red on purpose, unlike an outage of the
-      # review itself on optional lanes: a harness failure on a testable PR is a missing
+      # Last, so the review has already posted. Red on purpose, unlike a no_output
+      # crash on optional lanes: a harness failure on a testable PR is a missing
       # gate, and "N/A" must never be what it looks like at merge time (#3855).
       - name: Evidence harness failed — this PR's surface was not exercised
         if: "!cancelled() && steps.evidence_check.outputs.failed == 'true'"

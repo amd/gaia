@@ -376,7 +376,12 @@ class AppSession:
         direction = re.match(
             r"Departure (next|previous) day arrow \[", result.get("address", "")
         )
-        continuing = type(nights) is int and nights > 0 and direction is not None
+        continuing = (
+            isinstance(nights, int)
+            and not isinstance(nights, bool)
+            and nights > 0
+            and direction is not None
+        )
         if continuing:
             next_arrow = f"Return {direction[1]} day arrow"
             intermediate = nights + (1 if direction[1] == "previous" else -1)
@@ -654,7 +659,12 @@ class AppSession:
         op = request.get("operation")
         query = request.get("query", "")
         offset = request.get("offset", 0)
-        if not isinstance(query, str) or type(offset) is not int or offset < 0:
+        if (
+            not isinstance(query, str)
+            or not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or offset < 0
+        ):
             raise Refused("Expected a search string and a nonnegative offset.")
         address = request.get("app", "")
         flights = op == "open" and query.casefold() == "google flights"

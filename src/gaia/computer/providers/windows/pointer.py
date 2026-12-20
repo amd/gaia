@@ -424,6 +424,7 @@ class TargetPointer:
 def _visible_frame(hwnd):
     """DWM excludes the invisible resize gutters included in GetWindowRect."""
     from ctypes import wintypes
+
     import win32gui
 
     rect = wintypes.RECT()
@@ -488,6 +489,8 @@ class _Edge:
         )
         self.dc = gui.CreateCompatibleDC(0)
         self.old = self.bitmap = None
+        self.size = (0, 0)
+        self.dx = self.dy = 0
 
     def prepare(self, size, dpi, box):
         image = _edge_image(size, dpi, box)
@@ -568,7 +571,7 @@ class WindowOutline(TargetPointer):
                 self._wake.clear()
                 if self._stop.is_set():
                     break
-                target, acting, marker, start, duration = self._target[:5]
+                target, _, marker, start, duration = self._target[:5]
                 if gui.GetForegroundWindow() != target or not gui.IsWindow(target):
                     hide()
                     transition = None

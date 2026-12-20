@@ -1,6 +1,22 @@
 {
   "releases": [
     {
+      "version": "0.28.2",
+      "url": "https://amd-gaia.ai/docs/releases/v0.28.2",
+      "new": [
+        "Import your browser sign-ins into GAIA Browser",
+        "Fast and light can use the GAIA Browser pane",
+        "Long tasks show their stages as a checklist",
+        "Choose your own Lemonade vision model for reading images"
+      ],
+      "fixed": [
+        "Long Telegram answers arrive, and Slack and Discord recover from a crash",
+        "gaia chat --device runs this PC's model",
+        "A model too big for the free graphics memory is refused before it loads"
+      ],
+      "more": 15
+    },
+    {
       "version": "0.28.1",
       "url": "https://amd-gaia.ai/docs/releases/v0.28.1",
       "new": [
@@ -148,23 +164,6 @@
         "A local model keeps its context window after another model evicts it"
       ],
       "more": 18
-    },
-    {
-      "version": "0.25.2",
-      "url": "https://amd-gaia.ai/docs/releases/v0.25.2",
-      "new": [
-        "The Agent UI and the terminal UI tell you when an update is out",
-        "The Agent UI streams GAIA's work as a live timeline",
-        "GAIA chats show what fills the context window",
-        "Start a new chat in a folder you pick",
-        "Settings > Skills groups skills by where they came from"
-      ],
-      "fixed": [
-        "gaia init installs the GAIA agent even when Lemonade or model setup fails",
-        "An update replaces a running agent and restarts it",
-        "gaia init replaces a release candidate's agent build with the published one"
-      ],
-      "more": 40
     }
   ]
 }

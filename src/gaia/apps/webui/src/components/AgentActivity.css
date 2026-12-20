@@ -1310,28 +1310,30 @@ button.flow-stage-head:focus-visible .flow-stage-text {
 .desktop-progress.attention > svg:first-child { color: var(--accent-yellow); }
 .desktop-progress [role="status"] > span {
     display: block;
-    animation: desktop-status-in 240ms var(--ease) both;
+    animation: desktop-status-in var(--duration) var(--ease) both;
 }
-.desktop-progress:not(.attention)::after {
+.desktop-progress.is-live::after {
     content: "";
     position: absolute;
     inset-block-end: 2px;
     inset-inline-start: 0;
     width: 55%;
     height: 2px;
-    background: linear-gradient(90deg, transparent, var(--accent-cyan), transparent);
+    background: var(--accent-cyan);
+    border-radius: var(--radius-full);
     opacity: .5;
-    animation: desktop-sweep 2.6s ease-in-out infinite;
+    animation: desktop-sweep var(--duration-shimmer) var(--ease-in-out) infinite;
 }
 @keyframes desktop-status-in {
     from { opacity: 0; transform: translateY(3px); }
     to { opacity: 1; transform: translateY(0); }
 }
 @keyframes desktop-sweep {
-    from { transform: translateX(-100%); }
-    to { transform: translateX(190%); }
+    from { transform: translateX(-100%); opacity: 0; }
+    45% { opacity: .55; }
+    to { transform: translateX(190%); opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
     .desktop-progress [role="status"] > span,
-    .desktop-progress:not(.attention)::after { animation: none; }
+    .desktop-progress.is-live::after { animation: none; }
 }

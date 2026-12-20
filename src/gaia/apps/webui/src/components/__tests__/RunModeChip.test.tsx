@@ -8,13 +8,16 @@ import { RunModeChip } from '../RunModeChip';
 import { useModelStore } from '../../stores/modelStore';
 import { useChatStore } from '../../stores/chatStore';
 import * as api from '../../services/api';
+import * as providersApi from '../../services/providersApi';
 import type { ActiveModel, ProviderInfo, ProviderModel, Session } from '../../types';
 
 import { openModeMenu, runModesView } from '../../test/runModes';
 
 vi.mock('../../services/api');
+vi.mock('../../services/providersApi');
 
 const mockedApi = vi.mocked(api);
+const mockedProvidersApi = vi.mocked(providersApi);
 
 const LOCAL_ACTIVE: ActiveModel = {
     provider: 'local', model: 'Gemma-4-E4B-it-GGUF', label: 'Gemma', remote: false, is_default: true,
@@ -1002,5 +1005,38 @@ describe('RunModeChip in Arabic', () => {
         expect(localBubble).toHaveTextContent('أضفته بنفسك');
         const ltrBdis = Array.from(localBubble.querySelectorAll('bdi[dir="ltr"]')).map((el) => el.textContent);
         expect(ltrBdis).toEqual(expect.arrayContaining(['6 GB', '42 tok/s']));
+    });
+});
+
+describe('RunModeChip refresh cloud provider', () => {
+    it('refreshes a connected cloud provider from its menu heading', async () => {
+        const venice: ProviderInfo = {
+            id: 'venice', name: 'Venice', remote: true, custom: true, models_discovered: true,
+            privacy_notice: 'Sent to Venice.',
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, venice], active: LOCAL_ACTIVE, lemonade_error: null,
+        });
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local'
+                ? [model('Gemma-4-E4B-it-GGUF')]
+                : [model('venice.deepseek-v4-1-flash-1017', { display_name: 'deepseek-v4-1-flash-1017' })],
+        }));
+        mockedProvidersApi.refreshProviderModels.mockResolvedValue({
+            provider: 'venice',
+            models: [
+                model('venice.deepseek-v4-1-flash-1017', { display_name: 'deepseek-v4-1-flash-1017' }),
+                model('venice.deepseek-v4-1-flash-1214', { display_name: 'deepseek-v4-1-flash-1214' }),
+            ],
+        });
+
+        render(<RunModeChip />);
+        const dialog = await openPicker();
+        expect(await within(dialog).findByRole('option', { name: /deepseek-v4-1-flash-1017/ })).toBeInTheDocument();
+
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Refresh Venice models' }));
+        await waitFor(() => expect(mockedProvidersApi.refreshProviderModels).toHaveBeenCalledWith('venice'));
+        expect(await within(dialog).findByRole('option', { name: /deepseek-v4-1-flash-1214/ })).toBeInTheDocument();
     });
 });

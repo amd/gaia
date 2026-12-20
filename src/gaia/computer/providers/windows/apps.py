@@ -685,9 +685,7 @@ def control_of(exe: Optional[str], key: str, name: str) -> str:
 
 def _protected(exe: str) -> bool:
     """GAIA itself, the program GAIA runs in, and processes Windows needs."""
-    return (
-        exe in GAIA_APPS or exe in _SYSTEM_CRITICAL or exe == app_key(sys.executable)
-    )
+    return exe in GAIA_APPS or exe in _SYSTEM_CRITICAL or exe == app_key(sys.executable)
 
 
 # -- the provider ------------------------------------------------------------

@@ -8,7 +8,7 @@ import { useEscapeLayer } from '../hooks/useEscapeToClose';
 import type { AgentStep } from '../types';
 import { desktopOperation, desktopProgress } from '../utils/agentActivity.core';
 import { log } from '../utils/logger';
-import { DesktopProgress } from './AgentActivity';
+import { DesktopProgress } from './DesktopProgress';
 import { GaiaEyes } from './GaiaEyes';
 import './DesktopDock.css';
 

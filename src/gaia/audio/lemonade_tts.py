@@ -318,7 +318,8 @@ class LemonadeTTSClient(LemonadeAudioService):
         loaded = health.get("all_models_loaded")
         if (
             not isinstance(limits, dict)
-            or type(limits.get("tts")) is not int
+            or not isinstance(limits.get("tts"), int)
+            or isinstance(limits.get("tts"), bool)
             or limits["tts"] < 1
             or not isinstance(loaded, list)
             or any(

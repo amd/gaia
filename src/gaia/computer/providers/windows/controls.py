@@ -50,7 +50,6 @@ from typing import (
     Tuple,
 )
 
-from gaia.computer.providers.windows.date_arrows import DayStep
 from gaia.computer.errors import (
     AppNotGranted,
     ComputerError,
@@ -70,6 +69,7 @@ from gaia.computer.model import (
     split_address,
 )
 from gaia.computer.providers.windows._com import COM
+from gaia.computer.providers.windows.date_arrows import DayStep
 from gaia.computer.providers.windows.pointer import TargetPointer, WindowOutline
 from gaia.logger import get_logger
 
@@ -1727,6 +1727,7 @@ class ControlProvider(Provider):
         self._win: Optional[_Win32] = None
         self._uia: Optional[_Uia] = None
         self._table = SnapshotTable()
+        self.bags_dialog = False
         self.input_guard = None
         self.step_check = None
         self.managed_site = None
@@ -2041,9 +2042,9 @@ class ControlProvider(Provider):
             from gaia.computer.providers.windows.managed_site import (
                 calendar_prices,
                 calendar_ranges,
-                pending_calendar,
                 date_picker,
                 flight_search,
+                pending_calendar,
             )
 
             self.document_empty = not rows
@@ -2194,13 +2195,13 @@ class ControlProvider(Provider):
             return []
         image, origin = WindowProvider().capture_frame(f"window:{hwnd}")
         buttons = []
-        for field, (edit,) in enumerate(edits):
+        for field_index, (edit,) in enumerate(edits):
             pair = day_arrows(image, origin, edit.rect)
             if not pair:
                 continue
             for step, rect in zip((-1, 1), pair):
                 dates = search["dates_iso"]
-                target = shifted_dates(dates, field, step)
+                target = shifted_dates(dates, field_index, step)
                 if not target:
                     continue
                 direction = "previous" if step < 0 else "next"
@@ -2209,7 +2210,7 @@ class ControlProvider(Provider):
                     Identity(
                         control_type=BUTTON,
                         rect=rect,
-                        name=f"{fields[field]} {direction} day arrow",
+                        name=f"{fields[field_index]} {direction} day arrow",
                         automation_id="visual-day:" + "|".join(key),
                         date_step=DayStep(
                             (search["from"], search["to"]),
@@ -2436,14 +2437,14 @@ class ControlProvider(Provider):
         expected = action_risk(ident, action)
         self._require_visible(hwnd)
         self._check_window(hwnd)
-        guard = self.input_guard.checkpoint() if self.input_guard else None
-        if (
-            guard
-            and self.managed_site
-            and self.managed_site.owns(hwnd, self.win.pid(hwnd))
-        ):
-            if not self.focus_window(hwnd, guard[1]):
-                raise ComputerError("Could not bring the managed browser to the front.")
+        guard = None
+        if self.input_guard:
+            guard = self.input_guard.checkpoint()
+            if self.managed_site and self.managed_site.owns(hwnd, self.win.pid(hwnd)):
+                if not self.focus_window(hwnd, guard[1]):
+                    raise ComputerError(
+                        "Could not bring the managed browser to the front."
+                    )
         if guard and self.win.foreground() == hwnd:
             self._outline.mark(hwnd, acting=True)
         if action == "click":
@@ -2701,11 +2702,11 @@ class ControlProvider(Provider):
             calendar_axis,
             calendar_effect,
             calendar_prices,
-            pending_calendar,
             date_picker,
             flight_dialog_effect,
-            picker_done_effect,
             flight_search,
+            pending_calendar,
+            picker_done_effect,
         )
 
         def snapshot(ui):
@@ -2818,7 +2819,7 @@ class ControlProvider(Provider):
             else win.click(x, y, hwnd)
         )
         if guard:
-            if type(release) is int:
+            if isinstance(release, int) and not isinstance(release, bool):
                 self.input_guard.note_click(release)
             if ident.date_step or (managed and ident.name == "OK" and selected):
                 self.step_check = self.input_guard.watch()

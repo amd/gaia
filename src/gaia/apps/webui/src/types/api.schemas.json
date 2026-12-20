@@ -741,6 +741,22 @@
         ],
         "title": "Declined"
       },
+      "desktopObservation": {
+        "anyOf": [
+          {
+            "enum": [
+              "prices",
+              "pending",
+              "search"
+            ],
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Desktopobservation"
+      },
       "detail": {
         "anyOf": [
           {

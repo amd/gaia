@@ -62,6 +62,7 @@ import { TOOL_ACTION_ALIASES, localizeCommandTitle, localizeLiveStatus, localize
 import { warningText } from '../utils/streamSteps';
 import { ensureModel } from '../stores/modelNeededStore';
 import { commandArg } from '../utils/commandArg';
+import { DesktopProgress } from './DesktopProgress';
 import './AgentActivity.css';
 import { MoodHostContext, StepGlyph } from './StepGlyph';
 import { eyesPhase, type EyesGlyph, type EyesPhase } from '../utils/gaiaEyes';
@@ -1007,35 +1008,6 @@ function VisionOffer() {
                 {t('activity.getVisionModel')}
             </button>
         </div>
-    );
-}
-
-// Skip intermediate updates instead of queueing stale narrations. Interruptions
-// and prompts must replace the current message immediately.
-export function DesktopProgress({ label, urgent, open, toggle }: {
-    label: string; urgent: boolean; open: boolean; toggle: () => void;
-}) {
-    const [shown, setShown] = useState(label);
-    const since = useRef(Date.now());
-    const pendingPrompt = useRef<string | null>(urgent ? label : null);
-    useEffect(() => {
-        if (label === shown) return;
-        const update = () => {
-            since.current = Date.now();
-            setShown(label);
-        };
-        if (urgent || shown === pendingPrompt.current) { pendingPrompt.current = urgent ? label : null; update(); return; }
-        const timer = window.setTimeout(update, Math.max(0, 2400 - (Date.now() - since.current)));
-        return () => window.clearTimeout(timer);
-    }, [label, urgent, shown]);
-    const Icon = urgent ? PauseCircle : MousePointer2;
-    return (
-        <button className={`flow-steps-summary desktop-progress${urgent ? ' attention' : ''}`}
-            aria-expanded={open} onClick={toggle}>
-            <Icon size={15} aria-hidden="true" />
-            <span role="status" aria-atomic="true"><span key={shown}>{shown}</span></span>
-            <ChevronRight size={12} className={`flow-tool-chevron ${open ? 'expanded' : ''}`} />
-        </button>
     );
 }
 

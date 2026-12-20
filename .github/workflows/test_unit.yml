@@ -71,6 +71,9 @@ on:
       # The flagship's npm package files and lock, read by the installer and version tests.
       - 'hub/agents/gaia/npm/**'
       - 'hub/skills/**'
+      # test_codex_skills.py compares contributor skills and their generated entries.
+      - '.claude/skills/**'
+      - '.agents/skills/**'
       - 'hub/components/*/gaia-agent.yaml'
       # The flagship pins the install-script tests check install.sh/.ps1 against.
       - 'hub/agents/gaia/npm/binaries.lock.json'
@@ -179,6 +182,9 @@ on:
       # The flagship's npm package files and lock, read by the installer and version tests.
       - 'hub/agents/gaia/npm/**'
       - 'hub/skills/**'
+      # test_codex_skills.py compares contributor skills and their generated entries.
+      - '.claude/skills/**'
+      - '.agents/skills/**'
       - 'hub/components/*/gaia-agent.yaml'
       # The flagship pins the install-script tests check install.sh/.ps1 against.
       - 'hub/agents/gaia/npm/binaries.lock.json'

@@ -89,6 +89,7 @@ def test_rejects_invalid_managed_site(bad):
 )
 def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows import managed_site
 
     site = ManagedSite("https://www.google.com/travel/flights")
@@ -136,6 +137,7 @@ def test_refresh_requires_new_document_and_unchanged_trip(monkeypatch, outcome):
 @pytest.mark.parametrize("start", ["Jan 23", "Jan 24"])
 def test_refresh_keeps_applied_grid_dates_and_refuses_preview(monkeypatch, start):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows import managed_site
 
     site = ManagedSite("https://www.google.com/travel/flights")
@@ -172,6 +174,7 @@ def test_refresh_keeps_applied_grid_dates_and_refuses_preview(monkeypatch, start
 )
 def test_refresh_stalled_grid_requires_exact_document_and_selection(monkeypatch, case):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows import managed_site
 
     flight = managed_site.flight_request("SEA to LAS 2027-01-23 2027-01-28")
@@ -247,6 +250,7 @@ def test_refresh_failed_dated_search_requires_matching_fields_and_new_evidence(
     monkeypatch, case
 ):
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows import managed_site
 
     request = "SEA to LAS"
@@ -337,6 +341,7 @@ def test_refresh_sends_only_f5_when_focused_without_modifiers():
     import ctypes
     from ctypes import wintypes
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows.controls import _Win32
 
     win = _Win32.__new__(_Win32)
@@ -364,6 +369,7 @@ def test_click_builds_one_move_and_stationary_press_release(monkeypatch):
     import ctypes
     from ctypes import wintypes
     from unittest.mock import Mock
+
     from gaia.computer.providers.windows import input_guard
     from gaia.computer.providers.windows.controls import _Win32
 
@@ -500,11 +506,14 @@ def test_overlay_allocates_only_edge_pixels():
 
     for width, height, dpi in ((1691, 1365, 96), (3840, 2160, 144)):
         edges = _edge_boxes((width, height), dpi)
-        assert sum((r - l) * (b - t) for l, t, r, b in edges) < width * height * 0.05
+        assert (
+            sum((r - left) * (b - t) for left, t, r, b in edges) < width * height * 0.05
+        )
 
 
 def test_managed_button_text_must_match_and_cover_the_hotspot():
     from types import SimpleNamespace
+
     from gaia.computer.providers.windows.controls import BUTTON, _button_child_hit
 
     button = SimpleNamespace(
@@ -526,6 +535,7 @@ def test_managed_button_text_must_match_and_cover_the_hotspot():
 
 def test_button_caption_can_precede_a_description():
     from types import SimpleNamespace
+
     from gaia.computer.providers.windows.controls import BUTTON, _button_child_hit
 
     button = SimpleNamespace(
@@ -570,6 +580,7 @@ def test_calendar_click_checks_the_actual_result():
 
 def test_flight_search_reads_visible_fields_without_guessing():
     from types import SimpleNamespace
+
     from gaia.computer.providers.windows.managed_site import flight_search
 
     def row(name, value=None, hidden=False):

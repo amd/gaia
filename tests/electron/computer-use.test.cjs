@@ -223,7 +223,7 @@ describe("wiring", () => {
     await expect(ipcMain._handlers.get(RAISE_CHANNEL)(event, "system")).rejects.toThrow(/did not answer/);
   });
 
-  test("preload.cjs exposes only the channel that asks, passing the level", () => {
+  test("preload.cjs exposes only dock and raise, passing the requested arguments", async () => {
     const exposed = {};
     const invoke = jest.fn();
     jest.isolateModules(() => {
@@ -233,7 +233,9 @@ describe("wiring", () => {
       }));
       require(path.join(WEBUI, "preload.cjs"));
     });
-    expect(Object.keys(exposed.gaiaAPI.computerUse)).toEqual(["raise"]);
+    expect(Object.keys(exposed.gaiaAPI.computerUse)).toEqual(["dock", "raise"]);
+    await exposed.gaiaAPI.computerUse.dock(true, true);
+    expect(invoke).toHaveBeenCalledWith("computer-use:dock", true, true);
     exposed.gaiaAPI.computerUse.raise("apps");
     expect(invoke).toHaveBeenCalledWith(RAISE_CHANNEL, "apps");
   });

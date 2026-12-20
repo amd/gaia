@@ -218,13 +218,17 @@ def split_reply(text: str, limit: int, length: Callable[[str], int] = len) -> Li
     """
     if length(text) <= limit:
         return [text]
-    # Room for a reopened fence line and a closing one.
-    room = limit - 40
+    # Reserve space for the opener, newline and closing line. Tiny custom
+    # limits use plain chunks so there is always room to make progress.
+    reserve = min(40, limit // 2) if limit >= 16 else 0
+    room = limit - reserve
     pieces: List[str] = []
     for line in text.splitlines(keepends=True):
         while length(line) > room:
             # Cut at a space when there is one, so a link is not split in two.
             fits = _fitting_prefix(line, room, length)
+            if not fits:
+                raise ValueError("Message limit cannot fit a single character")
             cut = line.rfind(" ", fits // 2, fits) + 1 or fits
             pieces.append(line[:cut])
             line = line[cut:]
@@ -236,15 +240,20 @@ def split_reply(text: str, limit: int, length: Callable[[str], int] = len) -> Li
         if current and length(current) + length(piece) > room:
             if fence is not None:
                 current += "```" if current.endswith("\n") else "\n```"
-            chunks.append(current)
+            if current.strip():
+                chunks.append(current)
             current = f"{fence}\n" if fence is not None else ""
         current += piece
         stripped = piece.strip()
-        if stripped.startswith("```"):
-            fence = None if fence is not None else stripped[:20]
+        if reserve and stripped.startswith("```"):
+            if fence is not None:
+                fence = None
+            else:
+                opener = stripped[:20]
+                fence = opener if length(opener + "\n\n```") <= reserve else "```"
     if current.strip():
         chunks.append(current)
-    return chunks
+    return chunks or [""]
 
 
 class AgentChannelError(RuntimeError):

@@ -537,7 +537,10 @@ def compared_stay_grid(grid, lengths):
     if (
         not isinstance(lengths, list)
         or len(lengths) != 2
-        or any(type(n) is not int or not 1 <= n <= 99 for n in lengths)
+        or any(
+            not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 99
+            for n in lengths
+        )
         or lengths[0] == lengths[1]
     ):
         raise ValueError("Expected two distinct stay lengths")
@@ -575,7 +578,7 @@ def compared_stay_grid(grid, lengths):
 
 def fixed_stay_grid(grid, nights):
     """Keep ranked fares only when the grid proves the requested stay length."""
-    if type(nights) is not int or not 1 <= nights <= 99:
+    if not isinstance(nights, int) or isinstance(nights, bool) or not 1 <= nights <= 99:
         return grid
     matches = []
     unknown = 0

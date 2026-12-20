@@ -227,7 +227,7 @@ def _dictate(pcm: bytes) -> str:
             raise HTTPException(409, f"Download {client.model} to use local dictation.")
         with tempfile.TemporaryDirectory(prefix="gaia-speech-") as folder:
             path = Path(folder) / "command.wav"
-            with wave.open(str(path), "wb") as writer:
+            with wave.Wave_write(str(path)) as writer:
                 writer.setparams((1, 2, 16000, 0, "NONE", ""))
                 writer.writeframes(pcm)
             return client.transcribe(path, language="en", require_timestamps=False).text
