@@ -566,6 +566,15 @@
 }
 
 /* One step opened: what went in and what came out, each in its own block. */
+.flow-desktop-timing {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    margin-bottom: 6px;
+}
+
 .flow-tool-detail {
     padding-block: 0 12px;
     padding-inline: 32px 12px;

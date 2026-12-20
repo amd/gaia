@@ -835,6 +835,13 @@ def _dispatch_one(
             out["narration"] = finished
         # The call's time, so its row shows it live and in a reopened chat.
         if latency_ms is not None:
+            # The full turn still includes the decision. Keep time spent at
+            # the permission card separate from desktop worker latency.
+            wait = getattr(handler, "desktop_wait_ms", 0.0)
+            if tool == "pc_app" and isinstance(wait, (int, float)) and wait > 0:
+                wait = min(latency_ms, round(wait, 1))
+                out["permission_wait_ms"] = wait
+                latency_ms = round(latency_ms - wait, 1)
             out["latency_ms"] = latency_ms
         if isinstance(data, dict) and isinstance(data.get("mcp_output"), dict):
             out["mcp_output"] = data["mcp_output"]

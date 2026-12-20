@@ -49,3 +49,26 @@ def test_unconfirmed_change_takes_precedence_over_listing_and_survives_reload():
     assert _desktop_observation(dict(event, tool="other")) is None
     data["unconfirmed_change"] = "true"
     assert _desktop_observation(event) is None
+
+
+def test_desktop_step_context_reloads_without_window_data():
+    from gaia.ui._chat_helpers import _desktop_step_context
+
+    event = dict(
+        tool="pc_app",
+        success=True,
+        permission_wait_ms=4000,
+        data=dict(reused=True, running=True, confirmed=True, window="private"),
+    )
+    context = _desktop_step_context(event)
+    assert context == {"permissionWaitMs": 4000, "reusedWindow": True}
+    step = AgentStepResponse(id=1, type="tool", label="Desktop", **context)
+    assert step.permissionWaitMs == 4000 and step.reusedWindow is True
+    assert _desktop_step_context(dict(event, tool="other")) == {}
+    assert _desktop_step_context(dict(event, success=False)) == {
+        "permissionWaitMs": 4000
+    }
+    assert (
+        _desktop_step_context(dict(event, data={}, permission_wait_ms=float("nan")))
+        == {}
+    )

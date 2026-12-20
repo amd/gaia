@@ -2106,3 +2106,22 @@ def test_sent_but_unconfirmed_change_stops_turn_without_leaking_text(monkeypatch
         dispatch.assert_called_once()
     finally:
         session.pc.close()
+
+
+def test_frozen_desktop_worker_starts_without_importing_cli(monkeypatch):
+    import runpy
+    import sys
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    from gaia.computer import app_worker
+
+    serve = Mock(return_value=0)
+    monkeypatch.setattr(app_worker, "serve", serve)
+    monkeypatch.setitem(sys.modules, "gaia.cli", None)
+    monkeypatch.setattr(sys, "argv", ["gaia.exe", "--desktop-app-worker"])
+    entry = Path(__file__).resolve().parents[3] / "installer/core/entry.py"
+    with pytest.raises(SystemExit) as exit_info:
+        runpy.run_path(str(entry), run_name="__main__")
+    assert exit_info.value.code == 0
+    serve.assert_called_once_with()

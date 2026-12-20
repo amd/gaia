@@ -196,6 +196,7 @@ export interface StreamEvent {
     /** The text an MCP tool returned (for tool_result of MCP tools). */
     mcp_output?: McpOutput;
     /** Tool call latency in milliseconds (for tool_result). */
+    permission_wait_ms?: number;
     latency_ms?: number;
     /** agent_error the agent recovers from by retrying, rather than a turn-ending one. */
     recoverable?: boolean;

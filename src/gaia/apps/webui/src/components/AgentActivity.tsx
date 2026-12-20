@@ -1897,6 +1897,14 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
     const output = step.commandOutput;
     return (
         <div className="flow-tool-detail">
+            {step.tool === 'pc_app' && !step.active && step.latencyMs != null && (step.count ?? 1) === 1 && (
+                <div className="flow-desktop-timing">
+                    <span>{t('activity.desktopTime', { duration: formatToolLatency(step.latencyMs) })}</span>
+                    {step.permissionWaitMs != null && (
+                        <span>{t('activity.desktopWait', { duration: formatToolLatency(step.permissionWaitMs) })}</span>
+                    )}
+                </div>
+            )}
             {autoNote && <FlowWarning step={autoNote} />}
             {step.autoApproved && (
                 <div className="flow-tool-unasked">

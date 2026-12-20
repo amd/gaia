@@ -532,3 +532,28 @@ it('counts one real dismissal after rejecting an old reference before dispatch',
     expect(stepsSummary([{ ...rejected, latencyMs: 500 }, check, close, check])).toContain('failed');
     expect(stepsSummary([rejected, check])).toMatch(/failed/i);
 });
+
+it('shows permission wait separately from desktop work only in expanded details', () => {
+    const updates = toolResultUpdates({ type: 'tool_result', tool: 'pc_app', success: true,
+        latency_ms: 75, permission_wait_ms: 3800 } as StreamEvent);
+    const row = { ...reads[0], ...updates };
+    render(<AgentActivity isActive={false} steps={[row, reads[1]]} />);
+    expect(screen.queryByText('Desktop action · 75ms')).toBeNull();
+    fireEvent.click(screen.getByText('Checked Chrome'));
+    fireEvent.click(screen.getAllByText('Inspected controls')[0]);
+    expect(screen.getByText('Desktop action · 75ms')).toBeTruthy();
+    expect(screen.getByText('Waiting for permission · 3.8s')).toBeTruthy();
+});
+
+it('groups verified clicks in one app only when each is followed by a read', () => {
+    const find = { ...reads[0], detail: 'operation: find, query: Claude' };
+    const check = { ...reads[1], detail: 'app: Claude, operation: controls' };
+    const click = { ...reads[2], detail: 'app: app:claude, operation: click' };
+    const pair = [find, check, click, check, click, check];
+    const summary = 'Checked Claude after 2 clicks';
+    expect(transcriptSummary(pair)).toBe(summary);
+    expect(transcriptSummary(pair.slice(0, -1))).not.toBe(summary);
+    expect(transcriptSummary([check, click, click, check])).not.toBe(summary);
+    expect(transcriptSummary([...pair, { ...click, success: false }])).toMatch(/failed/i);
+    expect(transcriptSummary([...pair, reads[3]])).not.toBe(summary);
+});

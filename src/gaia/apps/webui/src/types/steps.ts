@@ -114,6 +114,7 @@ export interface AgentStep {
     /** The text an MCP tool returned. */
     mcpOutput?: McpOutput;
     /** Tool call latency in milliseconds. */
+    permissionWaitMs?: number;
     latencyMs?: number;
     /** Card key the tool's result drew, persisted for reload (for type='tool'). */
     render?: string;

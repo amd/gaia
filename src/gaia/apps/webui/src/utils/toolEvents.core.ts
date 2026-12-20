@@ -128,6 +128,8 @@ export function toolResultUpdates(event: StreamEvent): Partial<AgentStep> {
         success: event.success !== false,
         latencyMs: event.latency_ms,
     };
+    if (event.tool === 'pc_app' && event.permission_wait_ms != null && event.permission_wait_ms > 0)
+        updates.permissionWaitMs = event.permission_wait_ms;
     // A forget result names the memory its call only identified by id.
     if (event.narration) updates.narration = event.narration;
     if (event.tool === 'pc_app' && (event.data as { unconfirmed_change?: unknown } | undefined)?.unconfirmed_change === true) {

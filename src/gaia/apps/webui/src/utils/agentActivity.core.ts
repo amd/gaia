@@ -804,12 +804,13 @@ function sameOutcome(a: AgentStep, b: AgentStep): boolean {
     return flags(a) === flags(b);
 }
 
-/** Summarize one desktop action and its follow-up reads without exposing window text. */
+/** Summarize desktop actions and their follow-up reads without exposing window text. */
 function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undefined {
     let app: string | undefined;
     let located = false;
     let performed: 'click' | 'dismiss' | undefined;
     let rejected: 'click' | 'dismiss' | undefined;
+    let clicks = 0;
     let checked = false;
     let failures = 0;
     for (const row of rows) {
@@ -842,14 +843,19 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
             else located = true;
         } else if (lookup && !performed && row.success) {
             located = false;
-        } else if ((args.operation === 'click' || args.operation === 'dismiss') && located && !performed
+        } else if ((args.operation === 'click' || args.operation === 'dismiss') && located
+            && (!performed || (checked && performed === 'click' && args.operation === 'click'))
             && (!rejected || rejected === args.operation) && row.success && (row.count ?? 1) === 1) {
             performed = args.operation;
+            if (performed === 'click') clicks++;
+            checked = false;
         } else return;
     }
     if (!checked || !app) return;
     const text = performed === 'dismiss'
-        ? t('activity.desktopDismissedIn', { app }) : t('activity.desktopClickedChecked', { app });
+        ? t('activity.desktopDismissedIn', { app })
+        : clicks > 1 ? t('activity.desktopClicksChecked', { app, count: clicks })
+        : t('activity.desktopClickedChecked', { app });
     return failures ? t('activity.someFailed', { text, n: failures }) : text;
 }
 

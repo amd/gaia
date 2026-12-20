@@ -4109,6 +4109,25 @@ def _skipped(event: dict) -> bool:
     return event.get("status", data.get("status")) == "skipped"
 
 
+def _desktop_step_context(event: dict) -> dict:
+    """Only save timing and the reuse flag, never window names or handles."""
+    if event.get("tool") != "pc_app":
+        return {}
+    context = {}
+    wait = event.get("permission_wait_ms")
+    if type(wait) in (float, int) and 0 < wait < float("inf"):
+        context["permissionWaitMs"] = wait
+    data = event.get("data")
+    if (
+        event.get("success") is not False
+        and isinstance(data, dict)
+        and data.get("unconfirmed_change") is not True
+        and all(data.get(key) is True for key in ("reused", "running", "confirmed"))
+    ):
+        context["reusedWindow"] = True
+    return context
+
+
 def _desktop_observation(event: dict) -> Optional[str]:
     """Persist the same progress label as toolResultUpdates, without page data."""
     data = event.get("data")
@@ -6610,6 +6629,7 @@ async def _stream_chat_impl(run, db: ChatDatabase, session: dict, request: ChatR
                         # Kept so a reopened chat still offers the download.
                         if _needed_model(event):
                             tool_step["needsModel"] = _needed_model(event)
+                        tool_step.update(_desktop_step_context(event))
                         if observation := _desktop_observation(event):
                             tool_step["desktopObservation"] = observation
                             if observation == "unconfirmed":
