@@ -96,7 +96,7 @@ class TestFit:
                     lc.MUSE_GLIMMER_MODEL_NAME,
                 ],
             ),
-            (DGPU, ["user.ggml-gpt-oss-20b-MXFP4-GGUF"]),
+            (DGPU, ["user.ggml-gpt-oss-20b-MXFP4-GGUF", lc.MUSE_GLIMMER_MODEL_NAME]),
             (
                 CPU_ONLY,
                 [

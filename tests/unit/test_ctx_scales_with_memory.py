@@ -5,7 +5,8 @@ for a model that does not run on the NPU.
 
 No model on main opts in to memory sizing yet, so these tests register one: a
 35B MoE with the KV cost of a hybrid-attention model (10 full-attention layers x
-2 KV heads x 256 dims x K+V x f16 = 20 KiB/token) and a 262144-token native window.
+2 KV heads x 256 dims x K+V x f16 = 20 KiB/token, ~10.6 KiB at GAIA's q8_0 cache)
+and a 262144-token native window.
 """
 
 # pylint: disable=protected-access
@@ -103,8 +104,8 @@ def _cap(memory_gb, source):
         # 64 GB Strix Halo, 32 GB carve-out + 16 GB GTT: still the maximum.
         (_cap(48, "AMD iGPU"), 262144),
         # 32 GB discrete GPU: 28.8 usable - 25.47 weights - 1.35 embedder
-        # = 1.98 GB of KV.
-        (_cap(32, "AMD GPU"), 90112),
+        # = 1.98 GB of q8_0 KV.
+        (_cap(32, "AMD GPU"), 180224),
         # 24 GB discrete GPU: the weights alone overflow it; the floor stands.
         (_cap(24, "AMD GPU"), GPU_CTX_SIZE),
     ],
@@ -116,9 +117,9 @@ def test_window_per_machine_class(capacity, expected):
 def test_co_resident_embedder_is_reserved_in_every_pool():
     """The embedder loads on the GPU, so it takes from a discrete card's VRAM
     as well as from an iGPU's or a CPU-only PC's shared pool."""
-    assert context_for_capacity(SCALED, _cap(34, "AMD GPU")) == 180224
-    assert context_for_capacity(SCALED, _cap(34, "AMD iGPU")) == 180224
-    assert context_for_capacity(SCALED, _cap(34, SYSTEM_RAM)) == 180224
+    assert context_for_capacity(SCALED, _cap(32.5, "AMD GPU")) == 221184
+    assert context_for_capacity(SCALED, _cap(32.5, "AMD iGPU")) == 221184
+    assert context_for_capacity(SCALED, _cap(32.5, SYSTEM_RAM)) == 221184
 
 
 def test_window_steps_are_whole_8k_multiples_within_bounds():
@@ -132,11 +133,12 @@ def test_fit_charges_the_same_kv_the_load_requests():
     """Above the floor, the chosen window plus its KV cache fits, with headroom."""
     for capacity in (_cap(32, "AMD GPU"), _cap(34, "AMD iGPU"), _cap(112, "AMD iGPU")):
         ctx = context_for_capacity(SCALED, capacity)
-        need = required_memory_gb(SCALED.size_gb, kv_cache_gb(20480, ctx))
+        kv = SCALED.loaded_kv_bytes_per_token
+        need = required_memory_gb(SCALED.size_gb, kv_cache_gb(kv, ctx))
         assert need <= capacity.memory_gb * 0.9
         # One more step would not have fit, unless the native maximum stopped it.
         if ctx < SCALED.max_ctx_size:
-            bigger = required_memory_gb(SCALED.size_gb, kv_cache_gb(20480, ctx + 8192))
+            bigger = required_memory_gb(SCALED.size_gb, kv_cache_gb(kv, ctx + 8192))
             reserve = lc.co_resident_reserve_gb(capacity)
             assert bigger + reserve > capacity.memory_gb * 0.9
 
@@ -219,7 +221,7 @@ def _load_bodies():
     [
         (DEFAULT_MODEL_NAME, _igpu(96, 16), 131072),
         (SCALED_ID, _igpu(96, 16), 262144),
-        (SCALED_ID, _dgpu(32), 90112),
+        (SCALED_ID, _dgpu(32), 180224),
         ("gemma4-it-e2b-FLM", _igpu(96, 16), NPU_CTX_SIZE),
     ],
 )

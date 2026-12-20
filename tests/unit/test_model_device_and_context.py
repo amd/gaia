@@ -227,7 +227,7 @@ def test_lists_offer_only_models_this_pc_runs(pc, capacity, available):
 
 
 def test_settings_marks_models_that_leave_other_apps_little_memory():
-    """A 16 GB laptop: Gemma and the 4B load, but are tight; the 2B is not."""
+    """A 16 GB laptop: Gemma loads, but is tight; the 4B and 2B are not."""
     laptop = MachineCapacity(
         memory_gb=10.0,
         memory_source="AMD iGPU",
@@ -253,7 +253,7 @@ def test_settings_marks_models_that_leave_other_apps_little_memory():
     by_id = {m["id"]: m for m in out}
     assert all(m["fits"] and m["available"] for m in out)
     assert by_id["Gemma-4-E4B-it-GGUF"]["tight"] is True
-    assert by_id["Qwen3.5-4B-GGUF"]["tight"] is True
+    assert by_id["Qwen3.5-4B-GGUF"]["tight"] is False
     assert by_id["Qwen3.5-2B-GGUF"]["tight"] is False
     # A discrete GPU's own memory holds the model: nothing is tight.
     card = replace(laptop, memory_source="AMD GPU", memory_gb=12.0)
