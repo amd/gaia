@@ -688,7 +688,10 @@ def inspect_native(binary: Path):
     from gaia.gaiacpp_client import Session
 
     with TemporaryDirectory() as home:
+        mcp = Path(home) / "mcp.json"
+        mcp.write_text('{"mcpServers": {}}', encoding="utf-8")
         with Session(
+            args=["--mcp-config", str(mcp)],
             binary=binary.resolve(strict=True),
             model="Qwen3-30B-A3B-GGUF",
             base_url="http://127.0.0.1:1/api/v1",

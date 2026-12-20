@@ -371,3 +371,31 @@ def test_sdk_keeps_a_single_native_session_and_checks_its_capabilities(fake):
         assert agent.process_query("again")["status"] == "success"
     with pytest.raises(GaiacppError, match="closed"):
         agent.process_query("closed")
+
+
+def test_sdk_forwards_native_tool_options(tmp_path, monkeypatch):
+    import gaiapy
+
+    monkeypatch.setattr("gaia.gaiacpp_client.agent.Session", lambda **kwargs: kwargs)
+    config = gaiapy.GaiaAgentConfig(
+        vision_model="vision",
+        transcribe_model="whisper",
+        image_model="sd",
+        embedding_model="embedding",
+        mcp_config=tmp_path / "mcp servers.json",
+        max_helpers=0,
+    )
+    assert config.session()["args"] == [
+        "--vision-model",
+        "vision",
+        "--transcribe-model",
+        "whisper",
+        "--image-model",
+        "sd",
+        "--embedding-model",
+        "embedding",
+        "--mcp-config",
+        str(config.mcp_config),
+        "--max-helpers",
+        "0",
+    ]

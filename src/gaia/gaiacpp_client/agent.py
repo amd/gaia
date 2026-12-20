@@ -26,6 +26,12 @@ class GaiaAgentConfig:
     max_output_tokens: Optional[int] = None
     min_context_size: Optional[int] = None
     temperature: Optional[float] = None
+    vision_model: Optional[str] = None
+    transcribe_model: Optional[str] = None
+    image_model: Optional[str] = None
+    embedding_model: Optional[str] = None
+    mcp_config: Optional[PathLike] = None
+    max_helpers: Optional[int] = None
     skill_set: Optional[str] = None
     skill_manifest: Optional[PathLike] = None
     allowed_paths: Optional[List[PathLike]] = None
@@ -49,6 +55,12 @@ class GaiaAgentConfig:
             ("--max-tokens", self.max_output_tokens),
             ("--ctx-size", self.min_context_size),
             ("--temperature", self.temperature),
+            ("--vision-model", self.vision_model),
+            ("--transcribe-model", self.transcribe_model),
+            ("--image-model", self.image_model),
+            ("--embedding-model", self.embedding_model),
+            ("--mcp-config", self.mcp_config),
+            ("--max-helpers", self.max_helpers),
             ("--skill-manifest", self.skill_manifest),
             ("--skill-set", self.skill_set),
             ("--history-file", self.history_file),

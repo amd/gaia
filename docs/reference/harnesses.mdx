@@ -60,7 +60,11 @@ See the [wire protocol](/spec/gaiacpp-wire-protocol).
 The public `gaiapy.GaiaAgent` and the Hub registry factory own a native session.
 Close it when done. Launch options include `model_id`, `base_url`,
 `working_directory`, `allowed_paths`, `rag_documents`, `watch_directories`,
-`max_steps`, `on_confirmation` and `on_event`. Unknown options raise an error.
+`max_steps`, `on_confirmation` and `on_event`. Set `vision_model`, `image_model`, `transcribe_model` or `embedding_model` to
+select models for those tools. For example, `transcribe_model="Whisper-Base"`
+enables `transcribe_audio`. Use `max_helpers=0` to disable delegation. Pass
+`mcp_config` only for trusted server configurations since they can start local
+programs. Unknown options raise an error.
 
 ```python
 from gaiapy import GaiaAgent
@@ -76,7 +80,7 @@ and whether each tool appears in the initial prompt. Individual calls
 still go through the agent's permission checks.
 
 From a checkout with the Python SDK installed, compare a fresh session with
-the historical Hub manifest's full profile. This prints JSON without sending
+the historical Hub manifest's full profile. The comparison uses an empty MCP configuration and prints JSON without sending
 a prompt or updating the committed matrix.
 
 ```sh

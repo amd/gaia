@@ -374,3 +374,30 @@ def test_openai_api_runs_the_native_agent(pc, monkeypatch, stream, write):
         assert not (work / NOTE).exists()
     else:
         assert content.count("Hello from the scripted model.") == 1
+
+
+def test_sdk_scopes_native_media_and_helpers(pc):
+    import gaiapy
+
+    work, common = pc
+    config_file = work / "mcp servers.json"
+    config_file.write_text('{"mcpServers": {}}', encoding="utf-8")
+    with gaiapy.GaiaAgent(
+        binary=common["binary"],
+        model_id=MODEL,
+        working_directory=work,
+        env=common["env"],
+        transcribe_model="Whisper-Base",
+        image_model="SDXL-Turbo",
+        vision_model=MODEL,
+        mcp_config=config_file,
+        max_helpers=0,
+    ) as agent:
+        tools = agent.get_tools_info()
+        assert "delegate_task" not in tools
+        assert {
+            "generate_image",
+            "get_generation_history",
+            "transcribe_audio",
+            "analyze_image",
+        } <= tools.keys()
