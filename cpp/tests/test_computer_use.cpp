@@ -790,6 +790,63 @@ TEST(ComputerUseAgentTest, ControlRequiresAnObservationInTheSameAppAndTurn) {
     EXPECT_FALSE(contains(rig.starts(), "\"operation\":\"click\""));
 }
 
+TEST(ComputerUseAgentTest, OnlyInspectTheAppJustOpenedWhenTheTargetIsOmitted) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (bool confirmed : {true, false}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        observation.set(json{{"confirmed", confirmed}, {"address", "app:settings"}}.dump());
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        const auto read = toolCall("pc_app", {{"operation", "controls"}, {"query", "Night light"}});
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "open"}, {"query", "Settings"}}));
+        rig.mock.pushResponse(read);
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Open Settings and inspect Night light.");
+        const auto log = rig.starts();
+        EXPECT_EQ(contains(log, "\"app\":\"app:settings\""), confirmed) << log;
+        rig.mock.pushResponse(read);
+        rig.mock.pushResponse(answer("Done."));
+        agent.processQuery("Check again.");
+        EXPECT_EQ(rig.starts(), log);
+    }
+}
+
+TEST(ComputerUseAgentTest, NoSuccessOrRetryWhenClickOnlyReturnsAListing) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (const auto& outcome : {json(nullptr), json(false), json("true"), json(true)}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        auto page = json::parse(R"({"app":"app:clock","results":[{"address":"Stopwatch [abcdef123456]","actions":["click"]}]})");
+        if (!outcome.is_null()) page["confirmed"] = outcome;
+        observation.set(page.dump());
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "app:clock"}}));
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "click"}, {"app", "app:clock"},
+                                                  {"control", "Stopwatch [abcdef123456]"}}));
+        rig.mock.pushResponse(answer("Clicked."));
+        const auto result = agent.processQuery("Click the Stopwatch button in Clock once.");
+        const bool confirmed = outcome == true;
+        EXPECT_EQ(rig.mock.receivedBodies().size(), confirmed ? 3u : 2u) << outcome;
+        if (!confirmed) {
+            EXPECT_EQ(result.at("status"), "incomplete");
+            EXPECT_TRUE(contains(result.at("result").get<std::string>(), "without trying again"));
+        }
+        const auto log = rig.starts();
+        EXPECT_TRUE(contains(log, "\"operation\":\"click\""));
+        EXPECT_EQ(std::count(log.begin(), log.end(), '\n'), 3) << log;
+    }
+}
+
 TEST(ComputerUseAgentTest, NoDirectAppWorkerForUnattendedHosts) {
     Rig rig;
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"};

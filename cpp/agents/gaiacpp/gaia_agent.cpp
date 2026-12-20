@@ -853,6 +853,19 @@ void GaiaAgent::registerTools() {
                 return json{{"operation", op}, {"app", "Calculator"}, {"value", expression}};
             }
             if (op == "find") return args;
+            // Models sometimes omit the app when inspecting what they just
+            // opened. Bind only this read, never a change or a previous turn.
+            if (op == "controls" && !args.contains("app") && !turnToolCalls().empty()) {
+                const auto& last = turnToolCalls().back();
+                if (last.name == "pc_app" && last.succeeded && last.args.is_object() &&
+                    last.args.value("operation", "") == "open") {
+                    const auto page = json::parse(last.output, nullptr, false);
+                    if (page.contains("confirmed") && page.at("confirmed") == true &&
+                        !page.contains("error") && page.contains("address") && page.at("address").is_string() &&
+                        page.at("address").get_ref<const std::string&>().rfind("app:", 0) == 0)
+                        args["app"] = page.at("address");
+                }
+            }
             const std::string target = args.value("app", "");
             const std::string query = args.value("query", "");
             const auto validName = [](const std::string& s) {
@@ -2569,6 +2582,19 @@ void GaiaAgent::onToolResult(const std::string& name, const json& args, json& re
         result["status"] = "error";
         result["error"] = result.at("observation_error");
     }
+    if (name == "pc_app" && args.is_object() && !result.contains("error")) {
+        static const std::set<std::string> changes{
+            "click", "press", "toggle", "select", "expand", "collapse", "type", "focus"};
+        if (changes.count(args.value("operation", "")) &&
+            (!result.contains("confirmed") || result.at("confirmed") != true)) {
+            // A listing or an unsettled observation cannot prove an action.
+            // Stop the batch before the model can retry or claim success.
+            if (!result.is_object()) result = json::object();
+            result["status"] = "error";
+            result["error"] = "Desktop change not confirmed. Check the app before continuing.";
+            result["unconfirmed_change"] = true;
+        }
+    }
     if (nativeToolSelection() && name == "search_tools" && result.is_object() && result.contains("tools")) {
         if (desktopLookup_.exchange(false)) selectedTools_ = selectTurnTools(tools(), turnRequest());
         for (const auto& hit : result.at("tools")) selectedTools_.insert(hit.get<std::string>());
@@ -2694,7 +2720,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (request.empty() || request.size() > 512) return false;
     if (!calculatorExpression(request).empty() || desktopInventoryHint(request)) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
-    static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|select|switch|click|press|toggle|which apps|what apps|list)\b)");
+    static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
     static const std::regex target(R"(\b(button|checkbox|check box|menu item|text field|toolbar|desktop apps?|installed apps|running apps|view|tab|navigation|apps are running)\b)");
     static const std::regex mixed(
         R"([/\\:\n]|\.\w|\b(gaia|file|folder|browser|web|website|page|url|code|script|skill|download|email|send|save|edit|delete|create|type|compare|research)\b)");
@@ -2754,6 +2780,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     if (name != "pc_app" || !result.contains("error")) return {};
     const auto& error = result.at("error");
     if (options_.scheduledDesktop) return {};
+    if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true)
+        return "I couldn't verify the change. I stopped without trying again. Check the app before continuing.";
     if (error == kCalculatorCheckpointMismatch)
         return "Paused. I couldn't verify where the calculation left off, so I didn't click anything. "
                "Ask me to start the calculation over if you'd like to clear the display.";
