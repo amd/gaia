@@ -3103,6 +3103,10 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
     if (error == kBlankAppWindow) return kBlankAppWindow;
+    if (error == "A tab is covered or the pointer would hit another control.")
+        return "I couldn't reach the tab. Nothing moved. Uncover both tabs and try again.";
+    if (error == "Choose two tabs in the same window.")
+        return "Those tabs are in different windows. I can only reorder tabs within one window.";
     if (error == kWindowsPromptBlocked)
         return "A Windows prompt needs your attention. I stopped so you can answer it.";
     if (result.contains("unconfirmed_change") && result.at("unconfirmed_change") == true)

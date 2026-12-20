@@ -1163,6 +1163,28 @@ TEST(ComputerUseAgentTest, BlankWindowStopsBeforeMoreLookups) {
     EXPECT_EQ(rig.mock.receivedBodies().size(), 1u);
 }
 
+TEST(ComputerUseAgentTest, BlockedTabStopsBeforeAnotherDesktopRequest) {
+    testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
+    backend.set("sim");
+    for (const auto& error : {"A tab is covered or the pointer would hit another control.",
+                              "Choose two tabs in the same window."}) {
+        Rig rig;
+        auto options = rig.options(false);
+        options.interactiveApps = true;
+        GaiaAgent agent(rig.config(), options);
+        observation.set(json{{"status", "error"}, {"error", error}}.dump());
+        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+            return ToolConfirmResult::ALLOW_ONCE;
+        });
+        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "find"}, {"query", "Notepad"}}));
+        rig.mock.pushResponse(answer("Done."));
+        const auto result = agent.processQuery("In Notepad, move the Notes tab before Agenda.");
+        EXPECT_EQ(result.at("status"), "incomplete");
+        EXPECT_TRUE(contains(result.at("result").get<std::string>(), "tab"));
+        EXPECT_EQ(rig.mock.receivedBodies().size(), 1u);
+    }
+}
+
 TEST(ComputerUseAgentTest, WindowsPromptStopsRecoveryBeforeAnyOtherToolCall) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
