@@ -294,19 +294,19 @@ TEST(DocumentIndexTest, LiteralSearchPreservesOriginalTextAndNeverEmbedsQuery) {
     }, "letters");
     ToolRegistry reg;
     idx.registerTools(reg);
-    const std::string original = u8"الكِتَابُ رقم ١٢٣٤ محفوظ. REF-४८७. 早⼄⼥綾⾹.";
+    const std::string original = u8"الكِتَابُ رقم ١٢٣٤ محفوظ. REF-४८७. 早⼄⼥綾⾹. ΟΣ Straße.";
     const auto file = d.write("current.txt", original);
     idx.indexFile(file);
     idx.indexFile(d.write("archive.txt", "ref-487"));
     ASSERT_EQ(embedded.size(), 2u);
-    EXPECT_EQ(embedded.front(), u8"الكتاب رقم 1234 محفوظ. REF-487. 早乙女綾香.");
+    EXPECT_EQ(embedded.front(), u8"الكتاب رقم 1234 محفوظ. REF-487. 早乙女綾香. ΟΣ Straße.");
     json args = {{"literal", true}, {"top_k", 1}, {"query", "ref-487"}};
     const auto both = reg.executeTool("query_documents", args);
     ASSERT_EQ(both["count"], 2) << both;
     ASSERT_EQ(both["results"].size(), 1u);
     EXPECT_EQ(both["retrieval"], "literal");
     args["exact_file"] = file;
-    for (const auto* text : {u8"ﻛﺘﺎب رقم 1234", u8"早乙女綾香", "ref-487"}) {
+    for (const auto* text : {u8"ﻛﺘﺎب رقم 1234", u8"早乙女綾香", "ref-487", u8"ος", "STRASSE"}) {
         args["query"] = text;
         const auto result = reg.executeTool("query_documents", args);
         ASSERT_EQ(result["count"], 1) << result;

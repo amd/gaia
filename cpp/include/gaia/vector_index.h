@@ -12,6 +12,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -146,6 +147,10 @@ public:
     ///         it contains NaN/inf, or if it is all-zero while normalizeOnAdd
     ///         is enabled. Never returns garbage rankings instead.
     std::vector<std::pair<Id, float>> search(const std::vector<float>& query, size_t k) const;
+
+    /// Only score matching IDs. Apply the limit after filtering.
+    std::vector<std::pair<Id, float>> searchFiltered(const std::vector<float>& query, size_t k,
+                                                      const std::function<bool(const Id&)>& include) const;
 
     /// Remove the vector stored under @p id.
     /// @return true if it was removed, false if the id was not present.

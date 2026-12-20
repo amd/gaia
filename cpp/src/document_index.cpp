@@ -1976,11 +1976,11 @@ std::vector<DocumentHit> DocumentIndex::query(const std::string& q, size_t k,
     for (size_t r = 0; r < bm25.size() && r < depth; ++r) fused[bm25[r].second] += 1.0 / (kRrfK + r + 1);
     if (vectors_ && !qvec.empty()) {
         size_t rank = 0;
-        // A requested file may rank below every other file in the global index.
-        const size_t candidates = fileFilter.empty() ? std::min(chunks_.size(), depth) : chunks_.size();
-        for (const auto& [id, _] : vectors_->search(qvec, candidates)) {
+        const auto nearest = fileFilter.empty()
+            ? vectors_->search(qvec, depth)
+            : vectors_->searchFiltered(qvec, depth, [&](const std::string& id) { return allowed(std::stoul(id)); });
+        for (const auto& [id, _] : nearest) {
             const size_t i = std::stoul(id);
-            if (!allowed(i)) continue;
             fused[i] += 1.0 / (kRrfK + rank + 1);
             if (++rank >= depth) break;
         }

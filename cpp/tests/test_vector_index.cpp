@@ -234,6 +234,17 @@ TEST_F(VectorIndexTest, TopKReturnsOnlyKBestInOrder) {
     EXPECT_GT(hits[0].second, hits[1].second);
 }
 
+TEST_F(VectorIndexTest, FilterBeforeRankingAndLimit) {
+    VectorIndex index;
+    index.add("nearest", {1.f, 0.f});
+    index.add("outside", {1.f, 0.f});
+    index.add("selected", {0.f, 1.f});
+    auto hits = index.searchFiltered({1.f, 0.f}, 1, [](const auto& id) { return id == "selected"; });
+    ASSERT_EQ(hits.size(), 1u);
+    EXPECT_EQ(hits.front().first, "selected");
+    EXPECT_TRUE(index.searchFiltered({1.f, 0.f}, 3, [](const auto&) { return false; }).empty());
+}
+
 TEST_F(VectorIndexTest, KLargerThanIndexReturnsEverything) {
     VectorIndex index(1, Metric::L2);
     index.add("a", {0.0f});
