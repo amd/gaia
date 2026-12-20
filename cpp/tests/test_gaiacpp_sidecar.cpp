@@ -1999,6 +1999,32 @@ TEST_F(GaiacppSidecar, WorkspaceCommandCannotRunOutsideTheGuard) {
     }
 }
 
+TEST_F(GaiacppSidecar, AttachedDocumentExportNamesBothPathsDespiteWorkspaceAccess) {
+    const auto source = work_ / "ledger.txt", dest = work_ / "export.md";
+    std::ofstream(source) << "PRIVATE_REPORT_TEXT";
+    mock().pushResponse(toolReply("file_write", {{"from_document", source.string()}, {"path", dest.string()}}));
+    mock().pushResponse(answerReply("Done."));
+    ASSERT_NO_FATAL_FAILURE(startSidecar());
+    const json folders = json::array({work_.string()});
+    Turn turn(port_, queryBody("export1", "export the ledger",
+                               {{"session_id", "chat-export"}, {"documents", json::array({source.string()})},
+                                {"allowed_paths", folders}, {"workspace_folders", folders}}));
+    auto card = turn.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << turn.describe();
+    EXPECT_TRUE(card->value("needs_person", false));
+    EXPECT_FALSE(card->contains("always_scope"));
+    const auto summary = card->value("summary", "");
+    EXPECT_NE(summary.find("ledger.txt"), std::string::npos);
+    EXPECT_NE(summary.find("export.md"), std::string::npos);
+    EXPECT_NE(summary.find("replaces"), std::string::npos);
+    EXPECT_EQ(card->dump().find("PRIVATE_REPORT_TEXT"), std::string::npos);
+    EXPECT_FALSE(fs::exists(dest));
+    auto allow = decide("export1", "allow", card->at("confirm_id").get<std::string>());
+    ASSERT_TRUE(allow && allow->status == 200);
+    ASSERT_TRUE(turn.waitDone()) << turn.describe();
+    EXPECT_EQ(readFile(dest), "PRIVATE_REPORT_TEXT");
+}
+
 TEST_F(GaiacppSidecar, WorkspaceGrantsAreScopedToTheChatAndRevocable) {
     const auto first = work_ / "one.txt", hidden = work_ / ".vscode" / "tasks.json";
     const auto other = work_ / "two.txt", revoked = work_ / "three.txt", last = work_ / "four.txt";

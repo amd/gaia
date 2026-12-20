@@ -18,6 +18,7 @@
 #include <set>
 #include <sstream>
 
+#include <gaia/approval_text.h>
 #include <gaia/file_tools.h>
 #include <gaia/http_client.h>
 #include <gaia/git_tools.h>
@@ -731,7 +732,9 @@ void GaiaAgent::registerTools() {
                 json output = {{"path", args.at("path")}};
                 output["content"] = docs_->exportText(args.at("from_document").get<std::string>(),
                                                       args.at("indexed_revision").get<uint64_t>());
-                return save(output);
+                auto result = save(output);
+                result["local_only"] = true;
+                return result;
             } catch (const std::invalid_argument& e) {
                 return {{"status", "error"}, {"error", e.what()}};
             }
@@ -1659,7 +1662,7 @@ std::string GaiaAgent::shellApprovalNote(const std::string& command) const {
 void GaiaAgent::installEgressGate(std::shared_ptr<const Workspace> startRoots) {
     toolRegistry().setCallGate([this, startRoots](const ToolInfo& tool, const json& args) -> std::string {
         if (tool.name == "file_write" && args.contains("from_document")) {
-            return "This saves the entire indexed document as text, including any private passages.";
+            return approvalSummary(tool.name, args) + " The copy includes private passages.";
         }
         if (!startRoots) return "";  // Full filesystem access retains the export gate only.
         if (sendsAttachment(tool.name)) {

@@ -45,6 +45,9 @@ def written_file_path(tool: str, args: Any) -> Optional[str]:
     """The path a file-writing tool call names ("" when it names none); None for any other call."""
     if tool not in WRITE_TOOLS or not isinstance(args, dict):
         return None
+    # Approval to export an entire indexed document is for a local copy.
+    if tool == "file_write" and "from_document" in args:
+        return ""
     # Prefer the field the invoked tool uses if the call contains both spellings.
     raw = (
         args.get("path")
@@ -64,7 +67,7 @@ def attachment_path(
     if not isinstance(data, dict) or data.get("truncated") or data.get("error"):
         return ""
     if tool in WRITE_TOOLS:
-        return pending
+        return "" if data.get("local_only") else pending
     if data.get("status") != "success" or data.get("copy_not_saved"):
         return ""
     if event.get("chat_attachment") is True and event.get("tool") == tool:

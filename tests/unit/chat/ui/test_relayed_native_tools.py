@@ -130,6 +130,23 @@ class TestApprovalCards:
         }
         assert "file_edit" not in json.dumps(card)
 
+    def test_export_approval_keeps_source_and_overwrite_notice(self):
+        note = "Save all indexed text from sales.pdf to copy.md? This replaces any existing destination file."
+        [card] = _relay(
+            _prompt(
+                "file_write",
+                {"path": "copy.md", "from_document": "sales.pdf"},
+                summary=note,
+                needs_person=True,
+                prompt_context={"risk_note": note},
+            )
+        ).events
+        assert card["tool"] == "write_file"
+        assert card["args"]["file_path"] == "copy.md"
+        assert card["args"]["_risk_note"] == note
+        assert card["needs_person"] is True
+        assert "always_scope" not in card
+
     def test_a_write_carries_what_will_be_saved(self):
         [card] = _relay(
             _prompt("file_write", {"path": "notes.md", "content": "hello\n"})

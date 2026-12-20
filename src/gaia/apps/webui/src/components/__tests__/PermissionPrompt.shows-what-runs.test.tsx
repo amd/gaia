@@ -50,6 +50,20 @@ afterEach(() => {
 });
 
 describe('a permission card shows what will run', () => {
+    it('names the source and replacement when exporting an indexed document', () => {
+        const card = show({
+            tool: 'write_file',
+            toolArgs: {
+                file_path: 'copy.md',
+                from_document: 'sales.pdf',
+                _risk_note: 'Save all indexed text from sales.pdf to copy.md? This replaces any existing destination file.',
+            },
+        });
+        expect(card).toHaveTextContent('sales.pdf');
+        expect(card).toHaveTextContent('copy.md');
+        expect(card).toHaveTextContent('replaces any existing destination file');
+    });
+
     it('shows a zero-width character in a file name as a code, with a note', () => {
         const card = show({ tool: 'write_file', toolArgs: { file_path: 'C:\\w\\inv\u200Boice.txt', content: 'x' } });
         expect(card).toHaveTextContent('inv[U+200B]oice.txt');

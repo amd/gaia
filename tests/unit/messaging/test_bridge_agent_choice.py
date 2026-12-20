@@ -214,3 +214,12 @@ def test_gaiacpps_file_tools_name_the_file_they_write(tool):
         bridge.written_file_path(tool, {"path": "notes.md", "file_path": "other.md"})
         == "notes.md"
     )
+
+
+def test_approved_document_export_does_not_authorize_upload():
+    args = {"from_document": "report.pdf", "path": "copy.md"}
+    assert bridge.written_file_path("file_write", args) == ""
+    result = {"tool": "file_write", "data": {"success": True, "local_only": True}}
+    assert bridge.attachment_path("file_write", "copy.md", result) == ""
+    del result["data"]["local_only"]
+    assert bridge.attachment_path("file_write", "copy.md", result) == "copy.md"

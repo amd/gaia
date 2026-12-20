@@ -1430,8 +1430,10 @@ private:
             browserSummary =
                 url.empty() ? "Wait for sign-in in GAIA Browser" : "Open " + url + " in GAIA Browser for sign-in";
         }
+        const bool exportText = tool == "file_write" && args.contains("from_document");
         const std::string summary = shell                     ? "Run: " + visible(args.value("command", ""), Shown::Command)
-                                    : pathAccess || standalone || isDesktopTool(tool) ? approvalSummary(tool, args)
+                                    : pathAccess || standalone || isDesktopTool(tool) || exportText
+                                        ? approvalSummary(tool, args)
                                     : tool == "web_fetch"     ? forwardingQuestion(args)
                                     : !browserSummary.empty() ? browserSummary
                                     : !learnSummary.empty()   ? learnSummary
