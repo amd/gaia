@@ -393,6 +393,13 @@ A default run on a full-tier model offers 44 tools (`GET /health` from `gaiacpp 
 | MCP | `list_mcp_resources`, `read_mcp_resource` | Free | When a connected server offers resources |
 | MCP | `list_mcp_prompts`, `get_mcp_prompt` | Free | When a connected server offers prompts |
 
+To find recently changed files, set `recent_days` on `file_search`. For example,
+`{"path":"reports","pattern":"*.pdf","recent_days":7,"max_results":10}`
+returns up to ten PDFs modified in the last week, newest first. Each match
+includes `size_bytes` and `age_seconds`. The count includes matches beyond
+the limit. The search respects folder grants and ignore rules. Use a separate
+search for `content_pattern`, which counts matching lines.
+
 `--disallowed-tools` can take any of these away, MCP tools included. A tool the compact tier leaves out is still registered but switched off, so `--feature-tier full` brings it back. A helper started by `delegate_task` gets only `file_read`, `file_search` and `read_tool_output`, and loses whatever `--disallowed-tools` withheld from the agent.
 
 The tool names and which ones ask are pinned by `tests/fixtures/gaiacpp_tools.json`.

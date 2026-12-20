@@ -21,6 +21,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <set>
@@ -2131,7 +2132,7 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
         "containing '/' is matched against the path relative to the search "
         "root, otherwise against the file name. Files excluded by .gitignore, "
         ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
-        "content_pattern (substring match within file contents).";
+        "content_pattern (substring match within file contents) or use recent_days for the latest files.";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
@@ -2144,6 +2145,9 @@ ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
          "Substring to search for within matched files"},
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
+        {"recent_days", ToolParamType::INTEGER, false,
+         "Return files modified in the last 1-36500 days, newest first, with size and age. "
+         "Use pattern '*' for all files. Cannot combine with content_pattern. Limit 200 results."},
     };
     info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
@@ -2220,6 +2224,28 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
         const std::string searchPath = scope.singleFile ? std::string() : scope.target;
         pattern = scope.pattern;
         std::string contentPattern = args.value("content_pattern", "");
+        const bool recent = args.contains("recent_days");
+        if (recent) {
+            const auto& days = args.at("recent_days");
+            if (!days.is_number_integer() || days < 1 || days > 36500)
+                return json{{"error", "recent_days must be an integer between 1 and 36500."}};
+            if (!contentPattern.empty())
+                return json{{"error", "Choose recent_days or content_pattern. One counts files, the other counts lines."}};
+            if (args.contains("max_results")) {
+                const auto& count = args.at("max_results");
+                if (!count.is_number_integer() || count < 1 || count > 200)
+                    return json{{"error", "Recent searches require max_results between 1 and 200."}};
+            }
+        }
+        // Keep only the newest N throughout the walk. Equal timestamps sort by path.
+        const auto now = fs::file_time_type::clock::now();
+        const auto cutoff = now - std::chrono::hours(24 * args.value("recent_days", 0));
+        using RecentKey = std::pair<fs::file_time_type, std::string>;
+        const auto newest = [](const RecentKey& a, const RecentKey& b) {
+            return a.first != b.first ? a.first > b.first : a.second < b.second;
+        };
+        std::map<RecentKey, std::uintmax_t, decltype(newest)> latest(newest);
+        int statSkipped = 0;
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
 
@@ -2242,6 +2268,18 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
 
         // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
         const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
+            if (recent) {
+                std::error_code ec;
+                const auto modified = fs::last_write_time(file, ec);
+                if (ec) { ++statSkipped; return; }
+                if (modified < cutoff) return;
+                const auto bytes = fs::file_size(file, ec);
+                if (ec) { ++statSkipped; return; }
+                ++total;
+                latest.emplace(RecentKey{modified, shown}, bytes);
+                if (latest.size() > static_cast<size_t>(maxResults)) latest.erase(std::prev(latest.end()));
+                return;
+            }
             if (contentPattern.empty()) {
                 ++total;
                 if (static_cast<int>(matches.size()) < maxResults) matches.push_back(json{{"path", shown}});
@@ -2274,11 +2312,18 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
             }
         };
         const auto finish = [&] {
+            for (const auto& [key, bytes] : latest) {
+                using Seconds = std::chrono::seconds;
+                const auto age = std::chrono::duration_cast<Seconds>(now.time_since_epoch()) -
+                                 std::chrono::duration_cast<Seconds>(key.first.time_since_epoch());
+                matches.push_back({{"path", key.second}, {"size_bytes", bytes}, {"age_seconds", age.count()}});
+            }
             json result{
                 {"matches", matches},
                 {"total", total},
                 {"ignored_skipped", ignoredSkipped},
             };
+            if (statSkipped > 0) result["metadata_unavailable"] = statSkipped;
             if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
             if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
             if (stopped) {
@@ -2303,7 +2348,8 @@ json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeL
                 consider(file, file.filename().u8string(), file.generic_u8string());
             }
             json result = finish();
-            if (total == 0 && contentPattern.empty()) result["note"] = "No file at " + scope.target + ".";
+            if (total == 0 && recent) result["note"] = "No recent match at " + scope.target + ".";
+            else if (total == 0 && contentPattern.empty()) result["note"] = "No file at " + scope.target + ".";
             return result;
         }
 

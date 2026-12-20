@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -803,6 +804,36 @@ TEST_F(FileToolsTest, FileEdit_EmptyOldString) {
 // file_search tests
 // ---------------------------------------------------------------------------
 
+TEST_F(FileToolsTest, FileSearch_RecentSortsBeforeLimitingAndHonorsIgnoreRules) {
+    writeFile(".gitignore", "ignored.txt\n");
+    writeFile("ignored.txt", "ignored");
+    const auto now = fs::file_time_type::clock::now();
+    const std::map<std::string, int> ages = {{"a.txt", 23}, {"b.txt", 1}, {"c.txt", 1}, {"d.txt", 25}};
+    for (const auto& [name, hours] : ages) {
+        writeFile(name, "abc");
+        fs::last_write_time(tempDir_ / name, now - std::chrono::hours(hours));
+    }
+    ToolInfo tool = FileIOTools::fileSearch();
+    json args = {{"path", tempDir_.string()}, {"pattern", "*.txt"}, {"recent_days", 1}, {"max_results", 2}};
+    auto result = tool.callback(args);
+    ASSERT_EQ(result["total"], 3) << result.dump();
+    ASSERT_EQ(result["matches"].size(), 2u);
+    const auto& first = result["matches"][0];
+    EXPECT_EQ(fs::u8path(first.at("path").get<std::string>()).filename(), "b.txt");
+    EXPECT_EQ(first["size_bytes"], 3);
+    EXPECT_NEAR(first["age_seconds"].get<double>(), 3600, 5);
+    args["pattern"] = (tempDir_ / "d.txt").string();
+    EXPECT_EQ(tool.callback(args)["total"], 0);
+    args["content_pattern"] = "abc";
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+    args.erase("content_pattern");
+    args["recent_days"] = 0;
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+    args["recent_days"] = 30;
+    args["max_results"] = 201;
+    EXPECT_TRUE(tool.callback(args).contains("error"));
+}
+
 TEST_F(FileToolsTest, FileSearch_ByNamePattern) {
     writeFile("alpha.cpp", "int main() {}");
     writeFile("beta.cpp", "void foo() {}");
@@ -1199,7 +1230,7 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     ToolInfo info = FileIOTools::fileSearch();
     EXPECT_EQ(info.name, "file_search");
     EXPECT_EQ(info.policy, ToolPolicy::ALLOW);
-    EXPECT_EQ(info.parameters.size(), 4u);
+    ASSERT_EQ(info.parameters.size(), 5u);
     EXPECT_EQ(info.parameters[0].name, "pattern");
     EXPECT_TRUE(info.parameters[0].required);
     EXPECT_EQ(info.parameters[1].name, "path");
@@ -1208,6 +1239,8 @@ TEST_F(FileToolsTest, ToolInfo_FileSearchParams) {
     EXPECT_FALSE(info.parameters[2].required);
     EXPECT_EQ(info.parameters[3].name, "max_results");
     EXPECT_FALSE(info.parameters[3].required);
+    EXPECT_EQ(info.parameters[4].name, "recent_days");
+    EXPECT_FALSE(info.parameters[4].required);
 }
 
 // ---------------------------------------------------------------------------

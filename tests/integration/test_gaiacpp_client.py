@@ -23,6 +23,17 @@ NOTE = "client-note.txt"
 
 _SCRIPT = [
     {
+        "when": "recent reports",
+        "tool_calls": [
+            {
+                "name": "file_search",
+                "arguments": {"pattern": "*.txt", "recent_days": 7, "max_results": 1},
+            }
+        ],
+        "then": "Found reports.",
+        "echo_results": True,
+    },
+    {
         "when": "narrate a greeting",
         "tool_calls": [
             {"name": "text_to_speech", "arguments": {"text": "Welcome to GAIA."}}
@@ -255,6 +266,19 @@ def test_a_session_reports_its_model_and_answers_two_turns(pc):
     assert first.ok and first.answer == "Hello from the scripted model."
     assert second.ok and second.answer == "Hello from the scripted model."
     assert first.events[-1]["type"] == "final"
+
+
+def test_recent_reports_use_native_search(pc):
+    work, common = pc
+    (work / "latest.txt").write_text("new", encoding="utf8")
+    old = work / "older.txt"
+    old.write_text("old", encoding="utf8")
+    yesterday = time.time() - 86400
+    os.utime(old, (yesterday, yesterday))
+    with Session(**common) as agent:
+        turn = agent.ask("show recent reports", timeout=120)
+    assert turn.ok, turn.error
+    assert "latest.txt" in turn.answer and "older.txt" not in turn.answer
 
 
 @pytest.mark.parametrize("decision,written", [("allow", True), ("deny", False)])
