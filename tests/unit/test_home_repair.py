@@ -15,6 +15,7 @@ import pytest
 pytest.importorskip("fastapi")
 
 from gaia import home_repair as hr
+from gaia.agents.base.memory_store import MemoryStore
 from gaia.ui.database import ChatDatabase
 
 PAGE = 4096
@@ -51,8 +52,11 @@ def truncate(path: Path, keep: float) -> bytes:
 
 def table_pages(path: Path, table: str) -> list:
     """The leaf pages holding *table*'s rows, found by a planted row's text."""
+    return leaf_pages(path, {"messages": b" message ", "sessions": b"Chat "}[table])
+
+
+def leaf_pages(path: Path, marker: bytes) -> list:
     data = path.read_bytes()
-    marker = {"messages": b" message ", "sessions": b"Chat "}[table]
     return [
         n
         for n in range(1, len(data) // PAGE)
@@ -81,8 +85,7 @@ def counts(path: Path):
 @pytest.fixture
 def known_damaged(chats, monkeypatch):
     """The finder's answer without its opening, so checkpointing, the database."""
-    found = hr.DamagedFile(hr.CHATS, chats, "malformed")
-    monkeypatch.setattr(hr, "find_damaged_chats", lambda path=None: found)
+    monkeypatch.setattr(hr, "_database_damage", lambda path, read_rows: "malformed")
 
 
 # ── What counts as damage ───────────────────────────────────────────────────
@@ -230,6 +233,15 @@ def test_the_wal_is_read_and_kept_with_the_damaged_file(chats, known_damaged):
         assert conn.execute("SELECT title FROM sessions WHERE id='late'").fetchone()
 
 
+def test_a_database_in_use_is_not_reported_as_sound(chats, monkeypatch):
+    def locked(conn):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(hr, "_broken_page", locked)
+    with pytest.raises(hr.RepairError, match="locked.*close other GAIA windows"):
+        hr.repair_chats()
+
+
 def test_a_full_disk_moves_nothing(chats, monkeypatch):
     before = truncate(chats, 0.6)
 
@@ -313,6 +325,56 @@ def test_new_messages_never_reuse_a_lost_ones_id(chats):
         assert db.add_message(session["id"], "user", "hello") > 400
     finally:
         db.close()
+
+
+# ── Memory ──────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def memory(home, monkeypatch):
+    """A memory database of 200 facts and 200 conversation turns."""
+    monkeypatch.delenv("GAIA_MEMORY_DB", raising=False)
+    path = home / "memory.db"
+    store = MemoryStore(path)
+    for n in range(200):
+        store.store(category="fact", content=f"Fact {n}: item{n} " + f"w{n} " * 60)
+        store.store_turn("session", "user", f"turn {n} " + f"t{n} " * 60)
+    store.close()
+    return path
+
+
+def test_damaged_memory_keeps_what_can_be_read_and_can_be_searched(memory):
+    assert hr.find_damaged_memory() is None
+    before = overwrite(memory, leaf_pages(memory, b"Fact ")[4:6])
+    assert hr.find_damaged_memory(read_rows=False).kind == "memory"
+
+    result = hr.repair_memory()
+
+    assert result.kept_at.name.startswith("memory.damaged-")
+    assert result.kept_at.read_bytes() == before
+    kept = result.as_json()["memories"]
+    assert 100 < kept < 200
+    store = MemoryStore(memory)
+    try:
+        assert store.search("item199")
+        store.store(category="fact", content="A brand new fact about otters")
+        assert store.search("otters")
+    finally:
+        store.close()
+    assert hr.find_damaged_memory() is None
+
+
+def test_unreadable_memory_starts_empty_and_is_kept(memory):
+    memory.write_bytes(b"not a database" * 1000)
+    result = hr.repair_memory()
+    assert result.as_json()["memories"] == 0 and result.kept_at.exists()
+    assert not memory.exists()
+
+
+def test_healthy_memory_is_left_alone(memory):
+    before = memory.read_bytes()
+    assert hr.repair_memory().kept_at is None
+    assert memory.read_bytes() == before
 
 
 # ── Settings ────────────────────────────────────────────────────────────────

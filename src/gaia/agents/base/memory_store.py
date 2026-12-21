@@ -1498,7 +1498,12 @@ class MemoryStore:
         self._lock = threading.Lock()
         self._closed = False
 
-        self._init_schema()
+        try:
+            self._init_schema()
+        except BaseException:
+            # Left open, it keeps a damaged file from being moved on Windows.
+            self._conn.close()
+            raise
         logger.debug("[MemoryStore] initialized at %s", db_path)
 
     # ------------------------------------------------------------------

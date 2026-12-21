@@ -912,7 +912,7 @@ The parser is built in [`src/gaia/cli.py`](src/gaia/cli.py); some command groups
 - `gaia youtube --download-transcript <url>` - YouTube utilities (transcript download)
 - `gaia stats` - Show statistics from the most recent run
 - `gaia memory` - Manage agent memory (onboarding bootstrap, status)
-- `gaia repair {chats|settings}` - Set a damaged chat database or `config.json` aside, keeping it, and recover readable chats
+- `gaia repair {chats|settings|memory}` - Set a damaged chat database, `config.json` or memory database aside, keeping it, and recover what can be read
 - `gaia diagnostics` - Bundle logs + system info into a tarball for bug reports
 - `gaia agent {test|configure|health|status|export|import|install}` - Manage agents
 

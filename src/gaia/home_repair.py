@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: MIT
 """Damaged files in the GAIA home: recognise them, and set them aside on request.
 
-Two files stop GAIA from starting when they are damaged: the chat database and
-``config.json``. The finders here only look. The repairs run when the person asks
-(``gaia repair``, or the desktop app's button), and they delete nothing: the
-damaged file stays beside the new one under a dated name.
+The chat database and ``config.json`` stop GAIA from starting when they are
+damaged; the memory database only takes memory away. The finders here only look.
+The repairs run when the person asks (``gaia repair``, or a button in the app),
+and they delete nothing: the damaged file stays beside the new one under a dated
+name.
 
 A locked database, a full disk or a file GAIA may not read is not damage.
 """
@@ -22,7 +23,7 @@ from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from gaia.config import DamagedConfigError, GaiaConfig, GaiaConfigError
 
@@ -30,6 +31,7 @@ logger = logging.getLogger(__name__)
 
 CHATS = "chats"
 SETTINGS = "settings"
+MEMORY = "memory"
 
 #: Exit code of a command a damaged file stopped (EX_DATAERR).
 DAMAGED_EXIT = 65
@@ -63,7 +65,9 @@ _HARMLESS = re.compile(
     r"|Page \d+:? (is )?never used"
 )
 
-_WHAT = {CHATS: "chat list", SETTINGS: "settings file"}
+_VIRTUAL = re.compile(r"\s*CREATE\s+VIRTUAL\s", re.IGNORECASE)
+
+_WHAT = {CHATS: "chat list", SETTINGS: "settings file", MEMORY: "memory file"}
 
 #: JSON kept in ``messages``; a value that no longer parses is dropped on recovery.
 _MESSAGE_JSON = (
@@ -90,7 +94,7 @@ class RepairError(RuntimeError):
 
 @dataclass(frozen=True)
 class DamagedFile:
-    """One damaged file: which (``chats`` or ``settings``), where, and how it shows."""
+    """One damaged file: which (``chats``, ``settings`` or ``memory``), where, and how it shows."""
 
     kind: str
     path: Path
@@ -118,6 +122,7 @@ class RepairResult:
             "kept_at": str(self.kept_at) if self.kept_at else None,
             "chats": self.recovered.get("sessions", 0),
             "messages": self.recovered.get("messages", 0),
+            "memories": self.recovered.get("knowledge", 0),
         }
 
 
@@ -164,7 +169,11 @@ def _broken_page(conn: sqlite3.Connection) -> Optional[str]:
 
 
 def _database_damage(path: Path, read_rows: bool) -> Optional[str]:
-    """How the database at *path* is damaged, or None when it reads through."""
+    """How the database at *path* is damaged, or None when it reads through.
+
+    Raises:
+        sqlite3.Error: It could not be checked, e.g. another program has it locked.
+    """
     try:
         with closing(sqlite3.connect(str(path), timeout=5)) as conn:
             broken = _broken_page(conn)
@@ -179,7 +188,7 @@ def _database_damage(path: Path, read_rows: bool) -> Optional[str]:
     except sqlite3.Error as e:
         if is_sqlite_damage(e):
             return str(e)
-        logger.warning("Could not check %s for damage: %s", path, e)
+        raise
     return None
 
 
@@ -197,12 +206,29 @@ def find_damaged_chats(
     Without *read_rows* only the file's structure is checked, which takes about
     a second per gigabyte: quick enough for every start.
     """
-    path = path or chat_database_path()
+    return _find_damaged_database(CHATS, path or chat_database_path(), read_rows)
+
+
+def find_damaged_memory(*, read_rows: bool = True) -> Optional[DamagedFile]:
+    """The memory database, when it is damaged. *read_rows* as for the chats."""
+    from gaia.agents.base.memory_store import resolve_memory_db_path
+
+    return _find_damaged_database(MEMORY, resolve_memory_db_path(), read_rows)
+
+
+def _find_damaged_database(
+    kind: str, path: Path, read_rows: bool
+) -> Optional[DamagedFile]:
     # SQLite reads an empty file as a new database, so it holds nothing to keep.
     if not path.is_file() or path.stat().st_size == 0:
         return None
-    reason = _database_damage(path, read_rows)
-    return DamagedFile(CHATS, path, reason) if reason else None
+    try:
+        reason = _database_damage(path, read_rows)
+    except sqlite3.Error as e:
+        # Whatever opens it next reports that; it is not damage.
+        logger.warning("Could not check %s for damage: %s", path, e)
+        return None
+    return DamagedFile(kind, path, reason) if reason else None
 
 
 def find_damaged_settings() -> Optional[DamagedFile]:
@@ -311,7 +337,7 @@ def repair_settings() -> RepairResult:
         raise RepairError(str(e)) from e
 
 
-# ── Recovering chats ────────────────────────────────────────────────────────
+# ── Recovering a database ───────────────────────────────────────────────────
 
 
 def _rows(conn: sqlite3.Connection, table: str, columns: str) -> Iterator[tuple]:
@@ -366,6 +392,13 @@ def _copy_tables(old: sqlite3.Connection, new: sqlite3.Connection) -> None:
         for row in _rows(old, "sqlite_master", "type, name, sql")
         if row[2] and not str(row[1]).startswith("sqlite_")
     ]
+    # Search indexes hold nothing of their own; the store that owns them rebuilds them.
+    virtual = [n for _, n, sql in schema if _VIRTUAL.match(sql)]
+    schema = [
+        row
+        for row in schema
+        if not any(row[1] == v or row[1].startswith(f"{v}_") for v in virtual)
+    ]
 
     def create(sql: str, name: str) -> bool:
         try:
@@ -401,9 +434,8 @@ def _json_or_none(value: Any) -> Any:
 
 
 def _keep_ids_unique(conn: sqlite3.Connection, issued: Dict[str, int]) -> None:
-    """Never hand out an id the damaged file had, which the usage log still names."""
-    used = conn.execute("SELECT MAX(message_id) FROM usage_turns").fetchone()[0]
-    highest = {**issued, "messages": max(issued.get("messages", 0), used or 0)}
+    """Never hand out an id the damaged file had."""
+    highest = dict(issued)
     for name, seq in conn.execute("SELECT name, seq FROM sqlite_sequence").fetchall():
         highest[name] = max(highest.get(name, 0), seq)
     conn.execute("DELETE FROM sqlite_sequence")
@@ -438,10 +470,8 @@ def _mend(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def _recover_chats(damaged: Path, target: Path) -> Dict[str, int]:
-    """Write what *damaged* (a copy) still holds to *target*; rows per table."""
-    from gaia.ui.database import ChatDatabase
-
+def _copy_database(damaged: Path, target: Path) -> Dict[str, int]:
+    """Write every row *damaged* still holds to *target*; the last ids it used."""
     with (
         closing(sqlite3.connect(str(damaged))) as old,
         closing(sqlite3.connect(str(target))) as new,
@@ -452,29 +482,78 @@ def _recover_chats(damaged: Path, target: Path) -> Dict[str, int]:
         old.text_factory = lambda raw: raw.decode("utf-8", errors="replace")
         _copy_tables(old, new)
         new.commit()
-        issued = {
+        return {
             name: seq
             for name, seq in _rows(old, "sqlite_sequence", "name, seq")
             if isinstance(name, str) and isinstance(seq, int)
         }
 
+
+def _count_rows(conn: sqlite3.Connection, *tables: str) -> Dict[str, int]:
+    """Rows per table, once SQLite finds the recovered copy sound."""
+    broken = _broken_page(conn)
+    if broken:
+        raise sqlite3.DatabaseError(f"the recovered copy is malformed: {broken}")
+    return {
+        table: conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        for table in tables
+    }
+
+
+def _recover_memory(damaged: Path, target: Path) -> Dict[str, int]:
+    """Write what *damaged* (a copy) still holds to *target*; rows per table."""
+    from gaia.agents.base.memory_store import MemoryStore
+
+    issued = _copy_database(damaged, target)
+    store = MemoryStore(target)
+    try:
+        store.rebuild_fts()
+    finally:
+        store.close()
+    with closing(sqlite3.connect(str(target))) as new:
+        _keep_ids_unique(new, issued)
+        new.commit()
+        return _count_rows(
+            new, "knowledge", "conversations", "procedures", "skill_deltas", "forgotten"
+        )
+
+
+def _recover_chats(damaged: Path, target: Path) -> Dict[str, int]:
+    """Write what *damaged* (a copy) still holds to *target*; rows per table."""
+    from gaia.ui.database import ChatDatabase
+
+    issued = _copy_database(damaged, target)
     # Opening it brings an older schema up to date, as any start does.
     ChatDatabase(str(target)).close()
     with closing(sqlite3.connect(str(target))) as new:
         _mend(new)
+        # The usage log still names messages whose rows are gone.
+        used = new.execute("SELECT MAX(message_id) FROM usage_turns").fetchone()[0]
+        issued["messages"] = max(issued.get("messages", 0), used or 0)
         _keep_ids_unique(new, issued)
         new.commit()
-        broken = _broken_page(new)
-        if broken:
-            raise sqlite3.DatabaseError(f"the recovered copy is malformed: {broken}")
-        return {
-            table: new.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
-            for table in ("sessions", "messages", "documents", "scheduled_tasks")
-        }
+        return _count_rows(new, "sessions", "messages", "documents", "scheduled_tasks")
 
 
 def repair_chats(path: Optional[Path] = None) -> RepairResult:
-    """Set a damaged chat database aside and put what it still holds in its place.
+    """Set a damaged chat database aside; see :func:`_repair_database`."""
+    return _repair_database(CHATS, path or chat_database_path(), _recover_chats)
+
+
+def repair_memory() -> RepairResult:
+    """Set a damaged memory database aside; see :func:`_repair_database`.
+
+    Every process using memory must have closed it first.
+    """
+    from gaia.agents.base.memory_store import resolve_memory_db_path
+
+    return _repair_database(MEMORY, resolve_memory_db_path(), _recover_memory)
+
+
+def _repair_database(
+    kind: str, path: Path, recover: Callable[[Path, Path], Dict[str, int]]
+) -> RepairResult:
+    """Set a damaged database aside and put what it still holds in its place.
 
     With nothing readable, no file is put in its place and the next start makes a
     new one. The old file moves only once the recovered one is complete.
@@ -482,10 +561,9 @@ def repair_chats(path: Optional[Path] = None) -> RepairResult:
     Raises:
         RepairError: The disk is full or a file is in use; nothing was moved.
     """
-    path = path or chat_database_path()
-    if not find_damaged_chats(path):
-        return RepairResult(CHATS)
     try:
+        if not path.is_file() or not _database_damage(path, read_rows=True):
+            return RepairResult(kind)
         for left in path.parent.glob(f"{_WORK_PREFIX}*"):
             # Copies from a repair the PC cut short.
             shutil.rmtree(left, ignore_errors=True)
@@ -499,7 +577,7 @@ def repair_chats(path: Optional[Path] = None) -> RepairResult:
             if wal.exists():
                 shutil.copyfile(wal, f"{copy}-wal")
             try:
-                recovered = _recover_chats(copy, rebuilt)
+                recovered = recover(copy, rebuilt)
             except (sqlite3.Error, RuntimeError) as e:
                 if _is_environment_error(e):
                     raise
@@ -510,7 +588,7 @@ def repair_chats(path: Optional[Path] = None) -> RepairResult:
                 _DB_COMPANIONS,
                 replacement=rebuilt if any(recovered.values()) else None,
             )
-            return RepairResult(CHATS, kept_at=kept_at, recovered=recovered)
+            return RepairResult(kind, kept_at=kept_at, recovered=recovered)
     except RepairError:
         raise
     except (OSError, sqlite3.Error, RuntimeError) as e:
