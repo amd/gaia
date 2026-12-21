@@ -92,6 +92,12 @@ def test_test_plan_keeps_app_steps_and_drops_dev_commands():
 # ── test_report: the finish gate ─────────────────────────────────────────
 
 
+@pytest.fixture
+def no_coverage(monkeypatch):
+    """For tests about one item: the standing coverage cells would drown it."""
+    monkeypatch.setattr(report, "coverage_cells", lambda: [])
+
+
 def _run(tmp_path, cmd, **kw):
     getattr(report, f"cmd_{cmd}")(SimpleNamespace(run=tmp_path, **kw))
 
@@ -117,8 +123,16 @@ def _init(tmp_path):
     )
 
 
-def _set(tmp_path, item, status, note="seen", evidence=None):
-    _run(tmp_path, "set", item=item, status=status, note=note, evidence=evidence)
+def _set(tmp_path, item, status, note="seen", evidence=None, metric=None):
+    _run(
+        tmp_path,
+        "set",
+        item=item,
+        status=status,
+        note=note,
+        evidence=evidence,
+        metric=metric,
+    )
 
 
 def _link(tmp_path, f, status=None, note=None, issue=None, pr=None):
@@ -129,7 +143,7 @@ def _problems(tmp_path):
     return report.problems(report.load(tmp_path))
 
 
-def test_gate_holds_until_a_retest_round_passes_clean(tmp_path):
+def test_gate_holds_until_a_retest_round_passes_clean(tmp_path, no_coverage):
     _init(tmp_path)
     assert any("still planned" in p for p in _problems(tmp_path))
 
@@ -228,14 +242,14 @@ def test_an_untested_p1_keeps_the_pass_open_until_ruled_out(tmp_path):
 
 def test_failures_and_skips_must_say_why(tmp_path):
     _init(tmp_path)
-    for status in ("failed", "not-tested", "blocked"):
+    for status in ("failed", "not-tested", "blocked", "out-of-scope"):
         with pytest.raises(SystemExit):
             _set(tmp_path, "T1", status, note=None)
     with pytest.raises(SystemExit):
         _set(tmp_path, "T1", "passed", note=None, evidence=None)
 
 
-def test_init_from_scope_marks_unreachable_changes_out_of_scope(tmp_path):
+def test_init_from_scope_marks_unreachable_changes_out_of_scope(tmp_path, no_coverage):
     scope_file = tmp_path / "scope.json"
     scope_file.write_text(
         json.dumps(
@@ -293,6 +307,73 @@ def test_init_from_scope_marks_unreachable_changes_out_of_scope(tmp_path):
         "PR2": "out-of-scope",
     }
     assert rep["items"][0]["steps"] == ["click it"]
+
+
+# ── coverage: a pass can't skip an area nobody remembered ────────────────
+
+
+def test_every_pass_plans_every_coverage_cell(tmp_path):
+    _init(tmp_path)
+    cells = {c["id"] for c in report.coverage_cells()}
+    items = {i["id"]: i for i in report.load(tmp_path)["items"]}
+    assert cells <= set(items)
+    assert {items[c]["priority"] for c in cells} == {"P1"}
+
+
+def test_coverage_holds_every_risk_area_and_surface():
+    cells = report.coverage_cells()
+    assert len({c["id"] for c in cells}) == len(cells)
+    assert {c["area"] for c in cells} == {
+        "journey",
+        "recovery",
+        "stress",
+        "adversarial",
+        "security",
+        "privacy",
+        "memory",
+        "performance",
+        "durability",
+    }
+    assert {"cli", "tui", "agent-ui"} <= {c["surface"] for c in cells}
+    assert all(c["title"] and c["pass"] for c in cells)
+
+
+def test_a_report_that_never_planned_a_cell_is_not_finished(tmp_path):
+    _init(tmp_path)
+    rep = report.load(tmp_path)
+    rep["items"] = [i for i in rep["items"] if i["id"] != "CRASH-1"]
+    report.save(tmp_path, rep)
+    assert any("never planned: CRASH-1" in p for p in _problems(tmp_path))
+    _run(tmp_path, "cover")
+    assert not any("never planned" in p for p in _problems(tmp_path))
+
+
+def test_a_measured_cell_cannot_pass_without_its_numbers(tmp_path):
+    _init(tmp_path)
+    with pytest.raises(SystemExit, match="health_p95_ms, index_s"):
+        _set(tmp_path, "PERF-2", "passed")
+    with pytest.raises(SystemExit, match="NAME=NUMBER"):
+        _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=fast"])
+    _set(tmp_path, "PERF-2", "passed", metric=["health_p95_ms=27", "index_s=222"])
+    assert "health_p95_ms=27" in (tmp_path / "report.md").read_text(encoding="utf-8")
+
+
+def test_compare_flags_what_got_worse_in_the_right_direction(tmp_path, capsys):
+    old, new = tmp_path / "old", tmp_path / "new"
+    for run, ttft, tps in ((old, 1, 80), (new, 1.1, 40)):
+        _init(run)
+        _set(
+            run,
+            "PERF-1",
+            "in-progress",
+            metric=[f"ttft_turn2_s={ttft}", f"decode_tps={tps}"],
+        )
+    with pytest.raises(SystemExit, match="1 at least"):
+        _run(new, "compare", previous=old)
+    out = capsys.readouterr().out
+    assert "ok    PERF-1 ttft_turn2_s" in out
+    assert "WORSE PERF-1 decode_tps: 80 -> 40" in out
+    _run(old, "compare", previous=new)
 
 
 # ── capture_window: the PNG it writes is valid ──────────────────────────

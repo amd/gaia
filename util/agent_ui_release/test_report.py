@@ -9,7 +9,9 @@ so the Markdown is always current and a crashed session loses nothing.
     test_report.py init RUN_DIR --build "v0.25.4-rc3 installer" [--scope RUN_DIR/scope.json] [--include P1,P2]
     test_report.py add RUN_DIR --title "Arabic: settings dialog" --area i18n [--priority P1] [--expect "..."]
     test_report.py set RUN_DIR ITEM passed|failed|blocked|not-tested|out-of-scope|in-progress \
-        --note "what you saw" [--evidence shots/012_settings.png ...]
+        --note "what you saw" [--evidence shots/012_settings.png ...] [--metric ttft_turn2_s=0.6 ...]
+    test_report.py cover RUN_DIR              # add any missing cell of coverage.json (init does this)
+    test_report.py compare RUN_DIR PREVIOUS   # measured numbers against an earlier pass
     test_report.py find RUN_DIR --title "..." --severity high --items ITEM[,ITEM] \
         --repro "1. ... 2. ..." --expected "..." --actual "..." [--evidence ...]
     test_report.py link RUN_DIR F3 [--issue URL] [--pr URL] [--status filed|fixing|fixed|verified|reopened|wontfix|duplicate] [--note ...]
@@ -53,6 +55,9 @@ FINDING_STATES = (
 )
 CLOSED_FINDING = ("verified", "wontfix", "duplicate")
 SEVERITIES = ("critical", "high", "medium", "low")
+COVERAGE = Path(__file__).with_name("coverage.json")
+# A number at least this many times worse than the last pass needs a finding or a reason.
+REGRESSION = 1.5
 
 
 def now() -> str:
@@ -102,6 +107,42 @@ def next_t_id(rep: dict) -> str:
         if i["id"].startswith("T") and i["id"][1:].isdigit()
     }
     return f"T{max(used, default=0) + 1}"
+
+
+def coverage_cells() -> list[dict]:
+    return json.loads(COVERAGE.read_text(encoding="utf-8"))["cells"]
+
+
+def add_coverage(rep: dict) -> list[str]:
+    """Plan every coverage cell the report doesn't hold yet, all as P1."""
+    have = {it["id"] for it in rep["items"]}
+    made = []
+    for c in coverage_cells():
+        if c["id"] not in have:
+            new_item(
+                rep,
+                c["title"],
+                f"{c['area']} ({c['surface']})",
+                "P1",
+                id=c["id"],
+                expect=c["pass"],
+                measure=c.get("measure", []),
+            )
+            made.append(c["id"])
+    return made
+
+
+def parse_metrics(pairs: list[str] | None) -> dict[str, float]:
+    out = {}
+    for pair in pairs or []:
+        name, sep, value = pair.partition("=")
+        try:
+            out[name] = float(value)
+        except ValueError:
+            sep = ""
+        if not sep or not name:
+            sys.exit(f"--metric wants NAME=NUMBER, got {pair!r}.")
+    return out
 
 
 def new_item(rep: dict, title: str, area: str, priority: str, **extra) -> dict:
@@ -173,6 +214,7 @@ def cmd_init(a) -> None:
                         "note": s["why"],
                     }
                 )
+    add_coverage(rep)
     save(a.run, rep)
     print(f"Report started: {len(rep['items'])} items. {a.run / 'report.md'}")
 
@@ -184,13 +226,52 @@ def cmd_add(a) -> None:
     print(it["id"])
 
 
+def cmd_cover(a) -> None:
+    rep = load(a.run)
+    made = add_coverage(rep)
+    save(a.run, rep)
+    print("Coverage items added: " + (", ".join(made) or "none, all present"))
+
+
+def cmd_compare(a) -> None:
+    now_, before = (
+        {
+            (it["id"], k): v
+            for it in load(run)["items"]
+            for k, v in it.get("metrics", {}).items()
+        }
+        for run in (a.run, a.previous)
+    )
+    shared = [k for k in now_ if k in before]
+    if not shared:
+        sys.exit(f"No number was measured in both {a.run} and {a.previous}.")
+    worse = 0
+    for key in shared:
+        new, old = now_[key], before[key]
+        # Only throughput is better when it is higher.
+        top, bottom = (old, new) if key[1].endswith("_tps") else (new, old)
+        bad = top > 0 and top >= REGRESSION * bottom
+        worse += bad
+        print(f"{'WORSE' if bad else 'ok':5} {key[0]} {key[1]}: {old:g} -> {new:g}")
+    if worse:
+        sys.exit(f"{worse} at least {REGRESSION}x worse: re-measure, then file it.")
+
+
 def cmd_set(a) -> None:
     rep = load(a.run)
     it = item(rep, a.item)
-    if a.status in ("not-tested", "blocked", "failed") and not a.note:
+    if a.status in ("not-tested", "blocked", "failed", "out-of-scope") and not a.note:
         sys.exit(f"Say why it is {a.status}: --note is required.")
     if a.status == "passed" and not a.evidence and not a.note:
         sys.exit("A pass needs what you saw: --note and/or --evidence.")
+    metrics = {**it.get("metrics", {}), **parse_metrics(a.metric)}
+    missing = [m for m in it.get("measure") or [] if m not in metrics]
+    if a.status == "passed" and missing:
+        sys.exit(
+            f"{it['id']} passes on numbers: add --metric for {', '.join(missing)}."
+        )
+    if metrics:
+        it["metrics"] = metrics
     it["status"] = a.status
     it["round"] = cur_round(rep)
     it["history"].append(
@@ -328,6 +409,10 @@ def cmd_bench(a) -> None:
 
 def problems(rep: dict) -> list[str]:
     out = []
+    have = {it["id"] for it in rep["items"]}
+    gone = [c["id"] for c in coverage_cells() if c["id"] not in have]
+    if gone:
+        out.append(f"never planned: {', '.join(gone)} (run `test_report.py cover`)")
     for it in rep["items"]:
         if it["status"] in OPEN_ITEM + ("blocked",):
             out.append(f"{it['id']} is still {it['status']}: {it['title']}")
@@ -474,6 +559,9 @@ def render(rep: dict) -> str:
                     "failed, fix verified (" + ", ".join(f["id"] for f in mine) + ")"
                 )
             note = (h.get("note") or "").replace("|", "\\|").replace("\n", " ")
+            if it.get("metrics"):
+                nums = ", ".join(f"{k}={v:g}" for k, v in it["metrics"].items())
+                note = f"{note} [{nums}]".strip()
             md.append(
                 f"| {it['id']} | {it['priority']} | {it['area']} | {it['title']} | {result} | "
                 f"{it['round']} | {note} | {_ev(h.get('evidence'))} |"
@@ -565,6 +653,12 @@ def main() -> None:
     sp.add_argument("status", choices=ITEM_STATES)
     sp.add_argument("--note")
     sp.add_argument("--evidence", nargs="*")
+    sp.add_argument("--metric", nargs="*", help="Measured numbers, NAME=NUMBER")
+
+    p("cover", cmd_cover)
+
+    sp = p("compare", cmd_compare)
+    sp.add_argument("previous", type=Path, help="Run directory of an earlier pass")
 
     sp = p("find", cmd_find)
     sp.add_argument("--title", required=True)

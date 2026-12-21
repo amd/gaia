@@ -24,6 +24,8 @@ whenever a person finds a bug the pass missed.
 - Run setup's chat test twice: on a Lemonade where no cloud model has been used, and
   after using a Fireworks model once. A cloud entry in `/health`, or a stale saved
   window in `/models`, once made the local model's window read wrong (#6575).
+- The hardware row in setup is right once GAIA's model server is up. Setup read it while
+  the server was still starting, and "didn't report" then stayed on screen (#11169).
 
 ## Window, tray, quit and restart
 
@@ -50,6 +52,8 @@ whenever a person finds a bug the pass missed.
 - The dropdown text is short. Long names truncate at their end, in Arabic too.
 - Only models this PC can run are offered. The NPU entry appears only on a PC with an
   NPU.
+- A cloud provider that times out isn't reported as a bad key, and the list can be
+  retried without restarting the app (#11174).
 
 ## Chat
 
@@ -67,9 +71,13 @@ whenever a person finds a bug the pass missed.
   held the turn slot.
 - Auto-scroll follows a running answer but doesn't yank the view while you scroll up
   to read.
+- The second turn of a new chat starts about as fast as the third. A title request once took
+  the conversation's cache, and turn 2 re-read 12,842 tokens (22 s).
 
 ## Agent and files
 
+- A CSV with CR-only line endings, or blank lines above its header, is read. The agent once
+  said a full file had "no data rows".
 - Files in GAIA's own folders are found.
 - Non-image pastes are kept.
 - CP1252 and other non-UTF-8 text files are readable.
@@ -79,6 +87,7 @@ whenever a person finds a bug the pass missed.
 
 ## Visual and language
 
+- Seven open documents in the side pane can still be told apart by name.
 - The composer focus border is thin. A thick border was "fixed" once without anyone
   looking at the rebuilt app.
 - English, light and dark, at 390 px phone width, first. German, Spanish, Portuguese

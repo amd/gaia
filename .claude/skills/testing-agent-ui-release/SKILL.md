@@ -6,8 +6,11 @@ description: Release-test the GAIA desktop Agent UI end to end with computer use
 # Release-testing the Agent UI
 
 **A release pass is finished when a retest round finds nothing new, not when the
-plan runs out.** Every round can surface the next bug, and a fix is not proven until
-someone has looked at it in the rebuilt app. `test_report.py gate` holds this rule.
+plan runs out.** It also has to cover every area in
+[references/coverage.md](references/coverage.md): crashes, stress, hostile input, security,
+privacy, memory, speed and durability, on the CLI, the TUI and the desktop app. Every
+round can surface the next bug, and a fix is not proven until someone has looked at it in
+the rebuilt app. `test_report.py gate` holds these rules.
 
 The loop: **scope → plan → test → file → fix in parallel → merge → retest**, repeated
 until a retest finds nothing, then publish the final report.
@@ -18,7 +21,8 @@ permission checks don't apply to them. All are standard-library Python and print
 | Script | Job |
 |---|---|
 | `release_scope.py` | What merged since the last RC or release → `scope.json` + `plan.md` |
-| `test_report.py` | The live report: items, findings, rounds, benchmark, `gate` |
+| `test_report.py` | The live report: items, findings, rounds, benchmark, `cover`, `compare`, `gate` |
+| `coverage.json` | The cells every pass must cover; `init` plans them and `gate` refuses a pass without them |
 | `launch_isolated.py` | Download an RC, unpack it without installing, run it on a throwaway profile, stop it, check for leaks |
 | `capture_window.py` | Save the window to disk for evidence (`--cdp` = a fresh frame) |
 | `cdp.py` | Drive the page over DevTools: `shot`, `click "<text>"`, `eval`, `text` (the fallback driver) |
@@ -62,7 +66,8 @@ These come from earlier passes that went wrong:
   Check a "should be" number against the code before you file it. A 34% context meter
   looked wrong but was GAIA's deliberate 64K cloud budget, and the issue had to be corrected.
 - **A finding a person reports is a gap in this skill.** Add a check to
-  `references/checklist.md` in the same change.
+  `references/checklist.md` in the same change, or a cell to `coverage.json` when no area
+  would have caught it.
 
 ## 1. Scope the build
 
@@ -92,7 +97,12 @@ it by the surface it touches, and ranks it:
    model downloads it *and switches to it*", not "model picker works".
 3. **Add the always-check areas** from [references/checklist.md](references/checklist.md).
    These are the defect classes earlier passes kept finding, whatever the diff says.
-4. **Say what you can't test on this machine.** Examples: NPU paths without an NPU,
+4. **Keep the coverage cells.** `init` adds every cell of `coverage.json` as a P1 item.
+   [references/coverage.md](references/coverage.md) says how to run them. A cell leaves the
+   pass only as `out-of-scope`, with a reason.
+5. **Testing the whole release, not only the app?** Pass `--include P1,P2,P3`, or CLI and
+   TUI fixes are marked out of scope.
+6. **Say what you can't test on this machine.** Examples: NPU paths without an NPU,
    macOS, a cloud provider without a key. Those items go `not-tested` with the reason,
    up front.
 
@@ -208,6 +218,8 @@ python $SK/test_report.py find $RUN --title "Picking an undownloaded model never
     --severity high --items PR6123 --repro "1. Model picker 2. pick Qwen3.6 (not downloaded) 3. wait" \
     --expected "Qwen becomes active" --actual "download finishes, Gemma stays selected" \
     --evidence shots/015_still_gemma.png
+python $SK/test_report.py set $RUN PERF-2 passed --note "window stayed usable" \
+    --metric health_p95_ms=27 index_s=222
 python $SK/test_report.py status $RUN
 ```
 
@@ -357,8 +369,8 @@ get findings like any other, and they force another round.
 
 **Stop when `test_report.py gate $RUN` exits 0.** At that point every item has a
 result, every failure has a finding, every finding is verified, `wontfix` or
-`duplicate` (with a reason), no P1 item is left `not-tested`, and the last round found
-nothing new. A P1 you truly can't test here (no NPU, an unsigned build that computer use
+`duplicate` (with a reason), no coverage cell was skipped, no P1 item is left
+`not-tested`, and the last round found nothing new. A P1 you truly can't test here (no NPU, an unsigned build that computer use
 can't reach) is set `out-of-scope` with that reason. In rc4, four P1 flows deferred in
 round 2 were never revisited, and two of them hid bugs. If you have to stop
 early, the gate's output is the honest list of what's left. Put it in the report.

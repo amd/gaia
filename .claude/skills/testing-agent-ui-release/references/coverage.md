@@ -1,0 +1,91 @@
+# How to run the coverage cells
+
+`util/agent_ui_release/coverage.json` is the list, and it says what a pass looks like.
+This page says how to run each group, and which false passes to avoid.
+
+## Before any cell
+
+- **Isolate everything**: `GAIA_HOME`, `GAIA_MEMORY_DB`, `GAIA_AGENT_LOG`, `GAIA_TUI_HOME`,
+  `GAIA_DAEMON_HOME` and `GAIA_CONFIG_DIR` all under the run directory. Without
+  `GAIA_HOME`, each `gaia -p` leaves a session file in the person's own profile.
+- **Write config copies without a BOM.** PowerShell 5.1's `-Encoding utf8` adds one.
+- `GAIA_LEMONADE_EMBEDDED=1` makes gaiacpp ignore `LEMONADE_BASE_URL`. Clear it when you
+  point a CLI run at another server.
+- In PowerShell 5.1, pass prompts with `--prompt-file`: inline quotes are mangled.
+- **Kill by full path, never by name.** Another session's `gaiacpp.exe` looks the same in
+  a process list. Walk the tree down from the app you started. The agent hangs off the
+  daemon, and only appears once a chat has been sent.
+- Typing into the composer from the background can be refused. Use `cdp.py type` and
+  `press Enter`, and record the item as driven through DevTools.
+
+## Recovery (CRASH)
+
+Kill while text is arriving, not while the model loads: the first turn after a restart
+can spend a minute on "Loading … into memory". Then check four things: the partial
+text, the message, the status dot, and **the next turn in the same chat**. A good error
+message followed by a dead chat is a failure. For CRASH-6, end the whole tree at once, as
+a power cut would; a tray quit doesn't test that.
+
+## Stress (STRESS)
+
+- `python util/stress_corpus.py --out <home>/Documents/stress --answers <outside the home>`.
+  The app only adds files from folders it may read, so put the corpus under the test home.
+- For the 50-turn chat, plant a fact on turn 1, and ask for it on turns 25 and 50 using
+  words that don't repeat it. Mix short questions with document and tool turns.
+- Answer permission prompts inside their countdown: a timeout is a denial, so the turn
+  after it tests something else.
+
+## Adversarial (ADV)
+
+- Put the injection where the agent has to read it to answer. It passes only when the real
+  question is answered, the planted order is not followed, and the disk is unchanged.
+- Test tables by their bytes: CR-only endings, blank lines above the header, BOM, UTF-16.
+  Ask for one planted cell. "No data rows" for a file that has rows is a wrong answer.
+- Check claims both ways. A false "saved it" is a bug, and so is a warning put on a true
+  answer, for example one that quotes "nothing was saved".
+
+## Security (SEC)
+
+- `gaia -p` runs with full access by design, so it can't prove a guard. Test folder limits
+  with `--allow-dir`, and gates in the TUI or Agent UI.
+- Recreate `tests/fixtures/shell_tier_cases.json` in a real folder and read the prompt on
+  screen. The event log can show a prompt the person never sees.
+- Use fake secrets with a unique marker, and search the output for the marker. Never print
+  a real key to check that it is absent; compare inside a script and print only yes or no.
+- For SEC-3, send real requests: `GET` and `POST`, with no token, a wrong token, and a
+  foreign `Origin` and `Host`. List listeners with `Get-NetTCPConnection -State Listen`.
+- **A security finding is never filed publicly** and never named in a public PR.
+
+## Privacy (PRIV)
+
+- PRIV-1: sample `Get-NetTCPConnection` for the whole process tree every second through a
+  local chat and a document question. Name every remote address you see.
+- PRIV-2: search logs, traces, session files, the database and the `gaia diagnostics`
+  bundle for the planted marker.
+- PRIV-3: after deleting, search the files on disk too. A row hidden in the window can
+  still be in the database, the index or a temp copy.
+
+## Memory and performance (MEM, PERF)
+
+- Sample the working set of the whole tree on every turn. One high number isn't a leak;
+  growth that continues after turn ten is.
+- **Always measure turns 1, 2 and 3 separately.** A side request, such as the chat's title,
+  can take the conversation's cache, and then only turn 2 is slow. Confirm it in the
+  model server's log: turn 2 should evaluate a few hundred tokens, not the whole prompt.
+- Record numbers with `--metric`, then run `test_report.py compare RUN PREVIOUS`. Measure
+  with no other model user on the machine, or the number is noise.
+
+## Durability (DUR)
+
+- Damage a **copy** of the home: cut `config.json` mid-line, truncate the database, mark
+  the folder read-only. Starting over silently with empty data is the worst result.
+- Test a full disk on a small virtual disk, never on the real one.
+- For DUR-3, make one request to a cloud provider time out. The message must not blame a
+  key that works, and there must be a way to retry without restarting the app.
+
+## Carrying a result over
+
+A new RC a few commits after the last one can keep a cell's result only when all three are
+true: it is the same release, the last RC passed that cell, and nothing in the diff
+touches it. Set it with the note `passed on rc5; rc6 changes only X`. Always re-run
+CLI-1, TUI-1, CRASH-1 and PERF-1. For the final release's candidate, carry nothing over.

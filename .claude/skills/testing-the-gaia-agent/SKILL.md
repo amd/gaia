@@ -423,6 +423,8 @@ an unreadable series (`1301 … 1437, 991`) and proved nothing.
 | check | how | expected |
 |---|---|---|
 | empty input | Enter on empty composer | no-op, no phantom turn |
+| model server crash | end the test's own `lemond` and `llama-server` mid-turn | a plain message, and the next turn works once it is back |
+| next turn after any crash | send a message in the same chat | it answers; a clean error followed by a dead chat is a failure |
 | agent crash | `taskkill /PID <gaia-agent.exe pid> /F` mid-turn | TUI survives, shows the exit, respawns next turn |
 | cancel between steps | Esc early in a turn | cancels < 2s, transcript intact |
 | cancel mid-generation | Esc during a long answer | **can take 60–90s** — cooperative, only checked at step boundaries |
