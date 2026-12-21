@@ -44,6 +44,7 @@ runs:
         # Release builds restore no cache: any job that writes main's cache could poison them.
         # uv-only callers include agent jobs, so they never cache either.
         enable-cache: ${{ inputs.uv-only != 'true' && !(github.ref_type == 'tag' || github.event_name == 'workflow_dispatch') && 'auto' || 'false' }}
+        download-from-astral-mirror: false
 
     # Ensure the Microsoft Visual C++ 2015-2022 redistributable is properly registered (Windows).
     # uv-managed standalone CPython (python-build-standalone) needs the full redist — not just a
