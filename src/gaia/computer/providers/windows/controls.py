@@ -2841,9 +2841,20 @@ class ControlProvider(Provider):
             question.strip(),
             re.I,
         )
-        if not match:
+        # Also accept spoken selection questions without "window". The
+        # harness supplies the original question and binds the app separately.
+        short_tab = re.fullmatch(
+            r"(?:please |(?:can|could) you (?:tell me )?)?"
+            r"(?:in (?:the )?([a-z0-9-]+)(?: app| window)?,? )?"
+            r"(?:which|what) tab is (?:currently )?(?:selected|active)"
+            r"(?: (?:in|on) (?:the )?([a-z0-9-]+)(?: app| window)?)?"
+            r"(?: right now)?[?.!]?",
+            question.strip(),
+            re.I,
+        )
+        if not match and (not short_tab or bool(short_tab[1]) == bool(short_tab[2])):
             return None
-        tab = match[1].lower() == "tab"
+        tab = not match or match[1].lower() == "tab"
         if not tab and info.app != "mspaint":
             return None
 
@@ -2856,9 +2867,20 @@ class ControlProvider(Provider):
                 if state.get("offscreen") is not False:
                     continue
                 if tab:
-                    if (
-                        item.control_type != TABITEM
-                        or state.get("selected") is not True
+                    if state.get("selected") is not True:
+                        continue
+                    # Slack has a selected filter inside its selected rail
+                    # tab. Claude exposes the mode switch as a radio group.
+                    classes = item.class_name.split()
+                    if info.app == "claude":
+                        if (
+                            item.control_type != RADIOBUTTON
+                            or "cds-segment" not in classes
+                            or item.name not in {"Chats", "Code", "Cowork"}
+                        ):
+                            continue
+                    elif item.control_type != TABITEM or (
+                        info.app == "slack" and "p-tab_rail__button" not in classes
                     ):
                         continue
                 elif (

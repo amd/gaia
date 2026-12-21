@@ -7825,6 +7825,34 @@ TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesLocalObservationWithoutSec
     EXPECT_EQ(modelRequests().size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupBindsSpokenTabQuestionsToOneAppOnly) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int index = 0;
+    for (const auto& [prompt, target] : std::vector<std::pair<std::string, std::string>>{
+             {"Which tab is selected in Slack?", "Slack"},
+             {"In Claude, what tab is active right now?", "Claude"},
+             {"Can you tell me which tab is currently selected in the Studio app?", "Studio"},
+             {"Which tab is selected in Slack and switch to Files?", ""},
+             {"What tab is active in this screenshot?", ""},
+             {"What tab is selected in the browser?", ""},
+             {"Which tab is selected in Slack? Then click Home.", ""},
+             {"In Slack, which tab is active in Claude?", ""}}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("short-tab-" + std::to_string(++index), prompt, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (target.empty()) {
+            EXPECT_EQ(tools.dump().find(R"("enum":["visual question"])"), std::string::npos) << prompt;
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << prompt;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_EQ(props.at("app").at("enum"), json::array({target}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({"visual question"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupVisualQuestionUsesSelectedTabWithoutSecondCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},

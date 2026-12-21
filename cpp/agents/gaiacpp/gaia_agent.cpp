@@ -811,6 +811,19 @@ std::string visualQuestionApp(const std::string& request) {
     if (primaryScreenRequest(request)) return "Primary display";
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
+    // A named app is sufficient for a live selection question. Keep
+    // compound requests and questions about an unspecified tab out.
+    static const std::regex selection(
+        R"(^(?:please |can you (?:tell me )?|could you (?:tell me )?)?(?:in (?:the )?([a-z0-9-]{2,30})(?: app| window)?,? )?(?:which|what) tab is (?:currently )?(?:selected|active)(?: (?:in|on) (?:the )?([a-z0-9-]{2,30})(?: app| window)?)?(?: right now)?[?.!]?$)",
+        std::regex::icase);
+    std::smatch tab;
+    if (std::regex_match(text, tab, selection) && tab[1].matched != tab[2].matched) {
+        const auto app = tab[1].matched ? tab.str(1) : tab.str(2);
+        static const std::regex ambiguous(
+            R"(app|window|this|that|my|your|the|it|browser|here|there|which|current|screen|desktop|screenshot|image|picture|file|document|and|then|click|open|close|save|delete|send|press|type|select|switch)",
+            std::regex::icase);
+        if (!std::regex_match(app, ambiguous)) return app;
+    }
     // A foreground dialog belongs to its document window. Ask the local
     // worker for the verified title instead of listing every control.
     static const std::regex dialog(

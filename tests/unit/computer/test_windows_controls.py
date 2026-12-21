@@ -2316,6 +2316,53 @@ def test_unsafe_selected_tab_is_not_a_direct_answer(monkeypatch, name):
     assert not provider._selected_control(info, "What tab is active in the App window?")
 
 
+@pytest.mark.parametrize(
+    "app,query,kind,css,name",
+    [
+        (
+            "slack",
+            "Which tab is selected in Slack?",
+            c.TABITEM,
+            "p-tab_rail__button",
+            "Activity",
+        ),
+        (
+            "claude",
+            "In Claude, what tab is active right now?",
+            c.RADIOBUTTON,
+            "cds-segment",
+            "Code",
+        ),
+        (
+            "studio",
+            "Can you tell me which tab is currently selected in the Studio app?",
+            c.TABITEM,
+            "",
+            "Notes",
+        ),
+    ],
+)
+def test_live_app_tab_selection(monkeypatch, app, query, kind, css, name):
+    from types import SimpleNamespace
+
+    provider, _, captures = _window_ocr(monkeypatch)
+    info = WindowInfo(10, provider.win.pid(10), app)
+    provider._require_visible = lambda hwnd: app
+    selected = {"selected": True, "offscreen": False}
+    rows = [(ident(name, kind, class_name="button " + css), selected, None)]
+    if app != "studio":
+        rows.append((ident("Filter", c.TABITEM), selected, None))
+        rows.append((ident("Code", c.RADIOBUTTON), selected, None))
+    provider._com = lambda fn: fn(SimpleNamespace(walk=lambda hwnd, listing: rows))
+    (row,) = provider._selected_control(info, query)
+    assert row.properties["value"] == f"The selected tab is {name}."
+    assert not row.actions and not captures
+    rows.append(rows[0])
+    assert provider._selected_control(info, query) is None
+    rows.clear()
+    assert provider._selected_control(info, query) is None
+
+
 def test_selection_rejects_ambiguous_tabs_and_replaced_window(monkeypatch):
     from types import SimpleNamespace
 
