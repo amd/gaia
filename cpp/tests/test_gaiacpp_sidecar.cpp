@@ -7445,7 +7445,9 @@ TEST_F(GaiacppSidecar, DesktopLookupTabRouteBindsOnlyCompleteLeadingStepsBeforeA
     for (const auto& query : {"Slack Act", "Claude Code", "Slack Activity > Claude Chats", "Slack Activity"}) {
         mock().pushResponse(nativeToolReply("pc_app", {{"operation","navigate"}, {"query",query}}));
         const auto id = "route-prefix-" + std::to_string(++index);
-        Turn run(port_, queryBody(id, "Switch to activity in Slack, then switch to code in Claude.", opts));
+        auto chat = opts;
+        chat["session_id"] = id;
+        Turn run(port_, queryBody(id, "Switch to activity in Slack, then switch to code in Claude.", chat));
         if (index == 4) {
             auto card = run.waitType("needs_confirmation");
             ASSERT_TRUE(card) << run.describe();
