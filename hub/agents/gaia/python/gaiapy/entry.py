@@ -160,7 +160,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             os.environ.get(key, "").strip()
             for key in ("GAIA_GAIA_SIDECAR_TOKEN", "GAIA_GAIA_SIDECAR_TOKEN_FILE")
         ):
-            parser.error("set GAIA_GAIA_SIDECAR_TOKEN_FILE or GAIA_GAIA_SIDECAR_TOKEN")
+            parser.error(
+                "gaia-agent refuses to start without a caller-auth token. "
+                "Set GAIA_GAIA_SIDECAR_TOKEN_FILE or GAIA_GAIA_SIDECAR_TOKEN"
+            )
         _discard_keychain_credential()
         native = ["--host", bind.host, "--port", str(bind.port)]
     else:

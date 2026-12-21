@@ -74,6 +74,8 @@ on:
       - 'src/gaia/ui/sidecar/**'
       - 'setup.py'
       - 'hub/agents/gaia/python/pyproject.toml'
+      - 'hub/agents/gaia/python/packaging/smoke_test.py'
+      - 'hub/agents/gaia/npm/**'
       - 'tests/integration/test_chat_hub_wheel_journey.py'
       - 'tests/integration/test_gaiacpp_client.py'
       - 'tests/integration/test_messaging_bridge_gaiacpp.py'
@@ -423,6 +425,22 @@ jobs:
             -DGAIA_BUILD_INTEGRATION_TESTS=OFF
           cmake --build cpp/build --target gaiacpp --parallel 3
       - *harness-contract
+      # Drafts skip the standalone npm matrix. Reuse this engine and
+      # the editable launcher installed by the contract suite above.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+      - name: Check npm against the native sidecar
+        working-directory: hub/agents/gaia/npm
+        env:
+          GAIA_GAIACPP_PATH: ${{ github.workspace }}/cpp/build/gaiacpp
+          GAIA_REAL_SIDECAR_PYTHON: python
+        run: |
+          set -euo pipefail
+          npx -y npm@11 ci
+          npm run build
+          npm test
+          npm run test:real-sidecar
       - *terminal-go
       - *terminal-contract
 

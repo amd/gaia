@@ -15,7 +15,9 @@ terminal pin naming it resolves to `gaiacpp`. Unknown settings from a newer
 version remain readable and fail at launch. Reset with
 `gaia config set flagship_agent gaiacpp`.
 
-Upgrade the core and the `gaia-agent-gaia` wheel together. If an old wheel
+Upgrade to `amd-gaia` 0.28.2 or later and `gaia-agent-gaia` 0.4.0 or later
+together. The `gaiapy.agent` compatibility module re-exports the native SDK.
+If an old wheel
 remains installed, the core registry uses its description and connector
 requirements but creates a native client for `installed:gaia`. Direct Python
 imports and the `gaiapy` and `gaia-agent` console scripts still belong to the

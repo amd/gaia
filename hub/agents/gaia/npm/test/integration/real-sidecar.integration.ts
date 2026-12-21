@@ -291,9 +291,8 @@ describe("the npm launcher against the real sidecar", () => {
       const result = await collect(child, 60_000);
 
       expect(result.code).not.toBe(0);
-      expect(result.stderr).toMatch(
-        /address already in use|only one usage of each socket address/i,
-      );
+      expect(result.stderr).toContain(`can't bind 127.0.0.1:${port}`);
+      expect(result.stderr).toContain("pass a free --port");
     } finally {
       await new Promise((resolve) => incumbent.close(resolve));
     }

@@ -643,3 +643,40 @@ def test_the_hardware_lane_makes_a_real_image_with_a_thenoise_model():
     assert step["timeout-minutes"] < job["timeout-minutes"]
     suite = (REPO_ROOT / "tests/hardware/test_halo_thenoise.py").read_text("utf-8")
     assert "LEMONADE_BASE_URL" not in suite
+
+
+def test_npm_launchers_exercise_the_matching_engine():
+    source = _job("test_agent_gaia_npm.yml", "real-sidecar")
+    frozen = _job("release_agent_gaia.yml", "frozen-launcher")
+    build = _running(source, "cmake --build cpp/build --target gaiacpp")
+    assert build < _running(source, "npm run test:real-sidecar")
+    assert "freeze" in frozen["needs"]
+    artifact = "wrapper-test-engine-linux-x64"
+    freeze = _workflow("build_gaiapy.yml")["jobs"]
+    assert any(
+        step.get("with", {}).get("name") == artifact
+        and step["with"]["path"] == "cpp/build/gaiacpp"
+        for job in freeze.values()
+        for step in job.get("steps", [])
+    )
+    assert any(
+        step.get("with", {}).get("name") == artifact
+        and step["with"]["path"] == "test-engine"
+        for step in frozen["steps"][: _running(frozen, "npm run test:real-sidecar")]
+    )
+    draft = _job("build_agents.yml", "draft-contract")
+    assert _running(draft, CONTRACT_SUITE) < _running(
+        draft, "npm run test:real-sidecar"
+    )
+    for job, path in (
+        (source, "cpp/build/gaiacpp"),
+        (draft, "cpp/build/gaiacpp"),
+        (frozen, "test-engine/gaiacpp"),
+    ):
+        step = job["steps"][_running(job, "npm run test:real-sidecar")]
+        _loud(job, step)
+        assert step["env"]["GAIA_GAIACPP_PATH"] == "${{ github.workspace }}/" + path
+    assert (
+        "cpp/agents/gaiacpp/sidecar.cpp"
+        in _triggers("test_agent_gaia_npm.yml")["pull_request"]["paths"]
+    )

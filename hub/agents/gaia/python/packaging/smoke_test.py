@@ -14,7 +14,7 @@ an external Python interpreter, Lemonade or a model.
   5. Exercise the protected init and query routes, including a refused request.
   6. Verify --json-events --help selects the stdio parser.
   7. Read the opening JSON status on bare argv and require a clean exit on EOF.
-  8. Reject the unsupported --use-claude flag without starting an agent.
+  8. Verify --use-claude stops before a turn when its credential is absent.
 
 run_python -- the binary is the only Python a release user has:
 
@@ -278,18 +278,19 @@ def check_native_routes(token: str) -> bool:
     return True
 
 
-def check_claude_rejected(binary: Path) -> bool:
+def check_claude_missing_key(binary: Path, *args: str) -> bool:
     result = subprocess.run(
-        [str(binary), "--use-claude"],
+        [str(binary), *args, "--use-claude"],
+        env={key: val for key, val in os.environ.items() if key != "ANTHROPIC_API_KEY"},
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
         timeout=120,
     )
-    if result.returncode != 2 or "--use-claude" not in result.stderr:
+    if result.returncode != 1 or "ANTHROPIC_API_KEY is not set" not in result.stderr:
         log(f"FAIL: --use-claude exit {result.returncode}: {result.stderr[-800:]}")
         return False
-    log("unsupported --use-claude rejected")
+    log("--use-claude reported the missing API key")
     return True
 
 
@@ -894,7 +895,7 @@ def main(argv=None) -> int:
     log("checking the stdio transport")
     results["stdio_argv"] = check_stdio_argv(binary)
     results["stdio_handshake"] = check_stdio_handshake(binary, backend="lemonade")
-    results["claude_rejected"] = check_claude_rejected(binary)
+    results["claude_missing_key"] = check_claude_missing_key(binary)
 
     log("checking run_python on the frozen binary")
     results["run_python"] = check_run_python(binary)

@@ -9,7 +9,7 @@ this module must not drag in RAG, the browser stack, or a model client.
 
 __all__ = ["build_gaia", "GaiaAgent", "GaiaAgentConfig", "Session", "run"]
 
-__version__ = "0.3.14"
+__version__ = "0.4.0"
 
 #: The client for gaiacpp, re-exported from core.
 _CLIENT = frozenset(

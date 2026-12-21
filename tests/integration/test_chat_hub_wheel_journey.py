@@ -16,7 +16,11 @@ from pathlib import Path
 import pytest
 
 from gaia.hub import installer as hub_installer
-from tests.fixtures.wheel_builder import build_wheel_fetcher, build_wheel_manifest
+from tests.fixtures.wheel_builder import (
+    build_fixture_wheel_bytes,
+    build_wheel_fetcher,
+    build_wheel_manifest,
+)
 from tests.integration.harness_contract.world import REPO, World, gaiacpp_binary
 
 
@@ -116,6 +120,16 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
     assert result.hot_registered is False
     agent = root / "gaia/site-packages/gaiapy/agent.py"
     assert agent.is_file()
+    # Use the same credential-free startup check as the frozen release gate.
+    run(
+        "python",
+        "-I",
+        "-c",
+        "import runpy, sys; "
+        "smoke = runpy.run_path(sys.argv[1]); "
+        "assert smoke['check_claude_missing_key'](sys.executable, '-I', '-m', 'gaiapy')",
+        str(REPO / "hub/agents/gaia/python/packaging/smoke_test.py"),
+    )
     model = "Gemma-4-E4B-it-GGUF"
     world.play([{"when": "wheel journey", "then": "Installed engine answered."}])
     try:
@@ -166,3 +180,64 @@ def test_clean_core_only_init_then_chat_journey(tmp_path, monkeypatch):
         assert len(world.chats()) >= 2
     finally:
         world.stop_model_server()
+
+
+@pytest.mark.integration
+def test_normal_upgrade_removes_legacy_agent(tmp_path):
+    # Installing the candidate wheel by path forces a replacement even at
+    # the same version. Users upgrading by name can keep the old Python loop.
+    legacy = tmp_path / "gaia_agent_gaia-0.3.14-py3-none-any.whl"
+    legacy.write_bytes(
+        build_fixture_wheel_bytes(
+            dist_name="gaia-agent-gaia",
+            version="0.3.14",
+            module_name="gaiapy",
+            entry_point_group="gaia.agent",
+            entry_point_name="gaia",
+            entry_point_target="gaiapy:build_gaia",
+            module_source="",
+            extra_modules={"interactive.py": "# legacy Python loop"},
+        )
+    )
+    candidate = _wheel(REPO / "hub/agents/gaia/python", tmp_path / "wrapper")
+    venv = tmp_path / "upgrade"
+    subprocess.run(
+        ["uv", "venv", "--python", sys.executable, str(venv)], check=True, timeout=60
+    )
+    python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    install = [
+        "uv",
+        "pip",
+        "install",
+        "--python",
+        str(python),
+        "--no-index",
+        "--no-deps",
+    ]
+    subprocess.run([*install, str(legacy)], check=True, timeout=60)
+    agent = list(venv.rglob("gaiapy/interactive.py"))
+    assert len(agent) == 1
+    subprocess.run(
+        [
+            *install,
+            "--upgrade",
+            "--find-links",
+            str(candidate.parent),
+            "gaia-agent-gaia",
+        ],
+        check=True,
+        timeout=60,
+    )
+    assert not agent[0].exists()
+    subprocess.run(
+        [
+            str(python),
+            "-I",
+            "-c",
+            "import gaiapy, importlib.metadata as md; "
+            "assert gaiapy.__version__ == md.version('gaia-agent-gaia'); "
+            "assert 'Session' in gaiapy.__all__",
+        ],
+        check=True,
+        timeout=30,
+    )

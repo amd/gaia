@@ -6,7 +6,15 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0]
+
 Requires the `gaia` Python CLI 0.28.2+ on `PATH`, released with GAIA 0.28.2.
+
+### Changed
+
+- Chat, terminal and Python sessions now run on gaiacpp. Upgrade the core and
+  agent together. Python callers can use `gaiapy.Session` or `gaiapy.run`.
+  The package no longer ships the legacy `gaiapy.agent` implementation.
 
 ## [0.3.14]
 

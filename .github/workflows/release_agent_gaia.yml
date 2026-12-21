@@ -832,6 +832,12 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Download the matching native engine from the freeze job
+        uses: actions/download-artifact@v8
+        with:
+          name: wrapper-test-engine-linux-x64
+          path: test-engine
+
       - name: Download the linux-x64 sidecar
         uses: actions/download-artifact@v8
         with:
@@ -851,11 +857,12 @@ jobs:
 
       - name: Drive the frozen sidecar through the launcher
         env:
+          GAIA_GAIACPP_PATH: ${{ github.workspace }}/test-engine/gaiacpp
           GAIA_REAL_SIDECAR_BINARY: ${{ github.workspace }}/frozen-sidecar/gaia-agent-linux-x64
         run: |
           set -euo pipefail
           # Artifact downloads do not carry the executable bit.
-          chmod +x "$GAIA_REAL_SIDECAR_BINARY"
+          chmod +x "$GAIA_REAL_SIDECAR_BINARY" "$GAIA_GAIACPP_PATH"
           npm run test:real-sidecar
 
   # ── Stage 5: publish to the hub + npm (single atomic step) ──────────
