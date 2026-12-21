@@ -1579,20 +1579,25 @@ TEST(ComputerUseAgentTest, NamedMenuDoesNotLaunchOrReverseTheRequestedChange) {
     testsupport::EnvGuard backend{"GAIA_COMPUTER_BACKEND"}, observation{"FAKE_GAIA_DESKTOP_REPLY"};
     backend.set("sim");
     observation.set(R"({"app":"app:notepad","results":[{"address":"View [123456abcdef]"}]})");
-    for (const auto* operation : {"open", "expand", "collapse"}) {
-        Rig rig;
-        auto options = rig.options(false);
-        options.interactiveApps = true;
-        GaiaAgent agent(rig.config(), options);
-        agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
-            return ToolConfirmResult::ALLOW_ONCE;
-        });
-        rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", "View"}}));
-        rig.mock.pushResponse(toolCall("pc_app", {{"operation", operation}, {"app", "Notepad"}, {"query", "View [123456abcdef]"}}));
-        rig.mock.pushResponse(answer("Done."));
-        agent.processQuery("In Notepad, close the View menu in the Budget.txt window.");
-        const auto log = rig.starts();
-        EXPECT_EQ(contains(log, std::string("\"operation\":\"") + operation + "\""), std::string(operation) == "collapse") << log;
+    for (const auto* request : {"In Notepad, close the View menu in the Budget.txt window.",
+                                "Close the View menu in Notepad without changing anything.",
+                                "Collapse the View menu in Notepad."}) {
+        SCOPED_TRACE(request);
+        for (const auto* operation : {"open", "expand", "collapse"}) {
+            Rig rig;
+            auto options = rig.options(false);
+            options.interactiveApps = true;
+            GaiaAgent agent(rig.config(), options);
+            agent.toolRegistry().setConfirmCallback([](const std::string&, const json&) {
+                return ToolConfirmResult::ALLOW_ONCE;
+            });
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", "controls"}, {"app", "Notepad"}, {"query", "View"}}));
+            rig.mock.pushResponse(toolCall("pc_app", {{"operation", operation}, {"app", "Notepad"}, {"query", "View [123456abcdef]"}}));
+            rig.mock.pushResponse(answer("Done."));
+            agent.processQuery(request);
+            const auto log = rig.starts();
+            EXPECT_EQ(contains(log, std::string("\"operation\":\"") + operation + "\""), std::string(operation) == "collapse") << log;
+        }
     }
 }
 

@@ -817,7 +817,7 @@ func userFacingStatus(raw string) string {
 	switch {
 	case msg == "":
 		return ""
-	case msg == "Thinking":
+	case msg == "Thinking", msg == "ERROR RECOVERY: Handling previous error":
 		return ""
 	case strings.HasPrefix(msg, "Processing with "):
 		return ""

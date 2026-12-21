@@ -16,6 +16,7 @@ func TestAgentLoopMechanicsAreNotShownToTheUser(t *testing.T) {
 		"Step 1 of 1000",
 		"Connected to MCP server 'gaia-computer' with 10 tools",
 		"Thinking", // the spinner already says this
+		"ERROR RECOVERY: Handling previous error",
 		"Completed in 1 steps",
 	} {
 		if got := userFacingStatus(noise); got != "" {
