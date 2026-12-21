@@ -54,18 +54,18 @@ The GAIA VSCode extension integrates GAIA agents as selectable language models i
     Installs Lemonade Server and pulls the model. `gaia daemon` starts and supervises it, and sizes the context window from your machine's device profile.
   </Step>
 
-  <Step title="Install Node.js v20.19.x">
+  <Step title="Install Node.js 26+">
     Required for building the VSCode extension
 
     <Tabs>
       <Tab title="Windows">
-        Download and install from [nodejs.org](https://nodejs.org/en/download) (select Windows Installer for v20.x LTS)
+        Download and install from [nodejs.org](https://nodejs.org/en/download) (select Windows Installer for v26.x LTS)
 
         Verify installation:
         ```bash
         node --version
         ```
-        Should show v20.x.x
+        Should show v26.x.x
       </Tab>
 
       <Tab title="Linux">
@@ -74,13 +74,13 @@ The GAIA VSCode extension integrates GAIA agents as selectable language models i
         # Using nvm
         curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/master/install.sh | bash
         source ~/.bashrc
-        nvm install 20
-        nvm use 20
+        nvm install 26
+        nvm use 26
         ```
 
         Or using NodeSource repository (Debian/Ubuntu):
         ```bash
-        curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
+        curl -fsSL https://deb.nodesource.com/setup_26.x | sudo -E bash -
         sudo apt-get install -y nodejs
         ```
 
@@ -316,7 +316,7 @@ src/vscode/gaia/
 
 ### Setup Development Environment
 
-<Warning>Node.js v20.19.x is required. See [Prerequisites](#prerequisites) for installation instructions</Warning>
+<Warning>Node.js 26+ is required. See [Prerequisites](#prerequisites) for installation instructions</Warning>
 
 <Steps>
   <Step title="Install Dependencies">
