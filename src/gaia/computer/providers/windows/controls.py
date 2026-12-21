@@ -2056,6 +2056,9 @@ class _Uia:
 
 
 # Paint exposes drawing tools and shapes as identical toggle buttons.
+_PAINT_TOOLS = frozenset(
+    {"Pencil", "Fill", "Text", "Eraser", "Color picker", "Magnifier", "Brushes"}
+)
 _PAINT_SHAPES = frozenset(
     "Line|Curve|Oval|Rectangle|Rounded rectangle|Polygon|Triangle|Right triangle|"
     "Diamond|Pentagon|Hexagon|Right arrow|Left arrow|Up arrow|Down arrow|"
@@ -3190,6 +3193,27 @@ class ControlProvider(Provider):
             in {"close", "close dialog", "close grid", "date grid"}
         )
         out = []
+        # Paint gives only Pencil and Eraser automation IDs containing
+        # "Tool". Resolve group queries against the actual visible buttons.
+        if info.app == "mspaint":
+            group = " ".join(words).casefold()
+            names = None
+            if group in {"tool", "tools", "drawing tools", "paint tools"}:
+                names = _PAINT_TOOLS
+            elif group == "shape":
+                # Keep the two formatting controls found by the literal query.
+                names = _PAINT_SHAPES | {"Shape outline", "Shape fill"}
+            elif group in {"shapes", "shape tools"}:
+                names = _PAINT_SHAPES
+            if names:
+                rows = [
+                    row
+                    for row in rows
+                    if row[1].name in names
+                    and row[1].role in {"toggle button", "radio button", "button"}
+                    and row[2].get("offscreen") is False
+                ]
+                words = []
         if tab_lookup:
             rows = sorted(
                 (row for row in rows if row[1].control_type == TABITEM),

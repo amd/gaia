@@ -336,6 +336,37 @@ def test_describe_refuses_an_ungranted_app_before_reading(monkeypatch):
         p.act(addr, "press", {})
 
 
+@pytest.mark.parametrize("query", ["tool", "tools", "drawing tools", "paint tools"])
+def test_paint_tool_groups_use_only_visible_live_buttons(monkeypatch, query):
+    provider, _ = _provider_with(ident())
+    info = c.WindowInfo(10, app="mspaint")
+    rows = [
+        (1, ident("Fill"), {"offscreen": False}),
+        (2, ident("Eraser"), {"offscreen": True}),
+        (3, ident("Text", c.TEXT, ()), {"offscreen": False}),
+        (4, ident("Toolbar options"), {"offscreen": False}),
+        (5, ident("Oval"), {"offscreen": False}),
+        (6, ident("Pencil"), {}),
+        (7, ident("Brushes"), {"offscreen": False}),
+        (8, ident("Shape fill"), {"offscreen": False}),
+    ]
+    monkeypatch.setattr(provider, "_com", lambda fn: (1, rows))
+    assert [r.name for r in provider._find_in(info, query.split())] == [
+        "Fill",
+        "Brushes",
+    ]
+    assert [r.name for r in provider._find_in(info, ["shapes"])] == ["Oval"]
+    assert [r.name for r in provider._find_in(info, ["shape"])] == [
+        "Oval",
+        "Shape fill",
+    ]
+    assert [r.name for r in provider._find_in(info, ["shape", "fill"])] == [
+        "Shape fill"
+    ]
+    assert [r.name for r in provider._find_in(info, ["toolbar"])] == ["Toolbar options"]
+    assert not provider._find_in(c.WindowInfo(10, app="notepad"), ["tools"])
+
+
 def test_electron_caption_only_uses_unfiltered_rows_and_resets(monkeypatch):
     provider, _ = _provider_with(ident())
     info = c.WindowInfo(10, app="slack", class_name="Chrome_WidgetWin_1")
