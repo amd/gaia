@@ -4223,3 +4223,63 @@ def test_paint_observation_uses_only_canvas_pixels_and_keeps_color_questions(
     draw.rectangle((250, 200, 390, 310), outline="yellow", width=3)
     provider._visual_question(info, "What shapes are on the canvas?")
     assert reader.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "case,expected",
+    [
+        ("stable", True),
+        ("hidden", False),
+        ("password", False),
+        ("secret", False),
+        ("wrong role", False),
+        ("duplicate", False),
+        ("moved", False),
+        ("lost selection", False),
+        ("lost focus", False),
+        ("empty", False),
+    ],
+)
+def test_selected_tab_verifies_named_edit_field_without_reading_contents(
+    monkeypatch, case, expected
+):
+    from unittest.mock import Mock
+
+    p = Mock()
+    p._entry.return_value = (10, 1, 1, ident("Code", c.RADIOBUTTON, (c.SELECT,)))
+    p.win.foreground.return_value = 10
+    p.input_guard = None
+    p._selected_navigation_id.return_value = (9,)
+    p._com.side_effect = lambda read: read(ui)
+    ui = Mock()
+
+    def walk(hwnd, listing):
+        if case == "lost focus":
+            p.win.foreground.return_value = 12
+        if case == "lost selection":
+            p._selected_navigation_id.return_value = None
+        field = Identity(
+            name="Prompt",
+            automation_id="password" if case == "secret" else "",
+            runtime_id=(12,),
+            control_type=c.BUTTON if case == "wrong role" else c.EDIT,
+            rect=(
+                ui.walk.call_count if case == "moved" else 1,
+                2,
+                1 if case == "empty" else 50,
+                40,
+            ),
+            is_password=case == "password",
+        )
+        return [(field, {"offscreen": case == "hidden"}, {})] * (
+            2 if case == "duplicate" else 1
+        )
+
+    ui.walk.side_effect = walk
+    monkeypatch.setattr(c.time, "sleep", lambda _: None)
+    assert (
+        ControlProvider.selected_label_visible(p, "control:10/1.1", "the prompt box")
+        is expected
+    )
+    p._capture_window.assert_not_called()
+    p.win.click.assert_not_called()

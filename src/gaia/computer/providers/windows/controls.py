@@ -4864,12 +4864,45 @@ class ControlProvider(Provider):
 
         if label is None:
             return selected()
+        # A field's accessible name can be absent from the pixels once
+        # someone has entered text. Check its role and geometry without
+        # inspecting the field value or using its contents as a label.
+        words = _words(re.sub(r"^(?:the|an?) +", "", label, flags=re.IGNORECASE))
+        field = len(words) > 1 and words[-1] in ("box", "field", "input")
+
+        def visible_field(ui):
+            matches = []
+            for item, state, _ in ui.walk(hwnd, listing=True):
+                if (
+                    item.control_type != EDIT
+                    or not item.runtime_id
+                    or item.is_password
+                    or looks_secret(item.name, item.automation_id)
+                    or state.get("offscreen") is not False
+                    or not _matches_role_phrase(words, item)
+                ):
+                    continue
+                left, top, right, bottom = item.rect
+                if left < right and top < bottom:
+                    matches.append((item.runtime_id, item.rect))
+            return matches[0] if len(matches) == 1 else None
+
         previous = None
         for delay in (0, 0.12, 0.24, 0.36):
             if delay:
                 time.sleep(delay)
             if not selected():
                 return False
+            if field:
+                current = self._com(visible_field)
+                if watch:
+                    watch()
+                if self.win.foreground() != hwnd:
+                    return False
+                if current and current == previous:
+                    return selected()
+                previous = current
+                continue
             frame, origin, check = self._capture_window(info)
             if watch:
                 watch()
