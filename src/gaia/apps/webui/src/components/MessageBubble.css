@@ -417,6 +417,14 @@
 .md-ul {
     list-style-type: disc;
 }
+/* Let the actual answer width decide whether two columns fit. */
+.msg[data-desktop-answer] .md-content > .md-labels {
+    columns: 15em 2;
+    column-gap: 2.5em;
+}
+.msg[data-desktop-answer] .md-labels > .md-li {
+    break-inside: avoid;
+}
 .md-ol {
     list-style-type: decimal;
 }

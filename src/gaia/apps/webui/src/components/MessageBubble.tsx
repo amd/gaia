@@ -475,6 +475,8 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     return (
         <div
             className={`msg msg-${message.role} ${isError ? 'msg-error' : ''}${latest ? ' msg-latest' : ''}`}
+            data-desktop-answer={message.role === 'assistant' && !isStreaming
+                && message.agentSteps?.some(step => step.tool === 'pc_app') || undefined}
             title={hoverTimestamp}
         >
             <div className="msg-inner">
@@ -1170,8 +1172,12 @@ const MARKDOWN_COMPONENTS: Components = {
         return <h5 className="md-h4" dir="auto"><Linkified>{children}</Linkified></h5>;
     },
     // Lists
-    ul({ children }) {
-        return <ul className="md-ul" dir="auto">{children}</ul>;
+    ul({ children, node }) {
+        const items = node?.children.filter(child => child.type === 'element');
+        const labels = items && items.length >= 10 && items.every(item =>
+            item.type === 'element' && item.tagName === 'li' && item.children.length === 1
+            && item.children[0].type === 'text' && item.children[0].value.length <= 32);
+        return <ul className={labels ? 'md-ul md-labels' : 'md-ul'} dir="auto">{children}</ul>;
     },
     ol({ children, start }) {
         return <ol className="md-ol" start={start} dir="auto">{children}</ol>;

@@ -843,9 +843,9 @@ bool inspectDesktopOnly(const std::string& request) {
     // Constrain only an explicit inspection. A limit on a requested change
     // ("without changing anything else") is not a request to inspect.
     static const std::regex inspection(
-        R"(^(?:please +)?(?:find|locate|check|inspect|look|just look|only look|just check|where|what|is|are|can you find|in [^,?]{1,60},? +(?:is|are|what|where|can you find|check))\b)");
+        R"(^(?:please +)?(?:find|locate|check|inspect|look|just look|only look|just check|where|what|which|is|are|can you find|in [^,?]{1,60},? +(?:is|are|what|which|where|can you find|check))\b)");
     static const std::regex constraint(
-        R"(\b(?:(?:just|only) +(look|inspect|observe)(?! +for\b)|look only|inspect only|just check its label|(?:do not|don(?:'|’)?t) +click +anything(?=[.!? ]*$)|without clicking(?: +or +changing +anything)?(?=[.!? ]*$))\b)");
+        R"(\b(?:(?:just|only) +(look|inspect|observe)(?! +for\b)|look only|inspect only|just check its label|(?:do not|don(?:'|’)?t) +click +anything(?=[.!? ]*$)|without clicking(?: +or +changing +anything)?(?=[.!? ]*$|[.!?] +))\b)");
     static const std::regex see(R"(^(?:please +)?(?:can you see|do you see|can you check|can you tell)\b)");
     if ((!std::regex_search(text, inspection) &&
          !(std::regex_search(text, see) && namedWindowImage(text))) ||
@@ -855,7 +855,7 @@ bool inspectDesktopOnly(const std::string& request) {
     // A shared negation can cover two verbs ("don't click anything or change ...").
     // Stop at the conjunction so a later positive instruction remains actionable.
     static const std::regex negative(
-        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\bthe open\b)");
+        R"(\b(?:do not|don(?:'|’)?t|never) +(?:click|press|select|type|change|open|expand|collapse)\b(?: +(?:anything +)?or +(?:click|press|select|type|change|open|expand|collapse)\b)?|\bthe open\b|\bthen +tell +me\b)");
     static const std::regex action(
         R"(\b(open|launch|start|switch|click|press|select|toggle|expand|collapse|type|enter|change|set|move|drag|scroll|close|save|send|run|calculate|compute|then)\b)");
     return !std::regex_search(std::regex_replace(text, negative, " "), action);

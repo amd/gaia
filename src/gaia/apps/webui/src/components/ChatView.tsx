@@ -16,7 +16,7 @@ import { replyMood } from '../utils/gaiaEyes';
 import { useBackendStore } from '../stores/backendStore';
 import { useModelStore } from '../stores/modelStore';
 import { useReadAloudStore } from '../stores/readAloudStore';
-import { readsAloudWhenDone } from '../utils/autoReadAloud';
+import { automaticSpeech, readsAloudWhenDone } from '../utils/autoReadAloud';
 import { useReadAloudSettings } from '../hooks/useReadAloudSettings';
 import { RecordingProgress } from './RecordingProgress';
 import { ensureModel, modelKnownReady } from '../stores/modelNeededStore';
@@ -1191,7 +1191,8 @@ export function ChatView({ sessionId }: ChatViewProps) {
                     addMessage(assistantMsg);
                     const readAloud = useReadAloudStore.getState();
                     if (readAloud.settings?.auto && readAloud.settings.available !== false && readsAloudWhenDone(assistantMsg)) {
-                        void readAloud.read(`${sessionId}:${assistantMsg.id}`, cleanToolCallContent(content));
+                        const speech = automaticSpeech(cleanToolCallContent(content), stepsSnapshot, text);
+                        void readAloud.read(`${sessionId}:${assistantMsg.id}`, speech);
                     }
                 }
 
