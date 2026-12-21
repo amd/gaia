@@ -11,7 +11,7 @@ from gaia.computer.errors import NotConfirmed, Refused
 from gaia.computer.providers.windows import gestures, visual
 
 
-def locate(ui, hwnd):
+def visible_canvas(ui, hwnd):
     condition = ui.auto.CreatePropertyCondition(
         ui.U.UIA_AutomationIdPropertyId, "image"
     )
@@ -26,9 +26,14 @@ def locate(ui, hwnd):
         or not item.runtime_id
         or state.get("offscreen") is not False
         or state.get("enabled") is not True
-        or item.name
-        not in ("Using Rectangle tool on Canvas", "Using Oval tool on Canvas")
     ):
+        raise Refused("Cannot identify one visible Paint canvas.")
+    return element, item, state
+
+
+def locate(ui, hwnd):
+    element, item, state = visible_canvas(ui, hwnd)
+    if item.name not in ("Using Rectangle tool on Canvas", "Using Oval tool on Canvas"):
         raise Refused("Select the Rectangle or Oval tool in Paint before drawing.")
     return element, replace(item, canvas=True), state
 

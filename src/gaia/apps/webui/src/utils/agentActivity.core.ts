@@ -40,7 +40,7 @@ export function desktopOperation(detail = ''): string {
 
 function visualLookup(args: Record<string, unknown>): boolean {
     return args.operation === 'controls' && typeof args.query === 'string'
-        && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview)(?:\s|$)/i.test(args.query);
+        && /^(?:window [^|]+\|\s*)?visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(args.query);
 }
 
 function operationKey(args: Record<string, unknown>): string {
@@ -584,7 +584,8 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
                 return t('activity.desktopChecked', { app: 'Slack' });
             const argsForImage = desktopArgs(step.detail);
             const imageApp = knownApp(argsForImage.app);
-            if (imageApp && argsForImage.operation === 'controls' && argsForImage.query === 'visual overview')
+            if (imageApp && argsForImage.operation === 'controls' &&
+                (argsForImage.query === 'visual overview' || argsForImage.query === 'visual question'))
                 return t('activity.desktopChecked', { app: imageApp });
             const match = visualMatchLabel(step, t);
             if (!match && step.windowRegion == null) {

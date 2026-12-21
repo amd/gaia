@@ -78,9 +78,9 @@ it('describes a Slack tab check without assuming it needed a click', () => {
     expect(transcriptSummary([{ ...row, refused: true }])).not.toBe('Checked Slack');
 });
 
-it('shows window inspection without exposing OCR text or claiming a click', () => {
+it.each(['visual overview', 'visual question'])('shows %s without exposing screen content or claiming a click', query => {
     const row = { ...reads[0], result: 'Private', detail: JSON.stringify({
-        operation: 'controls', app: 'Paint', query: 'visual overview',
+        operation: 'controls', app: 'Paint', query,
     }) };
     expect(transcriptSummary([row])).toBe('Checked Paint');
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading the screen · Paint');

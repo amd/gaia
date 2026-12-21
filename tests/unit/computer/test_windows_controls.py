@@ -1590,6 +1590,84 @@ def local_icon_server(monkeypatch):
     return config, get, post
 
 
+def test_local_visual_question_has_no_tools_or_coordinate_schema(local_icon_server):
+    from PIL import Image
+
+    from gaia.computer.providers.windows import icons
+
+    config, _, post = local_icon_server
+    config.vision_model = "Qwen3-VL-4B-Instruct-GGUF"
+    reply = {"message": {"content": "The canvas is white."}}
+    post.return_value.json.return_value = {"choices": [reply]}
+    image = Image.new("RGB", (320, 240))
+    assert icons.describe(image, "What color is the canvas?") == "The canvas is white."
+    payload = post.call_args.kwargs["json"]
+    assert "tools" not in payload and "response_format" not in payload
+    assert not post.call_args.kwargs["allow_redirects"]
+    assert "What color is the canvas?" in payload["messages"][0]["content"][1]["text"]
+    reply["finish_reason"] = "length"
+    with pytest.raises(ComputerError, match="incomplete"):
+        icons.describe(image, "What is visible?")
+    reply.pop("finish_reason")
+    reply["message"]["content"] = ""
+    with pytest.raises(ComputerError, match="short observation"):
+        icons.describe(image, "What is visible?")
+
+
+@pytest.mark.parametrize("content", ["<tool_call>", "https://example.org", "a\x1bb", "[link]"])
+def test_visual_observation_rejects_markup_and_controls(monkeypatch, content):
+    from gaia.computer.providers.windows import icons
+
+    monkeypatch.setattr(icons, "_read_image", lambda *a, **k: content)
+    with pytest.raises(ComputerError, match="plain text"):
+        icons.describe(None, "What color is the icon?")
+
+
+def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons, paint, visual
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    provider._require_visible = lambda hwnd: "mspaint"
+    frame = Mock(width=240, height=150)
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (frame, (-20, 80)))
+    canvas = Identity(rect=(-50, 100, 200, 360))
+    monkeypatch.setattr(paint, "visible_canvas", lambda *_: (None, canvas, {}))
+    reader = Mock(return_value="Two shapes.")
+    monkeypatch.setattr(icons, "describe", reader)
+    provider._visual_question(
+        WindowInfo(10, provider.win.pid(10), "mspaint"), "What shapes are on the canvas?"
+    )
+    frame.crop.assert_called_once_with((0, 20, 220, 150))
+    assert reader.call_args.args[0] == frame.crop.return_value
+
+
+def test_visual_question_is_read_only_and_rechecks_owner(monkeypatch):
+    from unittest.mock import Mock
+
+    from gaia.computer.providers.windows import icons
+
+    provider, _, captures = _window_ocr(monkeypatch)
+    read = Mock(return_value="A blue square.")
+    monkeypatch.setattr(icons, "describe", read)
+    row, = provider.find("control", "app visual question What color is visible?")
+    assert captures == [10]
+    assert read.call_args.args[1] == "What color is visible?"
+    assert row.properties["value"] == "A blue square."
+    assert row.properties["source"] == "local vision"
+    assert not row.actions and "value" in row.content
+    assert provider.action_spec(row.address, "click") is None
+
+    def changed(*args):
+        provider._require_visible = lambda hwnd: "other"
+        return "A red square."
+
+    read.side_effect = changed
+    with pytest.raises(ComputerError, match="window changed"):
+        provider.find("control", "app visual question What shapes are visible?")
+
+
 def test_pinned_setup_reader_needs_no_port_or_health_scan(local_icon_server):
     from PIL import Image
 

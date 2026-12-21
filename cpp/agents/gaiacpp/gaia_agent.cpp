@@ -751,9 +751,35 @@ bool namedWindowImage(const std::string& text) {
     return text.size() <= 512 && std::regex_search(text, window) && !std::regex_search(text, existing);
 }
 
+// Bind a visual question to one live window. The harness passes the user's
+// words through to the local reader so the planner cannot rewrite the task.
+std::string visualQuestionApp(const std::string& request) {
+    if (request.empty() || request.size() > 180) return {};
+    const auto text = detail::trim(request);
+    static const std::regex visual(
+        R"(\b(colou?rs?|shapes?|icons?|drawing|canvas|diagram|picture|chart|palette|highlighted|dark|light|illustration|photo|graph|layout)\b)",
+        std::regex::icase);
+    static const std::regex other(
+        R"(\b(attached|saved|previous|uploaded|pasted|click|press|type|delete|send|close|open|save|select|toggle|change|download|then|password|secret|token|code)\b)",
+        std::regex::icase);
+    if (!std::regex_search(text, visual) || std::regex_search(text, other)) return {};
+    static const std::regex pattern(
+        R"(^(?:please )?(?:what|which|how many|where|describe|is|are|can you describe) [a-z0-9 ,'-]{1,110} (?:in|on|of) (?:the )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) window[?.!]?$)",
+        std::regex::icase);
+    std::smatch match;
+    if (!std::regex_match(text, match, pattern)) return {};
+    const auto app = match[1].str();
+    return detail::lowerAscii(app) == "windows settings" ? "Settings" : app;
+}
+
+std::string imageQuery(const std::string& request) {
+    return visualQuestionApp(request).empty() ? "visual overview" : "visual question";
+}
+
 // Explicit, live window questions can start without a known control label.
 // Never treat a saved screenshot, a document or a mixed task as a live request.
 std::string overviewApp(const std::string& request) {
+    if (const auto app = visualQuestionApp(request); !app.empty()) return app;
     if (request.empty() || request.size() > 180) return {};
     static const std::regex pattern(
         R"(^(?:please )?(?:what (?:can you|do you) see (?:in|on)|what(?:'s| is|’s) (?:visible |shown )?(?:in|on)|what (?:labels|tools|options|controls) (?:are visible|can you see|do you see) (?:in|on)|describe|look at) (?:the )?(?:current |open |live )?([a-z0-9-]{2,30}(?: [a-z0-9-]{2,24})?) (?:window|screenshot)(?: and (?:describe|tell me) what you see)?[?.!]?(?: (?:do not|don't|don’t) click anything[.!]?)?$)",
@@ -1160,8 +1186,8 @@ void GaiaAgent::registerTools() {
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
                 if (op != "controls" || args.size() != 3 || !turnToolCalls().empty() ||
                     detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(appName) ||
-                    detail::lowerAscii(args.value("query", "")) != "visual overview")
-                    throw std::invalid_argument("Only inspect the requested window once with visual overview.");
+                    detail::lowerAscii(args.value("query", "")) != imageQuery(turnRequest()))
+                    throw std::invalid_argument("Use the requested window and image query once.");
                 return args;
             }
             if (desktopLookup_ && !options_.scheduledDesktop) {
@@ -1418,6 +1444,8 @@ void GaiaAgent::registerTools() {
             if (isCancelled()) return {{"status", "error"}, {"error", "Stopped before desktop dispatch."}};
             try {
                 auto params = args;
+                if (args.at("operation") == "controls" && !visualQuestionApp(turnRequest()).empty())
+                    params["query"] = "visual question " + detail::trim(turnRequest());
                 // Keep the requested interaction method across the private worker
                 // boundary. A model-supplied flag must never override this turn.
                 if (args.at("operation") == "click")
@@ -2530,6 +2558,10 @@ std::string GaiaAgent::getSystemPrompt() const {
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app find once for the requested app. Report only verified running status. "
                    "A missing or ambiguous match is inconclusive.";
+        if (const auto app = visualQuestionApp(turnRequest()); !app.empty())
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app controls once with app " + app + " and query 'visual question'. "
+                   "The local image reader receives the original question. Inspect only. Never use earlier observations.";
         if (const auto app = overviewApp(turnRequest()); !app.empty())
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app controls once with app " + app + " and query 'visual overview'. "
@@ -3576,12 +3608,12 @@ json GaiaAgent::nativeToolSchemas() const {
             props.erase("control");
             props.erase("value");
             if (const auto app = overviewApp(turnRequest()); !app.empty()) {
-                fn["description"] = "Read short labels by region from the named window image.";
+                fn["description"] = "Inspect the named window image locally without sending input.";
                 auto& params = fn["parameters"];
                 params["properties"] = {
                     {"operation", {{"type", "string"}, {"enum", {"controls"}}}},
                     {"app", {{"type", "string"}, {"enum", {app}}}},
-                    {"query", {{"type", "string"}, {"enum", {"visual overview"}}}}};
+                    {"query", {{"type", "string"}, {"enum", {imageQuery(turnRequest())}}}}};
                 params["required"] = {"operation", "app", "query"};
                 params["additionalProperties"] = false;
                 continue;
@@ -3721,9 +3753,18 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         return "I couldn't identify a single matching tab in Slack. I didn't click.";
     if (error == "Tab selection was not verified.")
         return "I couldn't confirm the tab selection in Slack. I didn't repeat the click.";
+    if (!visualQuestionApp(turnRequest()).empty() && error.is_string()) {
+        const auto& reason = error.get_ref<const std::string&>();
+        if (reason.find("Choose a local vision model") == 0 || reason.find("No local image reader") == 0)
+            return "I need a local vision model to inspect this window. Choose one in GAIA's model settings.";
+        if (reason.find("Local vision ") == 0 || reason.find("The local image reader ") == 0 ||
+            reason.find("Could not reach the local image reader") == 0)
+            return reason;
+    }
     if (!overviewApp(turnRequest()).empty()) {
         if (error == "No unique exact app match. Use find and ask which app to open." ||
-            error == "Choose one visible desktop app for the window overview.")
+            error == "Choose one visible desktop app for the window overview." ||
+            error == "Choose one visible desktop app for the visual question.")
             return "I couldn't identify an open " + overviewApp(turnRequest()) + " window to inspect.";
         if (error == "More than one window matches. Choose a single window.")
             return "I found more than one matching window. Which one should I inspect?";
@@ -3787,6 +3828,16 @@ std::string GaiaAgent::completedToolAnswer() const {
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
     if (last.args.value("operation", "") == "controls") {
+        if (!visualQuestionApp(turnRequest()).empty()) {
+            auto page = json::parse(last.output, nullptr, false);
+            const std::string unknown = "I couldn't verify the image in this window.";
+            if (!page.is_object() || page.contains("error") || page["source"] != "local vision" ||
+                !page["observation"].is_string()) return unknown;
+            const auto text = detail::trim(page["observation"].get<std::string>());
+            if (text.empty() || text.size() > 1200 || text.find_first_of("\r\n<>[]`") != std::string::npos ||
+                text.find("://") != std::string::npos) return unknown;
+            return text;
+        }
         if (!overviewApp(turnRequest()).empty() &&
             detail::lowerAscii(last.args.value("query", "")) == "visual overview")
             return windowOverviewAnswer(json::parse(last.output, nullptr, false));
@@ -8881,7 +8932,7 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         return "No click occurred. Use controls with the requested visual label, then click the returned target once.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !overviewApp(turnRequest()).empty())
-        return "No live image checked. Call pc_app controls once with visual overview.";
+        return "No live image checked. Call pc_app controls once with " + imageQuery(turnRequest()) + ".";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && windowImageInspection(turnRequest()) &&
         turnToolCalls().empty())
         return "No window image was checked. Call pc_app controls with the named app and a visual label or visual icon query.";

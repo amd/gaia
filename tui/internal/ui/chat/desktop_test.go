@@ -326,6 +326,13 @@ func TestTargetedDesktopClickRendersOnlyVerifiedOutcome(t *testing.T) {
 	}
 }
 
+func TestVisualQuestionIsReadOnly(t *testing.T) {
+	info := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint","query":"visual question"}`))
+	if info.Derived != "Check the window image in Paint" || info.Category != "desktop-read" {
+		t.Fatalf("unexpected visual question: %+v", info)
+	}
+}
+
 func TestWindowOverviewNamesTheCaptureWithoutAControl(t *testing.T) {
 	info := desktopCall(json.RawMessage(`{"operation":"controls","app":"Paint","query":"visual overview"}`))
 	if info.Derived != "Check the window image in Paint" || info.Category != "desktop-read" {

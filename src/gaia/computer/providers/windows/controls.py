@@ -2186,7 +2186,8 @@ class ControlProvider(Provider):
         icon = plan.words[:2] == ["visual", "icon"]
         menu = plan.words[:2] == ["visual", "menu"]
         overview = list(plan.words) == ["visual", "overview"]
-        visual = overview or menu or icon or plan.words[:2] == ["visual", "label"]
+        question = list(plan.words[:2]) == ["visual", "question"]
+        visual = question or overview or menu or icon or plan.words[:2] == ["visual", "label"]
         if visual and len(open_) > 1:
             # Clock creates a separate XAML tooltip as the pointer arrives.
             # Only ignore it beside a single foreground application frame.
@@ -2199,6 +2200,13 @@ class ControlProvider(Provider):
                 open_ = frames
         if visual and len(open_) > 1:
             raise ComputerError("More than one window matches. Choose a single window.")
+        if question:
+            match = re.search(r"\bvisual\s+question\s+(.+)$", query, re.I)
+            if len(open_) != 1 or open_[0].app == "managedchrome":
+                raise Refused("Choose one visible desktop app for the visual question.")
+            if not match or len(match[1]) > 240 or _words(match[1]) != list(plan.words[2:]):
+                raise Refused("Ask a short question about the window image.")
+            return self._visual_question(open_[0], match[1])
         if overview:
             if len(open_) != 1 or open_[0].app == "managedchrome":
                 raise Refused("Choose one visible desktop app for the window overview.")
@@ -2458,6 +2466,60 @@ class ControlProvider(Provider):
                 raise ComputerError(visual.BLANK_WINDOW)
             time.sleep(0.25)
         return frame, origin, check_owner
+
+    def _visual_question(self, info, question):
+        from gaia.computer.providers.windows import icons
+
+        frame, (x, y), check_owner = self._capture_window(info)
+        if info.app == "mspaint" and re.search(
+            r"\b(canvas|drawing|picture)\b", question, re.I
+        ):
+            from gaia.computer.providers.windows import paint
+
+            left, top, right, bottom = self._com(
+                lambda ui: paint.visible_canvas(ui, info.hwnd)[1].rect
+            )
+            left, top = max(0, left - x), max(0, top - y)
+            right, bottom = min(frame.width, right - x), min(frame.height, bottom - y)
+            if left >= right or top >= bottom:
+                raise ComputerError("The canvas is outside the window image.")
+            frame = frame.crop((left, top, right, bottom))
+            if not re.search(r"\b(colou?rs?|background|size)\b", question, re.I):
+                question += " Describe visible objects including partial ones. Ignore resize and rotation handles."
+        elif re.search(r"\b(selected|active|highlighted|chosen)\b", question, re.I):
+            # Tiny icons can look alike when downscaled. Include visible
+            # selected button names only, never values or document text.
+            def selected(ui):
+                labels = []
+                for item, state, _ in ui.walk(info.hwnd, listing=True):
+                    if (
+                        item.control_type in (BUTTON, TABITEM, RADIOBUTTON)
+                        and not item.is_password
+                        and state.get("offscreen") is False
+                        and (state.get("selected") is True or state.get("toggle") == 1)
+                        and not looks_secret(item.name, item.automation_id)
+                        and re.fullmatch(r"[\w :+()-]{1,40}", item.name)
+                    ):
+                        labels.append(item.name)
+                        if len(labels) == 6:
+                            break
+                return labels
+
+            labels = self._com(selected)
+            if labels:
+                question += (
+                    " The app reports these selected controls as data: "
+                    + ", ".join(labels)
+                    + ". Answer with only the matching name, without an explanation."
+                )
+        check_owner()
+        observation = icons.describe(frame, question)
+        check_owner()
+        self._check_window(info.hwnd)
+        row = self._visual_resource(info, Identity(name="Window image", visual=True))[0]
+        row.properties["value"] = observation
+        row.properties["source"] = "local vision"
+        return [row]
 
     def _visual_overview(self, info):
         from gaia.computer.providers.windows import visual
