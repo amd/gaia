@@ -400,6 +400,10 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
     const endedShort = message.role === 'assistant' && !isStreaming
         && turnEnding(message.content, stopState, isError || Boolean(endedBy)) !== undefined;
     const finalOnTimeline = useMemo(() => timelineShowsFinalGlyph(echo.steps ?? [], cleanedContent), [echo.steps, cleanedContent]);
+    // The desktop row already shows its outcome. A second animated mark
+    // below a finished failure looks like another attempt is starting.
+    const lastStep = echo.steps?.[echo.steps.length - 1];
+    const desktopFailure = lastStep?.tool === 'pc_app' && lastStep.success === false && !lastStep.active;
     const hasAnswerText = Boolean(cleanedContent.trim()) && !(stopState && cleanedContent.trim() === SERVER_CANCELLED_TEXT);
     // Stopped before its answer: what it had written to the user is in its notes, so Copy takes those.
     const stoppedNotes = useMemo(
@@ -574,7 +578,7 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
                             finalGlyph={final}
                         />
                     )}
-                    {message.role === 'assistant' && !isStreaming && !finalOnTimeline && (
+                    {message.role === 'assistant' && !isStreaming && !finalOnTimeline && !desktopFailure && (
                         <MoodEyes glyph={final} playMood={latest} />
                     )}
                     {isError && !fixShownBelow && (

@@ -1829,7 +1829,10 @@ function FlowToolCard({ step, isExpanded, onToggle, now, awaitingUser = false, s
                         phase={waiting ? 'wait' : eyesPhase(toolRowText(step), false)}
                         host={host}
                         watchMood={onLine}
-                        settled={paused ? <PauseCircle size={13} className="flow-tool-icon" /> : notRun ? <Ban size={13} className="flow-tool-icon" /> : <Icon size={13} className="flow-tool-icon" />}
+                        settled={paused ? <PauseCircle size={13} className="flow-tool-icon" />
+                            : notRun ? <Ban size={13} className="flow-tool-icon" />
+                            : failed && step.tool === 'pc_app' ? <AlertCircle size={13} className="flow-tool-icon is-error" />
+                            : <Icon size={13} className="flow-tool-icon" />}
                     />
                     {/* A narration GAIA has no label for stays English; it truncates at its own end. */}
                     <span className="flow-tool-label" dir="auto"><RowLine text={line} /></span>
