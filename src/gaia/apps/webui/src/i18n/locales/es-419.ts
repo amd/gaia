@@ -297,6 +297,7 @@ const messages: Messages = {
     'composer.checkApp': '¿Quisiste decir Claude?',
     'composer.useClaude': 'Usar Claude',
     'composer.editTranscript': 'Editar transcripción',
+    'composer.sendVoiceNow': 'Enviar ahora',
     'composer.commandListening': 'Escuchando · pausa para enviar',
     'composer.noVoice': 'No se detectó voz. Inténtalo de nuevo.',
     'composer.dictate': 'Dictar un mensaje',

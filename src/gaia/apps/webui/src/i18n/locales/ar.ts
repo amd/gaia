@@ -313,6 +313,7 @@ const messages: Messages = {
     'composer.checkApp': 'هل تقصد Claude؟',
     'composer.useClaude': 'استخدام Claude',
     'composer.editTranscript': 'تعديل النص',
+    'composer.sendVoiceNow': 'إرسال الآن',
     'composer.commandListening': 'أستمع · توقف للإرسال',
     'composer.noVoice': 'لم يتم اكتشاف كلام. حاول مرة أخرى.',
     'composer.dictate': 'إملاء رسالة',

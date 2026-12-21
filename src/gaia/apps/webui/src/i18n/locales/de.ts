@@ -298,6 +298,7 @@ const messages: Messages = {
     'composer.checkApp': 'Meintest du Claude?',
     'composer.useClaude': 'Claude verwenden',
     'composer.editTranscript': 'Transkript bearbeiten',
+    'composer.sendVoiceNow': 'Jetzt senden',
     'composer.commandListening': 'Höre zu · Pause zum Senden',
     'composer.noVoice': 'Keine Sprache erkannt. Erneut versuchen.',
     'composer.dictate': 'Nachricht diktieren',

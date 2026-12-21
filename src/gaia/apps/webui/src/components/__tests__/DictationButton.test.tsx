@@ -13,7 +13,8 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(
 
 function setup() {
     const stop = vi.fn();
-    const stream = { getTracks: () => [{ stop }] };
+    const track = Object.assign(new EventTarget(), { stop });
+    const stream = { getTracks: () => [track], getAudioTracks: () => [track] };
     const getUserMedia = vi.fn().mockResolvedValue(stream);
     vi.stubGlobal('navigator', { mediaDevices: { getUserMedia } });
     vi.stubGlobal('MediaRecorder', class {
@@ -79,7 +80,7 @@ it('inserts a local transcript only on a successful recording', async () => {
 
 function voiceSetup() {
     vi.useFakeTimers();
-    const { stop } = setup();
+    const { stop, stream } = setup();
     const close = vi.fn();
     let level = 0;
     vi.stubGlobal('AudioContext', class {
@@ -100,7 +101,7 @@ function voiceSetup() {
         await act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     };
     const begin = () => act(async () => { fireEvent.click(screen.getByRole('button', { name: /Voice command/ })); });
-    return { begin, stop, close, onCommand, onText, view, tick };
+    return { begin, stop, track: stream.getAudioTracks()[0], close, onCommand, onText, view, tick };
 }
 
 it('sends one voice command after speech and a pause, then releases the mic', async () => {
@@ -151,6 +152,33 @@ it.each(['Switch Claude to Code.', 'Open Notepad. Type switch claw to code.', 'S
     }
 );
 
+it('allows an early send only after hearing speech and sends only once', async () => {
+    const { begin, tick, onCommand } = voiceSetup();
+    await begin();
+    await tick(1500);
+    expect(screen.getByText('Send now')).toBeDisabled();
+    await tick(300, 0.1);
+    fireEvent.click(screen.getByText('Send now'));
+    await tick(50);
+    expect(onCommand).toHaveBeenCalledExactlyOnceWith('Open Calculator.');
+    await tick(2000);
+    expect(dictate).toHaveBeenCalledTimes(1);
+});
+
+it.each(['mute', 'ended'])('never interprets microphone %s as end of speech', async event => {
+    const { begin, tick, track, onCommand, onText, stop } = voiceSetup();
+    await begin();
+    await tick(500, 0.1);
+    await tick(1400);
+    act(() => { track.dispatchEvent(new Event(event)); });
+    await tick(2000);
+    expect(stop).toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toBeTruthy();
+    expect(dictate).not.toHaveBeenCalled();
+    expect(onCommand).not.toHaveBeenCalled();
+    expect(onText).not.toHaveBeenCalled();
+});
+
 it('keeps the transcript editable if a draft appears while speaking', async () => {
     const { begin, tick, onCommand, onText, view } = voiceSetup();
     await begin();
@@ -164,7 +192,7 @@ it('keeps the transcript editable if a draft appears while speaking', async () =
 it.each(['cancel', 'quiet', 'leave'])('does not send or transcribe on %s', async (mode) => {
     const { begin, tick, onCommand, onText, view, stop } = voiceSetup();
     await begin();
-    if (mode === 'cancel') fireEvent.click(screen.getByRole('button'));
+    if (mode === 'cancel') fireEvent.click(screen.getByRole('button', { name: /Cancel/ }));
     if (mode === 'leave') view.unmount();
     await tick(11000);
     expect(stop).toHaveBeenCalled();

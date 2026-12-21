@@ -232,6 +232,16 @@
     font-size: 12px;
 }
 
+.voice-send-now {
+    margin-inline-start: 8px;
+    padding: 5px 10px;
+    background: var(--action-fill);
+    color: var(--action-fill-text);
+    border-radius: var(--radius-full);
+}
+.voice-send-now:disabled { opacity: 0.5; cursor: default; }
+.voice-send-now:hover:not(:disabled) { background: var(--action-fill-hover); }
+
 .voice-review { min-width: 0; line-height: 1.5; }
 .voice-review strong { color: var(--text-primary); }
 .voice-review > div { max-height: 7.5em; overflow: auto; margin: 4px 0; }

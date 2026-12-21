@@ -314,6 +314,7 @@ export const enMessages = {
     'composer.checkApp': 'Did you mean Claude?',
     'composer.useClaude': 'Use Claude',
     'composer.editTranscript': 'Edit transcript',
+    'composer.sendVoiceNow': 'Send now',
     'composer.commandListening': 'Listening · pause to send',
     'composer.noVoice': 'No speech detected. Try again.',
     'composer.dictate': 'Dictate a message',

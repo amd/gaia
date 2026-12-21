@@ -30,10 +30,13 @@ type Capture = {
     context?: AudioContext;
     monitor?: ReturnType<typeof setInterval>;
     send?: boolean;
+    detachMic?: () => void;
     command?: boolean;
 };
 
 function release(job: Capture) {
+    job.detachMic?.();
+    job.detachMic = undefined;
     clearTimeout(job.timer);
     clearInterval(job.clock);
     clearInterval(job.monitor);
@@ -47,7 +50,7 @@ function release(job: Capture) {
 
 // A command owns the mic for one utterance. A pause before the first
 // word, losing the device or reaching the cap must never submit a command.
-function listenForPause(job: Capture, stream: MediaStream, onQuiet: () => void) {
+function listenForPause(job: Capture, stream: MediaStream, onQuiet: () => void, onSpeech: () => void) {
     const context = job.context = new AudioContext();
     const analyser = context.createAnalyser();
     analyser.fftSize = 2048;
@@ -61,7 +64,7 @@ function listenForPause(job: Capture, stream: MediaStream, onQuiet: () => void) 
         let power = 0;
         for (const sample of frame) power += sample * sample;
         if (power > frame.length * 0.012 ** 2) {
-            voiced++;
+            if (++voiced === 5) onSpeech();
             quiet = 0;
         } else if (++quiet >= 30 && voiced >= 5) {
             job.send = true;
@@ -96,6 +99,7 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
     const current = useRef<Capture | null>(null);
     const [status, setStatus] = useState<'idle'|'waiting'|'listening'|'recognizing'>('idle');
     const [error, setError] = useState('');
+    const [heardSpeech, setHeardSpeech] = useState(false);
     const [remaining, setRemaining] = useState(dictationSeconds);
     useEffect(() => () => {
         const job = current.current;
@@ -120,6 +124,7 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
             }
             return;
         }
+        setHeardSpeech(false);
         setCommand(voice);
         const job: Capture = { controller: new AbortController(), command: voice };
         current.current = job;
@@ -165,7 +170,26 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
                     finish(e instanceof Error ? e.message : t('composer.micError'));
                 }
             };
-            if (voice) listenForPause(job, job.stream, () => finish(t('composer.noVoice')));
+            if (voice) {
+                // A muted or disconnected microphone can look just like a pause.
+                const tracks = job.stream.getAudioTracks();
+                const lost = () => finish(t('composer.micError'));
+                if (!tracks.length || tracks.some(track => track.muted || track.readyState === 'ended')) {
+                    lost();
+                    return;
+                }
+                for (const track of tracks) {
+                    track.addEventListener('ended', lost);
+                    track.addEventListener('mute', lost);
+                }
+                job.detachMic = () => {
+                    for (const track of tracks) {
+                        track.removeEventListener('ended', lost);
+                        track.removeEventListener('mute', lost);
+                    }
+                };
+                listenForPause(job, job.stream, () => finish(t('composer.noVoice')), () => setHeardSpeech(true));
+            }
             recorder.start();
             const start = performance.now();
             setRemaining(dictationSeconds);
@@ -202,6 +226,12 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
             <button autoFocus type="button" onClick={() => resolve(false)}>{t('composer.editTranscript')}</button>
         </div>;
     }
+    const sendNow = () => {
+        const job = current.current;
+        if (!job?.command || !heardSpeech || job.recorder?.state !== 'recording') return;
+        job.send = true;
+        job.recorder.stop();
+    };
     const Icon = status === 'idle' ? Mic : command ? X : status === 'listening' ? Square : X;
     const label = status === 'idle' ? t('composer.dictate') : command ? t('composer.cancelVoice') : status === 'listening' ? t('composer.finishVoice') : t('composer.cancelVoice');
     return <>
@@ -219,6 +249,8 @@ export function DictationButton({ onText, onCommand }: DictationProps) {
         </button>}
         {status !== 'idle' && <span role="status" className="dictation-status">
             {status === 'listening' ? t(command ? 'composer.commandListening' : 'composer.listening') : status === 'waiting' ? t('composer.waitingMic') : t('composer.recognizing')}
+            {command && status === 'listening' && onCommand && !picked &&
+                <button type="button" disabled={!heardSpeech} className="voice-send-now" onClick={sendNow}>{t('composer.sendVoiceNow')}</button>}
         </span>}
         {error && <span className="dictation-alert" role="alert">{error}</span>}
     </>;
