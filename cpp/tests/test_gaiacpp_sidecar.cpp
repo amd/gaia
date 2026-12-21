@@ -8539,7 +8539,10 @@ TEST_F(GaiacppSidecar, DesktopLookupPointerInspectionUsesOnlyRelevantSkillSectio
         ASSERT_EQ(req.at("tools").size(), 1u);
         const auto& fn = req.at("tools").front().at("function");
         EXPECT_EQ(fn.at("name"), "pc_app");
-        EXPECT_EQ(fn.at("parameters").at("properties").at("operation").at("enum"), json::array({"controls", "click"}));
+        const auto& props = fn.at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"controls"}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({n == 1 ? "Code" : n == 2 ? "Activity" : "Preview"}));
+        EXPECT_FALSE(props.contains("control"));
         EXPECT_EQ(req.at("tools").dump().find("file_read"), std::string::npos);
     }
 }

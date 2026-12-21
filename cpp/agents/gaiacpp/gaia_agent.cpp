@@ -1103,17 +1103,24 @@ VisualOutcome clockVisibility(const std::string& request) {
 }
 
 // Route a named mouse switch and a visibility question to the existing
-// controls tool. The model chooses both queries from the user's words.
-// Do not choose an app, a control or an action here.
-bool pointerInspection(const std::string& request) {
-    if (request.size() > 220) return false;
-    const auto text = detail::lowerAscii(detail::trim(request));
-    if (text.find("mouse") == std::string::npos) return false;
+// controls tool. Bind the initial read to the user's destination. The
+// model decides whether to click and how to verify the follow-up.
+std::string pointerDestination(const std::string& request) {
+    if (request.size() > 220) return {};
+    const auto original = detail::trim(request);
+    const auto text = detail::lowerAscii(original);
+    if (text.find("mouse") == std::string::npos) return {};
     static const std::regex requestShape(
-        R"(^(?:please )?(?:switch [a-z0-9_-]+(?: app)? to|in (?:the )?[a-z0-9_-]+(?: app)?,? (?:switch to|click(?: on)?|select)) [a-z0-9][a-z0-9 -]{0,36} (?:with|using) (?:the |your )?mouse(?:[.,] |,? (?:and |then ))(?:can you see|do you see|is there|check (?:if|whether)|tell me if|verify that) [a-z0-9][a-z0-9 '-]{0,88}[.?!]?$)");
+        R"(^(?:please )?(?:switch [a-z0-9_-]+(?: app)? to|in (?:the )?[a-z0-9_-]+(?: app)?,? (?:switch to|click(?: on)?|select)) ([a-z0-9][a-z0-9 -]{0,36}) (?:with|using) (?:the |your )?mouse(?:[.,] |,? (?:and |then ))(?:can you see|do you see|is there|check (?:if|whether)|tell me if|verify that) [a-z0-9][a-z0-9 '-]{0,88}[.?!]?$)");
     static const std::regex mixed(
         R"(\b(then click|also|save|send|paste|press|delete|remove|run|write|build|install|download|upload|file|folder|script|browser|website|email|research|search for|do not|don't|without|instead|never)\b)");
-    return std::regex_match(text, requestShape) && !std::regex_search(text, mixed);
+    std::smatch match;
+    if (!std::regex_match(text, match, requestShape) || std::regex_search(text, mixed)) return {};
+    return detail::trim(original.substr(match.position(1), match.length(1)));
+}
+
+bool pointerInspection(const std::string& request) {
+    return !pointerDestination(request).empty();
 }
 
 std::string clockNavigationLabel(const std::string& request) {
@@ -1669,6 +1676,12 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (desktopLookup_ && !options_.scheduledDesktop && turnToolCalls().empty()) {
+                const auto target = pointerDestination(turnRequest());
+                if (!target.empty() && (op != "controls" ||
+                    detail::lowerAscii(args.value("query", "")) != detail::lowerAscii(target)))
+                    throw std::invalid_argument("First check the requested destination with controls. Previous selections may have changed.");
+            }
             if (op == "compose_slide" || slideDraft(turnRequest())) {
                 if (!desktopLookup_ || options_.scheduledDesktop || !slideDraft(turnRequest()) ||
                     op != "compose_slide" || args.size() != 1 || !turnToolCalls().empty())
@@ -4433,9 +4446,8 @@ json GaiaAgent::nativeToolSchemas() const {
         return schemas;
     }
     if (!desktopLookup_ || options_.scheduledDesktop) return schemas;
-    // A named switch needs neither app discovery nor a launch. Keep this
-    // schema stable across the lookup, physical click and read-back.
-    if (pointerInspection(turnRequest())) {
+    // Another session or the user may have changed the selection.
+    if (const auto target = pointerDestination(turnRequest()); !target.empty()) {
         for (auto& schema : schemas) {
             auto& fn = schema.at("function");
             if (fn.at("name") != "pc_app") continue;
@@ -4448,6 +4460,14 @@ json GaiaAgent::nativeToolSchemas() const {
                 {"query", {{"type", "string"}, {"description", "For controls only. Short label or field name."}}},
                 {"control", {{"type", "string"}, {"description", "For click only. Exact reference including brackets."}}}};
             params["required"] = {"operation", "app"};
+            if (turnToolCalls().empty()) {
+                fn["description"] = "Check the destination now, even if it was selected earlier. Never rely on chat history for current state.";
+                auto& props = params["properties"];
+                props.erase("control");
+                props["operation"]["enum"] = {"controls"};
+                props["query"]["enum"] = {target};
+                params["required"] = {"operation", "app", "query"};
+            }
             params["additionalProperties"] = false;
         }
         return schemas;
