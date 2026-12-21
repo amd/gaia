@@ -126,7 +126,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Build the Agent UI and install Chromium
         working-directory: src/gaia/apps/webui
@@ -134,7 +134,6 @@ jobs:
         env:
           PLAYWRIGHT_BROWSERS_PATH: ${{ runner.temp }}\playwright-browsers
         run: |
-          # Dependabot writes the Agent UI lockfile with npm 11; Node 22 ships npm 10.
           npx -y npm@11 ci --ignore-scripts
           if ($LASTEXITCODE -ne 0) { throw "npm ci failed" }
           npm run build

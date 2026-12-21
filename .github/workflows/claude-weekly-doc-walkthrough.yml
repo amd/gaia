@@ -341,7 +341,7 @@ jobs:
       - name: Set up Node (provides npm for the Claude Code install below)
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '>=26.15.1 <27'
 
       - name: Install Claude Code (npm — the action's own installer refuses Windows)
         uses: ./.github/actions/install-claude-cli
