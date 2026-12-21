@@ -1880,12 +1880,16 @@ function StepBody({ step, thoughtMs, failed, reason, autoNote }: { step: Activit
     const [details, setDetails] = useState(false);
     const [thoughtOpen, setThoughtOpen] = useState(false);
     const input = stepInput(step);
+    const region = 'activity.desktopRegion' + step.windowRegion;
     const output = step.commandOutput;
     return (
         <div className="flow-tool-detail">
             {step.tool === 'pc_app' && !step.active && step.latencyMs != null && (step.count ?? 1) === 1 && (
                 <div className="flow-desktop-timing">
                     <span>{t('activity.desktopTime', { duration: formatToolLatency(step.latencyMs) })}</span>
+                    {step.success && step.desktopObservation !== 'unconfirmed' && isMessageKey(region) && (
+                        <span>{t(region)}</span>
+                    )}
                     {step.permissionWaitMs != null && (
                         <span>{t('activity.desktopWait', { duration: formatToolLatency(step.permissionWaitMs) })}</span>
                     )}

@@ -67,7 +67,7 @@ describe('desktop app activity', () => {
         expect(toolRowText({ ...step, active: true, narration: 'Running pc app' })).toBe('Reading Clock');
         expect(stepsSummary([step, { ...step, id: 2, detail: 'operation: select, control: Timer [123abc]' }]))
             .toBe('Checked Clock, selected item');
-        expect(toolRowText({ ...step, detail: '{"operation":"type","value":"personal"}' })).toBe('Used desktop apps');
+        expect(toolRowText({ ...step, detail: '{"operation":"type","value":"personal"}' })).toBe('Entered text');
         expect(toolRowText({ ...step, detail: '{' })).toBe('Used desktop apps');
     });
 

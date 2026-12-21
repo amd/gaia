@@ -118,7 +118,9 @@ it('shows the requested Clock section without inventing clicks', () => {
     expect(transcriptSummary([row])).toBe('Checked Clock · World clock');
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Reading Clock · World clock');
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Clock · World clock');
-    expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toContain('Clicked in Clock');
+    expect(transcriptSummary([{ ...row, windowRegion: 3 }])).toBe('Clicked in Clock · World clock');
+    expect(transcriptSummary([{ ...row, windowRegion: 3, desktopObservation: 'unconfirmed' }]))
+        .not.toContain('Clicked in Clock');
 });
 
 it('describes a Slack tab check without assuming it needed a click', () => {
@@ -833,7 +835,8 @@ it('distinguishes confirmed window reuse from launch without displaying arbitrar
     expect(desktopProgress([row], false)?.label).toBe('Used the existing Clock window');
     expect(transcriptSummary([JSON.parse(JSON.stringify(row))])).toContain('Used the existing Clock window');
     expect(stepsSummary([open('private project', true)])).toBe('Used an existing window');
-    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app');
+    expect(stepsSummary([open('Clock', 'false')])).toBe('Opened app · Clock');
+    expect(stepsSummary([open('private project', false)])).toBe('Opened app');
 });
 
 it('summarizes a single visual click with follow-up checks but preserves failed attempts', () => {

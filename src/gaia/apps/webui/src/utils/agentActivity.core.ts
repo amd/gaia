@@ -608,7 +608,7 @@ function visualMatchLabel(step: ActivityRow, t: Translate): string | undefined {
     if (args.operation === 'click' && isMessageKey(region)
         && step.success === true && !step.active && step.desktopObservation !== 'unconfirmed'
         && typeof args.query === 'string' && (args.query.startsWith('visual label ') || desktopSection(step.detail)))
-        return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + t(region);
+        return (app ? t('activity.desktopClickedIn', { app }) : t('activity.desktopLabelClick')) + ' · ' + (desktopSection(step.detail)?.label ?? t(region));
     if (app && args.operation === 'controls' && isMessageKey(region))
         return t('activity.desktopMatched', { app, region: t(region) });
 }
@@ -656,6 +656,10 @@ export function toolRowText(step: AgentStep, t: Translate = tEn): string {
             if (section && step.windowRegion == null && step.desktopObservation !== 'unconfirmed')
                 return t('activity.desktopChecked', { app: section.app }) + ' · ' + section.label;
             const argsForImage = desktopArgs(step.detail);
+            if (operationKey(argsForImage) === '_open' && !step.reusedWindow) {
+                const opened = knownApp(argsForImage.query ?? argsForImage.app);
+                if (opened) return t('activity.desktop_open.done') + ' · ' + opened;
+            }
             const imageApp = knownApp(argsForImage.app);
             if (imageApp && argsForImage.operation === 'controls' &&
                 /^visual (?:overview$|question(?:\s|$))/i.test(windowQuery(argsForImage.query)))
@@ -1200,7 +1204,8 @@ export function stepsSummary(rows: ActivityRow[], t: Translate = tEn): string {
     if (rows.length === 1 && rows[0].tool === 'pc_app' && desktopOperation(rows[0].detail) === '_click'
         && desktopAppName(rows[0].detail ?? '') && typeof desktopArgs(rows[0].detail).query === 'string')
         return toolRowText(rows[0], t);
-    if (rows.length === 1 && rows[0].tool === 'pc_app' && (desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
+    if (rows.length === 1 && rows[0].tool === 'pc_app'
+        && (desktopOperation(rows[0].detail) === '_open' || desktopSection(rows[0].detail) || desktopRoute(rows[0].detail)))
         return toolRowText(rows[0], t);
     const desktopAction = desktopActionSummary(rows, t);
     if (desktopAction) return desktopAction;
