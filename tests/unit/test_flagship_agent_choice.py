@@ -163,6 +163,7 @@ def test_gaiacpp_that_is_not_installed_is_none(no_gaiacpp):
 
 
 def test_the_search_starts_in_gaias_bin_folder(monkeypatch, tmp_path):
+    monkeypatch.delenv(fetch.NATIVE_FLAGSHIP_PATH_ENV, raising=False)
     monkeypatch.setenv("GAIA_HOME", str(tmp_path))
     first = fetch.native_flagship_candidates()[0]
     assert first == tmp_path / "bin" / fetch.native_flagship_executable_name()
@@ -317,7 +318,7 @@ def test_an_unrunnable_harness_tells_the_chat_to_choose_another_in_settings(
     assert error != GAIA_PROFILE.start_failed_text()
 
 
-def test_a_missing_gaiacpp_is_not_reported_as_an_unrunnable_harness():
+def test_a_missing_gaiacpp_is_not_reported_as_an_unrunnable_harness(no_gaiacpp):
     _choose("gaiacpp")
     with pytest.raises(SidecarSpawnError) as e:
         _flagship_manager().build_spawn_command(port=45123)

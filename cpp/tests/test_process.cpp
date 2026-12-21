@@ -1652,6 +1652,25 @@ TEST(ProcessRunnerTest, OutputReachesTheScopeWhileTheCommandRuns) {
     EXPECT_NE(result.stdout_output.find("second"), std::string::npos) << "the result still holds all of it";
 }
 
+#ifndef _WIN32
+TEST(ProcessRunnerTest, OutputObserverReceivesBothPipesThroughTheFinalDrain) {
+    // Each stream exceeds the 4096-byte read buffer. Let the short-lived
+    // child finish while its first piece is being handled.
+    std::string seen;
+    CommandOutputScope scope([&](const std::string& piece) {
+        if (seen.empty() && !piece.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        seen += piece;
+    });
+    const auto result = ProcessRunner::run("printf '%6000s' OUT; printf '%6000s' ERR >&2", 5000);
+    ASSERT_EQ(result.exitCode, 0);
+    ASSERT_EQ(result.stdout_output.size(), 6000u);
+    ASSERT_EQ(result.stderr_output.size(), 6000u);
+    EXPECT_EQ(seen.size(), result.stdout_output.size() + result.stderr_output.size());
+    EXPECT_NE(seen.find("OUT"), std::string::npos);
+    EXPECT_NE(seen.find("ERR"), std::string::npos);
+}
+#endif
+
 TEST(LastOutputLines, ShowsTheEndOfTheOutputAsATerminalWould) {
     EXPECT_EQ(lastOutputLines("a\nb\nc\nd\ne\nf\ng\n", 5), (std::vector<std::string>{"c", "d", "e", "f", "g"}));
     EXPECT_EQ(lastOutputLines("one\n\n   \ntwo", 5), (std::vector<std::string>{"one", "two"}));

@@ -69,6 +69,9 @@ class _FakeHandle:
 
     def proxy(self):
         class _Proxy:
+            def capabilities(self):
+                return {}
+
             def init(self):
                 return 200, {}
 

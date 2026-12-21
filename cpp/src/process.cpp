@@ -817,15 +817,19 @@ ProcessResult runWithTimeout(const std::string& command,
         }
     }
 
-    // Final reads to drain any remaining data
+    // The child may exit between the nonblocking reads and waitpid.
+    // Observers (including the GitHub device-code prompt) need the last
+    // bytes of both pipes just as much as the captured result does.
     while (true) {
         ssize_t n = read(stdoutPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
+        observe(observer, readBuf.data(), static_cast<size_t>(n));
         stdoutBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
     while (true) {
         ssize_t n = read(stderrPipe[0], readBuf.data(), readBuf.size());
         if (n <= 0) break;
+        observe(observer, readBuf.data(), static_cast<size_t>(n));
         stderrBuf.add(readBuf.data(), static_cast<size_t>(n));
     }
 

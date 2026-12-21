@@ -1192,14 +1192,13 @@ class TestGaiaToolMapsMatchTheFlagship:
         # Mirrors hub/agents/gaia/python/tests/test_full_tool_bundles.py's
         # fixture: memory off for construction (no embedder in CI), store
         # faked so register_memory_tools still runs.
-        import os
-
         from gaia_reference.agent import GaiaAgent, GaiaAgentConfig
 
-        previous = os.environ.get("GAIA_MEMORY_DISABLED")
-        os.environ["GAIA_MEMORY_DISABLED"] = "1"
-        try:
-            agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setenv("GAIA_MEMORY_DISABLED", "1")
+            # An inherited local model path would require a live catalog probe.
+            config = GaiaAgentConfig(model_id="Gemma-4-E4B-it-GGUF", silent_mode=True)
+            agent = GaiaAgent(config=config)
             agent._memory_store = object()
             agent._register_tools()
             # A skill test that imports a tools.py leaves its bare-named tools in
@@ -1209,11 +1208,6 @@ class TestGaiaToolMapsMatchTheFlagship:
                 for name, entry in agent._tools_registry.items()
                 if not self._defined_in_a_skill(entry)
             }
-        finally:
-            if previous is None:
-                os.environ.pop("GAIA_MEMORY_DISABLED", None)
-            else:
-                os.environ["GAIA_MEMORY_DISABLED"] = previous
 
     @staticmethod
     def _defined_in_a_skill(entry):
