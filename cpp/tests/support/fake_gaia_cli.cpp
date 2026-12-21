@@ -74,7 +74,10 @@ int main(int argc, char** argv) {
             if (env("FAKE_GAIA_COMPUTER") == "disconnect-after-click" &&
                 message.at("params").value("operation", "") == "click") return 1;
             const auto op = message.at("params").value("operation", "");
-            const auto reply = page.contains("by_operation") ? page.at("by_operation").at(op) : page;
+            const auto& args = message.at("params");
+            const auto key = op == "controls" ? args.value("query", "") : args.value("control", "");
+            const auto reply = page.contains("by_target") ? page.at("by_target").at(key) :
+                               page.contains("by_operation") ? page.at("by_operation").at(op) : page;
             emit({{"jsonrpc", "2.0"}, {"id", id}, {"result", reply}});
             continue;
         }

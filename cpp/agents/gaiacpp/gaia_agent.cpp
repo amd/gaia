@@ -1348,6 +1348,75 @@ std::string slideCommand(const json& page, bool insert) {
     return match;
 }
 
+// A single model decision can request a bounded slide edit. Bind the
+// two literals to the transcript, never to model-supplied replacement text.
+struct SlideDraft {
+    std::string title, body;
+    explicit operator bool() const { return !title.empty() && !body.empty(); }
+};
+
+SlideDraft slideDraft(const std::string& request) {
+    if (request.size() > 400) return {};
+    static const std::regex command(
+        R"re(^(?:please |can you |could you )?(?:add|insert|create) (?:a |one )(?:new )?slide in (?:libreoffice )?impress[.,]? (?:and )?(?:set the title to|titled) ("[^"]+"|[^".,!?]+)[.,]? (?:and )?(?:set the body(?: text)? to|with (?:the |a )?bullet) ("[^"]+"|[^".,!?]+)[.!?]?$)re",
+        std::regex::icase);
+    std::smatch match;
+    const auto text = detail::trim(request);
+    if (!std::regex_match(text, match, command)) return {};
+    auto literal = [](std::string value) -> std::string {
+        static const std::regex continuation(R"(\b(and|then|also|after|before|instead|unless|if|with|except)\b)", std::regex::icase);
+        if (value.front() == '"') value = value.substr(1, value.size() - 2);
+        else if (std::regex_search(value, continuation)) return {};
+        if (value.size() > 128 || value != detail::trim(value) ||
+            value.find_first_of("\r\n\t") != std::string::npos || value.find("“") != std::string::npos ||
+            value.find("”") != std::string::npos) return {};
+        return value;
+    };
+    return {literal(match[1].str()), literal(match[2].str())};
+}
+
+template<class Dispatch>
+json composeSlide(const SlideDraft& draft, Dispatch dispatch) {
+    int completed = 0;
+    json position = nullptr;
+    bool capitalized = false;
+    auto stop = [&](const json& reply) {
+        json result = {{"status", "error"}, {"error", "Slide creation stopped."}, {"slide_steps", completed}};
+        if (reply.contains("error") && reply.at("error").is_string()) result["error"] = reply.at("error");
+        if (reply.contains("unconfirmed_change")) result["unconfirmed_change"] = true;
+        return result;
+    };
+    if (!draft) return stop(nullptr);
+    for (const auto& step : {std::pair{"Slide", "expand"}, {"New Slide", "press"},
+                             {"slide title", "type"}, {"slide body", "type"}}) {
+        const std::string action = step.second;
+        const auto page = dispatch(json{{"operation", "controls"}, {"app", completed ? "app:simpress" : "LibreOffice Impress"},
+                                        {"query", step.first}, {"_slide_position", position}});
+        if (!page.contains("slide_bound") || page.at("slide_bound") != true) return stop(page);
+        const auto ref = completed < 2 ? slideCommand(page, completed == 1) : impressReference(page, action);
+        if (ref.empty() || (completed >= 2 && !SlideEdit{"", completed == 3}.matches(ref))) return stop(page);
+        json args = {{"operation", action}, {"app", "app:simpress"}, {"control", ref}, {"_slide_position", position}};
+        if (completed >= 2) args["value"] = completed == 2 ? draft.title : draft.body;
+        const auto result = dispatch(args);
+        if (result.contains("error") || result.contains("unconfirmed_change") ||
+            !result.contains("address") || result.at("address") != ref ||
+            !result.contains("confirmed") || result.at("confirmed") != true) return stop(result);
+        if (completed == 1) {
+            if (!result.contains("slide_number") || !result.at("slide_number").is_number_unsigned() ||
+                !result.contains("slide_total") || !result.at("slide_total").is_number_unsigned() ||
+                !result.contains("previous_total") || !result.at("previous_total").is_number_unsigned()) return stop(result);
+            const auto number = result.at("slide_number").get<uint64_t>();
+            const auto total = result.at("slide_total").get<uint64_t>();
+            if (number < 2 || number > total || result.at("previous_total") != total - 1) return stop(result);
+            position = json::array({number, total});
+        }
+        if (result.contains("initial_capitalized") && result.at("initial_capitalized") == true) capitalized = true;
+        ++completed;
+    }
+    return {{"confirmed", true}, {"slide_steps", completed}, {"slide_number", position.at(0)},
+            {"initial_capitalized", capitalized}};
+}
+
 // Only finish early for a standalone dismissal. A request to continue
 // editing the slide needs the full workflow after the chooser closes.
 bool dismissImpressPicker(const std::string& request) {
@@ -1564,6 +1633,12 @@ void GaiaAgent::registerTools() {
             const auto error = ToolRegistry::validateArgsAgainstSchema(params, args);
             if (!error.empty()) throw std::invalid_argument(error);
             const std::string op = args.at("operation");
+            if (op == "compose_slide" || slideDraft(turnRequest())) {
+                if (!desktopLookup_ || options_.scheduledDesktop || !slideDraft(turnRequest()) ||
+                    op != "compose_slide" || args.size() != 1 || !turnToolCalls().empty())
+                    throw std::invalid_argument("Only create the requested Impress slide once.");
+                return args;
+            }
             const auto topic = settingsSearch(turnRequest());
             if (op == "settings_search" || (desktopLookup_ && !options_.scheduledDesktop && !topic.empty())) {
                 if (!desktopLookup_ || options_.scheduledDesktop || topic.empty() || op != "settings_search" ||
@@ -1971,6 +2046,7 @@ void GaiaAgent::registerTools() {
                     return page;
                 }
                 if ((args.at("operation") == "click" || args.at("operation") == "navigate" ||
+                     args.at("operation") == "compose_slide" ||
                      args.at("operation") == "settings_search") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
                     auto dispatch = [&](json step) -> json {
@@ -1984,6 +2060,8 @@ void GaiaAgent::registerTools() {
                         step["_turn"] = params.at("_turn");
                         return pipe->sendRequest("app.dispatch", step).at("result");
                     };
+                    if (args.at("operation") == "compose_slide")
+                        return composeSlide(slideDraft(turnRequest()), dispatch);
                     if (args.at("operation") == "settings_search")
                         return searchWindowsSettings(settingsSearch(turnRequest()), dispatch);
                     if (args.at("operation") == "navigate") {
@@ -3148,6 +3226,9 @@ std::string GaiaAgent::getSystemPrompt() const {
                    "\nUse pc_app controls with app 'LibreOffice Impress' and query '" + slide.query() + "'. "
                    "Then type once with the returned app address and full control reference, using value for the requested line. "
                    "Typing clicks and verifies. Stop on error.";
+        if (slideDraft(request) && !options_.scheduledDesktop)
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nCall pc_app once with operation compose_slide. It adds the slide and verifies both requested lines.";
         if (insertImpressSlide(request) && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app one call at a time in LibreOffice Impress. First controls query 'Slide', "
@@ -4051,7 +4132,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
-        blankSlideEdit(request) || insertImpressSlide(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
+        slideDraft(request) || blankSlideEdit(request) || insertImpressSlide(request) || dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -4215,6 +4296,18 @@ json GaiaAgent::nativeToolSchemas() const {
     }
     const bool layout = !primaryScreenRequest(turnRequest()) && desktopLayoutRequest(turnRequest());
     const auto slide = blankSlideEdit(turnRequest());
+    if (desktopLookup_ && !options_.scheduledDesktop && slideDraft(turnRequest())) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Create one slide in Impress using the requested title and body.";
+            auto& params = fn["parameters"];
+            params["properties"] = {{"operation", {{"type", "string"}, {"enum", {"compose_slide"}}}}};
+            params["required"] = {"operation"};
+            params["additionalProperties"] = false;
+        }
+        return schemas;
+    }
     const bool insert = insertImpressSlide(turnRequest());
     if (desktopLookup_ && !options_.scheduledDesktop && (slide || insert || dismissImpressPicker(turnRequest()))) {
         for (auto& schema : schemas) {
@@ -4460,6 +4553,13 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
         result.at("hint") == ToolRegistry::declinedHint() &&
         (!activeTabRoute(turnRequest(), *this).steps.empty() || !screenshotClickApp(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))
         return "I skipped the click as requested.";
+    if (slideDraft(turnRequest()) && result.contains("slide_steps") && !desktopInputError(error)) {
+        if (result.at("slide_steps") == 3)
+            return "I added the slide and verified the title. I couldn't verify the body text. Check the slide before editing again.";
+        if (result.at("slide_steps") == 2)
+            return "I added the slide but couldn't verify the title. I stopped before entering the body text.";
+        return "I couldn't verify a new slide. Check Impress before adding another.";
+    }
     if (result.contains("verified_steps") && !desktopInputError(error) && error != kWindowsPromptBlocked) {
         const auto route = activeTabRoute(turnRequest(), *this);
         if (!route.steps.empty()) return tabRouteAnswer(route, result);
@@ -4606,6 +4706,17 @@ std::string GaiaAgent::completedToolAnswer() const {
             page["navigation_open"].is_boolean() && page["section"] == "Stopwatch")
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
+    }
+    if (slideDraft(turnRequest()) && last.args.value("operation", "") == "compose_slide") {
+        const auto receipt = json::parse(last.output, nullptr, false);
+        if (!receipt.contains("confirmed") || receipt.at("confirmed") != true || receipt.contains("error") ||
+            receipt.contains("unconfirmed_change") || !receipt.contains("slide_steps") || receipt.at("slide_steps") != 4 ||
+            !receipt.contains("slide_number") || !receipt.at("slide_number").is_number_unsigned())
+            return "I couldn't verify the whole slide. Check Impress before trying again.";
+        auto answer = "I added slide " + receipt.at("slide_number").dump() + " and verified the title and body text.";
+        if (receipt.contains("initial_capitalized") && receipt.at("initial_capitalized") == true)
+            answer += " Impress capitalized the first letter of the text.";
+        return answer;
     }
     if (insertImpressSlide(turnRequest())) {
         const auto page = json::parse(last.output, nullptr, false);
@@ -5058,7 +5169,7 @@ void GaiaAgent::onTurnStart() {
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
-             blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
+             slideDraft(turnRequest()) || blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||
@@ -9868,6 +9979,9 @@ std::optional<std::string> GaiaAgent::reviewFinalAnswer(const std::string& answe
         !activeTabRoute(turnRequest(), *this).steps.empty())
         return "Use pc_app navigate once for the requested tabs in order.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        slideDraft(turnRequest()))
+        return "Use pc_app compose_slide once to add the requested slide.";
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !navigationLabel(turnRequest()).empty())
         return "No section checked. Use pc_app click with the named app and requested section.";
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
@@ -10499,6 +10613,9 @@ std::optional<ClaimGap> GaiaAgent::unconfirmedClaims(const std::string& answer) 
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         !overviewApp(turnRequest()).empty())
         return ClaimGap{"I couldn't check the current window.", ClaimGap::Kind::NoAction};
+    if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
+        slideDraft(turnRequest()))
+        return ClaimGap{"I didn't create a slide.", ClaimGap::Kind::NoAction};
     // A previous turn's selection is not evidence about the live window.
     if (desktopLookup_ && !options_.scheduledDesktop && !isCancelled() && turnToolCalls().empty() &&
         (!activeTabRoute(turnRequest(), *this).steps.empty() || !screenshotClickLabel(turnRequest()).empty() || !navigationLabel(turnRequest()).empty()))

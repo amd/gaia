@@ -2561,3 +2561,39 @@ def test_window_query_binds_one_turn_and_expires_previous_controls(app, monkeypa
     with pytest.raises(ComputerError, match="Find the app's controls again"):
         app("toggle", control=ref, _turn=2)
     assert not scopes
+
+
+def test_composition_pins_the_original_presentation_and_checks_each_slide(monkeypatch):
+    from unittest.mock import Mock
+    from gaia.computer import app_worker
+
+    monkeypatch.setattr(app_worker.sys, "platform", "win32")
+    monkeypatch.setattr(app_worker, "simulated", lambda: False)
+    pc, provider = Mock(), Mock()
+    session = AppSession(pc)
+    pc._providers_for.return_value = [provider]
+    provider.window_targets = {}
+    provider._window_app.return_value = "simpress"
+    provider.win.top_windows.return_value = [22, 33]
+    start = {
+        "_turn": 1,
+        "_slide_position": None,
+        "operation": "controls",
+        "query": "Slide",
+    }
+    edit = {"_turn": 1, "_slide_position": [3, 5], "operation": "type"}
+    with pytest.raises(ComputerError, match="original presentation"):
+        session._bind_slide(edit, "simpress")
+    with pytest.raises(ComputerError, match="one Impress"):
+        session._bind_slide(start, "simpress")
+    provider.win.top_windows.return_value = [22]
+    session._bind_slide(start, "simpress")
+    assert provider.window_targets["simpress"] == provider._window_info.return_value
+    provider._slide_position.return_value = (3, 5)
+    session._bind_slide(edit, "simpress")
+    provider._slide_position.return_value = (4, 5)
+    with pytest.raises(ComputerError, match="active slide changed"):
+        session._bind_slide(edit, "simpress")
+    provider._target_now.side_effect = ComputerError("document changed")
+    with pytest.raises(ComputerError, match="document changed"):
+        session._bind_slide(edit, "simpress")
