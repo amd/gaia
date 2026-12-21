@@ -2917,8 +2917,9 @@ def test_settings_grant_only_covers_verified_sidebar_navigation(monkeypatch):
         ([(43,)] * 4, False),
     ],
 )
+@pytest.mark.parametrize("destination", [None, "Display"])
 def test_settings_navigation_click_requires_two_stable_selections(
-    monkeypatch, samples, expected
+    monkeypatch, samples, expected, destination
 ):
     from unittest.mock import Mock
 
@@ -2937,13 +2938,20 @@ def test_settings_navigation_click_requires_two_stable_selections(
     provider._table.owner.return_value = (5, "ApplicationFrameWindow")
     provider._com.side_effect = lambda fn: fn(Mock())
     provider._fresh_or_refuse.return_value = (None, item, {})
-    provider.expected_visual_label = None
+    from gaia.computer.providers.windows import visual
+
+    provider.expected_visual_label = destination
+    monkeypatch.setattr(visual, "capture", lambda hwnd: (Mock(), (0, 0)))
+    monkeypatch.setattr(
+        visual, "read", lambda *a, **kw: visual.Label("Display", (5, 6, 25, 26), True)
+    )
     provider._selection_peer.side_effect = samples
     result = ControlProvider._visual_click(
         provider, 10, 1, 1, item, Risk.REVERSIBLE, None
     )
     assert result["confirmed"] is expected
     assert result.get("navigation_selected", False) is expected
+    assert result.get("visible_label") == (destination if expected else None)
     provider.win.click.assert_called_once()
 
 

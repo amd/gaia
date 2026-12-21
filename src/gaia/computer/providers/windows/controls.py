@@ -3874,6 +3874,22 @@ class ControlProvider(Provider):
                 self._require_visible(hwnd)
                 self._check_window(hwnd)
                 if destination:
+                    # The Settings receipt also promises a selected sidebar
+                    # peer. Visible text alone must never satisfy that check.
+                    if ident.settings_navigation:
+                        selected = self._com(
+                            lambda ui: self._selection_peer(
+                                ui,
+                                hwnd,
+                                ident.name,
+                                ident.rect,
+                                selected=True,
+                                settings=True,
+                            )
+                        )
+                        if not ident.visual_peer or selected != ident.visual_peer:
+                            previous = None
+                            continue
                     frame, origin = visual.capture(hwnd)
                     found = visual.read(frame, origin, destination, verify=True)
                     if self.win.foreground() != hwnd or self._table.owner(hwnd) != (
@@ -3889,11 +3905,14 @@ class ControlProvider(Provider):
                         previous = None
                         continue
                     if previous == found.rect:
-                        return {
+                        receipt = {
                             "confirmed": True,
                             "visible_label": destination,
                             "detail": "Clicked once and verified the requested text in two window images.",
                         }
+                        if ident.settings_navigation:
+                            receipt["navigation_selected"] = True
+                        return receipt
                     previous = found.rect
                     continue
                 if ident.menu_open is not None:
