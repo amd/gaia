@@ -727,10 +727,32 @@ async def cancel_indexing(
     doc_id: str,
     db: ChatDatabase = Depends(get_db),
     indexing_tasks: dict = Depends(get_indexing_tasks),
+    jobs: IndexJobs = Depends(get_index_jobs),
 ):
-    """Cancel a running background indexing task."""
+    """Cancel a running background indexing task.
+
+    A file a folder job is still waiting to reach is taken out of the job
+    and its waiting row removed; the one it is reading now is stopped with
+    the folder's Stop adding.
+    """
     task = indexing_tasks.get(doc_id)
     if not task:
+        for job in jobs.running():
+            item = next((f for f in job.files if f.row_id == doc_id), None)
+            if item is None:
+                continue
+            if item.state != "queued":
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "status": "folder_job_file_running",
+                        "message": f'"{item.path.name}" is being added now as part '
+                        "of a folder. Press Stop adding in Documents to stop it.",
+                    },
+                )
+            db.delete_document(doc_id)
+            logger.info("Took %s out of folder job %s", item.path.name, job.id)
+            return {"cancelled": True, "id": doc_id}
         raise HTTPException(
             status_code=404, detail="No active indexing task for this document"
         )
@@ -808,7 +830,17 @@ async def reindex_document(
         if temp_path is not None:
             _cleanup_temp(temp_path)
 
-    if content_hash is not None and db.get_document_by_hash(content_hash) is None:
+    if content_hash is not None:
+        holder = db.get_document_by_hash(content_hash)
+        if holder is not None:
+            # The same bytes already have a row: one row per content, so this one goes.
+            db.delete_document(doc_id)
+            logger.info(
+                "Retried %s holds the same content as %s; kept that row",
+                doc_id,
+                holder["id"],
+            )
+            return doc_to_response(holder)
         db.reindex_document(
             doc_id,
             content_hash,
@@ -1147,6 +1179,11 @@ async def _run_index_job(job: IndexJob, db: ChatDatabase) -> None:
     try:
         with one_embedder_load():
             for index, item in enumerate(job.files):
+                if item.row_id is not None and db.get_document(item.row_id) is None:
+                    # Its waiting row was removed: the user doesn't want it added.
+                    item.state = "cancelled"
+                    item.row_id = None
+                    continue
                 item.state = "running"
                 file_hash = None
                 try:

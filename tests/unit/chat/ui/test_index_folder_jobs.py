@@ -483,3 +483,110 @@ class TestRestart:
 
         assert _library(client)["b.txt"]["indexing_status"] == "complete"
         assert _library(client)["b.txt"]["chunk_count"] == 3
+
+
+class TestOneRowPerFile:
+    def _killed_before_any_file(self, home, tmp_path, monkeypatch) -> str:
+        """Add a folder of two files with the same bytes; take the database as a kill leaves it."""
+        from gaia.ui.server import create_app
+
+        monkeypatch.setattr("gaia.ui.database.current_owner", lambda: _DEAD_OWNER)
+        folder = home / "scans"
+        folder.mkdir()
+        for name in ("a.txt", "b.txt"):
+            (folder / name).write_text("The same pages, scanned twice.", "utf-8")
+        db_path, killed = str(tmp_path / "chat.db"), str(tmp_path / "killed.db")
+        gate = _Gate()
+        gate.hold.set()
+        with patch("gaia.ui.server._index_document", gate):
+            with TestClient(create_app(db_path=db_path)) as client:
+                job_id = _start(client, folder)["job_id"]
+                _wait(client, job_id, lambda j: _states(j)["a.txt"] == "extracting")
+                _snapshot(db_path, killed)
+                gate.released.update({"a.txt", "b.txt"})
+        monkeypatch.undo()
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: home))
+        return killed
+
+    def test_retrying_both_copies_keeps_one_row(self, home, tmp_path, monkeypatch):
+        from gaia.ui.server import create_app
+
+        killed = self._killed_before_any_file(home, tmp_path, monkeypatch)
+        with TestClient(create_app(db_path=killed)) as client:
+            rows = _library(client)
+            with patch("gaia.ui.server._index_document", _Gate()):
+                first = client.post(f"/api/documents/{rows['a.txt']['id']}/reindex")
+                second = client.post(f"/api/documents/{rows['b.txt']['id']}/reindex")
+
+            assert first.status_code == second.status_code == 200
+            assert second.json()["id"] == rows["a.txt"]["id"]
+            library = _library(client)
+            assert set(library) == {"a.txt"}
+            assert library["a.txt"]["indexing_status"] == "complete"
+
+    def test_adding_the_folder_again_adopts_its_interrupted_rows(
+        self, home, tmp_path, monkeypatch
+    ):
+        from gaia.ui.server import create_app
+
+        killed = self._killed_before_any_file(home, tmp_path, monkeypatch)
+        with TestClient(create_app(db_path=killed)) as client:
+            ids = {name: d["id"] for name, d in _library(client).items()}
+            gate = _Gate()
+            gate.hold.set()
+            with patch("gaia.ui.server._index_document", gate):
+                job = _start(client, home / "scans")
+                # No second row: the interrupted ones wait again.
+                assert {
+                    n: d["indexing_status"] for n, d in _library(client).items()
+                } == {"a.txt": "pending", "b.txt": "pending"}
+                gate.released.update({"a.txt", "b.txt"})
+                _wait(client, job["job_id"])
+
+            library = _library(client)
+            assert set(library) == {"a.txt"}
+            assert library["a.txt"]["id"] == ids["a.txt"]
+            assert library["a.txt"]["indexing_status"] == "complete"
+
+
+class TestRemovingAWaitingFile:
+    def test_a_removed_waiting_row_is_skipped_not_brought_back(self, home, client):
+        folder = home / "reports"
+        _files(folder, ["a.txt", "b.txt", "c.txt"])
+        gate = _Gate()
+        gate.hold.set()
+
+        with patch("gaia.ui.server._index_document", gate):
+            job_id = _start(client, folder)["job_id"]
+            row = _library(client)["c.txt"]["id"]
+            assert client.delete(f"/api/documents/{row}").status_code == 200
+            gate.released.update({"a.txt", "b.txt"})
+            job = _wait(client, job_id)
+
+        assert _states(job) == {"a.txt": "done", "b.txt": "done", "c.txt": "cancelled"}
+        assert "c.txt" not in gate.seen
+        assert set(_library(client)) == {"a.txt", "b.txt"}
+
+    def test_cancel_on_a_waiting_row_takes_it_out_of_the_folder(self, home, client):
+        folder = home / "reports"
+        _files(folder, ["a.txt", "b.txt"])
+        gate = _Gate()
+        gate.hold.set()
+
+        with patch("gaia.ui.server._index_document", gate):
+            job_id = _start(client, folder)["job_id"]
+            _wait(client, job_id, lambda j: _states(j)["a.txt"] == "extracting")
+            rows = {n: d["id"] for n, d in _library(client).items()}
+
+            busy = client.post(f"/api/documents/{rows['a.txt']}/cancel")
+            assert busy.status_code == 409
+            assert busy.json()["detail"]["status"] == "folder_job_file_running"
+
+            resp = client.post(f"/api/documents/{rows['b.txt']}/cancel")
+            assert resp.status_code == 200
+            assert resp.json() == {"cancelled": True, "id": rows["b.txt"]}
+            gate.released.add("a.txt")
+            job = _wait(client, job_id)
+
+        assert _states(job) == {"a.txt": "done", "b.txt": "cancelled"}
+        assert set(_library(client)) == {"a.txt"}

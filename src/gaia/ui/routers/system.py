@@ -2231,7 +2231,7 @@ async def unload_model_endpoint(body: UnloadModelRequest, request: Request):
 
     Only the named model: the embedder and any other loaded model stay. The
     next message loads it again. Refused with ``409`` while an answer is
-    running or a document is indexing in this app.
+    running or a document or folder is indexing in this app.
     """
     if run_manager.active_sessions():
         raise HTTPException(
@@ -2239,7 +2239,7 @@ async def unload_model_endpoint(body: UnloadModelRequest, request: Request):
             detail="An answer is still being written. Stop it or wait for it "
             "to finish, then free memory.",
         )
-    if _running_index_ids(request):
+    if _running_index_ids(request) or request.app.state.index_jobs.running():
         raise HTTPException(
             status_code=409,
             detail="A document is still being indexed. Wait for it to finish, "

@@ -1623,6 +1623,7 @@ const messages: Messages = {
     'docs.job.failed': 'No se pudo agregar',
     'docs.job.cancelled': 'Detenido',
     'docs.job.cancelFailed': 'No se pudo dejar de agregar la carpeta: {error}',
+    'docs.job.fileRunning': '"{name}" se está agregando ahora como parte de una carpeta. Presiona Dejar de agregar para detenerlo.',
     'docs.job.busy': 'Todavía se está agregando otra carpeta',
     'docs.job.busyDetail': 'Espera a que termine o presiona Dejar de agregar y luego agrega esta carpeta.',
     'docs.job.interrupted': 'Se detuvo a medias la carga de "{name}" al cerrarse GAIA',

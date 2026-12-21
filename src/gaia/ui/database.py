@@ -2173,16 +2173,37 @@ class ChatDatabase:
         Owned by this process, so however it ends, ``fail_unfinished_indexing``
         marks the rows interrupted. Their content is not hashed yet: the key
         is :func:`waiting_hash` of the path, replaced once the file indexes.
-        Returns ``{filepath: id}`` for the rows made.
+        A waiting row an earlier, ended job left for the path is taken over
+        instead of a second one made. Returns ``{filepath: id}`` for the rows.
         """
         now = self._now()
         owner = current_owner()
         made: Dict[str, str] = {}
         with self._transaction():
             for filename, filepath, file_size in files:
-                if self._conn.execute(
-                    "SELECT 1 FROM documents WHERE filepath = ? LIMIT 1", (filepath,)
-                ).fetchone():
+                held = self._conn.execute(
+                    "SELECT id, file_hash, indexing_status, indexing_owner "
+                    "FROM documents WHERE filepath = ?",
+                    (filepath,),
+                ).fetchall()
+                if held:
+                    left = [
+                        row
+                        for row in held
+                        if is_waiting_hash(row["file_hash"])
+                        and (
+                            row["indexing_status"] not in ("pending", "indexing")
+                            or owner_is_gone(row["indexing_owner"])
+                        )
+                    ]
+                    if len(left) == len(held):
+                        self._conn.execute(
+                            "UPDATE documents SET indexing_status = 'pending', "
+                            "indexing_owner = ?, last_error = NULL, error_kind = NULL, "
+                            "last_accessed_at = ? WHERE id = ?",
+                            (owner, now, left[0]["id"]),
+                        )
+                        made[filepath] = left[0]["id"]
                     continue
                 doc_id = str(uuid.uuid4())
                 self._conn.execute(

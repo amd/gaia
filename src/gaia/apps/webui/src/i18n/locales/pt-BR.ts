@@ -1623,6 +1623,7 @@ const messages: Messages = {
     'docs.job.failed': 'Não foi possível adicionar',
     'docs.job.cancelled': 'Parado',
     'docs.job.cancelFailed': 'Não foi possível parar de adicionar a pasta: {error}',
+    'docs.job.fileRunning': '"{name}" está sendo adicionado agora como parte de uma pasta. Clique em Parar de adicionar para interromper.',
     'docs.job.busy': 'Outra pasta ainda está sendo adicionada',
     'docs.job.busyDetail': 'Aguarde terminar ou clique em Parar de adicionar e depois adicione esta pasta.',
     'docs.job.interrupted': 'A adição de "{name}" parou no meio quando o GAIA foi fechado',
