@@ -79,15 +79,22 @@ async def test_real_client_roundtrip_and_revocation(tmp_path, backend):
                 {"job_id": job["id"], "operation_id": "op1", "expected_revision": 1},
             )
             assert result.is_error
-            # A stale revision says so, so the app knows to re-read it.
-            assert "Job changed; read its current revision and retry" in (
-                result.content[0].text
-            )
+            # The refusal's own reason reaches the app, not a generic tool error.
+            assert "Diagnosis and explicit code scope approval" in result.content[0].text
             result = await session.call_tool(
                 "report_diagnosis",
                 {"job_id": job["id"], "report": "Configuration issue; no patch needed"},
             )
             assert not result.is_error
+            # A stale revision says so, so the app knows to re-read it.
+            result = await session.call_tool(
+                "prepare_worktree",
+                {"job_id": job["id"], "operation_id": "op1", "expected_revision": 1},
+            )
+            assert result.is_error
+            assert "Job changed; read its current revision and retry" in (
+                result.content[0].text
+            )
             service.append(job["id"], "second iteration feedback")
             result = await session.call_tool(
                 "get_context", {"job_id": job["id"], "after_seq": 1}
