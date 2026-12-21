@@ -113,6 +113,16 @@ it('shows the requested Claude mode without claiming an unnecessary click', () =
     expect(transcriptSummary([{ ...row, success: false }])).not.toBe('Checked Claude · Chats');
 });
 
+it('summarizes rejected window queries without exposing the question or repeating failures', () => {
+    const attempts = ['controls', 'visual question'].map((operation, index) => ({
+        ...reads[index], success: false,
+        result: 'error: Argument validation failed: Use the requested window and image query once.',
+        detail: JSON.stringify({ operation, app: 'Clock', query: 'private question' }),
+    }));
+    expect(transcriptSummary(attempts)).toBe('Screen read failed · Clock');
+    expect(transcriptSummary([{ ...attempts[0], detail: 'app: private name' }])).not.toContain('private');
+});
+
 it('reveals clipped desktop details on expansion while keeping the heading visible', () => {
     vi.useFakeTimers();
     const row = { ...reads[0], latencyMs: 100, windowRegion: 3,

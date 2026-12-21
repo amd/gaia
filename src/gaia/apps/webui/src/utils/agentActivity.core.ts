@@ -119,6 +119,10 @@ function desktopTargetFailure(step: AgentStep, t: Translate): string | undefined
         || step.skipped || step.declined || step.refused || step.timedOut || step.autoDeclined) return;
     const text = step.result?.trim().replace(/^error: /, '');
     const op = desktopOperation(step.detail);
+    if (text === 'Argument validation failed: Use the requested window and image query once.') {
+        const app = desktopAppName(step.detail);
+        if (app) return t('activity.desktopScreenFailed', { text: app });
+    }
     if (op === '_click' && !desktopUnconfirmed(step)) {
         if (text === 'No unique enabled tab.' || text === 'Exact screenshot label not found.')
             return t('activity.desktopTargetMissing');
