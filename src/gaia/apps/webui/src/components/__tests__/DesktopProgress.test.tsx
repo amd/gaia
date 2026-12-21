@@ -52,6 +52,14 @@ it('shows the drawing once and preserves a failed attempt', () => {
     expect(stepsSummary([inspect, { ...drag, success: false }])).not.toBe('Drew a shape in Paint');
 });
 
+it('keeps app context after a click without disclosing the control text', () => {
+    const click = { ...reads[0], detail: JSON.stringify({
+        operation: 'click', app: 'app:claude', control: 'Private notification [af1c2ed62dca]',
+    }) };
+    expect(desktopProgress([click], false)?.label).toBe('Clicked in Claude');
+    expect(desktopProgress([{ ...click, success: false }], false)?.label).not.toBe('Clicked in Claude');
+});
+
 it('folds Paint selection and verification into one private summary', () => {
     const find = { ...reads[0], detail: 'operation: find, query: Paint' };
     const controls = { ...reads[1], detail: 'operation: controls, app: Microsoft Paint, query: private' };

@@ -437,6 +437,12 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
     if (flight && !pricedClick && (op !== '_controls' || flight === 'activity.flightGrid')) return { label: t(flight), urgent };
     if (op !== '_controls' && !pricedClick) {
         const action = toolRowText(last, t);
+        // Keep the app visible between a confirmed click and the next read.
+        // Control references may include private notification text.
+        if (op === '_click' && !last.active && last.success === true && action === t('activity.desktop_click.done')) {
+            const app = desktopAppName(last.detail ?? '');
+            if (app && app !== 'Chrome') return { label: t('activity.desktopClickedIn', { app }), urgent };
+        }
         const known = /(?:^|[" :])(Date grid|Departure|Return|Price graph) \[[0-9a-f]{12}\]/.exec(last.detail ?? '');
         return { label: known ? action + ' · ' + known[1] : action, urgent };
     }
