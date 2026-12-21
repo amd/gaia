@@ -1422,18 +1422,12 @@ void GaiaAgent::registerTools() {
             if (primaryScreenRequest(turnRequest()) && (!desktopLookup_ || options_.scheduledDesktop))
                 throw std::invalid_argument("Screen images require an interactive desktop request.");
             if (const auto appName = overviewApp(turnRequest()); !appName.empty()) {
-                // Some models echo the spoken question even with a single-value
-                // enum. Canonicalize only the user's own words before approval.
+                // Local models sometimes paraphrase a window question despite the
+                // single-value schema. Discard their wording before approval.
+                // Dispatch binds the read to the original user question only.
                 const auto expected = imageQuery(turnRequest());
-                if (primaryScreenRequest(turnRequest()) && args.contains("query")) {
-                    // A planner may expand the query into a broader request.
-                    // Discard it. Only the user's actual words reach the reader.
+                if (expected == "visual question" && args.contains("query") && args.at("query").is_string())
                     args["query"] = expected;
-                } else if (expected == "visual question") {
-                    const auto query = detail::lowerAscii(detail::trim(args.value("query", "")));
-                    const auto original = detail::lowerAscii(detail::trim(turnRequest()));
-                    if (query == original || query == expected + " " + original) args["query"] = expected;
-                }
                 if (op != "controls" || args.size() != 3 || !turnToolCalls().empty() ||
                     detail::lowerAscii(args.value("app", "")) != detail::lowerAscii(appName) ||
                     detail::lowerAscii(args.value("query", "")) != expected)

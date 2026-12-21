@@ -7575,7 +7575,7 @@ TEST_F(GaiacppSidecar, DesktopLookupStopwatchValueUsesOneRead) {
     }));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "watch-read"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "Clock"},
-                                                   {"query", "visual question"}}));
+                                                   {"query", "What does the stopwatch read?"}}));
     mock().pushResponse(answerReply("Unexpected additional model call."));
     Turn run(port_, queryBody("watch-read", "Look at the Clock window and tell me what the stopwatch reads. Please don't click anything.", opts));
     auto card = run.waitType("needs_confirmation");
