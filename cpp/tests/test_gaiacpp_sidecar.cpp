@@ -7915,15 +7915,15 @@ TEST_F(GaiacppSidecar, DesktopLookupTypesImpressTitleWithoutRepeatingTheEdit) {
 TEST_F(GaiacppSidecar, DesktopLookupTypesImpressBodyWithoutRepeatingTheEdit) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
-        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:simpress","results":[{"address":"Click to add Text [abcdef123456]","actions":["type"]}],"address":"Click to add Text [abcdef123456]","confirmed":true})"}
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:simpress","results":[{"address":"Click to add Text [abcdef123456]","actions":["type"]}],"address":"Click to add Text [abcdef123456]","confirmed":true,"initial_capitalized":true})"}
     }));
     const json opts = {{"surface", "agent_ui"}, {"session_id", "picker"}, {"model", "Qwen4-35B-A3B-GGUF"}};
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Impress"},
                                                   {"query", "slide body"}}));
     mock().pushResponse(nativeToolReply("pc_app", {{"operation", "type"}, {"app", "LibreOffice Impress"}, {"query", "slide body"},
-                                                  {"value", "Voice control for everyday tasks"}}));
+                                                  {"value", "voice control for everyday tasks"}}));
     mock().pushResponse(answerReply("Unexpected extra model call."));
-    Turn run(port_, queryBody("picker", "Set the body text on this slide in LibreOffice Impress to Voice control for everyday tasks.", opts));
+    Turn run(port_, queryBody("picker", "Set the body text on this slide in LibreOffice Impress to voice control for everyday tasks.", opts));
     auto card = run.waitType("needs_confirmation");
     ASSERT_TRUE(card) << run.describe();
     auto decision = decideFor("picker", "allow", (*card)["confirm_id"].get<std::string>());
@@ -7931,7 +7931,7 @@ TEST_F(GaiacppSidecar, DesktopLookupTypesImpressBodyWithoutRepeatingTheEdit) {
     ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
     auto result = run.waitType("final");
     ASSERT_TRUE(result) << run.describe();
-    EXPECT_EQ(result->value("answer", ""), "I added the body text and verified it in Impress.") << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I added the body text. Impress shows the first letter in uppercase.") << run.describe();
     ASSERT_EQ(modelRequests().size(), 2u);
     const auto tools = modelRequests().front().at("tools");
     ASSERT_EQ(tools.size(), 1u);

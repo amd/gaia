@@ -22,6 +22,8 @@ from gaia.computer.providers.windows.visual import Label
         "glyph",
         "lost editor",
         "different label",
+        "capitalized",
+        "changed acronym",
         "wrong position",
         "user input",
         "unknown release",
@@ -67,14 +69,23 @@ def test_slide_entry_never_retypes(case, label, monkeypatch):
         impress.visual, "read", lambda *a, **kw: Label(text, rect, True)
     )
 
+    if case == "changed acronym":
+        text = "DEmo"
+
     def run():
         return impress.enter_text(
-            p, 1, item, None if case == "unknown release" else 7, "Demo"
+            p,
+            1,
+            item,
+            None if case == "unknown release" else 7,
+            "demo" if case in {"capitalized", "changed acronym"} else "Demo",
         )
 
     if case == "success":
         assert run()["confirmed"]
-    elif case in {"different label", "wrong position"}:
+    elif case == "capitalized":
+        assert run()["initial_capitalized"] is True
+    elif case in {"different label", "wrong position", "changed acronym"}:
         with pytest.raises(NotConfirmed):
             run()
     elif case == "user input":

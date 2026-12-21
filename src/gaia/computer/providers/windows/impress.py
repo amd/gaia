@@ -98,12 +98,24 @@ def enter_text(provider, hwnd, ident, release, text):
         check()
         if (
             hit
-            and hit.text == text
             and hit.rect[0] <= x <= hit.rect[2]
             and hit.rect[1] <= y <= hit.rect[3]
             and win.foreground() == hwnd
         ):
-            return {"confirmed": True, "detail": "Verified the text on the slide."}
+            if hit.text == text:
+                return {"confirmed": True, "detail": "Verified the text on the slide."}
+            # Impress can capitalize the first word after a space is typed.
+            # Do not fold acronyms or accept any other change to the line.
+            if (
+                text[:1].isascii()
+                and text[:1].islower()
+                and hit.text == text[0].upper() + text[1:]
+            ):
+                return {
+                    "confirmed": True,
+                    "initial_capitalized": True,
+                    "detail": "The slide shows the text with a capital first letter.",
+                }
     raise NotConfirmed(
         "control", "type", "slide text", "Check the slide before typing again."
     )

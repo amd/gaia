@@ -4558,9 +4558,13 @@ std::string GaiaAgent::completedToolAnswer() const {
             !page.contains("unconfirmed_change") && page.contains("confirmed") && page.at("confirmed") == true &&
             page.contains("address") && turnToolCalls().size() == 2 &&
             page.at("address") == impressReference(json::parse(turnToolCalls().front().output, nullptr, false), "type") &&
-            page.at("address") != "")
+            page.at("address") != "") {
+            if (page.contains("initial_capitalized") && page.at("initial_capitalized") == true)
+                return slide.body ? "I added the body text. Impress shows the first letter in uppercase." :
+                                    "I set the title. Impress shows the first letter in uppercase.";
             return slide.body ? "I added the body text and verified it in Impress." :
                                 "I set the slide title and verified it in Impress.";
+        }
         return "I couldn't verify the text. Check the slide before typing again.";
     }
     if (dismissImpressPicker(turnRequest()) && last.args.value("operation", "") == "dismiss") {
