@@ -1748,8 +1748,16 @@ def test_visual_outcome_ignores_subtitle_without_weakening_pointer_match(monkeyp
     lines.append([word])
     with pytest.raises(ComputerError, match="More than one"):
         visual.read(image, (0, 0), "Display", verify=True, whole_line=True)
+    with pytest.raises(ValueError, match="whole-line"):
+        visual.read(image, (0, 0), "Display", presence_only=True)
+    assert visual.read(
+        image, (0, 0), "Display", verify=True, whole_line=True, presence_only=True
+    ).standalone
     lines[:] = lines[1:2]
     assert visual.read(image, (0, 0), "Display", verify=True, whole_line=True) is None
+    assert visual.read(
+        image, (0, 0), "Display", verify=True, whole_line=True, presence_only=True
+    ) is None
 
 
 def test_window_label_coordinates_and_partial_matches():

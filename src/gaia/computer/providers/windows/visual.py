@@ -136,7 +136,7 @@ def overview(image, origin):
             yield Label(text, (x + left, y + top, x + right, y + bottom), False)
 
 
-def read(image, origin, query, *, verify=False, whole_line=False):
+def read(image, origin, query, *, verify=False, whole_line=False, presence_only=False):
     lines, scaled = _lines(image)
     if verify and not any(lines):
         raise ComputerError("No readable text in the new window image.")
@@ -146,6 +146,17 @@ def read(image, origin, query, *, verify=False, whole_line=False):
         # for pointer targeting, where ambiguity must still stop the click.
         count = len(query.split())
         lines = [line for line in lines if len(line) == count]
+    if presence_only:
+        # A tab may repeat a label in its heading and filter. For a
+        # presence check, compare the same occurrence across frames.
+        # Never use this result for input or interactive target discovery.
+        if not (whole_line and verify):
+            raise ValueError("Presence checks require whole-line verification.")
+        for line in lines:
+            found = match([line], query, origin, image.size, scaled)
+            if found and found.standalone:
+                return found
+        return None
     return match(lines, query, origin, image.size, scaled)
 
 

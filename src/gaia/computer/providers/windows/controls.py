@@ -4906,7 +4906,9 @@ class ControlProvider(Provider):
             frame, origin, check = self._capture_window(info)
             if watch:
                 watch()
-            found = visual.read(frame, origin, label, verify=True, whole_line=True)
+            found = visual.read(
+                frame, origin, label, verify=True, whole_line=True, presence_only=True
+            )
             if watch:
                 watch()
             check()
