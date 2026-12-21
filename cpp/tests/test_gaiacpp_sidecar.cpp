@@ -8535,7 +8535,10 @@ TEST_F(GaiacppSidecar, DesktopLookupPointerInspectionUsesOnlyRelevantSkillSectio
         EXPECT_NE(system.find("Never type to test a field"), std::string::npos);
         EXPECT_EQ(system.find("## App inventory"), std::string::npos);
         EXPECT_EQ(system.find("LibreOffice Impress"), std::string::npos);
-        EXPECT_NE(req.at("tools").dump().find("pc_app"), std::string::npos);
+        ASSERT_EQ(req.at("tools").size(), 1u);
+        const auto& fn = req.at("tools").front().at("function");
+        EXPECT_EQ(fn.at("name"), "pc_app");
+        EXPECT_EQ(fn.at("parameters").at("properties").at("operation").at("enum"), json::array({"controls", "click"}));
         EXPECT_EQ(req.at("tools").dump().find("file_read"), std::string::npos);
     }
 }

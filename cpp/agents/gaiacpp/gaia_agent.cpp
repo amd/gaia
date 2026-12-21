@@ -3258,7 +3258,7 @@ std::string GaiaAgent::getSystemPrompt() const {
             if (start != std::string::npos) {
                 const auto end = guide.find("\n## ", start);
                 return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
-                       "\n==== SKILL: computer-use ====\n" + guide.substr(start, end - start);
+                       "\n==== SKILL: computer-use ====\n" + guide.substr(start, end == std::string::npos ? end : end - start);
             }
         }
         if (primaryScreenRequest(request))
@@ -4433,6 +4433,25 @@ json GaiaAgent::nativeToolSchemas() const {
         return schemas;
     }
     if (!desktopLookup_ || options_.scheduledDesktop) return schemas;
+    // A named switch needs neither app discovery nor a launch. Keep this
+    // schema stable across the lookup, physical click and read-back.
+    if (pointerInspection(turnRequest())) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Look up the requested destination with controls. Click only if needed. "
+                                "Then check the requested item with controls in the same app.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type", "string"}, {"enum", {"controls", "click"}}}},
+                {"app", {{"type", "string"}, {"description", "App name for controls, returned app: address for click."}}},
+                {"query", {{"type", "string"}, {"description", "For controls only. Short label or field name."}}},
+                {"control", {{"type", "string"}, {"description", "For click only. Exact reference including brackets."}}}};
+            params["required"] = {"operation", "app"};
+            params["additionalProperties"] = false;
+        }
+        return schemas;
+    }
     const auto request = detail::lowerAscii(turnRequest());
     if (const auto& direction = wheelDirection_; !direction.empty()) {
         for (auto& schema : schemas) {
@@ -5218,7 +5237,7 @@ void GaiaAgent::onTurnStart() {
                               "mcp_gaia-computer_pc_wait", "search_tools", "read_tool_output"};
         } else if (desktopLookup_ && !options_.scheduledDesktop &&
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
-             !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
+             pointerInspection(turnRequest()) || !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
              slideDraft(turnRequest()) || blankSlideEdit(turnRequest()) || insertImpressSlide(turnRequest()) || dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
