@@ -7377,6 +7377,30 @@ TEST_F(GaiacppSidecar, DesktopLookupStopsTabRouteOnFirstMissingTarget) {
     EXPECT_EQ(modelRequests().back().at("tools").size(), 1u);
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupTabSequenceBindsAppFirstSwitchWithoutAddingLabelClicks) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
+    int n = 0;
+    for (const auto& task : {
+            "In Slack, open Files and check for Canvases. Then switch Claude to Code and check for the prompt box. Use the mouse.",
+            "Switch Claude to Chats then switch Slack to Home and check for Threads.",
+            "Switch Claude to Chats then switch Slack to Home and send hello.",
+            "Switch Claude to Code then switch Slack to Unknown."}) {
+        mock().pushResponse(answerReply("Unable to confirm."));
+        mock().pushResponse(answerReply("Unable to confirm."));
+        Turn run(port_, queryBody("app-first-" + std::to_string(++n), task, {{"model", "Qwen4-35B-A3B-GGUF"}}));
+        ASSERT_TRUE(run.waitDone()) << run.describe();
+        const auto tools = modelRequests().back().at("tools");
+        if (n > 2) {
+            EXPECT_EQ(tools.dump().find("\"enum\":[\"navigate\"]"), std::string::npos);
+            continue;
+        }
+        ASSERT_EQ(tools.size(), 1u) << task;
+        const auto& props = tools.front().at("function").at("parameters").at("properties");
+        EXPECT_EQ(props.at("operation").at("enum"), json::array({"navigate"}));
+        EXPECT_EQ(props.at("query").at("enum"), json::array({n == 1 ? "Slack Files > Claude Code" : "Claude Chats > Slack Home"}));
+    }
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupTabSequenceAcceptsSpokenVisibilityChecks) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({{"GAIA_COMPUTER_BACKEND", "sim"}}));
     const json opts = {{"surface","agent_ui"}, {"session_id","visible-route"}, {"model","Qwen4-35B-A3B-GGUF"}};

@@ -1239,6 +1239,11 @@ TabRoute tabRoute(const std::string& request) {
         std::regex::icase);
     static const std::regex compound(R"(\b(and|then|or|click|press|type|send|delete|drag|double|open|close|save|select|switch)\b)",
                                      std::regex::icase);
+    // Accept the same app-first wording as single-turn pointer inspection.
+    // Resolve only the verb order here. navigationLabel still has to accept
+    // the whole clause and the exact tab for this app.
+    static const std::regex switchApp(
+        R"(^(?:please )?switch (slack|claude(?: code)?)(?: app)? to (.+)$)", std::regex::icase);
     const auto text = std::regex_replace(detail::trim(request), mouse, "");
     TabRoute route;
     for (std::sregex_token_iterator it(text.begin(), text.end(), split, -1), end; it != end; ++it) {
@@ -1251,6 +1256,9 @@ TabRoute tabRoute(const std::string& request) {
             if (std::regex_search(expected, compound)) return {};
             clause = observation.prefix().str();
         }
+        std::smatch change;
+        if (std::regex_match(clause, change, switchApp))
+            clause = "Switch to " + change.str(2) + " in " + change.str(1);
         const auto tab = navigationLabel(clause);
         const auto app = navigationApp(clause);
         if (tab.empty() || app == "Clock" || detail::lowerAscii(tab) == detail::lowerAscii(expected))
