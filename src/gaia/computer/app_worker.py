@@ -553,11 +553,20 @@ class AppSession:
                 raise Refused(
                     "Cannot verify the interrupted launch. Check the app before retrying."
                 )
+        # The direct host has already approved this app action. Settings has
+        # a confirmation floor even for launching its window. Bind the grant
+        # to this exact launch, never to edits or another app.
+        settings = address == "app:systemsettings"
         try:
+            if settings:
+                self.pc.approve_once("act", {"address": address, "action": "launch"})
             result = self.pc.act(address, "launch")
         except UserInterrupted:
             self.interrupted_launch = address
             raise
+        finally:
+            if settings:
+                self.pc.clear_approvals()
         self.interrupted_launch = None
         return result
 

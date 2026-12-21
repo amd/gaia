@@ -329,6 +329,34 @@ def test_slider_readback_and_expired_reference(app):
     assert app("controls", query="volume")["results"][0]["properties"]["value"] == 30
 
 
+@pytest.mark.parametrize("failed", [False, True])
+def test_approved_settings_launch_is_scoped_to_one_attempt(failed):
+    from unittest.mock import Mock, call
+
+    session = AppSession(Computer(sim_providers(), gate=Gate()))
+    original = session.pc
+    try:
+        pc = session.pc = Mock()
+        if failed:
+            pc.act.side_effect = ComputerError("not delivered")
+            with pytest.raises(ComputerError, match="not delivered"):
+                session._launch("app:systemsettings")
+        else:
+            session._launch("app:systemsettings")
+        assert pc.method_calls == [
+            call.approve_once(
+                "act", {"address": "app:systemsettings", "action": "launch"}
+            ),
+            call.act("app:systemsettings", "launch"),
+            call.clear_approvals(),
+        ]
+        pc.reset_mock(side_effect=True)
+        session._launch("app:other")
+        assert pc.method_calls == [call.act("app:other", "launch")]
+    finally:
+        original.close()
+
+
 def test_discover_launch_interact_and_read_back(app):
     result = app("find", query="settings")
     assert result["results"][0]["address"] == "app:settings"
