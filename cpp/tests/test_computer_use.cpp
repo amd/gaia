@@ -658,6 +658,7 @@ TEST(ComputerUseAgentTest, ClockNavigationChecksPageWithoutRepeatingInput) {
         EXPECT_EQ(clicks, mode == 1 || mode == 3 ? 0 : 2);
         EXPECT_EQ(result.contains("error"), mode >= 2) << result;
         if (mode < 2) EXPECT_EQ(result.at("clock_section"), "Timer");
+        if (mode == 0) EXPECT_EQ(result.at("detail"), "Verified Timer in Clock.");
     }
 }
 
