@@ -80,6 +80,7 @@ type callInfo struct {
 	// Only for matching steps. Never display the raw desktop app identifier.
 	desktopTarget string
 	desktopStep   string
+	desktopTab    string
 
 	Category    string
 	Description string
@@ -223,6 +224,14 @@ func desktopCall(args json.RawMessage) callInfo {
 			info.Derived = "Check the target and click if needed"
 			if app != "" {
 				info.Derived = "Check " + app + " and click if needed"
+				// Only fixed navigation labels can appear in the summary.
+				if app == "Clock" {
+					switch tab := argValue(args, "query"); tab {
+					case "Stopwatch", "Timer", "Alarm", "World clock", "Navigation menu":
+						info.desktopTab = tab
+						info.Derived = "Check Clock · " + tab
+					}
+				}
 			}
 		}
 		if op == "click" && (target == "managedchrome" || target == "managed chrome") {

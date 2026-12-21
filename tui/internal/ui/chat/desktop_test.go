@@ -336,6 +336,26 @@ func TestDesktopTakeoverKeepsFailureInDetailsOnly(t *testing.T) {
 	}
 }
 
+func TestClockActivityNamesOnlyKnownSections(t *testing.T) {
+	call := desktopCall(json.RawMessage(`{"operation":"click","app":"Clock","query":"Stopwatch"}`))
+	if call.Derived != "Check Clock · Stopwatch" {
+		t.Fatal(call.Derived)
+	}
+	for detail, want := range map[string]string{
+		"Already selected":      "Checked Clock · Stopwatch",
+		"Clicked · middle left": "Clicked in Clock · Stopwatch",
+		"":                      "",
+	} {
+		if got := targetOutcome(ActivityItem{Call: call, Detail: detail}); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+	private := desktopCall(json.RawMessage(`{"operation":"click","app":"Clock","query":"Private"}`))
+	if private.desktopTab != "" || private.Derived != "Check Clock and click if needed" {
+		t.Fatal("unexpected free-form query in Clock headline")
+	}
+}
+
 func TestTargetedDesktopClickRendersOnlyVerifiedOutcome(t *testing.T) {
 	args := json.RawMessage(`{"operation":"click","app":"Slack","query":"visual label Private"}`)
 	yes := true

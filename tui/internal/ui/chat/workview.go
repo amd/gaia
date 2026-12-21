@@ -245,6 +245,14 @@ func targetOutcome(it ActivityItem) string {
 	if app == "" {
 		app = "the app"
 	}
+	if tab := it.Call.desktopTab; tab != "" {
+		switch {
+		case it.Detail == "Already selected":
+			return "Checked " + app + " · " + tab
+		case it.Detail == "Selection verified", strings.HasPrefix(it.Detail, "Clicked · "):
+			return "Clicked in " + app + " · " + tab
+		}
+	}
 	switch {
 	case it.Detail == "Already selected":
 		return "Checked " + app + " · already selected"
