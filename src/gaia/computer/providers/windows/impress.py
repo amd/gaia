@@ -1,6 +1,6 @@
 # Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Enter one line in a freshly located blank Impress placeholder."""
+"""Check Impress slide position and enter text in blank placeholders."""
 
 import re
 import time
@@ -30,19 +30,74 @@ def position(ui, hwnd):
             lists.append(pane)
     if len(pages) != 1 or len(lists) != 1:
         return None
+    # The pane virtualizes thumbnails in both directions. Its length is
+    # not the deck size, even when the first slide is still visible.
     children = lists[0].FindAll(u.TreeScope_Children, ui.auto.CreateTrueCondition())
     number = pages[0]
+    if not children.Length:
+        return None
+    first = re.fullmatch(
+        r"Slide ([1-9][0-9]*)", children.GetElement(0).CurrentName or ""
+    )
+    if not first:
+        return None
+    start = int(first[1])
+    last = start + children.Length - 1
     if (
-        number > children.Length
-        or children.GetElement(number - 1).CurrentName != f"Slide {number}"
+        not start <= number <= last
+        or children.GetElement(number - start).CurrentName != f"Slide {number}"
+        or children.GetElement(children.Length - 1).CurrentName != f"Slide {last}"
     ):
         return None
-    if (
-        children.GetElement(children.Length - 1).CurrentName
-        != f"Slide {children.Length}"
+    bars = root.FindAll(
+        u.TreeScope_Descendants,
+        ui.auto.CreatePropertyCondition(
+            u.UIA_ControlTypePropertyId, u.UIA_StatusBarControlTypeId
+        ),
+    )
+    if bars.Length != 1 or bars.GetElement(0).CurrentIsOffscreen:
+        return None
+    rect = bars.GetElement(0).CurrentBoundingRectangle
+    return read_counter(
+        hwnd, number, last, (rect.left, rect.top, rect.right, rect.bottom)
+    )
+
+
+def read_counter(hwnd, number, last, bounds):
+    """Read only the status bar. Never trust slide-like text on the canvas."""
+    frame, (x, y) = visual.capture(hwnd)
+    left, top, right, bottom = bounds
+    if not (
+        x <= left < right <= x + frame.width and y <= top < bottom <= y + frame.height
     ):
         return None
-    return number, children.Length
+    # Include a few pixels of padding around the small status font.
+    strip = frame.crop(
+        (
+            left - x,
+            max(0, top - y - 6),
+            min(right - x, left - x + 10 * (bottom - top)),
+            min(frame.height, bottom - y + 2),
+        )
+    )
+    # Magnify the small status font before the normal OCR pass.
+    lines, _ = visual._lines(strip.resize((2 * strip.width, 2 * strip.height)))
+    counts = []
+    for line in lines:
+        text = " ".join(word for word, _ in line)
+        match = re.match(
+            r"^Slide\s+([1-9Iil][0-9Iil]{0,6})\s*of\s*([1-9Iil][0-9Iil]{0,6})(?:\s|$)",
+            text,
+        )
+        if match:
+            # OCR often sees the narrow digit one as a vertical letter.
+            current, total = (
+                int(v.translate(str.maketrans("Iil", "111"))) for v in match.groups()
+            )
+            if current != number or total < last:
+                return None
+            counts.append(total)
+    return (number, counts[0]) if len(counts) == 1 else None
 
 
 def confirm_insert(previous, read):
@@ -64,7 +119,47 @@ def confirm_insert(previous, read):
     )
 
 
-def _empty_caret(image, point, height):
+def bullet_field(ui, hwnd, label):
+    """Only promote the prompt at the top left of an Impress body shape."""
+    u = ui.U
+    root = ui.auto.ElementFromHandle(hwnd)
+    shapes = root.FindAll(
+        u.TreeScope_Descendants,
+        ui.auto.CreatePropertyCondition(
+            u.UIA_ControlTypePropertyId, u.UIA_CustomControlTypeId
+        ),
+    )
+    left, top, right, bottom = label.rect
+    height = bottom - top
+    matches = 0
+    for i in range(shapes.Length):
+        shape = shapes.GetElement(i)
+        if (
+            shape.CurrentName or ""
+        ).strip() != "PresentationOutliner" or shape.CurrentIsOffscreen:
+            continue
+        box = shape.CurrentBoundingRectangle
+        if (
+            height <= left - box.left <= 2 * height
+            and 0 <= top - box.top <= height
+            and right <= box.right
+            and bottom <= box.bottom
+        ):
+            matches += 1
+    return matches == 1
+
+
+def bullet_line(frame, origin, rect, text):
+    """Read the line without the bullet glyph or neighboring lines."""
+    left, top, _, bottom = rect
+    x, y = origin
+    h = bottom - top
+    a, b = max(0, left - x - h // 3), max(0, top - y - h // 2)
+    crop = frame.crop((a, b, frame.width, min(frame.height, bottom - y + h // 2)))
+    return visual.read(crop, (x + a, y + b), text, whole_line=True)
+
+
+def _empty_caret(image, point, height, *, bullet=False):
     """Require a single narrow insertion bar on blank paper at the click."""
     x, y = point
     if height < 8 or not (
@@ -72,7 +167,9 @@ def _empty_caret(image, point, height):
     ):
         return False
     half = height // 2
-    patch = image.crop((x - height, y - half, x + height, y + half)).convert("L")
+    # Exclude the dot to the left, keeping the full trailing glyph check.
+    margin = half if bullet else height
+    patch = image.crop((x - margin, y - half, x + height, y + half)).convert("L")
     # Ignore antialiasing, but reject glyphs, selection fills and box edges.
     dark = patch.point(lambda v: 255 if v < 110 else 0)
     bounds = dark.getbbox()
@@ -81,7 +178,7 @@ def _empty_caret(image, point, height):
     left, top, right, bottom = bounds
     return (
         right - left <= max(2, height // 7)
-        and abs((left + right) // 2 - height) <= height // 3
+        and abs((left + right) // 2 - margin) <= height // 3
         and top == 0
         and bottom == patch.height
         and dark.histogram()[255] >= patch.height
@@ -104,6 +201,8 @@ def enter_text(provider, hwnd, ident, release, text):
         raise Refused("Could not verify the placeholder click. No text sent.")
     owner = provider._table.owner(hwnd)
     x, y = ident.centre()
+    if ident.slide_bullet:
+        x = ident.rect[0]
     height = ident.rect[3] - ident.rect[1]
 
     def after_click():
@@ -127,9 +226,9 @@ def enter_text(provider, hwnd, ident, release, text):
         frame, origin = visual.capture(hwnd)
         if (*origin, *frame.size) != ident.visual_frame:
             raise Refused("The slide moved. No text sent.")
-        if _empty_caret(frame, (x - origin[0], y - origin[1]), height) and _editing(
-            frame
-        ):
+        if _empty_caret(
+            frame, (x - origin[0], y - origin[1]), height, bullet=ident.slide_bullet
+        ) and _editing(frame):
             break
     else:
         raise Refused("No insertion point in the blank placeholder. No text sent.")
@@ -150,11 +249,19 @@ def enter_text(provider, hwnd, ident, release, text):
         frame, origin = visual.capture(hwnd)
         if (*origin, *frame.size) != ident.visual_frame:
             break
-        hit = visual.read(frame, origin, text, whole_line=True)
+        hit = (
+            bullet_line(frame, origin, ident.rect, text)
+            if ident.slide_bullet
+            else visual.read(frame, origin, text, whole_line=True)
+        )
         check()
         if (
             hit
-            and hit.rect[0] <= x <= hit.rect[2]
+            and (
+                abs(hit.rect[0] - x) <= height // 2
+                if ident.slide_bullet
+                else hit.rect[0] <= x <= hit.rect[2]
+            )
             and hit.rect[1] <= y <= hit.rect[3]
             and win.foreground() == hwnd
         ):

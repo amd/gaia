@@ -131,7 +131,7 @@ def test_insert_stops_on_interruption():
     read.assert_called_once()
 
 
-def test_position_uses_unique_visible_page_and_real_slide_list():
+def test_position_uses_unique_visible_page_and_real_slide_list(monkeypatch):
     def collection(*items):
         return Mock(Length=len(items), GetElement=Mock(side_effect=items.__getitem__))
 
@@ -141,13 +141,103 @@ def test_position_uses_unique_visible_page_and_real_slide_list():
     last = Mock(CurrentName="Slide 2")
     view.FindAll.return_value = collection(Mock(CurrentName="Slide 1"), last)
     root = ui.auto.ElementFromHandle.return_value
-    root.FindAll.return_value = collection(page, view)
+    bar = Mock(CurrentIsOffscreen=False)
+
+    def listed(scope, condition):
+        if condition == ui.U.UIA_StatusBarControlTypeId:
+            return collection(bar)
+        return collection(page, view)
+
+    ui.auto.CreatePropertyCondition.side_effect = lambda prop, value: value
+    root.FindAll.side_effect = listed
+    monkeypatch.setattr(
+        impress, "read_counter", lambda hwnd, number, last, bounds: (number, last)
+    )
     assert impress.position(ui, 123) == (1, 2)
+    page.CurrentName = "PageShape: Slide 8"
+    last.CurrentName = "Slide 8"
+    view.FindAll.return_value.GetElement(0).CurrentName = "Slide 7"
+    assert impress.position(ui, 123) == (8, 8)
+    page.CurrentName = "PageShape: Slide 1"
+    view.FindAll.return_value.GetElement(0).CurrentName = "Slide 1"
     last.CurrentName = "other"
     assert impress.position(ui, 123) is None
     last.CurrentName = "Slide 2"
+    root.FindAll.side_effect = None
     root.FindAll.return_value = collection(page, view, page)
     assert impress.position(ui, 123) is None
     root.FindAll.return_value = collection(page, view)
     view.CurrentIsOffscreen = True
     assert impress.position(ui, 123) is None
+
+
+@pytest.mark.parametrize(
+    "value,expected",
+    [
+        ("Slide 8 of 12", (8, 12)),
+        ("Slide 8 of I2", (8, 12)),
+        ("Slide 8 of 7", None),
+        ("Slide 7 of 12", None),
+        ("Slide 8 of 1O", None),
+        ("My Slide 8 of 12", None),
+        ("", None),
+    ],
+)
+def test_counter_uses_status_bar_for_virtualized_slides(monkeypatch, value, expected):
+    frame = Image.new("RGB", (800, 600))
+    monkeypatch.setattr(impress.visual, "capture", lambda hwnd: (frame, (15, 20)))
+
+    def read(strip):
+        assert strip.size == (400, 52)
+        return [[(word, None) for word in value.split()]], None
+
+    monkeypatch.setattr(impress.visual, "_lines", read)
+    assert impress.read_counter(123, 8, 8, (15, 600, 815, 620)) == expected
+    assert impress.read_counter(123, 8, 8, (14, 600, 815, 620)) is None
+
+
+def test_bullet_prompt_needs_a_unique_outliner():
+    ui = Mock()
+    shape = Mock(CurrentName="PresentationOutliner ", CurrentIsOffscreen=False)
+    shape.CurrentBoundingRectangle = Mock(left=20, top=100, right=360, bottom=260)
+    shapes = ui.auto.ElementFromHandle.return_value.FindAll.return_value
+    shapes.Length = 1
+    shapes.GetElement.return_value = shape
+    label = Label("Click to add Text", (39, 103, 166, 117), False)
+    assert impress.bullet_field(ui, 123, label)
+    shapes.Length = 2
+    assert not impress.bullet_field(ui, 123, label)
+    shapes.Length = 1
+    shape.CurrentIsOffscreen = True
+    assert not impress.bullet_field(ui, 123, label)
+    shape.CurrentIsOffscreen = False
+    shape.CurrentBoundingRectangle.top = 50
+    assert not impress.bullet_field(ui, 123, label)
+    shape.CurrentBoundingRectangle.top = 100
+    shape.CurrentName = "PresentationTitle"
+    assert not impress.bullet_field(ui, 123, label)
+
+
+def test_left_caret_excludes_bullet_but_rejects_adjacent_text():
+    frame = Image.new("RGB", (200, 120), "white")
+    draw = ImageDraw.Draw(frame)
+    draw.ellipse((26, 47, 30, 51), fill="black")
+    point = (40, 50)
+    assert not impress._empty_caret(frame, point, 14, bullet=True)
+    draw.line((39, 40, 39, 59), fill="black")
+    assert impress._empty_caret(frame, point, 14, bullet=True)
+    assert not impress._empty_caret(frame, point, 14)
+    draw.line((44, 42, 44, 54), fill="black")
+    assert not impress._empty_caret(frame, point, 14, bullet=True)
+
+
+def test_body_line_keeps_absolute_coordinates(monkeypatch):
+    read = Mock()
+    monkeypatch.setattr(impress.visual, "read", read)
+    impress.bullet_line(
+        Image.new("RGB", (400, 240)), (-500, 10), (-460, 70, -370, 86), "One"
+    )
+    image, origin, text = read.call_args.args
+    assert origin == (-465, 62)
+    assert image.size == (365, 32)
+    assert text == "One" and read.call_args.kwargs == {"whole_line": True}

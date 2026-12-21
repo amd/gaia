@@ -272,6 +272,7 @@ class Identity:
     dismissible: bool = False
     dialog_hwnd: int = 0
     slide_placeholder: bool = False
+    slide_bullet: bool = False
     window_region: str = ""
     # UIA identity corroborating an OCR fragment beside a navigation glyph.
     visual_peer: tuple[int, ...] = ()
@@ -778,6 +779,7 @@ def _semantic_key(ident: Identity) -> Tuple[Any, ...]:
             ident.settings_navigation,
             ident.visual_selected,
             ident.slide_placeholder,
+            ident.slide_bullet,
             ident.menu_open,
             ident.runtime_id,
         )
@@ -3156,6 +3158,19 @@ class ControlProvider(Provider):
             found = visual.read(frame, origin, query)
         if not found:
             return None
+        bullet = False
+        if info.app == "simpress" and found.text.casefold() == "click to add text":
+            from gaia.computer.providers.windows import impress
+
+            def outliner(reader):
+                return impress.bullet_field(reader, info.hwnd, found)
+
+            bullet = outliner(ui) if ui is not None else self._com(outliner)
+            if bullet:
+                line = impress.bullet_line(frame, origin, found.rect, found.text)
+                if not line or not line.standalone:
+                    return None
+                check_owner()
         peer = ()
         already_selected = False
         if settings or (chromium and not found.standalone):
@@ -3213,10 +3228,13 @@ class ControlProvider(Provider):
             automation_id="visual label",
             visual_frame=(*origin, *frame.size),
             visual=True,
-            standalone=found.standalone and not settings and not already_selected,
+            standalone=(found.standalone or bullet)
+            and not settings
+            and not already_selected,
+            slide_bullet=bullet,
             slide_placeholder=(
                 info.app == "simpress"
-                and found.standalone
+                and (found.standalone or bullet)
                 and found.text.casefold() in {"click to add title", "click to add text"}
             ),
             window_region=self._window_region(found.rect, origin, frame.size),
