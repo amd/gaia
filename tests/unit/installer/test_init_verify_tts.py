@@ -100,7 +100,7 @@ def test_all_profile_verification_never_sends_kokoro_a_chat_request():
         ),
         patch(
             "gaia.llm.lemonade_client.fit_ctx_to_free_memory",
-            side_effect=lambda _m, ctx, _url: ctx,
+            side_effect=lambda _m, ctx, _url, **_: ctx,
         ),
     ):
         assert cmd._verify_setup() is True

@@ -482,7 +482,8 @@ def test_cloud_history_budget_does_not_reserve_the_reply_in_its_input_budget(
     monkeypatch,
 ):
     """A 64K input budget minus a 32K reply reserve left ~12K for a 1M-token model's history."""
-    from gaia.agents.base.history import CLOUD_DEFAULT_CTX, history_budget
+    from gaia.agents.base.history import history_budget
+    from gaia.llm.context_choice import CLOUD_DEFAULT_CTX
 
     monkeypatch.setattr("gaia.agents.base.history.count_tokens", lambda _: 20000)
     monkeypatch.setattr("gaia.llm.lemonade_client.cloud_model_info", lambda _m: None)

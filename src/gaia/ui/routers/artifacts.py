@@ -17,7 +17,7 @@ from gaia.logger import get_logger
 
 from .. import artifacts
 from ..database import ChatDatabase
-from ..dependencies import get_db, get_document_locks
+from ..dependencies import get_db, get_document_locks, require_session
 from ..run_manager import run_manager
 from ..security import require_local_pc
 
@@ -72,11 +72,6 @@ class ArtifactSaved(BaseModel):
     modified: float
 
 
-def _require_session(db: ChatDatabase, session_id: str) -> None:
-    if db.get_session(session_id) is None:
-        raise HTTPException(status_code=404, detail="Session not found")
-
-
 def _refusal(status: int, code: str, message: str, **extra: Any) -> HTTPException:
     """An error whose ``status`` the page translates; a conflict adds ``version``."""
     return HTTPException(
@@ -102,7 +97,7 @@ async def _run(call, *args, failure: str = "Could not complete this request") ->
 @router.get("/api/sessions/{session_id}/artifacts", response_model=ArtifactList)
 async def list_artifacts(session_id: str, db: ChatDatabase = Depends(get_db)):
     """The documents this chat wrote that the pane can show."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     items = await _run(
         artifacts.list_artifacts,
         db,
@@ -117,7 +112,7 @@ async def list_artifacts(session_id: str, db: ChatDatabase = Depends(get_db)):
 )
 async def read_artifact(session_id: str, path: str, db: ChatDatabase = Depends(get_db)):
     """One of the chat's documents in full."""
-    _require_session(db, session_id)
+    require_session(db, session_id)
     return await _run(
         artifacts.read_artifact,
         db,
@@ -144,7 +139,7 @@ async def save_artifact(
     Allowed while a turn is running: the agent re-reads a file that changed
     since it last read it, so both work on one document.
     """
-    _require_session(db, session_id)
+    require_session(db, session_id)
     # Undo holds this lock from its user-edit check through its restore. A save
     # waits for it instead of landing inside that window and being overwritten.
     # It is not the chat's turn lock: autosaves still work while GAIA replies.
@@ -187,7 +182,7 @@ async def watch_artifact(
     and, when the file can no longer be read, ``{"type": "error", "status"}``,
     after which the stream ends.
     """
-    _require_session(db, session_id)
+    require_session(db, session_id)
     resolved = await _run(
         artifacts.locate, db, session_id, path, failure="Could not open this document"
     )

@@ -12,11 +12,16 @@ export interface MatchParts {
 // case folding, so ß is the one multi-letter fold mapped by hand. The backend
 // result fills any gap once it answers.
 function foldChar(ch: string): string {
+    // ASCII has no accents to strip; the sidebar folds every title on each keystroke.
+    if (ch.length === 1 && ch.charCodeAt(0) < 0x80) return ch.toLowerCase();
     return ch.normalize('NFKD').replace(/\p{Mn}/gu, '').toLowerCase().replace(/ß/g, 'ss');
 }
 
+const ASCII = /^[\x00-\x7f]*$/;
+
 /** Fold case and accents, as the backend search does: "Résumé" → "resume". */
 export function foldText(text: string): string {
+    if (ASCII.test(text)) return text.toLowerCase();
     return Array.from(text, foldChar).join('');
 }
 

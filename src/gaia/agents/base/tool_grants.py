@@ -324,6 +324,12 @@ _FAMILY_TOOLS = {
     "run_python": "Python snippets",
     "execute_python_file": "running Python files",
     "notify_desktop": "desktop notifications",
+    "take_screenshot": "screenshots",
+    "read_clipboard": "reading your clipboard",
+    "write_clipboard": "replacing your clipboard",
+    "list_windows": "listing your open windows",
+    "open_url": "opening pages in your browser",
+    "search_documentation": "documentation searches",
 }
 
 

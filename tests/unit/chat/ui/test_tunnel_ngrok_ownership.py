@@ -24,7 +24,7 @@ from gaia.ui.tunnel import (
     _StaleNgrokError,
 )
 
-_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "4200"]
+_GAIA_ARGS = ["http", "--log=stdout", "--log-format=logfmt", "--inspect=false", "4200"]
 
 # ngrok 3's real ERR_NGROK_108 output, console and logfmt forms.
 _SESSION_LIMIT_CONSOLE = (

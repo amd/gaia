@@ -97,7 +97,9 @@ def test_no_warning_when_the_budget_did_not_eat_the_answer(
 
 
 def test_send_stream_final_chunk_carries_finish_reason_and_reasoning():
-    sdk = _sdk(iter(["<think>", "Thinking\n", "</think>"]), "length", "Thinking\n")
+    sdk = _sdk(
+        iter(["<think>", "Thinking\n", "</think>", "Hel"]), "length", "Thinking\n"
+    )
 
     chunks = list(sdk.send_stream("hi"))
 
@@ -105,3 +107,13 @@ def test_send_stream_final_chunk_carries_finish_reason_and_reasoning():
     assert final.is_complete
     assert final.finish_reason == "length"
     assert final.reasoning == "Thinking\n"
+
+
+def test_send_stream_warns_on_an_empty_cut_off_reply(sdk_warnings):
+    sdk = _sdk(iter([""]), "length", max_tokens=128)
+
+    chunks = list(sdk.send_stream("hi"))
+
+    assert chunks[-1].finish_reason == "length"
+    [warning] = _budget_warnings(sdk_warnings)
+    assert "max_tokens=128" in warning.message

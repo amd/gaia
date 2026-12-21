@@ -52,14 +52,6 @@ class TestMatchIndexedFiles:
         assert _match_indexed_files({Q3}, "budget.xlsx") == []
 
 
-@pytest.fixture(autouse=True)
-def _clean_registry():
-    saved = dict(_TOOL_REGISTRY)
-    yield
-    _TOOL_REGISTRY.clear()
-    _TOOL_REGISTRY.update(saved)
-
-
 class _RagHost(Agent, RAGToolsMixin):
     def __init__(self, rag, **kwargs):
         self.rag = rag

@@ -6,13 +6,13 @@
 
 #pragma once
 
+#include <chrono>
 #include <cstdlib>
-#include <string>
-#include <utility>
-
-#ifdef _WIN32
 #include <filesystem>
-#endif
+#include <random>
+#include <string>
+#include <system_error>
+#include <utility>
 
 namespace testsupport {
 
@@ -131,6 +131,34 @@ private:
     std::string saved_;
 #endif
     bool had_ = false;
+};
+
+/// A throwaway home folder for the test's lifetime: HOME and USERPROFILE point at a fresh temp
+/// folder, so a test of ~ expansion runs the same on a runner whose own home is unset.
+class ScopedHome {
+public:
+    ScopedHome() {
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        path_ = std::filesystem::temp_directory_path() /
+                ("gaia-test-home-" + std::to_string(stamp) + "-" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(path_);
+        home_.set(path_.u8string());
+        profile_.set(path_.u8string());
+    }
+    ~ScopedHome() {
+        std::error_code ec;
+        std::filesystem::remove_all(path_, ec);
+    }
+    ScopedHome(const ScopedHome&) = delete;
+    ScopedHome& operator=(const ScopedHome&) = delete;
+
+    const std::filesystem::path& path() const { return path_; }
+    std::string str() const { return path_.u8string(); }
+
+private:
+    std::filesystem::path path_;
+    EnvGuard home_{"HOME"};
+    EnvGuard profile_{"USERPROFILE"};
 };
 
 }  // namespace testsupport

@@ -279,15 +279,28 @@ def test_the_fortran_runtime_fails_the_build(name):
     assert check.reviewed_lgpl_entries([name]) == []
 
 
-@pytest.mark.parametrize("workflow", ["build_gaiapy.yml", "build_core.yml"])
-def test_every_freeze_lane_pins_a_numpy_without_the_fortran_runtime(workflow):
+@pytest.mark.parametrize(
+    "workflow, lock",
+    [
+        ("build_gaiapy.yml", "hub/agents/gaia/python/packaging/requirements-freeze"),
+        ("build_core.yml", "installer/core/requirements-freeze"),
+    ],
+)
+def test_every_freeze_lane_pins_a_numpy_without_the_fortran_runtime(workflow, lock):
     """numpy 2.5.4 and older vendor libgfortran/libquadmath on Linux."""
+    repo = WORKFLOW.parents[2]
     text = (WORKFLOW.parent / workflow).read_text(encoding="utf-8")
-    installs = text.split("uv pip install --python .venv-freeze")[1:]
-    assert installs, f"{workflow} has no freeze install"
-    for block in installs:
-        command = block.split("\n\n", 1)[0]  # the install, up to the next step
-        assert '"numpy>=2.5.5"' in command, f"{workflow} freeze install lacks the pin"
+    assert "--require-hashes -r" in text, f"{workflow} does not install its lock"
+    lines = (repo / f"{lock}.in").read_text(encoding="utf-8").splitlines()
+    assert "numpy>=2.5.5" in lines, f"{lock}.in lacks the pin"
+    pinned = [
+        line.split("==")[1].split()[0]
+        for line in (repo / f"{lock}.txt").read_text(encoding="utf-8").splitlines()
+        if line.startswith("numpy==")
+    ]
+    assert pinned
+    for version in pinned:
+        assert tuple(int(p) for p in version.split(".")[:3]) >= (2, 5, 5)
 
 
 def test_a_bundled_fortran_runtime_fails_main(monkeypatch, capsys, tmp_path):

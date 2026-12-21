@@ -6,9 +6,11 @@
 import type { TurnSummaryResponse } from './api.gen';
 import type { PageElementWire } from '../../services/browser-pane/contract';
 import type { SetupNpuProblem } from './setup';
+import type { AgentStep } from './steps';
 
 export * from './files';
 export * from './setup';
+export * from './steps';
 export * from './stream';
 
 export interface Session {
@@ -233,6 +235,12 @@ export interface ConnectorRow {
     oauth_setup_fields: ConnectorConfigField[];
     /** Label, example and help for each ``mcp_env_keys`` entry. */
     config_fields?: ConnectorConfigField[];
+    /**
+     * GAIA can create this connector's credential itself (mint on Connect),
+     * so the tile offers **Generate** beside the paste field. Only connectors
+     * whose service exposes a key-creation endpoint set this.
+     */
+    can_generate?: boolean;
     /** The service's page that creates what the user pastes back (a pre-filled Slack app). */
     setup_url?: string | null;
     /**
@@ -332,7 +340,20 @@ export interface TurnRoute {
     notice?: string;
 }
 
-/** Estimated tokens the next model call holds, by kind (GET /api/chat/context). */
+/** The model server's own count of the chat's latest request (Lemonade's `x_lemonade_context`). */
+export interface ContextMeasured {
+    source: 'lemonade';
+    model?: string | null;
+    prompt_tokens: number;
+    /** What the request wrote back, thinking included. */
+    completion_tokens: number;
+    /** The window one request gets on the server, when it reports it. */
+    window?: number;
+    cached_tokens?: number;
+    slot?: number;
+}
+
+/** Tokens a model call holds, by kind (GET /api/chat/context, and streamed after every call). */
 export interface ContextUsage {
     window: number;
     reply_reserve: number;
@@ -341,11 +362,22 @@ export interface ContextUsage {
     documents: number;
     history: number;
     query: number;
+    /** With `measured`, the server's count of the latest request; else the estimate. */
     used: number;
+    /** Reasoning sent back to the model. */
+    thinking?: number;
+    /** Counted by the server but not itemized: chat formatting and the like. */
+    other?: number;
+    /** The sum of the itemized estimates, before fitting them to `measured`. */
+    estimated_used?: number;
+    /** Absent or null: every number is an estimate. */
+    measured?: ContextMeasured | null;
     history_budget: number;
     history_used: number;
     turns_in_view: number;
     turns_hidden: number;
+    /** Earlier turns a stored summary stands in for; neither in view nor hidden. */
+    turns_summarized?: number;
     /** Oldest turns the next overflow drops, by their question. */
     at_risk: string[];
     at_risk_tokens: number;
@@ -356,7 +388,7 @@ export interface ContextUsage {
     tool_definitions?: number;
     /** Between turns only: whether the counts came from the model's own tokenizer. */
     tokenizer?: { exact: true; model: string } | { exact: false; reason: string };
-    /** Between turns only: the panel's categories; their tokens add up to `used`. */
+    /** The panel's categories; their tokens add up to `used`. Streamed reports carry them too. */
     categories?: Array<{ key: string; label: string; tokens: number }>;
     tool_loading?: { loaded: string[]; on_demand: string[] };
     model?: string | null;
@@ -471,7 +503,7 @@ export interface RetryResult {
 /** GET /api/chat/context: the meter's numbers, or why there are none yet. */
 export type ContextUsageResult =
     | ({ available: true } & ContextUsage)
-    | { available: false; reason: string; reason_code?: string };
+    | { available: false; reason: string; reason_code?: string; reason_detail?: string };
 
 /** POST /api/chat/retry-with/choose: which answer the chat now continues from. */
 export type RetryChoice = { kept: 'original' } | {
@@ -500,17 +532,19 @@ export interface Message {
     stopState?: 'stopped' | 'unconfirmed';
     /** Error the server reported while a stopped turn was closing. */
     stopError?: string;
-    /** Client-side: this reply stands in for a turn that failed before answering. */
+    /** A model failure ended this turn (saved by the server, or on `done`), or, client-side, this reply stands in for a turn that failed before answering. */
     failed?: boolean;
     /** Client-side: GAIA never started this turn in time. Shown as an error, but the
      *  run may still finish server-side, so it offers no Try again. */
     stalled?: boolean;
     /** Client-side: the raw error, to recognize the server's saved copy of this failure. */
     failureText?: string;
-    /** Client-side: the cause a failed turn named (`done.failure`), for its fix. */
+    /** The cause a failed turn named, saved by the server or carried on `done`, for its fix. */
     failure?: string;
     /** Client-side: `gaiacpp` when the failed turn ran on the native agent (`done.agent_program`). */
     agentProgram?: string;
+    /** Server-saved or on `done`: whether asking again could succeed. Absent is unknown, and Try again stays. */
+    retryable?: boolean;
     /** Set when this turn pushed older turns out of the model's view. */
     historyNotice?: string;
     /** Sources, files and data flow of the turn, for the side rail (#5222). */
@@ -549,7 +583,7 @@ export interface Document {
     sessions_using: number;
     indexing_status?: 'pending' | 'indexing' | 'complete' | 'failed' | 'cancelled' | 'missing';
     last_error?: string | null;
-    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index) or unsupported_workbook (.xls or password-protected). */
+    /** Set when retrying can't help until the file is fixed: corrupted, encrypted, empty (no text), empty_file (nothing to index), unsupported_workbook (.xls or password-protected) or workbook_too_large (past the .xlsx size, row or cell caps). */
     error_kind?: string | null;
 }
 
@@ -599,19 +633,23 @@ export interface AgentProgram {
     /** Why gaiacpp can't be had here, when it isn't installed and can't be downloaded. */
     unavailable_reason: string | null;
     /** Set when the reason is one the UI has its own words for; any other reason is shown as it is. */
-    unavailable_code?: 'no_release' | 'unreachable' | 'unverifiable' | null;
+    unavailable_code?: 'no_release' | 'custom_build' | 'unreachable' | 'unverifiable' | null;
     /** The gaiacpp on this PC is from another GAIA release than this one; `can_download` then offers this release's. */
     update_available?: boolean;
     /** The version of the copy on this PC; null when it couldn't be read. */
     version?: string | null;
     /** The version this GAIA release's copy has; null on a development build. */
     release_version?: string | null;
+    /** The gaiacpp in use was built from this GAIA checkout's `cpp/`. */
+    from_checkout?: boolean;
 }
 
 /** `GET /api/agent-programs`: both agent programs and any running download. */
 export interface AgentPrograms {
     /** The saved choice as written; may name a harness this version can't run (none of `programs`). */
     current: string;
+    /** The program the GAIA agent runs on right now; null when it isn't running. Can differ from `current`. */
+    running?: string | null;
     programs: AgentProgram[];
     download: AgentDownload;
 }
@@ -627,8 +665,6 @@ export interface Settings {
     history_compaction: boolean;
     /** True when GAIA_HISTORY_COMPACTION sets it, so the switch cannot change it. */
     history_compaction_locked: boolean;
-    /** True in Light mode, which always drops older turns whatever the switch says. */
-    history_compaction_light: boolean;
     /** Developer mode as asked for: GAIA_DEVELOPER_MODE when set, else config.json. */
     developer_mode: boolean;
     /** True when GAIA_DEVELOPER_MODE sets it. */
@@ -694,6 +730,8 @@ export interface WarmUpStatus {
     prompt_tokens?: number | null;
     cached_tokens?: number | null;
     error?: string | null;
+    /** The failure's named cause; the UI words this one itself. */
+    error_cause?: 'model_server_down' | null;
     /** The model the warm-up loads, once it is resolved. */
     model?: string | null;
     /** Where that model runs; null when Lemonade did not say. */
@@ -710,6 +748,10 @@ export interface SystemStatus {
     start_instruction?: string | null;
     /** Shell command, or null on hosts started from a GUI (tray / app). */
     start_command?: string | null;
+    /** Structured start hint: a stable code, words it in the UI language. */
+    start_hint_key?: string | null;
+    /** Parts of the hint above (address, commands, context size). */
+    start_hint_params?: Record<string, string | number>;
     model_loaded: string | null;
     embedding_model_loaded: boolean;
     disk_space_gb: number;
@@ -726,6 +768,8 @@ export interface SystemStatus {
     model_labels: string[] | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
+    /** Every available GPU, the one gpu_name names first. */
+    gpu_names?: string[];
     tokens_per_second: number | null;
     time_to_first_token: number | null;
     processor_name: string | null;
@@ -761,6 +805,8 @@ export interface SystemStatus {
     probe_warnings?: string[];
     /** The folder that holds the chat database. */
     data_dir?: string | null;
+    /** The system the backend runs on, which is where a command runs. */
+    host_os?: 'windows' | 'macos' | 'linux';
 }
 
 /**
@@ -777,6 +823,7 @@ export interface PreflightReport {
     npu_detected: boolean | null;
     gpu_name: string | null;
     gpu_vram_gb: number | null;
+    gpu_names?: string[];
     lemonade_running: boolean;
     /** Present when the Lemonade system-info query failed. */
     lemonade_error?: string | null;
@@ -882,113 +929,6 @@ export interface TunnelStatus {
     device?: { name: string; lastSeen: string } | null;
 }
 
-// ── Agent Activity Types ──────────────────────────────────────────────────
-
-/** Structured command output for shell command results. */
-export interface CommandOutput {
-    command: string;
-    stdout: string;
-    stderr: string;
-    returnCode: number;
-    /** Why a non-zero exit is an answer, not a failure (grep's 1: no match). */
-    expectedExit?: string | null;
-    cwd?: string;
-    durationSeconds?: number;
-    truncated?: boolean;
-}
-
-/** A single retrieval chunk from RAG document search. */
-export interface RetrievalChunk {
-    id: number;
-    source?: string;
-    sourcePath?: string;
-    page?: number | null;
-    score?: number | null;
-    preview: string;
-    content: string;
-}
-
-/** A single step in the agent's execution. */
-export interface AgentStep {
-    id: number;
-    type: 'thinking' | 'commentary' | 'tool' | 'plan' | 'status' | 'error' | 'policy_alert';
-    /** Short label shown in collapsed view. */
-    label: string;
-    /** Detailed content shown when expanded. */
-    detail?: string;
-    /** Tool name (for type='tool'). */
-    tool?: string;
-    /** Governance decision (for type='policy_alert'). */
-    decision?: string;
-    /** Governance policy reason (for type='policy_alert'). */
-    reason?: string;
-    /** Governance rule IDs (for type='policy_alert'). */
-    ruleIds?: string[];
-    /** Governance policy version (for type='policy_alert'). */
-    policyVersion?: string;
-    /** Governance receipt ID (for type='policy_alert'). */
-    receiptId?: string;
-    /** Tool result summary (for type='tool'). */
-    result?: string;
-    /** Whether this step completed successfully. */
-    success?: boolean;
-    /** A finished status the user waited on, such as a download; drawn with the turn (for type='status'). */
-    kept?: boolean;
-    /** The user said no to this call, so it never ran (for type='tool'). */
-    declined?: boolean;
-    /** Nobody answered its permission prompt in time, so it never ran (for type='tool'). */
-    timedOut?: boolean;
-    /** GAIA's own rule stopped this call; nobody was asked (for type='tool'). */
-    refused?: boolean;
-    /** GAIA turned this call down itself without asking, so it never ran (for type='tool'). */
-    autoDeclined?: boolean;
-    /** A memory save was refused (private chat, memory off): nothing stored, and not a failure (for type='tool'). */
-    skipped?: boolean;
-    /** Whether this step is currently running. */
-    active?: boolean;
-    /** Plan steps (for type='plan'). */
-    planSteps?: string[];
-    /** One plain line per plan step, parallel to planSteps (for type='plan'). */
-    planNarrations?: string[];
-    /** Zero-based index of the plan step being executed (for type='plan'). */
-    currentStep?: number;
-    /** What the tool call does, in plain words (for type='tool'). */
-    narration?: string;
-    /** Timestamp when this step started. */
-    timestamp: number;
-    /** Structured command output (for run_shell_command). */
-    commandOutput?: CommandOutput;
-    /** Retrieved document chunks (for RAG query tools). */
-    retrievalChunks?: RetrievalChunk[];
-    /** File list from file search tools. */
-    fileList?: {
-        files: Array<Record<string, unknown>>;
-        total: number;
-    };
-    /** MCP server name (for MCP tools). */
-    mcpServer?: string;
-    /** The connector's display name, e.g. "Git" (for MCP tools). */
-    mcpServerLabel?: string;
-    /** The server's own tool name, e.g. "git_log" (for MCP tools). */
-    mcpTool?: string;
-    /** The text an MCP tool returned. */
-    mcpOutput?: McpOutput;
-    /** Tool call latency in milliseconds. */
-    latencyMs?: number;
-    /** Card key the tool's result drew, persisted for reload (for type='tool'). */
-    render?: string;
-    /** That card's payload. */
-    data?: unknown;
-    /** A model the call needed and didn't find, so the row offers it (for type='tool'). */
-    needsModel?: 'vision';
-}
-
-/** The text an MCP tool returned, capped by the server. */
-export interface McpOutput {
-    text: string;
-    truncated?: boolean;
-}
-
 // ── AI providers (GET /api/providers) ─────────────────────────────────────
 
 /** Built-in providers, or the id of one the user added (`custom` in its info). */
@@ -1068,8 +1008,8 @@ export interface ActiveModel {
     };
 }
 
-/** Where GAIA runs: everything on this PC, or chat in the cloud. */
-export type RunModeId = 'local' | 'cloud';
+/** Where chat runs: this PC, the AMD LLM Gateway, or a third-party cloud provider. */
+export type RunModeId = 'local' | 'gateway' | 'cloud';
 
 /** A capability other than chat, and what serves it in a run mode. */
 export interface RunModeCapability {
@@ -1080,7 +1020,7 @@ export interface RunModeCapability {
     /** The model's name as a person reads it. */
     display_name: string | null;
     unavailable: 'platform' | 'npu' | 'chat_model' | null;
-    /** Why Cloud leaves it on this PC; null in Local. */
+    /** Why a remote mode leaves it on this PC; null in Local. */
     cloud_note: 'not_offered' | 'not_tested' | null;
     /** The settings section that changes it, when one does. */
     settings: 'voice' | 'images' | null;
@@ -1141,6 +1081,10 @@ export interface ProviderModel {
     tokens_per_second?: number | null;
     /** Setup's tag: covered by GAIA's evals, or not; null for a model with no such tag. Local models only. */
     support?: 'verified' | 'untested' | null;
+    /** Runs on a Lemonade backend GAIA hasn't tested. Local models only. */
+    backend_untested?: boolean;
+    /** Offered but may crash: tagged Experimental. Local models only. */
+    experimental?: boolean;
     /** An in-flight (or just-finished) download of this model. */
     download_progress?: DownloadProgress | null;
     /** List price per million tokens; null when unknown (never shown as $0). Cloud models only. */
@@ -1228,6 +1172,35 @@ export interface ContextChoice {
     note: string | null;
     /** On PUT for a loaded model: whether GAIA started reloading it at the new size. */
     reload?: { started: boolean; reason: 'busy' | 'warm_up' | 'already_loaded' | 'restarting' | 'not_gaias_server' | null } | null;
+}
+
+/** Why a chat's older turns can't be summarized before its window shrinks. */
+export type SummaryBlocker = 'harness' | 'locked' | 'off';
+
+/** GET /api/chat/context-fit/{id}: the chat's replayed history against its model's window. */
+export type ContextFit = { model: string | null; local: false; summaries: { available: boolean; blocker: SummaryBlocker | null } } | {
+    model: string;
+    local: true;
+    window: number;
+    turns: number;
+    history_tokens: number;
+    history_budget: number;
+    /** False until the chat's agent has measured its prompt and tools since GAIA started. */
+    overhead_measured: boolean;
+    summaries: { available: boolean; blocker: SummaryBlocker | null };
+    /** With `ctx_size`: whether that window holds the history. */
+    fit?: { ctx_size: number; history_budget: number; fits: boolean; turns_hidden: number };
+};
+
+/** POST /api/chat/compact/{id}: older turns folded into the chat's summary. */
+export interface ChatCompacted {
+    ctx_size: number;
+    history_budget: number;
+    turns_folded: number;
+    tokens_before: number;
+    tokens_after: number;
+    summary_tokens: number;
+    fits: boolean;
 }
 
 /** GET/PUT /api/providers/local/thinking — the levels a local model takes; none means no choice. */
@@ -1355,6 +1328,8 @@ export interface SpendingReport {
     state: 'no_limit' | 'ok' | 'near' | 'reached' | 'allowed_over';
     by_model: Array<{ model: string; provider: string; turns: number; usd: number; unpriced_turns: number; unreported_turns: number }>;
     price_source: string;
+    /** False over mobile access: the limit can only be lowered there. */
+    may_raise: boolean;
 }
 
 /** GET /api/spending/chat/{session_id}: this chat's and today's cloud answers at list price. */
@@ -1379,6 +1354,8 @@ export interface AddProviderBody {
     api_key: string;
     auth_header_name?: string;
     auth_header_prefix?: string;
+    /** The user said yes to setting the provider up on their own Lemonade Server. */
+    allow_server_change?: boolean;
 }
 
 export interface ConnectProviderBody {
@@ -1386,17 +1363,13 @@ export interface ConnectProviderBody {
     base_url?: string;
     auth_header_name?: string;
     auth_header_prefix?: string;
+    /** The user said yes to setting the provider up on their own Lemonade Server. */
+    allow_server_change?: boolean;
 }
 
 // ── Tool permissions (GET /api/chat/permissions) ─────────────────────────
 
-export type PermissionMode = 'ask' | 'full_access';
-
-export interface SessionPermissions {
-    session_id: string;
-    mode: PermissionMode;
-    grants: Array<{ key: string; label: string }>;
-}
+export * from './permissions';
 
 // ── Skills (GET /api/skills) ──────────────────────────────────────────────
 

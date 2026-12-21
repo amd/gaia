@@ -9,6 +9,7 @@
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const { runInSandbox } = require("./_helpers/vm-module.cjs");
 const { EventEmitter } = require("events");
 
 const installerPath = path.resolve(
@@ -87,6 +88,7 @@ function loadInstaller(
     queueMicrotask,
     URL,
     require: (name) => {
+      if (name === "./gaia-home.cjs") return runInSandbox(path.join(path.dirname(installerPath), name), context);
       if (name === "fs") return fakeFs;
       if (name === "path") return path.posix;
       if (name === "os") return { ...require("os"), homedir: () => "/fixture" };

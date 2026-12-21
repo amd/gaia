@@ -2,10 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/json_utils.h"
+#include "text_util.h"
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <istream>
+#include <iterator>
+#include <utility>
+#include <vector>
+#include <stdexcept>
 
 namespace gaia {
 
@@ -144,7 +150,7 @@ std::optional<json> extractJsonFromResponse(const std::string& response) {
     for (const auto& blocks : candidates) {
         for (const std::string& match : blocks) {
             try {
-                json result = json::parse(match);
+                json result = parseBoundedJson(match);
                 if (result.is_object()) {
                     liftFlatArgs(result);
                     return result;
@@ -161,7 +167,7 @@ std::optional<json> extractJsonFromResponse(const std::string& response) {
         // Fix common issues before parsing
         const std::string fixed = dropTrailingCommas(extracted);
         try {
-            json result = json::parse(fixed);
+            json result = parseBoundedJson(fixed);
             if (result.is_object()) {
                 liftFlatArgs(result);
                 return result;
@@ -180,7 +186,7 @@ json validateJsonResponse(const std::string& responseText) {
 
     // Step 1: Parse as-is
     try {
-        result = json::parse(responseText);
+        result = parseBoundedJson(responseText);
         // Success - skip modification steps
     } catch (const json::parse_error& initialError) {
         // Step 2: Try extracting from code blocks
@@ -188,7 +194,7 @@ json validateJsonResponse(const std::string& responseText) {
             const size_t first = block.find_first_not_of(" \t\r\n");
             if (first == std::string::npos || block[first] != '{') continue;
             try {
-                result = json::parse(block);
+                result = parseBoundedJson(block);
                 modified = true;
             } catch (const json::parse_error&) {
                 // Continue to next strategy
@@ -201,7 +207,7 @@ json validateJsonResponse(const std::string& responseText) {
             std::string extracted = extractFirstJsonObject(responseText);
             if (!extracted.empty()) {
                 try {
-                    result = json::parse(extracted);
+                    result = parseBoundedJson(extracted);
                     modified = true;
                 } catch (const json::parse_error&) {
                     // Continue
@@ -214,7 +220,7 @@ json validateJsonResponse(const std::string& responseText) {
             std::string fixed = fixCommonJsonErrors(responseText);
             if (fixed != responseText) {
                 try {
-                    result = json::parse(fixed);
+                    result = parseBoundedJson(fixed);
                     modified = true;
                 } catch (const json::parse_error&) {
                     // Give up
@@ -273,7 +279,7 @@ bool onlySpaceOrFences(const std::string& text) {
 // The call a JSON object holds, with its arguments in "tool_args"; nullopt when it is not only a call.
 // Arguments beside "tool" count only for a tool that exists: {"tool": "saw", "teeth": 40} is data.
 std::optional<json> asTextToolCall(const std::string& object, const ToolNameCheck& isTool) {
-    json call = json::parse(object, nullptr, false);
+    json call = parseBoundedJsonOrDiscarded(object);
     if (!call.is_object() || !call.contains("tool") || !call["tool"].is_string()) return std::nullopt;
     if (call.contains("tool_args") && !call["tool_args"].is_null() && !call["tool_args"].is_object()) {
         return std::nullopt;
@@ -338,6 +344,7 @@ std::optional<std::pair<json, std::string>> trailingToolCall(const std::string& 
             at = closing;
         }
         call["dropped_calls"] = dropped;
+        call["call_text"] = extractFirstJsonObject(body.substr(at));
         std::string prose = body.substr(0, at);
         const auto fence = prose.rfind("```");
         if (fence != std::string::npos && prose.find_first_not_of(kSpace, fence + 3) == std::string::npos) {
@@ -353,6 +360,15 @@ std::optional<std::pair<json, std::string>> trailingToolCall(const std::string& 
     return std::nullopt;
 }
 
+// The first object in the text that names a tool, as written.
+std::string firstCallObject(const std::string& text) {
+    for (size_t at = text.find('{'); at != std::string::npos; at = text.find('{', at + 1)) {
+        const std::string object = extractFirstJsonObject(text.substr(at));
+        if (!object.empty() && object.find("\"tool\"") != std::string::npos) return object;
+    }
+    return "";
+}
+
 struct TagToolCall {
     std::string name;
     json args = json::object();
@@ -360,6 +376,7 @@ struct TagToolCall {
     bool textArgs = false;
     std::string problem;  // set when the call is there but cannot be run
     size_t dropped = 0;   // further calls in the same reply, which are not run
+    std::string text;     // the call as written
 };
 
 bool startsWithAt(const std::string& text, size_t at, const char* what) {
@@ -371,12 +388,6 @@ size_t skipSpace(const std::string& text, size_t at) {
     return next == std::string::npos ? text.size() : next;
 }
 
-std::string trimmedCopy(const std::string& text) {
-    const size_t first = text.find_first_not_of(" \t\r\n");
-    if (first == std::string::npos) return "";
-    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
-}
-
 // <function=name><parameter=key>value</parameter>...</function>, from its "<function=".
 void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
     call.textArgs = true;
@@ -385,7 +396,7 @@ void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
         call.problem = "The tool call was cut off inside its <function=...> tag.";
         return;
     }
-    call.name = trimmedCopy(text.substr(at + 10, nameEnd - at - 10));
+    call.name = detail::trim(text.substr(at + 10, nameEnd - at - 10));
     if (call.name.empty()) {
         call.problem = "The <function=...> tag has no tool name.";
         return;
@@ -407,7 +418,7 @@ void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
         std::string value = text.substr(keyEnd + 1, close - keyEnd - 1);
         if (!value.empty() && value.front() == '\n') value.erase(0, 1);
         if (!value.empty() && value.back() == '\n') value.pop_back();
-        call.args[trimmedCopy(text.substr(pos + 11, keyEnd - pos - 11))] = std::move(value);
+        call.args[detail::trim(text.substr(pos + 11, keyEnd - pos - 11))] = std::move(value);
         pos = close + 12;
     }
 }
@@ -415,7 +426,7 @@ void parseFunctionTags(const std::string& text, size_t at, TagToolCall& call) {
 // <tool_call>{"name": ..., "arguments": {...}}</tool_call>, from its "{".
 void parseJsonToolCall(const std::string& text, size_t at, TagToolCall& call) {
     const std::string body = extractFirstJsonObject(text.substr(at));
-    const json payload = body.empty() ? json() : json::parse(body, nullptr, false);
+    const json payload = body.empty() ? json() : parseBoundedJsonOrDiscarded(body);
     if (!payload.is_object()) {
         call.problem = "The <tool_call> block was cut off or is not valid JSON.";
         return;
@@ -426,7 +437,7 @@ void parseJsonToolCall(const std::string& text, size_t at, TagToolCall& call) {
     }
     call.name = payload["name"].get<std::string>();
     json args = payload.contains("arguments") ? payload["arguments"] : payload.value("parameters", json::object());
-    if (args.is_string()) args = json::parse(args.get<std::string>(), nullptr, false);
+    if (args.is_string()) args = parseBoundedJsonOrDiscarded(args.get<std::string>());
     if (!args.is_object()) {
         call.problem = "The arguments of the tool call '" + call.name + "' are not a JSON object.";
         return;
@@ -476,17 +487,19 @@ std::optional<TagToolCall> tagToolCall(const std::string& reply) {
             }
         }
         if (body == std::string::npos || insideCodeFence(reply, at)) continue;
+        const bool isFirst = !first;
         if (first) {
             ++first->dropped;
         } else {
             TagToolCall call;
-            call.prose = trimmedCopy(reply.substr(0, at));
+            call.prose = detail::trim(reply.substr(0, at));
             if (reply[body] == '{') parseJsonToolCall(reply, body, call);
             else parseFunctionTags(reply, body, call);
             first = std::move(call);
         }
         // Resume past this call, so its own contents are not counted as another one.
         const size_t end = tagToolCallEnd(reply, body);
+        if (isFirst) first->text = reply.substr(at, end == std::string::npos ? end : end - at);
         if (end == std::string::npos) {
             lastEnd = end;
             break;
@@ -552,6 +565,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
     if (trimmed.empty() || trimmed[0] != '{') {
         if (auto call = tagToolCall(trimmed)) {
             parsed.thought = call->prose;
+            parsed.callText = call->text;
             if (!call->problem.empty()) {
                 parsed.malformedToolCall = call->problem;
                 return parsed;
@@ -568,6 +582,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             parsed.toolName = call->first.at("tool").get<std::string>();
             parsed.toolArgs = call->first.value("tool_args", json::object());
             parsed.droppedToolCalls = call->first.value("dropped_calls", size_t{0});
+            parsed.callText = call->first.value("call_text", std::string());
             return parsed;
         }
         parsed.thought = "";
@@ -584,7 +599,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
 
     // Try direct JSON parsing
     try {
-        json j = json::parse(trimmed);
+        json j = parseBoundedJson(trimmed);
         if (j.is_object()) {
             liftFlatArgs(j);
             parsed.thought = stringField(j, "thought");
@@ -597,6 +612,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
                 parsed.toolName = j["tool"].get<std::string>();
                 parsed.toolArgs = (j.contains("tool_args") && j["tool_args"].is_object())
                     ? j["tool_args"] : json::object();
+                parsed.callText = trimmed;
             }
             if (j.contains("plan")) {
                 parsed.plan = j["plan"];
@@ -625,6 +641,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             parsed.toolName = j["tool"].get<std::string>();
             parsed.toolArgs = (j.contains("tool_args") && j["tool_args"].is_object())
                 ? j["tool_args"] : json::object();
+            parsed.callText = firstCallObject(trimmed);
         }
         if (j.contains("plan")) {
             parsed.plan = j["plan"];
@@ -642,6 +659,7 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
     if (auto tool = quotedField(trimmed, "tool")) {
         parsed.toolName = std::move(*tool);
         parsed.toolArgs = json::object();
+        parsed.callText = trimmed.substr(trimmed.find('{') == std::string::npos ? 0 : trimmed.find('{'));
         parsed.thought = quotedField(trimmed, "thought").value_or("");
 
         // Try to extract tool_args
@@ -651,9 +669,18 @@ ParsedResponse parseLlmResponse(const std::string& response, const ToolNameCheck
             std::string argsJson = extractFirstJsonObject(remaining);
             if (!argsJson.empty()) {
                 try {
-                    parsed.toolArgs = json::parse(argsJson);
+                    parsed.toolArgs = parseBoundedJson(argsJson);
                 } catch (const json::parse_error&) {
-                    // Keep empty object
+                    // Malformed arguments keep the empty object. Ones nested too deep to read are
+                    // not a call with no arguments: the model is told, and nothing runs.
+                    if (const size_t depth = jsonNestingDepth(argsJson); depth > kMaxWireJsonDepth) {
+                        parsed.malformedToolCall =
+                            "The arguments of the call to '" + *parsed.toolName + "' nest " + std::to_string(depth) +
+                            " levels deep, and at most " + std::to_string(kMaxWireJsonDepth) +
+                            " are read. Send the call again with flatter arguments.";
+                        parsed.toolName.reset();
+                        parsed.toolArgs.reset();
+                    }
                 }
             }
         }

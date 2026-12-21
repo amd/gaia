@@ -34,7 +34,7 @@ def _all_paths() -> list[str]:
     return sorted(
         {t.path for t in rv.TARGETS}
         | set(rv.SOURCE_FILES.values())
-        | {notes, release_highlights.HIGHLIGHTS_JSON}
+        | {notes, *release_highlights.HIGHLIGHTS_FILES}
     )
 
 
@@ -158,7 +158,7 @@ def test_a_core_bump_moves_every_floor_and_component_but_no_agent_version(tree):
         f"{t.path} ({t.what})"
         for t in CORE_TARGETS
         if t.source in ("core", "core-floor")
-    } | {f"{release_highlights.HIGHLIGHTS_JSON} (What's new list)"}
+    } | {f"{rel} (What's new list)" for rel in release_highlights.HIGHLIGHTS_FILES}
     assert drifted == core_fields
 
     rv.run(tree, stamp=True)
@@ -433,7 +433,7 @@ def test_lint_runs_the_check_and_the_workflows_trigger_on_its_inputs():
     on = yaml.safe_load(text)[True]  # PyYAML reads the bare `on:` key as True.
     inputs = ["util/release_versions.py", "util/release_tag.py"]
     inputs += [t.path for t in rv.TARGETS] + list(rv.SOURCE_FILES.values())
-    inputs += ["util/release_highlights.py", release_highlights.HIGHLIGHTS_JSON]
+    inputs += ["util/release_highlights.py", *release_highlights.HIGHLIGHTS_FILES]
     inputs += [release_highlights.notes_path("9.9.9")]
     for event in ("push", "pull_request"):
         patterns = on[event]["paths"]

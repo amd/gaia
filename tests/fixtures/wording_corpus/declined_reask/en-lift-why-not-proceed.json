@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary English question asking why not to proceed must lift the decline because the why lookbehind keeps it from reading as a negation.",
+  "message": "Why not proceed?",
+  "expect_lift": true,
+  "lang": "en"
+}

@@ -72,6 +72,10 @@ func (v NPUVerdict) Blocks() (reason string, blocked bool) {
 
 // SizeGB is the download size, from the catalog or the recommendation.
 func (e Entry) SizeGB() float64 {
+	// Lemonade lists only the part of such a model the NPU loads.
+	if e.Recommended != nil && e.Recommended.ListedOnly && e.Recommended.SizeGB > 0 {
+		return e.Recommended.SizeGB
+	}
 	if e.Model.Size > 0 {
 		return e.Model.Size
 	}
@@ -82,9 +86,23 @@ func (e Entry) SizeGB() float64 {
 }
 
 // Featured reports a row shown under "Recommended": a recommendation that is
-// not just an option.
+// neither just an option nor experimental.
 func (e Entry) Featured() bool {
-	return e.Recommended != nil && !e.Recommended.Option
+	return e.Recommended != nil && !e.Recommended.Option && !e.Recommended.Experimental
+}
+
+// Experimental reports a row the picker tags Experimental, with ExperimentalWarning.
+func (e Entry) Experimental() bool {
+	return e.Recommended != nil && e.Recommended.Experimental
+}
+
+// engine is the Lemonade recipe the row's model runs on, lower-cased.
+func (e Entry) engine() string {
+	engine := e.Model.Recipe
+	if engine == "" && e.Recommended != nil {
+		engine = e.Recommended.Engine
+	}
+	return strings.ToLower(engine)
 }
 
 // OnNPU reports a FastFlowLM model, which the NPU runs from system RAM.
@@ -136,7 +154,8 @@ func isChatModel(m Model) bool {
 	chat, other := false, false
 	for _, label := range m.Labels {
 		switch label {
-		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification":
+		case "embeddings", "image", "reranker", "reranking", "audio", "tts", "stt", "transcription", "classification",
+			"video", "image-to-video", "3d", "audio-generation":
 			other = true
 		case "single-turn":
 			// FLM builds that answer one message at a time cannot hold a conversation.
@@ -211,6 +230,7 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		if e.Recommended != nil {
 			kv = e.Recommended.KVCacheGB()
 		}
+		kv += RuntimeExtraGB(e.engine(), size)
 		pool := capacity
 		if e.OnNPU() {
 			npuMem, ok := capacity.NPU()
@@ -247,6 +267,11 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 		for i, m := range models {
 			if !used[i] && rec.Matches(m.ID) {
 				used[i], matched = true, true
+				if rec.Engine != "" && !capacity.RunsEngine(rec.Engine) {
+					// Lemonade lists it but reports no usable backend for its
+					// engine here: not an option, as an absent NPU is not.
+					continue
+				}
 				e := Entry{Model: m, Recommended: &rec, Listed: true}
 				judge(&e)
 				place(e)
@@ -266,11 +291,18 @@ func BuildEntries(provider string, models []Model, capacity Capacity, capErr err
 			// An unknown verdict cannot vouch for an NPU, and with no NPU memory
 			// reported the row could never be selected. Hide it as before.
 			continue
+		case rec.ListedOnly:
+			// An older Lemonade does not have it, so the pull could only fail.
+			continue
 		case rec.Device == "npu":
 			// Lemonade lists FLM models only once its NPU backend is in; Pull
 			// installs it. A PC whose NPU is not ready, or whose verdict is
 			// unknown, keeps the row so the reason stays visible.
 			judge(&e)
+		case rec.Engine != "" && !rec.Custom:
+			// An engine-specific built-in this Lemonade does not list: an older
+			// Lemonade, or a PC its engine does not run on.
+			continue
 		case rec.RegisterAs == "":
 			// A built-in this Lemonade does not ship: it cannot be pulled by name.
 			e.Reason = "this Lemonade server does not offer it; update Lemonade with `gaia init`"
@@ -351,9 +383,14 @@ func (c *Client) Pull(ctx context.Context, e Entry, progress func(PullProgress))
 		// Lemonade lists no FLM model, and pulls none, until the backend is in.
 		// The install downloads a release, so like the pull only ctx bounds it.
 		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
-		body := map[string]string{"recipe": "flm", "backend": "npu"}
-		if err := installer.request(ctx, "POST", "/install", body, nil); err != nil {
+		if err := installer.installNPUBackend(ctx); err != nil {
 			return fmt.Errorf("could not install Lemonade's NPU backend for %s: %w", e.Model.ID, err)
+		}
+	}
+	if engine := e.engine(); preinstalledEngines[engine] {
+		installer := &Client{BaseURL: base, HTTP: &http.Client{CheckRedirect: c.HTTP.CheckRedirect}}
+		if err := installer.installEngineBackend(ctx, engine); err != nil {
+			return fmt.Errorf("%s runs on Lemonade's %s engine, and nothing was downloaded: %w", e.Model.ID, engine, err)
 		}
 	}
 	b, err := json.Marshal(PullRequest(e))

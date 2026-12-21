@@ -607,8 +607,8 @@ test("a crashed window is offered a reload; GAIA keeps running", () => {
 test("a missing backend program reaches the window as a stopped backend that names the fix", () => {
   // Launch: no process means no backend, and the supervisor tells the window.
   const launch = main.slice(main.indexOf("backendProcess = await backendStarting;"));
-  expect(launch.slice(0, 300)).toMatch(
-    /if \(backendProcess\) backendSupervisor\.running\(backendPort\);\s*else backendSupervisor\.failedToStart\(missingBackendMessage\(\)\);/
+  expect(launch.slice(0, 500)).toMatch(
+    /if \(backendProcess\) backendSupervisor\.running\(backendPort\);\s*else backendSupervisor\.failedToStart\(startFailure \|\| missingBackendMessage\(\)\);/
   );
 
   const states = [];
@@ -626,4 +626,72 @@ test("a missing backend program reaches the window as a stopped backend that nam
   expect(sent.lastError).toContain("/Users/you/.gaia/venv/bin/gaia");
   // The window shows it; the backend-crash dialog is for a backend that ran and then stopped.
   expect(onStopped).not.toHaveBeenCalled();
+});
+
+describe("a backend program the OS will not run", () => {
+  const source =
+    `${topLevelFunction("function blockedBackendError(")}\n` +
+    `${topLevelFunction("async function startBackend()")}\nstartBackend`;
+
+  function start(spawn, recordBackend = jest.fn()) {
+    const { value, context } = runInMain(source, {
+      devQa: null,
+      backendInstaller: { findGaiaBin: () => "C:/GAIA/gaia.exe" },
+      portManager: { findFreePort: async () => 4321 },
+      cleanupOrphanedBackend: async () => {},
+      once: require("events").once,
+      spawn,
+      recordBackend,
+      os: require("os"),
+      path,
+      process,
+      app: { isPackaged: false },
+      PANE_DISCOVERY_ENV: "GAIA_BROWSER_PANE_DISCOVERY",
+      paneDiscoveryFile: () => "pane.json",
+      _MAIN_LOG_PATH: "app.log",
+      _GAIA_DIR: "gaia",
+      backendPort: 0,
+      healthCheckUrl: "",
+      spawnedBackendPort: null,
+      backendStderrTail: [],
+      isIntentionalKill: false,
+    });
+    return { result: value(), context, recordBackend };
+  }
+
+  const blocked = {
+    terminal: true,
+    message: expect.stringMatching(/could not be started \(spawn .*\)[\s\S]*allow C:\/GAIA\/gaia\.exe, then choose Restart GAIA[\s\S]*app\.log/),
+  };
+
+  test("an error event with no process fails the start at once and records nothing", async () => {
+    // A child Node could not start, e.g. EMFILE, can have no pipes at all.
+    const child = new EventEmitter();
+    const { result, context, recordBackend } = start(() => {
+      process.nextTick(() => child.emit("error", new Error("spawn EACCES")));
+      return child;
+    });
+    await expect(result).rejects.toMatchObject(blocked);
+    expect(recordBackend).not.toHaveBeenCalled();
+    expect(context.spawnedBackendPort).toBeNull();
+  });
+
+  test("a spawn that throws, as a Windows policy block does, fails the same way", async () => {
+    const { result, context } = start(() => {
+      throw new Error("spawn UNKNOWN");
+    });
+    await expect(result).rejects.toMatchObject(blocked);
+    expect(context.spawnedBackendPort).toBeNull();
+  });
+
+  test("a real missing program is reported, not waited for", async () => {
+    const { spawn } = require("child_process");
+    const { result } = start((_cmd, args, options) => spawn(path.join(__dirname, "no-such-gaia"), args, options));
+    await expect(result).rejects.toMatchObject({ terminal: true });
+  });
+
+  test("the first start hands the reason to the window", () => {
+    expect(main).toMatch(/if \(!err\.terminal\) throw err;[\s\S]{0,120}startFailure = err\.message;/);
+    expect(main).toContain("backendSupervisor.failedToStart(startFailure || missingBackendMessage());");
+  });
 });

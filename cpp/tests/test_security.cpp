@@ -7,6 +7,7 @@
 #include <gaia/security.h>
 #include <gaia/tool_registry.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -207,6 +208,10 @@ TEST(ShellCommandScopeTest, ProgramOrSubcommandOrExact) {
     }
     EXPECT_EQ(shellCommandScope("npm test -- --watch"), "cmd:npm test");
     EXPECT_EQ(shellCommandScope("mkdir -p out"), "cmd:mkdir");
+    // gh's grant is for one verb: "always" for a comment is not one for closing the issue.
+    EXPECT_EQ(shellCommandScope("gh issue comment 1 --body hi"), "cmd:gh issue comment");
+    EXPECT_NE(shellCommandScope("gh issue close 1"), shellCommandScope("gh issue comment 1 --body hi"));
+    EXPECT_EQ(shellCommandScope("gh issue --body x close 1"), "exact:gh issue --body x close 1");
 }
 
 // The shape a coding turn sends over and over: cd into the project, one command, 2>&1.
@@ -382,11 +387,142 @@ TEST(ReadOnlyShellCommandTest, OnlyPlainReadersPass) {
                            "ls \\\"x", "dir C:\\Users\\x", "cat a\\ b",
                            // A quoted program name, another case, a share, a write.
                            "\"ls\" -la", "'cat' x", "LS", "ls //server/share", "cat \\\\server\\share\\x",
-                           "hostname newname", "ls 2>nul", "sort x", "awk 1 x", "sed -n p x",
+                           "hostname newname", "ls 2>nul", "awk 1 x", "sed -n p x",
                            // A `..` step can climb out of the chat's folders.
                            "cat ../../../home/u/.ssh/id_rsa", "grep -r key ..", "cd .. && ls", "ls src/../..",
                            "head 'a/../../b'", "cat ..\\x"}) {
         EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+}
+
+// A Windows program reads a backslash as a folder break even when bash started it; in a grep
+// or find pattern it is an escaped character.
+TEST(ReadOnlyShellCommandTest, ADotFolderNamedWithBackslashesIsJudgedAsTheProgramReadsIt) {
+    const fs::path dir = fs::temp_directory_path() / testsupport::perProcess("gaia-backslash-dot-test");
+    fs::remove_all(dir);
+    fs::create_directories(dir / "sub" / ".config");
+    std::ofstream(dir / "sub" / ".config" / "app.txt") << "KEY=1\n";
+    const std::string cwd = dir.string();
+#ifdef _WIN32
+    for (const char* asks : {R"(cat "sub\.config\app.txt")", R"(ls "sub\.config")",
+                             R"(grep KEY "sub\.config\app.txt")", R"(grep -- -x "sub\.config\app.txt")",
+                             R"(grep --rege=x "sub\.config\app.txt")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    // After a cd the folder a name is looked for in is no longer known.
+    for (const char* asks : {R"(cd elsewhere && cat "sub\.missing\app.txt")",
+                             R"(cd elsewhere; grep x "sub\.missing\app.txt")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    // The shell's folder and a name in it may be spelled the Git Bash way.
+    const std::string absolute = fs::absolute(dir).generic_string();
+    const std::string shellCwd = "/" + absolute.substr(0, 1) + absolute.substr(2);
+    EXPECT_FALSE(isReadOnlyShellCommand(R"(cat "sub\.config\app.txt")", true, shellCwd)) << shellCwd;
+    EXPECT_FALSE(isReadOnlyShellCommand("cat \"" + shellCwd + "/sub\\.config\\app.txt\"", true, cwd));
+    {
+        testsupport::ScopedHome home;
+        fs::create_directories(home.path() / ".config");
+        EXPECT_FALSE(isReadOnlyShellCommand(R"(cat "~\.config\app.txt")", true, cwd));
+    }
+#endif
+    for (const char* runs : {R"(grep "v1\.2" long.txt)", R"(grep -e "a\.b" long.txt)", R"(find . -name "*\.md")",
+                             R"(grep -- -x "sub\.missing\app.txt")"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(runs, true, cwd)) << runs;
+    }
+    for (const char* asks : {"grep --file=.patterns x", "grep -f.patterns x", "grep -if.patterns x",
+                             "grep --file=sub/.config/app.txt x"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(asks, true, cwd)) << asks;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false, cwd));
+    fs::remove_all(dir);
+}
+
+TEST(ReadOnlyShellCommandTest, ABackslashBashKeepsInsideDoubleQuotesRuns) {
+    for (const char* ok : {R"(grep -in "a\|b" long.txt)", R"(grep "v1\.2" long.txt | head -5)",
+                           R"(grep -E "\bfoo\(" a.c)", R"(find . -name "*\.md")", R"(echo "a\tb")"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    std::vector<std::vector<std::string>> s;
+    ASSERT_TRUE(splitShellCommand(R"(grep "a\|b" 'c\d' x)", true, s));
+    EXPECT_EQ(s[0], (std::vector<std::string>{"grep", "a\\|b", "c\\d", "x"})) << "the word as bash hands it over";
+    for (const char* no : {// bash drops the backslash, or the quote it hides does not close.
+                           R"(echo "a\\b")", R"(echo "a\"; rm x; echo \"b")", R"(cat "a\"b")", R"(echo "\$HOME")",
+                           R"(echo "\`id\`")", "echo \"a\\\nb\"", R"(grep "a\)", R"(grep "a\" x)",
+                           // Outside quotes it still hides the next character.
+                           R"(grep a\|b x)", R"(cat "a"\ b)", R"(find . -\delete)",
+                           // What the word names is judged as before: key files, `..`, shares, find actions.
+                           R"(cat "C:\x\.env")", R"(cat "keys\id_rsa")", R"(cat "..\x")", R"(cat "a\..\..\b")",
+                           R"(cat "\\server\share\x")",
+                           R"(find . "-delete" -name "a\.b")"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+    // cmd.exe keeps every backslash, as before.
+    EXPECT_TRUE(isReadOnlyShellCommand(R"(type "sub\a.txt")", false));
+    EXPECT_FALSE(isReadOnlyShellCommand(R"(type "sub\.env")", false));
+}
+
+TEST(ReadOnlyShellCommandTest, DiscardedOutputMayEndAtASeparator) {
+    for (const char* ok : {"find . -type f 2>/dev/null; echo \"---\"; ls -la", "ls 2>/dev/null|head -3",
+                           "ls 2>/dev/null||echo none", "ls >/dev/null&& pwd", "ls x 2>&1|head", "ls >/dev/null 2>&1; pwd",
+                           "ls\t2>/dev/null", "echo 'a 2>/dev/null;b'"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    for (const char* no : {"ls 2>/dev/null;rm x", "ls 2>/dev/null&rm x", "ls 2>/dev/null&", "ls 2>/dev/nullx",
+                           "ls 2>/dev/null/../../tmp/x", "ls >/dev/null'x'", "ls >/dev/null\"x\"", "ls >>/dev/null",
+                           "ls 2>&1x", "ls 2>&12", "ls 2>/dev/null>out", "ls 2>/dev/null;>out", "ls 2>/dev/tcp/h/80;",
+                           "ls 2>/dev/null;", "ls 2>/dev/null\nrm x", "ls 2>/dev/null$(rm x)"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+    EXPECT_EQ(dropQuietRedirects("grep '2>/dev/null' \"x 2>&1 y\"", true), " grep '2>/dev/null' \"x 2>&1 y\" ")
+        << "quoted text is the command's own";
+    // cmd.exe is read as before.
+    EXPECT_TRUE(isReadOnlyShellCommand("dir 2>nul", false));
+    for (const char* no : {"dir 2>nul|sort", "dir 2>nul&del x", "dir 2>/dev/null", "dir 2>/dev/null&& dir"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
+    }
+}
+
+TEST(ReadOnlyShellCommandTest, SortUniqAndSedRunOnlyInFormsThatCannotWrite) {
+    for (const char* ok : {"sort x", "sort", "sort -rn x", "sort -t, -k2,2nr a.csv", "sort -k 2 x", "sort -t ',' -k1.2 x",
+                           "sort --reverse --unique x y", "grep -oE ' (INFO|WARN) ' long.txt | sort | uniq -c",
+                           "cat *.txt | sort | uniq -c | sort -rn | head", "uniq", "ls | uniq -cd -f1 -w10",
+                           "ls | uniq --count", "sed -n \"1,5p\" long.txt", "sed -n 3p a.txt b.txt",
+                           "cat x | sed -n '10,20p'"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(ok)) << ok;
+    }
+    for (const char* no : {// sort: an output file, a program to run, a folder for its files, a list of names.
+                           "sort -o out in", "sort -oout in", "sort in -o out", "sort -ro out in", "sort -nro out in",
+                           "sort \"-o\" out in", "sort --output=out in", "sort --output out in", "sort --outp=out in",
+                           "sort --o=out in", "sort --compress-program=sh in", "sort --comp=sh in", "sort -T sub in",
+                           "sort -Tsub in", "sort --temporary-directory=sub in", "sort --files0-from=list",
+                           "sort --files0=list", "sort -S1 in", "sort --random-source=x in", "sort --rev x",
+                           "sort --key=2 x", "sort -- -o", "sort -k2o out in", "sort -k2,2 -oout in", "sort --parallel=2 x",
+                           // A file named -oout would become an option once bash fills the wildcard in.
+                           "sort *", "sort -n *.txt", "sort [-]oout in", "sort a?", "SORT x", "ls | sort *",
+                           // uniq: any operand, since the second is the file it writes.
+                           "uniq in", "uniq in out", "uniq - out", "uniq -c in out", "uniq -f 1 in", "uniq -- in out",
+                           "uniq '' out", "uniq *", "uniq -?", "ls | uniq - out", "uniq +1 out", "uniq --cou",
+                           // sed: anything but one line range to print.
+                           "sed", "sed -n", "sed 5p x", "sed -i 5p x", "sed -n -i 5p x", "sed -ni 5p x", "sed -n 5p -i x",
+                           "sed -n 5p x -i", "sed -n 5p x --in-place", "sed -n -e 5p x", "sed -n -f s x", "sed -nf s x",
+                           "sed -n --expression=5p x", "sed -n 5p x -e 1w/tmp/x", "sed -n '5p;1e id' x", "sed -n 5w x",
+                           "sed -n '1,5w out' x", "sed -n 1e x", "sed -n '1,5p w' x", "sed -n 1,p x", "sed -n ,5p x",
+                           "sed -n p x", "sed -n '/a/p' x", "sed -n 1,5!p x", "sed -n 5p *", "sed -n 5p -", "sed -n 5pw x",
+                           "sed -n '' x", "sed -s -n 5p x", "sed --quiet 5p x", "sed -n 1,2,3p x", "sed -n '1,5p\n' x",
+                           // The checks every reader has.
+                           "sort .env", "sed -n 1p keys/id_rsa", "sort ../x", "sort //h/s/x", "sed -n 1p ../x",
+                           "sort x > y", "sort x; rm y", "sort 'x' | sh"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+#ifdef _WIN32
+    // Windows' own sort takes /o for its output file.
+    for (const char* no : {"sort /o out in", "sort in /O out", "sort /ofile in"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no)) << no;
+    }
+#endif
+    // cmd.exe runs a sort.bat in the current folder before the real sort.
+    for (const char* no : {"sort x", "uniq", "sed -n 1,5p x", "dir | sort"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(no, false)) << no;
     }
 }
 
@@ -464,6 +600,27 @@ TEST(InternetRefusalTest, RefusesWhatGoesOnline) {
     ToolInfo write;
     write.name = "file_write";
     EXPECT_EQ(internetRefusal(write, {{"path", "README.md"}, {"content", "see https://example.com"}}), "");
+}
+
+// Every install reaches a package index, as the Python agent refuses it (#9838).
+TEST(InternetRefusalTest, InstallCliIsRefusedWhateverItsCommand) {
+    ToolInfo install;
+    install.name = "install_cli";
+    const std::string why =
+        internetRefusal(install, {{"binary", "gh"}, {"command", "winget install --id GitHub.cli -e --source winget"}});
+    EXPECT_NE(why.find("internet is off"), std::string::npos) << why;
+    EXPECT_NE(why.find("gh"), std::string::npos) << why;
+    // The command only shows the user what will run, so a local-looking one changes nothing.
+    EXPECT_NE(internetRefusal(install, {{"binary", "gh"}, {"command", "ls"}}), "");
+    EXPECT_NE(internetRefusal(install, json::object()), "");
+    EXPECT_NE(internetRefusal(install, json::array()), "");
+    EXPECT_NE(internetRefusal(install, {{"binary", 7}}), "");
+    const std::string longName(500, 'x');
+    EXPECT_LT(internetRefusal(install, {{"binary", longName}}).size(), 300u);
+
+    ToolInfo check;
+    check.name = "check_cli_setup";
+    EXPECT_EQ(internetRefusal(check, {{"binary", "gh"}}), "");
 }
 
 TEST(InternetRefusalTest, PackageManagersAndBuildToolsGoOnlineHoweverTheyAreNamed) {
@@ -611,7 +768,7 @@ TEST(WebFetchRefusalTest, RefusesOtherRoutesToTheWebAndNotTheirLookAlikes) {
              "node <<EOF\nfetch('https://example.com').then(r => r.text()).then(console.log)\nEOF",
              // Destinations read from a file, where the URL scan can't see them.
              "curl -K urls.txt http://localhost/", "curl --config=urls.txt", "wget -i urls.txt",
-             "wget --input-file=urls.txt",
+             "wget --input-file=urls.txt", "wget --input=urls.txt http://localhost/", "wget --inp urls.txt",
              // A host hidden behind credentials or a full path to the program.
              "curl http://localhost@example.com/", "/usr/bin/curl -s https://example.com",
              "\"C:\\Program Files\\curl\\curl.exe\" https://example.com",
@@ -703,7 +860,8 @@ TEST(WebFetchRefusalTest, WrappersDoNotHideTheCommandThatRuns) {
     sh.name = "bash_execute";
     const std::string code = "\"import urllib.request as u; u.urlopen('https://example.com')\"";
     for (const std::string& fetched : std::vector<std::string>{
-             "timeout 10 curl https://example.com", "timeout -s KILL 5s wget https://example.com",
+             "timeout 10 curl https://example.com", "timeout --sig KILL 5s wget https://example.com",
+             "timeout -s KILL 5s wget https://example.com",
              "nice curl https://example.com", "nice -n 5 wget https://example.com",
              "if curl -s https://example.com; then echo ok; fi", "while true; do wget -q https://example.com; done",
              "{ curl https://example.com; }", "! curl https://example.com", "watch -n 5 curl https://example.com",
@@ -1216,8 +1374,8 @@ TEST(GaiaHomeTest, GaiaConfigDirIsTheSecondChoice) {
 TEST(GaiaHomeTest, BlankOverridesFallBackToHomeDotGaia) {
     testsupport::EnvGuard home("GAIA_HOME");
     testsupport::EnvGuard config("GAIA_CONFIG_DIR");
-    const std::string userHome = testsupport::homeDir();
-    if (userHome.empty()) GTEST_SKIP() << "HOME is not set";
+    testsupport::ScopedHome scopedHome;
+    const std::string userHome = scopedHome.str();
     home.set(" \t ");
     config.set("\n");
 
@@ -1287,6 +1445,23 @@ TEST(ReadOnlyShellCommandTest, ACredentialFileIsNotReadWithoutAsking) {
     EXPECT_TRUE(isReadOnlyShellCommand("cat notes.txt", true));
     EXPECT_FALSE(isReadOnlyShellCommand("type .env", false));
     EXPECT_FALSE(isReadOnlyShellCommand("type keys\\id_rsa", false));
+}
+
+TEST(ReadOnlyShellCommandTest, ADotFileOrDotFolderIsNotReadWithoutAsking) {
+    for (const char* read : {"cat .env.staging", "cat .git-credentials", "head -3 ./.env.staging", "ls .config",
+                             "cat .config/app.txt", "cat sub/.hidden/x", "cd .config", "echo .hidden",
+                             "grep .ello notes.txt", "du .cache", "stat .npmrc"}) {
+        EXPECT_FALSE(isReadOnlyShellCommand(read, true)) << read;
+    }
+    for (const char* read : {"cat ./notes.txt", "ls .", "ls ./sub", "ls sub/.", "ls -a", "cat a.b.txt",
+                             "grep -e x --include=.x notes.txt", "echo 1.5"}) {
+        EXPECT_TRUE(isReadOnlyShellCommand(read, true)) << read;
+    }
+    EXPECT_FALSE(isReadOnlyShellCommand("type .env.staging", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("dir .config", false));
+    EXPECT_FALSE(isReadOnlyShellCommand("type sub\\.hidden\\x", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("type .\\notes.txt", false));
+    EXPECT_TRUE(isReadOnlyShellCommand("dir .", false));
 }
 
 TEST(InternetRefusalTest, QuotedProgramNamesAndAttachedProxyFlagsAreCaught) {
@@ -1495,3 +1670,122 @@ TEST(WebFetchRefusalTest, APathBesideARemoteAddressIsStillOnline) {
         EXPECT_EQ(noWebWhy(local), "") << local;
     }
 }
+
+// ---------------------------------------------------------------------------
+// Owner-only data on Linux and macOS
+// ---------------------------------------------------------------------------
+
+#ifndef _WIN32
+#include <sys/stat.h>
+
+namespace {
+
+unsigned modeOf(const fs::path& p) {
+    struct stat st {};
+    if (::lstat(p.c_str(), &st) != 0) return 01000;  // no such path: never a valid mode
+    return st.st_mode & 0777;
+}
+
+void writeWithMode(const fs::path& p, unsigned mode) {
+    std::ofstream(p) << "private words";
+    fs::permissions(p, static_cast<fs::perms>(mode), fs::perm_options::replace);
+}
+
+class PrivateDataTest : public ::testing::Test {
+protected:
+    fs::path root;
+    testsupport::EnvGuard gaiaHomeVar{"GAIA_HOME"};
+    testsupport::EnvGuard homeVar{"HOME"};
+
+    void SetUp() override {
+        root = fs::temp_directory_path() / testsupport::perProcess("gaia_private_data");
+        fs::remove_all(root);
+        fs::create_directories(root / "user");
+        homeVar.set((root / "user").string());
+        gaiaHomeVar.set((root / "home").string());
+    }
+    void TearDown() override {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+};
+
+}  // namespace
+
+TEST_F(PrivateDataTest, MakePrivateFileCreatesOwnerOnly) {
+    const fs::path file = root / "new.db";
+    makePrivateFile(file.string());
+    EXPECT_TRUE(fs::exists(file));
+    EXPECT_EQ(modeOf(file), 0600u);
+}
+
+TEST_F(PrivateDataTest, MakePrivateFileTightensAnExisting0644File) {
+    const fs::path file = root / "old.db";
+    writeWithMode(file, 0644);
+    makePrivateFile(file.string());
+    EXPECT_EQ(modeOf(file), 0600u);
+    std::ifstream in(file);
+    std::string text;
+    std::getline(in, text);
+    EXPECT_EQ(text, "private words") << "tightening must not truncate the file";
+}
+
+TEST_F(PrivateDataTest, MakePrivateFileNeverChangesWhereALinkPoints) {
+    const fs::path outside = root / "outside.txt";
+    writeWithMode(outside, 0644);
+    const fs::path link = root / "link.db";
+    fs::create_symlink(outside, link);
+    makePrivateFile(link.string());
+    EXPECT_EQ(modeOf(outside), 0644u);
+}
+
+TEST_F(PrivateDataTest, MakePrivateDirIsOwnerOnly) {
+    const fs::path dir = root / "a" / "b";
+    makePrivateDir(dir.string());
+    EXPECT_EQ(modeOf(dir), 0700u);
+}
+
+TEST_F(PrivateDataTest, HardenGaiaHomeTightensAnOlderInstall) {
+    const fs::path home = root / "home";
+    fs::create_directories(home / "sessions");
+    fs::permissions(home, static_cast<fs::perms>(0755), fs::perm_options::replace);
+    fs::permissions(home / "sessions", static_cast<fs::perms>(0755), fs::perm_options::replace);
+    writeWithMode(home / "memory.db", 0644);
+    writeWithMode(home / "sessions" / "chat.json", 0644);
+    const fs::path outside = root / "outside.txt";
+    writeWithMode(outside, 0644);
+    fs::create_symlink(outside, home / "sessions" / "escape.json");
+
+    const auto homes = hardenGaiaHome();
+
+    EXPECT_NE(std::find(homes.begin(), homes.end(), home.string()), homes.end());
+    EXPECT_EQ(modeOf(home), 0700u);
+    EXPECT_EQ(modeOf(home / "memory.db"), 0600u);
+    EXPECT_EQ(modeOf(home / "sessions"), 0700u);
+    EXPECT_EQ(modeOf(home / "sessions" / "chat.json"), 0600u);
+    EXPECT_EQ(modeOf(outside), 0644u) << "a link inside the home must not be followed";
+}
+
+TEST_F(PrivateDataTest, SavedSessionsAndMemoryAreOwnerOnly) {
+    const fs::path dir = root / "home" / "sessions";
+    SessionStore chats(dir.string());
+    chats.save("first", {});
+    EXPECT_EQ(modeOf(dir), 0700u);
+    EXPECT_EQ(modeOf(dir / "first.json"), 0600u);
+
+    const fs::path db = root / "home" / "memory.db";
+    {
+        MemoryStore memory(db.string());
+        memory.remember("Team standup is at 9:30");
+    }
+    EXPECT_EQ(modeOf(db), 0600u);
+}
+
+TEST_F(PrivateDataTest, AnExisting0644MemoryFileIsTightenedOnOpen) {
+    const fs::path db = root / "memory.db";
+    { MemoryStore memory(db.string()); }
+    fs::permissions(db, static_cast<fs::perms>(0644), fs::perm_options::replace);
+    { MemoryStore memory(db.string()); }
+    EXPECT_EQ(modeOf(db), 0600u);
+}
+#endif

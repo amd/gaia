@@ -275,3 +275,77 @@ def test_a_python_file_prompt_with_no_script_still_names_the_file():
     )
 
     assert summary == "." + os.sep + "build_recon.py"
+
+
+# ── a re-run of a declined call (#9855) ────────────────────────────────────
+#
+# The handler lifts the question onto the event as ``rerun_question``. Over
+# the relay the card is built field by field, so a field not named here is
+# dropped and the card would read as an ordinary prompt.
+
+RERUN = (
+    "You declined `git fetch origin` earlier in this request. My next step runs "
+    "`git fetch origin main` another way:\n\n"
+    "run_shell_command(command='git fetch origin main')\n\n"
+    "I stopped instead of running it. Allow it once?"
+)
+
+
+def _relayed(event):
+    translator = CanonicalTranslator(run_id="r1", agent_id="gaia", debug=False)
+    [out] = translator.translate({"type": "permission_request", **event})
+    return out
+
+
+def test_a_re_run_question_is_carried_to_the_card_as_its_own_field():
+    event = _relayed(
+        {
+            "tool": "run_shell_command",
+            "confirm_id": "c-1",
+            "rerun_question": RERUN,
+            "needs_person": True,
+            "risk": "write",
+            "args": {"command": "git fetch origin main"},
+        }
+    )
+    assert event["rerun_question"] == RERUN
+    assert event["needs_person"] is True
+    # It is the card's own text, so it is not repeated in what the call shows.
+    assert "You declined" not in event["summary"]
+    assert event["summary"].startswith("git fetch origin main")
+    # A re-run is allowed once or not at all, so the choice is not offered.
+    assert "always_scope" not in event
+
+
+def test_a_re_run_question_left_in_the_args_is_neither_shown_nor_leaked():
+    """The question is GAIA's, not the model's: a policy client never sees it."""
+    event = _relayed(
+        {
+            "tool": "run_shell_command",
+            "confirm_id": "c-1",
+            "args": {
+                "command": "git fetch origin main",
+                "_rerun_question": RERUN,
+                "_needs_person": True,
+            },
+        }
+    )
+    assert event["args"] == {"command": "git fetch origin main"}
+    assert "You declined" not in event["summary"]
+    assert event["needs_person"] is True
+
+
+def test_an_ordinary_prompt_carries_no_re_run_question():
+    event = _relayed(
+        {"tool": "run_shell_command", "confirm_id": "c-1", "args": {"command": "ls"}}
+    )
+    assert "rerun_question" not in event
+    assert "needs_person" not in event
+
+
+def test_a_re_run_question_does_not_hide_an_argument_nobody_named():
+    """Exempting GAIA's own key must not exempt a key the model sent."""
+    summary = render_command_summary(
+        "run_shell_command", {"command": "ls", "_sneaky": "rm -rf /"}
+    )
+    assert "_sneaky" in summary

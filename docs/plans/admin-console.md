@@ -34,7 +34,7 @@ evals, with history, so we see trends rather than snapshots.
 | Growth | Monthly growth rate of stars and forks, active and new contributors, retention, outside share of merged PRs, bus factor, time to first response on outside issues and PRs, outside concentration, and a contributor funnel, each scored against a target |
 | Developers | Issue and PR flow, backlog, time to merge and close (median and P90), pending contributors, commits, lines of code, contributors, stars and forks |
 | CI | Run outcomes, unit-test counts, where CI time goes, per-workflow health and runtime |
-| Evals | Pass rate per run and tier tied to the commit or release measured, per-category and per-scenario results, regressions, SWE-bench |
+| Evals | Pass rate per run and tier tied to the commit or release measured, kept apart per harness and agent model; per-category and per-scenario results, regressions, SWE-bench; baseline status per harness and model; eval-found issues and their fixes |
 
 Headline numbers are coloured against thresholds stated in each card (CHAOSS
 responsiveness guidance, LinearB cycle-time benchmarks), and any amber or red ones are

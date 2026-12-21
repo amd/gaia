@@ -143,6 +143,11 @@ cache is locked keeps the `index_document` tool's `error_type` and its
    - Page-based section boundaries
    - Overlap between sections for context
    - Structured output with metadata
+   - A document past 24 sections is refused before any model call, with a hint to
+     query the parts the user cares about
+   - A section that fails, or a run about to pass its 420 s budget, ends with
+     `status: "partial"`: the finished section summaries plus `pages_covered` and
+     `pages_missing`; a failure on the first section is still an error
 
 ### Non-Functional Requirements
 

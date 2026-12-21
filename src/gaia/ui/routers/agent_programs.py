@@ -20,6 +20,7 @@ from fastapi.concurrency import run_in_threadpool
 from gaia.daemon.sidecars import fetch, gaiacpp_fetch
 from gaia.daemon.sidecars import platform as plat
 from gaia.daemon.sidecars.errors import (
+    KIND_CUSTOM_BUILD,
     KIND_NO_RELEASE,
     IntegrityError,
     PlatformError,
@@ -27,6 +28,7 @@ from gaia.daemon.sidecars.errors import (
 )
 from gaia.logger import get_logger
 from gaia.ui.security import FLAGSHIP_AGENT_ID, require_local_pc, require_ui_header
+from gaia.ui.utils import refuse_while_busy
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -77,10 +79,12 @@ def _measure() -> None:
         values[fetch.NATIVE_FLAGSHIP] = gaiacpp_fetch.download_info().size
         reasons[fetch.NATIVE_FLAGSHIP] = None
     except PlatformError as e:
-        logger.warning("agent programs: gaiacpp cannot be downloaded: %s", e)
+        # A build from source has no download: expected, so not a warning.
+        log = logger.info if e.kind == KIND_CUSTOM_BUILD else logger.warning
+        log("agent programs: gaiacpp cannot be downloaded: %s", e)
         values[fetch.NATIVE_FLAGSHIP] = None
         reasons[fetch.NATIVE_FLAGSHIP] = str(e)
-        code = KIND_NO_RELEASE if e.kind == KIND_NO_RELEASE else None
+        code = e.kind if e.kind in (KIND_NO_RELEASE, KIND_CUSTOM_BUILD) else None
     except IntegrityError as e:
         logger.warning("agent programs: gaiacpp cannot be verified: %s", e)
         values[fetch.NATIVE_FLAGSHIP] = None
@@ -142,7 +146,7 @@ def chosen_agent_problem() -> Optional[Dict[str, str]]:
         return {
             "code": GAIACPP_MISSING,
             "detail": (
-                "gaiacpp is chosen as the agent but it is not installed on this "
+                "gaiacpp is the GAIA agent but it is not installed on this "
                 f"PC (looked in: {looked})."
             ),
         }
@@ -165,6 +169,22 @@ def _installed_version(binary) -> Optional[str]:
         return gaiacpp_fetch.installed_version(binary)
     except (SidecarError, OSError) as e:
         logger.warning("agent programs: no version for %s: %s", binary, e)
+        return None
+
+
+def running_program() -> Optional[str]:
+    """The program the GAIA agent answers on: the one running, else the one a terminal pinned it to.
+
+    ``None`` when neither applies or the daemon can't be asked.
+    """
+    from gaia.ui.sidecar import daemon_client
+
+    try:
+        return (
+            daemon_client.running_program(FLAGSHIP_AGENT_ID) or fetch.pinned_flagship()
+        )
+    except SidecarError as e:
+        logger.warning("agent programs: could not ask which program runs: %s", e)
         return None
 
 
@@ -197,6 +217,8 @@ def _listing() -> Dict[str, Any]:
         native_size = native_path.stat().st_size
     return {
         "current": fetch.saved_flagship(),
+        # Can differ from the saved choice: a terminal session may have started the other one.
+        "running": running_program(),
         "programs": [
             {
                 "id": fetch.PYTHON_FLAGSHIP,
@@ -208,6 +230,7 @@ def _listing() -> Dict[str, Any]:
                 "unavailable_code": None,
                 "version": None,
                 "release_version": None,
+                "from_checkout": False,
             },
             {
                 "id": fetch.NATIVE_FLAGSHIP,
@@ -227,6 +250,8 @@ def _listing() -> Dict[str, Any]:
                     _installed_version(native_path) if native_path is not None else None
                 ),
                 "release_version": gaiacpp_fetch.release_version(),
+                "from_checkout": native_path is not None
+                and native_path in fetch.checkout_native_flagships(),
             },
         ],
         "download": _job_view(),
@@ -275,31 +300,13 @@ def _require_gaiacpp(program_id: str) -> None:
 
 def _refuse_while_agent_is_busy() -> None:
     """An update stops the running gaiacpp; refuse while it is answering or under test."""
-    from gaia.ui.run_manager import run_manager
-    from gaia.ui.setup_runner import runner as setup_runner
-
-    if (setup_runner.status() or {}).get("state") in ("running", "verifying"):
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_update_setup_busy",
-                "message": (
-                    "GAIA is still setting up and testing the agent. Update gaiacpp "
-                    "once setup has finished."
-                ),
-            },
-        )
-    if run_manager.active_sessions():
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "status": "gaiacpp_update_chat_busy",
-                "message": (
-                    "GAIA is answering in a chat, and updating gaiacpp now would cut "
-                    "that answer off. Let it finish or stop it, then update."
-                ),
-            },
-        )
+    refuse_while_busy(
+        "gaiacpp_update",
+        "GAIA is still setting up and testing the agent. Update gaiacpp "
+        "once setup has finished.",
+        "GAIA is answering in a chat, and updating gaiacpp now would cut "
+        "that answer off. Let it finish or stop it, then update.",
+    )
 
 
 def _start_download() -> Dict[str, Any]:

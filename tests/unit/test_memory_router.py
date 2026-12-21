@@ -287,6 +287,86 @@ class TestKnowledgeCRUD:
         assert set(resp.json()["knowledge_ids"]) == {hidden, visible}
         assert test_store._conn.execute("SELECT 1 FROM knowledge").fetchall() == []
 
+    def test_delete_of_a_long_wording_keeps_the_shorter_ones(self, client, test_store):
+        """The shorter wordings say other things ("causes throat swelling"):
+        a sensitive Forget has no Undo, so they stay, hidden."""
+        long_one = test_store.store(
+            category="preference",
+            content=(
+                "Allergic to mango — mango makes their throat swell, so no "
+                "mango lassi or mango dishes."
+            ),
+            sensitive=True,
+            source="tool",
+        )
+        short = test_store.store(
+            category="fact",
+            content="Allergic to mango (causes throat swelling)",
+            source="llm_extract",
+        )
+        test_store.store(
+            category="fact",
+            content="Allergic to mango (private health info, marked sensitive)",
+            source="llm_extract",
+        )
+        kept = test_store.store(category="fact", content="User likes green tea")
+
+        resp = client.delete(f"/api/memory/knowledge/{long_one}")
+
+        assert resp.status_code == 200
+        body = resp.json()
+        assert "knowledge_ids" not in body
+        assert body["sensitive"] is True
+        rows = test_store._conn.execute(
+            "SELECT id, sensitive FROM knowledge"
+        ).fetchall()
+        assert len(rows) == 3 and (kept, 0) in rows and (short, 1) in rows
+
+    def test_delete_says_when_nothing_sensitive_was_erased(self, client, test_store):
+        kid = test_store.store(category="fact", content="User likes green tea")
+
+        resp = client.delete(f"/api/memory/knowledge/{kid}")
+
+        assert resp.json() == {
+            "status": "deleted",
+            "knowledge_id": kid,
+            "sensitive": False,
+        }
+
+    def test_marking_one_copy_sensitive_marks_the_others(self, client, test_store):
+        first = test_store.store(
+            category="fact", content="My salary is 92,000 euros a year."
+        )
+        second = test_store.store(
+            category="fact",
+            content="User earns 92,000 euros per year",
+            source="llm_extract",
+        )
+        assert first != second
+
+        resp = client.put(f"/api/memory/knowledge/{first}", json={"sensitive": True})
+
+        assert resp.status_code == 200
+        flags = test_store._conn.execute("SELECT sensitive FROM knowledge").fetchall()
+        assert flags == [(1,), (1,)]
+
+    def test_clearing_the_flag_on_a_memory_that_uses_the_word_sticks(
+        self, client, test_store
+    ):
+        """ "sensitive skin" states something; it is not a privacy label."""
+        kid = test_store.store(
+            category="fact", content="User has sensitive skin", sensitive=True
+        )
+
+        resp = client.put(f"/api/memory/knowledge/{kid}", json={"sensitive": False})
+        assert resp.status_code == 200
+        client.put(
+            f"/api/memory/knowledge/{kid}",
+            json={"content": "User has sensitive, dry skin"},
+        )
+
+        assert test_store.get_item(kid)["sensitive"] is False
+
     def test_delete_takes_every_copy_of_the_fact(self, client, test_store):
         """A copy saved under another context must not keep the fact alive."""
         kid = test_store.store(
@@ -298,8 +378,10 @@ class TestKnowledgeCRUD:
         copy = test_store.store(
             category="fact", content="Allergic to mango.", context="personal"
         )
+        # Someone else's allergy. A topic tag (medication:, app:) no longer sets
+        # a row apart: extraction tags the user's own facts that way.
         apps = test_store.store(
-            category="fact", content="Allergic to mango", entity="app:slack"
+            category="fact", content="Allergic to mango", entity="person:Sam"
         )
         other = test_store.store(
             category="fact", content="User is allergic to green mango"
@@ -783,6 +865,7 @@ class TestConsolidateEndpoint:
         """POST /api/memory/consolidate returns 200 when _consolidate_fn is set."""
         memory_router_mod._consolidate_fn = lambda max_sessions=5: {
             "consolidated": 2,
+            "windows": 2,
             "extracted_items": 8,
         }
         resp = client.post("/api/memory/consolidate")
@@ -797,7 +880,7 @@ class TestConsolidateEndpoint:
 
         def mock_consolidate(max_sessions=5):
             captured["max_sessions"] = max_sessions
-            return {"consolidated": 0, "extracted_items": 0}
+            return {"consolidated": 0, "windows": 0, "extracted_items": 0}
 
         memory_router_mod._consolidate_fn = mock_consolidate
         resp = client.post("/api/memory/consolidate?max_sessions=10")
@@ -1030,7 +1113,13 @@ class TestReconcileEndpoint:
 
         def agent_reconcile(max_pairs):
             seen["max_pairs"] = max_pairs
-            return {"pairs_checked": 0}
+            return {
+                "pairs_checked": 0,
+                "reinforced": 0,
+                "contradicted": 0,
+                "weakened": 0,
+                "neutral": 0,
+            }
 
         memory_router_mod._reconcile_fn = agent_reconcile
 

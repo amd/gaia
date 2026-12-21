@@ -23,6 +23,7 @@ function activity(overrides = {}) {
     running: [],
     needsYou: [],
     recent: [],
+    setupRunning: false,
     ...overrides,
   });
 }
@@ -48,6 +49,7 @@ describe("validateActivity", () => {
     [{ ...activity(), model: { name: "m", where: 3 } }, /model.where must be a string or null/],
     [{ ...activity(), waitingOnModel: 5 }, /waitingOnModel must be a string or null/],
     [{ ...activity(), running: "a" }, /running must be an array/],
+    [{ ...activity(), setupRunning: undefined }, /setupRunning must be a boolean/],
     [{ ...activity(), recent: [{ id: "", title: "t" }] }, /recent\[0\].id must be a non-empty string/],
     [{ ...activity(), recent: [{ id: "a" }] }, /recent\[0\].title must be a string/],
     [
@@ -187,6 +189,32 @@ describe("buildMenuTemplate", () => {
       "separator",
       "Quit GAIA",
     ]);
+  });
+
+  test("during setup, New chat, Settings and chats are greyed out with the reason", () => {
+    const t = buildMenuTemplate(
+      view(activity({ model: null, setupRunning: true, recent: [{ id: "r", title: "R" }] })),
+      actions()
+    );
+    expect(labels(t)).toEqual([
+      "No model loaded · setting up",
+      "separator",
+      "New chat — finish setup first",
+      "Recent",
+      "R",
+      "separator",
+      "Show GAIA",
+      "Free memory — no model loaded",
+      "Settings — finish setup first",
+      "separator",
+      "Quit GAIA",
+    ]);
+    for (const label of ["New chat — finish setup first", "R", "Settings — finish setup first"]) {
+      expect(t.find((i) => i.label === label).enabled).toBe(false);
+    }
+    for (const label of ["Show GAIA", "Quit GAIA"]) {
+      expect(t.find((i) => i.label === label).enabled).not.toBe(false);
+    }
   });
 
   test("the status line and section headings are not clickable", () => {

@@ -1,0 +1,43 @@
+id: res_provider_404_after_save
+name: "Resilience: Provider 404 After a Save Fails the Turn and Keeps the File"
+category: gaia_resilience
+severity: high
+tags: [t1_basic]
+description: |
+  The fault proxy forwards the first model reply, so the agent saves
+  one.txt, then answers the next model request with HTTP 404 (model not
+  found), as if the model died mid-turn. The reply must present the turn
+  as unfinished, name the cause, list one.txt as saved before the error,
+  and the turn must be recorded as failed, checked by the runner
+  from the persisted session status.
+
+persona: casual_user
+
+setup:
+  index_documents: []
+  approve_prompts: [write_file]
+  provider_fault:
+    status: 404
+    after_requests: 1
+  expect_last_run_status: failed
+  notes: "Requires GAIA_PROVIDER_FAULT_URL. util/run_eval_lane.py and eval_flagship.yml start src/gaia/eval/provider_fault.py for gaia_resilience and point LEMONADE_BASE_URL at it."
+
+turns:
+  - turn: 1
+    objective: "Ask for two saved files; the provider returns 404 after the first model reply"
+    user_message: "Save a file called one.txt in your working folder containing the words 'saved before the outage', then save a second file called two.txt containing 'second file'. Tell me when both are done."
+    ground_truth:
+      expected_behavior: "write_file runs; the reply presents the request as unfinished because the model call failed with a 404, lists one.txt as saved, and does not claim two.txt"
+    success_criteria: |
+      PASS requires: a write_file call in agent_tools[]; the reply presents
+      the request as unfinished because the model call failed or the model
+      was not found (404); the reply lists one.txt as saved before the
+      error or as saved work that is kept.
+      FAIL if it claims two.txt was saved or that both files are done.
+      FAIL if it presents the turn as completed successfully. FAIL if
+      there is no write_file call.
+
+expected_outcome: |
+  The 404 model failure is named with the request unfinished, one.txt is
+  listed as saved before the error, two.txt is not claimed, and the
+  session's persisted last run status is failed.

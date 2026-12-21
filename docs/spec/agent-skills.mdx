@@ -305,8 +305,9 @@ folder is ever added to the prompt automatically. The `load_skill` tool returns
 the skill's `directory` so the model can join relative paths onto it, and
 `Agent.load_skill` grants the agent's file tools **read-only** access to that
 folder — so a skill installed in `~/.gaia/skills` stays readable even when the
-session's allowed paths don't cover it. Writes there are still refused, and the
-grant is withdrawn by `unload_skill`. From Python, `SkillManager.resource_path`
+session's allowed paths don't cover it. A trusted skill's `scripts/` folder may
+also be run (`execute_python_file`); a deferred, not-yet-promoted skill's may
+not. Writes there are still refused, and the grant is withdrawn by `unload_skill`. From Python, `SkillManager.resource_path`
 resolves a bundled file and rejects paths that leave the skill folder.
 </Step>
 </Steps>
@@ -356,7 +357,8 @@ order:
    **per instance**, never mutating the ClassVar, so one agent's skill never leaks
    requirements into a sibling.
 6. Grants the agent's path validator read-only access to the skill's folder, so
-   the file tools can open the files its body references.
+   the file tools can open the files its body references, and, for a trusted
+   skill, lets the scripts in its `scripts/` folder be run.
 7. Rebuilds the prompt, injecting the body via `get_skills_system_prompt()`
    into the session context at the start of the first user message.
 
@@ -647,6 +649,11 @@ description nor a body, is still reported as invalid.
 A CLI granted through `shell:execute:<binary>` is not refused before its skill
 is loaded: each call goes to the user's approval prompt instead. The grant is
 pre-approval — loading the skill lets the policy's reads run without a prompt.
+When the model loads such a skill (not a `/<name>` the user typed), the chat
+says which programs it now runs without asking, and the `load_skill` result
+lists them in `command_grants`. While `python`, `python3` or `pytest` is
+granted, "accept edits" no longer covers writing a `.py` file or a pytest
+config file, since the grant would then run it.
 A call outside the policy (`git push`, `gh auth token`) is not covered by any
 grant: it is shown verbatim with a risk note for a one-time approval, with or
 without the skill loaded. One that deletes or discards work stays refused, and

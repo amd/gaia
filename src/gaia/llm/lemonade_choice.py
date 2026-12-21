@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from typing import Dict, Mapping, Optional, Tuple
+from typing import Dict, List, Mapping, Optional, Tuple
 from urllib.parse import urlparse
 
 from gaia.credential_shapes import redact_url_userinfo
@@ -569,11 +569,12 @@ def use_external(url: str, api_key: Optional[str] = None) -> ProbeResult:
     result = probe(base, key)
     if not result.usable:
         raise LemonadeChoiceError(result.message(), result.status)
+    cfg = GaiaConfig.load()
     if key:
         _store_key(key)
-    else:
+    elif cfg.lemonade_api_key_stored:
+        # Only touch the keyring when a key is saved: a locked one can block forever.
         _forget_key()
-    cfg = GaiaConfig.load()
     cfg.lemonade_mode = MODE_EXTERNAL
     cfg.lemonade_base_url = base
     cfg.lemonade_api_key_stored = bool(key)
@@ -740,6 +741,8 @@ def setup_change_refusal(
         return None
     saved, route = match
     route = route.split("?", 1)[0]
+    if _allowed_provider_change(route, method, payload, _consented(saved)):
+        return None
     if route.startswith("cloud/auth"):
         return users_server_unchanged_message(saved, _SETUP_ROUTES["cloud/auth"])
     if route in _SETUP_ROUTES:
@@ -749,6 +752,89 @@ def setup_change_refusal(
     if route == "load" and isinstance(payload, dict) and payload.get("save_options"):
         return users_server_unchanged_message(saved, "save model load options")
     return None
+
+
+def _allowed_provider_change(
+    route: str, method: str, payload: Optional[dict], allowed: List[str]
+) -> bool:
+    """A cloud provider registration or key the user let GAIA manage on their server."""
+    if not allowed:
+        return False
+    if method.upper() == "DELETE" and route.startswith("cloud/auth/"):
+        return route[len("cloud/auth/") :] in allowed
+    if not isinstance(payload, dict) or payload.get("provider") not in allowed:
+        return False
+    if route == "cloud/auth":
+        return True
+    return route in ("install", "uninstall") and payload.get("backend") == "cloud"
+
+
+def users_server_key(url: str) -> Optional[str]:
+    """The address a yes is saved under: ``scheme://host:port``, loopback spellings as one."""
+    identity = _server_identity(url or "")
+    if identity is None:
+        return None
+    scheme, host, port, _path = identity
+    return f"{scheme}://{host}:{port}"
+
+
+def _saved_server_key() -> str:
+    """The saved own server's key; raises when GAIA isn't set to use one."""
+    saved = external_lemonade_url()
+    key = users_server_key(saved or "")
+    if key is None:
+        raise LemonadeChoiceError(
+            "GAIA is not set to use your own Lemonade Server, so there is no "
+            "server to save a yes for. Choose yours under Settings > Agent & "
+            "model, or run `gaia lemonade connect <address>`."
+        )
+    return key
+
+
+def _consented(saved_url: Optional[str] = None) -> List[str]:
+    """Providers the user let GAIA set up on their saved server; none for any other."""
+    if saved_url is None:
+        if not external_mode_active():
+            return []
+        saved_url = external_lemonade_url() or ""
+    key = users_server_key(saved_url)
+    return list(_config().users_server_providers.get(key, [])) if key else []
+
+
+def provider_allowed_on_users_server(provider: str) -> bool:
+    """True once the user let GAIA set *provider* up on the own server saved now."""
+    return provider in _consented()
+
+
+def allow_provider_on_users_server(provider: str) -> None:
+    """Remember the user's yes: GAIA may register *provider* on this server only."""
+    from gaia.config import GaiaConfig
+
+    key = _saved_server_key()
+
+    def add(config) -> None:
+        ids = config.users_server_providers.get(key, [])
+        if provider not in ids:
+            config.users_server_providers = {
+                **config.users_server_providers,
+                key: [*ids, provider],
+            }
+
+    GaiaConfig.update(add)
+
+
+def forget_provider_on_users_server(provider: str) -> None:
+    """Take back the user's yes for *provider* on the saved server."""
+    from gaia.config import GaiaConfig
+
+    key = _saved_server_key()
+
+    def drop(config) -> None:
+        ids = [p for p in config.users_server_providers.get(key, []) if p != provider]
+        rest = {k: v for k, v in config.users_server_providers.items() if k != key}
+        config.users_server_providers = {**rest, key: ids} if ids else rest
+
+    GaiaConfig.update(drop)
 
 
 def is_users_server(url: str) -> bool:

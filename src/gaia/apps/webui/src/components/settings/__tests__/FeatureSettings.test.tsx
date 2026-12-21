@@ -325,10 +325,12 @@ describe('FeatureSettings', () => {
             .map((row) => row.getAttribute('data-part'));
         // Document search works on both agents.
         expect(noted).toEqual(['media']);
-        // Only Full-featured's memory shares the search model.
+        // Only Full-featured uses the embedding search model; Fast and light searches by words.
         expect(container.querySelector('[data-part="memory"]')).not.toHaveTextContent('frees the search model');
-        // So here turning Document search off frees it, Memory or not.
-        expect(container.querySelector('[data-part="document_search"]')).toHaveTextContent('Turning it off frees the search model: 0.8 GB');
+        const docs = container.querySelector('[data-part="document_search"]');
+        expect(docs).toHaveTextContent('search them by words');
+        expect(docs).not.toHaveTextContent('by meaning');
+        expect(docs).not.toHaveTextContent('frees the search model');
     });
 
     it('on Full-featured, Helper agents is the part that does nothing', async () => {
@@ -340,6 +342,28 @@ describe('FeatureSettings', () => {
         expect(noted).toEqual(['helpers']);
         expect(container.querySelector('[data-part="memory"]')).toHaveTextContent('With Document search off too, this frees the search model: 0.8 GB');
     });
+
+    // #10120: the expected set comes from the backend's own capability data
+    // (applies_to), so a new part or a changed agent list is covered without
+    // editing this test, and both agents run every time.
+    it.each(['gaiapy', 'gaiacpp'] as const)(
+        'marks exactly the parts %s cannot do, as its capability data says',
+        async (agent) => {
+            const view = harnessView('full', {}, { harness: agent });
+            mockedApi.getHarness.mockResolvedValue(view);
+            const { container } = render(<FeatureSettings />);
+            await screen.findByRole('radio', { name: /^Full/ });
+            const expected = Object.entries(view.applies_to)
+                .filter(([, agents]) => !agents.includes(agent))
+                .map(([part]) => part)
+                .sort();
+            const noted = [...container.querySelectorAll('[data-part]')]
+                .filter((row) => row.textContent?.includes('Does nothing for'))
+                .map((row) => row.getAttribute('data-part') as string)
+                .sort();
+            expect(noted).toEqual(expected);
+        },
+    );
 
     it('says when some memory waits for a restart, without the server sentences', async () => {
         mockedApi.updateHarness.mockResolvedValue({ ...harnessView('light'), not_freed: ['Gemma-4 could not be unloaded'] });

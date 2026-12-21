@@ -34,6 +34,9 @@ _TOKEN_PATTERN = re.compile(r"\d{5,}:[A-Za-z0-9_-]{20,}")
 
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=5.0, write=5.0, pool=1.0)
 
+# No previews: Telegram fetching a URL in a reply would send it out.
+_NO_LINK_PREVIEW = {"is_disabled": True}
+
 
 def redact_token(text: str, token: Optional[str] = None) -> str:
     """Remove a bot token from ``text``: the exact token, then any token-shaped run."""
@@ -80,6 +83,10 @@ class TelegramNetworkError(TelegramAPIError):
 
 class TelegramTimedOut(TelegramNetworkError):
     """A request to Telegram timed out."""
+
+
+class TelegramFileTooBig(TelegramAPIError):
+    """The file is over the 20 MB a bot may download."""
 
 
 class TelegramRetryAfter(TelegramAPIError):
@@ -251,6 +258,8 @@ class TelegramBotAPI:
         # A 429 without retry_after is still transient; callers back off.
         if response.status_code >= 500 or error_code == 429:
             raise TelegramNetworkError(message, **common)
+        if "file is too big" in description.lower():
+            raise TelegramFileTooBig(message, **common)
         raise TelegramAPIError(message, **common)
 
     async def get_me(self) -> Dict[str, Any]:
@@ -286,7 +295,11 @@ class TelegramBotAPI:
     async def send_message(
         self, chat_id: int, text: str, reply_to_message_id: Optional[int] = None
     ) -> Dict[str, Any]:
-        payload: Dict[str, Any] = {"chat_id": chat_id, "text": text}
+        payload: Dict[str, Any] = {
+            "chat_id": chat_id,
+            "text": text,
+            "link_preview_options": _NO_LINK_PREVIEW,
+        }
         if reply_to_message_id is not None:
             payload["reply_parameters"] = {"message_id": reply_to_message_id}
         return await self.call("sendMessage", payload)
@@ -296,7 +309,12 @@ class TelegramBotAPI:
     ) -> Dict[str, Any]:
         return await self.call(
             "editMessageText",
-            {"chat_id": chat_id, "message_id": message_id, "text": text},
+            {
+                "chat_id": chat_id,
+                "message_id": message_id,
+                "text": text,
+                "link_preview_options": _NO_LINK_PREVIEW,
+            },
         )
 
     async def get_file(self, file_id: str) -> Dict[str, Any]:
@@ -354,7 +372,7 @@ class TelegramFile:
 
     async def download_to_drive(self, destination: str) -> None:
         if not self.file_path:
-            raise TelegramAPIError(
+            raise TelegramFileTooBig(
                 f"Telegram returned no file_path for file {self.file_id!r}, so it "
                 "cannot be downloaded. Bots can only fetch files up to 20 MB; "
                 "send a smaller file.",

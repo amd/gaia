@@ -844,7 +844,7 @@ class FileSystemToolsMixin:
         def find_files(
             query: str,
             search_type: str = "auto",
-            scope: str = "smart",
+            scope: str = "cwd",
             file_types: str = None,
             size_range: str = None,
             date_range: str = None,
@@ -860,8 +860,8 @@ class FileSystemToolsMixin:
                 query: File name, pattern (e.g. '*.pdf'), or content text
                 search_type: auto (picks a strategy), name (glob), content
                     (grep-like), or metadata (size/date/type only)
-                scope: smart (cwd, then home, then indexed dirs), home, cwd
-                    (only this chat's folders: use it to count files here),
+                scope: cwd (default, only this chat's working folder), smart
+                    (cwd, then common folders, then indexed dirs), home,
                     everywhere (full drive, slow), or a specific path
                 file_types: Comma-separated extensions to filter, e.g. 'pdf,docx,txt'
                 size_range: Size filter, e.g. '>10MB', '<1KB', '1MB-100MB'
@@ -1568,7 +1568,7 @@ class FileSystemToolsMixin:
 
         @tool(atomic=True)
         def bookmark(
-            action: str = "list",
+            action: str = None,
             path: str = None,
             label: str = None,
         ) -> Union[str, dict]:
@@ -1580,11 +1580,20 @@ class FileSystemToolsMixin:
             Use 'list' to see all saved bookmarks.
 
             Args:
-                action: add, remove, or list (default: list)
+                action: add, remove, or list (default: list when no path is given)
                 path: File or directory path to bookmark (required for add/remove)
                 label: Human-friendly name for the bookmark (optional, for add)
             """
-            result = _bookmark_impl(action, path, label)
+            if action is None and path:
+                # Listing would drop the path the caller plainly meant to act on.
+                return {
+                    "status": "error",
+                    "error": (
+                        f"bookmark got a path ({path}) but no action. Call it again "
+                        "with action='add' to save it or action='remove' to delete it."
+                    ),
+                }
+            result = _bookmark_impl(action or "list", path, label)
             notice = _take_rebuild_notice(mixin, mixin._fs_index)
             if isinstance(result, dict):
                 return {**result, "error": notice + result["error"]}

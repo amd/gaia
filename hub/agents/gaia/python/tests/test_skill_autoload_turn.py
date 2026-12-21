@@ -90,6 +90,8 @@ def _bundled(root) -> SkillManager:
 def flagship(make_flagship, monkeypatch, tmp_path):
     """The flagship with auto-load on and the two skills above installed."""
     monkeypatch.setenv("GAIA_SKILL_AUTOLOAD", "1")
+    # The fake embedder's word overlap is not a score retrieval should add a tool on.
+    monkeypatch.setattr("gaia.agents.base.tool_loader.RETRIEVE_FLOOR", 2.0)
     # The grant needs its program on PATH; the test never runs it.
     monkeypatch.setattr(
         "gaia.skills.binaries.shutil.which", lambda name: f"/usr/bin/{name}"

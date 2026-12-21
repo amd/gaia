@@ -52,9 +52,8 @@ updates:
         patterns:
           - "*"
 
-  # JavaScript - standalone npm packages outside the root workspace: the
-  # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers
-  # and the VS Code extension. util/check_dependabot.py fails lint if a tracked
+  # published flagship hub sidecar, the website, the docs proxy, the Cloudflare workers,
+  # the VS Code extension and the mobile app. util/check_dependabot.py fails lint if a tracked
   # lockfile is missing here (#3525). One grouped PR per directory for minor and
   # patch bumps; each major bump gets its own PR so one migration can't block the rest.
   - package-ecosystem: "npm"
@@ -67,6 +66,7 @@ updates:
       - "/.claude/skills/oss-dashboard/template"
       - "/workers/website-router"
       - "/src/vscode/gaia"
+      - "/src/gaia/apps/mobile"
     schedule:
       interval: "weekly"
       day: "monday"

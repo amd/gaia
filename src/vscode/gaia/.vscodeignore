@@ -9,5 +9,4 @@ node_modules/**
 *.ts
 .venv/**
 *.log
-diagnose.js
 package-lock.json

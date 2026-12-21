@@ -85,6 +85,11 @@ on:
         required: false
         type: string
         default: ''
+      core_from_run:
+        description: 'true: the caller''s run already froze and real-engine checked <artifact_prefix>gaia-core-<platform> (build_core.yml), so none is frozen here.'
+        required: false
+        type: boolean
+        default: false
     # Explicit secret declarations. Callers (publish.yml) must forward
     # each one explicitly via `secrets:` — we intentionally do NOT use
     # `secrets: inherit` on the caller side so forks / PRs can't leak
@@ -131,6 +136,7 @@ on:
       - '.github/workflows/build_core.yml'
       - 'hub/agents/gaia/python/packaging/check_bundle_licenses.py'
       - 'hub/agents/gaia/python/packaging/check_glibc.py'
+      - 'util/check_glibc_floor.py'
       # installer/core/freeze.py takes its exclusion lists from the agent's freeze.
       - 'hub/agents/gaia/python/packaging/freeze.py'
       - 'hub/agents/gaia/python/gaia-agent.yaml'
@@ -145,6 +151,7 @@ on:
       - 'util/release_tag.py'
       - 'util/check_release_assets.py'
       - 'util/gaiacpp_release_assets.py'
+      - 'util/requirements-release-tools.txt'
       # custom-agent-mcp-harness runs these against the built wheel.
       - 'src/gaia/agents/base/console.py'
       - 'src/gaia/agents/registry.py'
@@ -182,6 +189,7 @@ env:
 jobs:
   # The frozen `gaia` each installer ships, from the same commit and version.
   core:
+    if: ${{ !inputs.core_from_run }}
     uses: ./.github/workflows/build_core.yml
     with:
       platforms: 'win32-x64 darwin-arm64 linux-x64'
@@ -193,6 +201,11 @@ jobs:
   build:
     name: Build ${{ matrix.platform }} installer
     needs: core
+    # A skipped freeze passes only when the caller's run holds the cores.
+    if: >-
+      !cancelled() &&
+      (needs.core.result == 'success' ||
+       (inputs.core_from_run && needs.core.result == 'skipped'))
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     # Build job is strictly read-only — it produces workflow-run artifacts
@@ -230,7 +243,10 @@ jobs:
               src/gaia/apps/webui/dist-app/*.zip.blockmap
               src/gaia/apps/webui/dist-app/latest-mac.yml
           - platform: linux
-            runner: ubuntu-latest
+            # Pinned: npm ci compiles node-pty here (it ships no Linux prebuild),
+            # so this runner's glibc is the terminal's floor. ubuntu-latest moved
+            # to glibc 2.42 and broke the terminal on Debian 13 and Ubuntu 24.04.
+            runner: ubuntu-24.04
             npm_script: package:linux
             lemonade_platform: linux-x64
             core: linux-x64
@@ -305,10 +321,11 @@ jobs:
         working-directory: src/gaia/apps/webui
         shell: bash
         # Dependabot writes the Agent UI lockfile with npm 11; keep Node 22 but install with npm 11.
+        # Install scripts stay on: electron and node-pty need them for the packaged app.
         run: |
           # npm does not retry a download that stalls mid-response, so retry the install.
           for attempt in 1 2 3; do
-            npx -y npm@11 ci && break
+            npx -y npm@11.21.3 ci && break
             [ "$attempt" -lt 3 ] || exit 1
             echo "::warning::npm install failed (attempt $attempt/3); retrying in $((attempt * 30))s"
             sleep $((attempt * 30))
@@ -442,6 +459,55 @@ jobs:
           fi
           echo "${FOUND}"
 
+      # node-pty has no Linux prebuild, so a missing, wrong-arch or too-new
+      # pty.node packs cleanly and only fails when a user opens the terminal.
+      - name: Verify the terminal's native module loads (Linux)
+        if: matrix.platform == 'linux'
+        working-directory: src/gaia/apps/webui
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=dist-app/linux-unpacked
+          PTY="${APP}/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node"
+          if [ ! -f "${PTY}" ]; then
+            echo "::error::No node-pty pty.node in ${APP}; the desktop terminal cannot start. Check that the npm install compiled node-pty and asarUnpack in electron-builder.yml." >&2
+            exit 1
+          fi
+          if ! objdump -f "${PTY}" | grep -q 'file format elf64-x86-64'; then
+            echo "::error::${PTY} is not an x86-64 Linux library:" >&2
+            objdump -f "${PTY}" >&2
+            exit 1
+          fi
+          # Ubuntu 24.04 is the desktop app's Linux floor (Lemonade needs glibc 2.38).
+          python3 ../../../../util/check_glibc_floor.py "${PTY}" --max 2.39 --max-glibcxx 3.4.33
+          # Load it from inside app.asar as main.cjs does, and run a shell in a pty.
+          # The real binary: the gaia-ui wrapper adds --no-sandbox, which Node mode rejects.
+          OUT=$(ELECTRON_RUN_AS_NODE=1 PTY_PKG="${PWD}/${APP}/resources/app.asar/node_modules/node-pty" \
+            timeout 60 "${APP}/.gaia-ui-bin" -e '
+              const pty = require(process.env.PTY_PKG);
+              const p = pty.spawn("/bin/sh", ["-c", "echo pty-ok-$((6*7))"], {cols: 80, rows: 24});
+              let out = "";
+              p.onData((d) => { out += d; });
+              p.onExit(({exitCode}) => { process.stdout.write(out); process.exit(exitCode); });
+            ' 2>&1) || { echo "::error::The packaged app could not run a shell through node-pty:" >&2; echo "${OUT:-}" >&2; exit 1; }
+          if ! grep -q 'pty-ok-42' <<<"${OUT}"; then
+            echo "::error::A shell ran through node-pty but printed nothing:" >&2
+            echo "${OUT}" >&2
+            exit 1
+          fi
+          DEB=$(find dist-app -maxdepth 1 -name '*.deb' -print -quit)
+          if [ -z "${DEB}" ]; then
+            echo "::error::No .deb in dist-app." >&2
+            exit 1
+          fi
+          # Listed first: grep -q closing the pipe early fails dpkg-deb under pipefail.
+          DEB_FILES=$(dpkg-deb -c "${DEB}")
+          if ! grep -q 'opt/GAIA/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node$' <<<"${DEB_FILES}"; then
+            echo "::error::The .deb (${DEB:-none}) does not contain the terminal's pty.node." >&2
+            exit 1
+          fi
+          echo "pty.node: present, x86-64, within glibc 2.39, loads and runs a shell; in ${DEB}"
+
       - name: Verify the Lemonade archive was packaged
         working-directory: src/gaia/apps/webui
         shell: bash
@@ -547,8 +613,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          pip install build --quiet
-          python -m build --wheel --outdir /tmp/gaia-wheel
+          python -m pip install --quiet --require-hashes -r util/requirements-release-tools.txt
+          python -m build --wheel --no-isolation --outdir /tmp/gaia-wheel
           WHEEL=$(ls /tmp/gaia-wheel/*.whl | head -n1)
           echo "path=${WHEEL}" >> "$GITHUB_OUTPUT"
           echo "Built wheel: ${WHEEL}"
@@ -1330,6 +1396,8 @@ jobs:
     name: Publish assets for ${{ matrix.platform }}
     needs: build
     if: >-
+      !cancelled() &&
+      needs.build.result == 'success' &&
       github.event_name != 'pull_request' &&
       inputs.publish_to_release == true &&
       inputs.tag != ''

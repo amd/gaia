@@ -167,6 +167,21 @@ def test_a_failure_is_reported_and_retried_next_time(monkeypatch):
     assert warnings and "Warm-up (a) failed" in warnings[0]
     assert warmer.request("b") is True
     warmer.wait(5)
+    assert warmer.snapshot()["error_cause"] is None
+
+
+def test_a_model_server_that_stopped_mid_load_is_named_for_the_ui():
+    from gaia.ui._chat_helpers import ModelServerStoppedError
+
+    def boom():
+        raise ModelServerStoppedError("The model server stopped while loading m.")
+
+    warmer = warmup.PrefixWarmer(boom)
+    warmer.request("model pick")
+    warmer.wait(5)
+    snap = warmer.snapshot()
+    assert snap["state"] == warmup.FAILED
+    assert snap["error_cause"] == "model_server_down"
 
 
 def test_nothing_to_warm_is_skipped():
@@ -677,12 +692,14 @@ def ui_flagship(monkeypatch, tmp_path):
         _TOOL_REGISTRY.update(saved)
 
 
-def test_ui_warm_up_primes_a_new_chats_first_turn(ui_flagship):
+def test_ui_warm_up_primes_a_new_chats_first_turn(ui_flagship, monkeypatch):
     """The warm-up's prefix equals what a new chat's first turn sends.
 
     The new chat is built the way the streaming chat path builds a registered
-    agent on a cache miss, under its own session id.
+    agent on a cache miss, under its own session id. On the jump loader, which
+    also primes the full list it may move to.
     """
+    monkeypatch.setenv("GAIA_TOOL_LIST", "jump")
     chat, registry, requests, agents, db = ui_flagship
     from gaia.ui.database import resolved_default_model
 

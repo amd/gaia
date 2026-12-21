@@ -25,7 +25,7 @@ from keyring.backends.chainer import ChainerBackend
 import gaia.connectors.catalog  # noqa: F401  # registers the specs
 from gaia.connectors import accounts, api
 from gaia.connectors import flow as flow_mod
-from gaia.connectors import keyring_access, store
+from gaia.connectors import keyring_access, store, vault
 from gaia.connectors.errors import (
     AccountChoiceRequiredError,
     ConnectorsError,
@@ -547,11 +547,15 @@ def test_a_keyring_that_cannot_load_still_fails_loudly(monkeypatch, no_provider_
 
 def test_reads_stay_refused_after_a_disconnect(refused, monkeypatch, no_provider_call):
     recorder = refused(_seed(monkeypatch, "google", ALICE, BOB))
+    vault._forget_master_key()  # a process that started on this keyring
     asyncio.run(api.revoke_connection_async("google", account=BOB[1]))
     with pytest.raises(store.WeakKeyringError):
         store.peek_connection("google")
     with pytest.raises(store.WeakKeyringError):
         accounts.list_accounts("google")
+    with pytest.raises(store.WeakKeyringError):
+        store.peek_secret("fireworks_api_key")
+    assert vault.vault_path() not in vault._master_key_cache
     assert ALICE[2] in _vault_entries(recorder.items)["google:default"]
 
 

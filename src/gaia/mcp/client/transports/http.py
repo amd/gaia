@@ -3,12 +3,15 @@
 
 """HTTP transport for MCP protocol communication."""
 
+import base64
 import http.client
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, Optional, TypeVar
 
+from gaia.credential_shapes import redact_credentials
 from gaia.logger import get_logger
 
 from .base import MCPTransport
@@ -32,7 +35,9 @@ class HTTPTransport(MCPTransport):
     """
 
     def __init__(self, url: str, timeout: int = 30, debug: bool = False):
-        self.url = url.rstrip("/")
+        self.url, self._authorization = _split_userinfo(url.rstrip("/"))
+        # Messages and logs name the server by this; a ?token= in the URL stays out.
+        self.display_url = redact_credentials(self.url)
         self.timeout = timeout
         self.debug = debug
         self._request_id = 0
@@ -60,11 +65,11 @@ class HTTPTransport(MCPTransport):
         self.session_id = None
         self.protocol_version = None
         self._connected = False
-        logger.debug(f"Disconnected from {self.url}")
+        logger.debug(f"Disconnected from {self.display_url}")
 
     def _end_session(self) -> None:
         """DELETE the session so the server can free it."""
-        req = urllib.request.Request(self.url, headers=self._headers(), method="DELETE")
+        req = self._request(headers=self._headers(), method="DELETE")
         try:
             with urllib.request.urlopen(req, timeout=self.timeout):
                 pass
@@ -72,7 +77,7 @@ class HTTPTransport(MCPTransport):
             # 405: the server doesn't let clients end sessions. 404: already gone.
             if e.code not in (404, 405):
                 logger.warning(
-                    f"MCP server at {self.url} refused to end the session: "
+                    f"MCP server at {self.display_url} refused to end the session: "
                     f"HTTP {e.code}"
                 )
         except (
@@ -81,7 +86,7 @@ class HTTPTransport(MCPTransport):
             TimeoutError,
             ConnectionError,
         ) as e:
-            logger.warning(f"Could not end the MCP session at {self.url}: {e}")
+            logger.warning(f"Could not end the MCP session at {self.display_url}: {e}")
 
     def send_request(
         self, method: str, params: Dict[str, Any] = None
@@ -170,7 +175,7 @@ class HTTPTransport(MCPTransport):
             if not raw:
                 break
         raise ValueError(
-            f"MCP server at {self.url} closed the SSE stream without "
+            f"MCP server at {self.display_url} closed the SSE stream without "
             f"answering request {request_id}. Resuming a stream with "
             f"Last-Event-ID is not supported yet."
         )
@@ -182,7 +187,7 @@ class HTTPTransport(MCPTransport):
         try:
             message = json.loads(data)
         except json.JSONDecodeError as e:
-            raise ValueError(f"Invalid JSON in SSE event from {self.url}: {e}")
+            raise ValueError(f"Invalid JSON in SSE event from {self.display_url}: {e}")
         return message if isinstance(message, dict) else None
 
     def send_notification(self, method: str, params: Dict[str, Any] = None) -> None:
@@ -213,7 +218,7 @@ class HTTPTransport(MCPTransport):
             error = reply["error"]
             detail = error.get("message") if isinstance(error, dict) else error
             raise RuntimeError(
-                f"MCP server at {self.url} rejected '{method}': {detail}"
+                f"MCP server at {self.display_url} rejected '{method}': {detail}"
             )
 
     def _headers(self) -> Dict[str, str]:
@@ -224,10 +229,16 @@ class HTTPTransport(MCPTransport):
             headers["MCP-Protocol-Version"] = self.protocol_version
         return headers
 
+    def _request(self, **kwargs: Any) -> urllib.request.Request:
+        req = urllib.request.Request(self.url, **kwargs)
+        if self._authorization:
+            # Unredirected: a redirect to another host must not carry the sign-in.
+            req.add_unredirected_header("Authorization", self._authorization)
+        return req
+
     def _post(self, message: Dict[str, Any], read: Callable[[Any], T]) -> T:
         """POST one JSON-RPC message and return ``read(response)``."""
-        req = urllib.request.Request(
-            self.url,
+        req = self._request(
             data=json.dumps(message).encode("utf-8"),
             headers={
                 "Content-Type": "application/json",
@@ -248,16 +259,18 @@ class HTTPTransport(MCPTransport):
                 self.protocol_version = None
                 self._connected = False
                 raise RuntimeError(
-                    f"MCP server at {self.url} no longer knows this session. "
+                    f"MCP server at {self.display_url} no longer knows this session. "
                     f"Reconnect to start a new one."
                 ) from e
-            raise RuntimeError(f"HTTP request to {self.url} failed: {e}") from e
+            raise RuntimeError(f"HTTP request to {self.display_url} failed: {e}") from e
         except TimeoutError:
-            raise TimeoutError(f"Request to {self.url} timed out after {self.timeout}s")
+            raise TimeoutError(
+                f"Request to {self.display_url} timed out after {self.timeout}s"
+            )
         except ConnectionError as e:
             # http.client.RemoteDisconnected escapes URLError - see do_open().
             raise RuntimeError(
-                f"HTTP request to {self.url} dropped mid-flight: {e}. The MCP "
+                f"HTTP request to {self.display_url} dropped mid-flight: {e}. The MCP "
                 f"server closed the connection - retry, or check it is still "
                 f"running with: gaia mcp status"
             ) from e
@@ -269,3 +282,19 @@ class HTTPTransport(MCPTransport):
             bool: True if connected
         """
         return self._connected
+
+
+def _split_userinfo(url: str) -> "tuple[str, Optional[str]]":
+    """*url* without its ``user:password@`` part, and that part as a Basic auth header.
+
+    urllib can't send a sign-in written into the URL; it would read it as the
+    host and echo it in its errors.
+    """
+    parts = urllib.parse.urlsplit(url)
+    userinfo, at, host = parts.netloc.rpartition("@")
+    if not at:
+        return url, None
+    user, _, password = userinfo.partition(":")
+    pair = f"{urllib.parse.unquote(user)}:{urllib.parse.unquote(password)}"
+    token = base64.b64encode(pair.encode("utf-8")).decode("ascii")
+    return urllib.parse.urlunsplit(parts._replace(netloc=host)), f"Basic {token}"

@@ -15,36 +15,17 @@
 #include <string>
 
 #include "gaia/types.h"
-
-#ifdef _WIN32
-#include "win_env.h"
-#endif
+#include "text_util.h"
 
 namespace gaia {
 namespace paths {
 
 /// Python's str.strip() for the ASCII whitespace environment values carry.
-inline std::string trim(const std::string& value) {
-    constexpr const char* kWhitespace = " \t\r\n\f\v";
-    const std::string::size_type first = value.find_first_not_of(kWhitespace);
-    if (first == std::string::npos) return "";
-    const std::string::size_type last = value.find_last_not_of(kWhitespace);
-    return value.substr(first, last - first + 1);
-}
+inline std::string trim(const std::string& value) { return detail::trimAllSpace(value); }
 
-/// The environment variable as UTF-8 on Windows, where the narrow environment
-/// is in the active code page, with no way to tell an unset variable from an
-/// empty one other than the return value.
-inline bool readEnv(const std::string& name, std::string& value) {
-#ifdef _WIN32
-    return detail::readEnvUtf8(name, value);
-#else
-    const char* raw = std::getenv(name.c_str());
-    if (!raw) return false;
-    value = raw;
-    return true;
-#endif
-}
+/// The environment variable as UTF-8, with no way to tell an unset variable
+/// from an empty one other than the return value.
+inline bool readEnv(const std::string& name, std::string& value) { return readEnvVar(name.c_str(), value); }
 
 /// The variable as UTF-8, or empty when it is unset.
 inline std::string envValue(const std::string& name) {
@@ -63,21 +44,40 @@ inline bool isSet(const std::string& name) {
 /// The user's home folder: USERPROFILE on Windows, HOME elsewhere.
 inline std::string homeDir() {
 #ifdef _WIN32
-    return trim(detail::userProfile());
+    return trim(getEnvVar("USERPROFILE"));
 #else
     return trim(getEnvVar("HOME"));
 #endif
 }
 
-/// Expand a leading ~ (or ~/ and ~\) to the home folder. Other ~user forms are
-/// left alone, as Python's expanduser leaves unknown users alone.
+/// Expand a leading ~ or ~/ (and ~\ on Windows) to the home folder. Other ~user
+/// forms are left alone, as Python's expanduser leaves unknown users alone.
 inline std::string expandUser(const std::string& value) {
     if (value.empty() || value[0] != '~') return value;
-    if (value.size() > 1 && value[1] != '/' && value[1] != '\\') return value;
+#ifdef _WIN32
+    const char* const separators = "/\\";
+#else
+    const char* const separators = "/";
+#endif
+    if (value.size() > 1 && value.find_first_of(separators, 1) != 1) return value;
     const std::string home = homeDir();
     if (home.empty()) return value;
-    if (value.size() == 1) return home;
-    return (std::filesystem::u8path(home) / std::filesystem::u8path(value.substr(2))).u8string();
+    // "~//x" is x below home: joined as written, "/x" would replace home.
+    const std::string::size_type rest = value.find_first_not_of(separators, 1);
+    if (rest == std::string::npos) return home;
+    return (std::filesystem::u8path(home) / "").u8string() + value.substr(rest);
+}
+
+/// Git Bash spells C:\Users as /c/Users or /cygdrive/c/Users; this gives the Windows path.
+inline std::string fromShellPath(std::string p) {
+#ifdef _WIN32
+    if (p.rfind("/cygdrive/", 0) == 0) p.erase(0, 9);
+    if (p.size() >= 2 && p[0] == '/' && std::isalpha(static_cast<unsigned char>(p[1])) &&
+        (p.size() == 2 || p[2] == '/')) {
+        p = std::string(1, p[1]) + ":" + (p.size() == 2 ? "/" : p.substr(2));
+    }
+#endif
+    return p;
 }
 
 /// Expand $VAR and ${VAR}, plus %VAR% on Windows, in one pass. A variable that

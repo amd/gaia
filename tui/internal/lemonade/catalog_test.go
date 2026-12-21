@@ -382,11 +382,113 @@ func TestChatLabelWinsOverAudioAndSingleTurnLoses(t *testing.T) {
 	}
 }
 
+// flmServer is Lemonade 2026.50.3's FLM backend: a plain install leaves it
+// in afterPlain (the real one can answer success and keep an older FLM); a
+// forced one leaves it in afterForce, or fails with forceErr. A pull 400s
+// unless FLM is installed.
+type flmServer struct {
+	state, afterPlain, afterForce, forceErr string
+	installs                                []map[string]any
+	pulls                                   int
+}
+
+func (f *flmServer) handler(t *testing.T) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprintf(w, `{"recipes":{"flm":{"backends":{"npu":{"state":%q,"version":"v1.0.7",`+
+				`"release_url":"https://github.com/ROCm/FastFlowLM/releases/tag/v1.0.14"}}}}}`, f.state)
+		case strings.HasSuffix(r.URL.Path, "/install"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			f.installs = append(f.installs, body)
+			if body["force"] == true {
+				if f.forceErr != "" {
+					w.WriteHeader(http.StatusInternalServerError)
+					// The shape Lemonade 2026.50.3 sends for a failed install.
+					fmt.Fprintf(w, `{"error":%q}`, f.forceErr)
+					return
+				}
+				f.state = f.afterForce
+			} else {
+				f.state = f.afterPlain
+			}
+			fmt.Fprint(w, `{"status":"success"}`)
+		case strings.HasSuffix(r.URL.Path, "/pull"):
+			f.pulls++
+			if f.state != "installed" {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"error":{"message":"the model name must include the user namespace"}}`)
+				return
+			}
+			fmt.Fprint(w, "event: complete\ndata: {\"percent\":100}\n\n")
+		}
+	}
+}
+
+func pullNPU(t *testing.T, f *flmServer) error {
+	t.Helper()
+	s := httptest.NewServer(f.handler(t))
+	defer s.Close()
+	rec := Recommended{ID: "gemma4-it-e4b-FLM", Provider: "local", Device: "npu"}
+	e := Entry{Model: Model{ID: rec.ID}, Recommended: &rec, Fits: true}
+	return New(s.URL).Pull(context.Background(), e, nil)
+}
+
+func TestADeferredNPUUpdateIsForcedSoTheModelDownloads(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "update_required", afterForce: "installed"}
+	if err := pullNPU(t, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.installs) != 2 || f.installs[0]["force"] != nil || f.installs[1]["force"] != true {
+		t.Fatalf("want a plain install then a forced one: %v", f.installs)
+	}
+	if f.pulls != 1 {
+		t.Fatalf("pulls = %d", f.pulls)
+	}
+}
+
+func TestAnNPUUpdateThatTakesIsNotForced(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "installed"}
+	if err := pullNPU(t, f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.installs) != 1 {
+		t.Fatalf("installs: %v", f.installs)
+	}
+}
+
+func TestAnNPURuntimeStillStaleSaysWhyWithoutPulling(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "update_required", afterForce: "update_required"}
+	err := pullNPU(t, f)
+	if err == nil || !strings.Contains(err.Error(), "couldn't update it") ||
+		!strings.Contains(err.Error(), "releases/tag/v1.0.14") || strings.Contains(err.Error(), "namespace") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.pulls != 0 || len(f.installs) != 2 {
+		t.Fatalf("pulls = %d, installs = %v", f.pulls, f.installs)
+	}
+}
+
+func TestAForcedNPUDownloadFailureNamesTheRealError(t *testing.T) {
+	f := &flmServer{state: "update_required", afterPlain: "update_required",
+		forceErr: "Failed to download flm.exe - Couldn't connect to server (CURL code: 7)"}
+	err := pullNPU(t, f)
+	if err == nil || !strings.Contains(err.Error(), "CURL code: 7") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.pulls != 0 {
+		t.Fatal("pull after a failed install")
+	}
+}
+
 func TestAColdPullInstallsTheBackendFirstThenGoesByName(t *testing.T) {
 	var order []string
 	var install, pull map[string]any
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprint(w, `{"recipes":{"flm":{"backends":{"npu":{"state":"installed"}}}}}`)
 		case strings.HasSuffix(r.URL.Path, "/install"):
 			order = append(order, "install")
 			_ = json.NewDecoder(r.Body).Decode(&install)
@@ -454,10 +556,15 @@ func TestAnAddedFLMRowSurvivesAPCWithoutAnNPU(t *testing.T) {
 
 func TestTheBackendInstallIsNotBoundByTheShortClientTimeout(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasSuffix(r.URL.Path, "/install") {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/install"):
 			time.Sleep(150 * time.Millisecond)
+			fmt.Fprint(w, `{"status":"success"}`)
+		case strings.HasSuffix(r.URL.Path, "/system-info"):
+			fmt.Fprint(w, `{"recipes":{"flm":{"backends":{"npu":{"state":"installed"}}}}}`)
+		default:
+			fmt.Fprint(w, "event: complete\ndata: {\"percent\":100}\n\n")
 		}
-		fmt.Fprint(w, "event: complete\ndata: {\"percent\":100}\n\n")
 	}))
 	defer s.Close()
 	c := New(s.URL)

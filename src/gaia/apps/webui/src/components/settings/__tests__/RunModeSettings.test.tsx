@@ -1,15 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-/** Settings › Run mode: both modes, what serves each capability, customize and reset. */
+/** Settings › Model provider's run-mode cards: Local, AMD LLM Gateway and Cloud, what serves each capability, customize and reset. */
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { RunModeSettings } from '../RunModeSettings';
+import { useActiveAgentStore } from '../../../stores/activeAgentStore';
 import { useModelStore } from '../../../stores/modelStore';
 import { useChatStore } from '../../../stores/chatStore';
 import * as api from '../../../services/api';
 import { runModesView } from '../../../test/runModes';
+import { translate } from '../../../i18n/registry';
 import type { ActiveModel, ProviderInfo, ProviderModel } from '../../../types';
 
 vi.mock('../../../services/api');
@@ -41,33 +43,36 @@ function serve(fireworks: ProviderInfo = FIREWORKS, local: ProviderModel[] = [mo
 
 beforeEach(() => {
     vi.clearAllMocks();
+    useActiveAgentStore.setState({ current: null });
     useModelStore.setState({ active: ACTIVE, error: null, restoreNotice: null, queued: null, names: {} });
-    useChatStore.setState({ settingsSection: 'mode', settingsProvider: null, settingsJump: null, isStreaming: false });
+    useChatStore.setState({ settingsSection: 'model', settingsProvider: null, settingsJump: null, isStreaming: false });
     serve();
     mockedApi.getRunModes.mockResolvedValue(runModesView('local', { local: GEMMA, cloud: DEEPSEEK }));
     mockedApi.getActiveModel.mockResolvedValue(ACTIVE);
     mockedApi.listSessions.mockResolvedValue({ sessions: [], total: 0 });
 });
 
-const card = async (name: 'Local' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
+const card = async (name: 'Local' | 'AMD LLM Gateway' | 'Cloud') => screen.findByRole('region', { name: new RegExp(`^${name}`) });
 
 describe('RunModeSettings', () => {
-    it('shows both modes, marks the one in use, and says what serves each capability', async () => {
+    it('shows Local and Cloud, marks the one in use, and says what serves each capability', async () => {
         render(<RunModeSettings />);
         const local = await card('Local');
         const cloud = await card('Cloud');
         expect(within(local).getByText('In use')).toBeInTheDocument();
         expect(within(cloud).queryByText('In use')).not.toBeInTheDocument();
-        expect(within(local).getByText('Everything runs on this PC.')).toBeInTheDocument();
-        expect(within(cloud).getByText('Chat runs on Fireworks AI. Everything else stays on this PC.')).toBeInTheDocument();
+        expect(within(local).getByText('On this PC')).toBeInTheDocument();
+        expect(within(cloud).getByText('Third-party providers')).toBeInTheDocument();
+        // No gateway on this network, so no gateway card.
+        expect(screen.queryByRole('region', { name: /^AMD LLM Gateway/ })).not.toBeInTheDocument();
 
         for (const label of ['Reading images', 'Transcribing audio', 'Reading aloud', 'Creating images', 'Documents and memory']) {
             expect(within(local).getByText(label)).toBeInTheDocument();
         }
         // Cloud says why each of these stays here, and never claims Fireworks runs it.
-        expect(within(cloud).getAllByText("Fireworks AI doesn't offer this, so it stays on this PC.")).toHaveLength(3);
-        expect(within(cloud).getAllByText("GAIA hasn't tested this on Fireworks AI yet, so it stays on this PC.")).toHaveLength(2);
-        expect(within(local).queryByText(/stays on this PC/)).not.toBeInTheDocument();
+        expect(within(cloud).getAllByText('Not offered by Fireworks AI.')).toHaveLength(3);
+        expect(within(cloud).getAllByText('Not tested on Fireworks AI yet.')).toHaveLength(2);
+        expect(within(local).queryByText(/Not offered by|Not tested on/)).not.toBeInTheDocument();
     });
 
     it('offers only models the mode can run: downloaded ones for Local, the provider’s for Cloud', async () => {
@@ -122,15 +127,73 @@ describe('RunModeSettings', () => {
         serve({ ...FIREWORKS, models_discovered: false });
         render(<RunModeSettings />);
         const cloud = await card('Cloud');
-        expect(within(cloud).getByText('Cloud needs a Fireworks AI key before it can be used.')).toBeInTheDocument();
+        expect(within(cloud).getByText('Not connected')).toBeInTheDocument();
         expect(within(cloud).getByRole('button', { name: 'Use Cloud' })).toBeDisabled();
         expect(within(cloud).queryByLabelText('Chat', { selector: 'select' })).not.toBeInTheDocument();
 
-        fireEvent.click(within(cloud).getByRole('button', { name: 'Add your key' }));
+        fireEvent.click(within(cloud).getByRole('button', { name: 'Connect a provider' }));
         const state = useChatStore.getState();
         expect(state.settingsSection).toBe('model');
         expect(state.settingsProvider).toBe('fireworks');
         expect(state.settingsJump?.target).toBe('[data-settings-target="cloud-key"]');
+    });
+
+    it('on a network that reaches the AMD gateway, gives it its own card that connects it', async () => {
+        const gateway: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: false, privacy_notice: 'Sent to your gateway.',
+            network: { reachable: true, detail: null },
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, { ...FIREWORKS, models_discovered: false }, gateway], active: ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeSettings />);
+        const own = await card('AMD LLM Gateway');
+        expect(within(own).getByText("AMD's network")).toBeInTheDocument();
+        fireEvent.click(within(own).getByRole('button', { name: 'Connect' }));
+        expect(useChatStore.getState().settingsProvider).toBe('amd');
+        // Cloud's key is a third party's, never the gateway's.
+        fireEvent.click(within(await card('Cloud')).getByRole('button', { name: 'Connect a provider' }));
+        expect(useChatStore.getState().settingsProvider).toBe('fireworks');
+    });
+
+    it('lists gateway models only under the gateway, and none under Cloud', async () => {
+        const gateway: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: true, privacy_notice: 'Sent to your gateway.',
+            network: { reachable: true, detail: null },
+        };
+        mockedApi.listProviders.mockResolvedValue({ providers: [LOCAL, FIREWORKS, gateway], active: ACTIVE, lemonade_error: null });
+        mockedApi.listProviderModels.mockImplementation(async (id) => ({
+            provider: id,
+            models: id === 'local' ? [model(GEMMA)]
+                : id === 'amd' ? [model('amd.DeepSeek-V4.1-Flash', { rank: 1 }), model('amd.Gemma-4-31B')]
+                : [model(DEEPSEEK, { rank: 1 }), model(GLM)],
+        }));
+        render(<RunModeSettings />);
+        const own = within(await card('AMD LLM Gateway')).getByLabelText('Chat') as HTMLSelectElement;
+        expect(Array.from(own.options).map((o) => o.value)).toEqual(['amd.DeepSeek-V4.1-Flash', 'amd.Gemma-4-31B']);
+        const cloud = within(await card('Cloud')).getByLabelText('Chat') as HTMLSelectElement;
+        expect(Array.from(cloud.options).map((o) => o.value)).toEqual([DEEPSEEK, GLM]);
+    });
+
+    it('keeps the gateway card while it is in use, even off AMD’s network', async () => {
+        mockedApi.getRunModes.mockResolvedValue(runModesView('gateway', { local: GEMMA, cloud: DEEPSEEK }));
+        render(<RunModeSettings />);
+        const own = await card('AMD LLM Gateway');
+        expect(within(own).getByText('In use')).toBeInTheDocument();
+    });
+
+    it('leaves Add your key on Fireworks when the gateway is out of reach', async () => {
+        const gateway: ProviderInfo = {
+            id: 'amd', name: 'AMD LLM Gateway', remote: true, models_discovered: false, privacy_notice: 'Sent to your gateway.',
+            network: { reachable: false, detail: "can't reach llm-api.amd.com" },
+        };
+        mockedApi.listProviders.mockResolvedValue({
+            providers: [LOCAL, { ...FIREWORKS, models_discovered: false }, gateway], active: ACTIVE, lemonade_error: null,
+        });
+        render(<RunModeSettings />);
+        fireEvent.click(within(await card('Cloud')).getByRole('button', { name: 'Connect a provider' }));
+        expect(useChatStore.getState().settingsProvider).toBe('fireworks');
+        expect(screen.queryByRole('region', { name: /^AMD LLM Gateway/ })).not.toBeInTheDocument();
     });
 
     it('says a saved key that found no models is not working, and opens the key field', async () => {
@@ -221,4 +284,62 @@ describe('RunModeSettings', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
         expect(await card('Local')).toBeInTheDocument();
     });
+
+    it('reflects Fast and light (gaiacpp) capabilities without advertising Whisper or EmbeddingGemma', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
+        mockedApi.getRunModes.mockResolvedValue(view);
+
+        render(<RunModeSettings />);
+        const local = await card('Local');
+        const cloud = await card('Cloud');
+        for (const section of [local, cloud]) {
+            expect(within(section).queryByText(/Whisper/i)).not.toBeInTheDocument();
+            expect(within(section).queryByText(/EmbeddingGemma/i)).not.toBeInTheDocument();
+            expect(within(section).getAllByText('Not available on Fast and light')).toHaveLength(1);
+            expect(within(section).getByText('This PC · Word search in Fast and light chats (the search model serves Full-featured and the document library)')).toBeInTheDocument();
+        }
+    });
+    it('offers image creation on Fast and light, which makes pictures too', async () => {
+        useActiveAgentStore.setState({ current: 'gaiacpp' });
+        const view = runModesView('cloud', { local: GEMMA, cloud: DEEPSEEK });
+        mockedApi.getRunModes.mockResolvedValue(view);
+
+        render(<RunModeSettings />);
+        const cloud = await card('Cloud');
+        const images = view.modes[1].capabilities.find((c) => c.id === 'images')!;
+        const row = within(cloud).getByText('Creating images').closest('.run-mode-row') as HTMLElement;
+        expect(row).toHaveTextContent(images.display_name as string);
+        expect(row).not.toHaveTextContent('Not available on Fast and light');
+        fireEvent.click(within(row).getByRole('button', { name: 'Change' }));
+        expect(useChatStore.getState().settingsSection).toBe('images');
+    });
+    // #10120: the agent in use changes what this pane offers, so both run.
+    it.each(['gaiapy', 'gaiacpp'] as const)(
+        'marks what Fast and light cannot run, with %s in use',
+        async (agent) => {
+            useActiveAgentStore.setState({ current: agent });
+            const view = runModesView('local', { local: GEMMA, cloud: DEEPSEEK });
+            mockedApi.getRunModes.mockResolvedValue(view);
+            render(<RunModeSettings />);
+            const local = await card('Local');
+            for (const capability of view.modes[0].capabilities) {
+                const row = within(local)
+                    .getByText(translate('en', `runMode.cap.${capability.id}`))
+                    .closest('.run-mode-row') as HTMLElement;
+                if (row.textContent?.includes('Not available on Fast and light')) {
+                    expect(agent).toBe('gaiacpp');
+                    expect(row).not.toHaveTextContent(capability.display_name as string);
+                } else if (agent === 'gaiacpp' && capability.id === 'documents') {
+                    // Fast and light searches by keyword, so it names no search model.
+                    expect(row).toHaveTextContent('Word search');
+                } else {
+                    expect(row).toHaveTextContent(capability.display_name as string);
+                }
+            }
+            if (agent === 'gaiacpp') {
+                expect(within(local).queryAllByText('Not available on Fast and light').length).toBeGreaterThan(0);
+            }
+        },
+    );
 });

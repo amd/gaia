@@ -223,6 +223,15 @@ class TestWhichPCsSeeTheStep:
         assert words in result["hidden_reason"]
         assert result["method"] == gm.METHOD_UNSUPPORTED
 
+    def test_hidden_when_models_run_on_a_discrete_card_beside_the_igpu(self, box):
+        info = linux_igpu(64, 62.5)
+        info["devices"]["amd_gpu"].append(
+            {"available": True, "integrated": False, "name": "RX 7900", "vram_gb": 24}
+        )
+        result = gm.describe(info, LOCAL)
+        assert result["applies"] is False and result["show_in_setup"] is False
+        assert "discrete GPU (RX 7900)" in result["hidden_reason"]
+
     def test_hidden_for_a_remote_server(self, box):
         result = gm.describe(linux_igpu(128, 62.5), "http://10.0.0.5:13305/api/v1")
         assert result["applies"] is False
@@ -261,6 +270,20 @@ class TestLinuxSplit:
         assert model(result, QWEN)["fits_at_setting_gb"] == 45
         assert result["show_in_setup"] is True
         assert result["recommended_setting_gb"] == 48
+
+    @pytest.mark.parametrize("gtt", [31.5, 46])
+    def test_qwen4_on_loom_never_earns_a_gpu_raise(self, box, gtt):
+        """Experimental: never listed, never the reason to restart. Where Qwen4
+        on llama.cpp fits already, GAIA asks for no change."""
+        box.info = linux_igpu(128, gtt)
+        result = gm.describe(box.info, LOCAL)
+        ids = [m["id"] for m in result["models"]]
+        assert lc.LOOM_DEFAULT_MODEL_NAME not in ids
+        for preset in result["presets"]:
+            assert lc.LOOM_DEFAULT_MODEL_NAME not in preset["unlocks"]
+        if model(result, QWEN)["fits_now"]:
+            assert result["recommended_setting_gb"] is None
+            assert result["show_in_setup"] is False
 
     def test_a_48gb_pc_cannot_give_qwen4_enough(self, box):
         box.info = linux_igpu(48, 23.75)

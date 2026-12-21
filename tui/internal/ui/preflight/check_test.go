@@ -272,7 +272,6 @@ func realCommands() []string {
 		"gaia daemon start-agent ",
 		"gaia daemon stop-agent ",
 		"gaia daemon agents",
-		"gaia hub install ",
 		"gaia init",
 		// Reached only when the machine cannot name Lemonade's launcher
 		// (lemonadeRestartRemedy, !l.Found) — so it fires on a runner with no
@@ -1812,7 +1811,7 @@ func TestCheckDevRequestAttachesToRunningGaiacpp(t *testing.T) {
 func TestCheckDevRequestStillConflictsForThePythonAgent(t *testing.T) {
 	t.Setenv("GAIA_GAIA_AGENT_MODE", "dev")
 	prev := daemon.SavedFlagshipHarness
-	daemon.SavedFlagshipHarness = func() (string, error) { return "", nil }
+	daemon.SavedFlagshipHarness = func() (string, error) { return "gaiapy", nil }
 	t.Cleanup(func() { daemon.SavedFlagshipHarness = prev })
 	f := newFake().with("GET /daemon/v1/agents", 200, agentsRunning)
 

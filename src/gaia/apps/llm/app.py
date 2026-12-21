@@ -11,7 +11,7 @@ from typing import Iterable, Iterator, Optional, Union
 
 from gaia.llm import create_client
 from gaia.llm.lemonade_client import no_thinking_kwargs, resolve_default_chat_model
-from gaia.llm.reasoning import ReasoningStreamFilter
+from gaia.llm.reasoning import ReasoningOnlyReplyError, ReasoningStreamFilter
 from gaia.logger import get_logger
 
 
@@ -40,10 +40,9 @@ class _ReasoningFilter:
 
 
 def _reasoning_only_error(max_tokens: int) -> RuntimeError:
-    return RuntimeError(
-        f"The model spent its whole {max_tokens}-token budget reasoning and "
-        "returned no answer. Re-run with a larger --max-tokens (for example "
-        "--max-tokens 4096)."
+    return ReasoningOnlyReplyError(
+        max_tokens,
+        "Re-run with a larger --max-tokens (for example --max-tokens 4096).",
     )
 
 

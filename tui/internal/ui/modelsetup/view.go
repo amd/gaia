@@ -564,6 +564,12 @@ func (m Model) caveat(it item) string {
 func (m Model) marks(it item, avail int) string {
 	r := it.row
 	var parts []string
+	if r.experimental {
+		parts = append(parts, warnStyle.Render("[!] "+labelExperimental))
+	}
+	if r.backendUntested {
+		parts = append(parts, accentStyle.Render(labelUntestedBackend))
+	}
 	switch {
 	case r.optional == setupapi.RoleImageCreation && m.imagesOff():
 		parts = append(parts, warnStyle.Render("[!] "+notWithThisChat))
@@ -675,7 +681,9 @@ func (m Model) modelsBottom(w int) []string {
 			hint = ""
 		}
 		out = append(out, components.Pad(dimStyle.Render("Default chat: ")+textStyle.Render(chat)+dimStyle.Render(hint)))
-		if ok && r.support == setupapi.SupportUntested {
+		if ok && r.experimental {
+			out = append(out, components.IndentAll(wrapStyled(warnStyle, "[!] "+experimentalPicked, width), indentW)...)
+		} else if ok && r.support == setupapi.SupportUntested {
 			out = append(out, components.IndentAll(wrapStyled(warnStyle, "[!] "+untestedPicked, width), indentW)...)
 		}
 	}

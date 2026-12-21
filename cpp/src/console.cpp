@@ -4,12 +4,58 @@
 #include "gaia/console.h"
 #include "gaia/visible_text.h"
 
+#include <atomic>
+#include <cstdio>
 #include <limits>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 namespace gaia {
+
+namespace ansi {
+namespace {
+
+// What std::cout and std::cerr write to before anything points them elsewhere.
+std::streambuf* const kStdoutBuf = std::cout.rdbuf();
+std::streambuf* const kStderrBuf = std::cerr.rdbuf();
+
+std::atomic<bool> g_colourOff{false};
+
+bool isTerminal(std::FILE* file) {
+#ifdef _WIN32
+    return _isatty(_fileno(file)) != 0;
+#else
+    return isatty(fileno(file)) != 0;
+#endif
+}
+
+}  // namespace
+
+void setColourOff(bool off) { g_colourOff = off; }
+
+bool enabledFor(const std::ostream& os) {
+    if (g_colourOff || !getEnvVar("NO_COLOR").empty()) return false;
+    const std::streambuf* buf = os.rdbuf();
+    if (buf == kStdoutBuf) return isTerminal(stdout);
+    if (buf == kStderrBuf) return isTerminal(stderr);
+    return false;
+}
+
+Style::operator const char*() const { return enabledFor(std::cout) ? seq : ""; }
+
+std::ostream& operator<<(std::ostream& os, const Style& style) {
+    if (enabledFor(os)) os << style.seq;
+    return os;
+}
+
+}  // namespace ansi
 
 std::string sanitizeTerminalText(const std::string& text) {
     std::string out;
@@ -67,6 +113,10 @@ std::string sanitizeTerminalText(const std::string& text) {
         }
     }
     return codeHiddenCharacters(checked);
+}
+
+std::string answerForStdout(const std::string& answer, bool toTerminal) {
+    return toTerminal ? sanitizeTerminalText(answer) : answer;
 }
 
 // ---- TerminalConsole ----

@@ -26,7 +26,9 @@ _spec.loader.exec_module(run_eval_lane)
 
 
 def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
-    p = run_eval_lane.plan(["gaia_memory", "gaia_honesty"], tmp_path, 4200)
+    p = run_eval_lane.plan(
+        ["gaia_memory", "gaia_honesty"], tmp_path, 4200, tmp_path / "agent"
+    )
 
     assert p["env"]["GAIA_AUTO_APPROVE_TOOLS"] == "1"
     first_on_path = p["env"]["PATH"].split(os.pathsep)[0]
@@ -37,19 +39,17 @@ def test_a_gaia_lane_runs_the_fake_gh_from_the_staged_fixtures(tmp_path):
     assert p["extra_args"] == [
         "--exclude-tag",
         "live",
-        "--exclude-tag",
-        "local_blocked_win_shim",
     ]
     assert p["env"]["GAIA_MEMORY_DISABLED"] == "0"
 
 
 def test_a_plain_lane_gets_no_auto_approval_and_no_memory(tmp_path):
-    p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200)
+    p = run_eval_lane.plan(["tool_selection"], tmp_path, 4200, tmp_path / "agent")
 
     assert "GAIA_AUTO_APPROVE_TOOLS" not in p["env"]
     assert "PATH" not in p["env"]
     assert "GAIA_EVAL_ROOT" not in p["env"]
-    assert p["cwd"] == REPO_ROOT
+    assert p["cwd"] == tmp_path / "agent"
     assert p["env"]["GAIA_MEMORY_DISABLED"] == "1"
     assert not p["memory"]
 
@@ -186,9 +186,11 @@ class _FakeSubprocess:
     def __init__(self, run_dir, statuses):
         self.run_dir = run_dir
         self.statuses = statuses
+        self.commands = []
 
     def run(self, cmd, **kwargs):
-        if cmd[:3] == ["gaia", "eval", "agent"]:
+        self.commands.append(list(cmd))
+        if cmd[:5] == [*run_eval_lane.GAIA_CLI, "eval", "agent"]:
             self.run_dir.mkdir(parents=True, exist_ok=True)
             (self.run_dir / "scorecard.json").write_text(
                 json.dumps(
@@ -209,7 +211,7 @@ class _FakeSubprocess:
 
 def _run_one_category(tmp_path, monkeypatch, statuses):
     category = "error_recovery"
-    p = run_eval_lane.plan([category], tmp_path, 4200)
+    p = run_eval_lane.plan([category], tmp_path, 4200, tmp_path / "agent")
     homes = tmp_path / "out" / "gaia-homes"
     env = {
         **os.environ,
@@ -221,27 +223,24 @@ def _run_one_category(tmp_path, monkeypatch, statuses):
     monkeypatch.setattr(run_eval_lane, "_get", lambda _url: next(health))
     monkeypatch.setattr(run_eval_lane, "_stop_tree", lambda _proc: None)
     monkeypatch.setattr(run_eval_lane, "_require_empty_memory", lambda *_a: None)
-    monkeypatch.setattr(
-        run_eval_lane,
-        "subprocess",
-        _FakeSubprocess(tmp_path / "results" / "eval-1", statuses),
-    )
+    fake = _FakeSubprocess(tmp_path / "results" / "eval-1", statuses)
+    monkeypatch.setattr(run_eval_lane, "subprocess", fake)
     args = type(
         "Args", (), {"port": 4200, "judge_model": "m", "out": tmp_path / "out"}
     )()
     run_eval_lane._run_category(category, env, p, args)
-    return homes / category, tmp_path / "out" / "kept-homes" / category
+    return homes / category, tmp_path / "out" / "kept-homes" / category, fake
 
 
 def test_a_category_with_failures_keeps_its_gaia_home(tmp_path, monkeypatch):
-    home, kept = _run_one_category(tmp_path, monkeypatch, ["PASS", "TIMEOUT"])
+    home, kept, _ = _run_one_category(tmp_path, monkeypatch, ["PASS", "TIMEOUT"])
 
     assert not home.exists()
     assert (kept / "gaia_chat.db").read_text() == "chat history"
 
 
 def test_a_category_that_passed_cleans_its_gaia_home_up(tmp_path, monkeypatch):
-    home, kept = _run_one_category(
+    home, kept, _ = _run_one_category(
         tmp_path, monkeypatch, ["PASS", "SKIPPED_NO_DOCUMENT"]
     )
 
@@ -310,3 +309,56 @@ def test_the_harness_is_written_beside_the_agent_model(tmp_path):
         "default_model": "Gemma-4-E4B-it-GGUF",
         "flagship_agent": "gaiacpp",
     }
+
+
+def test_provider_fault_proxy_requires_the_lemonade_url():
+    env = {}
+    with pytest.raises(SystemExit, match="LEMONADE_BASE_URL"):
+        run_eval_lane.start_provider_fault_proxy(env)
+    # No guessed upstream is written into the lane environment.
+    assert "LEMONADE_BASE_URL" not in env
+    assert "GAIA_PROVIDER_FAULT_URL" not in env
+
+
+def test_provider_fault_proxy_rejects_a_blank_lemonade_url():
+    with pytest.raises(SystemExit, match="LEMONADE_BASE_URL"):
+        run_eval_lane.start_provider_fault_proxy({"LEMONADE_BASE_URL": "  "})
+
+
+def test_provider_fault_proxy_uses_the_named_upstream(monkeypatch):
+    started = {}
+
+    class FakeProxy:
+        url = "http://127.0.0.1:9999"
+        upstream_origin = "http://127.0.0.1:13305"
+
+        def __init__(self, upstream):
+            started["upstream"] = upstream
+
+        def start(self):
+            pass
+
+    fake_module = type(
+        "FakeModule",
+        (),
+        {
+            "ProviderFaultProxy": FakeProxy,
+            "PROVIDER_FAULT_URL_ENV": "GAIA_PROVIDER_FAULT_URL",
+        },
+    )
+    monkeypatch.setattr(run_eval_lane, "_load_provider_fault", lambda: fake_module)
+    env = {"LEMONADE_BASE_URL": "http://127.0.0.1:13305"}
+    proxy = run_eval_lane.start_provider_fault_proxy(env)
+    assert started["upstream"] == "http://127.0.0.1:13305"
+    assert env["LEMONADE_BASE_URL"] == proxy.url
+    assert env["GAIA_PROVIDER_FAULT_URL"] == proxy.url
+
+
+def test_the_eval_runs_the_checked_checkout_not_the_gaia_on_path(tmp_path, monkeypatch):
+    # An installed GAIA earlier on PATH has no eval/ and fails every category.
+    _home, _kept, fake = _run_one_category(tmp_path, monkeypatch, ["PASS"])
+
+    gaia_calls = [cmd for cmd in fake.commands if "eval" in cmd or "daemon" in cmd]
+    assert gaia_calls
+    for cmd in gaia_calls:
+        assert cmd[:3] == [sys.executable, "-m", "gaia.cli"]

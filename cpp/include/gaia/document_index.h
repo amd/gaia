@@ -9,18 +9,21 @@
 // with vector ranking when an embedding model is configured. Without one it is
 // keyword-only, and every result says which mode produced it.
 //
-// PDFs are read with `pdftotext -layout` (poppler), or on a Mac without it by the system's
-// PDFKit; form feeds give page
-// numbers; .docx with the zip's document.xml. Other formats go through
+// PDFs are read with `pdftotext -layout` (poppler) where it is installed; without it, on a Mac
+// by the system's PDFKit and elsewhere by the built-in reader (src/pdf_text.h). Form feeds give
+// page numbers. Office Open XML files (.docx, .xlsx, .pptx) are read directly from their zip XML
+// parts, with slide numbers for .pptx and sheet headers for .xlsx. Other formats go through
 // gaia::extractFile (plain text, Markdown, source) or registerExtractor().
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "gaia/chunking.h"
@@ -54,6 +57,13 @@ struct GAIA_API MissingDocumentReader : std::runtime_error {
     std::string program;
 };
 
+/// How far an indexDirectory run got. `stopped` is set when shouldStop ended it early.
+struct GAIA_API DirectoryIndexReport {
+    size_t filesFound = 0;
+    size_t filesAttempted = 0;  // read, or tried and listed in failures
+    bool stopped = false;
+};
+
 class GAIA_API DocumentIndex {
 public:
     /// @param embed  Vector embedder, or empty for keyword-only retrieval.
@@ -80,7 +90,12 @@ public:
     /// Index every supported file under `root`, skipping what .gitignore
     /// ignores, VCS / dependency / build folders and files over 1 MB.
     /// `failures` collects "path: reason" for files that couldn't be read.
-    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr);
+    /// `shouldStop` (may be empty) is asked before each file; once it returns
+    /// true no new file is started, what was indexed stays, and `report` (if
+    /// given) says how far the run got.
+    size_t indexDirectory(const std::string& root, std::vector<std::string>* failures = nullptr,
+                          const std::function<bool()>& shouldStop = {},
+                          DirectoryIndexReport* report = nullptr);
 
     /// Top `k` chunks for `query`, optionally only from files whose path contains `fileFilter`.
     std::vector<DocumentHit> query(const std::string& query, size_t k = 5,
@@ -99,7 +114,18 @@ public:
                        std::function<std::string(const std::string&)> checkPath = {});
 
 private:
+    struct Term {
+        uint32_t id = 0;
+        uint32_t chunks = 0;  // how many chunks contain it
+    };
+    struct TermCount {
+        uint32_t term = 0;
+        uint32_t count = 0;
+    };
+
     void removeFileLocked(const std::string& file);
+    /// How often each term occurs in one chunk, sorted by term id; counts the chunk in `terms_`.
+    std::vector<TermCount> countTermsLocked(const std::vector<std::string>& toks);
     std::vector<std::string> tokens(const std::string& text) const;
 
     EmbedFunction embed_;
@@ -108,9 +134,13 @@ private:
 
     mutable std::mutex mutex_;
     std::vector<DocumentChunk> chunks_;
-    std::vector<std::map<std::string, int>> termFreq_;
+    // Each term's text is stored once, in `terms_`; chunks refer to it by id.
+    std::vector<std::vector<TermCount>> termFreq_;
     std::vector<size_t> lengths_;
-    std::map<std::string, int> docFreq_;
+    std::unordered_map<std::string, Term> terms_;
+    std::vector<const std::string*> termText_;  // by id; null for an id in `freeTerms_`
+    std::vector<uint32_t> freeTerms_;
+    std::map<std::string, size_t> fileChunks_;
     std::unique_ptr<VectorIndex> vectors_;
 };
 

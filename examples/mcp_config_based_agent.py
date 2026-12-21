@@ -15,7 +15,7 @@ class MCPAgent(Agent, MCPClientMixin):
     """Agent that loads MCP servers from config file."""
 
     def __init__(self):
-        Agent.__init__(self, max_steps=20, model_id="Qwen3-4B-GGUF")
+        Agent.__init__(self, max_steps=20)
         MCPClientMixin.__init__(self, debug=True)
 
     def _get_system_prompt(self) -> str:

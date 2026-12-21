@@ -665,6 +665,32 @@ class TestCrossPlatform:
         p = uc._lemonade_models_dir(home=Path("/home/tester"))
         assert p == Path("/home/tester/.cache/lemonade/models")
 
+    def test_windows_hf_cache_ignores_localappdata(self, monkeypatch):
+        """huggingface_hub uses ~/.cache on Windows too — the folder gaia init fills."""
+        monkeypatch.setattr("sys.platform", "win32")
+        monkeypatch.setenv("LOCALAPPDATA", "/fake/AppData/Local")
+        monkeypatch.delenv("HF_HOME", raising=False)
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+
+        p = uc._huggingface_cache_dir(home=Path("/fake/home"))
+        assert p == Path("/fake/home") / ".cache" / "huggingface" / "hub"
+
+    def test_hf_hub_cache_wins_over_hf_home(self, monkeypatch):
+        monkeypatch.setenv("HF_HUB_CACHE", "/fake/hub-cache")
+        monkeypatch.setenv("HF_HOME", "/fake/hf-home")
+
+        assert uc._huggingface_cache_dir(home=Path("/fake/home")) == Path(
+            "/fake/hub-cache"
+        )
+
+    def test_hf_home_used_when_hub_cache_unset(self, monkeypatch):
+        monkeypatch.delenv("HF_HUB_CACHE", raising=False)
+        monkeypatch.setenv("HF_HOME", "/fake/hf-home")
+
+        assert uc._huggingface_cache_dir(home=Path("/fake/home")) == Path(
+            "/fake/hf-home/hub"
+        )
+
 
 # ---------------------------------------------------------------------------
 # Containment guard: _remove_path refuses anything outside allowed roots
@@ -2506,3 +2532,77 @@ class TestTheLemonadeCheckDidNotRun:
         assert exit_code == uc.EXIT_FS_ERROR, captured.text
         assert "completed with errors" in captured.text
         assert "gaia uninstall: done." not in captured.text
+
+
+class TestPurgeDesktopBrowserData:
+    """The desktop app's browser pane keeps website sign-ins outside ~/.gaia."""
+
+    def _seed(self, fake_home):
+        app_data = uc._desktop_app_data_dirs(fake_home)[0]
+        partition = app_data / "Partitions" / "gaia-browser-pane"
+        (partition / "Network").mkdir(parents=True)
+        (partition / "Network" / "Cookies").write_text("session=abc")
+        recent = app_data / "browser-pane-recent.json"
+        recent.write_text("[]")
+        # The app's own settings in the same folder are not the browser's.
+        (app_data / "Preferences").write_text("{}")
+        return app_data, partition, recent
+
+    def test_purge_removes_the_browser_pane_sign_ins(self, fake_home):
+        _seed_gaia_tree(fake_home)
+        app_data, partition, recent = self._seed(fake_home)
+        captured = _Capture()
+
+        exit_code = uc.run(_ns(purge=True, yes=True), printer=captured, home=fake_home)
+
+        assert exit_code == uc.EXIT_OK, captured.text
+        assert not partition.exists()
+        assert not recent.exists()
+        assert (app_data / "Preferences").exists()
+
+    def test_purge_plan_lists_them_and_venv_does_not(self, fake_home):
+        _, partition, recent = self._seed(fake_home)
+        purge = uc.build_plan(
+            venv=False,
+            purge=True,
+            purge_lemonade=False,
+            purge_models=False,
+            home=fake_home,
+        )
+        assert partition in purge.unique_paths()
+        assert recent in purge.unique_paths()
+        venv = uc.build_plan(
+            venv=True,
+            purge=False,
+            purge_lemonade=False,
+            purge_models=False,
+            home=fake_home,
+        )
+        assert partition not in venv.unique_paths()
+
+    def test_purge_of_another_gaia_home_leaves_them(self, fake_home, monkeypatch):
+        _, partition, _ = self._seed(fake_home)
+        other = fake_home / "portable-gaia"
+        other.mkdir()
+        (other / "config.json").write_text("{}")
+        monkeypatch.setenv("GAIA_HOME", str(other))
+        plan = uc.build_plan(
+            venv=False,
+            purge=True,
+            purge_lemonade=False,
+            purge_models=False,
+            home=fake_home,
+        )
+        assert partition not in plan.unique_paths()
+
+    def test_purge_removes_the_agent_browser_saved_sessions(self, fake_home):
+        sessions = fake_home / ".gaia" / "browser" / "sessions"
+        sessions.mkdir(parents=True)
+        (sessions / "example.com.enc").write_text("ciphertext")
+        _seed_gaia_tree(fake_home)
+
+        assert (
+            uc.run(_ns(purge=True, yes=True), printer=_Capture(), home=fake_home) == 0
+        )
+
+        assert not (fake_home / ".gaia" / "browser").exists()

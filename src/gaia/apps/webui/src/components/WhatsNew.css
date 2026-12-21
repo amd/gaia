@@ -39,6 +39,17 @@
     font-size: 13px;
 }
 
+.whats-new-release {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.whats-new-release-title {
+    font-size: 14px;
+    font-weight: 500;
+}
+
 .whats-new-heading {
     margin-block-end: 4px;
     color: var(--text-secondary);

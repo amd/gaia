@@ -11,12 +11,17 @@
   },
   "jest": {
     "testEnvironment": "node",
-    "coverageDirectory": "coverage",
+    "rootDir": "../..",
+    "roots": [
+      "<rootDir>/tests/electron",
+      "<rootDir>/src/gaia/apps/webui"
+    ],
+    "coverageDirectory": "<rootDir>/tests/electron/coverage",
     "collectCoverageFrom": [
-      "../../src/gaia/apps/webui/*.cjs",
-      "../../src/gaia/apps/webui/services/*.cjs",
-      "../../src/gaia/apps/**/webui/src/**/*.js",
-      "!../../src/gaia/apps/**/webui/src/renderer/**/*.js",
+      "src/gaia/apps/webui/*.cjs",
+      "src/gaia/apps/webui/services/*.cjs",
+      "src/gaia/apps/**/webui/src/**/*.js",
+      "!src/gaia/apps/**/webui/src/renderer/**/*.js",
       "!**/node_modules/**",
       "!**/dist/**",
       "!**/out/**"
@@ -35,11 +40,11 @@
       }
     },
     "setupFilesAfterEnv": [
-      "./setup.js"
+      "<rootDir>/tests/electron/setup.js"
     ],
     "moduleNameMapper": {
-      "^electron$": "<rootDir>/mocks/electron.js",
-      "^electron-updater$": "<rootDir>/mocks/electron-updater.js"
+      "^electron$": "<rootDir>/tests/electron/mocks/electron.js",
+      "^electron-updater$": "<rootDir>/tests/electron/mocks/electron-updater.js"
     }
   },
   "devDependencies": {

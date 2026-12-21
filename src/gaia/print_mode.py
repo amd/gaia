@@ -172,12 +172,58 @@ class PrintModeError(RuntimeError):
 
     #: The exit code a run that ends on this error returns.
     code = 1
+    #: The JSON record's ``error_kind``, as gaiacpp's ``-p`` names it.
+    kind = "setup"
+
+    def __init__(self, message: str, kind: Optional[str] = None):
+        super().__init__(message)
+        if kind:
+            self.kind = kind
 
 
 class DownloadStopped(PrintModeError):
     """Ctrl+C during a model download, or at the question before it."""
 
     code = 130
+    kind = "cancelled"
+
+
+def failure_kind(exc: BaseException, default: str = "setup") -> str:
+    """The ``error_kind`` for a run that failed before its turn began.
+
+    Typed by the failure, through the classifier the agent loop uses, never by
+    matching the wording of a plain ValueError (a bad flag or input).
+    """
+    if isinstance(exc, KeyboardInterrupt):
+        return "cancelled"
+    if isinstance(exc, PrintModeError):
+        return exc.kind
+    if exc.__class__ is ValueError:
+        return default
+    from gaia.llm import lemonade_client as lc
+    from gaia.llm.providers import lemonade as lp
+
+    if isinstance(
+        exc, (lc.LemonadeUnresponsiveError, lc.GaiaLemonadeNotAnsweringError)
+    ):
+        return "model_unreachable"
+    typed = lp.classify_lemonade_exception(exc)
+    for types_, kind in (
+        ((lp.LemonadeNetworkError, lp.LemonadeEngineStartError), "model_unreachable"),
+        (
+            (
+                lp.LemonadeModelNotFoundError,
+                lp.LemonadeUnknownModelError,
+                lp.LemonadeCloudModelUnavailableError,
+            ),
+            "model_missing",
+        ),
+        ((lp.LemonadeAuthRejectedError,), "auth"),
+        ((lp.LemonadeLocalOnlyError,), "refused"),
+    ):
+        if isinstance(typed, types_):
+            return kind
+    return default
 
 
 def configure_console(console: Any, skip_permissions: bool, full_access: bool) -> None:
@@ -226,7 +272,9 @@ def _describe(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {exc}"
 
 
-def _emit_failure(output_format: str, message: str, code: int = 1) -> int:
+def _emit_failure(
+    output_format: str, message: str, code: int = 1, kind: str = "setup"
+) -> int:
     """Report a run that never produced a turn, in the shape stdout promises."""
     message = _cli(message)
     if output_format == "json":
@@ -236,6 +284,8 @@ def _emit_failure(output_format: str, message: str, code: int = 1) -> int:
                     "type": "result",
                     "is_error": True,
                     "status": "error",
+                    "error_kind": kind,
+                    "result": message,
                     "error": message,
                 },
                 ensure_ascii=False,
@@ -281,6 +331,8 @@ def run(
         )
     route = settings = None
     try:
+        if not _agent_in_process():
+            require_service_runs_python()
         text = read_prompt(prompt)
         model, route, settings = _route(text, model, base_url, yes)
         if route is not None:
@@ -314,14 +366,16 @@ def run(
                     _explain_routed(settings, route, record["error"]) or record["error"]
                 )
     except KeyboardInterrupt:
-        return _emit_failure(output_format, "interrupted", code=130)
+        return _emit_failure(output_format, "interrupted", code=130, kind="cancelled")
     except PrintModeError as exc:
-        return _emit_failure(output_format, str(exc), code=exc.code)
+        return _emit_failure(output_format, str(exc), code=exc.code, kind=exc.kind)
     except Exception as exc:  # noqa: BLE001 - CLI boundary: report, never a traceback
         # DEBUG, not INFO: the console handler prints INFO, traceback and all.
         log.debug("gaia -p failed", exc_info=True)
         return _emit_failure(
-            output_format, _explain_routed(settings, route, exc) or _describe(exc)
+            output_format,
+            _explain_routed(settings, route, exc) or _describe(exc),
+            kind=failure_kind(exc),
         )
 
     if output_format == "json":
@@ -492,7 +546,8 @@ def _model_on_disk(
     if not info["listed"] and find_model_requirement(model) is None:
         raise PrintModeError(
             f"{model} isn't a model the model server knows, so gaia -p can't run "
-            f"it. {_unknown_model_remedy(model, requested, setting)}"
+            f"it. {_unknown_model_remedy(model, requested, setting)}",
+            kind="model_missing",
         )
     if not info["downloaded"]:
         _confirm_download(model, info["size_gb"], yes)
@@ -593,7 +648,8 @@ def _confirm_download(model: str, size_gb: Optional[float], yes: bool) -> None:
         raise PrintModeError(
             f"{missing}, and there is no terminal to ask whether to download "
             "it, so nothing was downloaded. Pass --yes to download it, or "
-            "--model with a model you have."
+            "--model with a model you have.",
+            kind="model_missing",
         )
     sys.stderr.write(f"gaia -p: {missing}. Download it now? [y/N] ")
     sys.stderr.flush()
@@ -611,7 +667,8 @@ def _confirm_download(model: str, size_gb: Optional[float], yes: bool) -> None:
         raise PrintModeError(
             f"Nothing was downloaded. Run the command again and answer y to "
             f"download {model}, pass --yes to download without being asked, or "
-            "pass --model with a model you have."
+            "pass --model with a model you have.",
+            kind="model_missing",
         )
 
 
@@ -640,7 +697,9 @@ def _download_model(client: Any, model: str, size_gb: Optional[float]) -> None:
             "continue it."
         ) from exc
     except LemonadeClientError as exc:
-        raise PrintModeError(str(exc)) from exc
+        raise PrintModeError(
+            str(exc), kind=failure_kind(exc, default="model_missing")
+        ) from exc
     finally:
         progress.close()
     print(f"gaia -p: downloaded {model}", file=sys.stderr)
@@ -682,13 +741,23 @@ def _start_server(
 ) -> Optional[str]:
     """Start (or reach) the model server; return the base URL it reported."""
     from gaia.cli import initialize_lemonade_for_agent
+    from gaia.llm.lemonade_client import LemonadeClientError
 
     # quiet: stdout is the answer alone, so start-up progress must not reach it.
-    success, detected_base_url = initialize_lemonade_for_agent(
-        "chat", quiet=True, base_url=base_url, model=model, preload=preload
-    )
+    try:
+        success, detected_base_url = initialize_lemonade_for_agent(
+            "chat",
+            quiet=True,
+            base_url=base_url,
+            model=model,
+            preload=preload,
+            raise_errors=True,
+        )
+    except LemonadeClientError as exc:
+        # It answered and refused (too old, bad key): not a server that is down.
+        raise PrintModeError(str(exc), kind=failure_kind(exc)) from exc
     if not success:
-        raise PrintModeError(_server_down_message(base_url))
+        raise PrintModeError(_server_down_message(base_url), kind="model_unreachable")
     return detected_base_url
 
 
@@ -708,6 +777,36 @@ def _server_down_message(base_url: Optional[str]) -> str:
         "The model server could not be started. Run `gaia daemon status` for "
         "its state and `gaia init` if Lemonade is not installed."
     )
+
+
+def _agent_in_process() -> bool:
+    """Whether the Python agent can run here, rather than through the service."""
+    import importlib.util
+
+    if "gaiapy.agent" in sys.modules:
+        return sys.modules["gaiapy.agent"] is not None
+    try:
+        return importlib.util.find_spec("gaiapy.agent") is not None
+    except ImportError:
+        return False
+
+
+def require_service_runs_python() -> None:
+    """Refuse a relayed turn the service would answer with another harness.
+
+    ``-p`` here is the Python agent; the service runs the one Settings chose.
+    """
+    from gaia.daemon.sidecars.fetch import PYTHON_FLAGSHIP, saved_flagship
+
+    flagship = saved_flagship()
+    if flagship != PYTHON_FLAGSHIP:
+        raise PrintModeError(
+            "This runs the Python agent, and here it runs through GAIA's "
+            f"background service, which is set to run {flagship}. Choose the "
+            "Python agent in Settings › Agent, or run `gaia config set "
+            f"flagship_agent {PYTHON_FLAGSHIP}`, then try again. Plain `gaia -p` "
+            "runs gaiacpp."
+        )
 
 
 def _run_turn(
@@ -937,6 +1036,7 @@ def _relay_turn(
 
     from gaia.daemon.agent_query import ConsoleRenderer, run_query
 
+    require_service_runs_python()
     if base_url:
         raise PrintModeError(
             "--base-url needs the GAIA agent in this process, and here it runs as "

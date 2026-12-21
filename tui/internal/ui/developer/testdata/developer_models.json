@@ -1,6 +1,6 @@
 [
   {"model": "fireworks.deepseek-v4p1-flash", "developer": true},
-  {"model": "fireworks.deepseek-v4-pro-0813", "developer": true},
+  {"model": "fireworks.deepseek-v4-pro-0813", "developer": false},
   {"model": "fireworks.accounts/fireworks/models/deepseek-v4p1-flash", "developer": true},
   {"model": "Fireworks.DeepSeek-V4p1-Flash", "developer": true},
   {"model": "fireworks.glm-5p3-flash", "developer": false},

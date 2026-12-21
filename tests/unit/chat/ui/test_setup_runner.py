@@ -562,6 +562,45 @@ def test_a_cloud_run_tests_a_chat_on_the_cloud_model(monkeypatch):
     assert [t["job"] for t in view["tests"] if t["state"] == "passed"][-1] == "agent"
 
 
+def test_a_cloud_run_init_only_warned_about_ends_failed_on_the_backend_row(
+    monkeypatch,
+):
+    """init exits 0 after warning; the load check then finds the embedder missing."""
+    output = b"Step 1/5: Starting Lemonade Server...\n"
+    _popen(monkeypatch, _FakeProc(io.BytesIO(output), returncode=0))
+    runner = sr.SetupRunner()
+    embedder = "user.embeddinggemma-300m-GGUF"
+
+    def check(skip_chat_model, load, **_k):
+        # init reported these while it ran; the fake process has no event channel.
+        runner._on_event(
+            {
+                "event": "component",
+                "component": "backend",
+                "state": "failed",
+                "kind": "transient",
+            }
+        )
+        return {
+            "ready": False,
+            "reasons": [f"Model '{embedder}' is not downloaded"],
+            "models": [],
+        }
+
+    monkeypatch.setattr(sr, "check", check)
+    runner.start(
+        skip_chat_model=True, chat_model_for=lambda run: "fireworks.deepseek-v4p1-flash"
+    )
+    view = _wait_done(runner)
+    # What the setup screen offers "Finish without it" on.
+    assert view["state"] == "failed"
+    assert view["skip_chat_model"] is True
+    assert view["components"]["backend"] == "failed"
+    assert view["component_kinds"] == {"backend": "transient"}
+    assert not view.get("problem")
+    assert embedder in view["error"]
+
+
 def test_a_cloud_run_with_no_saved_cloud_model_fails_its_chat_test(monkeypatch):
     _popen(monkeypatch, _FakeProc(io.BytesIO(_OUTPUT)))
     monkeypatch.setattr(sr, "check", lambda *a, **k: {"ready": True})
@@ -1198,13 +1237,20 @@ def client(monkeypatch):
     return TestClient(app, headers={"X-Gaia-UI": "1"}), runner
 
 
+def _check_result(**over):
+    """What ``gaia init --check --json`` prints."""
+    from gaia.installer.init_command import SetupStatus
+
+    return {**SetupStatus(ready=False, reasons=["x"], stage="setup").to_json(), **over}
+
+
 def test_check_route_adds_the_steps(client, monkeypatch):
     test_client, _ = client
     seen = {}
 
     def check(skip_chat_model, load, **_k):
         seen.update(skip_chat_model=skip_chat_model, load=load)
-        return {"ready": False, "stage": "models", "reasons": ["x"]}
+        return _check_result(stage="models")
 
     monkeypatch.setattr(setup_router, "check", check)
     resp = test_client.get(
@@ -1220,9 +1266,7 @@ def test_check_route_adds_the_steps(client, monkeypatch):
 def test_check_route_also_returns_the_cloud_steps(client, monkeypatch):
     """A local check still tells the UI what a cloud choice would download."""
     test_client, _ = client
-    monkeypatch.setattr(
-        setup_router, "check", lambda **_k: {"ready": False, "reasons": ["x"]}
-    )
+    monkeypatch.setattr(setup_router, "check", lambda **_k: _check_result())
     body = test_client.get("/api/setup/check").json()
     assert body["steps"] == sr.step_labels(False)
     assert body["cloud_steps"] == sr.step_labels(True)
@@ -1235,7 +1279,7 @@ def test_check_route_says_whether_setup_was_ever_seen_ready(
 ):
     """A set-up PC whose model server is down must not read as a first run."""
     test_client, _ = client
-    down = {"ready": False, "stage": "server", "reasons": ["not reachable"]}
+    down = _check_result(stage="server", reasons=["not reachable"])
     monkeypatch.setattr(setup_router, "check", lambda **_k: dict(down))
     monkeypatch.setattr(setup_router, "is_initialized", lambda: seen_ready)
     body = test_client.get("/api/setup/check").json()
@@ -1257,7 +1301,7 @@ def test_check_route_needs_the_ui_header(client, monkeypatch):
 
 def test_check_route_steps_follow_use_mine(client, monkeypatch):
     test_client, _ = client
-    monkeypatch.setattr(setup_router, "check", lambda **_k: {"ready": False})
+    monkeypatch.setattr(setup_router, "check", lambda **_k: _check_result())
     monkeypatch.setattr(
         setup_router, "users_lemonade_url", lambda: "http://localhost:13305/api/v1"
     )
@@ -1304,7 +1348,9 @@ def test_run_route_passes_the_switch_to_gaias_own(client, monkeypatch):
     test_client, runner = client
     seen = []
     monkeypatch.setattr(
-        runner, "start", lambda skip, gaia, **_k: seen.append((skip, gaia)) or {}
+        runner,
+        "start",
+        lambda skip, gaia, **_k: seen.append((skip, gaia)) or {"state": "running"},
     )
     test_client.post("/api/setup/run", json={"gaia_lemonade": True})
     test_client.post("/api/setup/run", json={})
@@ -2415,6 +2461,44 @@ def test_a_second_timeout_on_model_retry_offers_a_redownload(monkeypatch):
     assert "would not load" in row["error"]
 
 
+def test_a_server_that_crashes_on_every_retest_never_offers_a_redownload(monkeypatch):
+    from gaia.installer import init_command
+
+    runner, _row = _extra_run(monkeypatch, "stuck", "It didn't finish")
+    crashed = init_command.ServerCrashed("The model server stopped during the test")
+    monkeypatch.setattr(
+        init_command,
+        "retest_model",
+        lambda client, model_id, job=None: (False, crashed, "stuck"),
+    )
+
+    for _ in range(2):
+        runner.download_model(_NoPullClient(), VOICE)
+        assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "failed")
+
+    row = _models(runner)[VOICE]
+    assert row["error_kind"] == "stuck"
+    assert row["cause"] == "server_crashed"
+
+
+def test_a_crashed_test_row_keeps_its_cause(monkeypatch):
+    runner, _row = _extra_run(monkeypatch, "stuck", "It didn't finish")
+    with runner._lock:
+        runner._record_test(
+            runner._run,
+            {
+                "job": "voice",
+                "subject": VOICE,
+                "state": "failed",
+                "error": "stopped",
+                "kind": "stuck",
+                "cause": "server_crashed",
+            },
+        )
+    row = next(t for t in runner.status()["tests"] if t["subject"] == VOICE)
+    assert row["cause"] == "server_crashed"
+
+
 def test_a_passing_model_retest_clears_its_timeout_count(monkeypatch):
     from gaia.installer import init_command
 
@@ -2901,3 +2985,10 @@ def test_memory_retry_blocking_on_streaming_chat_names_the_chat(monkeypatch):
     assert _wait_until(lambda: _models(runner)[VOICE]["state"] == "ready")
     assert client.unloaded == ["Qwen3-0.6B-GGUF"]
     assert speak_calls == [VOICE, VOICE, VOICE]
+
+
+def test_a_refused_key_asks_for_the_admin_key_and_retries_without_downloading():
+    """#10220: a 403 admin_required isn't a damaged file, so Retry tests again."""
+    kind, said = sr._test_failure("m", "refused", "HTTP 403, admin_required")
+    assert kind == "refused" and kind in sr.TEST_KINDS
+    assert "admin key" in said and "nothing is downloaded again" in said

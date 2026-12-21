@@ -32,9 +32,10 @@
   ; Run entry pointing at a binary path that no longer exists.
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "GAIA Agent UI"
 
-  ; The old value points at the old binary, so only the choice carries over.
-  ${If} $GaiaRunValue == ""
-  ${AndIf} $GaiaRunLegacy != ""
+  ; Only the choice carries over: the old value can name an exe that is gone
+  ; (gaia-desktop.exe before it became gaia-ui.exe). The app writes this same value.
+  ${If} $GaiaRunValue != ""
+  ${OrIf} $GaiaRunLegacy != ""
     StrCpy $GaiaRunValue '"$INSTDIR\${PRODUCT_FILENAME}.exe" --minimized'
   ${EndIf}
 

@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional
 
+from gaia.utils.file_lock import replace_retrying
 from gaia.utils.hashing import sha256_file as _sha256_file
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ def _now_iso() -> str:
 def _write_json_atomic(path: Path, data: Dict[str, Any]) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    os.replace(tmp, path)
+    replace_retrying(tmp, path)
 
 
 def _dir_size(path: Path) -> int:
@@ -788,7 +789,7 @@ def _restore_file(target: Path, source: Path, mode: Optional[int]) -> None:
         shutil.copyfile(source, tmp)
         if mode is not None:
             os.chmod(tmp, mode)
-        os.replace(tmp, target)
+        replace_retrying(tmp, target)
     finally:
         tmp.unlink(missing_ok=True)
 

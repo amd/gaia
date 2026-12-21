@@ -22,9 +22,7 @@ not quota: only wording or a 402 makes this a quota outage.
 from __future__ import annotations
 
 import os
-import re
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Optional
 
 from gaia.eval.claude_credential import resolve_claude_credential
@@ -33,14 +31,12 @@ from gaia.eval.claude_refusal import (
     QUOTA_CODES,
     credential_hits,
     quota_hits,
+    reset_time,
 )
 
 # The runner already reports these as BUDGET_EXCEEDED / a capped run; they are
 # the scenario's own limits, not the account's.
 _OWN_LIMIT_SUBTYPES = frozenset({"error_max_budget_usd", "error_max_turns"})
-
-_RESET_TEXT = re.compile(r"\bresets?\s+(?:at\s+)?([^|\"\n]{1,60})", re.IGNORECASE)
-_RESET_EPOCH = re.compile(r"limit reached\|(\d{9,11})\b", re.IGNORECASE)
 
 #: Kinds, each also the reason recorded on the scenarios left unrun.
 QUOTA = "claude_quota"
@@ -129,17 +125,6 @@ def switch_to_backup_account(outage: dict) -> Optional[dict]:
     }
 
 
-def _reset_time(text: str) -> Optional[str]:
-    epoch = _RESET_EPOCH.search(text)
-    if epoch:
-        when = datetime.fromtimestamp(int(epoch.group(1)), tz=timezone.utc)
-        return when.strftime("%Y-%m-%d %H:%M UTC")
-    match = _RESET_TEXT.search(text)
-    if match:
-        return match.group(1).strip().rstrip(".,;")
-    return None
-
-
 def _never_reached(payload: dict) -> bool:
     usage = payload.get("usage")
     if not isinstance(usage, dict) or payload.get("duration_api_ms"):
@@ -186,9 +171,9 @@ def classify_driver_failure(
     if (quota and credential) or (
         not quota and not credential and payload is not None and _never_reached(payload)
     ):
-        return ClaudeOutage(UNREACHABLE, detail, status, _reset_time(text))
+        return ClaudeOutage(UNREACHABLE, detail, status, reset_time(text))
     if quota:
-        return ClaudeOutage(QUOTA, detail, status, _reset_time(text))
+        return ClaudeOutage(QUOTA, detail, status, reset_time(text))
     if credential:
         return ClaudeOutage(CREDENTIAL, detail, status)
     return None

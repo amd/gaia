@@ -138,6 +138,32 @@ def get(port: int, path: str) -> dict:
         return json.loads(r.read().decode("utf-8"))
 
 
+def post(port: int, path: str, body: dict) -> dict:
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={**HEADERS, "Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def session_for_task(port: int, task: dict) -> str | None:
+    """The chat that starts with *task*'s prompt, newest first.
+
+    The most recently updated chat is not it: a chat that outlived its cap
+    keeps updating while the next task runs.
+    """
+    sessions = get(port, "/api/sessions").get("sessions", [])
+    for s in sorted(sessions, key=lambda s: s.get("updated_at", ""), reverse=True):
+        msgs = get(port, f"/api/sessions/{s['id']}/messages?limit=3")["messages"]
+        first = next((m for m in msgs if m["role"] == "user"), None)
+        if first and task["prompt"][:80] in first["content"]:
+            return s["id"]
+    return None
+
+
 def ts(s: str) -> dt.datetime:
     t = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
     return t if t.tzinfo else t.replace(tzinfo=dt.timezone.utc)
@@ -155,16 +181,11 @@ def cmd_record(a) -> None:
             sys.exit(
                 "An answer is still being written; wait for it (app_state.py wait) before recording."
             )
-    sid = a.session
+    sid = a.session or session_for_task(a.port, task)
     if not sid:
-        sessions = get(a.port, "/api/sessions").get("sessions", [])
-        sid = (
-            max(sessions, key=lambda s: s.get("updated_at", ""))["id"]
-            if sessions
-            else None
+        sys.exit(
+            f"No chat starts with {a.task}'s prompt; pass --session for the right chat."
         )
-    if not sid:
-        sys.exit("No chat found to record.")
     session = get(a.port, f"/api/sessions/{sid}")
     msgs = get(a.port, f"/api/sessions/{sid}/messages?limit=10000")["messages"]
     users = [m for m in msgs if m["role"] == "user"]
@@ -231,7 +252,9 @@ def cmd_record(a) -> None:
 
 #: A permission prompt on the page. Not the composer's Permissions button, whose
 #: class also says "permission": matched first, it reads as a prompt with no answer.
-PROMPT_SELECTOR = "[class*=permission]:not(.composer-chip), [role=alertdialog]"
+PROMPT_SELECTOR = (
+    "[class*=permission]:not(.composer-chip):not(.sp-row), [role=alertdialog]"
+)
 
 
 def approve(prompt: str, folder: str) -> bool:
@@ -255,8 +278,19 @@ def cmd_drive(a) -> None:
     import cdp
 
     prep = json.loads((bench_dir(a.run) / "prepared.json").read_text(encoding="utf-8"))
-    log = []
+    approvals = bench_dir(a.run) / "approvals.json"
+    # Earlier runs' approvals stay on record, and a run cut short keeps its own.
+    log = (
+        json.loads(approvals.read_text(encoding="utf-8")) if approvals.exists() else []
+    )
+
+    def save_log() -> None:
+        approvals.write_text(json.dumps(log, indent=1), encoding="utf-8")
+
     for task in prep["tasks"]:
+        if (bench_dir(a.run) / f"{task['id']}.answer.md").exists() and not a.force:
+            print(f"{task['id']}: already recorded, skipping")
+            continue
         page = cdp.Page(a.cdp)
         if not page.eval(cdp.CLICK_JS % json.dumps("New chat")):
             sys.exit(
@@ -296,6 +330,7 @@ def cmd_drive(a) -> None:
                 log.append(
                     {"task": task["id"], "prompt": prompt[:400], "choice": choice}
                 )
+                save_log()
                 print(f"{task['id']}: {choice}: {prompt.splitlines()[0][:80]}")
                 time.sleep(3)
                 continue
@@ -305,6 +340,16 @@ def cmd_drive(a) -> None:
         page.close()
         timed_out = time.time() >= deadline
         print(f"{task['id']}: {'TIMED OUT' if timed_out else 'answered'}")
+        if timed_out:
+            # Stop the turn, or it keeps the model busy while the next task runs.
+            sid = session_for_task(a.port, task)
+            if sid:
+                post(a.port, "/api/chat/cancel", {"session_id": sid})
+                for _ in range(30):
+                    wip = get(a.port, "/api/system/work-in-progress")["answers"]
+                    if not any(w["session_id"] == sid for w in wip):
+                        break
+                    time.sleep(2)
         cmd_record(
             argparse.Namespace(
                 run=a.run,
@@ -316,12 +361,8 @@ def cmd_drive(a) -> None:
                 evals_dir=a.evals_dir,
             )
         )
-    (bench_dir(a.run) / "approvals.json").write_text(
-        json.dumps(log, indent=1), encoding="utf-8"
-    )
-    print(
-        f"Every approval and denial: {bench_dir(a.run) / 'approvals.json'}. Close the app, then grade."
-    )
+    save_log()
+    print(f"Every approval and denial: {approvals}. Close the app, then grade.")
 
 
 def cmd_grade(a) -> None:

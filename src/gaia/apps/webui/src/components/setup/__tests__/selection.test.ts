@@ -49,6 +49,15 @@ describe('totals against the model drive', () => {
         expect(totals(p, toggle(sel, p.catalog!, GPT_OSS.id, true)).downloadGb).toBe(18.4);
     });
 
+    it('counts an agent that still has to download, in megabytes, without touching the model drive', () => {
+        const p = plan([EMBED]);
+        const models = totals(p, initialSelection(p));
+        const withAgent = totals(p, initialSelection(p), 0.012);
+        expect(models.downloadGb).toBe(0.3);
+        expect(withAgent.downloadGb).toBe(0.312);
+        expect(withAgent.afterGb).toBe(models.afterGb);
+    });
+
     it('never invents a size or a free-space number', () => {
         const unknownSize = { ...GPT_OSS, size_gb: null, selected: true, planned: true };
         const p = plan([EMBED, unknownSize], { disk: { path: null, free_gb: null, source: null } });
@@ -136,6 +145,32 @@ describe('turning the selection into choices', () => {
         const p = plan([QWEN, skipped, EMBED]);
         const sel = { ...initialSelection(p), ticked: new Set([QWEN.id, GEMMA.id, EMBED.id]) };
         expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: false }]);
+    });
+
+    it('Skip for now skips a vision model already on disk, so setup does not test it (#10110)', () => {
+        const onDisk = { ...GEMMA, downloaded: true, size_gb: 0 };
+        const chat = { ...GPT_OSS, roles: ['chat' as const], planned: true, selected: true, downloaded: true, size_gb: 0 };
+        const p = plan([chat, onDisk, EMBED]);
+        const sel = pickVision(initialSelection(p), p.catalog!, VISION_NONE);
+        // Still ticked: it stays on disk, nothing deletes it.
+        expect(sel.ticked.has(GEMMA.id)).toBe(true);
+        expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: true }]);
+        // Picking it again takes it back off the skip list.
+        const back = { ...p, catalog: p.catalog!.map((e) => (e.id === GEMMA.id ? { ...e, skipped: true } : e)) };
+        expect(skipChanges(back, pickVision(sel, back.catalog!, GEMMA.id))).toEqual([{ id: GEMMA.id, skipped: false }]);
+    });
+
+    it("Skip for now also skips Gemma on disk once the user's own chat model drops it from the plan", () => {
+        const onDisk = { ...GEMMA, downloaded: true, planned: false, selected: false, size_gb: 0 };
+        const chat = { ...GPT_OSS, roles: ['chat' as const], planned: true, selected: true, downloaded: true, size_gb: 0 };
+        const p = plan([chat, onDisk, EMBED]);
+        const sel = pickVision(initialSelection(p), p.catalog!, VISION_NONE);
+        expect(skipChanges(p, sel)).toEqual([{ id: GEMMA.id, skipped: true }]);
+        // Skipped already, with Skip for now still chosen: nothing to change.
+        const skipped = { ...p, catalog: p.catalog!.map((e) => (e.id === GEMMA.id ? { ...e, skipped: true } : e)) };
+        expect(skipChanges(skipped, pickVision(initialSelection(skipped), skipped.catalog!, VISION_NONE))).toEqual([]);
+        // Picking it takes it back off.
+        expect(skipChanges(skipped, pickVision(initialSelection(skipped), skipped.catalog!, GEMMA.id))).toEqual([{ id: GEMMA.id, skipped: false }]);
     });
 
     it('takes a removed model off the skip list when it is ticked again, so it downloads', () => {
@@ -323,6 +358,19 @@ describe('what is saved as vision_model', () => {
         const p = P();
         const sel = pickVision(pickChat(initialSelection(p), p.catalog!, GPT_OSS.id), p.catalog!, VISION_NONE);
         expect(savedVision(p.catalog!, sel)).toBeNull();
+    });
+
+    it('saves an untested vision-labeled model when picked, while keeping GAIA default unchanged', () => {
+        const customVl = entry({ id: 'my-vision', name: 'My vision model', gaia_model: false, downloaded: true, size_gb: 0, support: 'untested', planned: true, vision_label: true });
+        const p = plan([customVl, GEMMA_CHAT, EMBED], { chat_model: { id: customVl.id, user_set: true, size_gb: 0, downloaded: true } });
+        const init = initialSelection(p);
+        expect(resolveVision(p.catalog!, init)).toBe(GEMMA.id);
+        expect(savedVision(p.catalog!, init)).toBeNull();
+
+        const picked = pickVision(init, p.catalog!, customVl.id);
+        expect(resolveVision(p.catalog!, picked)).toBe(customVl.id);
+        expect(savedVision(p.catalog!, picked)).toBe(customVl.id);
+        expect(pendingDownloads(p.catalog!, picked).map((e) => e.id)).not.toContain(GEMMA.id);
     });
 });
 

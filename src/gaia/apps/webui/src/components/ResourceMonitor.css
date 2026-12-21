@@ -119,7 +119,7 @@
 /* Room for each stat's longest reading. */
 .kind-memory .resource-text,
 .kind-power .resource-text { min-width: 4.4em; }
-.kind-network .resource-text { min-width: 9.2em; }
+.kind-network .resource-text { min-width: 11em; }
 .kind-temp .resource-text { min-width: 6.4em; }
 .kind-speed .resource-text,
 .kind-reading .resource-text { min-width: 6em; }

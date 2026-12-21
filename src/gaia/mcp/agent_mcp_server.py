@@ -16,11 +16,12 @@ from mcp.server import MCPServer
 
 from gaia.agents.base.mcp_agent import MCPAgent
 from gaia.logger import get_logger, route_console_logging_to_stderr
+from gaia.ports import AGENT_MCP_SERVER_PORT
 
 logger = get_logger(__name__)
 
 # Default MCP server configuration
-MCP_DEFAULT_PORT = 8080
+MCP_DEFAULT_PORT = AGENT_MCP_SERVER_PORT
 MCP_DEFAULT_HOST = "localhost"
 
 # Selectable MCP transports. ``streamable-http`` is the long-standing default

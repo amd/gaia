@@ -47,6 +47,7 @@ def _stub_devices(**overrides):
         "gpu_vram_gb": 16.0,
     }
     base.update(overrides)
+    base.setdefault("gpu_names", [base["gpu_name"]] if base["gpu_name"] else [])
 
     async def _probe():
         return base
@@ -238,6 +239,7 @@ def test_preflight_lemonade_down_leaves_npu_unknown(client, monkeypatch, default
             "npu_detected": None,
             "gpu_name": None,
             "gpu_vram_gb": None,
+            "gpu_names": [],
         }
 
     monkeypatch.setattr(onboarding_mod, "_probe_lemonade_devices", _probe)

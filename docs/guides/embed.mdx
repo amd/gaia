@@ -49,7 +49,7 @@ page's decisions and commands, so you can ask it to do the integration.
   - **Start-up:** one Windows PC, warm cache: `gaiacpp --mcp` from launch to
     answering `tools/list`, and the Python agent from launch to rejecting an
     unknown flag. Neither loads a model to start.
-  - **One task, end to end:** `gaiacpp -p` and the Python agent's `gaia -p` asked
+  - **One task, end to end:** `gaiacpp -p` and the Python agent's `gaiapy -p` asked
     to read a file and answer, against a scripted model server that replies at
     once, so the time and memory are the agent's own. The median of five runs
     each on a Ryzen AI Max+ 395 PC running Windows, with the Python agent from
@@ -148,10 +148,12 @@ gaiacpp -p "List the Python files here" --output-format json
 
 The answer goes to stdout and the exit code is 0 or 1. The JSON record also
 carries the steps taken, the tokens used and `peak_rss_mb`, the run's peak
-memory. Tools that change something (shell commands that change something, file
-writes) are refused unless you pass `--dangerously-skip-permissions`, and each
-refusal is reported on stderr. A command GAIA cannot check, such as `python` or
-`make`, also needs `--full-access`, which lifts the folder limit too. See
+memory. A `-p` run has full access by default: every tool runs without asking and
+nothing is held to the `--cwd` folder (it only sets where the run works). Pass
+`--allow-dir DIR` (or `--allow-dir .` for the working folder alone) to hold it to
+those folders again, with the shell guardrails back on. Pass `--accept-edits` to
+allow only file edits in the working folder; every other gated tool is then
+refused, reported on stderr, and ends the run with exit 1. See
 [Headless runs](/cpp/gaia-agent#headless-runs).
 
 ## MCP
@@ -273,7 +275,10 @@ full endpoint and event reference.
 The Python agent also has an OpenAI-compatible server, `gaia api start`, which
 refuses tools that need approval instead of running them. It needs a source
 install of GAIA; see [API Server](/sdk/infrastructure/api-server). For headless
-runs it has `gaia -p`; see the [CLI reference](/reference/cli).
+runs it has `gaiapy -p`, or `gaia -p --harness gaiapy`; plain `gaia -p` runs
+`gaiacpp`. If `--harness gaiapy` is refused because GAIA's background service
+is set to `gaiacpp`, choose the Python agent first with
+`gaia config set flagship_agent gaiapy`. See the [CLI reference](/reference/cli).
 
 ## The Python SDK
 

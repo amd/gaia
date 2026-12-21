@@ -4,9 +4,12 @@
 
 An artifact is a text document one chat's turns created or edited. Only those
 files are served or saved here: the list comes from what the chat recorded
-(:mod:`gaia.ui.session_outputs`), never from a path the caller names. A save
-names the version it started from and is refused when the file has moved on,
-so the user and the agent never overwrite each other unseen.
+(:mod:`gaia.ui.session_outputs`), never from a path the caller names. One the
+chat wrote outside its folders (Full access, or a write allowed for this chat
+alone) is still its own and is shown, unless a link in its path could send the
+pane somewhere other than where it was written. A save names the version it
+started from and is refused when the file has moved on, so the user and the
+agent never overwrite each other unseen.
 
 The user may save while a turn is running: the document is shared. Such a
 save is noted beside the chat's undo history, because the turn records the
@@ -38,8 +41,6 @@ logger = get_logger(__name__)
 
 MARKDOWN_SUFFIXES = frozenset({".md", ".markdown", ".mdx"})
 TEXT_SUFFIXES = frozenset({".txt"})
-#: The document types the pane shows and saves. Never a script or a config file.
-ARTIFACT_SUFFIXES = MARKDOWN_SUFFIXES | TEXT_SUFFIXES
 
 #: Past this a document is opened in its own app, not held in the page.
 MAX_BYTES = 1_000_000
@@ -98,12 +99,35 @@ def stamp_of(path: Path) -> Optional[Stamp]:
     return st.st_mtime_ns, st.st_size
 
 
-def list_artifacts(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
+def _written_keys(db: ChatDatabase, session_id: str) -> set:
+    """Every file the chat's turns changed, as :func:`_key` keys.
+
+    A snapshot taken before a change that hasn't happened, or never did, is
+    not a write: a script run snapshots files it may leave alone.
+    """
+    from ._chat_helpers import active_turn_written_files
+
+    keys = set()
+    for answer in db.get_turn_summaries(session_id):
+        for f in answer["summary"].get("files") or []:
+            keys.add(_key(f["path"]))
+    for turn in file_snapshots.list_turns(session_id):
+        for f in turn["files"]:
+            if f["change"] in ("created", "edited"):
+                keys.add(_key(f["path"]))
+    keys.update(_key(path) for path in active_turn_written_files(session_id))
+    return keys
+
+
+def _recorded_documents(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
     """The documents this chat wrote that are still on disk, newest first."""
+    written = _written_keys(db, session_id)
     items = []
     for out in session_outputs.list_outputs(db, session_id)["items"]:
         path = out.get("path")
         if out["kind"] != "file" or not path or out.get("change") == "deleted":
+            continue
+        if _key(path) not in written:
             continue
         kind = kind_of(path)
         # Undoing a later edit leaves the earlier version on disk: still a document.
@@ -122,40 +146,52 @@ def list_artifacts(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
     return items
 
 
-def _in_granted_folder(db: ChatDatabase, session_id: str, resolved: Path) -> bool:
-    """Whether *resolved* sits in a folder this chat was given, home or not."""
+def _granted_folders(db: ChatDatabase, session_id: str) -> List[str]:
+    """The folders this chat was given, home or not."""
     session = db.get_session(session_id)
     if session is None:
-        return False
+        return []
     scope = session_environment.describe(db, session)
-    return any(
-        session_environment.within(str(resolved), entry["path"])
-        for entry in scope["folders"]
+    return [entry["path"] for entry in scope["folders"]]
+
+
+#: Set in every Windows reparse tag that redirects to another name: symbolic
+#: links, junctions, WSL links. Cloud-file placeholders don't carry it.
+_NAME_SURROGATE_BIT = 0x20000000
+
+
+def _is_link(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        # A folder that can't be inspected might be a link: refuse, don't guess.
+        logger.debug("Treating %s as a link: %s", path, e)
+        return True
+    return stat.S_ISLNK(st.st_mode) or (
+        getattr(st, "st_reparse_tag", 0) & _NAME_SURROGATE_BIT
     )
 
 
-def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
-    """*path* as one of the chat's documents, checked before it is opened."""
-    if not path or "\x00" in path:
-        raise ArtifactError(400, "bad_path", "A document path is required.")
-    wanted = _key(path)
-    known = next(
-        (a for a in list_artifacts(db, session_id) if _key(a["path"]) == wanted), None
-    )
-    if known is None:
-        raise ArtifactError(
-            404,
-            "not_in_chat",
-            "This chat has not written that document, or it is no longer on disk, "
-            "so it can't be opened here.",
-        )
-    raw = Path(known["path"])
+def _linked(raw: Path) -> bool:
+    """Whether any folder on *raw*'s path is a link or junction."""
+    parent = Path(os.path.abspath(raw)).parent
+    return any(_is_link(str(folder)) for folder in (parent, *parent.parents))
+
+
+def _checked(raw: Path, folders: List[str]) -> Path:
+    """*raw* resolved, once it is safe to show; raises :class:`ArtifactError`.
+
+    Inside the document roots or a folder the chat was given, the resolved
+    file counts. Elsewhere only the very path the chat wrote does, so a folder
+    swapped for a link since the write can't point the pane at another file.
+    """
     if raw.is_symlink():
         raise ArtifactError(400, "symlink", "Symbolic links are not opened here.")
     resolved = raw.resolve(strict=False)
-    if not any(
-        resolved.is_relative_to(root) for root in document_roots()
-    ) and not _in_granted_folder(db, session_id, resolved):
+    shown = any(resolved.is_relative_to(root) for root in document_roots()) or any(
+        session_environment.within(str(resolved), folder) for folder in folders
+    )
+    if not shown and _linked(raw):
         raise ArtifactError(
             403, "outside", "That document is outside the folders GAIA shows."
         )
@@ -167,6 +203,43 @@ def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
             "This file holds credentials or system settings, so GAIA won't open it.",
         )
     return resolved
+
+
+def list_artifacts(db: ChatDatabase, session_id: str) -> List[Dict[str, Any]]:
+    """The chat's documents the pane can show, newest first.
+
+    A document the pane would refuse is left out, so it is never opened by
+    itself only to say it can't be shown.
+    """
+    folders = _granted_folders(db, session_id)
+    items = []
+    for item in _recorded_documents(db, session_id):
+        try:
+            _checked(Path(item["path"]), folders)
+        except ArtifactError as e:
+            logger.debug("Not offering %s in the document pane: %s", item["path"], e)
+            continue
+        items.append(item)
+    return items
+
+
+def _locate(db: ChatDatabase, session_id: str, path: str) -> Path:
+    """*path* as one of the chat's documents, checked before it is opened."""
+    if not path or "\x00" in path:
+        raise ArtifactError(400, "bad_path", "A document path is required.")
+    wanted = _key(path)
+    known = next(
+        (a for a in _recorded_documents(db, session_id) if _key(a["path"]) == wanted),
+        None,
+    )
+    if known is None:
+        raise ArtifactError(
+            404,
+            "not_in_chat",
+            "This chat has not written that document, or it is no longer on disk, "
+            "so it can't be opened here.",
+        )
+    return _checked(Path(known["path"]), _granted_folders(db, session_id))
 
 
 def _gone(resolved: Path) -> ArtifactError:

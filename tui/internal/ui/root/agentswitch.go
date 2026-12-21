@@ -65,7 +65,7 @@ func (m FlagshipModel) switchAgent(id string) (tea.Model, tea.Cmd) {
 		if m.chat != nil {
 			m.chat.AppendStatus(fmt.Sprintf(
 				"%q is not an installed agent GAIA knows about. Run `%s`, then try /agents again.",
-				id, catalog.InstallCommand(id)))
+				id, catalog.InstallCommand))
 		}
 		return m, nil
 	}

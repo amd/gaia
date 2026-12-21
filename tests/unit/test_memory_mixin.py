@@ -822,6 +822,13 @@ class TestSystemPrompt:
         # System context is auto-populated at init; personal memories are absent.
         assert "No personal memories stored yet" in prompt
 
+    def test_system_prompt_says_to_remember_environment_blockers(self, mixin_host):
+        """An environment blocker found mid-task is saved as an error memory."""
+        prompt = mixin_host.get_memory_system_prompt()
+        assert "- Environment blocker found (missing tool or CLI, unreachable" in prompt
+        assert "service) → remember(category='error') so later sessions know." in prompt
+        assert "- Info changed → recall() old item, then update_memory()" in prompt
+
 
 # ===========================================================================
 # 4. Tool Registration
@@ -1425,11 +1432,26 @@ class TestRecallTool:
         assert "Ordinary browse marker" in contents
         assert "Flagged private marker" not in contents
 
-    def test_a_filtered_recall_still_reaches_sensitive_entries(self, mixin_with_tools):
-        """Asked for by name, they come back — unchanged from before."""
+    def test_a_filtered_recall_holds_back_sensitive_entries(self, mixin_with_tools):
+        """A filter alone no longer brings them back: the user has to ask."""
         mixin_with_tools.memory_store.store(
             category="preference", content="Flagged private marker", sensitive=True
         )
+
+        func = mixin_with_tools._registered_tools["recall"]["function"]
+        out = func(category="preference", limit=100)
+        contents = [r["content"] for r in out["results"]]
+
+        assert "Flagged private marker" not in contents
+        assert out["sensitive_withheld"] == 1
+
+    def test_a_filtered_recall_reaches_sensitive_entries_the_user_asked_for(
+        self, mixin_with_tools
+    ):
+        mixin_with_tools.memory_store.store(
+            category="preference", content="Flagged private marker", sensitive=True
+        )
+        mixin_with_tools._memory_turn_query = "What private preferences do I have?"
 
         func = mixin_with_tools._registered_tools["recall"]["function"]
         contents = [
@@ -1752,6 +1774,25 @@ class TestToolExecutionLogging:
         assert "missing path" in rows[0]["result_summary"]
         assert "PARAMETERS_SHOULD_NOT_BE_LOGGED" not in rows[0]["result_summary"]
         assert "tool_docs" not in rows[0]["result_summary"]
+
+    def test_a_token_cut_by_the_summary_limit_is_still_masked(
+        self, mixin_host, monkeypatch
+    ):
+        """The 500-character summary cut must not leave a token's head behind."""
+        token = "ghp_FAKE" + "0" * 32
+
+        def leaky(self_arg, name, args):
+            # str() of the dict starts the token at character 480, so the cut
+            # keeps 20 characters of it: too few for the token shape to match.
+            return {"status": "ok", "output": "x" * 451 + " " + token}
+
+        monkeypatch.setattr(FakeAgent, "_execute_tool", leaky)
+
+        mixin_host._execute_tool("run_shell_command", {"command": "env"})
+
+        (row,) = mixin_host.memory_store.get_tool_history("run_shell_command")
+        assert "ghp_FAKE" not in row["result_summary"]
+        assert "[redacted]" in row["result_summary"]
 
     def test_execute_tool_logs_failure(self, mixin_host):
         """_execute_tool logs failed tool calls with error details."""
@@ -2091,6 +2132,55 @@ class TestProcessQueryCacheInvalidation:
             mixin_host.process_query("memory-on query")
             mock_post.assert_called_once()
         assert mixin_host._memory_post_init_pending is False
+
+    @pytest.mark.parametrize("provider", ["claude", "fireworks", "amd", "acme"])
+    def test_post_init_waits_out_a_cloud_model(self, mixin_host, provider):
+        """Upkeep reads older chats into the model, so a cloud-model turn
+        never runs it; it stays pending for the first local-model turn."""
+        from gaia.llm.inference_location import InferenceLocation
+
+        location = {"now": InferenceLocation(provider, "m", remote=True)}
+        mixin_host._inference_location = lambda: location["now"]
+        with patch.object(mixin_host, "_run_memory_post_init") as mock_post:
+            mixin_host.process_query("cloud query")
+            mixin_host.process_query("another cloud query")
+            mock_post.assert_not_called()
+        assert mixin_host._memory_post_init_pending is True
+
+        location["now"] = InferenceLocation("lemonade", "m", remote=False)
+        with patch.object(mixin_host, "_run_memory_post_init") as mock_post:
+            mixin_host.process_query("local query")
+            mock_post.assert_called_once()
+        assert mixin_host._memory_post_init_pending is False
+
+    def test_cloud_hold_never_reaches_the_model(self, mixin_host):
+        """End to end: no consolidation or reconciliation call on a cloud turn."""
+        from gaia.llm.inference_location import InferenceLocation
+
+        mixin_host._inference_location = lambda: InferenceLocation(
+            "claude", "claude-opus-5", remote=True
+        )
+        with (
+            patch.object(mixin_host, "reconcile_memory") as recon,
+            patch.object(mixin_host, "consolidate_old_sessions") as consol,
+            patch.object(mixin_host, "start_skill_synthesis") as synth,
+        ):
+            mixin_host.process_query("cloud query")
+        recon.assert_not_called()
+        consol.assert_not_called()
+        synth.assert_not_called()
+
+    def test_a_failing_location_lookup_is_raised_not_hidden(self, mixin_host):
+        """No silent default to 'local' when the location cannot be read."""
+
+        def _broken():
+            raise RuntimeError("no client")
+
+        mixin_host._inference_location = _broken
+        with patch.object(mixin_host, "_run_memory_post_init") as mock_post:
+            with pytest.raises(RuntimeError, match="no client"):
+                mixin_host.process_query("query")
+            mock_post.assert_not_called()
 
     def test_post_init_not_called_on_second_query(self, mixin_host):
         """_run_memory_post_init() is NOT called again on subsequent queries."""
@@ -5916,19 +6006,30 @@ class TestBackgroundExtraction:
         assert not any("PYTHONHASHSEED" in p for p in prompts)
 
     def test_turn_returns_before_extraction_finishes(self, bg_host):
-        """The answer is done the moment the turn ends; extraction follows."""
+        """The answer is done the moment the turn ends; extraction follows.
+
+        Asserted directly, not by timing: extraction stays blocked on its stub
+        while the turn's own work returns, so a regression that awaits
+        extraction fails here instead of sneaking inside a time bound.
+        """
         release = threading.Event()
         bg_host.chat = self._blocking_chat(release)
         user, assistant = self._turn()
 
-        start = time.monotonic()
-        bg_host._after_process_query(user, assistant)
-        elapsed = time.monotonic() - start
+        returned = threading.Event()
 
-        assert elapsed < 1.0, f"turn blocked on extraction for {elapsed:.2f}s"
-        assert self._stored_contents(bg_host) == []
+        def after_query() -> None:
+            bg_host._after_process_query(user, assistant)
+            returned.set()
 
-        release.set()
+        worker = threading.Thread(target=after_query, daemon=True)
+        worker.start()
+        try:
+            assert returned.wait(timeout=10), "turn waited for the blocked extraction"
+            assert self._stored_contents(bg_host) == []
+        finally:
+            release.set()
+
         assert bg_host.wait_for_memory_extraction(timeout=10) is True
         assert any("Fridays" in c for c in self._stored_contents(bg_host))
 

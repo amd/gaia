@@ -1,8 +1,8 @@
 # Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 # SPDX-License-Identifier: MIT
 
-"""util/check_workflow_ancestor_skip.py: a job gated on needs.* without a status
-function is silently skipped when any ancestor skips (#3929, #3922).
+"""util/check_workflow_ancestor_skip.py: a job with `needs:` and a custom `if:`
+but no status function is silently skipped when any ancestor skips (#3929, #3948).
 
 Most tests write workflows to a tmp dir; the last ones run the check against the
 REAL .github/workflows/ and through util/lint.py, where it now blocks.
@@ -26,7 +26,12 @@ def workflow_dir(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _job_if(workflow_dir: Path, condition: str, name: str = "w.yml") -> int:
+def _job_if(
+    workflow_dir: Path,
+    condition: str,
+    name: str = "w.yml",
+    needs_line: str = "    needs: a\n",
+) -> int:
     body = (
         "on: push\n"
         "jobs:\n"
@@ -34,7 +39,7 @@ def _job_if(workflow_dir: Path, condition: str, name: str = "w.yml") -> int:
         "    runs-on: ubuntu-latest\n"
         "    steps: [{run: 'true'}]\n"
         "  b:\n"
-        "    needs: a\n"
+        f"{needs_line}"
         f"    if: {condition}\n"
         "    runs-on: ubuntu-latest\n"
         "    steps: [{run: 'true'}]\n"
@@ -56,11 +61,36 @@ def _job_if(workflow_dir: Path, condition: str, name: str = "w.yml") -> int:
         # Lookalike identifiers are not status functions.
         "needs.a.outputs.always_run == 'true'",
         "needs.a.outputs.success == 'true'",
+        # No needs. reference at all: the job has `needs:`, so GitHub still
+        # implicitly ANDs success() and a skipped ancestor silently skips it.
+        "github.event_name == 'workflow_dispatch' && inputs.deploy",
+        "startsWith(github.ref, 'refs/tags/v')",
+        "github.event_name != 'pull_request' || github.event.pull_request.draft == false",
+        "github.repository == 'amd/gaia'",
+        # `needs.` only inside a string literal is not a reference, and the
+        # condition still carries no status function.
+        "github.ref_name == 'needs.a'",
+        # A status-function name inside a string literal is not a call.
+        "contains(github.ref, 'always()')",
     ],
 )
 def test_flags_needs_without_a_status_call(workflow_dir, condition, capsys):
     assert _job_if(workflow_dir, f'"{condition}"') == 1
     assert "job `b`" in capsys.readouterr().err
+
+
+def test_error_message_covers_every_need_and_the_whole_chain(workflow_dir, capsys):
+    assert _job_if(workflow_dir, "\"github.event_name == 'push'\"") == 1
+    err = capsys.readouterr().err
+    # One result check per needed job, not just one parent.
+    assert "check per job in `needs:`" in err
+    # A parent that itself bypasses implicit success() breaks the chain
+    # implication, so required ancestors need their own guards.
+    assert "also guard every ancestor whose success is required here" in err
+    assert "acknowledge the loosening explicitly" in err
+    # Both fix shapes stay in the message.
+    assert "`!cancelled() &&`" in err
+    assert "`always() &&`" in err
 
 
 @pytest.mark.parametrize(
@@ -71,14 +101,41 @@ def test_flags_needs_without_a_status_call(workflow_dir, condition, capsys):
         "success() && needs.a.outputs.go == 'true'",
         "failure() || needs.a.result == 'failure'",
         "${{ !cancelled() && needs.a.result == 'success' }}",
-        # No cross-job reference: an ancestor's skip cannot affect it.
-        "github.repository == 'amd/gaia'",
-        # `needs.` only inside a string literal is not a reference.
-        "github.ref_name == 'needs.a'",
+        # Explicit status function, even with no needs. reference.
+        "!cancelled() && github.event_name == 'workflow_dispatch'",
+        "success() && startsWith(github.ref, 'refs/tags/v')",
+        "always() && github.repository == 'amd/gaia'",
     ],
 )
 def test_accepts(workflow_dir, condition):
     assert _job_if(workflow_dir, f'"{condition}"') == 0
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        "github.repository == 'amd/gaia'",
+        "startsWith(github.ref, 'refs/tags/v')",
+        "github.event_name != 'pull_request' || github.event.pull_request.draft == false",
+    ],
+)
+def test_accepts_custom_if_on_a_job_without_needs(workflow_dir, condition):
+    # No `needs:` means no ancestor can skip, so the implicit success() AND
+    # cannot silently drop this job.
+    assert _job_if(workflow_dir, f'"{condition}"', needs_line="") == 0
+
+
+def test_needs_given_as_a_list_is_examined(workflow_dir):
+    flagged = "\"github.event_name == 'push'\""
+    assert _job_if(workflow_dir, flagged, needs_line="    needs: [a]\n") == 1
+    assert (
+        _job_if(
+            workflow_dir,
+            "\"always() && github.ref_name == 'main'\"",
+            needs_line="    needs: [a]\n",
+        )
+        == 0
+    )
 
 
 def test_non_string_and_missing_if_are_ignored(workflow_dir):
@@ -107,6 +164,13 @@ def test_real_workflows_are_clean():
 
 def test_lint_blocks_on_a_finding(workflow_dir):
     _job_if(workflow_dir, "needs.a.result == 'success'")
+    result = lint.check_workflow_ancestor_skip()
+    assert result.passed is False
+    assert result.is_warning is False
+
+
+def test_lint_blocks_on_a_needs_job_with_no_needs_reference(workflow_dir):
+    _job_if(workflow_dir, "github.event_name == 'workflow_dispatch' && inputs.deploy")
     result = lint.check_workflow_ancestor_skip()
     assert result.passed is False
     assert result.is_warning is False

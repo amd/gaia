@@ -146,7 +146,7 @@ class _InterProcessLock:
     def _ensure_open(self) -> int:
         # A forked child shares the parent's open file, and with it the lock.
         if self._fd is None or self._pid != os.getpid():
-            self._fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o644)
+            self._fd = os.open(self._path, os.O_RDWR | os.O_CREAT, 0o600)
             self._pid = os.getpid()
         return self._fd
 
@@ -253,7 +253,13 @@ class SharedRotatingFileHandler(logging.FileHandler):
 
     def _open(self):
         # Binary append: the bytes written are the bytes weighed against the cap.
-        return open(self.baseFilename, "ab")
+        # Owner-only from creation: the log carries chat text and file paths.
+        fd = os.open(
+            self.baseFilename,
+            os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0),
+            0o600,
+        )
+        return os.fdopen(fd, "ab")
 
     def _encode(self, msg: str) -> bytes:
         if _LINESEP != "\n":

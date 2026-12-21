@@ -1,16 +1,17 @@
 // Copyright(C) 2025-2026 Advanced Micro Devices, Inc. All rights reserved.
 // SPDX-License-Identifier: MIT
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import {
     BarChart3, Bell, Brain, Check, Clock, EyeOff, FileText, MoreHorizontal, PanelLeft,
-    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, Trash2, X,
+    Pencil, Pin, PinOff, Plug, Search, Settings, Smartphone, Sparkles, SquarePen, TabletSmartphone, Trash2, Undo2, X,
 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useChatStore } from '../stores/chatStore';
 import { ModelStatusPill } from './ModelStatusPill';
 import { DownloadChip } from './setup/DownloadChip';
 import { useNotificationStore, selectUnreadCount, selectPromptingSessionIds } from '../stores/notificationStore';
+import { useDeviceStore } from '../stores/deviceStore';
 import * as api from '../services/api';
 import { log } from '../utils/logger';
 import {
@@ -19,19 +20,21 @@ import {
 import { placeInLine } from '../utils/chatAlerts';
 import { formatShortcut } from '../utils/platform';
 import { cleanupAbandonedDraft } from '../utils/sessionCleanup';
-import { MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
+import { CHAT_DELETE_UNDO_MS } from '../utils/undo';
+import { APP_NAME, MAX_SESSION_TITLE_CHARS, MOBILE_MAX_PX } from '../utils/constants';
+import { requestErrorParam, requestErrorText } from '../utils/requestErrors';
 import { shownTitle as shownChatTitle } from '../utils/sessionTitle';
 import { CLAIMS_ESCAPE } from '../hooks/useEscapeToClose';
 import { useMediaQuery } from '../hooks/useMediaQuery';
 import { useToday } from '../hooks/useToday';
 import { Popover } from './Popover';
+import { newChatShortcut } from './ShortcutsDialog';
 import { SessionContextMenu, SessionRowMenuItems } from './SessionRowMenu';
 import gaiaRobot from '../assets/gaia-robot.png';
 import { useSidebarWidth } from './SidebarResizer';
 import type { Session } from '../types';
 import type { MessageKey } from '../i18n/registry';
-import { useT } from '../i18n/useT';
-import { requestErrorText } from '../utils/requestErrors';
+import { getT, useT } from '../i18n/useT';
 import type { SessionSearchResult } from '../types/api.gen';
 import { foldText, splitMatch, type MatchParts } from '../utils/chatSearch';
 import './Sidebar.css';
@@ -80,13 +83,16 @@ function readShowAutomated(): boolean {
 
 const resultRowId = (id: string) => `sb-result-${id}`;
 
-function SessionRow({ session, active, phone, moved, focusPin, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
+/** Memoised: a long list otherwise redraws every row when one chat opens or a dialog does. */
+const SessionRow = memo(function SessionRow({ session, active, phone, moved, focusPin, focusRow, contextOpen, startRename, status, queuePlace, unsent, failed, onSelect, onDelete, onPin, onRename, onCopyId, onCopyTitle, onContextMenu, rowId, kbdActive, titleMatch, snippet }: {
     session: Session;
     active: boolean;
     /** Just pinned or unpinned from the phone menu: the row jumped groups, so scroll to it and mark it. */
     moved: boolean;
     /** Pinned by keyboard and remounted in its new group: focus its pin button once. */
     focusPin: boolean;
+    /** Restored by Undo after a pending delete: focus the row itself once. */
+    focusRow: boolean;
     /** Desktop right-click menu is currently open for this row. */
     contextOpen: boolean;
     /** One-shot trigger from the desktop context menu to start renaming this row. */
@@ -114,10 +120,9 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
     onContextMenu: (id: string, x: number, y: number, returnFocusTo: HTMLElement | null) => void;
 }) {
     const t = useT();
-    const [confirm, setConfirm] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false);
     const moreRef = useRef<HTMLButtonElement>(null);
-    const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(false); }, []);
+    const closeMenu = useCallback(() => { setMenuOpen(false); }, []);
     const [draft, setDraft] = useState<string | null>(null);
     const editing = draft !== null;
     const settled = useRef(false);
@@ -138,13 +143,6 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
     useEffect(() => {
         if (startRename) startEdit();
     }, [startRename, startEdit]);
-    // Held while the pointer rests on it: the wider label reverting under a reader puts Pin under the click.
-    const [overDelete, setOverDelete] = useState(false);
-    useEffect(() => {
-        if (!confirm || overDelete) return;
-        const timer = setTimeout(() => setConfirm(false), 3000);
-        return () => clearTimeout(timer);
-    }, [confirm, overDelete]);
     useEffect(() => {
         if (!editing && refocus.current) {
             refocus.current = false;
@@ -154,6 +152,9 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
     useEffect(() => {
         if (focusPin) pinRef.current?.focus();
     }, [focusPin]);
+    useEffect(() => {
+        if (focusRow) mainRef.current?.focus();
+    }, [focusRow]);
     const rowRef = useRef<HTMLLIElement>(null);
     useEffect(() => {
         if (moved) rowRef.current?.scrollIntoView?.({ block: 'nearest' });
@@ -276,15 +277,12 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
                     <Popover open={menuOpen} onClose={closeMenu} anchor={moreRef} label={t('row.actions')} placement="below" align="end">
                         <SessionRowMenuItems
                             session={session}
-                            unsent={unsent}
-                            confirm={confirm}
                             variant="popover"
                             onRename={() => { closeMenu(); startEdit(); }}
                             onPin={() => { closeMenu(); onPin(session.id, !session.pinned, true); }}
                             onCopyId={() => { closeMenu(); onCopyId(session.id); }}
                             onCopyTitle={() => { closeMenu(); onCopyTitle(shownTitle); }}
                             onDelete={() => { closeMenu(); onDelete(session.id); }}
-                            onConfirmDelete={() => setConfirm(true)}
                         />
                     </Popover>
                 </>
@@ -314,30 +312,22 @@ function SessionRow({ session, active, phone, moved, focusPin, contextOpen, star
                     </button>
                     <button
                         type="button"
-                        className={`sb-row-delete${confirm ? ' is-confirm' : ''}`}
-                        onClick={() => (confirm ? onDelete(session.id) : setConfirm(true))}
-                        onPointerEnter={() => setOverDelete(true)}
-                        onPointerLeave={() => setOverDelete(false)}
-                        aria-label={confirm
-                            ? (unsent > 0
-                                ? t.plural('row.confirmDeleteUnsentAria', unsent, { title: shownTitle })
-                                : t('row.confirmDeleteAria', { title: shownTitle }))
-                            : t('row.deleteAria', { title: shownTitle })}
-                        title={confirm
-                            ? `${unsent > 0 ? t.plural('row.clickAgainUnsent', unsent) : t('row.clickAgain')}\n${t('row.deleteMemoryNote')}`
-                            : t('row.delete')}
+                        className="sb-row-delete"
+                        onClick={() => onDelete(session.id)}
+                        aria-label={t('row.deleteAria', { title: shownTitle })}
+                        title={`${t('row.delete')}\n${t('row.deleteMemoryNote')}`}
                     >
-                        {confirm
-                            ? <span className="sb-row-delete-label">{unsent > 0 ? t.plural('row.deleteUnsent', unsent) : t('row.deleteConfirm')}</span>
-                            : <Trash2 size={13} />}
+                        <Trash2 size={13} />
                     </button>
                 </span>
             )}
         </li>
     );
-}
+});
 
 export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProps) {
+    // Shown whenever paired devices can reach this PC, so the open port is never a secret.
+    const devicesListening = useDeviceStore((s) => s.available === true && s.status?.listening === true);
     const t = useT();
     const sessions = useChatStore((s) => s.sessions);
     const currentSessionId = useChatStore((s) => s.currentSessionId);
@@ -374,6 +364,10 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const [searchError, setSearchError] = useState<string | null>(null);
     const [activeIdx, setActiveIdx] = useState(-1);
     const [deleteError, setDeleteError] = useState<string | null>(null);
+    // A deleted chat stays on the server until its Undo runs out, as in the document library.
+    const [pendingRemoval, setPendingRemoval] = useState<{ id: string } | null>(null);
+    const pendingRemovalRef = useRef<{ id: string } | null>(null);
+    const removalTimer = useRef<number | null>(null);
     const [rowError, setRowError] = useState<string | null>(null);
     const [copyNotice, setCopyNotice] = useState<string | null>(null);
     const copyNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -435,7 +429,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 .catch((err) => {
                     if (ctrl.signal.aborted) return;
                     log.chat.error('Chat search failed', err);
-                    setSearchError(`Could not search inside chats: ${err instanceof Error ? err.message : err}`);
+                    setSearchError(getT()('sidebar.searchFailed', { error: requestErrorParam(err) }));
                     setHits({ query: q, results: [], truncated: false });
                 });
         }, SEARCH_DEBOUNCE_MS);
@@ -450,15 +444,20 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         [hits, q],
     );
 
-    const hiddenCount = hiddenAutomatedCount(sessions);
+    // The chat waiting on Undo is already gone from the list, so from the count too.
+    const shownSessions = useMemo(
+        () => (pendingRemoval ? sessions.filter((s) => s.id !== pendingRemoval.id) : sessions),
+        [sessions, pendingRemoval],
+    );
+    const hiddenCount = hiddenAutomatedCount(shownSessions);
     const today = useToday();
     const groups = useMemo(() => {
         const needle = foldText(q);
         const list = q
-            ? sessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
-            : sessions;
+            ? shownSessions.filter((s) => foldText(s.title).includes(needle) || contentHits.has(s.id))
+            : shownSessions;
         return groupSessionsForList(list, live, { showAutomated, now: today });
-    }, [sessions, q, contentHits, live, showAutomated, today]);
+    }, [shownSessions, q, contentHits, live, showAutomated, today]);
     const results = useMemo(() => (q ? groups.flatMap((g) => g.sessions) : []), [q, groups]);
     const picked = activeIdx >= 0 && results.length > 0 ? results[Math.min(activeIdx, results.length - 1)] : undefined;
 
@@ -482,7 +481,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         // No rollback: flipping unread back would re-fire this effect in a tight loop.
         api.markSessionRead(id).catch((err) => {
             log.chat.error(`Could not mark chat ${id} read`, err);
-            setRowError(`Could not mark the chat read: ${err instanceof Error ? err.message : err}`);
+            setRowError(getT()('sidebar.markReadFailed', { error: requestErrorParam(err) }));
         });
     }, [updateSessionInList]);
 
@@ -506,6 +505,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     useEffect(() => {
         if (pinFocusId) setPinFocusId(null);
     }, [pinFocusId]);
+    // Undo brings the row back; a keyboard user's focus goes back onto it.
+    const [restoreFocusId, setRestoreFocusId] = useState<string | null>(null);
+    useEffect(() => {
+        if (restoreFocusId) setRestoreFocusId(null);
+    }, [restoreFocusId]);
     useEffect(() => {
         if (!movedId) return;
         const timer = setTimeout(() => setMovedId(null), 1200);
@@ -520,7 +524,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         } catch (err) {
             log.chat.error(`Could not ${pinned ? 'pin' : 'unpin'} chat ${id}`, err);
             updateSessionInList(id, { pinned: !pinned });
-            setRowError(err instanceof Error ? err.message : `Could not ${pinned ? 'pin' : 'unpin'} the chat.`);
+            setRowError(err instanceof Error ? err.message : getT()(pinned ? 'sidebar.pinFailed' : 'sidebar.unpinFailed'));
         }
     }, [updateSessionInList]);
 
@@ -537,7 +541,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         } catch (err) {
             log.chat.error(`Could not rename chat ${id}`, err);
             if (previous !== undefined) updateSessionInList(id, { title: previous });
-            setRowError(err instanceof Error ? err.message : 'Could not rename the chat.');
+            setRowError(err instanceof Error ? err.message : getT()('sidebar.renameFailed'));
         }
     }, [updateSessionInList]);
 
@@ -545,18 +549,26 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
         if (window.innerWidth <= MOBILE_MAX_PX) setSidebarOpen(false);
     }, [setSidebarOpen]);
 
+    // Reads the open chat when called, so every row keeps the same handler across switches.
     const select = useCallback((id: string) => {
-        if (id === currentSessionId) {
+        const openId = useChatStore.getState().currentSessionId;
+        if (id === openId) {
             // Still leaves Memory / Scheduled tasks for the open chat.
             setCurrentSession(id);
             closeOnMobile();
             return;
         }
-        void cleanupAbandonedDraft(currentSessionId);
+        void cleanupAbandonedDraft(openId);
         setCurrentSession(id);
         setMessages([]);
         closeOnMobile();
-    }, [currentSessionId, setCurrentSession, setMessages, closeOnMobile]);
+    }, [setCurrentSession, setMessages, closeOnMobile]);
+    const pinRow = useCallback((id: string, pinned: boolean, follow?: boolean, byKeyboard?: boolean) => {
+        if (follow) setMovedId(id);
+        if (byKeyboard) setPinFocusId(id);
+        void pin(id, pinned);
+    }, [pin]);
+    const renameRow = useCallback((id: string, title: string) => void rename(id, title), [rename]);
 
     const onSearchKey = (e: KeyboardEvent<HTMLInputElement>) => {
         if (e.key === 'Escape') {
@@ -603,22 +615,72 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
     const openContextMenu = useCallback((sessionId: string, x: number, y: number, returnFocusTo: HTMLElement | null) => {
         setContextMenu({ sessionId, x, y, returnFocusTo });
     }, []);
+    const copyId = useCallback((id: string) => void copyToClipboard(id, 'row.sessionIdCopied'), [copyToClipboard]);
+    const copyTitle = useCallback((title: string) => void copyToClipboard(title, 'row.titleCopied'), [copyToClipboard]);
 
     const closeContextMenu = useCallback(() => setContextMenu(null), []);
 
-    const remove = useCallback(async (id: string) => {
-        setDeleteError(null);
+    const commitPendingDelete = useCallback(async ({ id }: { id: string }, keepalive = false) => {
+        // The guard against a poll resurrecting the chat covers only this in-flight
+        // request; the Undo window itself must keep the chat in the store (shownSessions hides it).
         addPendingDelete(id);
         try {
-            await api.deleteSession(id);
+            if (keepalive) await api.deleteSession(id, { keepalive: true });
+            else await api.deleteSession(id);
             removeSession(id);
         } catch (err) {
             log.chat.error(`Delete failed for session ${id}`, err);
-            setDeleteError(err instanceof Error ? err.message : 'Could not delete the chat.');
+            setDeleteError(err instanceof Error ? err.message : getT()('sidebar.deleteFailed'));
         } finally {
             removePendingDelete(id);
+            setPendingRemoval((p) => (p?.id === id ? null : p));
         }
     }, [addPendingDelete, removePendingDelete, removeSession]);
+
+    /** Deletes the chat waiting on Undo now, if there is one. */
+    const flushPendingDelete = useCallback((keepalive = false) => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        if (pending) void commitPendingDelete(pending, keepalive);
+    }, [commitPendingDelete]);
+
+    // A running turn keeps running through the window; the backend delete cancels it at commit.
+    const startDelete = useCallback((id: string) => {
+        setDeleteError(null);
+        flushPendingDelete();
+        const pending = { id };
+        pendingRemovalRef.current = pending;
+        setPendingRemoval(pending);
+        removalTimer.current = window.setTimeout(() => flushPendingDelete(), CHAT_DELETE_UNDO_MS);
+    }, [flushPendingDelete]);
+
+    const undoPendingDelete = useCallback(() => {
+        if (removalTimer.current !== null) clearTimeout(removalTimer.current);
+        removalTimer.current = null;
+        const pending = pendingRemovalRef.current;
+        pendingRemovalRef.current = null;
+        setPendingRemoval(null);
+        if (pending) {
+            setRestoreFocusId(pending.id);
+        }
+    }, []);
+
+    // Closing or reloading doesn't cancel a deletion; only Undo does. The delete goes out with
+    // keepalive on unload so it lands after the page is gone.
+    const flushOnClose = useRef(flushPendingDelete);
+    flushOnClose.current = flushPendingDelete;
+    useEffect(() => {
+        const flush = () => flushOnClose.current(true);
+        window.addEventListener('pagehide', flush);
+        window.addEventListener('beforeunload', flush);
+        return () => {
+            window.removeEventListener('pagehide', flush);
+            window.removeEventListener('beforeunload', flush);
+            flush();
+        };
+    }, []);
 
     const isCollapsed = collapsed && !phone;
     const contextSession = contextMenu && !phone && !isCollapsed
@@ -649,7 +711,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                 {/* The icon stays when collapsed: with no title bar it is the app's mark. */}
                 <div className="sb-brand">
                     <img src={gaiaRobot} alt="" width={22} height={22} />
-                    {!isCollapsed && <span>GAIA</span>}
+                    {!isCollapsed && <span>{APP_NAME}</span>}
                 </div>
                 <button
                     type="button"
@@ -692,9 +754,9 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             : t.plural('sidebar.matchCount', results.length)
                         : ''}
                 </p>
-                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut('Mod+Shift+O'))}>
+                <button type="button" className="sb-nav-item" onClick={() => { onNewChat(); closeOnMobile(); }} title={t.hint(t('sidebar.newChat'), formatShortcut(newChatShortcut()))}>
                     <SquarePen size={16} aria-hidden="true" />
-                    {!isCollapsed && <span>{t('sidebar.newChat')}</span>}
+                    {!isCollapsed && <span className="sb-nav-label">{t('sidebar.newChat')}</span>}
                 </button>
                 {nav.map(({ key, label, icon: Icon, on, onClick }) => (
                     <button
@@ -730,6 +792,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         phone={phone}
                                         moved={s.id === movedId}
                                         focusPin={s.id === pinFocusId}
+                                        focusRow={s.id === restoreFocusId}
                                         contextOpen={contextSession?.id === s.id}
                                         startRename={renameTargetId === s.id}
                                         status={sessionRowStatus(s, live)}
@@ -737,15 +800,11 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                                         unsent={messageQueues[s.id]?.length ?? 0}
                                         failed={messageQueues[s.id]?.filter((m) => m.state === 'failed').length ?? 0}
                                         onSelect={select}
-                                        onDelete={remove}
-                                        onPin={(id, pinned, follow, byKeyboard) => {
-                                            if (follow) setMovedId(id);
-                                            if (byKeyboard) setPinFocusId(id);
-                                            void pin(id, pinned);
-                                        }}
-                                        onRename={(id, title) => void rename(id, title)}
-                                        onCopyId={(id) => void copyToClipboard(id, 'row.sessionIdCopied')}
-                                        onCopyTitle={(title) => void copyToClipboard(title, 'row.titleCopied')}
+                                        onDelete={startDelete}
+                                        onPin={pinRow}
+                                        onRename={renameRow}
+                                        onCopyId={copyId}
+                                        onCopyTitle={copyTitle}
                                         onContextMenu={openContextMenu}
                                         rowId={q ? resultRowId(s.id) : undefined}
                                         kbdActive={picked?.id === s.id}
@@ -783,6 +842,16 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     <span>{copyNotice}</span>
                 </div>
             )}
+            {!isCollapsed && pendingRemoval && (
+                <div key={pendingRemoval.id} className="sb-copy-toast sb-delete-toast" role="status">
+                    <Trash2 size={13} aria-hidden="true" />
+                    <span>{t('sidebar.chatDeleted')}</span>
+                    {/* The Delete button just left with its row; keep keyboard focus in the sidebar. */}
+                    <button type="button" className="sb-delete-undo" onClick={undoPendingDelete} autoFocus>
+                        <Undo2 size={12} aria-hidden="true" /> {t('docs.undo')}
+                    </button>
+                </div>
+            )}
             {!isCollapsed && <DownloadChip />}
             <div className="sb-bottom">
                 {!isCollapsed && <ModelStatusPill />}
@@ -809,6 +878,17 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                             <Smartphone size={16} />
                         </button>
                     )}
+                    {devicesListening && (
+                        <button
+                            type="button"
+                            className="sb-icon-btn is-active"
+                            onClick={() => openSettings('devices')}
+                            aria-label={t('sidebar.devicesOn')}
+                            title={t('sidebar.devicesOn')}
+                        >
+                            <TabletSmartphone size={16} />
+                        </button>
+                    )}
                     <button type="button" className="sb-icon-btn" onClick={() => openSettings()} aria-label={t('sidebar.settings')} title={t.hint(t('sidebar.settings'), formatShortcut('Mod+,'))}>
                         <Settings size={16} />
                     </button>
@@ -817,7 +897,6 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
             {contextMenu && contextSession && (
                 <SessionContextMenu
                     session={contextSession}
-                    unsent={messageQueues[contextSession.id]?.length ?? 0}
                     x={contextMenu.x}
                     y={contextMenu.y}
                     returnFocusTo={contextMenu.returnFocusTo}
@@ -846,7 +925,7 @@ export function Sidebar({ onNewChat, onMobileAccess, tunnelActive }: SidebarProp
                     onDelete={() => {
                         const id = contextSession.id;
                         closeContextMenu();
-                        void remove(id);
+                        startDelete(id);
                     }}
                 />
             )}

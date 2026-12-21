@@ -7,6 +7,7 @@
       "tool_decision": { "fields": ["decision", "confirm_id"], "sent_by_tui": true },
       "full_access": { "fields": ["enabled"], "sent_by_tui": true },
       "accept_edits": { "fields": ["enabled"], "sent_by_tui": true },
+      "workspace": { "fields": ["enabled"], "sent_by_tui": true },
       "cancel": { "fields": [], "sent_by_tui": true },
       "clear_history": { "fields": [], "sent_by_tui": false }
     },
@@ -30,20 +31,25 @@
         "lemonade_base_url",
         "agent_version",
         "gaia_version",
-        "skills"
+        "skills",
+        "permission_modes",
+        "commands_ask"
       ],
       "phase_extension": ["phase", "words", "chars"],
+      "command_output_extension": ["lines"],
       "warning_extension": ["level"],
       "history_cut_extension": ["history_cut"],
       "plan_extension": ["plan"],
-      "retracts_answer_extension": ["retracts_answer"]
+      "retracts_answer_extension": ["retracts_answer"],
+      "event_inbox_extension": ["event_inbox"]
     },
     "token": { "fields": ["delta"] },
     "tool_call": { "fields": ["tool", "args", "narration"] },
     "tool_result": { "fields": ["tool", "render", "data", "preview"], "not_sent_over_stdio": ["render"] },
     "needs_confirmation": {
-      "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "risk", "confirm_url"],
-      "not_sent_over_stdio": ["confirm_url"]
+      "fields": ["run_id", "action", "summary", "confirm_id", "always_scope", "always_label", "risk", "confirm_url", "rerun_question", "needs_person"],
+      "stdio_extension": ["full_summary"],
+      "not_sent_over_stdio": ["confirm_url", "always_label"]
     },
     "needs_input": {
       "fields": [
@@ -57,7 +63,10 @@
         "timeout_seconds"
       ]
     },
-    "final": { "fields": ["answer", "usage"] },
+    "final": {
+      "fields": ["answer", "usage", "context", "context_error"],
+      "not_sent_over_stdio": ["context", "context_error"]
+    },
     "error": { "fields": ["detail", "status", "source"], "not_sent_over_stdio": ["source"] },
     "context_usage": {
       "fields": [
@@ -71,13 +80,18 @@
         "documents",
         "history",
         "query",
+        "thinking",
         "history_budget",
         "history_used",
         "turns_in_view",
         "turns_hidden",
+        "turns_summarized",
         "at_risk",
         "at_risk_tokens",
-        "used"
+        "used",
+        "estimated_used",
+        "other",
+        "measured"
       ]
     },
     "draft": { "fields": ["tool", "text", "target"] },

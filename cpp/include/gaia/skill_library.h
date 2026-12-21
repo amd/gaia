@@ -9,17 +9,21 @@
 // later one, and the shadowing is reported, never silent):
 //   1. agent-bundled  <exe dir>/skills/<name>/
 //   2. user           ~/.gaia/skills/<name>/   ($GAIA_HOME/skills when set)
-//   3. claude-project ./.claude/skills/<name>/ (loadable, not listed)
-//   4. claude-import  ~/.claude/skills/<name>/ (loadable, not listed)
+//   3. claude-project ./.claude/skills/<name>/ (loadable, not listed; only once the user
+//      trusts the project folder, as `gaia trust add` records it)
+//   4. claude-import  ~/.claude/skills/<name>/ + enabled Claude Code plugins' skills
+//                     named <plugin>:<skill> (loadable, not listed)
 //
 // Skills that ship their own tools (tools.py) need the Python runtime; here
 // they load as instructions only, and load_skill says so.
 
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -37,17 +41,61 @@ struct GAIA_API SkillRoot {
     std::string path;
     bool listed = true;     // shown in the catalog
     bool readOnly = false;  // imported from another host
+    std::string plugin;     // Claude Code plugin name: skills are named "<plugin>:<skill>"
 };
+
+/// A `/<name>` or `/<plugin>:<name>` skill invocation found in a user message.
+struct GAIA_API SkillCommand {
+    std::string name;
+    std::string request;
+    std::string lead;
+
+    bool operator==(const SkillCommand& other) const {
+        return name == other.name && request == other.request && lead == other.lead;
+    }
+    bool operator!=(const SkillCommand& other) const { return !(*this == other); }
+};
+
+/// True when `text` contains a whitespace-delimited `/<name>` or `/<plugin>:<name>` token
+/// outside code blocks and inline code, whether or not that skill is installed.
+GAIA_API bool namesASkill(const std::string& text);
+
+/// The first installed skill `text` names as `/<name>` or `/<plugin>:<name>`, or nullopt.
+/// Mirrors Python's `gaia.skills.command.parse_skill_command`, but splits words at ASCII whitespace
+/// only: Python also splits at a no-break or other Unicode space. The cases both are tested on
+/// are in tests/fixtures/skill_command_cases.json.
+GAIA_API std::optional<SkillCommand> parseSkillCommand(const std::string& text,
+                                                       const std::set<std::string>& installed);
+
+/// Format the user message sent to the model after activating (or failing to activate) `command`.
+/// Mirrors Python's `gaia.skills.command.skill_command_message`.
+GAIA_API std::string skillCommandMessage(const SkillCommand& command, bool ok,
+                                         const std::string& directory = "",
+                                         const std::string& detail = "");
 
 class GAIA_API SkillLibrary : public SkillLoader {
 public:
     /// The default roots for this process (see the file comment).
     static std::vector<SkillRoot> defaultRoots();
 
+    /// Skill folders of enabled Claude Code plugins from ~/.claude/plugins/installed_plugins.json
+    /// and enabledPlugins in ~/.claude/settings.json (plus projectDir's .claude/settings*.json when non-empty).
+    static std::vector<SkillRoot> claudePluginSkillRoots(const std::string& projectDir = "");
+
+    /// The project folder `cwd` belongs to: the nearest folder below the home folder that holds a
+    /// .git/.hg/.svn folder or a project manifest, else `cwd` itself. gaiapy's resolve_project_folder.
+    static std::string projectFolder(const std::string& cwd);
+    /// Whether project_trust.json (beside GAIA's config.json) marks `folder` "trusted". A missing,
+    /// unreadable or declined entry is not: a cloned repository's skills never load unasked.
+    static bool projectTrusted(const std::string& folder);
+
     explicit SkillLibrary(std::vector<SkillRoot> roots = defaultRoots());
 
     /// Scan every root again. Parse failures are kept in failures(), not thrown.
     void refresh();
+
+    /// Replace discovery roots and rescan.
+    void setRoots(std::vector<SkillRoot> roots);
 
     /// Name -> skill metadata (body not loaded), winners of precedence only.
     const std::map<std::string, Skill>& skills() const { return skills_; }
@@ -72,6 +120,12 @@ public:
     using BodyResolver = std::function<ResolvedSkill(const Skill& authored)>;
     void setBodyResolver(BodyResolver resolver) { resolver_ = std::move(resolver); }
 
+    /// Why this agent can't run a skill (a tool it needs isn't offered here), or "" when it can.
+    /// load_skill refuses with that reason instead of handing over instructions the model can't follow.
+    using AvailabilityCheck = std::function<std::string(const Skill& skill)>;
+    void setAvailabilityCheck(AvailabilityCheck check) { availability_ = std::move(check); }
+    std::string unavailableReason(const Skill& skill) const { return availability_ ? availability_(skill) : ""; }
+
     /// loadFull with the learned changes applied: what the model is given. A
     /// skill held in the prompt is resolved again each time the prompt is built.
     /// `applied` receives how many changes took effect.
@@ -79,6 +133,11 @@ public:
 
     /// list_skills and load_skill.
     void registerTools(ToolRegistry& registry);
+
+    /// For a compact model, leave out a skill that needs a tool its tier withholds or that can run
+    /// none of the tools it needs: a compact model improvises a stand-in for a missing tool, while a
+    /// full model reads why and says what it can't do.
+    void setCompact(bool compact) { compact_ = compact; }
 
     /// The user root (~/.gaia/skills, or $GAIA_HOME/skills).
     static std::string userRoot();
@@ -112,11 +171,30 @@ public:
     /// Remove an installed skill from `root`. Returns false when absent.
     static bool removeInstalled(const std::string& name, const std::string& root = userRoot());
 
+    /// The largest SKILL.md loadSkill() puts in the system prompt: four times the longest in
+    /// this repository, since every byte is sent with every request.
+    static constexpr size_t kMaxLoadedSkillBytes = 256 * 1024;
+
+    /// Load a skill explicitly invoked by the user (for example `/<name>` or `/<plugin>:<name>`),
+    /// including read-only Claude imports and plugin skills. Enforces kMaxLoadedSkillBytes.
+    /// Throws SkillError when absent, unreadable, or over the size limit.
+    Skill activateSkill(const std::string& name);
+
     // ---- SkillLoader (manifest skill sets) ----
+    /// Loads from the bundled and installed roots only: a skill that exists only under a
+    /// `.claude/skills` root is not found (false). Throws SkillError naming a skill larger than
+    /// kMaxLoadedSkillBytes.
     bool loadSkill(const std::string& name) override;
     bool unloadSkill(const std::string& name) override;
     bool isLoaded(const std::string& name) const override;
     std::string loadedVersion(const std::string& name) const override;
+
+    /// The folder of each skill loaded into requests or opened with load_skill, that came from disk.
+    std::vector<std::string> loadedDirectories() const;
+
+    /// Whether a skill loaded into requests or opened with load_skill declares `shell:execute:<binary>`
+    /// and may hold it: bundled or installed, not imported, and not experimental.
+    bool grantsBinary(const std::string& binary) const;
 
 private:
     std::vector<SkillRoot> roots_;
@@ -124,10 +202,21 @@ private:
     std::vector<std::string> failures_;
     std::vector<std::string> shadowed_;
     BodyResolver resolver_;
+    AvailabilityCheck availability_;
+    Skill loadIntoPrompt(const std::string& name, const Skill& meta);
     std::string learnedBody(const Skill& authored, size_t* applied) const;
+    /// What a skill needs and this agent lacks: its own tools, and built-in ones it names.
+    std::string toolsNotice(const Skill& skill) const;
+    /// Why the skill can't be offered to this model, or empty: it needs a tool withheld on this PC or,
+    /// with compact_, one the tier withholds, or it can run none of the tools it needs.
+    std::string cannotOffer(const Skill& skill) const;
+
+    const ToolRegistry* registry_ = nullptr;  // owned by the agent that owns this library
+    std::atomic<bool> compact_{false};
 
     mutable std::mutex loadedMutex_;
     std::map<std::string, Skill> loaded_;  // full skills loaded via the seam
+    std::set<std::string> opened_;         // folders of skills the model opened with load_skill
 };
 
 } // namespace gaia

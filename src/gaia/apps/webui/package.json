@@ -1,6 +1,6 @@
 {
   "name": "@amd-gaia/agent-ui",
-  "version": "0.28.0",
+  "version": "0.28.2",
   "type": "module",
   "productName": "GAIA Agent UI",
   "desktopName": "gaia-desktop.desktop",
@@ -63,7 +63,8 @@
     "test:visual": "vite build && playwright test -c visual/playwright.config.ts",
     "docs:shots": "vite build && playwright test -c visual/docs.playwright.config.ts",
     "test:rtl": "vite build && playwright test -c visual/playwright.config.ts visual/rtl.visual.ts --project=light",
-    "test:scroll": "vite build && playwright test -c visual/playwright.config.ts autoscroll --project=light",
+    "perf": "vite build && playwright test -c visual/perf.playwright.config.ts",
+    "test:scroll":"vite build && playwright test -c visual/playwright.config.ts autoscroll --project=light",
     "gen:api-types": "node scripts/gen-api-types.mjs",
     "gen:gaia-eyes": "node scripts/gen-gaia-eyes.mjs"
   },
@@ -73,13 +74,15 @@
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
-    "@playwright/test": "1.65.1",
+    "@electron/fuses": "1.8.0",
+    "@playwright/test": "1.65.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.1.0",
     "@testing-library/user-event": "^14.5.2",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.2",
+    "@vitest/coverage-v8": "^5.1.2",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "electron": "^45.0.0",

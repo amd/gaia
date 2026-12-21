@@ -174,9 +174,10 @@ name: Agent Eval — flagship
 
 on:
   # Release and release-candidate tags (v0.24.1, v0.25.0-rc14), one weekly
-  # backlog run, and manual dispatch. Not per-PR and not nightly: the Strix Halo
-  # pool is too scarce for either - per-PR runs queued for hours and had to be
-  # cancelled. An LLM-affecting PR names the categories to watch; the next RC's
+  # backlog run, the memory benchmark (a nightly subset, a weekly full run), and
+  # manual dispatch. Not per-PR, and nothing else nightly: the Strix Halo pool is
+  # too scarce - per-PR runs queued for hours and had to be cancelled. The
+  # nightly memory tier is one machine for about an hour. An LLM-affecting PR names the categories to watch; the next RC's
   # run covers it. A tag run checks out the tagged commit, compares it with the
   # committed baseline in report mode, and files an issue when a scenario
   # regressed against it (release-escalation below). `v*.*.*` already matches the -rc tags; the
@@ -191,6 +192,11 @@ on:
   # with every other cron. Owner and README: eval/ci_tiers.json, docs/reference/eval.mdx.
   schedule:
     - cron: '17 6 * * 0'
+    # The memory benchmark on gaiacpp: the nightly tier, then the weekly full
+    # one. Both fail on a drop past eval/ci_tiers.json `memory`; that block holds
+    # these crons too, and util/eval_tiers.py check keeps them in step.
+    - cron: '41 7 * * *'
+    - cron: '53 6 * * 6'
   workflow_dispatch:
     inputs:
       enforce:
@@ -212,25 +218,26 @@ on:
         required: false
         default: 'core'
       tier:
-        description: 'smoke (30 scenarios, 3 machines), full (the promotion sweep, ~13 machines), or backlog (the weekly lane). Ignored when categories or scenarios is set.'
+        description: 'smoke (30 scenarios, 3 machines), full (the promotion sweep, ~13 machines), backlog (the weekly lane), memory (the nightly memory benchmark) or memory-full (every memory scenario). Ignored when categories or scenarios is set.'
         required: false
         type: choice
-        options: [smoke, full, backlog]
+        options: [smoke, full, backlog, memory, memory-full]
         default: smoke
-      # Qwen4 is what a 64 GB+ Strix Halo runs. Gemma compares against the
+      # Qwen4 is what a 64 GB+ Strix Halo runs, on Loom where Loom runs and it
+      # fits (a 128 GB Strix Halo). Gemma compares against the
       # Gemma-on-Halo baseline: use it to re-run part of a Gemma tag run.
       model:
         description: 'Local model under test. Each compares only against its own baseline (eval/ci_tiers.json).'
         required: false
         type: choice
-        options: [Qwen4-35B-A3B-GGUF, Gemma-4-E4B-it-GGUF]
+        options: [Qwen4-35B-A3B-GGUF, Qwen4-35B-A3B-Loom, Gemma-4-E4B-it-GGUF]
         default: Qwen4-35B-A3B-GGUF
       harness:
-        description: 'Agent harness to score (gaiapy or gaiacpp). Compares only against baselines for the same harness.'
+        description: 'Agent harness to score (gaiacpp, the flagship, or gaiapy). Compares only against baselines for the same harness.'
         required: false
         type: choice
-        options: [gaiapy, gaiacpp]
-        default: gaiapy
+        options: [gaiacpp, gaiapy]
+        default: gaiacpp
       # Targeted runs. Blank both to run the `tier`. Validated by
       # util/eval_lane_matrix.py before any lane takes a lab machine.
       categories:
@@ -293,11 +300,7 @@ env:
   # Everything in EVAL_CATEGORIES but not here is reported NOT MEASURED.
   EVAL_CATEGORIES_NO_EMBEDDER: memory tool_selection
   BACKEND_URL: http://127.0.0.1:4200
-  # This runner's home is C:\Windows\System32\config\systemprofile and the
-  # checkout is not under it, so without this every scenario carrying a
-  # `setup.index_documents` block 403s and scores as a failure (#3585).
-  # Declares the checkout's corpus, nothing wider.
-  GAIA_DOCUMENT_ROOTS: ${{ github.workspace }}\eval\corpus
+  # GAIA_DOCUMENT_ROOTS is set by the run step, to the staged copy of the corpus.
   # Only a dispatch can enforce; a tag run compares with the baseline and reports.
   ENFORCE: ${{ github.event.inputs.enforce || 'false' }}
   # EVAL_MODEL is not set here: each job reads it from $BASELINE_DIR/meta.json
@@ -379,6 +382,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVAL_DISPATCH_TIER: ${{ github.event_name == 'workflow_dispatch' && inputs.tier || '' }}
+          # Which cron fired: the memory tiers have their own.
+          EVAL_SCHEDULE: ${{ github.event.schedule }}
           EVAL_SELECT_CATEGORIES: ${{ github.event_name == 'workflow_dispatch' && inputs.categories || '' }}
           EVAL_SELECT_SCENARIOS: ${{ github.event_name == 'workflow_dispatch' && inputs.scenarios || '' }}
         run: python util/eval_tiers.py decide >> "$GITHUB_OUTPUT"
@@ -426,7 +431,7 @@ jobs:
         # inline in the script.
         env:
           EVAL_TIER: ${{ needs.eval-gate.outputs.tier }}
-          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiapy' }}
+          EVAL_HARNESS: ${{ github.event_name == 'workflow_dispatch' && inputs.harness || 'gaiacpp' }}
           EVAL_AGENT_MODEL: ${{ github.event_name == 'workflow_dispatch' && inputs.model || '' }}
           EVAL_SELECT_CATEGORIES: ${{ github.event_name == 'workflow_dispatch' && inputs.categories || '' }}
           EVAL_SELECT_SCENARIOS: ${{ github.event_name == 'workflow_dispatch' && inputs.scenarios || '' }}
@@ -721,6 +726,134 @@ jobs:
           path: eval-out/tasks
           if-no-files-found: warn
           retention-days: 14
+
+  # gaiacpp against the last final release, on every model a user can be given,
+  # on the same machine in the same hour: the first-turn prompt, the time to the
+  # first token and the decode speed (util/compare_gaiacpp_release.py). Ratios,
+  # so no stored seconds go stale. It fails on growth past the script's margins:
+  # v0.28.1's prompt grew a third with nothing to say so (#10995).
+  gaiacpp-release-compare:
+    name: gaiacpp against the last release
+    needs: [eval-gate, lanes]
+    # Release and RC tags only: the nightly and weekly runs share a scarce pool.
+    if: >-
+      !cancelled() && needs.eval-gate.result == 'success' &&
+      needs.eval-gate.outputs.run == 'true' && needs.lanes.result == 'success' &&
+      github.event_name == 'push' && github.ref_type == 'tag'
+    concurrency:
+      group: ${{ github.workflow }}-release-compare-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: [self-hosted, Windows, devlab-dispatch, strix-halo]
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: powershell
+    timeout-minutes: 240
+    env:
+      VENV_PY: ${{ github.workspace }}\.venv\Scripts\python.exe
+      VENV_GAIA: ${{ github.workspace }}\.venv\Scripts\gaia.exe
+      # The default model ladder, largest first. A model added to the ladder belongs here too.
+      COMPARE_MODELS: Qwen4-35B-A3B-GGUF Gemma-4-E4B-it-GGUF Qwen3.5-4B-GGUF Qwen3.5-2B-GGUF
+      COMPARE_OUT: eval-out\release-compare
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python Environment
+        id: venv
+        uses: ./.github/actions/setup-venv
+        with:
+          python-version: '3.12'
+          install-package: '-e .[dev]'
+
+      - name: Check the venv interpreter
+        env:
+          SETUP_VENV_PY: ${{ steps.venv.outputs.python-path }}
+        run: |
+          if ($env:SETUP_VENV_PY -ne $env:VENV_PY) {
+            Write-Host "::error::setup-venv built '$env:SETUP_VENV_PY' but this job runs '$env:VENV_PY'."
+            exit 1
+          }
+          if (-not (Test-Path $env:VENV_GAIA)) { Write-Host "::error::$env:VENV_GAIA is missing - the venv install did not complete."; exit 1 }
+
+      - name: Build gaiacpp from the checked-out ref
+        run: |
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          $cmakeArgs = @('-B', 'cpp/build', '-S', 'cpp')
+          if ($vcpkg -and (Test-Path (Join-Path $vcpkg 'scripts/buildsystems/vcpkg.cmake'))) {
+            $cmakeArgs += "-DCMAKE_TOOLCHAIN_FILE=$vcpkg/scripts/buildsystems/vcpkg.cmake"
+          }
+          cmake @cmakeArgs
+          if ($LASTEXITCODE -ne 0) { throw "cmake configure failed for cpp/" }
+          cmake --build cpp/build --config Release --parallel --target gaiacpp
+          if ($LASTEXITCODE -ne 0) { throw "cmake build failed for cpp/" }
+          $bin = Get-ChildItem -Path 'cpp/build' -Recurse -Filter 'gaiacpp.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $bin) { throw "cmake build produced no gaiacpp.exe under cpp/build" }
+          "NEW_GAIACPP=$bin" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      # The newest final release that is not this ref, so a final tag compares
+      # with the one before it.
+      - name: Download the last release's gaiacpp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tags = gh release list -R $env:GITHUB_REPOSITORY --exclude-pre-releases --exclude-drafts --limit 5 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw "Could not list this repository's releases." }
+          $last = $tags | Where-Object { $_ -ne $env:GITHUB_REF_NAME } | Select-Object -First 1
+          if (-not $last) { throw "No earlier final release to compare against." }
+          $dir = "$env:RUNNER_TEMP\last-release"
+          gh release download $last -R $env:GITHUB_REPOSITORY -p gaiacpp-windows-x64.exe -p gaiacpp-SHA256SUMS.txt -D $dir --clobber
+          if ($LASTEXITCODE -ne 0) { throw "Could not download gaiacpp from $last." }
+          $want = (Select-String -Path "$dir\gaiacpp-SHA256SUMS.txt" -Pattern 'gaiacpp-windows-x64.exe$').Line.Split(' ')[0]
+          $got = (Get-FileHash "$dir\gaiacpp-windows-x64.exe" -Algorithm SHA256).Hash.ToLower()
+          if ($want -ne $got) { throw "gaiacpp from $last fails its checksum ($got, expected $want)." }
+          Write-Host "Comparing against $last"
+          "OLD_GAIACPP=$dir\gaiacpp-windows-x64.exe" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Start GAIA's embedded Lemonade
+        timeout-minutes: 20
+        run: |
+          $ErrorActionPreference = "Continue"
+          & $env:VENV_GAIA lemonade embedded start --timeout 180
+          if ($LASTEXITCODE -ne 0) {
+            Get-Content "$HOME\.gaia\lemonade\lemond.log" -Tail 60 -ErrorAction SilentlyContinue
+            throw "The embedded Lemonade did not start; its log is above."
+          }
+          & $env:VENV_GAIA lemonade embedded install-backend llamacpp:vulkan
+          if ($LASTEXITCODE -ne 0) { throw "Could not install llamacpp:vulkan into the embedded Lemonade." }
+
+      # This pool is ephemeral, so the models are never cached.
+      - name: Download the models
+        timeout-minutes: 90
+        run: |
+          . "$HOME\.gaia\lemonade\env.ps1"
+          foreach ($model in ($env:COMPARE_MODELS -split ' ')) {
+            & $env:VENV_PY -c "import sys; from gaia.llm.lemonade_client import LemonadeClient; sys.exit(0 if LemonadeClient().ensure_model_downloaded(sys.argv[1], timeout=3300) else 1)" $model
+            if ($LASTEXITCODE -ne 0) { throw "Could not download $model into the embedded Lemonade; the error is above." }
+          }
+
+      - name: Compare with the last release
+        timeout-minutes: 120
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          . "$HOME\.gaia\lemonade\env.ps1"
+          New-Item -ItemType Directory -Force -Path $env:COMPARE_OUT | Out-Null
+          & $env:VENV_PY util/compare_gaiacpp_release.py --new $env:NEW_GAIACPP --old $env:OLD_GAIACPP --models ($env:COMPARE_MODELS -split ' ') --out "$env:COMPARE_OUT\compare.json"
+          if ($LASTEXITCODE -ne 0) { throw "gaiacpp regressed against the last release; each failing model is printed above and in the job summary." }
+
+      - name: Stop the embedded Lemonade
+        if: always()
+        run: '& $env:VENV_GAIA lemonade embedded stop'
+
+      - name: Upload the comparison
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gaiacpp-release-compare
+          path: eval-out/release-compare
+          if-no-files-found: warn
+          retention-days: 30
 
   agent-eval:
     name: Scenario eval - ${{ matrix.lane }}
@@ -1046,6 +1179,34 @@ jobs:
             Write-Host "Pulled $env:AGENT_MODEL in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
           }
 
+      # A scenario tagged requires_asr, requires_sd or requires_music records
+      # SKIPPED_NO_MODEL unless its model is on the server, and transcription
+      # also needs ffmpeg. Give the lanes that hold them what they need.
+      - name: Setup FFmpeg (transcription scenarios)
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        uses: ./.github/actions/setup-ffmpeg
+
+      - name: Pull the speech, image and music models this lane needs
+        if: contains(env.EVAL_CATEGORIES, 'gaia_media') || contains(env.EVAL_CATEGORIES, 'gaia_skills_')
+        timeout-minutes: 45
+        env:
+          HUGGINGFACE_ACCESS_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+          HF_TOKEN: ${{ secrets.HUGGINGFACE_ACCESS_TOKEN }}
+        run: |
+          $want = @('Whisper-Large-v3-Turbo')
+          if ($env:EVAL_CATEGORIES -match 'gaia_skills_tasks') { $want += @('SDXL-Turbo', 'ACE-Step-Music') }
+          $base = $env:LEMONADE_BASE_URL.TrimEnd('/') -replace '/api/v1$', ''
+          foreach ($model in $want) {
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $body = @{ model_name = $model } | ConvertTo-Json
+            try {
+              Invoke-RestMethod "$base/api/v1/pull" -Method POST -ContentType "application/json" -Body $body -TimeoutSec 1800 | Out-Null
+            } catch {
+              throw "Could not pull $model into Lemonade at $base : $($_.Exception.Message). The scenarios that need it would skip, so the lane stops here. Check the runner's network and disk, then re-run."
+            }
+            Write-Host "Pulled $model in $([math]::Round($sw.Elapsed.TotalMinutes, 1)) min."
+          }
+
       # Before any scenario, prove on this machine that the large default loads
       # at GAIA's window, chats, calls a tool, reads an image and follows its
       # thinking switch (tests/integration/test_large_default_model_live.py).
@@ -1058,7 +1219,7 @@ jobs:
           & $env:VENV_PY -m pytest tests/integration/test_large_default_model_live.py -v -rA -p no:cacheprovider
           if ($LASTEXITCODE -ne 0) { throw "Live checks for $env:AGENT_MODEL failed on this machine; the test output above names the check." }
 
-      - name: Build gaiacpp for dispatched ref
+      - name: Build gaiacpp from the checked-out ref
         if: needs.lanes.outputs.harness == 'gaiacpp'
         run: |
           $vcpkg = $env:VCPKG_INSTALLATION_ROOT
@@ -1561,6 +1722,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Staging the gaia_* fixtures failed; the output above says which part." }
 
       - name: Run this lane's categories serially
+        # verify-final matches this name (SCENARIO_RUN_STEP in util/eval_tiers.py).
         # Own timeout so an overrun fails HERE, by name, with the collect /
         # integrity / compare / upload steps still running on the partial results.
         # A job-level timeout instead CANCELS, which skips every `!cancelled()`
@@ -1670,13 +1832,27 @@ jobs:
           # against (tests/fixtures/gaia/README.md), set before any backend
           # starts so the agents it spawns inherit them.
           $fixture = $null
+          $providerFault = $null
           $backend = $null
           $extraArgs = @()
-          $backendCwd = "$PWD"
+          # The backend's working directory is a session's file scope when
+          # nothing is attached, and the checkout holds every scenario's
+          # expected answer (eval/scenarios, eval/corpus/manifest.json). So the
+          # agent works in a copy of the corpus documents outside it, and that
+          # copy is its only declared document root: this runner's home is
+          # systemprofile, which holds no checkout (#3585).
+          $agentRoot = Join-Path $env:RUNNER_TEMP "gaia-eval-agent"
+          if (Test-Path $agentRoot) { Remove-Item $agentRoot -Recurse -Force }
+          $stagedCorpus = & $env:VENV_PY -m gaia.eval.agent_corpus --root $agentRoot | Select-Object -Last 1
+          if ($LASTEXITCODE -ne 0 -or -not $stagedCorpus) {
+            Write-Host "::error::Staging the agent's corpus into $agentRoot failed (see the error above); without it the agent could read the expected answers."
+            exit 1
+          }
+          $env:GAIA_EVAL_CORPUS_DIR = "$stagedCorpus".Trim()
+          $env:GAIA_DOCUMENT_ROOTS = $env:GAIA_EVAL_CORPUS_DIR
+          $backendCwd = $agentRoot
           if ($env:GAIA_FIXTURES -eq '1') {
-            # The backend's working directory is a session's file scope when
-            # nothing is attached. The staged fixtures are what the scenarios
-            # name; the checkout holds every scenario's expected answer.
+            # The staged fixtures are what the gaia_* scenarios name.
             $backendCwd = Join-Path $env:USERPROFILE "gaia-eval"
             $env:GAIA_HUB_URL = "http://127.0.0.1:8765/fixture_hub"
             $env:GAIA_WEB_ALLOWED_HOSTS = "127.0.0.1"
@@ -1697,9 +1873,21 @@ jobs:
               Write-Host "::error::Could not start tests/fixtures/gaia/serve_fixtures.py - the gaia_* web and skill-hub scenarios depend on it."
               exit 1
             }
-            # live: hits a real external service. local_blocked_win_shim: kept off
-            # until a CI run confirms the staged gh.exe answers (#4427).
-            $extraArgs = @('--exclude-tag', 'live', '--exclude-tag', 'local_blocked_win_shim')
+            # The provider fault proxy fronts Lemonade for the gaia_resilience
+            # scenarios, which arm it per scenario (src/gaia/eval/provider_fault.py).
+            # Forwarding is transparent until armed, so pointing this lane's
+            # backend at it changes nothing for the other gaia_* scenarios.
+            $lemonadeUpstream = $env:LEMONADE_BASE_URL
+            $env:LEMONADE_BASE_URL = "http://127.0.0.1:13306"
+            $env:GAIA_PROVIDER_FAULT_URL = "http://127.0.0.1:13306"
+            $providerFault = Start-Isolated @("src/gaia/eval/provider_fault.py","--port","13306","--upstream","$lemonadeUpstream") "$PWD" `
+              (Join-Path $PWD "eval-out\provider-fault.log") (Join-Path $PWD "eval-out\provider-fault.err.log")
+            if (-not $providerFault) {
+              Write-Host "::error::Could not start src/gaia/eval/provider_fault.py - the gaia_resilience provider fault scenarios depend on it."
+              exit 1
+            }
+            # live: hits a real external service.
+            $extraArgs = @('--exclude-tag', 'live')
           }
 
           try {
@@ -1717,13 +1905,29 @@ jobs:
               }
               Write-Host "Fixture server healthy."
             }
+            if ($providerFault) {
+              $faultServed = $false
+              foreach ($attempt in 1..6) {
+                if ($providerFault.HasExited) { break }
+                try { Invoke-RestMethod -Uri "http://127.0.0.1:13306/__provider_fault__/state" -TimeoutSec 10 | Out-Null; $faultServed = $true; break }
+                catch { Start-Sleep -Seconds 5 }
+              }
+              if (-not $faultServed) {
+                Write-Host "::error::Provider fault proxy not serving on port 13306 - see eval-out\provider-fault*.log. The gaia_resilience provider fault scenarios depend on it."
+                Get-Content (Join-Path $PWD "eval-out\provider-fault.err.log") -ErrorAction SilentlyContinue
+                exit 1
+              }
+              Write-Host "Provider fault proxy healthy."
+            }
 
             # Deliberately not asserting a literal "gaia": the id is read from
             # gaia.eval.config so the registration check below tracks the default
             # instead of becoming a second place to update.
-            $defaultAgent = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print(DEFAULT_AGENT_TYPE)" 2>&1 | Out-String).Trim()
+            # A marked line: GAIA may log warnings (e.g. loosened security settings) on stderr.
+            $agentProbe = (& $env:VENV_PY -c "from gaia.eval.config import DEFAULT_AGENT_TYPE; print('DEFAULT_AGENT_TYPE=' + DEFAULT_AGENT_TYPE)" 2>&1 | Out-String)
+            $defaultAgent = "$($agentProbe -split "`r?`n" | Where-Object { $_ -like 'DEFAULT_AGENT_TYPE=*' } | Select-Object -Last 1)" -replace '^DEFAULT_AGENT_TYPE=', ''
             if ($LASTEXITCODE -ne 0 -or -not $defaultAgent) {
-              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $defaultAgent"
+              Write-Host "::error::Could not read DEFAULT_AGENT_TYPE from gaia.eval.config - the venv install is broken. Output: $agentProbe"
               exit 1
             }
 
@@ -1841,7 +2045,8 @@ jobs:
                 Write-Host "::error::Could not pin $env:AGENT_MODEL in $catHome for $category (NOT PINNED lines above). Refusing to score whatever model the home would fall back to."
                 exit 1
               }
-              if ($env:EVAL_HARNESS -and $env:EVAL_HARNESS -ne 'gaiapy') {
+              # Pinned even for gaiapy: an unset flagship_agent runs gaiacpp on this pool.
+              if ($env:EVAL_HARNESS) {
                 & $env:VENV_PY util/eval_gaia_home.py pin-harness --home $catHome --harness $env:EVAL_HARNESS
                 if ($LASTEXITCODE -ne 0) {
                   Write-Host "::error::Could not pin harness $env:EVAL_HARNESS in $catHome for $category (NOT PINNED lines above). Refusing to score the default harness."
@@ -2071,6 +2276,10 @@ jobs:
               Write-Host "Stopping fixture server pid $($fixture.Id)..."
               Stop-Process -Id $fixture.Id -Force -ErrorAction SilentlyContinue
             }
+            if ($providerFault -and -not $providerFault.HasExited) {
+              Write-Host "Stopping provider fault proxy pid $($providerFault.Id)..."
+              Stop-Process -Id $providerFault.Id -Force -ErrorAction SilentlyContinue
+            }
           }
           if ($stoppedAt) {
             Write-Host "::error::This lane is INCOMPLETE: $stoppedAt stopped part-way and the categories after it never started. Failing so it is never read as a full run."
@@ -2255,18 +2464,26 @@ jobs:
           $regressed = @()
           $failedCompare = $false
           $incomplete = @()
+          $harnessMismatch = @()
+          $compared = @()
 
           # Say it, do not skip quietly. With nothing to compare against, this
           # step has no verdict to give, and a green check that looks like
           # "no regression" when nothing was checked is the failure mode the
           # whole gate exists to avoid. The preflight already hard-failed the
           # enforce=true case, so reaching here with no baseline means report mode.
+          # A dispatch other than a full sweep was run to check a change, so with
+          # nothing compared it fails; tag runs and full sweeps capture baselines.
+          # The memory tiers' own threshold step says the same, with how to capture one.
+          $mustCompare = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:EVAL_TIER -notin @('full', 'memory', 'memory-full')
+          $notChecked = "::error::NOT CHECKED: this dispatch scored $env:AGENT_MODEL but no baseline for it is committed at $env:BASELINE_DIR, so nothing was compared and this run cannot stand as evidence of no regression. Capture the baseline from a full sweep (dispatch with tier=full, then commit its scorecards unedited; see $env:BASELINE_DIR/README.md), or re-dispatch with a model that has one (eval/ci_tiers.json). The scorecards are in the 'eval-$env:EVAL_LANE' artifact."
           if (-not (Test-Path $env:BASELINE_DIR)) {
             Write-Host "::warning::NO REGRESSION VERDICT: no baseline at $env:BASELINE_DIR, so nothing was compared. The scorecards this lane produced are uploaded as the 'eval-$env:EVAL_LANE' artifact - they are the raw material for the first flagship baseline, not a pass."
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "### Regression check, lane ``$env:EVAL_LANE``: NOT PERFORMED" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "No flagship baseline is committed at ``$env:BASELINE_DIR``, so this run measured quality but compared it to nothing. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
           # The model's baseline directory exists but holds no scorecards yet
@@ -2278,6 +2495,7 @@ jobs:
             "### Regression check, lane ``$env:EVAL_LANE``: NO $env:AGENT_MODEL BASELINE YET" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "``$env:BASELINE_DIR`` holds no scorecards, so this run compared nothing. It is not compared with another model's baseline. A green check here does NOT mean no regression." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            if ($mustCompare) { Write-Host $notChecked; exit 1 }
             exit 0
           }
 
@@ -2308,6 +2526,7 @@ jobs:
             }
             $partial = (Get-Content -Raw -Encoding UTF8 $current | ConvertFrom-Json).partial
             if ($partial) { $incomplete += $category }
+            $compared += $category
             # `--compare` exits 2 on status/score/time regressions, 0 otherwise
             # (src/gaia/cli.py). It only DIFFS - the eval above already ran.
             # Reset first: a launch failure would otherwise inherit the PREVIOUS
@@ -2320,11 +2539,34 @@ jobs:
                 Write-Host "::warning::${category}: regression detected vs $baseline (see the diff above)."
                 $regressed += $category
               }
-              # Exit 3: the baseline was measured on another agent model or
-              # eval model. A config error, never a verdict, so always fatal.
+              # Exit 3: compare refused. A known-harness-only refusal is not a
+              # regression and must never be diffed anyway. On a dispatched
+              # report-mode run it is reported plainly and this run's own
+              # scorecard still publishes (the upload step is always()); with
+              # enforce=true, and on every non-dispatched run, it stays a
+              # fatal config error. An unread harness ('unknown') is never
+              # classified here: the pin above means the backend lookup
+              # failed, a broken measurement, so it stays fatal everywhere.
+              # Any other refusal stays fatal everywhere.
               3 {
-                Write-Host "::error::${category}: refused to compare - $baseline was captured on a different agent model or eval model than this run ($env:AGENT_MODEL, $env:EVAL_MODEL). The reason is printed above."
-                $failedCompare = $true
+                $global:LASTEXITCODE = 0
+                $harnessLines = @(& $env:VENV_PY -c "import sys; from gaia.eval.runner import harness_only_mismatch; r = harness_only_mismatch(sys.argv[1], sys.argv[2]); print(' '.join(r) if r else '')" "$baseline" "$current")
+                $harnessPair = if ($harnessLines.Count -gt 0) { ($harnessLines[-1] -join ' ').Trim() } else { '' }
+                if ($harnessPair) {
+                  $harnessLabels = $harnessPair -split '\s+'
+                  $harnessMismatch += $category
+                  $baselineHarness = $harnessLabels[0]
+                  $harnessNote = "baseline was captured on harness '$($harnessLabels[0])' but this run recorded '$($harnessLabels[1])', so nothing was compared. This is not a baseline regression. This run's own scorecard is uploaded as the 'eval-$env:EVAL_LANE' artifact."
+                  if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:ENFORCE -ne 'true') {
+                    Write-Host "::warning::${category}: HARNESS MISMATCH - $harnessNote Report mode on a dispatch does not fail the job for this; re-dispatch with harness=$($harnessLabels[0]) to compare, or with enforce=true to make a mismatch blocking."
+                  } else {
+                    Write-Host "::error::${category}: HARNESS MISMATCH - $harnessNote Failing: enforce=true needs a verdict, and a non-dispatched run must not pass over a harness it cannot compare."
+                    $failedCompare = $true
+                  }
+                } else {
+                  Write-Host "::error::${category}: refused to compare - $baseline was not measured under the same setup as this run: captured on a different agent model, eval model or harness than this run ($env:AGENT_MODEL, $env:EVAL_MODEL, harness '$env:EVAL_HARNESS'). The reason is printed above."
+                  $failedCompare = $true
+                }
               }
               default {
                 Write-Host "::error::${category}: compare failed with exit $LASTEXITCODE (not a regression verdict - a harness/IO error)."
@@ -2350,6 +2592,21 @@ jobs:
             Write-Host "INCOMPLETE (partial run, only what ran was compared, not a pass): $($incomplete -join ' ')"
             "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
             "**INCOMPLETE - partial run, only what ran was compared, not a pass:** $($incomplete -join ', ')" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          if ($harnessMismatch.Count -gt 0) {
+            Write-Host "HARNESS MISMATCH (not compared, not regressions): $($harnessMismatch -join ' ')"
+            "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            "**HARNESS MISMATCH - not compared, not a regression:** $($harnessMismatch -join ', ') ran on a different harness than its baseline, so no verdict was produced for it. Its own scorecard is in the 'eval-$env:EVAL_LANE' artifact; re-dispatch with the baseline's harness to compare." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
+          # Same rule as the no-baseline branches above, mirrored here: a
+          # dispatch that had to compare and compared nothing must not pass.
+          # A partial mismatch keeps the warning path, because at least one
+          # category really was compared.
+          if ($mustCompare -and $compared.Count -gt 0 -and $harnessMismatch.Count -eq $compared.Count) {
+            Write-Host "::error::NOT CHECKED: this dispatch compared nothing: every category that had a baseline ($($compared -join ' ')) recorded a different harness than its baseline, so this run cannot stand as evidence of no regression. The categories' own scorecards are uploaded as the 'eval-$env:EVAL_LANE' artifact. Re-dispatch with harness=$baselineHarness so the run is scored on the harness its baseline was captured on."
+            "" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            "**NOT CHECKED - harness mismatch on every compared category:** $($compared -join ', ') recorded a different harness than its baseline, so nothing was compared and this dispatch fails instead of passing without a verdict. Its own scorecards are in the 'eval-$env:EVAL_LANE' artifact." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            exit 1
           }
           Write-Host "Model under test: $env:AGENT_MODEL"
           Write-Host "Baselines: $env:BASELINE_DIR (captured on the same model)"
@@ -2388,6 +2645,17 @@ jobs:
           # would fail the build anyway, and whether it did would depend on which
           # category regressed. Same guard as install-lemonade/action.yml.
           $global:LASTEXITCODE = 0
+
+      # The memory tiers' threshold, enforced whatever `enforce` says: a run of
+      # them exists to catch a memory regression, so a drop past the margin in
+      # eval/ci_tiers.json, or no baseline to check, fails the lane.
+      - name: Memory threshold
+        if: ${{ !cancelled() && (env.EVAL_TIER == 'memory' || env.EVAL_TIER == 'memory-full') }}
+        run: |
+          $gateArgs = @("--baseline-dir", $env:BASELINE_DIR, "--results-dir", "eval-out")
+          foreach ($c in (($env:EVAL_CATEGORIES -split '\s+') | Where-Object { $_ })) { $gateArgs += @("--category", $c) }
+          & $env:VENV_PY util/memory_eval_gate.py @gateArgs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       # Runs LAST of the run steps, and scans EVERY file under eval-out - the same
       # tree the upload takes, so the two cannot drift into "scanned a subset of
@@ -2547,13 +2815,14 @@ jobs:
         env:
           TIER: ${{ needs.lanes.outputs.tier }}
           AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
+          HARNESS: ${{ needs.lanes.outputs.harness }}
           LANES_RESULT: ${{ needs.agent-eval.result }}
           OUTCOMES_RESULT: ${{ needs.flagship-tasks.result }}
         run: |
           mkdir -p tier
-          jq -n --arg tier "$TIER" --arg model "$AGENT_MODEL" --arg sha "$GITHUB_SHA" \
+          jq -n --arg tier "$TIER" --arg model "$AGENT_MODEL" --arg harness "$HARNESS" --arg sha "$GITHUB_SHA" \
             --arg ref "$GITHUB_REF" --arg lanes "$LANES_RESULT" --arg outcomes "$OUTCOMES_RESULT" \
-            '{tier: $tier, agent_model: $model, sha: $sha, ref: $ref, lanes: $lanes, outcomes: $outcomes}' \
+            '{tier: $tier, agent_model: $model, harness: $harness, sha: $sha, ref: $ref, lanes: $lanes, outcomes: $outcomes}' \
             > tier/tier.json
           cat tier/tier.json
       - name: Upload the tier marker
@@ -2625,6 +2894,7 @@ jobs:
         env:
           PREVIOUS: ${{ steps.previous.outputs.path }}
           AGENT_MODEL: ${{ needs.lanes.outputs.agent_model }}
+          HARNESS: ${{ needs.lanes.outputs.harness }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -2633,7 +2903,7 @@ jobs:
           python util/eval_backlog_trend.py --artifacts-dir lane-artifacts \
             "${previous[@]}" --out trend/trend.json --run-url "${RUN_URL}" \
             --sha "${GITHUB_SHA}" --date "$(date -u +%F)" --model "${AGENT_MODEL}" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
+            --harness "${HARNESS}" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Upload the trend
         if: always() && hashFiles('trend/trend.json') != ''

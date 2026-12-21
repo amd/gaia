@@ -34,7 +34,7 @@ const base: Schedule = {
 };
 
 function show(schedule: Schedule) {
-    useScheduleStore.setState({ schedules: [schedule], loading: false, error: null, actionError: null, loadSchedules: vi.fn(async () => {}) });
+    useScheduleStore.setState({ schedules: [schedule], loading: false, error: null, actionError: null, loadSchedules: vi.fn(async () => {}), loadAutomations: vi.fn(async () => {}) });
     render(<ScheduleManager />);
 }
 

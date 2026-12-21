@@ -244,6 +244,29 @@ def test_warm_up_leaves_memory_upkeep_pending_for_a_private_agent():
     assert agent._memory_post_init_pending is True  # pylint: disable=protected-access
 
 
+def test_warm_up_leaves_memory_upkeep_pending_on_a_cloud_model():
+    from gaia.llm.inference_location import InferenceLocation
+
+    class _MemoryAgent(MemoryMixin, _Agent):
+        runs = 0
+
+        def _run_memory_post_init(self):
+            type(self).runs += 1
+
+        def _inference_location(self):
+            return InferenceLocation("fireworks", "fireworks.m", remote=True)
+
+    agent = _MemoryAgent()
+    agent._memory_post_init_pending = True  # pylint: disable=protected-access
+    steps: list = []
+
+    agent.warm_up(progress=steps.append)
+
+    assert _MemoryAgent.runs == 0
+    assert "Tidying memory" not in steps
+    assert agent._memory_post_init_pending is True  # pylint: disable=protected-access
+
+
 # ── Stopping a warm-up for a turn on another model (#6582) ─────────────────
 
 

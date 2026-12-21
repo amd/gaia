@@ -34,6 +34,7 @@
 #include "support/child_process.h"
 #include "support/mock_llm_server.h"
 #include "support/unique_temp.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -44,12 +45,8 @@ bool has(const std::string& hay, const std::string& needle) { return hay.find(ne
 
 template <typename Pred>
 bool waitFor(Pred pred, int ms) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-    while (!pred()) {
-        if (std::chrono::steady_clock::now() >= deadline) return pred();
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    return true;
+    return static_cast<bool>(
+        testsupport::waitUntil(pred, "the condition", std::chrono::milliseconds(ms), std::chrono::milliseconds(10)));
 }
 
 class CoutCapture {

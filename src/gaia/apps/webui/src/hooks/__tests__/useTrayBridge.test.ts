@@ -30,7 +30,7 @@ beforeEach(() => {
 });
 afterEach(() => { delete window.gaiaAPI; });
 
-const actions = () => ({ openChat: vi.fn(), newChat: vi.fn(), refreshStatus: vi.fn() });
+const actions = (setupRunning = false) => ({ openChat: vi.fn(), newChat: vi.fn(), refreshStatus: vi.fn(), setupRunning });
 
 describe('useTrayBridge', () => {
     it('reports on mount and whenever what the tray shows changes', () => {
@@ -59,6 +59,14 @@ describe('useTrayBridge', () => {
         expect(a.newChat).toHaveBeenCalled();
         expect(a.refreshStatus).toHaveBeenCalled();
         expect(useChatStore.getState().settingsSection).toBe('general');
+    });
+
+    it('tells the tray while setup is on screen, and again when it ends', () => {
+        const { rerender } = renderHook(({ setup }) => useTrayBridge(actions(setup)), { initialProps: { setup: true } });
+        expect(setActivity.mock.calls[0][0]).toMatchObject({ setupRunning: true });
+        rerender({ setup: false });
+        expect(setActivity).toHaveBeenCalledTimes(2);
+        expect(setActivity.mock.calls[1][0]).toMatchObject({ setupRunning: false });
     });
 
     it('stops listening on unmount', () => {

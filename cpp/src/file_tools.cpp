@@ -3,7 +3,10 @@
 
 #include "gaia/file_tools.h"
 
+#include "path_utils.h"
+#include "settings.h"
 #include "sha256.h"
+#include "windows_name.h"
 
 #include <algorithm>
 #include <array>
@@ -17,6 +20,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -25,7 +29,10 @@
 #include <vector>
 
 #include "gaia/ignore.h"
+#include "gaia/process.h"
 #include "gaia/secrets.h"
+#include "text_util.h"
+#include "utf8_encode.h"
 
 namespace fs = std::filesystem;
 
@@ -133,8 +140,8 @@ std::string notAFileReason(const std::string& path) {
                             (path[1] == '\\' || path[1] == '/') && path[2] == '.' &&
                             (path[3] == '\\' || path[3] == '/');
     // Windows ignores an extension, a stream name and trailing spaces on a device name.
-    std::string stem = path.substr(path.find_last_of("/\\") + 1);
-    stem = stem.substr(0, stem.find_first_of(".:"));
+    std::string stem = detail::windowsOpenedName(path);
+    stem = stem.substr(0, stem.find('.'));
     while (!stem.empty() && stem.back() == ' ') stem.pop_back();
     std::transform(stem.begin(), stem.end(), stem.begin(),
                    [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
@@ -275,18 +282,14 @@ std::string nearNamedFile(const std::string& path) {
     const fs::path asked = fs::u8path(path);
     const fs::path dir = asked.has_parent_path() ? asked.parent_path() : fs::path(".");
     if (fs::exists(asked, ec) || !fs::is_directory(dir, ec)) return "";
-    auto lower = [](std::string s) {
-        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return s;
-    };
-    const std::string want = lower(asked.filename().u8string());
+    const std::string want = gaia::detail::lowerAscii(asked.filename().u8string());
     if (want.size() < 4) return "";
     std::string best;
     size_t bestDistance = 3, seen = 0;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
         if (++seen > 2000) break;
         if (!entry.is_regular_file(ec)) continue;
-        const std::string have = lower(entry.path().filename().u8string());
+        const std::string have = gaia::detail::lowerAscii(entry.path().filename().u8string());
         const size_t gap = have.size() > want.size() ? have.size() - want.size() : want.size() - have.size();
         if (gap > 2) continue;
         std::vector<size_t> row(have.size() + 1);
@@ -306,6 +309,45 @@ std::string nearNamedFile(const std::string& path) {
         }
     }
     return best;
+}
+
+// For a file that does not exist: what its folder holds instead, so a model that guessed a name
+// reads a real one rather than the same guess again.
+std::string whatTheFolderHolds(const std::string& path) {
+    constexpr size_t kListed = 10;
+    std::error_code ec;
+    const fs::path asked = fs::u8path(path);
+    if (fs::exists(asked, ec)) return "";
+    const fs::path dir = asked.has_parent_path() ? asked.parent_path() : fs::path(".");
+    if (!fs::is_directory(dir, ec)) {
+        return " It does not exist, and neither does its folder " + dir.u8string() + ".";
+    }
+    const std::string ext = gaia::detail::lowerAscii(asked.extension().u8string());
+    std::vector<std::string> alike;
+    size_t files = 0, seen = 0;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (++seen > 2000) break;
+        std::error_code fe;
+        if (!it->is_regular_file(fe)) continue;
+        const std::string name = it->path().filename().u8string();
+        if (name.empty() || name[0] == '.') continue;
+        ++files;
+        if (!ext.empty() && gaia::detail::lowerAscii(it->path().extension().u8string()) == ext) alike.push_back(name);
+    }
+    std::string out = " It does not exist.";
+    if (alike.empty()) {
+        out += files == 0 ? " Its folder holds no files."
+                          : " Its folder holds " + std::to_string(files) + (files == 1 ? " file" : " files") +
+                                (ext.empty() ? "" : ", none of them " + ext) + ".";
+    } else {
+        std::sort(alike.begin(), alike.end());
+        out += " Its folder holds " + std::to_string(alike.size()) + " " + ext + (alike.size() == 1 ? " file: " : " files: ");
+        for (size_t i = 0; i < alike.size() && i < kListed; ++i) out += (i ? ", " : "") + alike[i];
+        if (alike.size() > kListed) out += ", and " + std::to_string(alike.size() - kListed) + " more";
+        out += ".";
+    }
+    return out + " Read a file that is there, or find the right name with file_search; reading this name again "
+                 "will fail the same way.";
 }
 
 } // namespace
@@ -382,22 +424,6 @@ void FileStateTracker::recordHash(const std::string& path,
     record.hash = hash;
     record.size = size;
     storage.records[trackerKey(path)] = std::move(record);
-}
-
-std::string FileStateTracker::recordFromDisk(const std::string& path) {
-    const std::string hash = hashFile(path);
-    if (hash.empty()) return "";
-
-    std::error_code ec;
-    const auto size = fs::file_size(fs::u8path(path), ec);
-
-    Impl& storage = impl();
-    std::lock_guard<std::mutex> lock(storage.mutex);
-    Impl::Record record;
-    record.hash = hash;
-    record.size = ec ? 0 : static_cast<std::uint64_t>(size);
-    storage.records[trackerKey(path)] = record;
-    return hash;
 }
 
 FileStateTracker::Divergence FileStateTracker::check(
@@ -589,6 +615,24 @@ json excerptAround(const std::string& content, int centerLine) {
 
 } // namespace
 
+namespace {
+thread_local std::function<void()>* t_folderRelease = nullptr;
+}  // namespace
+
+WorkingFolderHandoff::WorkingFolderHandoff(std::function<void()> release)
+    : release_(std::move(release)), previous_(t_folderRelease) {
+    t_folderRelease = &release_;
+}
+
+WorkingFolderHandoff::~WorkingFolderHandoff() { t_folderRelease = previous_; }
+
+void WorkingFolderHandoff::release() {
+    if (!t_folderRelease || !*t_folderRelease) return;
+    const std::function<void()> once = std::move(*t_folderRelease);
+    *t_folderRelease = nullptr;
+    once();
+}
+
 // ---------------------------------------------------------------------------
 // registerAll
 // ---------------------------------------------------------------------------
@@ -626,7 +670,7 @@ ToolInfo FileIOTools::fileRead() {
 }
 
 /// UTF-16 text as UTF-8; the byte order comes from the mark, else from which bytes are NUL.
-static std::string utf16ToUtf8(const std::string& raw) {
+std::string utf16ToUtf8(const std::string& raw) {
     const auto byte = [&raw](size_t i) { return static_cast<unsigned char>(raw[i]); };
     size_t at = 0;
     bool little = true;
@@ -651,30 +695,69 @@ static std::string utf16ToUtf8(const std::string& raw) {
             }
         }
         if (cp >= 0xD800 && cp < 0xE000) cp = 0xFFFD;  // half of a pair on its own
-        if (cp < 0x80) out.push_back(static_cast<char>(cp));
-        else if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else if (cp < 0x10000) {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        } else {
-            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-        }
+        detail::appendUtf8(out, cp);
     }
     return out;
 }
 
-/// Rewrites bytes that are not UTF-8 as the Windows-1252 characters they most likely are.
-static size_t repairLegacyBytes(std::string& text) {
-    static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
-                                            0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
-                                            0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
-                                            0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+/// Windows-1252 bytes 0x80-0x9F as code points; 0x81, 0x8D, 0x8F, 0x90 and 0x9D are undefined.
+static const std::uint16_t kHigh[32] = {0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+                                        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x008D, 0x017D, 0x008F,
+                                        0x0090, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+                                        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x009D, 0x017E, 0x0178};
+
+static void appendWindows1252(std::string& out, unsigned char c) {
+    const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
+    if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+    } else {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    }
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+}
+
+/// Whether legacy bytes read as Western Windows-1252 text: no undefined byte, and most non-ASCII
+/// bytes are an accent inside an ASCII word or a currency sign by a digit. Cyrillic and Greek
+/// letters run together instead, and would decode to gibberish.
+static bool looksLikeWindows1252(const std::string& sample) {
+    const auto byte = [&sample](size_t i) { return static_cast<unsigned char>(sample[i]); };
+    const auto asciiLetter = [](unsigned char c) { return c < 0x80 && std::isalpha(c); };
+    const auto digit = [](unsigned char c) { return c >= '0' && c <= '9'; };
+    size_t high = 0, glued = 0;
+    for (size_t i = 0; i < sample.size(); ++i) {
+        const unsigned char c = byte(i);
+        if (c < 0x80) continue;
+        if (c == 0x81 || c == 0x8D || c == 0x8F || c == 0x90 || c == 0x9D) return false;
+        ++high;
+        const unsigned char before = i > 0 ? byte(i - 1) : ' ';
+        const unsigned char after = i + 1 < sample.size() ? byte(i + 1) : ' ';
+        const bool currency = c == 0x80 || c == 0xA2 || c == 0xA3 || c == 0xA4 || c == 0xA5;
+        if (asciiLetter(before) || asciiLetter(after) || (currency && (digit(before) || digit(after)))) ++glued;
+    }
+    return glued > 0 && glued * 2 >= high;
+}
+
+static std::string windows1252ToUtf8(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    for (const char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c < 0x80) out.push_back(ch);
+        else appendWindows1252(out, c);
+    }
+    return out;
+}
+
+std::string decodeLegacyText(const std::string& raw) {
+    const std::string head = raw.substr(0, 8192);
+    const TextKind kind = textKind(head);
+    if (kind == TextKind::Utf16) return utf16ToUtf8(raw);
+    if (kind == TextKind::LegacyEncoding && looksLikeWindows1252(head)) return windows1252ToUtf8(raw);
+    return raw;
+}
+
+size_t repairLegacyBytes(std::string& text) {
     std::string out;
     size_t repaired = 0;
     for (size_t i = 0; i < text.size();) {
@@ -689,14 +772,7 @@ static size_t repairLegacyBytes(std::string& text) {
             i += len;
             continue;
         }
-        const std::uint32_t cp = c < 0xA0 ? kHigh[c - 0x80] : c;
-        if (cp < 0x800) {
-            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        } else {
-            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        }
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        appendWindows1252(out, c);
         ++repaired;
         ++i;
     }
@@ -709,20 +785,10 @@ static size_t repairLegacyBytes(std::string& text) {
 static std::string tableSummary(const std::vector<std::string>& names,
                                 const std::vector<std::vector<std::string>>& data) {
     if (data.size() < 2 || names.size() < 2 || names.size() > 12) return "";
-    auto trim = [](std::string v) {
-        while (!v.empty() && std::isspace(static_cast<unsigned char>(v.back()))) v.pop_back();
-        size_t lead = 0;
-        while (lead < v.size() && std::isspace(static_cast<unsigned char>(v[lead]))) ++lead;
-        return v.substr(lead);
-    };
-    auto lower = [](std::string v) {
-        for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        return v;
-    };
-    auto number = [&trim](const std::string& raw, double& value) {
+    auto number = [](const std::string& raw, double& value) {
         std::string v;
         bool negative = false;
-        std::string cell = trim(raw);
+        std::string cell = gaia::detail::trimAllSpace(raw);
         // 1200,50 is a decimal comma; a thousands comma is followed by three digits.
         const size_t lastComma = cell.rfind(','), lastDot = cell.rfind('.');
         if (lastComma != std::string::npos && lastDot != std::string::npos && lastDot < lastComma) {
@@ -744,8 +810,8 @@ static std::string tableSummary(const std::vector<std::string>& names,
         if (negative) value = -value;
         return true;
     };
-    auto month = [&trim](const std::string& raw) -> std::string {
-        const std::string v = trim(raw);
+    auto month = [](const std::string& raw) -> std::string {
+        const std::string v = gaia::detail::trimAllSpace(raw);
         auto digits = [&v](size_t from, size_t count) {
             for (size_t i = from; i < from + count; ++i) {
                 if (i >= v.size() || !std::isdigit(static_cast<unsigned char>(v[i]))) return false;
@@ -773,8 +839,8 @@ static std::string tableSummary(const std::vector<std::string>& names,
         bool shortText = true;
         Column& col = cols[c];
         for (const auto& row : data) {
-            const std::string cell = c < row.size() ? trim(row[c]) : "";
-            std::string key = lower(cell);
+            const std::string cell = c < row.size() ? gaia::detail::trimAllSpace(row[c]) : "";
+            std::string key = gaia::detail::lowerAscii(cell);
             if (!cell.empty()) {
                 ++filled;
                 double v = 0;
@@ -792,7 +858,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             }
             col.keys.push_back(key);
         }
-        const std::string name = lower(trim(names[c]));
+        const std::string name = gaia::detail::lowerAscii(gaia::detail::trimAllSpace(names[c]));
         const bool identifier = name == "id" || name == "year" || name == "zip" ||
                                 (name.size() > 2 && (name.compare(name.size() - 2, 2, "id") == 0));
         if (!filled) continue;
@@ -830,7 +896,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             total += v;
             ++count;
         }
-        std::string line = trim(names[n]) + ": total " + shown(total, cols[n].whole) + " over " +
+        std::string line = gaia::detail::trimAllSpace(names[n]) + ": total " + shown(total, cols[n].whole) + " over " +
                            std::to_string(count) + " rows (average " +
                            shown(count ? total / static_cast<double>(count) : 0, false) + ", lowest " +
                            shown(low, cols[n].whole) + ", highest " +
@@ -845,7 +911,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             if (!key.empty()) ++counts[key];
         }
         if (numbers.empty() && counts.size() == data.size()) continue;  // every row its own label
-        std::string line = "rows by " + trim(names[g]) + ":";
+        std::string line = "rows by " + gaia::detail::trimAllSpace(names[g]) + ":";
         for (const auto& [key, count] : counts) line += " " + group.shown.at(key) + " " + std::to_string(count) + ",";
         line.pop_back();
         add(line);
@@ -867,7 +933,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
                 std::stable_sort(order.begin(), order.end(),
                                  [](const auto& a, const auto& b) { return a.second > b.second; });
             }
-            line = trim(names[n]) + " by " + trim(names[g]) + ":";
+            line = gaia::detail::trimAllSpace(names[n]) + " by " + gaia::detail::trimAllSpace(names[g]) + ":";
             for (const auto& [key, sum] : order) {
                 line += " " + group.shown.at(key) + " " + shown(sum, cols[n].whole);
                 if (!signedValues && total > 0) {
@@ -882,7 +948,7 @@ static std::string tableSummary(const std::vector<std::string>& names,
             if (group.kind != Kind::Label || sums.size() == data.size()) continue;  // one row each: nothing to average
             for (auto& entry : order) entry.second /= static_cast<double>(cells[entry.first]);
             std::stable_sort(order.begin(), order.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-            line = "average " + trim(names[n]) + " by " + trim(names[g]) + ":";
+            line = "average " + gaia::detail::trimAllSpace(names[n]) + " by " + gaia::detail::trimAllSpace(names[g]) + ":";
             for (const auto& [key, mean] : order) line += " " + group.shown.at(key) + " " + shown(mean, false) + ",";
             line.pop_back();
             add(line);
@@ -896,7 +962,7 @@ json FileIOTools::doFileRead(const json& args) {
     static constexpr size_t kChunkBytes = 64 * 1024;
 
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -911,13 +977,13 @@ json FileIOTools::doFileRead(const json& args) {
         // shown — a second read could hash a version the model never saw.
         std::ifstream file(fs::u8path(path), std::ios::binary);
         if (!file.is_open()) {
-            const std::string near = nearNamedFile(path);
-            if (!near.empty()) {
-                return json{{"error", path + " does not exist. " + near + " is in the same folder and has nearly the "
+            const std::string nearby = nearNamedFile(path);
+            if (!nearby.empty()) {
+                return json{{"error", path + " does not exist. " + nearby + " is in the same folder and has nearly the "
                                       "same name. If you read that one, tell the user the name they gave does not "
                                       "exist and which file you used instead."}};
             }
-            return json{{"error", "Cannot open file: " + path}};
+            return json{{"error", "Cannot open file: " + path + "." + whatTheFolderHolds(path)}};
         }
 
         const int startLine = args.value("start_line", 0);
@@ -1032,7 +1098,9 @@ json FileIOTools::doFileRead(const json& args) {
             if (truncated) content += "\n... [output truncated at 32 KB]";
             decodedUtf16 = true;
         }
-        if (kind == TextKind::LegacyEncoding) {
+        const bool decodedWindows1252 = kind == TextKind::LegacyEncoding && looksLikeWindows1252(head);
+        if (decodedWindows1252) content = windows1252ToUtf8(content);
+        if (kind == TextKind::LegacyEncoding && !decodedWindows1252) {
             return json{{"error", path + " is text in a legacy encoding, not UTF-8 (for example Windows-1252, "
                                       "CP1251 or Shift-JIS). Read it with a program that names the encoding, for "
                                       "example Python's open(path, encoding='cp1252')."},
@@ -1084,7 +1152,7 @@ json FileIOTools::doFileRead(const json& args) {
         }
 
         // Read to the end, so a character cut by the size limit is not taken for a stray byte.
-        const size_t legacyBytes = truncated ? 0 : repairLegacyBytes(content);
+        const size_t legacyBytes = truncated || decodedWindows1252 ? 0 : repairLegacyBytes(content);
         json out{
             {"content", content},
             {"lines", totalLines},
@@ -1093,6 +1161,11 @@ json FileIOTools::doFileRead(const json& args) {
             {"content_hash", shortHash(hash)},
         };
         if (crlfFile && !decodedUtf16) out["line_endings"] = "crlf";
+        if (decodedWindows1252) {
+            out["note"] = "This file is Windows-1252 text; the content shown is decoded. A program that opens it "
+                          "must name the encoding (Python: encoding='cp1252'), and file_edit can change only its "
+                          "ASCII text.";
+        }
         if (decodedUtf16) {
             out["note"] = "This file is UTF-16; the content shown is decoded. A program that opens it must name "
                           "the encoding (Python: encoding='utf-16'), and file_edit cannot change it.";
@@ -1105,7 +1178,7 @@ json FileIOTools::doFileRead(const json& args) {
         }
         // Small models copy rows into a script and get them wrong; point at the file instead.
         std::string ext = fs::u8path(path).extension().u8string();
-        for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        ext = gaia::detail::lowerAscii(std::move(ext));
         if ((ext == ".csv" || ext == ".tsv") && totalLines > 20) {
             out["note"] = (out.contains("note") ? out["note"].get<std::string>() + " " : std::string()) + "To total, count or compare this data, read the file by its path in a script "
                           "(pandas.read_csv or the csv module). Don't paste its rows into a command.";
@@ -1129,7 +1202,7 @@ json FileIOTools::doFileRead(const json& args) {
                 size_t lead = 0;
                 while (lead < v.size() && std::isspace(static_cast<unsigned char>(v[lead]))) ++lead;
                 v.erase(0, lead);
-                for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                v = gaia::detail::lowerAscii(std::move(v));
                 return v;
             };
             if (!rows.empty() && !blank(rows[0])) {
@@ -1198,7 +1271,7 @@ json FileIOTools::doFileRead(const json& args) {
                     for (fs::directory_iterator it(fs::u8path(path).parent_path(), ec), end;
                          it != end && !ec && budget-- > 0 && named < 3; it.increment(ec)) {
                         std::string e = it->path().extension().u8string();
-                        for (auto& c : e) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                        e = gaia::detail::lowerAscii(std::move(e));
                         if (!it->is_regular_file(ec) || (e != ".log" && e != ".txt" && e != ".err")) continue;
                         logs += (named++ ? ", " : "") + it->path().filename().u8string();
                     }
@@ -1227,10 +1300,10 @@ json FileIOTools::doFileRead(const json& args) {
         static const std::set<std::string> kDocuments = {".md", ".txt", ".pdf", ".docx", ".html", ".htm", ".rst"};
         auto series = [](const fs::path& file, long& number) -> std::string {
             std::string ext = file.extension().u8string();
-            for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            ext = gaia::detail::lowerAscii(std::move(ext));
             if (!kDocuments.count(ext)) return "";
             std::string stem = file.stem().u8string();
-            for (auto& c : stem) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            stem = gaia::detail::lowerAscii(std::move(stem));
             size_t digits = stem.size();
             while (digits && std::isdigit(static_cast<unsigned char>(stem[digits - 1]))) --digits;
             const std::string num = stem.substr(digits);
@@ -1317,8 +1390,6 @@ TextKind textKind(const std::string& head) {
     return TextKind::Utf8;
 }
 
-bool looksBinary(const std::string& head) { return textKind(head) == TextKind::Binary; }
-
 static std::string absoluteResultPath(const std::string& path) {
     const fs::path p = fs::u8path(path);
     if (p.is_absolute()) return path;
@@ -1328,20 +1399,6 @@ static std::string absoluteResultPath(const std::string& path) {
 }
 
 namespace {
-std::string lowerAscii(std::string s) {
-    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return s;
-}
-
-std::vector<std::string> splitNonEmpty(const std::string& s, char sep) {
-    std::vector<std::string> out;
-    std::stringstream parts(s);
-    for (std::string part; std::getline(parts, part, sep);) {
-        if (!part.empty()) out.push_back(part);
-    }
-    return out;
-}
-
 #ifdef _WIN32
 constexpr char kPathListSep = ';';
 #else
@@ -1356,17 +1413,36 @@ std::string pathKey(const fs::path& p) {
     std::string key = real.generic_u8string();
     while (key.size() > 1 && key.back() == '/' && key[key.size() - 2] != ':') key.pop_back();
 #ifdef _WIN32
-    key = lowerAscii(key);
+    key = gaia::detail::lowerAscii(key);
 #endif
     return key;
 }
 
+std::vector<std::string> searchPathFolders(const std::string& pathList) {
+    std::vector<std::string> folders;
+#ifdef _WIN32
+    for (std::string entry : gaia::detail::splitNonEmpty(pathList, kPathListSep)) {
+        entry.erase(std::remove(entry.begin(), entry.end(), '"'), entry.end());
+        if (!entry.empty()) folders.push_back(entry);
+    }
+#else
+    for (size_t from = 0; from <= pathList.size();) {
+        const size_t end = (std::min)(pathList.find(kPathListSep, from), pathList.size());
+        folders.push_back(pathList.substr(from, end - from));
+        from = end + 1;
+    }
+#endif
+    return folders;
+}
+
+std::string programExtensions() { return getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"); }
+
 bool shadowsAProgram(const fs::path& target, const std::string& pathList, const std::string& pathext) {
-    const std::string ext = lowerAscii(target.extension().u8string());
-    const std::vector<std::string> exts = splitNonEmpty(lowerAscii(pathext), ';');
+    const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
+    const std::vector<std::string> exts = gaia::detail::splitNonEmpty(gaia::detail::lowerAscii(pathext), ';');
     if (ext.empty() || std::find(exts.begin(), exts.end(), ext) == exts.end()) return false;
     const std::string stem = target.stem().u8string();
-    for (const auto& dir : splitNonEmpty(pathList, kPathListSep)) {
+    for (const auto& dir : searchPathFolders(pathList)) {
         for (const auto& e : exts) {
             std::error_code ec;
             if (fs::exists(fs::u8path(dir) / fs::u8path(stem + e), ec)) return true;
@@ -1375,17 +1451,206 @@ bool shadowsAProgram(const fs::path& target, const std::string& pathList, const 
     return false;
 }
 
+namespace {
+// gaiapy's STARTUP_EXECUTION_FILE_NAMES: files a shell, a login or git runs on their own.
+const std::set<std::string>& startupFileNames() {
+    static const std::set<std::string> names = {
+        ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".profile", ".zshrc",
+        ".zshenv", ".zprofile", ".zlogin", ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".logout",
+        ".inputrc", "config.fish", ".xinitrc", ".xprofile", ".xsession", ".xsessionrc", "profile.ps1",
+        "microsoft.powershell_profile.ps1", "microsoft.vscode_profile.ps1", ".gitconfig", "gitconfig",
+        "crontab"};
+    return names;
+}
+
+// Folders whose contents run regardless of name, as runs of lower-case path parts above the file.
+const std::vector<std::vector<std::string>>& startupFolderMarkers() {
+    static const std::vector<std::vector<std::string>> markers = {
+        {".git"},
+        {".config", "autostart"},
+        {".config", "systemd", "user"},
+        {"launchagents"},
+        {"launchdaemons"},
+        {"windowspowershell"},
+        {"documents", "powershell"},
+        {"start menu", "programs", "startup"},
+        // gaiacpp's settings file: it picks the model server and the key sent there.
+        {".config", "gaiacpp"},
+        {"appdata", "roaming", "gaiacpp"}};
+    return markers;
+}
+
+// gaiapy's GAIA_STATE_USER_CONTENT_SUBDIRS: the user's files inside GAIA's home; all else there is GAIA's own.
+const std::set<std::string>& gaiaContentFolders() {
+    static const std::set<std::string> folders = {"documents", "chat", "screenshots", "eval"};
+    return folders;
+}
+
+// gaiapy's _get_blocked_directories: system and key folders no write may land in.
+std::vector<std::string> systemFolders() {
+    std::vector<std::string> folders;
+    const std::string home = paths::homeDir();
+    const auto inHome = [&](std::initializer_list<const char*> parts) {
+        if (home.empty()) return;
+        fs::path p = fs::u8path(home);
+        for (const char* part : parts) p /= part;
+        folders.push_back(p.u8string());
+    };
+#ifdef _WIN32
+    const std::string windir = paths::trim(getEnvVar("WINDIR"));
+    folders = {windir.empty() ? "C:\\Windows" : windir, "C:\\Program Files", "C:\\Program Files (x86)",
+               "C:\\ProgramData\\Microsoft"};
+    inHome({".ssh"});
+    inHome({"AppData", "Roaming", "Microsoft", "Windows", "Start Menu", "Programs", "Startup"});
+#else
+    folders = {"/bin",  "/sbin", "/usr/bin", "/usr/sbin", "/usr/lib", "/usr/local/bin", "/usr/local/sbin",
+               "/etc",  "/boot", "/sys",     "/proc",     "/dev",     "/var/run",       "/var/log",
+               "/var/lib", "/var/spool", "/opt", "/Library/LaunchDaemons", "/Library/LaunchAgents"};
+    inHome({".ssh"});
+    inHome({".gnupg"});
+    inHome({"Library", "LaunchAgents"});
+#endif
+    return folders;
+}
+
+// pathKey, case-folded where the filesystem opens .SSH as .ssh.
+std::string foldedKey(const fs::path& p) {
+    std::string key = pathKey(p);
+#ifdef __APPLE__
+    key = gaia::detail::lowerAscii(key);
+#endif
+    return key;
+}
+
+// The part of `target` below `root`, "" when it is not below it; `same` when it is `root` itself.
+std::string partBelow(const std::string& target, const std::string& root, bool& same) {
+    same = target == root;
+    const bool rootEndsInSlash = !root.empty() && root.back() == '/';
+    const size_t skip = rootEndsInSlash ? root.size() : root.size() + 1;
+    if (target.size() <= skip || target.compare(0, root.size(), root) != 0) return "";
+    if (!rootEndsInSlash && target[root.size()] != '/') return "";
+    return target.substr(skip);
+}
+
+std::vector<std::string> lowerParts(const fs::path& p) {
+    std::vector<std::string> parts;
+    for (const auto& part : p) {
+        const std::string s = part.u8string();
+        if (s.empty() || s == "/" || s == "\\") continue;
+#ifdef _WIN32
+        parts.push_back(gaia::detail::lowerAscii(detail::windowsOpenedName(s)));
+#else
+        parts.push_back(gaia::detail::lowerAscii(s));
+#endif
+    }
+    return parts;
+}
+
+// The GAIA or system folder `p` lies in, "" for neither. `gaias` says which.
+std::string guardedFolderOf(const fs::path& p, bool& gaias) {
+    const std::string target = foldedKey(p);
+    bool same = false;
+    for (const std::string& home : {paths::gaiaHome(), paths::defaultGaiaHome(),
+                                    paths::normalize(paths::envValue("GAIA_CONFIG_DIR"))}) {
+        if (home.empty()) continue;
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(home)), same);
+        if (rest.empty() && !same) continue;
+        if (gaiaContentFolders().count(gaia::detail::lowerAscii(rest.substr(0, rest.find('/'))))) continue;
+        gaias = true;
+        return home;
+    }
+    for (const std::string& folder : systemFolders()) {
+        const std::string rest = partBelow(target, foldedKey(fs::u8path(folder)), same);
+        if (rest.empty() && !same) continue;
+        gaias = false;
+        return folder;
+    }
+    return "";
+}
+
+std::string guardedFolder(const fs::path& p) {
+    bool gaias = false;
+    return guardedFolderOf(p, gaias);
+}
+
+std::string writeBlockOf(const fs::path& p) {
+#ifdef _WIN32
+    // Judged by the file Windows would open, which a name can spell in more than one way.
+    for (const auto& part : p.relative_path()) {
+        const std::string s = part.u8string();
+        if (s.find(':') != std::string::npos && !(s.size() == 2 && s[1] == ':')) {
+            return "'" + s + "' names a stream inside a file, not a file";
+        }
+    }
+    const std::string name = gaia::detail::lowerAscii(detail::windowsOpenedName(p.filename().u8string()));
+#else
+    const std::string name = gaia::detail::lowerAscii(p.filename().u8string());
+#endif
+    if (startupFileNames().count(name)) {
+        return "'" + p.filename().u8string() + "' runs on its own when a shell, a login or a git command starts";
+    }
+    const std::vector<std::string> parts = lowerParts(p.parent_path());
+    for (const auto& marker : startupFolderMarkers()) {
+        if (marker.size() > parts.size()) continue;
+        for (size_t at = 0; at + marker.size() <= parts.size(); ++at) {
+            if (std::equal(marker.begin(), marker.end(), parts.begin() + static_cast<std::ptrdiff_t>(at))) {
+                std::string joined;
+                for (const auto& m : marker) joined += (joined.empty() ? "" : "/") + m;
+                return "'" + p.u8string() + "' is inside '" + joined +
+                       "', whose files run or are read on their own (at login, on a git command, or when GAIA starts)";
+            }
+        }
+    }
+    bool gaias = false;
+    const std::string folder = guardedFolderOf(p, gaias);
+    if (gaias) {
+        return "'" + p.u8string() + "' is inside GAIA's own folder '" + folder +
+               "', which holds its settings, permissions, memory and sessions";
+    }
+    if (!folder.empty()) return "'" + p.u8string() + "' is inside protected directory '" + folder + "'";
+    const std::string settings = paths::trim(setting(Setting::GaiacppConfig));
+    if (!settings.empty() && foldedKey(fs::u8path(settings)) == foldedKey(p)) {
+        return "'" + p.u8string() + "' is gaiacpp's settings file";
+    }
+    return "";
+}
+
+// `judge` on the path as written, then on where its links lead.
+std::string judgedAsWrittenAndReal(const std::string& path, std::string (*judge)(const fs::path&)) {
+    if (path.empty()) return "";
+    std::error_code ec;
+    const fs::path given = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
+    if (ec) return "";
+    std::string found = judge(given);
+    if (found.empty()) {
+        const fs::path real = fs::weakly_canonical(given, ec);
+        if (!ec && real != given) found = judge(real);
+    }
+    return found;
+}
+}  // namespace
+
+std::string protectedFolderOf(const std::string& path) { return judgedAsWrittenAndReal(path, guardedFolder); }
+
+std::string protectedWriteReason(const std::string& path) {
+    const std::string why = judgedAsWrittenAndReal(path, writeBlockOf);
+    if (why.empty()) return "";
+    return "Not written: " + why + ". A write there would make what the agent writes run, or change what GAIA may "
+           "do, without anyone asking, so no approval allows it. Tell the user what to change, and they can edit it "
+           "themselves.";
+}
+
 bool landsWhereCodeRuns(const fs::path& resolved) {
     for (const auto& part : resolved) {
-        if (lowerAscii(part.u8string()) == ".git") return true;
+        if (gaia::detail::lowerAscii(part.u8string()) == ".git") return true;
     }
     const std::string pathList = getEnvVar("PATH");
     const std::string parent = pathKey(resolved.parent_path());
-    for (const auto& dir : splitNonEmpty(pathList, kPathListSep)) {
-        if (pathKey(fs::u8path(dir)) == parent) return true;
+    for (const auto& dir : searchPathFolders(pathList)) {
+        if (pathKey(fs::u8path(dir.empty() ? "." : dir)) == parent) return true;
     }
 #ifdef _WIN32
-    if (shadowsAProgram(resolved, pathList, getEnvVar("PATHEXT", ".COM;.EXE;.BAT;.CMD"))) return true;
+    if (shadowsAProgram(resolved, pathList, programExtensions())) return true;
 #endif
     return false;
 }
@@ -1393,12 +1658,11 @@ bool landsWhereCodeRuns(const fs::path& resolved) {
 namespace {
 fs::path homeFolder() {
 #ifdef _WIN32
-    const wchar_t* home = _wgetenv(L"USERPROFILE");
-    return home && *home ? fs::path(home) : fs::path();
+    const std::string home = getEnvVar("USERPROFILE");
 #else
-    const char* home = std::getenv("HOME");
-    return home && *home ? fs::u8path(home) : fs::path();
+    const std::string home = getEnvVar("HOME");
 #endif
+    return home.empty() ? fs::path() : fs::u8path(home);
 }
 
 bool hiddenPart(const fs::path& p) {
@@ -1412,7 +1676,7 @@ bool hiddenPart(const fs::path& p) {
 #ifdef _WIN32
 // Stricter than the shared rule: a program file asks every time.
 bool programFile(const fs::path& target) {
-    const std::string ext = lowerAscii(target.extension().u8string());
+    const std::string ext = gaia::detail::lowerAscii(target.extension().u8string());
     return ext == ".com" || ext == ".exe" || ext == ".bat" || ext == ".cmd";
 }
 #endif
@@ -1421,7 +1685,7 @@ bool programFile(const fs::path& target) {
 std::string FileIOTools::changeScope(const std::string& path) {
     if (path.empty()) return "";
     std::error_code ec;
-    const fs::path target = fs::absolute(fs::u8path(path), ec).lexically_normal();
+    const fs::path target = fs::absolute(fs::u8path(paths::expandUser(path)), ec).lexically_normal();
     if (ec || !target.has_filename()) return "";
     const fs::path parent = target.parent_path();
     if (parent.empty() || parent == parent.root_path()) return "";
@@ -1455,34 +1719,109 @@ std::string FileIOTools::changeScope(const std::string& path) {
 // fileWrite
 // ---------------------------------------------------------------------------
 
+// Small models copy the working folder's last names into a relative path
+// (todo-3/work/x.md inside …/todo-3/work), which would land a folder too deep.
+static std::string repeatedWorkingFolderReason(const std::string& path) {
+    const fs::path rel = fs::u8path(path);
+    if (rel.is_absolute() || rel.has_root_name() || rel.has_root_directory()) return "";
+    std::error_code ec;
+    const fs::path cwd = fs::current_path(ec);
+    if (ec) return "";
+    const fs::path landed = (cwd / rel).lexically_normal();
+    if (fs::exists(landed.parent_path(), ec) || ec) return "";
+
+    const auto segment = [](const fs::path& p) {
+#ifdef _WIN32
+        return gaia::detail::lowerAscii(p.u8string());
+#else
+        return p.u8string();
+#endif
+    };
+    std::vector<fs::path> relParts;
+    for (const auto& part : rel.lexically_normal()) {
+        if (part.empty() || part == "." || part == "..") return "";
+        relParts.push_back(part);
+    }
+    std::vector<fs::path> cwdParts;
+    for (const auto& part : cwd.relative_path()) {
+        if (!part.empty()) cwdParts.push_back(part);
+    }
+    if (relParts.size() < 2) return "";
+    const size_t most = std::min(relParts.size() - 1, cwdParts.size());
+    for (size_t k = most; k >= 1; --k) {
+        bool repeats = true;
+        for (size_t i = 0; i < k && repeats; ++i) {
+            repeats = segment(relParts[i]) == segment(cwdParts[cwdParts.size() - k + i]);
+        }
+        if (!repeats) continue;
+        fs::path meant = cwd;
+        for (size_t i = k; i < relParts.size(); ++i) meant /= relParts[i];
+        return "Nothing was written: " + path + " repeats the end of the working folder's path (" +
+               cwd.u8string() + "), so it would create " + landed.parent_path().u8string() +
+               ", a folder that doesn't exist. If the file belongs in the working folder, write " +
+               meant.lexically_normal().u8string() + ". If you do want that new subfolder, write again " +
+               "with its absolute path.";
+    }
+    return "";
+}
+
 ToolInfo FileIOTools::fileWrite() {
     ToolInfo info;
     info.name = "file_write";
     info.description =
-        "Write content to a file. Creates parent directories if they do not "
-        "exist. Overwrites the file if it already exists. Rejected if the file "
-        "changed on disk after the last file_read — re-read it first.";
+        "Write content to a file, creating parent directories. Replaces the file "
+        "unless append is true, which adds to its end so a long file can go in "
+        "parts. Rejected if the file changed since the last file_read: re-read it first.";
     info.policy = ToolPolicy::CONFIRM;
     info.parameters = {
-        {"path", ToolParamType::STRING, /*required=*/true,
-         "Absolute or relative path to the file to write"},
-        {"content", ToolParamType::STRING, /*required=*/true,
-         "The text content to write to the file"},
+        {"path", ToolParamType::STRING, /*required=*/true, "Path of the file to write"},
+        {"content", ToolParamType::STRING, /*required=*/true, "The text to write"},
+        {"append", ToolParamType::BOOLEAN, /*required=*/false,
+         "Add to the end instead of replacing (default false)"},
+        {"new_line", ToolParamType::BOOLEAN, /*required=*/false,
+         "With append, to add a line: start it on a new line. Not for parts of one file"},
     };
     info.callback = doFileWrite;
     info.grantScope = [](const json& args) { return changeScope(args.value("path", "")); };
     info.grantFamily = kFileChangeFamily;
     info.draftArgument = "content";
     info.draftTarget = [](const json& written) {
-        const std::string path = written.value("path", "");
+        const std::string path = paths::expandUser(written.value("path", ""));
         return path.empty() ? path : absoluteResultPath(path);
     };
     return info;
 }
 
+std::string FileIOTools::breakBeforeAppend(const std::string& existing, const std::string& content) {
+    if (existing.empty() || content.empty()) return "";
+    const char last = existing.back();
+    if (last == '\n' || last == '\r' || content.front() == '\n' || content.front() == '\r') return "";
+    return lineBreaksOf(existing).crlfFile() ? "\r\n" : "\n";
+}
+
+FileIOTools::AppendLanding FileIOTools::appendLanding(const std::string& path, const std::string& content,
+                                                      bool newLine) {
+    AppendLanding landing;
+    const std::string expanded = paths::expandUser(path);
+    std::error_code ec;
+    if (expanded.empty() || !fs::is_regular_file(fs::u8path(expanded), ec) || ec) return landing;
+    std::string existing;
+    if (!readWholeFile(expanded, existing) || existing.empty()) return landing;
+    landing.fileHasText = true;
+    std::string body = existing;
+    if (!body.empty() && body.back() == '\n') body.pop_back();
+    if (!body.empty() && body.back() == '\r') body.pop_back();
+    const size_t cut = body.find_last_of('\n');
+    landing.lastLine = cut == std::string::npos ? body : body.substr(cut + 1);
+    const bool endsInBreak = existing.back() == '\n' || existing.back() == '\r';
+    const bool startsWithBreak = !content.empty() && (content.front() == '\n' || content.front() == '\r');
+    landing.newLine = endsInBreak || startsWithBreak || (newLine && !breakBeforeAppend(existing, content).empty());
+    return landing;
+}
+
 json FileIOTools::doFileWrite(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1491,12 +1830,17 @@ json FileIOTools::doFileWrite(const json& args) {
             return json{{"error", "content is required and must be a string"}};
         }
         const std::string& given = args["content"].get_ref<const std::string&>();
+        const bool append = args.value("append", false);
 
         const std::string notAFile = notAFileReason(path);
         if (!notAFile.empty()) return json{{"error", notAFile}};
 
         const std::string credential = credentialFileReason(path);
         if (!credential.empty()) return json{{"error", credential}};
+        const std::string protectedWrite = protectedWriteReason(path);
+        if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
+        const std::string repeated = repeatedWorkingFolderReason(path);
+        if (!repeated.empty()) return json{{"error", repeated}};
 
         FileStateTracker& tracker = FileStateTracker::instance();
         bool recreated = false;
@@ -1507,7 +1851,7 @@ json FileIOTools::doFileWrite(const json& args) {
             if (divergence.diverged) {
                 return staleRejection(path, "file_write", divergence);
             }
-            if (given.find("[redacted]") != std::string::npos) {
+            if (!append && given.find("[redacted]") != std::string::npos) {
                 std::string current;
                 if (!readWholeFile(path, current)) {
                     return json{{"error", "Cannot read " + path +
@@ -1547,17 +1891,28 @@ json FileIOTools::doFileWrite(const json& args) {
         const std::string converted = keepCrlf ? lfToCrlf(given) : std::string();
         const std::string& content = keepCrlf ? converted : given;
 
-        const std::string writeError = replaceFileContents(path, content);
+        std::string whole;
+        std::error_code readEc;
+        if (append && fs::exists(filePath, readEc) && !readEc && !readWholeFile(path, whole)) {
+            return json{{"error", "Cannot read " + path + " to add to its end. Nothing was written."}};
+        }
+        const bool newLine = append && args.value("new_line", false);
+        const std::string lineBreak = newLine ? breakBeforeAppend(whole, content) : std::string();
+        whole += lineBreak;
+        whole += content;
+        const std::string writeError = replaceFileContents(path, whole);
         if (!writeError.empty()) return json{{"error", writeError}};
 
-        tracker.recordWrite(path, content);
+        tracker.recordWrite(path, whole);
 
         json result{
             {"success", true},
             {"path", absoluteResultPath(path)},
-            {"bytes_written", static_cast<int>(content.size())},
-            {"content_hash", shortHash(FileStateTracker::hashContent(content))},
+            {"bytes_written", static_cast<int>(lineBreak.size() + content.size())},
+            {"content_hash", shortHash(FileStateTracker::hashContent(whole))},
         };
+        if (append) result["file_bytes"] = static_cast<int>(whole.size());
+        if (!lineBreak.empty()) result["line_break_added"] = true;
         if (keepCrlf) result["line_endings"] = "crlf";
         if (recreated) result["recreated"] = true;
         return result;
@@ -1596,7 +1951,7 @@ ToolInfo FileIOTools::fileEdit() {
 
 json FileIOTools::doFileEdit(const json& args) {
     try {
-        std::string path = args.value("path", "");
+        const std::string path = paths::expandUser(args.value("path", ""));
         if (path.empty()) {
             return json{{"error", "path is required"}};
         }
@@ -1613,10 +1968,20 @@ json FileIOTools::doFileEdit(const json& args) {
 
         const std::string credential = credentialFileReason(path);
         if (!credential.empty()) return json{{"error", credential}};
+        const std::string protectedWrite = protectedWriteReason(path);
+        if (!protectedWrite.empty()) return json{{"error", protectedWrite}};
 
         std::string content;
         if (!readWholeFile(path, content)) {
             return json{{"error", "Cannot open file: " + path}};
+        }
+        // Non-ASCII text would land as UTF-8 inside a legacy-encoded file, leaving it in two encodings.
+        const bool nonAsciiEdit = std::any_of(newStr.begin(), newStr.end(), [](char c) { return c & 0x80; });
+        std::string probe = nonAsciiEdit ? content : std::string();
+        if (nonAsciiEdit && repairLegacyBytes(probe) > 0) {
+            return json{{"error", path + " is text in a legacy encoding (for example Windows-1252), not UTF-8, so "
+                                      "file_edit can't add non-ASCII text to it. Edit it with a program that names "
+                                      "the encoding, for example Python's open(path, encoding='cp1252')."}};
         }
 
         const LineBreaks breaks = lineBreaksOf(content);
@@ -1740,21 +2105,22 @@ json FileIOTools::doFileEdit(const json& args) {
 // fileSearch
 // ---------------------------------------------------------------------------
 
-ToolInfo FileIOTools::fileSearch() {
+ToolInfo FileIOTools::fileSearch(std::chrono::milliseconds timeLimit) {
     ToolInfo info;
     info.name = "file_search";
     info.description =
         "Search for files by name pattern and/or content. The pattern supports "
         "glob wildcards (*, ?, [abc], and ** for directories); a pattern "
         "containing '/' is matched against the path relative to the search "
-        "root, otherwise against the file name. Files excluded by .gitignore "
-        "and the .git directory are skipped. Optionally filter by "
+        "root, otherwise against the file name. Files excluded by .gitignore, "
+        ".git/info/exclude, and the .git directory are skipped. Optionally filter by "
         "content_pattern (substring match within file contents).";
     info.policy = ToolPolicy::ALLOW;
     info.parameters = {
         {"pattern", ToolParamType::STRING, /*required=*/true,
          "Glob pattern to match file names or relative paths "
-         "(e.g. '*.cpp', 'test_*', 'src/**/*.h')"},
+         "(e.g. '*.cpp', 'test_*', 'src/**/*.h'), or a full path such as "
+         "'C:\\work\\notes.txt' or '/home/me/*.txt', which searches that folder"},
         {"path", ToolParamType::STRING, /*required=*/false,
          "Root directory to search in (default: current directory)"},
         {"content_pattern", ToolParamType::STRING, /*required=*/false,
@@ -1762,11 +2128,57 @@ ToolInfo FileIOTools::fileSearch() {
         {"max_results", ToolParamType::INTEGER, /*required=*/false,
          "Maximum number of results to return (default: 50)"},
     };
-    info.callback = doFileSearch;
+    info.callback = [timeLimit](const json& args) { return doFileSearch(args, timeLimit); };
     return info;
 }
 
-json FileIOTools::doFileSearch(const json& args) {
+FileSearchScope fileSearchScope(const std::string& path, std::string pattern) {
+    FileSearchScope scope;
+#ifdef _WIN32
+    // On Windows `\` separates folders; the glob escape it would be elsewhere has no use here.
+    std::replace(pattern.begin(), pattern.end(), '\\', '/');
+#endif
+    scope.absolutePattern = !pattern.empty() && fs::u8path(pattern).is_absolute();
+    if (!scope.absolutePattern) {
+        scope.target = paths::expandUser(path);
+        scope.pattern = pattern;
+        return scope;
+    }
+    // The folders before the first wildcard are the root; the rest is matched under it.
+    std::string dir;
+    std::string rest;
+    bool wild = false;
+    for (const fs::path& part : fs::u8path(pattern)) {
+        const std::string piece = part.generic_u8string();
+        if (piece.empty()) continue;
+        if (piece == "/") {
+            if (dir.empty() || dir.back() != '/') dir += '/';
+            continue;
+        }
+        wild = wild || piece.find_first_of("*?[") != std::string::npos;
+        std::string& side = wild ? rest : dir;
+        if (!side.empty() && side.back() != '/') side += '/';
+        side += piece;
+    }
+    if (!wild) {
+        std::error_code dirEc;
+        if (fs::is_directory(fs::u8path(dir), dirEc)) {
+            scope.target = dir;
+            scope.error = "pattern " + pattern +
+                          " names a folder. Pass it as path and a pattern such as * to list what is in it.";
+            return scope;
+        }
+        scope.target = dir;
+        scope.singleFile = true;
+        return scope;
+    }
+    scope.target = dir;
+    scope.pattern = rest;
+    return scope;
+}
+
+json FileIOTools::doFileSearch(const json& args, std::chrono::milliseconds timeLimit) {
+    const auto deadline = std::chrono::steady_clock::now() + timeLimit;
     try {
         static constexpr size_t kMaxPatternBytes = 512;
 
@@ -1785,10 +2197,98 @@ json FileIOTools::doFileSearch(const json& args) {
                              "pass content_pattern for a substring search."}};
         }
 
-        std::string searchPath = args.value("path", ".");
+        const FileSearchScope scope = fileSearchScope(args.value("path", "."), pattern);
+        if (!scope.error.empty()) return json{{"error", scope.error}};
+        const bool absolutePattern = scope.absolutePattern;
+        const std::string searchPath = scope.singleFile ? std::string() : scope.target;
+        pattern = scope.pattern;
         std::string contentPattern = args.value("content_pattern", "");
         int maxResults = args.value("max_results", 50);
         if (maxResults <= 0) maxResults = 50;
+
+        json matches = json::array();
+        int total = 0;
+        int ignoredSkipped = 0;
+        int credentialSkipped = 0;
+        int tooLargeSkipped = 0;
+        bool stopped = false;
+        bool outOfTime = false;
+        const auto ended = [&] {
+            if (!stopped && !outOfTime) {
+                stopped = CommandCancelScope::requested();
+                outOfTime = !stopped && std::chrono::steady_clock::now() >= deadline;
+            }
+            return stopped || outOfTime;
+        };
+        // getline reads a file with no line breaks into one string.
+        constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
+
+        // Records a file whose name matched: as one hit, or as its lines holding content_pattern.
+        const auto consider = [&](const fs::path& file, const std::string& filename, const std::string& shown) {
+            if (contentPattern.empty()) {
+                ++total;
+                if (static_cast<int>(matches.size()) < maxResults) matches.push_back(json{{"path", shown}});
+                return;
+            }
+            // A match line would hand over what file_read refuses to show.
+            if (isCredentialFileName(filename)) {
+                ++credentialSkipped;
+                return;
+            }
+            std::error_code sizeEc;
+            if (fs::file_size(file, sizeEc) > kMaxSearchedFileBytes && !sizeEc) {
+                ++tooLargeSkipped;
+                return;
+            }
+            std::ifstream in(file);
+            if (!in.is_open()) return;
+            std::string line;
+            int lineNum = 0;
+            while (std::getline(in, line)) {
+                ++lineNum;
+                if (lineNum % 4096 == 0 && ended()) break;
+                if (line.find(contentPattern) == std::string::npos) continue;
+                ++total;
+                if (static_cast<int>(matches.size()) < maxResults) {
+                    std::string context = line;
+                    if (context.size() > 200) context = context.substr(0, 200) + "...";
+                    matches.push_back(json{{"path", shown}, {"line", lineNum}, {"context", context}});
+                }
+            }
+        };
+        const auto finish = [&] {
+            json result{
+                {"matches", matches},
+                {"total", total},
+                {"ignored_skipped", ignoredSkipped},
+            };
+            if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
+            if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
+            if (stopped) {
+                result["incomplete"] = true;
+                result["note"] = "The search was stopped before it finished, so there may be more matches.";
+            } else if (outOfTime) {
+                result["incomplete"] = true;
+                result["note"] =
+                    "The search reached its " +
+                    std::to_string(std::chrono::duration_cast<std::chrono::seconds>(timeLimit).count()) +
+                    "-second time limit before every folder was read, so there may be more matches. "
+                    "Search a smaller folder with path.";
+            }
+            return result;
+        };
+
+        // A full path to one file is that file: no walk of the folder it sits in.
+        if (scope.singleFile) {
+            const fs::path file = fs::u8path(scope.target);
+            std::error_code fileEc;
+            if (fs::is_regular_file(file, fileEc)) {
+                consider(file, file.filename().u8string(), file.generic_u8string());
+            }
+            json result = finish();
+            if (total == 0 && contentPattern.empty()) result["note"] = "No file at " + scope.target + ".";
+            return result;
+        }
 
         const fs::path searchDir = fs::u8path(searchPath);
         if (!fs::exists(searchDir)) {
@@ -1799,13 +2299,25 @@ json FileIOTools::doFileSearch(const json& args) {
             return json{{"error", "Search path is not a directory: " + searchPath}};
         }
 
+        // The walk never reads the working folder, so another chat may move it once it starts.
+        std::error_code absEc;
+        const fs::path walkDir = fs::absolute(searchDir, absEc);
+        if (absEc) {
+            return json{{"error", "Cannot resolve search path " + searchPath + ": " + absEc.message()}};
+        }
+        // Matches are shown as the path was written: "src/a.cpp" for a search of "src".
+        const auto shownPath = [&](const fs::path& entry) {
+            if (searchDir.is_absolute()) return entry.generic_u8string();
+            return (searchDir / entry.lexically_relative(walkDir)).generic_u8string();
+        };
+
         // Rules governing the root are resolved up front; each subdirectory's
         // own .gitignore is folded in as the walk reaches it. Rules are scoped
         // to their own directory, so a nested file cannot affect a sibling.
-        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(searchPath);
+        GitignoreMatcher ignore = GitignoreMatcher::forDirectory(walkDir.u8string());
 
         std::error_code rootEc;
-        const fs::path root = fs::canonical(searchDir, rootEc);
+        const fs::path root = fs::canonical(walkDir, rootEc);
         if (rootEc) {
             return json{{"error", "Cannot resolve search path " + searchPath + ": " + rootEc.message()}};
         }
@@ -1818,22 +2330,16 @@ json FileIOTools::doFileSearch(const json& args) {
             return !fromRoot.empty() && *fromRoot.begin() != fs::path("..");
         };
 
-        // A pattern with a separator addresses a path; otherwise a file name.
-        const bool pathPattern = pattern.find('/') != std::string::npos;
+        // A pattern with a separator, or one that began as a full path, addresses a path; otherwise a file name.
+        const bool pathPattern = absolutePattern || pattern.find('/') != std::string::npos;
         const GlobOptions globOpts{/*pathMode=*/pathPattern,
                                    /*caseInsensitive=*/false};
 
-        json matches = json::array();
-        int total = 0;
-        int ignoredSkipped = 0;
-        int credentialSkipped = 0;
-        int tooLargeSkipped = 0;
-        // getline reads a file with no line breaks into one string.
-        constexpr std::uintmax_t kMaxSearchedFileBytes = 64u * 1024u * 1024u;
-
+        WorkingFolderHandoff::release();
         std::error_code ec;
-        for (auto it = fs::recursive_directory_iterator(searchDir, fs::directory_options::skip_permission_denied, ec);
+        for (auto it = fs::recursive_directory_iterator(walkDir, fs::directory_options::skip_permission_denied, ec);
              it != fs::recursive_directory_iterator(); it.increment(ec)) {
+            if (ended()) break;
             if (ec) {
                 ec.clear();
                 continue;
@@ -1896,60 +2402,10 @@ json FileIOTools::doFileSearch(const json& args) {
             }
             if (!nameMatches) continue;
 
-            // If content_pattern is specified, search within file
-            if (!contentPattern.empty()) {
-                // A match line would hand over what file_read refuses to show.
-                if (isCredentialFileName(filename)) {
-                    ++credentialSkipped;
-                    continue;
-                }
-                std::error_code sizeEc;
-                if (fs::file_size(entryPath, sizeEc) > kMaxSearchedFileBytes && !sizeEc) {
-                    ++tooLargeSkipped;
-                    continue;
-                }
-                std::ifstream file(entryPath);
-                if (!file.is_open()) continue;
-
-                std::string line;
-                int lineNum = 0;
-                while (std::getline(file, line)) {
-                    ++lineNum;
-                    if (line.find(contentPattern) != std::string::npos) {
-                        ++total;
-                        if (static_cast<int>(matches.size()) < maxResults) {
-                            json match;
-                            match["path"] = entryPath.generic_u8string();
-                            match["line"] = lineNum;
-                            // Trim context to reasonable length
-                            std::string context = line;
-                            if (context.size() > 200) {
-                                context = context.substr(0, 200) + "...";
-                            }
-                            match["context"] = context;
-                            matches.push_back(std::move(match));
-                        }
-                    }
-                }
-            } else {
-                // Name match only
-                ++total;
-                if (static_cast<int>(matches.size()) < maxResults) {
-                    json match;
-                    match["path"] = entryPath.generic_u8string();
-                    matches.push_back(std::move(match));
-                }
-            }
+            consider(entryPath, filename, shownPath(entryPath));
         }
 
-        json result{
-            {"matches", matches},
-            {"total", total},
-            {"ignored_skipped", ignoredSkipped},
-        };
-        if (credentialSkipped > 0) result["credential_files_skipped"] = credentialSkipped;
-        if (tooLargeSkipped > 0) result["files_over_64mb_skipped"] = tooLargeSkipped;
-        return result;
+        return finish();
     } catch (const std::exception& e) {
         return json{{"error", std::string("file_search failed: ") + e.what()}};
     }

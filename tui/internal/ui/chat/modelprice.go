@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 // Turning measured tokens into money.
@@ -218,15 +220,14 @@ func priceFilePath() string {
 	if p := strings.TrimSpace(os.Getenv("GAIA_MODEL_PRICES")); p != "" {
 		return p
 	}
-	home := strings.TrimSpace(os.Getenv("GAIA_HOME"))
-	if home == "" {
-		h, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		home = filepath.Join(h, ".gaia")
+	if home := strings.TrimSpace(os.Getenv("GAIA_HOME")); home != "" {
+		return filepath.Join(gaiahome.ExpandPath(home), "model-prices.json")
 	}
-	return filepath.Join(home, "model-prices.json")
+	h, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(h, ".gaia", "model-prices.json")
 }
 
 // lookupPrice returns the rate card for a model, or nil when none is known.

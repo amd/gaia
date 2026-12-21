@@ -19,6 +19,7 @@ from gaia.llm.lemonade_client import (
     DEFAULT_EMBEDDING_MODEL,
     DEFAULT_MODEL_NAME,
     LARGE_DEFAULT_MODEL_NAME,
+    NPU_LARGE_MODEL_NAME,
     SMALL_DEFAULT_MODEL_NAME,
     TINY_DEFAULT_MODEL_NAME,
     LemonadeClient,
@@ -562,6 +563,25 @@ def lemonade_target(monkeypatch):
     return use
 
 
+@pytest.mark.parametrize(
+    "url, remote",
+    [
+        ("http://192.168.1.50:13305", True),
+        ("http://gpu-box.lan:13305", True),
+        ("http://127.0.0.1:13305", False),
+        ("http://localhost:13305", False),
+    ],
+)
+def test_the_plan_says_when_the_users_server_is_on_another_pc(
+    lemonade_target, url, remote
+):
+    """Setup's "this PC" lines are wrong for a server on another PC (#10107)."""
+    from gaia.llm import lemonade_choice
+
+    lemonade_target(lemonade_choice.MODE_EXTERNAL, base_url=url)
+    assert sp._lemonade()["remote"] is remote
+
+
 def test_gaias_own_not_running_never_asks_the_default_port(
     lemonade_target, monkeypatch
 ):
@@ -573,7 +593,13 @@ def test_gaias_own_not_running_never_asks_the_default_port(
         lambda self: pytest.fail(f"asked {self.base_url}, not GAIA's own server"),
     )
     plan = sp.build_plan()
-    assert plan["lemonade"] == {"mode": "gaia", "url": None, "reachable": False}
+    assert plan["lemonade"] == {
+        "mode": "gaia",
+        "url": None,
+        "reachable": False,
+        "remote": False,
+        "models_folder": None,
+    }
     assert plan["chat_model"]["downloaded"] is None
     assert plan["decided_after_server"] is True
     assert plan["download_gb"] and plan["download_gb"] > 5
@@ -627,6 +653,8 @@ def client():
     app = FastAPI()
     app.include_router(setup_router.router)
     app.state.db = ChatDatabase(":memory:")
+    # The test client is no real address; requests here stand for this PC's.
+    app.dependency_overrides[setup_router.require_local_pc] = lambda: None
     return TestClient(app)
 
 
@@ -730,6 +758,43 @@ def test_choices_on_the_setup_screen_return_its_local_plan(
     )
     assert r.status_code == 200
     assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_a_models_folder_is_used_and_the_new_plan_returned(
+    client, running, monkeypatch
+):
+    from gaia.llm import models_folder
+
+    running(BIG_GPU, downloaded=[DEFAULT_MODEL_NAME])
+    chosen = []
+    monkeypatch.setattr(models_folder, "use_models_folder", chosen.append)
+    r = client.post("/api/setup/models-folder", json={"path": "D:/hf/hub"}, headers=UI)
+    assert r.status_code == 200
+    assert chosen == ["D:/hf/hub"]
+    assert DEFAULT_MODEL_NAME in _plan_ids(r.json())
+
+
+def test_choosing_a_models_folder_answers_only_this_pc(running):
+    app = FastAPI()
+    app.include_router(setup_router.router)
+    app.state.db = ChatDatabase(":memory:")
+    r = TestClient(app).post(
+        "/api/setup/models-folder", json={"path": "D:/hf/hub"}, headers=UI
+    )
+    assert r.status_code == 403
+
+
+def test_an_unusable_models_folder_is_422_saying_why(client, running, monkeypatch):
+    from gaia.llm import models_folder
+
+    def refuse(path):
+        raise models_folder.ModelsFolderError("No Lemonade models are in D:/x.")
+
+    running(BIG_GPU)
+    monkeypatch.setattr(models_folder, "use_models_folder", refuse)
+    r = client.post("/api/setup/models-folder", json={"path": "D:/x"}, headers=UI)
+    assert r.status_code == 422
+    assert r.json()["detail"] == "No Lemonade models are in D:/x."
 
 
 def test_setup_screen_can_skip_the_local_chat_pick_while_chat_is_on_the_cloud(
@@ -870,14 +935,108 @@ class _LemonadeWithFlm(_FakeLemonade):
         self.downloaded.discard(model_name)
 
 
+class _LemonadeWithQwen4Npu(_FakeLemonade):
+    """Lemonade 2026.51.5 with its NPU backend in: it lists Qwen4's NPU build."""
+
+    def list_models(self, show_all=False):
+        data = super().list_models(show_all)["data"]
+        data.append(
+            {
+                "id": NPU_LARGE_MODEL_NAME,
+                "downloaded": NPU_LARGE_MODEL_NAME in self.downloaded,
+                "size": 25.0,
+                "recipe": "flm",
+                "labels": ["chat", "vision", "tool-calling"],
+            }
+        )
+        return {"data": data}
+
+
+def test_setup_offers_qwen4_npu_untested_and_never_picks_it(monkeypatch, config_file):
+    config_file.write_text(json.dumps({"experimental_backends": True}))
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    plan = sp.build_plan()
+    qwen = _entry(plan, NPU_LARGE_MODEL_NAME)
+    assert qwen["chat_choice"] and qwen["gaia_model"] and qwen["recipe"] == "flm"
+    assert qwen["support"] == "untested" and qwen["backend_untested"]
+    # GAIA's 45 GB download, not the 25 GB Lemonade lists.
+    assert qwen["full_size_gb"] == 45.0 and qwen["size_gb"] == 45.0
+    assert not (qwen["planned"] or qwen["recommended"] or qwen["selected"])
+
+
+@pytest.mark.parametrize("downloaded", [False, True])
+def test_setup_hides_qwen4_npu_with_experimental_backends_off(
+    monkeypatch, config_file, downloaded
+):
+    """Unproven: not listed, and refused by name, until the user opts in."""
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    if downloaded:
+        fake.downloaded.add(NPU_LARGE_MODEL_NAME)
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
+    with pytest.raises(sp.UnknownModel, match="Experimental backends"):
+        sp.choose_chat_model(NPU_LARGE_MODEL_NAME, acknowledge_no_fit=True)
+    with pytest.raises(sp.UnknownModel):
+        sp.check_extra_models([NPU_LARGE_MODEL_NAME])
+
+
+@pytest.mark.parametrize("saved", ["default_model", "last_model"])
+def test_a_saved_qwen4_npu_still_loads_with_experimental_backends_off(
+    monkeypatch, config_file, saved
+):
+    config_file.write_text(json.dumps({saved: NPU_LARGE_MODEL_NAME}))
+    fake = _LemonadeWithQwen4Npu(BIG_GPU, version="2026.51.5")
+    fake.downloaded.add(NPU_LARGE_MODEL_NAME)
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    qwen = _entry(sp.build_plan(), NPU_LARGE_MODEL_NAME)
+    assert qwen["chat_choice"] and qwen["backend_untested"]
+
+
+def test_setup_does_not_offer_qwen4_npu_a_lemonade_does_not_list(running, config_file):
+    config_file.write_text(json.dumps({"experimental_backends": True}))
+    running(BIG_GPU)
+    assert NPU_LARGE_MODEL_NAME not in [e["id"] for e in sp.build_plan()["catalog"]]
+    # This PC has an NPU, so the refusal must not say it has none.
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_LARGE_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Lemonade Server that lists it" in str(raised.value)
+    assert "has none" not in str(raised.value)
+
+
 @pytest.fixture
-def flm_box(monkeypatch):
+def flm_box(monkeypatch, config_file):
+    """The user already chats on *FLM*, an NPU build GAIA hasn't proven."""
+
     def use(capacity=SMALL_GPU, downloaded=(FLM,), free_gb=None):
         fake = _LemonadeWithFlm(capacity, downloaded, free_gb=free_gb)
         monkeypatch.setattr(sp, "_client", lambda url: fake)
+        config_file.write_text(json.dumps({"last_model": FLM}))
         return fake
 
     return use
+
+
+def test_catalog_leaves_out_an_npu_build_gaia_has_not_proven(monkeypatch, config_file):
+    """Settings' Default chat model offers what the model list does (#10947)."""
+    fake = _LemonadeWithFlm(SMALL_GPU, (FLM,))
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    for experimental in (False, True):
+        config_file.write_text(json.dumps({"experimental_backends": experimental}))
+        assert FLM not in [e["id"] for e in sp.build_plan()["catalog"]]
+    with pytest.raises(sp.UnknownModel, match="NPU build GAIA hasn't tested"):
+        sp.choose_chat_model(FLM)
+
+
+@pytest.mark.parametrize("saved", ["default_model", "last_model"])
+def test_catalog_keeps_an_unproven_npu_build_the_user_already_chose(
+    monkeypatch, config_file, saved
+):
+    fake = _LemonadeWithFlm(SMALL_GPU, (FLM,))
+    monkeypatch.setattr(sp, "_client", lambda url: fake)
+    config_file.write_text(json.dumps({saved: FLM}))
+    entry = _entry(sp.build_plan(), FLM)
+    assert entry["chat_choice"] and entry["downloaded"]
 
 
 def _entry(plan, model_id):
@@ -985,6 +1144,20 @@ def test_catalog_lists_every_downloaded_image_model_for_settings(image_box):
     assert "SD-1.5" not in ids and "RealESRGAN" not in ids
 
 
+def test_setup_offers_the_image_models_on_the_server_and_the_saved_choice(
+    image_box, config_file
+):
+    """Setup offers them beside SDXL-Turbo, and starts on the one Settings saved."""
+    config_file.write_text(json.dumps({"image_model": "SD-Turbo"}))
+    plan = sp.build_plan()
+    assert plan["image_model"] == "SD-Turbo"
+    for model_id in ("SD-Turbo", "SDXL-Base-1.0"):
+        assert _entry(plan, model_id)["image_choice"] is True
+    sdxl = next((e for e in plan["catalog"] if e["id"] == "SDXL-Turbo"), None)
+    assert sdxl is None or sdxl["image_choice"] is False
+    assert not any(e["image_choice"] for e in plan["catalog"] if not e["downloaded"])
+
+
 def test_a_listed_image_model_is_removed_like_any_other_model(
     client, image_box, config_file
 ):
@@ -1002,6 +1175,25 @@ def test_a_listed_image_model_is_removed_like_any_other_model(
         ({"id": "fireworks.glm-5p3-flash", "labels": ["chat"]}, False),
         ({"id": "openrouter.some-model", "labels": ["chat", "cloud"]}, False),
         ({"id": "user.My-Local-GGUF", "labels": ["chat"], "device": "none"}, True),
+        # Engines GAIA hasn't evaluated chat on are not offered (#10110)...
+        (
+            {"id": "Flint-Loom", "labels": ["chat"], "recipe": "loom"},
+            False,
+        ),
+        # ...except a model GAIA's evals cover on that engine.
+        (
+            {
+                "id": "Qwen4-35B-A3B-Loom",
+                "labels": ["chat", "vision"],
+                "recipe": "loom",
+            },
+            True,
+        ),
+        (
+            {"id": "Some-Model-Hybrid", "labels": ["chat"], "recipe": "ryzenai-llm"},
+            False,
+        ),
+        ({"id": "Some-Model-LLAMACPP", "labels": ["chat"], "recipe": "LlamaCpp"}, True),
     ],
 )
 def test_catalog_tells_a_local_model_from_a_cloud_one(
@@ -1079,6 +1271,26 @@ def test_a_skipped_model_leaves_the_download_and_says_what_stops(flm_box):
     assert DEFAULT_MODEL_NAME not in [m["id"] for m in plan["models"]]
     assert _entry(plan, DEFAULT_MODEL_NAME)["skipped"]
     assert plan["download_gb"] == pytest.approx(0.3)
+
+
+def test_skip_for_now_records_gemma_on_disk_that_setup_no_longer_plans(
+    flm_box, config_file
+):
+    """The user's own chat model drops Gemma from the plan, but it is on disk and
+    setup would test it; Skip for now must be able to say no (#10110)."""
+    flm_box(downloaded=(FLM, DEFAULT_MODEL_NAME))
+    config_file.write_text(json.dumps({"default_model": FLM}))
+    assert not _entry(sp.build_plan(), DEFAULT_MODEL_NAME)["planned"]
+    sp.set_model_skipped(DEFAULT_MODEL_NAME, True)
+    assert json.loads(config_file.read_text())["skipped_models"] == [DEFAULT_MODEL_NAME]
+    assert _entry(sp.build_plan(), DEFAULT_MODEL_NAME)["skipped"]
+
+
+def test_a_vision_model_not_on_disk_or_planned_is_not_skippable(flm_box, config_file):
+    flm_box(downloaded=(FLM,))
+    config_file.write_text(json.dumps({"default_model": FLM}))
+    with pytest.raises(sp.UnknownModel):
+        sp.set_model_skipped(DEFAULT_MODEL_NAME, True)
 
 
 def test_picking_a_skipped_model_takes_it_off_the_skip_list(flm_box, config_file):
@@ -1654,7 +1866,9 @@ def test_a_cloud_setup_is_not_refused_for_a_saved_npu_model(
     _flm_backend(fake, "unsupported")
     started = []
     monkeypatch.setattr(
-        setup_router.runner, "start", lambda *a, **k: started.append(a) or {}
+        setup_router.runner,
+        "start",
+        lambda *a, **k: started.append(a) or {"state": "running"},
     )
     r = client.post("/api/setup/run", json={"skip_chat_model": True}, headers=UI)
     assert r.status_code == 200
@@ -1717,3 +1931,185 @@ def test_every_plan_field_is_declared_in_the_agent_ui_and_tui(running):
     entry = plan["catalog"][0]
     for key in ("tight", "fits", "fit_code", "reads_images", "setup_offer"):
         assert key in entry and key in ts_keys and key in go_keys, key
+
+
+def test_plan_names_the_gpu_whose_memory_it_counts(running):
+    """With an iGPU and a discrete card, llama.cpp loads on the card, so the plan
+    counts the card's memory and names the card (#9934, #10116)."""
+    fake = running(BIG_GPU, ram_gb=64)
+    real = fake.get_system_info
+
+    def mixed(timeout=None):
+        info = real(timeout)
+        info["devices"] = {
+            "amd_gpu": [
+                {
+                    "available": True,
+                    "integrated": True,
+                    "name": "AMD Radeon 8060S Graphics",
+                    "vram_gb": 0.5,
+                    "virtual_mem_gb": 62.5,
+                },
+                {
+                    "available": True,
+                    "integrated": False,
+                    "name": "AMD Radeon RX 7900 XTX",
+                    "vram_gb": 24.0,
+                },
+            ]
+        }
+        return info
+
+    fake.get_system_info = mixed
+    plan = sp.build_plan()
+    assert plan["memory_source"] == "AMD GPU"
+    assert plan["gpu_name"] == "AMD Radeon RX 7900 XTX"
+
+
+def test_plan_on_system_ram_names_no_gpu(no_server):
+    assert sp.build_plan()["gpu_name"] is None
+
+
+def test_choosing_an_npu_model_on_a_pc_without_one_says_it_needs_an_npu(running):
+    """`gaia init --use-model <FLM>` on a GPU-only PC named no NPU before."""
+    from gaia.llm.lemonade_client import NPU_DEFAULT_MODEL_NAME
+
+    fake = running(SMALL_GPU)
+    report = fake.get_system_info
+
+    def no_npu(timeout=None):
+        out = report(timeout)
+        out["devices"]["amd_npu"] = {"available": False}
+        return out
+
+    fake.get_system_info = no_npu
+    with pytest.raises(sp.CantRunHere) as raised:
+        sp.choose_chat_model(NPU_DEFAULT_MODEL_NAME, acknowledge_no_fit=True)
+    assert "Ryzen AI NPU" in str(raised.value)
+    assert "not a chat model GAIA knows" not in str(raised.value)
+
+
+def test_a_download_asked_for_by_name_that_may_not_fit_is_warned_about(running):
+    running(SMALL_GPU)
+    warnings = sp.extra_model_fit_warnings(
+        [LARGE_DEFAULT_MODEL_NAME, DEFAULT_MODEL_NAME]
+    )
+    assert len(warnings) == 1
+    assert "may not fit this PC" in warnings[0]
+    assert "asked for it by name" in warnings[0]
+    assert sp.extra_model_fit_warnings([]) == []
+
+
+def test_catalog_carries_lemonades_vision_label_without_trusting_it(flm_box):
+    """A model Lemonade labels vision is not auto-trusted, but can be chosen."""
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+    plan = sp.build_plan()
+    flm = _entry(plan, FLM)
+    assert flm["vision_label"] is True and flm["reads_images"] is False
+    assert _entry(plan, DEFAULT_EMBEDDING_MODEL)["vision_label"] is False
+
+
+def test_user_can_choose_untested_vision_labeled_model(running, config_file):
+    """A downloaded model Lemonade labels vision can be chosen for images only with
+    untested backends on."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model, vision_reader
+
+    custom = "My-Custom-VLM-GGUF"
+    fake = running(BIG_GPU)
+    listed = fake.list_models
+
+    def with_custom(show_all=False):
+        data = listed(show_all)["data"]
+        data.append(
+            {
+                "id": custom,
+                "downloaded": True,
+                "recipe": "llamacpp",
+                "labels": ["chat", "vision"],
+                "size": 5.0,
+            }
+        )
+        return {"data": data}
+
+    fake.list_models = with_custom
+    plan = sp.build_plan()
+    entry = _entry(plan, custom)
+    assert entry["vision_label"] is True
+    assert entry["reads_images"] is False
+    assert plan["vision_model"] is None
+
+    # Untested backends off: the untested model is refused.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(custom)
+
+    # Untested backends on: choosing it succeeds and saves vision_model.
+    saved = json.loads(config_file.read_text()) if config_file.exists() else {}
+    config_file.write_text(json.dumps({**saved, "experimental_backends": True}))
+    sp.choose_vision_model(custom)
+    assert sp.build_plan()["vision_model"] == custom
+    assert resolve_default_vision_model(custom) == custom
+    assert vision_reader(custom, fake) == (custom, None)
+
+    # A model without reads_images, vision role, or vision_label is still rejected.
+    with pytest.raises(sp.UnknownModel):
+        sp.choose_vision_model(DEFAULT_EMBEDDING_MODEL)
+
+
+def test_npu_chat_honors_explicit_self_vision_model_only(flm_box, config_file):
+    """On NPU, an untested vision-labeled chat model works when explicitly chosen,
+    while a different second model still never loads beside the NPU chat model."""
+    from gaia.llm.lemonade_client import resolve_default_vision_model
+
+    fake = flm_box()
+    listed = fake.list_models
+
+    def with_vision_label(show_all=False):
+        data = listed(show_all)["data"]
+        for e in data:
+            if e["id"] == FLM:
+                e["labels"] = ["chat", "vision"]
+        return {"data": data}
+
+    fake.list_models = with_vision_label
+    saved = json.loads(config_file.read_text()) if config_file.exists() else {}
+    config_file.write_text(json.dumps({**saved, "experimental_backends": True}))
+
+    # Default (nothing chosen): untested NPU model is not auto-trusted.
+    assert resolve_default_vision_model(FLM) is None
+
+    # Explicitly choosing the NPU chat model itself is honored.
+    sp.choose_vision_model(FLM)
+    assert resolve_default_vision_model(FLM) == FLM
+
+    # Explicitly choosing a different GPU model still does not load beside NPU chat.
+    sp.choose_vision_model(DEFAULT_MODEL_NAME)
+    assert resolve_default_vision_model(FLM) is None
+
+
+def test_a_downloaded_large_model_needs_no_free_disk(running):
+    """Qwen4 already on disk stays the pick on a nearly full drive."""
+    full_disk = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=16)
+    running(full_disk, downloaded={LARGE_DEFAULT_MODEL_NAME})
+    plan = sp.build_plan()
+    assert plan["recommended_model"] == LARGE_DEFAULT_MODEL_NAME
+    options = {o["id"]: o for o in plan["options"]}
+    assert options[LARGE_DEFAULT_MODEL_NAME]["fits"] is True
+
+
+def test_an_undownloaded_large_model_still_needs_free_disk(running):
+    full_disk = MachineCapacity(memory_gb=96, memory_source="AMD iGPU", disk_free_gb=16)
+    running(full_disk)
+    plan = sp.build_plan()
+    assert plan["recommended_model"] != LARGE_DEFAULT_MODEL_NAME
+    options = {o["id"]: o for o in plan["options"]}
+    assert "disk" in options[LARGE_DEFAULT_MODEL_NAME]["reason"]

@@ -51,11 +51,12 @@ def tool_surfaces():
 
     Both are pinned open in GAIA desktop's browser pane, where the browser
     tools register Playwright or not, so the count doesn't depend on the machine.
+    Both are built as the apps build the agent, with the step list on.
     """
     with isolated_registry(), pytest.MonkeyPatch.context() as mp:
         mp.setenv("GAIA_MEMORY_DISABLED", "1")
         mp.setattr(BrowserUseToolsMixin, "_pane_at_startup", lambda self: (True, True))
-        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True))
+        agent = GaiaAgent(config=GaiaAgentConfig(silent_mode=True, step_list=True))
         agent._register_tools()
         core = sorted(agent._tools_registry.keys())
 
@@ -252,6 +253,18 @@ def test_memory_capability_registers_when_memory_is_available(registered_tools):
 def test_memory_contributes_exactly_the_memory_tools(core_tools, registered_tools):
     """The 5-tool gap between the two surfaces is memory and nothing else."""
     assert set(registered_tools) - set(core_tools) == set(_MEMORY_TOOLS)
+
+
+def test_context7_schema_requires_library(monkeypatch):
+    from gaia.agents.base.tools import _TOOL_REGISTRY
+
+    with isolated_registry():
+        monkeypatch.setattr(shutil, "which", lambda name: "npx")
+        monkeypatch.delenv("PERPLEXITY_API_KEY", raising=False)
+        GaiaAgent._register_external_tools_conditional(object())
+        params = _TOOL_REGISTRY["search_documentation"]["parameters"]
+        assert params["library"]["required"]
+        assert params["query"]["required"]
 
 
 def test_profile_is_full_not_doc():

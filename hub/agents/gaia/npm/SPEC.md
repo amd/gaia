@@ -265,14 +265,14 @@ the header.
 | ------------------ | --------------------------------------- |
 | Default port       | `8141` (`DEFAULT_PORT` in `server.py`)  |
 | Reserved port      | `4001` — refused with a `RangeError`    |
-| Contract version   | `API_VERSION = "2.34"`                  |
+| Contract version   | `API_VERSION = "2.35"`                  |
 | Agent id / prefix  | `gaia` → `/v1/gaia/...`                 |
 
 ### 5.1 Endpoints
 
 | Method | Path                             | Purpose                                        |
 | ------ | -------------------------------- | ---------------------------------------------- |
-| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia" }` |
+| `GET`  | `/health`                        | Liveness. `{ "status": "ok", "service": "gaia-agent-gaia", "active_runs": 0 }`; `active_runs` counts turns running or waiting on an answer |
 | `GET`  | `/version`                       | Contract probe. `{ "apiVersion", "agentVersion" }` |
 | `GET`  | `/v1/gaia/version`               | The TUI's negotiation probe                    |
 | `GET`  | `/v1/gaia/init`                  | Readiness detail (Lemonade, model, connectors) |
@@ -283,6 +283,7 @@ the header.
 | `POST` | `/v1/gaia/query/{run_id}/respond`| Answer a mid-run question                      |
 | `POST` | `/v1/gaia/query/{run_id}/tool_decision` | Answer a confirmation-gated tool (≥ 2.14) |
 | `POST` | `/v1/gaia/sessions/{session_id}/bypass` | Turn full access on or off for one session (≥ 2.14): gated tools run unasked, the shell runs any command and Python runs any code. On a run the caller can answer, the file tools are granted out-of-scope paths unasked (still inside `GAIA_ALLOWED_PATHS`) |
+| `POST` | `/v1/gaia/sessions/{session_id}/workspace` | Turn workspace access on or off for one session (≥ 2.35): `{ "enabled", "folders" }`. File edits in the folders, and shell commands that start there, run unasked, the commands inside the OS sandbox; everything else still asks. Returns `commands_ask` when the sandbox can't run on this PC. Needs the caller-auth token to turn on; an unknown session is a `404` |
 | `POST` | `/v1/gaia/sessions/{session_id}/internet` | Turn one session's internet on or off from its next tool call, including in a turn already running (≥ 2.23) |
 | `GET`  | `/v1/gaia/sessions/{session_id}/grants` | The session's "always" answers, `{ key, label }` each (≥ 2.26) |
 | `DELETE` | `/v1/gaia/sessions/{session_id}/grants` | Revoke one (`?key=`) or all of them (≥ 2.26) |
@@ -302,7 +303,8 @@ missing required one is `422` before the agent runs. `run_id` must parse as a
 UUID (`uuid.UUID(v)`); a non-UUID string is also `422`. Everything else
 (`model`, `provider`, `max_steps`, `session_id`, `can_answer_questions`,
 `documents`, `allowed_paths`, `working_directory`, `memory`, `internet_off`,
-`changes_turn_id`, `surface`, and the one-shot fields below) is optional.
+`workspace_folders`, `changes_turn_id`, `surface`, and the one-shot fields
+below) is optional.
 
 A `query` that starts with `/research` is a research turn: the agent loads its
 `research-report` skill (or reuses it) and keeps the skill's instructions in the
@@ -416,6 +418,26 @@ body's value, and on a session's first turn it is a **404** because the
 session does not exist yet. A caller whose user can flip the switch while a
 turn starts re-reads it when `/query` answers and posts it if it changed.
 
+`workspace_folders` (contract ≥ 2.35) is the chat's workspace: absolute folders
+turn workspace access on for them before the turn runs, so its first gated tool
+is already covered, and `[]` turns it off. File edits in the folders run unasked
+(a file that runs code on its own still asks), and so do shell commands that
+start there, inside an OS sandbox (bubblewrap, Linux) with no network that
+can read the PC but write only the folders, the agent's scratch folder and a
+private `/tmp`, and in the folders nothing that runs code on its own (hidden
+files and folders, git's hooks and config, `PATH` folders: what a command
+creates there is set aside into GAIA's home when it exits, and what can't be
+checked or set aside makes the result an error naming it), with GAIA's data,
+credential files and folders, the session sockets and the PC's service sockets
+(`/run` is emptied) hidden. A command that
+names a path outside the folders, installs into the system, pushes, reaches the
+local network or needs the internet (`pip install`, `git fetch`, `curl`) still
+asks, as do Python and every other gated tool; deletes stay refused. Without bubblewrap, and on Windows and macOS, the commands ask.
+It needs `session_id`, and the caller-auth token to turn on; a home folder or a
+drive root is a `422`. A retained session keeps the last value; to reach a turn
+already running, `POST /v1/gaia/sessions/{session_id}/workspace`. Pre-2.35
+binaries `422` the field.
+
 `changes_turn_id` (contract ≥ 2.19) asks the agent to record the turn's file
 changes for undo. Before a tool writes, edits, creates or deletes a file, the
 agent saves a copy of it under `<GAIA home>/snapshots/<session_id>/<changes_turn_id>/`,
@@ -487,7 +509,7 @@ sealed as the agent prints the answer, so a run still storing memory when
 when the run had not finished 15 s after its answer. Pre-2.25 binaries `422`
 `turns`.
 
-`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default and never run in Light mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides both. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
+`turns_complete` (contract ≥ 2.34) says `turns` is the whole chat, first turn first, not a window of it. With chat summaries on and a `session_id`, the agent then folds older turns that no longer fit into one summary instead of dropping them, keeps that summary under the session id for later turns, and says so in a `status` event. Summaries are on by default, in every harness mode; `history_compaction` in `~/.gaia/config.json` turns them off and `GAIA_HISTORY_COMPACTION=on|off` overrides it. Send the flag only with every turn, since a summary only matches a chat sent from its first turn. `DELETE /sessions/{id}` deletes the stored summary too.
 
 A caller that sends `turns` is also streamed a `context_usage` event before the
 answer (contract ≥ 2.28):
@@ -496,6 +518,14 @@ It is the same event an in-process turn streams at turn start, so a composer's
 context meter fills during a long turn instead of staying blank until `final`.
 The counts are the shared estimate; the `final.context` copy that follows is
 measured with the loaded model's own tokenizer when it can be.
+The same event follows every model call of the turn. When Lemonade counted
+that request (its `x_lemonade_context`), `measured` carries the count and
+`used` is the server's total, prompt plus reply with any thinking sent back
+included, against `window`, the window one request gets on the server (with
+parallel requests, its share). The parts stay estimates, fitted to that total,
+with `thinking` and `other` (what the estimate cannot itemize) beside them.
+Until the next request goes out, every later `context_usage` and
+`final.context` shows that count. Without one, every number is the estimate.
 
 While a local model writes, the stream also carries `speed` events, at most
 twice a second (contract ≥ 2.33): `{ "type": "speed", "tokens", "ms" }`, the
@@ -530,6 +560,21 @@ An answer the end-of-turn check rewrites is taken back the same way: a
 before the new text or the check's next `tool_call`, and the client drops the
 `token` text since the last `tool_call`, so a turn shows one answer. A check
 that keeps the answer sends no retraction.
+
+While a shell command runs, a `status` with `"phase": "command_output"`
+carries `lines`: the command's last 5 lines that hold something, stdout and
+stderr as they arrived, escape sequences dropped, each cut to 200 characters,
+and masked as the finished result is. `message` is the last of them. One comes
+at most four times a second (twice on the Python agent), only when the lines
+change; each replaces the last, and the call's `tool_result` ends them. A
+command that prints nothing sends none, and neither does the Python agent on
+Windows, whose readers hand over output only at the end.
+
+A warning `status` (`level: "warning"`, for example configured MCP servers
+that were dropped or memory that is unavailable) may also carry `key`, a locale
+message key, and `params`, its string-valued interpolations, so a client can
+show the warning in its own language. A client that doesn't know the key shows
+`message`, the English sentence, as before.
 
 ```json
 {
@@ -580,9 +625,12 @@ paths call the same `build_memory_dump()` and return the identical shape.
 `GET /v1/gaia/skills` (contract ≥ 2.17) lists the skills the agent can load:
 `{ "skills": [{ "name", "description", "version", "tier", "tools", "path",
 "source" }], "invalid": { "<folder>": "<why it failed to parse>" } }`. It reads
-the same roots the agent does — its bundled skills, `~/.gaia/skills`, Claude
-Code skill folders — so a host without the Python package (the bundled skills
-live inside the binary) can still show them. `source` names the root a skill
+the agent's roots — its bundled skills, `~/.gaia/skills`, Claude Code skill
+folders — so a host without the Python package (the bundled skills live inside
+the binary) can still show them. In a project folder the user has not trusted,
+the listing still shows that project's `claude-project` skills and the plugins
+its `.claude/settings.json` turns on, but the agent will not load them until the
+user runs `gaia trust add <folder>`; a listed skill is not proof it is loadable. `source` names the root a skill
 came from: `agent-bundled`, `user`, `claude-project` (contract ≥ 2.26: the
 `.claude/skills` of the project the agent works in) or `claude-import` (other
 Claude Code skill folders), or `null` for any other root. An agent that predates
@@ -633,6 +681,8 @@ the counts came from the loaded model's own tokenizer or the shared estimate.
 A caller that sends `turns` gets it measured over those turns plus this turn's
 `model_messages`, tool results included, so `turns_in_view` and `turns_hidden`
 count whole turns; turns the caller left out itself are not in either count.
+Turns a stored chat summary stands in for count in `turns_summarized`, not
+`turns_hidden`, and the history counts the summary in their place.
 A turn that was stopped or ended on a model failure carries no `context`; a
 measurement that failed, or did not finish within 15 s, carries
 `context_error`, one sentence saying why, and the answer still stands. The
@@ -778,6 +828,12 @@ telling the caller that per-turn state — most visibly any loaded skill — did
 not survive and should be reloaded. That turn's `final` or `error` also carries
 `session_created: true` (§5.1).
 
+A session's MCP servers stop sooner than the session does: once it has gone
+**15 minutes** without a turn (`GAIA_MCP_IDLE_SECONDS`, in seconds), the
+servers it started are stopped to free their memory. The session, its
+conversation and its tools stay, and the next call to one of those tools starts
+its server again. Anything a server held only in memory is gone by then.
+
 A second `/query` reusing a `run_id` that is still in flight gets `409` —
 `run_id` is caller-minted, so mint a fresh UUID per request; reusing one would
 leave the earlier run with no way to be cancelled. A `/query` supplying a `model`
@@ -897,7 +953,8 @@ the HTTP surface above instead (§6.1).
 It emits the identical canonical event vocabulary, but its input channel accepts
 a JSON line carrying a `gaia_control` key: a back-channel that answers a
 confirmation prompt *while* a turn is in flight, toggles full access or
-"accept edits" (file edits inside the starting folder run unasked; commands still
+"accept edits" (file edits inside the starting folder run unasked, except `.py`
+and pytest config files while a skill grants `python` or `pytest`; commands still
 ask), and stops a turn (`cancel`) without ending the process — so loaded skills,
 "always" grants, history and the permission mode survive a cancel. Clearing the
 conversation (the `clear_conversation` query or the `clear_history` control) drops
@@ -909,8 +966,9 @@ host kills the process before the turn ends. Another process sharing the
 history file leaves a turn that is still running out of its model view.
 
 Over stdio, a recorded turn is followed by the same `context_usage` event,
-measured for the next message, so the terminal UI's context meter moves with
-every answer; and a turn that runs a plan sends it on a `status` as
+measured for the next message, and every model call is followed by one, so
+the terminal UI's context meter moves while a turn runs; and a turn that runs a
+plan sends it on a `status` as
 `plan: {steps, current_step}`. Both are in §10.3 of
 `docs/spec/agent-ui-query-sse-contract.md`.
 
@@ -1192,10 +1250,9 @@ stdout belongs to the TUI once it is exec'd, and to machine-readable JSON for
   in the host process, or `developer_mode: true` in `~/.gaia/config.json` (the
   Developer mode switch in both apps); `GAIA_DEVELOPER_MODE=0` turns a saved
   switch off.
-- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`
-  or `fireworks.deepseek-v4-pro-0813`. On any other model the skill and tools are
-  not loaded, and after a mid-chat model switch each tool refuses until the chat
-  is back on one of them. `gaia engineering` and the engineering MCP server accept only
+- **Model gate.** It runs only when the chat model is `fireworks.deepseek-v4p1-flash`.
+  On any other model the skill and tools are not loaded, and after a mid-chat
+  model switch each tool refuses until the chat is back on it. `gaia engineering` and the engineering MCP server accept only
   the explicit `--developer-mode` flag. It is separate from diagnostic `--dev`.
 - **Surface.** Only in that mode does the agent load the `gaia-harness-engineering`
   skill and the `share_engineering_context`, `append_engineering_context`,

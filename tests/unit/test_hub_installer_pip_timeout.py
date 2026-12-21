@@ -14,7 +14,9 @@ disk activity anywhere in its process tree.
 
 from __future__ import annotations
 
+import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -561,3 +563,87 @@ def test_real_uv_that_got_the_lock_then_failed_reports_the_real_error(
     message = str(excinfo.value)
     assert "another install is using it" not in message
     assert "gaia-no-such-pkg" in message
+
+
+# ── Finding uv where a desktop app's PATH doesn't reach ─────────────────────
+
+
+def _fake_uv(folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    uv = folder / ("uv.exe" if os.name == "nt" else "uv")
+    uv.write_text("", encoding="utf-8")
+    return uv
+
+
+def test_uv_off_path_is_tried_by_absolute_path(tmp_path, monkeypatch):
+    """A desktop app launched from the GUI has no ~/.local/bin on PATH."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia"))
+    monkeypatch.setattr(installer.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(installer.shutil, "which", lambda _name: None)
+    uv = _fake_uv(tmp_path / "home" / ".local" / "bin")
+
+    frontends = installer._pip_frontends()
+
+    assert [str(uv), "pip", "install", "--python", sys.executable] in frontends
+    assert frontends[-1] == [sys.executable, "-m", "pip", "install"]
+
+
+def test_every_uv_frontend_installs_for_the_python_gaia_runs_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia"))
+    monkeypatch.setattr(installer.Path, "home", lambda: tmp_path / "home")
+    _fake_uv(tmp_path / "gaia" / "bin")
+
+    for frontend in installer._pip_frontends():
+        if "uv" in os.path.basename(frontend[0]).lower() or "uv" in frontend[1:3]:
+            assert frontend[-2:] == ["--python", sys.executable], frontend
+
+
+def test_the_uv_already_on_path_is_not_tried_twice(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia"))
+    monkeypatch.setattr(installer.Path, "home", lambda: tmp_path / "home")
+    uv = _fake_uv(tmp_path / "home" / ".cargo" / "bin")
+    monkeypatch.setattr(installer.shutil, "which", lambda _name: str(uv))
+
+    assert installer._known_uv_binaries() == []
+
+
+def test_no_uv_anywhere_adds_no_frontends(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia"))
+    monkeypatch.setattr(installer.Path, "home", lambda: tmp_path / "home")
+    (tmp_path / "home" / ".local" / "bin").mkdir(parents=True)  # a folder is not uv
+
+    assert installer._known_uv_binaries() == []
+    assert len(installer._pip_frontends()) == 3
+
+
+def test_a_wheel_installs_through_the_managed_uv_when_path_has_none(
+    tmp_path, monkeypatch
+):
+    """The bundled Python has no pip and PATH has no uv: the managed uv runs."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path / "gaia"))
+    monkeypatch.setattr(installer.Path, "home", lambda: tmp_path / "home")
+    monkeypatch.setattr(installer.shutil, "which", lambda _name: None)
+    uv = _fake_uv(tmp_path / "gaia" / "bin")
+    ran = []
+
+    def run(cmd, _timeout):
+        ran.append(cmd)
+        if cmd[0] == str(uv):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "uv":
+            raise FileNotFoundError(cmd[0])
+        return subprocess.CompletedProcess(cmd, 1, "", "No module named pip")
+
+    monkeypatch.setattr(installer, "_run_frontend", run)
+    installer._default_run_pip(["--target", "site", "agent.whl"])
+
+    assert ran[-1] == [
+        str(uv),
+        "pip",
+        "install",
+        "--python",
+        sys.executable,
+        "--target",
+        "site",
+        "agent.whl",
+    ]

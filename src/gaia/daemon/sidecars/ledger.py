@@ -30,6 +30,7 @@ from typing import Optional
 from gaia.daemon import paths
 from gaia.daemon.sidecars.spec import AgentSidecarSpec
 from gaia.logger import get_logger
+from gaia.utils.process_tree import taskkill_exe
 
 logger = get_logger(__name__)
 
@@ -159,7 +160,7 @@ def _tree_kill(pid: int) -> None:
     try:
         if os.name == "nt":
             subprocess.run(
-                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                [taskkill_exe(), "/PID", str(pid), "/T", "/F"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 check=False,
@@ -174,8 +175,10 @@ def _tree_kill(pid: int) -> None:
             f"Manager (or `taskkill /PID {pid} /T /F` from an elevated prompt), "
             "then start the daemon again."
         ) from e
-    except (ProcessLookupError, OSError):
+    except ProcessLookupError:
         pass
+    except OSError as e:
+        logger.warning("Could not kill the stale sidecar pid %s: %s", pid, e)
 
 
 def _group_kill(pid: int) -> None:

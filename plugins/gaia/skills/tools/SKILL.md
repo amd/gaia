@@ -13,8 +13,7 @@ starts in under 50 ms. Over MCP it runs no model of its own; it serves tools.
 ## When its tools help
 
 - **Documents:** `index_document` then `query_documents` find the passages of PDFs,
-  Word files and text that answer a question, with file and page. PDFs need
-  `pdftotext` (poppler) on Windows and Linux.
+  Word files and text that answer a question, with file and page.
 - **Code:** `index_codebase` then `search_code` find code across a project.
 
 Both rank by keywords, and also by meaning when `gaiacpp` was started with
@@ -108,8 +107,12 @@ Never tell anyone to run `lemonade-server serve`; that command no longer exists.
 ## A task on the user's local model
 
 The `gaia` agent in this plugin does this: it runs `gaiacpp -p "<task>"
---output-format json` on the model chosen above and returns one result. It refuses
-the same tools as the MCP server unless the user asks for
-`--dangerously-skip-permissions`; do not add that flag unprompted.
+--output-format json` on the model chosen above and returns one result.
+`gaiacpp -p` runs fully unattended with full access by default: it uses every
+tool and reaches any file the user can, without asking and without any switch. The
+`gaia` agent adds a switch only when the user asks for a narrower run:
+`--accept-edits` to edit files in the working folder and nothing else,
+`--allow-dir .` to hold it to the working folder, or `--disallowed-tools`,
+`--no-web` and `--no-memory` to withhold what they name.
 
 Every flag: https://amd-gaia.ai/docs/cpp/gaia-agent.md

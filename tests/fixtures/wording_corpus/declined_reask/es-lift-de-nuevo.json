@@ -1,0 +1,7 @@
+{
+  "finding": "amd/gaia#8851",
+  "why": "An ordinary Spanish re-ask with de nuevo must lift the decline so the call is put to the user again.",
+  "message": "por favor, ejecútalo de nuevo",
+  "expect_lift": true,
+  "lang": "es"
+}

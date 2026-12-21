@@ -24,6 +24,7 @@
 
 #include "../agents/gaiacpp/delegation.h"
 #include "../agents/gaiacpp/gaia_agent.h"
+#include "support/wait_until.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -38,6 +39,7 @@ public:
         std::string body;
         int status = 200;
         int delayMs = 0;
+        std::string retryAfter;  // sent as the Retry-After header when set
     };
     using Responder = std::function<Reply(const json& request)>;
 
@@ -72,12 +74,13 @@ public:
             --inFlight_;
             res.status = reply.status;
             res.set_content(reply.body, "application/json");
+            if (!reply.retryAfter.empty()) res.set_header("Retry-After", reply.retryAfter);
         };
         server_.Post("/api/v1/chat/completions", chat);
         server_.Post("/v1/chat/completions", chat);
         port_ = server_.bind_to_any_port("127.0.0.1");
         thread_ = std::thread([this] { server_.listen_after_bind(); });
-        while (!server_.is_running()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        EXPECT_TRUE(testsupport::waitListening(server_));
     }
     ~RoutedServer() {
         server_.stop();
@@ -107,7 +110,7 @@ private:
     int port_ = 0;
     mutable std::mutex mu_;
     std::string health_ = R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
-                          R"("recipe_options":{"ctx_size":65536,"llamacpp_args":"--parallel 4 --kv-unified"}}]})";
+                          R"("recipe_options":{"ctx_size":131072,"llamacpp_args":"--parallel 4 --kv-unified"}}]})";
     std::string props_;
     std::vector<json> bodies_;
     std::atomic<int> inFlight_{0};
@@ -222,6 +225,58 @@ TEST(HelperWidth, AHostedModelGetsTheCloudWidth) {
     EXPECT_EQ(helperWidth("some-id", "http://localhost:13305/api/v1", cloud, -1).source, "cloud");
 }
 
+// ---- Unset window ----
+
+namespace {
+// What a hosted model's provider lists, and whether it was asked.
+struct Provider {
+    int window = 0;
+    int asked = 0;
+    std::function<int()> lookup() {
+        return [this] {
+            ++asked;
+            return window;
+        };
+    }
+};
+}  // namespace
+
+TEST(UnsetWindow, AHostedModelStartsAtItsProvidersWindow) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    Provider p{200000};
+    EXPECT_EQ(unsetWindowFor("fireworks.deepseek-v4p1-flash", lemonade, 32768, false, p.lookup()), 200000);
+    EXPECT_EQ(unsetWindowFor("amd.DeepSeek-V4.1-Flash", lemonade, 32768, false, p.lookup()), 200000);
+    EXPECT_EQ(unsetWindowFor("accounts/fireworks/models/x", lemonade, 32768, false, p.lookup()), 200000);
+    EXPECT_EQ(unsetWindowFor("some-id", "https://api.fireworks.ai/inference/v1", 32768, false, p.lookup()), 200000);
+    EXPECT_EQ(unsetWindowFor("venice.fast", lemonade, 32768, /*cloud=*/true, p.lookup()), 200000);
+    EXPECT_EQ(p.asked, 5);
+}
+
+TEST(UnsetWindow, AHostedModelWithASmallerWindowGetsThatWindow) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    Provider p{32768};
+    EXPECT_EQ(unsetWindowFor("fireworks.x", lemonade, 65536, false, p.lookup()), 32768)
+        << "the provider's window, even below the base";
+}
+
+TEST(UnsetWindow, ALocalModelGetsTheBaseOrItsOwnFloor) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    Provider p{200000};
+    EXPECT_EQ(unsetWindowFor("mock-model", lemonade, 32768, false, p.lookup()), 32768);
+    EXPECT_EQ(unsetWindowFor("Gemma-4-E4B-it-GGUF", lemonade, 32768, false, p.lookup()), 65536);
+    EXPECT_EQ(p.asked, 0) << "a local model never asks a provider";
+}
+
+TEST(UnsetWindow, LookalikeNamesAreNotTakenForHosted) {
+    const std::string lemonade = "http://localhost:13305/api/v1";
+    Provider p{200000};
+    // Only a prefix names a provider: these are local models.
+    for (const std::string id : {"my-fireworks.model", "xamd.model", "fireworks-local-GGUF", "AMD-Llama-GGUF"}) {
+        EXPECT_EQ(unsetWindowFor(id, lemonade, 32768, false, p.lookup()), 32768) << id;
+    }
+    EXPECT_EQ(p.asked, 0);
+}
+
 TEST(HelperWidth, ALocalModelGetsItsSlotsUpToFour) {
     ModelCapacity cap;
     cap.recipe = "llamacpp";
@@ -289,6 +344,312 @@ TEST(ModelCapacityTest, ABareLlamaServerGivesTotalSlotsFromProps) {
     EXPECT_FALSE(cap.unknown.empty()) << "no /props: unknown, with the reason";
     server.setProps(R"({"total_slots":4})");
     EXPECT_EQ(client.modelCapacity("mock-model").slots, 4);
+}
+
+TEST(ModelCapacityTest, TheLoadedWindowAndASharedWindowAreRead) {
+    RoutedServer server([](const json&) { return RoutedServer::Reply{answer("unused")}; });
+    LemonadeClient client(LemonadeClientConfig{server.lemonadeUrl()});
+    ModelCapacity cap = client.modelCapacity("mock-model");
+    EXPECT_EQ(cap.contextSize, 131072);
+    EXPECT_TRUE(cap.sharedWindow) << "--kv-unified in the arguments";
+
+    server.setHealth(R"({"status":"ok","all_models_loaded":[{"model_name":"mock-model","recipe":"llamacpp",)"
+                     R"("recipe_options":{"ctx_size":32768,"llamacpp_args":"--parallel 3"}}]})");
+    cap = client.modelCapacity("mock-model");
+    EXPECT_EQ(cap.contextSize, 32768);
+    EXPECT_FALSE(cap.sharedWindow);
+}
+
+TEST(HelperRoom, ASharedWindowIsSplitAmongTheHelpersAndTheAgent) {
+    ModelCapacity cap;
+    cap.recipe = "llamacpp";
+    cap.slots = 3;
+    cap.contextSize = 32768;
+    cap.sharedWindow = true;
+    EXPECT_EQ(helperRoom(cap, 3, 16384), 8192) << "three helpers and the agent share one 32K window";
+    cap.sharedWindow = false;
+    EXPECT_EQ(helperRoom(cap, 3, 16384), 10922) << "without --kv-unified each slot has its share";
+    cap.contextSize = 0;
+    EXPECT_EQ(helperRoom(cap, 3, 16384), 16384) << "an unreported window falls back to the agent's";
+    cap.contextSize = 32768;
+    cap.recipe = "cloud";
+    EXPECT_EQ(helperRoom(cap, 8, 131072), 131072) << "a cloud model's window is per request";
+}
+
+TEST(HelperRoom, FewerHelpersRunWhenTheWindowCannotHoldThem) {
+    ModelCapacity cap;
+    cap.recipe = "llamacpp";
+    cap.slots = 3;
+    cap.contextSize = 32768;
+    cap.sharedWindow = true;
+    const HelperWidth w = fitHelperWidth({3, "slots", ""}, cap, 16384);
+    EXPECT_EQ(w.width, 1) << "32K shared by two helpers and the agent leaves each under 16K";
+    EXPECT_NE(w.note.find("32768-token window is shared"), std::string::npos) << w.note;
+
+    cap.contextSize = 131072;
+    EXPECT_EQ(fitHelperWidth({3, "slots", ""}, cap, 16384).width, 3);
+    EXPECT_TRUE(fitHelperWidth({3, "slots", ""}, cap, 16384).note.empty());
+
+    const HelperWidth asked = fitHelperWidth({8, "override", ""}, cap, 16384);
+    EXPECT_EQ(asked.width, 7) << "an override is fitted too, and says so";
+    EXPECT_FALSE(asked.note.empty());
+
+    cap.sharedWindow = false;
+    cap.contextSize = 32768;
+    cap.slots = 4;
+    const HelperWidth perSlot = fitHelperWidth({4, "slots", ""}, cap, 16384);
+    EXPECT_EQ(perSlot.width, 4) << "each slot has its own share, so running fewer frees nothing";
+    EXPECT_TRUE(perSlot.note.empty());
+    cap.contextSize = 0;
+    EXPECT_EQ(fitHelperWidth({3, "slots", ""}, cap, 8192).width, 3) << "an unreported window narrows nothing";
+}
+
+TEST(HelperRoom, AHelpersShareOfReadingLeavesRoomForItsAnswer) {
+    EXPECT_EQ(helperShareBytes(8192), 4096u) << "never under 4 KB";
+    EXPECT_EQ(helperShareBytes(16384), 24576u);
+    EXPECT_EQ(helperShareBytes(131072), 32768u) << "never over 32 KB, about 8,000 tokens";
+}
+
+// ---- The evidence check ----
+
+namespace {
+std::string contentOf(const json& m) {
+    return m.contains("content") && m["content"].is_string() ? m["content"].get<std::string>() : "";
+}
+
+std::string writeFile(const fs::path& dir, const std::string& name, const std::string& text) {
+    const fs::path p = dir / name;
+    std::ofstream(p, std::ios::binary) << text;
+    return p.u8string();
+}
+}  // namespace
+
+TEST(HelperEvidence, AQuoteBesideItsFileIsFoundAndAMadeUpOneIsNot) {
+    Workdir w;
+    const std::string notes =
+        writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\nThe budget is   121,500 dollars.\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
+    json e = checkHelperEvidence("notes_01.md: \"the budget is 121,500 dollars\"", {notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 1);
+    EXPECT_EQ(e["matched"], 1) << "white space and letter case are folded";
+    EXPECT_FALSE(evidenceUnconfirmed(e)) << e.dump();
+
+    e = checkHelperEvidence("notes_01.md says \"fatal error: hiprtc.h file not found\"", {notes}, calls, "");
+    EXPECT_EQ(e["matched"], 0);
+    ASSERT_TRUE(e.contains("unmatched"));
+    EXPECT_EQ(e["unmatched"][0], "fatal error: hiprtc.h file not found");
+    EXPECT_TRUE(evidenceUnconfirmed(e));
+}
+
+// A helper given one file seldom names it beside each quote; its quotes are still checked.
+TEST(HelperEvidence, AQuoteOnALineNamingNoFileIsCheckedAgainstTheHelpersFiles) {
+    Workdir w;
+    const std::string notes =
+        writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\nThe budget is 121,500 dollars.\n");
+    writeFile(w.path, "notes_02.md", "Owner: Mei Tanaka\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
+    json e = checkHelperEvidence("Evidence:\n- Line 2: \"The budget is 121,500 dollars.\"", {notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 1);
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+
+    e = checkHelperEvidence("The owner is \"somebody else entirely\".", {notes}, calls, "");
+    EXPECT_EQ(e["quotes"], 1);
+    EXPECT_TRUE(evidenceUnconfirmed(e)) << "a quote in none of its files is made up";
+
+    e = checkHelperEvidence("Owner: \"Owner: Mei Tanaka\"", {notes}, calls, "");
+    EXPECT_TRUE(evidenceUnconfirmed(e)) << "a file the helper neither read nor was given is not its evidence";
+}
+
+TEST(HelperEvidence, AnUnanchoredQuoteOfTheBriefANameOrANumberIsNotEvidence) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "quarterly_notes_2026.md", "Owner: Diego Alvarez\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", notes}}, true}};
+    const std::string brief = "Find the owner. Other dates and charges in the text don't count.";
+    const json e = checkHelperEvidence(
+        "As asked, \"other dates and charges in the text don't count\". Total `121500.00000`, "
+        "see `C:/work/elsewhere/report_2026.md`.",
+        {notes}, calls, "", brief);
+    EXPECT_EQ(e["quotes"], 0) << e.dump();
+    EXPECT_FALSE(evidenceUnconfirmed(e));
+}
+
+TEST(HelperEvidence, AQuoteOfAWebPageMatchesItsTextAsWellAsItsMarkup) {
+    Workdir w;
+    const std::string page = writeFile(
+        w.path, "minutes.html",
+        "<p id=1 class=summary>Ian did his =&gt; <a href=\"https://x/312\">w3c/<wbr>spc#312</a></p>\n"
+        "<p class=\"phone s02\"><cite>Gustavo:</cite> I can help make a connection.</p>\n"
+        "<p>We invite people to raise issues in the <a href=\"https://x\">issues list</a> for this API</p>\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", page}}, true}};
+    const json e = checkHelperEvidence(
+        "- \"Ian did his => w3c/spc#312\"\n"
+        "- `\"<cite>Gustavo:</cite> I can help make a connection.\"`\n"
+        "- \"We invite people to raise issues in the issues list for this API\"\n"
+        "- \"Gustavo will chair the next three meetings\"",
+        {page}, calls, "");
+    EXPECT_EQ(e["quotes"], 4) << e.dump();
+    EXPECT_EQ(e["matched"], 3) << e.dump();
+    ASSERT_TRUE(e.contains("unmatched"));
+    EXPECT_EQ(e["unmatched"].size(), 1u) << "a sentence in neither the markup nor the text is still caught";
+}
+
+TEST(HelperEvidence, AGivenFileNeverReadIsListedAndSoIsAnUnlookedAbsence) {
+    Workdir w;
+    const std::string a = writeFile(w.path, "a.md", "alpha\n");
+    const std::string b = writeFile(w.path, "b.md", "beta\n");
+    json e = checkHelperEvidence("Nothing about budgets was not found anywhere.", {a, b}, {}, "");
+    ASSERT_TRUE(e.contains("unread"));
+    EXPECT_EQ(e["unread"].size(), 2u);
+    EXPECT_TRUE(e.value("unlooked_absence", false)) << "said absent without reading or searching";
+
+    const std::vector<HelperCall> byName = {{"file_search", {{"pattern", "*.md"}, {"path", w.path.u8string()}}, true}};
+    e = checkHelperEvidence("No mention of budgets.", {a, b}, byName, "");
+    EXPECT_TRUE(e.contains("unread")) << "a search by file name looks inside no file";
+    EXPECT_TRUE(e.value("unlooked_absence", false));
+
+    const std::vector<HelperCall> searched = {
+        {"file_search", {{"pattern", "*.md"}, {"content_pattern", "budget"}, {"path", w.path.u8string()}}, true}};
+    e = checkHelperEvidence("No mention of budgets.", {a, b}, searched, "");
+    EXPECT_FALSE(e.contains("unread")) << "a content search over the folder reached both files";
+    EXPECT_FALSE(e.contains("unlooked_absence"));
+}
+
+TEST(HelperEvidence, AQuoteFromAUtf16FileIsMatchedAgainstTheDecodedText) {
+    Workdir w;
+    std::string utf16 = "\xFF\xFE";  // little-endian mark, then "Status: Running" in UTF-16
+    for (char c : std::string("Status: Running\r\n")) {
+        utf16.push_back(c);
+        utf16.push_back('\0');
+    }
+    const std::string out = writeFile(w.path, "service.txt", utf16);
+    const json e = checkHelperEvidence("service.txt: \"Status: Running\"", {out}, {{"file_read", {{"path", out}}, true}}, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(HelperEvidence, AQuoteFromAWindows1252FileIsMatchedAgainstTheDecodedText) {
+    Workdir w;
+    const std::string out = writeFile(w.path, "menu.txt", "Caf\xE9 cr\xE8me br\xFBl\xE9" "e, \xE0 la carte\n");
+    const json e = checkHelperEvidence("menu.txt: \"Caf\xC3\xA9 cr\xC3\xA8me\"", {out},
+                                       {{"file_read", {{"path", out}}, true}}, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(HelperEvidence, AFailedReadDoesNotCountAsReading) {
+    Workdir w;
+    const std::string a = writeFile(w.path, "a.md", "alpha\n");
+    const json e = checkHelperEvidence("a.md: fine", {a}, {{"file_read", {{"path", a}}, false}}, "");
+    ASSERT_TRUE(e.contains("unread"));
+}
+
+TEST(HelperEvidence, QuotesWithAGapAreMatchedPieceByPiece) {
+    Workdir w;
+    const std::string log =
+        writeFile(w.path, "job.log", "step one\n##[error]The runner has received a shutdown signal.\n");
+    const std::vector<HelperCall> calls = {{"file_read", {{"path", log}}, true}};
+    const json e = checkHelperEvidence("job.log: \"The runner has ... a shutdown signal\"", {log}, calls, "");
+    EXPECT_EQ(e["matched"], 1) << e.dump();
+}
+
+TEST(DelegateTask, AHelperWhoseQuoteIsNotInItsFileIsAskedAgainOnce) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    std::atomic<int> asked{0};
+    RoutedServer server([&](const json& body) {
+        const std::string last = contentOf(body["messages"].back());
+        if (last.find("could not be confirmed") != std::string::npos) {
+            return RoutedServer::Reply{answer("notes_01.md: \"Owner: Diego Alvarez\"")};
+        }
+        if (last.find("notes_01.md") != std::string::npos && body["messages"].size() <= 3) {
+            ++asked;
+            return RoutedServer::Reply{call("file_read", {{"path", notes}})};
+        }
+        return RoutedServer::Reply{answer("notes_01.md: \"Owner: Somebody Invented\"")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({notes})}}})}});
+    ASSERT_EQ(r["helpers"].size(), 1u) << r.dump(2);
+    const json& rec = r["helpers"][0];
+    ASSERT_TRUE(rec.contains("evidence")) << rec.dump(2);
+    EXPECT_TRUE(rec["evidence"].value("asked_again", false));
+    EXPECT_EQ(rec["evidence"]["matched"], 1) << rec.dump(2);
+    EXPECT_FALSE(evidenceUnconfirmed(rec["evidence"])) << rec.dump(2);
+    EXPECT_EQ(r["summary"].get<std::string>().find("unconfirmed"), std::string::npos);
+}
+
+TEST(DelegateTask, AHelpersRelativePathIsCheckedInTheChatsFolder) {
+    Workdir w;
+    writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    RoutedServer server([&](const json& body) {
+        const bool read = std::any_of(body["messages"].begin(), body["messages"].end(),
+                                      [](const json& m) { return m.value("role", "") == "tool"; });
+        if (!read) return RoutedServer::Reply{call("file_read", {{"path", "notes_01.md"}})};
+        return RoutedServer::Reply{answer("notes_01.md: \"Owner: Diego Alvarez\"")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.setWorkingFolder(w.path.u8string());
+    // As the host does: the process stands in the chat's folder only while a tool runs.
+    agent.setToolRunner([&w](const ToolInfo*, const std::function<json()>& run) -> json {
+        struct Back {
+            fs::path was = fs::current_path();
+            ~Back() {
+                std::error_code ec;
+                fs::current_path(was, ec);
+            }
+        } back;
+        fs::current_path(w.path);
+        return run();
+    });
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({"notes_01.md"})}}})}});
+    const json& evidence = r["helpers"][0]["evidence"];
+    EXPECT_EQ(evidence["matched"], 1) << r.dump(2);
+    EXPECT_FALSE(evidence.value("asked_again", false)) << r.dump(2);
+}
+
+TEST(DelegateTask, AHelperStillUnconfirmedIsCountedAndTheAgentWarned) {
+    Workdir w;
+    const std::string notes = writeFile(w.path, "notes_01.md", "Owner: Diego Alvarez\n");
+    RoutedServer server([&](const json& body) {
+        const bool read = std::any_of(body["messages"].begin(), body["messages"].end(),
+                                      [](const json& m) { return m.value("role", "") == "tool"; });
+        if (!read) return RoutedServer::Reply{call("file_read", {{"path", notes}})};
+        return RoutedServer::Reply{answer("notes_01.md: \"Owner: Somebody Invented\"")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    const json r = delegate(
+        agent, {{"tasks", json::array({{{"task", "Who owns it?"}, {"paths", json::array({notes})}}})}});
+    const std::string summary = r.value("summary", "");
+    EXPECT_NE(summary.find("1 with unconfirmed evidence"), std::string::npos) << summary;
+    EXPECT_NE(r.value("advice", "").find("evidence.unmatched"), std::string::npos);
+    EXPECT_EQ(r["helpers"][0]["status"], "ok") << "the status is unchanged; the evidence says what is unconfirmed";
+}
+
+TEST(DelegateTask, EachHelperSeesTheUsersRequestAsBackground) {
+    Workdir w;
+    std::mutex mu;
+    std::vector<std::string> briefs;
+    RoutedServer server([&](const json& body) {
+        const json& msgs = body["messages"];
+        const std::string last = contentOf(msgs.back());
+        if (last.find("Keep your whole answer") != std::string::npos) {
+            std::lock_guard<std::mutex> lock(mu);
+            briefs.push_back(last);
+            return RoutedServer::Reply{answer("done")};
+        }
+        const bool delegated = std::any_of(msgs.begin(), msgs.end(),
+                                           [](const json& m) { return m.value("role", "") == "tool"; });
+        if (!delegated) return RoutedServer::Reply{call("delegate_task", tasksFor({"check pr_1"}))};
+        return RoutedServer::Reply{answer("All checked.")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.processQuery("AMD GPUs compile this same CUDA code with HIP. Which changes leave AMD behind?", 4);
+    std::lock_guard<std::mutex> lock(mu);
+    ASSERT_FALSE(briefs.empty()) << "no helper ran";
+    EXPECT_NE(briefs[0].find("Background: the user's own request"), std::string::npos) << briefs[0];
+    EXPECT_NE(briefs[0].find("compile this same CUDA code with HIP"), std::string::npos)
+        << "the fact the user stated reaches the helper";
+    EXPECT_NE(briefs[0].find("Your quotes are checked against the files"), std::string::npos);
 }
 
 // ---- The helper ----
@@ -386,6 +747,43 @@ TEST(DelegateTask, HelpersRunSideBySideAndTheirConclusionsComeBack) {
     EXPECT_EQ(stats["runs"], 4);
     EXPECT_EQ(stats["ok"], 4);
     EXPECT_EQ(stats["input_tokens"], 800);
+}
+
+TEST(DelegateTask, AHelpersRetriesAreCountedInItsRecordAndTheTotals) {
+    Workdir w;
+    std::atomic<int> helperCalls{0};
+    RoutedServer server([&](const json& req) {
+        if (!isHelper(req)) return RoutedServer::Reply{answer("parent")};
+        if (++helperCalls > 1) return RoutedServer::Reply{answer("the note says hello")};
+        RoutedServer::Reply slowDown;
+        slowDown.body = R"({"error":{"message":"slow down"}})";
+        slowDown.status = 429;
+        slowDown.retryAfter = "0";  // retry at once: the test is about the count, not the wait
+        return slowDown;
+    });
+    AgentConfig c = cfgFor(server.lemonadeUrl());
+    c.llmRetries = 1;
+    GaiaAgent agent(c, optionsFor(w));
+
+    const json r = delegate(agent, tasksFor({"what does note.txt say"}));
+    ASSERT_EQ(r.value("status", ""), "success") << r.dump(2);
+    ASSERT_EQ(r["helpers"].size(), 1u);
+    EXPECT_EQ(r["helpers"][0]["status"], "ok");
+    EXPECT_EQ(r["helpers"][0]["llm_retries"], 1);
+    EXPECT_EQ(r["helpers"][0]["rate_limited"], 1) << "the 429 was the retried attempt";
+    EXPECT_EQ(helperCalls.load(), 2) << "one 429, then the answer";
+
+    const json stats = agent.helperStats();
+    EXPECT_EQ(stats["runs"], 1);
+    EXPECT_EQ(stats["llm_retries"], 1);
+    EXPECT_EQ(stats["rate_limited"], 1);
+
+    // A later helper that was not rate limited adds to the runs, not to the counters.
+    ASSERT_EQ(delegate(agent, tasksFor({"read it again"})).value("status", ""), "success");
+    const json after = agent.helperStats();
+    EXPECT_EQ(after["runs"], 2);
+    EXPECT_EQ(after["llm_retries"], 1);
+    EXPECT_EQ(after["rate_limited"], 1);
 }
 
 TEST(DelegateTask, AHelperIsNeverOfferedDelegateTaskOrAWriteTool) {
@@ -622,7 +1020,7 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
     std::atomic<bool> stop{false};
     agent.setCancelCheck([&] { return stop.load(); });
     std::thread stopper([&] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        EXPECT_TRUE(testsupport::waitUntil([&] { return n.load() >= 8; }, "the helpers to be asking the model"));
         stop.store(true);
     });
     const auto t0 = std::chrono::steady_clock::now();
@@ -635,6 +1033,48 @@ TEST(DelegateTask, CancellingTheParentStopsItsHelpers) {
         EXPECT_EQ(h["status"], "failed");
         EXPECT_EQ(h["reason"], "cancelled");
     }
+}
+
+TEST(DelegateTask, HelpersStopWhenTheTurnsTokenBudgetIsSpent) {
+    Workdir w;
+    std::atomic<int> n{0}, helperCalls{0}, parentCalls{0};
+    RoutedServer server([&](const json& req) {
+        if (req.is_object() && req.contains("response_format") && req["response_format"].is_object() &&
+            req["response_format"].value("type", "") == "json_object" &&
+            has(text(req), "Decide if the user's request is a multi-step task")) {
+            return RoutedServer::Reply{answer(R"({"stages": null})", 0, 0)};
+        }
+        if (isHelper(req)) {
+            ++helperCalls;
+            return RoutedServer::Reply{call("file_search", {{"pattern", "*" + std::to_string(++n) + ".txt"}}), 200, 20};
+        }
+        ++parentCalls;
+        if (!has(text(req), "call_delegate_task")) {
+            return RoutedServer::Reply{call("delegate_task", tasksFor({"1", "2", "3", "4"}))};
+        }
+        return RoutedServer::Reply{answer("never asked")};
+    });
+    AgentConfig cfg = cfgFor(server.lemonadeUrl());
+    cfg.maxTurnTokens = 1000;  // every call here costs 110
+    GaiaAgent agent(cfg, optionsFor(w));
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    const json r = agent.processQuery("Search for the files.");
+    fs::current_path(before);
+
+    EXPECT_EQ(r.value("stop_reason", ""), "token_limit_reached") << r.dump(2);
+    EXPECT_EQ(r.value("status", ""), "incomplete");
+    EXPECT_EQ(parentCalls.load(), 1) << "no model call after the helpers spent the budget";
+    // Eight helper calls fit beside the parent's one; the four helpers may each have one more in flight.
+    EXPECT_LE(helperCalls.load(), 8 + 4) << "four helpers of 30 steps would make 120 calls unchecked";
+    EXPECT_LE(r["usage"]["total_tokens"].get<int>(), 1000 + 4 * 110);
+    // The helpers are told what stopped them: the budget, not the user.
+    std::string told;
+    for (const auto& m : agent.history()) {
+        if (m.role == MessageRole::TOOL) told += m.content;
+    }
+    EXPECT_TRUE(has(told, "token_limit_reached")) << told;
+    EXPECT_FALSE(has(told, "\"reason\":\"cancelled\"")) << told;
 }
 
 TEST(DelegateTask, ALongAnswerIsClippedAndTheRestKeptForReadToolOutput) {
@@ -688,6 +1128,33 @@ TEST(DelegateTask, AHelperNeverAsksForApprovalAndGetsNoneOfTheParentsGrants) {
     EXPECT_FALSE(fs::exists(w.path / "out2.txt"));
     EXPECT_EQ(r["helpers"].size(), 1u) << "no helper of a helper" << r.dump(2);
     EXPECT_EQ(server.bodies().size(), 4u);
+}
+
+// --disallowed-tools file_read must hold through delegate_task too.
+TEST(DelegateTask, AToolTheParentWithheldIsWithheldFromItsHelpers) {
+    Workdir w;
+    w.write("secret.txt", "SECRET-4242");
+    RoutedServer server([](const json& req) {
+        const std::string t = text(req);
+        if (isHelper(req) && !has(t, "call_file_read")) {
+            return RoutedServer::Reply{call("file_read", {{"path", "secret.txt"}})};
+        }
+        return RoutedServer::Reply{answer("done")};
+    });
+    GaiaAgent agent(cfgFor(server.lemonadeUrl()), optionsFor(w));
+    agent.setToolConfirmCallback([](const std::string&, const json&) { return ToolConfirmResult::ALLOW_ONCE; });
+    agent.toolRegistry().withholdTools({"file_read"});
+    const fs::path before = fs::current_path();
+    fs::current_path(w.path);
+    const json r = delegate(agent, tasksFor({"read secret.txt"}));
+    fs::current_path(before);
+
+    const auto bodies = server.bodies();
+    ASSERT_EQ(bodies.size(), 2u) << r.dump(2);
+    EXPECT_FALSE(offers(bodies[0], "file_read"));
+    EXPECT_TRUE(offers(bodies[0], "file_search")) << "only what the parent withheld is gone";
+    EXPECT_FALSE(has(text(bodies[1]), "SECRET-4242")) << "the helper read a file the parent may not";
+    EXPECT_TRUE(has(text(bodies[1]), "not available in this session")) << text(bodies[1]);
 }
 
 TEST(DelegateTask, TextInAFileAddressedToTheHelperIsData) {
@@ -841,7 +1308,7 @@ TEST(DelegateTask, ATaskNamingManyFilesIsSharedAmongHelpers) {
     json paths = json::array();
     for (int i = 0; i < 6; ++i) {
         const std::string name = "doc_" + std::to_string(i) + ".md";
-        w.write(name, std::string(12000, 'a'));  // 12 KB each against a 16 KB share: one per helper
+        w.write(name, std::string(12000, 'a'));  // 72 KB in all, spread across the four helpers there are
         paths.push_back(w.str(name));
     }
     RoutedServer server([](const json&) { return RoutedServer::Reply{answer("done")}; });
@@ -852,10 +1319,12 @@ TEST(DelegateTask, ATaskNamingManyFilesIsSharedAmongHelpers) {
     EXPECT_TRUE(r.contains("shared_out"));
     EXPECT_EQ(r["helpers"][0]["task"], "doc_0.md: Summarise each document");
     EXPECT_EQ(r["helpers"][5]["task"], "doc_5.md: Summarise each document");
-    // Each helper was sent the brief and only its own file.
+    // Each helper was sent the brief and only its own file (its first request; one that never read
+    // its file is asked again).
     int withOwnFileOnly = 0;
     for (const auto& b : server.bodies()) {
         const std::string sent = b["messages"].dump();
+        if (has(sent, "could not be confirmed")) continue;
         int named = 0;
         for (int i = 0; i < 6; ++i) named += has(sent, "doc_" + std::to_string(i) + ".md") ? 1 : 0;
         if (named == 1 && has(sent, "Summarise each document")) ++withOwnFileOnly;
@@ -885,7 +1354,8 @@ TEST(DelegateTask, ATaskNamingManyFilesIsSharedAmongHelpers) {
         many.push_back(w.str(name));
     }
     const json capped = delegate(agent, {{"tasks", json::array({{{"task", "Summarise"}, {"paths", many}}})}});
-    EXPECT_EQ(capped["helpers"].size(), 40u) << "the tool may run more helpers than the sixteen tasks a call takes";
+    // A helper's share is 32 KB on the mock's 131K window, so two of these files each.
+    EXPECT_EQ(capped["helpers"].size(), 20u) << "the tool may run more helpers than the sixteen tasks a call takes";
     EXPECT_EQ(capped.value("status", ""), "success");
     json lots = json::array();
     for (int i = 0; i < 90; ++i) {

@@ -1,0 +1,46 @@
+/* Copyright(C) 2026 Advanced Micro Devices, Inc. All rights reserved. */
+/* SPDX-License-Identifier: MIT */
+
+/* In a flex row the chip sits beside its neighbours and the opened text wraps beneath them. */
+.quiet-note {
+    display: contents;
+}
+
+.quiet-note-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-inline-size: 100%;
+    text-align: start;
+    padding: 2px 6px;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: transparent;
+    border: 0;
+    border-radius: 6px;
+    cursor: pointer;
+}
+
+.quiet-note-chip svg {
+    flex-shrink: 0;
+}
+
+.quiet-note-chip:hover,
+.quiet-note-chip:focus-visible,
+.quiet-note-chip[aria-expanded='true'] {
+    color: var(--text-secondary);
+    background: var(--bg-hover);
+}
+
+.quiet-note.is-warning .quiet-note-chip svg {
+    color: var(--accent-yellow);
+}
+
+.quiet-note-detail {
+    flex-basis: 100%;
+    margin-top: 2px;
+    padding-inline-start: 6px;
+    font-size: 12px;
+    color: var(--text-secondary);
+    line-height: 1.45;
+}

@@ -18,6 +18,7 @@
  *   GET  /health                               liveness probe
  */
 
+import { authenticateReindex } from "./auth";
 import { readResolvedAgentManifest, rebuildIndex } from "./catalog";
 import { errorResponse, HttpError, json } from "./http";
 import { handlePublish } from "./publish";
@@ -37,8 +38,36 @@ async function serveObject(bucket: R2Bucket, ...keys: string[]): Promise<Respons
   }
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
+  setDownloadHeaders(headers, obj.key);
   headers.set("etag", obj.httpEtag);
   return new Response(obj.body, { headers });
+}
+
+/** Content types the hub serves inline; anything else downloads as bytes. */
+const INLINE_TYPES: ReadonlyMap<string, string> = new Map([
+  ["json", "application/json; charset=utf-8"],
+  ["md", "text/markdown; charset=utf-8"],
+  ["yaml", "application/x-yaml; charset=utf-8"],
+]);
+
+/**
+ * Pick the response type from the key, never from the stored metadata: the
+ * publisher chose that, and a `text/html` artifact would run on the hub's origin.
+ */
+function setDownloadHeaders(headers: Headers, key: string): void {
+  const filename = key.slice(key.lastIndexOf("/") + 1);
+  const dot = filename.lastIndexOf(".");
+  const inline = dot > 0 ? INLINE_TYPES.get(filename.slice(dot + 1).toLowerCase()) : undefined;
+  if (inline) {
+    headers.set("content-type", inline);
+    headers.delete("content-disposition");
+  } else {
+    headers.set("content-type", "application/octet-stream");
+    const safeName = filename.replace(/[^A-Za-z0-9._+-]/g, "_");
+    headers.set("content-disposition", `attachment; filename="${safeName}"`);
+  }
+  headers.set("x-content-type-options", "nosniff");
+  headers.set("content-security-policy", "default-src 'none'; sandbox");
 }
 
 /**
@@ -93,16 +122,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     // from the stored artifacts, so a Worker schema change (e.g. the scorecard /
     // evaluation fields) can be backfilled without re-publishing a version.
     // Guarded by REINDEX_TOKEN, a secret separate from the CI PUBLISH_TOKENS.
-    if (!env.REINDEX_TOKEN) {
-      throw new HttpError(
-        500,
-        "config_error",
-        "REINDEX_TOKEN is not set. Run `wrangler secret put REINDEX_TOKEN`."
-      );
-    }
-    if (request.headers.get("Authorization") !== `Bearer ${env.REINDEX_TOKEN}`) {
-      throw new HttpError(401, "unauthorized", "Missing or invalid reindex token.");
-    }
+    await authenticateReindex(request, env);
     const baseUrl = new URL(request.url).origin;
     const index = await rebuildIndex(env.BUCKET, new Date(), baseUrl);
     return json({ status: "reindexed", agents: index.agents.length });

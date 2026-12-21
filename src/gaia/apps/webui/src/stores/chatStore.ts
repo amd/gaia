@@ -15,12 +15,13 @@ import { asEyesMood, type EyesMood } from '../utils/gaiaEyes';
 import { addCard } from '../utils/connectCards';
 import { DEFAULT_LOCALE, applyLocale, isLocaleCode, matchLocale } from '../i18n/registry';
 import { restore as restoreQueues, type QueuedMessage } from '../utils/messageQueue';
+import { chatDraftKey, clearSavedDraft } from '../utils/savedDraft';
 
 /** Settings sections, in the order the settings nav shows them. */
 export type SettingsSection =
     | 'general'
     | 'setup'
-    | 'mode'
+    | 'agent'
     | 'model'
     | 'features'
     | 'images'
@@ -28,8 +29,10 @@ export type SettingsSection =
     | 'skills'
     | 'connectors'
     | 'messaging'
+    | 'devices'
     | 'automations'
     | 'memory'
+    | 'browser'
     | 'privacy'
     | 'notifications'
     | 'voice'
@@ -207,12 +210,14 @@ interface ChatState {
     // Sessions
     sessions: Session[];
     currentSessionId: string | null;
-    /** IDs of sessions with a pending backend delete — filtered from poll results. */
+    /** IDs of sessions whose backend delete is in flight; polls must not resurrect them. */
     pendingDeleteIds: string[];
     setSessions: (sessions: Session[]) => void;
     setCurrentSession: (id: string | null) => void;
     addSession: (session: Session) => void;
     removeSession: (id: string) => void;
+    /** A chat the server no longer has (deleted from another window, the TUI, the API or retention): drop it, and leave it when it is open. */
+    closeDeletedSession: (id: string) => void;
     updateSessionInList: (id: string, updates: Partial<Session>) => void;
     addPendingDelete: (id: string) => void;
     removePendingDelete: (id: string) => void;
@@ -260,6 +265,9 @@ interface ChatState {
      *  Used when switching sessions so the incoming view never mirrors the
      *  previous session's in-flight stream (issue #1580). */
     resetStreaming: () => void;
+    /** When each chat's running turn began, so its clock survives leaving the chat and the replay on return. */
+    turnStarts: Record<string, number>;
+    setTurnStart: (sessionId: string, at: number) => void;
 
     // Agent activity (steps during current response)
     agentSteps: AgentStep[];
@@ -274,6 +282,8 @@ interface ChatState {
     addSkillStep: (step: AgentStep | null) => void;
     /** Add a finished step before the running tool call it happened inside, so steps stay in time order. */
     addStepBeforeRunningCall: (step: AgentStep) => void;
+    /** The running tool call's command printed these last lines; none is running, nothing changes. */
+    setRunningToolOutput: (lines: string[]) => void;
     /** Counts skill_use events, so the session panel's Skills section re-reads mid-reply. */
     skillUses: number;
     clearAgentSteps: () => void;
@@ -446,6 +456,13 @@ export function onSessionRemoved(listener: (id: string) => void): () => void {
 /** The sidebar's Memory, Usage, Scheduled tasks and Documents: opening one closes the others. */
 const NO_DESTINATION = { showMemoryDashboard: false, showUsageDashboard: false, showSchedules: false, showDocLibrary: false };
 
+/** The chat with the latest activity, where the view goes when the open one is deleted elsewhere. */
+function mostRecentSession(sessions: Session[]): Session | null {
+    let best: Session | null = null;
+    for (const s of sessions) if (!best || s.updated_at > best.updated_at) best = s;
+    return best;
+}
+
 /** The key in `research` for the new-chat screen, which has no session yet. */
 export const NEW_CHAT_RESEARCH = '';
 
@@ -550,7 +567,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         : { currentSessionId: id }),
     addSession: (session) =>
         set((state) => ({ sessions: [session, ...state.sessions] })),
-    // The chat's queued messages go with it; the delete button says so first.
+    // Queued messages go with the chat when its pending delete commits; Undo keeps them queued.
     removeSession: (id) => {
         memoryOnlyQueues.delete(id);
         set((state) => {
@@ -577,6 +594,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
             return next;
         });
         for (const listener of removedListeners) listener(id);
+    },
+    // A chat this window is deleting itself is left to that code and its Undo.
+    closeDeletedSession: (id) => {
+        const state = get();
+        if (state.pendingDeleteIds.includes(id)) return;
+        const known = state.sessions.some((s) => s.id === id);
+        if (!known && state.currentSessionId !== id) return;
+        const wasOpen = state.currentSessionId === id;
+        const next = wasOpen ? mostRecentSession(state.sessions.filter((s) => s.id !== id && !state.pendingDeleteIds.includes(s.id))) : null;
+        clearSavedDraft(chatDraftKey(id));
+        state.removeSession(id);
+        const patch: Partial<ChatState> = {};
+        if (state.pendingPrompt?.sessionId === id) patch.pendingPrompt = null;
+        if (next) patch.currentSessionId = next.id;
+        if (Object.keys(patch).length) set(patch);
     },
     updateSessionInList: (id, updates) =>
         set((state) => ({
@@ -612,6 +644,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     setStreaming: (streaming) => set(streaming ? { isStreaming: true, gaiaMood: null } : { isStreaming: false }),
     setStreamContent: (content) => set({ streamingContent: content }),
     clearStreamContent: () => set({ streamingContent: '' }),
+    turnStarts: {},
+    setTurnStart: (sessionId, at) => set((state) => ({ turnStarts: { ...state.turnStarts, [sessionId]: at } })),
     resetStreaming: () => set({ isStreaming: false, streamingContent: '', agentSteps: [], cards: [], gaiaMood: null, liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
 
     // Agent activity
@@ -672,6 +706,18 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }),
     addStepBeforeRunningCall: (step) =>
         set((state) => ({ agentSteps: beforeRunningCall(state.agentSteps, step) })),
+    setRunningToolOutput: (lines) =>
+        set((state) => {
+            for (let i = state.agentSteps.length - 1; i >= 0; i--) {
+                const step = state.agentSteps[i];
+                if (step.type !== 'tool') continue;
+                if (!step.active) return state;
+                const steps = [...state.agentSteps];
+                steps[i] = { ...step, liveOutput: lines };
+                return { agentSteps: steps };
+            }
+            return state;
+        }),
     skillUses: 0,
     clearAgentSteps: () => set({ agentSteps: [], liveStatus: null, livePhase: null, recordingStages: null, recordingSections: null, awaitingUser: false }),
     gaiaMood: null,

@@ -197,6 +197,47 @@ def test_a_hub_binary_agent_lists_its_skills_through_the_daemon(client, monkeypa
     assert calls == ["gaia"]
 
 
+def test_gaiacpp_lists_its_own_skills_with_the_python_agent_installed(
+    client, monkeypatch
+):
+    """A pip install has the Python agent beside gaiacpp; its skills aren't what runs."""
+    from gaia.daemon.sidecars import fetch
+
+    payload = {
+        "skills": [
+            {
+                "name": "only-in-gaiacpp",
+                "description": "",
+                "version": None,
+                "tier": "experimental",
+                "tools": [],
+                "path": "",
+            }
+        ],
+        "invalid": {},
+    }
+    calls = _no_agent_package(monkeypatch, handle=_FakeHandle("2.35", payload))
+    _fake_agent_module(monkeypatch, ["/bundled/python"])
+    monkeypatch.setattr(fetch, "pinned_flagship", lambda: "gaiacpp")
+
+    resp = client.get("/api/skills")
+
+    assert resp.status_code == 200, resp.text
+    assert [s["name"] for s in resp.json()["skills"]] == ["only-in-gaiacpp"]
+    assert calls == ["gaia"]
+
+
+def test_a_preference_for_a_gaiacpp_skill_does_not_ask_the_python_agent(monkeypatch):
+    from gaia.daemon.sidecars import fetch
+
+    payload = {"skills": [{"name": "only-in-gaiacpp"}], "invalid": {}}
+    _no_agent_package(monkeypatch, handle=_FakeHandle("2.35", payload))
+    _fake_agent_module(monkeypatch, ["/bundled/python"])
+    monkeypatch.setattr(fetch, "pinned_flagship", lambda: "gaiacpp")
+
+    assert skills_router._preference_schema("only-in-gaiacpp") is None
+
+
 def test_an_agent_too_old_to_list_skills_says_to_update_it(client, monkeypatch):
     _no_agent_package(monkeypatch, handle=_FakeHandle("2.16", {"skills": []}))
 
@@ -410,9 +451,19 @@ def test_add_passes_the_chosen_names_and_code_opt_in(client, monkeypatch):
 
     seen = {}
 
+    added = {
+        "name": "deslop",
+        "updated": False,
+        "path": "/skills/deslop",
+        "verdict": "pass",
+        "has_code": True,
+        "code_trusted": True,
+        "findings": [],
+    }
+
     def fake_add(url, names, *, allow_code, force, pin):
         seen.update(url=url, names=names, allow_code=allow_code, force=force, pin=pin)
-        return link.LinkAddResult(added=[{"name": "deslop"}], failed={"x": "why"})
+        return link.LinkAddResult(added=[added], failed={"x": "why"})
 
     monkeypatch.setattr(link, "add_from_link", fake_add)
     body = client.post(
@@ -432,7 +483,7 @@ def test_add_passes_the_chosen_names_and_code_opt_in(client, monkeypatch):
         "force": False,
         "pin": "commit:" + "a" * 40,
     }
-    assert body == {"added": [{"name": "deslop"}], "failed": {"x": "why"}}
+    assert body == {"added": [added], "failed": {"x": "why"}}
 
 
 def test_featured_libraries_include_pstack(client):
@@ -552,7 +603,20 @@ def test_adding_instruction_only_skills_over_mobile_access_still_works(monkeypat
     monkeypatch.setattr(
         link,
         "add_from_link",
-        lambda *a, **k: link.LinkAddResult(added=[{"name": "x"}], failed={}),
+        lambda *a, **k: link.LinkAddResult(
+            added=[
+                {
+                    "name": "x",
+                    "updated": False,
+                    "path": "/skills/x",
+                    "verdict": "pass",
+                    "has_code": False,
+                    "code_trusted": False,
+                    "findings": [],
+                }
+            ],
+            failed={},
+        ),
     )
     r = TestClient(
         _app(), client=LOCAL_PEER, headers={"X-Forwarded-For": "203.0.113.7"}

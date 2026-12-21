@@ -671,8 +671,10 @@ var INFO={` + INFO_COMMON + String.raw`
 'tests':['Unit tests','Read from the pytest summary line (for example “1234 passed, 5 skipped in 312s”) of the latest main-branch Unit Tests run each day, so it covers the unit suite only. If a run has several jobs, the one with the most tests is used. Days without a readable summary are left out, not shown as zero.'],
 'time':['Where CI time goes','Wall-clock time of finished runs per period, split by workflow (the largest eight, the rest grouped as Other). This is run duration from start to finish, not billed runner minutes: a run with parallel jobs counts once. Runs over 6 hours are left out as waiting time. Click a legend entry to hide a workflow.'],
 'time-table':['CI time by workflow','Total and average time per run in the window, and the change against the window before. Waiting counts runs over 6 hours, which are left out of the times.'],
-'table':['Workflow health','Each workflow’s push and nightly runs on main in the window. Runs counts those that passed or failed; Cancelled counts the rest (cancelled, skipped or still running), which are not in the pass rate. Flaky counts commits where it failed and a later run passed. Runtime median and P90 are over successful runs, leaving out runs over 6 hours (waiting time). Status follows the pass rate: healthy at 90% or better, watch at 80 to 90%, failing below. Runtime median is coloured against CircleCI’s 10-minute benchmark: green under 10 minutes, amber up to 20, red above; eval and hardware lanes run long by design.']};
-var P={om:pick(qs.get('om'),['count','share','rate'],'count'),wf:qs.get('wf')||'',br:pick(qs.get('br'),['main','all'],'main'),tm:pick(qs.get('tm'),['total','outcome','rate'],'total'),ctm:pick(qs.get('ctm'),['hours','share'],'hours'),allWf:false,allTime:false};
+'table':['Workflow health','Each workflow’s push and nightly runs on main in the window. Runs counts those that passed or failed; Cancelled counts the rest (cancelled, skipped or still running), which are not in the pass rate. Flaky counts commits where it failed and a later run passed. Runtime median and P90 are over successful runs, leaving out runs over 6 hours (waiting time). Status follows the pass rate: healthy at 90% or better, watch at 80 to 90%, failing below. Runtime median is coloured against CircleCI’s 10-minute benchmark: green under 10 minutes, amber up to 20, red above; eval and hardware lanes run long by design.'],
+'coverage':['Line coverage by area','Share of executable lines (statements for Go) that the tests run, per area, from the coverage-areas artifact of main-branch CI runs: Python from the full unit suite, the TUI from make cover, the Electron shell from Jest and the Agent UI from Vitest. One point per day, the day’s latest run; a line carries its last value across days with no run. C++ is not measured yet.'],
+'cov-table':['Coverage against the baseline','Each area’s latest measurement against the floor in tests/coverage-baseline.json on main. CI fails a main push or nightly when an area falls more than 0.1 point below its floor, and opens a bot pull request to raise the floor when an area rises. Total adds the lines of every area in the language.']};
+var P={cl:pick(qs.get('cl'),['python','go','jest','vitest'],'python'),om:pick(qs.get('om'),['count','share','rate'],'count'),wf:qs.get('wf')||'',br:pick(qs.get('br'),['main','all'],'main'),tm:pick(qs.get('tm'),['total','outcome','rate'],'total'),ctm:pick(qs.get('ctm'),['hours','share'],'hours'),allWf:false,allTime:false};
 var OC={success:'var(--good)',failure:'var(--bad)',cancelled:'var(--neutral)',other:'var(--s4)'};
 var WC=['var(--s1)','var(--s2)','var(--s3)','var(--s4)','var(--s5)','#7a6ee0','#2aa7b8','#b5651d'];
 function covText(ci){var f=ci.coverage.first.slice(0,10);return f>sinceDay()?'since '+longLab(f,'day')+' (earliest collected)':rangeText();}
@@ -742,13 +744,34 @@ function drawTable(){var ci=D.ci,box=el('wtable');if(!ci||!ci.coverage||!ci.cove
     h+='<tr><td class="trunc" title="'+esc(x.workflow)+'">'+esc(x.workflow)+'</td><td>'+st(x.passRate,x.passed+x.failed)+'</td><td class="n"><span class="pb"><i style="width:'+(x.passRate==null?0:x.passRate*100)+'%;background:'+c+'"></i></span>'+pct(x.passRate)+'</td><td class="n">'+fmt(x.passed+x.failed)+'</td><td class="n">'+x.failed+'</td><td class="n">'+fmt(Math.max(0,x.runs-x.passed-x.failed))+'</td><td class="n">'+x.flaky+'</td><td'+cellLv(x.p50==null?null:x.p50/60,{good:10,warn:20,higher:false})+'>'+dur(x.p50)+'</td><td class="n">'+dur(x.p90)+'</td></tr>';});
   box.innerHTML=h+'</table></div>'+(w.length>10?'<button class="more" id="more">'+(P.allWf?'Show fewer':'Show all '+w.length+' workflows')+'</button>':'');
   var mb=el('more');if(mb)mb.addEventListener('click',function(){P.allWf=!P.allWf;drawTable();});}
-function render(){ATTN=[];setUrl({om:P.om!=='count'?P.om:'',wf:P.wf,br:P.br!=='main'?P.br:'',tm:P.tm!=='total'?P.tm:'',ctm:P.ctm!=='hours'?P.ctm:''});syncShell();drawKpis();drawOutcomes();drawTests();drawTime();drawTable();drawAttention();drawStatus();}
-function jobs(){return [['ci','/api/ci'],['tests','/api/tests'],['status','/api/status'],['citime','/api/ci-time'],['citrend','/api/ci-trend?branch='+encodeURIComponent(P.br)+'&workflow='+encodeURIComponent(P.wf)]];}
+var CL={python:'Python',go:'TUI (Go)',jest:'Electron shell',vitest:'Agent UI'};
+function drawCoverage(){var c=D.coverage,name=CL[P.cl];
+  document.querySelectorAll('[data-cl]').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.cl===P.cl));});
+  if(!c){emptyBox('coverage','Could not load coverage.');el('cov-table').innerHTML='';return;}
+  var rows=c.rows.filter(function(r){return r.lang===P.cl;}),areas=[];rows.forEach(function(r){if(areas.indexOf(r.area)<0)areas.push(r.area);});areas.sort();
+  if(!rows.length)emptyBox('coverage','No '+esc(name)+' coverage in this range. It comes from the coverage-areas artifact of main-branch CI runs.');
+  else{var byDay={};rows.forEach(function(r){var d=byDay[r.day]||(byDay[r.day]={day:r.day});d[r.area]=r.covered/r.lines;});
+    var how={};areas.forEach(function(a){how[a]='last';});
+    var x=series(Object.keys(byDay).sort().map(function(k){return byDay[k];}),how),K=x.b.map(function(r){return r.key;}),lo=1;
+    var se=areas.map(function(a,i){var last=null;return {name:a,color:WC[i%WC.length],vals:x.b.map(function(r){if(r[a]!=null)last=r[a];if(last!=null&&last<lo)lo=last;return last;}),fmt:function(v){return pct(v,2);}};});
+    chart('coverage',{keys:K,gran:x.g,type:'line',ymin:Math.max(0,Math.floor((lo-.02)*20)/20),ymax:1,yfmt:function(v){return Math.round(v*100)+'%';},title:'Line coverage: '+name,series:se,cover:coverNote(x,'coverage')});}
+  var base={};c.baseline.forEach(function(b){if(b.lang===P.cl)base[b.area]=b.percent/100;});
+  var lt=c.latest.filter(function(r){return r.lang===P.cl;});
+  if(!lt.length){el('cov-table').innerHTML='<div class="empty">No '+esc(name)+' coverage collected yet.</div>';return;}
+  var tl=0,tc=0,h='<div class="scroll" style="max-height:none"><table><tr><th>Area</th><th class="n">Now</th><th class="n">Baseline</th><th class="n">Change</th><th class="n">Lines</th></tr>';
+  lt.forEach(function(r){var now=r.covered/r.lines,b=base[r.area],d=b==null?null:now-b,cls=d==null?'n':d<-.001?'n bad':d>.001?'n good':'n';tl+=r.lines;tc+=r.covered;
+    h+='<tr><td>'+esc(r.area)+'</td><td class="n"><span class="pb"><i style="width:'+now*100+'%;background:var(--s1)"></i></span>'+pct(now,2)+'</td><td class="n">'+(b==null?'—':pct(b,2))+'</td><td class="'+cls+'">'+(d==null?'new':(d>=0?'+':'−')+Math.abs(d*100).toFixed(2))+'</td><td class="n">'+fmt(r.lines)+'</td></tr>';});
+  h+='<tr><td><b>Total</b></td><td class="n"><b>'+pct(tl?tc/tl:null,2)+'</b></td><td class="n">—</td><td class="n">—</td><td class="n">'+fmt(tl)+'</td></tr>';
+  var all=c.latest.reduce(function(a,r){a[0]+=r.lines;a[1]+=r.covered;return a;},[0,0]);
+  el('cov-table').innerHTML=h+'</table></div><div class="ks" style="padding:6px 8px">Measured '+longLab(lt[0].day,'day')+' · all languages '+pct(all[0]?all[1]/all[0]:null,1)+' of '+fmt(all[0])+' lines</div>';}
+function render(){ATTN=[];setUrl({cl:P.cl!=='python'?P.cl:'',om:P.om!=='count'?P.om:'',wf:P.wf,br:P.br!=='main'?P.br:'',tm:P.tm!=='total'?P.tm:'',ctm:P.ctm!=='hours'?P.ctm:''});syncShell();drawKpis();drawOutcomes();drawTests();drawTime();drawTable();drawCoverage();drawAttention();drawStatus();}
+function jobs(){return [['ci','/api/ci'],['tests','/api/tests'],['status','/api/status'],['citime','/api/ci-time'],['citrend','/api/ci-trend?branch='+encodeURIComponent(P.br)+'&workflow='+encodeURIComponent(P.wf)],['coverage','/api/coverage']];}
 var TREND_GEN=0;
 function reloadTrend(){var g=++TREND_GEN,pg=GEN;api(jobs()[4][1]).then(function(r){if(g!==TREND_GEN||pg!==GEN)return;D.citrend=r;delete Z.outcomes;render();}).catch(function(e){if(g!==TREND_GEN||pg!==GEN)return;emptyBox('outcomes','Could not load workflow runs: '+esc(e.message));});}
 document.querySelectorAll('[data-om]').forEach(function(b){b.addEventListener('click',function(){P.om=b.dataset.om;render();});});
 document.querySelectorAll('[data-tm]').forEach(function(b){b.addEventListener('click',function(){P.tm=b.dataset.tm;delete Z.tests;render();});});
 document.querySelectorAll('[data-ctm]').forEach(function(b){b.addEventListener('click',function(){P.ctm=b.dataset.ctm;delete Z.time;render();});});
+document.querySelectorAll('[data-cl]').forEach(function(b){b.addEventListener('click',function(){P.cl=b.dataset.cl;delete Z.coverage;render();});});
 el('wf').addEventListener('change',function(e){P.wf=e.target.value;reloadTrend();});
 el('br').addEventListener('change',function(e){P.br=e.target.value;P.wf='';reloadTrend();});
 boot(jobs,render);
@@ -905,6 +928,10 @@ ${card("time", "CI time by workflow", "Run time per period, all branches and tri
 </section>
 <section class="stack"><div class="head"><h2>Workflow health</h2></div>
 <div class="card"><div class="ch"><span class="t">Workflows on main${infoBtn("table", "Workflows on main")}</span><span class="d">Push and nightly runs in the selected range, most failures first.</span></div><div id="wtable"><div class="skel"></div></div></div>
+</section>
+<section class="stack"><div class="head"><h2>Test coverage</h2></div>
+${card("coverage", "Line coverage by area", "From main-branch CI runs; CI holds each area at its baseline.", seg("cl", [["python", "Python"], ["go", "TUI"], ["jest", "Electron"], ["vitest", "Agent UI"]], "Language"))}
+<div class="card"><div class="ch"><span class="t">Against the baseline${infoBtn("cov-table", "Coverage against the baseline")}</span><span class="d">Latest measurement per area.</span></div><div id="cov-table"><div class="skel"></div></div></div>
 </section>`;
-  return shell("ci", "CI", "Whether the build is healthy and getting better: run outcomes, test counts, where CI time goes and the workflows that fail most.", body, CI_JS);
+  return shell("ci", "CI", "Whether the build is healthy and getting better: run outcomes, test counts, where CI time goes, the workflows that fail most and test coverage.", body, CI_JS);
 }

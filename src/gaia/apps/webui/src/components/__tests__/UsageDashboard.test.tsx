@@ -5,9 +5,10 @@
 
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { UsageDashboard, formatTokens, formatUsd, localSavings, niceMax, runs } from '../UsageDashboard';
+import { UsageDashboard, formatTokens, localSavings, niceMax, runs, spacedLabels } from '../UsageDashboard';
 import { useChatStore } from '../../stores/chatStore';
 import type { UsageReport, UsageTokens } from '../../types';
+import { formatUsd } from '../../utils/format';
 
 const tokens = (answers: number, tokens_in: number, tokens_cached: number, tokens_out: number, uncounted = 0, tokens_reuse_unknown = 0): UsageTokens =>
     ({ answers, tokens_in, tokens_cached, tokens_reuse_unknown, tokens_out, uncounted });
@@ -231,6 +232,12 @@ describe('usage formatting', () => {
         const all = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'];
         expect(runs(['d2', 'd3', 'd4', 'd6'], all)).toEqual([['d2', 'd3', 'd4'], ['d6']]);
         expect(runs([], all)).toEqual([]);
+    });
+
+    it('labels only the slower stretches whose labels have room', () => {
+        // Width 30: 100 fits, 110 would overlap it, 140 fits, 20 covers the unit, 410 runs off the chart.
+        expect(spacedLabels([20, 100, 110, 140, 410], 30, 60, 420)).toEqual([1, 3]);
+        expect(spacedLabels([], 30, 60, 420)).toEqual([]);
     });
 });
 

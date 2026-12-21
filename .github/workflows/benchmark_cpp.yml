@@ -98,6 +98,7 @@ jobs:
 
       # Measure sizes and run all benchmarks on Linux
       - name: Run benchmarks (Linux)
+        id: bench-linux
         if: runner.os == 'Linux'
         run: |
           STATIC=$(stat -c%s cpp/build-bench/libgaia_core.a)
@@ -114,6 +115,7 @@ jobs:
 
       # Measure sizes and run all benchmarks on Windows
       - name: Run benchmarks (Windows)
+        id: bench-windows
         if: runner.os == 'Windows'
         shell: powershell
         run: |
@@ -165,9 +167,10 @@ jobs:
             echo "::warning::No benchmark baseline found — this run establishes the baseline"
           fi
 
-      # Save new baseline only on pushes to main (immutable cache: unique key per run)
+      # Save new baseline only on pushes to main (immutable cache: unique key per run). Saved even when the
+      # comparison above fails: main is what merged, and skipping the save leaves PRs measured against an old size.
       - name: Save benchmark baseline
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: "!cancelled() && github.ref == 'refs/heads/main' && github.event_name == 'push' && (steps.bench-linux.outcome == 'success' || steps.bench-windows.outcome == 'success')"
         uses: actions/cache/save@v6
         with:
           path: cpp/benchmark-results.json

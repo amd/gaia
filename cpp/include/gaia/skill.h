@@ -212,6 +212,10 @@ struct GAIA_API Skill {
     /// Unqualified names of the tools this skill provides.
     std::vector<std::string> toolNames() const;
 
+    /// What to tell the model about tools this skill declares and the native
+    /// runtime can't run. Empty for an instruction-only skill.
+    std::string missingToolsNotice() const;
+
     /// Return `<skill-name>/<tool>` — the registry key used on load.
     std::string namespacedToolName(const std::string& toolName) const;
 
@@ -264,11 +268,11 @@ GAIA_API Skill parseSkillMetadata(const std::string& path, const std::string& ro
 /// and a malformed version or metadata.gaia dropped.
 /// @throws SkillValidationError no frontmatter, no usable name, or no description and an empty body.
 GAIA_API Skill parseProjectSkillFile(const std::string& path, const std::string& root = "",
-                                     bool readOnly = true);
+                                     bool readOnly = true, bool checkDirectoryName = true);
 
 /// parseProjectSkillFile with the body dropped, like parseSkillMetadata.
 GAIA_API Skill parseProjectSkillMetadata(const std::string& path, const std::string& root = "",
-                                         bool readOnly = true);
+                                         bool readOnly = true, bool checkDirectoryName = true);
 
 // ---------------------------------------------------------------------------
 // Validation and serialization

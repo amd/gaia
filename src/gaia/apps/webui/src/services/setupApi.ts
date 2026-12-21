@@ -119,6 +119,11 @@ export async function fixSetupNpuMemlock(): Promise<SetupPlan> {
 }
 
 /** Pick the model that reads images, or null for GAIA's choice; returns the new plan. */
+/** Keep GAIA's own Lemonade's models in a folder another Lemonade filled; null: the default. */
+export async function chooseSetupModelsFolder(path: string | null, skipChatModel?: boolean): Promise<SetupPlan> {
+    return apiFetch('POST', `/setup/models-folder${planQuery(skipChatModel)}`, { path });
+}
+
 export async function chooseSetupVisionModel(modelId: string | null, skipChatModel?: boolean): Promise<SetupPlan> {
     return apiFetch('POST', `/setup/vision-model${planQuery(skipChatModel)}`, { model_id: modelId });
 }

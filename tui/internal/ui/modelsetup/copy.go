@@ -79,23 +79,26 @@ const (
 	checkingModels     = "Everything is downloaded. Checking that the models load…"
 
 	// The Agent UI's setup.label, setup.job and setup.get.
-	labelVerified    = "Verified"
-	labelUntested    = "Untested"
-	jobChatTitle     = "Chat"
-	jobVisionTitle   = "Reading images"
-	jobDocsTitle     = "Documents and memory"
-	jobExtrasTitle   = "Optional extras"
-	extrasOff        = "off by default"
-	extrasNote       = "Off by default. GAIA asks before downloading these the first time you need them."
-	untestedNote     = "Untested models are used at your own risk. They may run, but tools, documents or images might not work well."
-	untestedPicked   = "GAIA will use this model, but we haven't tested it. You can switch in Settings at any time."
-	nothingMore      = "Nothing more to download"
-	otherVision      = "Choose a different vision model"
-	hideVision       = "Hide other vision models"
-	useChatForVision = "Use the chat model"
-	skipVision       = "Skip for now"
-	skipVisionNote   = "Reading images needs a vision model. GAIA will ask before downloading one."
-	notWithThisChat  = "Not available with this chat model"
+	labelVerified = "Verified"
+	labelUntested = "Untested"
+	// labelUntestedBackend is setup.label.untestedBackend: a model on a Lemonade
+	// engine GAIA hasn't tested, beside its own Verified or Untested label.
+	labelUntestedBackend = lemonade.UntestedBackendTag
+	jobChatTitle         = "Chat"
+	jobVisionTitle       = "Reading images"
+	jobDocsTitle         = "Documents and memory"
+	jobExtrasTitle       = "Optional extras"
+	extrasOff            = "off by default"
+	extrasNote           = "Off by default. GAIA asks before downloading these the first time you need them."
+	untestedNote         = "Untested models are used at your own risk. They may run, but tools, documents or images might not work well."
+	untestedPicked       = "GAIA will use this model, but we haven't tested it. You can switch in Settings at any time."
+	nothingMore          = "Nothing more to download"
+	otherVision          = "Choose a different vision model"
+	hideVision           = "Hide other vision models"
+	useChatForVision     = "Use the chat model"
+	skipVision           = "Skip for now"
+	skipVisionNote       = "Reading images needs a vision model. GAIA will ask before downloading one."
+	notWithThisChat      = "Not available with this chat model"
 
 	// The Agent UI's setup.contents, with the size kept in a sentence that fits a row.
 	contentsLede      = "Here's everything coming to this PC."
@@ -128,6 +131,13 @@ const (
 	// move to the GPU: steps for 0 GB would starve it.
 	gpuNothingToGive = "This PC can't give the GPU more memory and still keep enough for the system."
 	gpuRestartHow    = "GAIA never restarts it for you; save your work first."
+)
+
+// The Agent UI's setup.label.experimental, a mark in place of Verified on a model
+// that may crash, and setup.label.experimentalWarning, under it once chosen.
+const (
+	labelExperimental  = lemonade.ExperimentalTag
+	experimentalPicked = lemonade.ExperimentalWarning
 )
 
 // visionBuiltIn says the chat model reads images itself.
@@ -369,7 +379,7 @@ func failureLine(kind, name, drive string, doneGB, leftGB float64) string {
 		return fmt.Sprintf("Ran out of disk space on %s after %s of %s. Free %s and press r. Nothing was lost; the download continues from where it stopped.",
 			drive, textutil.FormatGB(doneGB), name, textutil.FormatGB(leftGB))
 	case "network":
-		return "The connection dropped while downloading " + name + ". Press r to continue from where it stopped."
+		return "GAIA couldn’t reach the download server for " + name + ". Check your internet connection or proxy, then press r. Anything already downloaded is kept."
 	case "verify":
 		return name + " downloaded but didn't load. Press r to delete it and download it again."
 	case "memory":

@@ -44,30 +44,30 @@ beforeEach(() => {
 describe('GPU memory: what a bigger share unlocks', () => {
     it('shows the split, the target and the model it unlocks, preselecting the smallest that does', () => {
         render(<Harness initial={gpuStatus()} />);
-        expect(screen.getByText(/This PC shares 128\.0 GB between the processor \(CPU\) and graphics \(GPU\)\. The GPU has 32\.0 GB now\./)).toBeInTheDocument();
-        expect(screen.getByRole('img', { name: 'Memory split after the change: CPU 64.0 GB, GPU 64.0 GB (now 32.0 GB)' })).toBeInTheDocument();
-        expect(screen.getByRole('radio', { name: 'GPU 64.0 GB Recommended' })).toHaveAttribute('aria-checked', 'true');
-        expect(screen.getByText('With 64.0 GB for the GPU, Qwen3.6-35B-A3B fits.')).toBeInTheDocument();
-        expect(screen.getByText(/GAIA keeps at least 16\.0 GB for Linux and your apps\. Changing it needs administrator permission and a restart\./)).toBeInTheDocument();
+        expect(screen.getByText(/This PC shares 119\.2 GB between the processor \(CPU\) and graphics \(GPU\)\. The GPU has 29\.8 GB now\./)).toBeInTheDocument();
+        expect(screen.getByRole('img', { name: 'Memory split after the change: CPU 59.6 GB, GPU 59.6 GB (now 29.8 GB)' })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'GPU 59.6 GB Recommended' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByText('With 59.6 GB for the GPU, Qwen3.6-35B-A3B fits.')).toBeInTheDocument();
+        expect(screen.getByText(/GAIA keeps at least 14\.9 GB for Linux and your apps\. Changing it needs administrator permission and a restart\./)).toBeInTheDocument();
     });
 
     it('names at most two unlocked models, and moves between sizes with the arrow keys', () => {
         render(<Harness initial={gpuStatus()} />);
         const group = screen.getByRole('radiogroup', { name: 'GPU memory' });
-        screen.getByRole('radio', { name: 'GPU 64.0 GB Recommended' }).focus();
+        screen.getByRole('radio', { name: 'GPU 59.6 GB Recommended' }).focus();
         fireEvent.keyDown(group, { key: 'ArrowRight' });
-        expect(screen.getByRole('radio', { name: 'GPU 96.0 GB' })).toHaveAttribute('aria-checked', 'true');
-        expect(screen.getByRole('radio', { name: 'GPU 96.0 GB' })).toHaveFocus();
-        expect(screen.getByText('With 96.0 GB for the GPU, Qwen3.6-35B-A3B and gpt-oss 120B fit.')).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'GPU 89.4 GB' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: 'GPU 89.4 GB' })).toHaveFocus();
+        expect(screen.getByText('With 89.4 GB for the GPU, Qwen3.6-35B-A3B and gpt-oss 120B fit.')).toBeInTheDocument();
     });
 
     it('marks the recommended size and the most GAIA allows, and warns what Max leaves the CPU', () => {
         const status = gpuStatus({ setting: { name: 'GPU memory limit (GTT)', current_gb: 32, min_gb: 4, max_gb: 96 } });
         render(<Harness initial={status} />);
-        expect(screen.getByRole('radio', { name: 'GPU 96.0 GB Max' })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: 'GPU 89.4 GB Max' })).toBeInTheDocument();
         expect(screen.queryByRole('note')).toBeNull();
-        fireEvent.click(screen.getByRole('radio', { name: 'GPU 96.0 GB Max' }));
-        expect(screen.getByRole('note')).toHaveTextContent('Max leaves 32.0 GB for Linux and your apps. Big apps');
+        fireEvent.click(screen.getByRole('radio', { name: 'GPU 89.4 GB Max' }));
+        expect(screen.getByRole('note')).toHaveTextContent('Max leaves 29.8 GB for Linux and your apps. Big apps');
     });
 
     it('recommends keeping the split when the default model already fits', () => {
@@ -104,7 +104,7 @@ describe('GPU memory: what a bigger share unlocks', () => {
             models: [{ id: 'Qwen3.6-35B-A3B-GGUF', size_gb: 23.3, need_gb: 27, default: true, fits_now: true, fits_at_setting_gb: null }],
         });
         render(<Harness initial={status} onSkip={onSkip} />);
-        expect(screen.getByRole('radio', { name: 'Keep 32.0 GB (current)' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: 'Keep 29.8 GB (current)' })).toHaveAttribute('aria-checked', 'true');
         // Nothing sells a change nobody asked for.
         expect(screen.queryByText(/With .* for the GPU/)).toBeNull();
         expect(screen.queryByRole('button', { name: 'Show me how' })).toBeNull();
@@ -113,33 +113,33 @@ describe('GPU memory: what a bigger share unlocks', () => {
         fireEvent.click(keep);
         expect(onSkip).toHaveBeenCalled();
         // Picking a size brings the ways to change it back.
-        fireEvent.click(screen.getByRole('radio', { name: 'GPU 64.0 GB' }));
+        fireEvent.click(screen.getByRole('radio', { name: 'GPU 59.6 GB' }));
         expect(screen.queryByRole('button', { name: 'Keep as is' })).toBeNull();
     });
 
     it('still preselects the recommended size when a change is the advice, with keeping offered first', () => {
         render(<Harness initial={gpuStatus()} />);
         const radios = screen.getAllByRole('radio');
-        expect(radios[0]).toHaveAccessibleName('Keep 32.0 GB (current)');
+        expect(radios[0]).toHaveAccessibleName('Keep 29.8 GB (current)');
         expect(radios[0]).toHaveAttribute('aria-checked', 'false');
-        expect(screen.getByRole('radio', { name: 'GPU 64.0 GB Recommended' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: 'GPU 59.6 GB Recommended' })).toHaveAttribute('aria-checked', 'true');
     });
 
     it('reaches Keep with the arrow keys, wrapping both ways, and the main button follows', () => {
         render(<Harness initial={gpuStatus({ recommended_setting_gb: 48 })} onSkip={vi.fn()} />);
         const group = screen.getByRole('radiogroup', { name: 'GPU memory' });
-        const keep = screen.getByRole('radio', { name: 'Keep 32.0 GB (current)' });
-        screen.getByRole('radio', { name: 'GPU 48.0 GB Recommended' }).focus();
+        const keep = screen.getByRole('radio', { name: 'Keep 29.8 GB (current)' });
+        screen.getByRole('radio', { name: 'GPU 44.7 GB Recommended' }).focus();
         fireEvent.keyDown(group, { key: 'ArrowLeft' });
         expect(keep).toHaveAttribute('aria-checked', 'true');
         expect(keep).toHaveFocus();
         expect(screen.getByRole('button', { name: 'Keep as is' })).toBeInTheDocument();
         fireEvent.keyDown(group, { key: 'ArrowLeft' });
-        expect(screen.getByRole('radio', { name: 'GPU 96.0 GB' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: 'GPU 89.4 GB' })).toHaveAttribute('aria-checked', 'true');
         fireEvent.keyDown(group, { key: 'ArrowRight' });
         expect(keep).toHaveAttribute('aria-checked', 'true');
         fireEvent.keyDown(group, { key: 'ArrowRight' });
-        expect(screen.getByRole('radio', { name: 'GPU 48.0 GB Recommended' })).toHaveAttribute('aria-checked', 'true');
+        expect(screen.getByRole('radio', { name: 'GPU 44.7 GB Recommended' })).toHaveAttribute('aria-checked', 'true');
         expect(screen.queryByRole('button', { name: 'Keep as is' })).toBeNull();
     });
 
@@ -161,11 +161,11 @@ describe('GPU memory: apply', () => {
     it('asks first, naming admin rights, the restart and the saved value, with Cancel focused', () => {
         render(<Harness initial={gpuStatus()} />);
         fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
-        const sheet = screen.getByRole('alertdialog', { name: 'Give the GPU 64.0 GB?' });
+        const sheet = screen.getByRole('alertdialog', { name: 'Give the GPU 59.6 GB?' });
         expect(sheet).toHaveTextContent('needs administrator permission and a restart');
-        expect(sheet).toHaveTextContent('The GPU has 32.0 GB now. GAIA saves this setting so you can undo.');
+        expect(sheet).toHaveTextContent('The GPU has 29.8 GB now. GAIA saves this setting so you can undo.');
         // The knob's raw value (64 here) is not what the GPU gets, so the sheet never names it as a size.
-        expect(sheet).toHaveTextContent('GAIA will change GPU memory limit (GTT) so the GPU has 64.0 GB.');
+        expect(sheet).toHaveTextContent('GAIA will change GPU memory limit (GTT) so the GPU has 59.6 GB.');
         expect(within(sheet).getByRole('button', { name: 'Cancel' })).toHaveFocus();
         fireEvent.click(within(sheet).getByRole('button', { name: 'Cancel' }));
         expect(mocked.applyGpuMemory).not.toHaveBeenCalled();
@@ -178,7 +178,7 @@ describe('GPU memory: apply', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
         fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Continue' }));
         expect(mocked.applyGpuMemory).toHaveBeenCalledWith(64);
-        expect(await screen.findByText(/^Done\. Restart your PC to use 64\.0 GB\./)).toBeInTheDocument();
+        expect(await screen.findByText(/^Done\. Restart your PC to use 59.6 GB\./)).toBeInTheDocument();
         expect(screen.getByText(/GAIA never restarts it for you; save your work first\. Downloads can start now; restart when they finish\./)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Continue' }));
         expect(onContinue).toHaveBeenCalled();
@@ -206,18 +206,18 @@ describe('GPU memory: apply', () => {
     });
 
     it('shows a split whose figures add up to the total', () => {
-        // 17.2 GPU now, 32.6 after: "Added 15.4" and CPU 104.9 sum to 137.4 (rounded once).
+        // Backend decimal GB in, binary GB out: 17.2 GPU now and 32.6 after display as 16.0 and 30.4, so Added and CPU sum to the 128.0 total (rounded once in binary tenths).
         render(<Harness initial={gpuStatus({
             total_gb: 137.4, gpu_gb: 17.2, cpu_gb: 120.2,
             presets: [{ setting_gb: 32, gpu_gb: 32.6, unlocks: ['Qwen3.6-35B-A3B-GGUF'] }],
             recommended_setting_gb: 32,
         })} />);
         const legend = document.querySelector('.gpu-legend')!;
-        expect(legend).toHaveTextContent('GPU 17.2 GB');
-        expect(legend).toHaveTextContent('Added 15.4 GB');
-        expect(legend).toHaveTextContent('CPU 104.8 GB');
-        expect(17.2 + 15.4 + 104.8).toBeCloseTo(137.4, 5);
-        expect(screen.getByRole('img', { name: 'Memory split after the change: CPU 104.8 GB, GPU 32.6 GB (now 17.2 GB)' })).toBeInTheDocument();
+        expect(legend).toHaveTextContent('GPU 16.0 GB');
+        expect(legend).toHaveTextContent('Added 14.4 GB');
+        expect(legend).toHaveTextContent('CPU 97.6 GB');
+        expect(16.0 + 14.4 + 97.6).toBeCloseTo(128.0, 5);
+        expect(screen.getByRole('img', { name: 'Memory split after the change: CPU 97.6 GB, GPU 30.4 GB (now 16.0 GB)' })).toBeInTheDocument();
     });
 
     it("shows the backend's reason when the write fails", async () => {
@@ -256,8 +256,8 @@ describe('GPU memory: guided', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Show me how' }));
         fireEvent.click(await screen.findByRole('button', { name: 'I’ve done this' }));
         expect(mocked.recordGpuMemoryPending).toHaveBeenCalledWith(64);
-        expect(await screen.findByText(/Restart your PC to use 64\.0 GB\./)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Keep 32.0 GB' })).toBeInTheDocument();
+        expect(await screen.findByText(/Restart your PC to use 59.6 GB\./)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Keep 29.8 GB' })).toBeInTheDocument();
     });
 });
 
@@ -268,7 +268,7 @@ describe('GPU memory: after the restart', () => {
             gpu_gb: 64, cpu_gb: 64,
             pending: { setting_gb: 64, previous_setting_gb: 32, source: 'apply', recorded_at: null, state: 'took_effect' },
         })} />);
-        expect(screen.getByRole('status')).toHaveTextContent('GPU memory is now 64.0 GB.');
+        expect(screen.getByRole('status')).toHaveTextContent('GPU memory is now 59.6 GB.');
         fireEvent.click(screen.getByRole('button', { name: 'OK' }));
         await waitFor(() => expect(mocked.dismissGpuMemoryPending).toHaveBeenCalled());
     });
@@ -278,24 +278,24 @@ describe('GPU memory: after the restart', () => {
         render(<Harness initial={gpuStatus({
             pending: { setting_gb: 64, previous_setting_gb: 32, source: 'apply', recorded_at: null, state: 'not_applied' },
         })} />);
-        expect(screen.getByText('The PC still reports 32.0 GB. The change may not have applied. Try again, or follow the steps to set it yourself.')).toBeInTheDocument();
+        expect(screen.getByText('The PC still reports 29.8 GB. The change may not have applied. Try again, or follow the steps to set it yourself.')).toBeInTheDocument();
         expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(1);
         expect(screen.getAllByRole('button', { name: 'Show me how' })).toHaveLength(1);
-        fireEvent.click(screen.getByRole('button', { name: 'Keep 32.0 GB' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Keep 29.8 GB' }));
         await waitFor(() => expect(mocked.dismissGpuMemoryPending).toHaveBeenCalled());
     });
 
     it('keeps a restart-pending notice in Settings, with Undo through the same consent', async () => {
         mocked.revertGpuMemory.mockResolvedValue(restartPending({ pending: { setting_gb: 32, previous_setting_gb: 64, source: 'revert', recorded_at: null, state: 'restart_required' } }));
         render(<Harness initial={restartPending()} mode="settings" />);
-        expect(screen.getByText(/Restart your PC to use 64\.0 GB\./)).toBeInTheDocument();
+        expect(screen.getByText(/Restart your PC to use 59.6 GB\./)).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
         const sheet = screen.getByRole('alertdialog', { name: 'Undo the GPU memory change?' });
         expect(sheet).toHaveTextContent('GAIA will put GPU memory back the way it was before GAIA changed it. This needs administrator permission and a restart.');
         expect(within(sheet).getByRole('button', { name: 'Cancel' })).toHaveFocus();
         fireEvent.click(within(sheet).getByRole('button', { name: 'Continue' }));
         await waitFor(() => expect(mocked.revertGpuMemory).toHaveBeenCalled());
-        expect(await screen.findByText(/Restart your PC to use 32\.0 GB\./)).toBeInTheDocument();
+        expect(await screen.findByText(/Restart your PC to use 29.8 GB\./)).toBeInTheDocument();
     });
 });
 
@@ -321,9 +321,9 @@ describe('GPU memory: one set of numbers', () => {
 
     it('says "still reports" and "Keep" in the same numbers as the split', () => {
         render(<Harness initial={{ ...linux, pending: { setting_gb: 32, previous_setting_gb: 15.5, source: 'apply', recorded_at: null, state: 'not_applied' } }} />);
-        expect(screen.getByText(/^The PC still reports 16\.0 GB\./)).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Keep 16.0 GB' })).toBeInTheDocument();
-        expect(screen.getByRole('img', { name: 'Memory split: CPU 112.0 GB, GPU 16.0 GB' })).toBeInTheDocument();
+        expect(screen.getByText(/^The PC still reports 14\.9 GB\./)).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Keep 14.9 GB' })).toBeInTheDocument();
+        expect(screen.getByRole('img', { name: 'Memory split: CPU 104.3 GB, GPU 14.9 GB' })).toBeInTheDocument();
     });
 });
 
@@ -341,10 +341,10 @@ describe('GPU memory: the value to enter', () => {
     it('names the target as the GPU share and leaves the value to enter to the steps', async () => {
         mocked.getGpuMemory.mockResolvedValue(windows({ guided_steps: ['Open AMD Software.', 'Set Variable Graphics Memory to 45 GB.'] }));
         render(<Harness initial={windows()} />);
-        expect(screen.getByRole('radio', { name: /^GPU 59.0 GB/ })).toBeInTheDocument();
+        expect(screen.getByRole('radio', { name: /^GPU 54.9 GB/ })).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Show me how' }));
         expect(await screen.findByText('Set Variable Graphics Memory to 45 GB.')).toBeInTheDocument();
-        expect(screen.getByText('To give the GPU 59.0 GB:')).toBeInTheDocument();
+        expect(screen.getByText('To give the GPU 54.9 GB:')).toBeInTheDocument();
         // The preset's setting_gb (48) is neither the GPU share nor the value to enter.
         expect(document.body).not.toHaveTextContent(/\b48(\.0)? GB/);
     });
@@ -372,10 +372,10 @@ describe('GPU memory: the real backend payload', () => {
         const status = real();
         mocked.getGpuMemory.mockResolvedValue(at64());
         render(<Harness initial={status} />);
-        fireEvent.click(screen.getByRole('radio', { name: /^GPU 64\.5 GB/ }));
+        fireEvent.click(screen.getByRole('radio', { name: /^GPU 60\.1 GB/ }));
         fireEvent.click(screen.getByRole('button', { name: 'Show me how' }));
         expect(mocked.getGpuMemory).toHaveBeenCalledWith(64);
-        expect(await screen.findByText('To give the GPU 64.5 GB:')).toBeInTheDocument();
+        expect(await screen.findByText('To give the GPU 60.1 GB:')).toBeInTheDocument();
         const value = at64().guided_value!;
         expect(screen.getAllByText(new RegExp(value)).length).toBeGreaterThan(0);
         expect(screen.getByRole('button', { name: 'I’ve done this' })).toBeInTheDocument();

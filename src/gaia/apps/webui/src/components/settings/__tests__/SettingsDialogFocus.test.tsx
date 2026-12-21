@@ -27,7 +27,7 @@ describe('SettingsDialog focus', () => {
                 <div role="separator" tabIndex={0} aria-label="Resize sidebar" />
             </>,
         );
-        const first = screen.getByRole('button', { name: 'General' });
+        const first = screen.getByRole('searchbox', { name: 'Search settings' });
         const last = screen.getByRole('button', { name: 'Last in pane' });
         last.focus();
 

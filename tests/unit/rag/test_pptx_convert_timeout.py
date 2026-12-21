@@ -9,6 +9,8 @@ import pytest
 
 from gaia.rag import pptx_utils
 
+TASKKILL = r"C:\Windows\System32\taskkill.exe"
+
 
 class FakeRun:
     """Stands in for ``subprocess.run``: the conversion hangs, taskkill is recorded."""
@@ -28,12 +30,13 @@ class FakeRun:
         return subprocess.CompletedProcess(argv, 0, "", "")
 
     def kills(self):
-        return [c for c in self.calls if c[0] == "taskkill"]
+        return [c for c in self.calls if c[0] == TASKKILL]
 
 
 @pytest.fixture
 def deck(tmp_path, monkeypatch):
     monkeypatch.setattr(pptx_utils.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(pptx_utils, "taskkill_exe", lambda: TASKKILL)
     path = tmp_path / "deck.pptx"
     path.write_bytes(b"")
     return path
@@ -94,7 +97,7 @@ def test_a_failing_kill_does_not_escape_the_never_raises_contract(
     run = FakeRun(our_pid=4242)
 
     def run_with_hung_taskkill(argv, **kwargs):
-        if argv[0] == "taskkill":
+        if argv[0] == TASKKILL:
             raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
         return run(argv, **kwargs)
 

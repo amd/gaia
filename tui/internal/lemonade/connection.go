@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/amd/gaia/tui/internal/daemon"
+	"github.com/amd/gaia/tui/internal/gaiahome"
 )
 
 const DefaultBaseURL = "http://localhost:13305/api/v1"
@@ -70,15 +71,14 @@ func EmbeddedInstalled() bool {
 
 // embeddedDir is <GAIA_HOME>/lemonade, as Python's EmbeddedLemonade lays it out.
 func embeddedDir() (string, bool) {
-	dir := strings.TrimSpace(os.Getenv("GAIA_HOME"))
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", false
-		}
-		dir = filepath.Join(home, ".gaia")
+	if dir := strings.TrimSpace(os.Getenv("GAIA_HOME")); dir != "" {
+		return filepath.Join(gaiahome.ExpandPath(dir), "lemonade"), true
 	}
-	return filepath.Join(dir, "lemonade"), true
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	return filepath.Join(home, ".gaia", "lemonade"), true
 }
 
 // ResolveBaseURL keeps an explicitly selected endpoint, then the user's choice

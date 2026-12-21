@@ -36,6 +36,13 @@ class _Lemonade:
     def health_check(self):
         return {"all_models_loaded": []}
 
+    def get_system_info(self, timeout=None):
+        return {
+            "Physical Memory": "64 GB",
+            "devices": {"amd_igpu": {"available": True, "vram_gb": 32}},
+            "model_storage": {"free_bytes": 500e9},
+        }
+
 
 class _Proxy:
     agent_id = "gaia"

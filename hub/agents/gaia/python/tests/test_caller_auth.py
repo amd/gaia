@@ -384,3 +384,26 @@ def test_exempt_paths_never_matches_a_guarded_route(monkeypatch):
         "they are genuinely public (and the router must skip them) or the "
         "exemption is dead config."
     )
+
+
+@pytest.mark.parametrize(
+    "host", ["0.0.0.0", "::", "[::]", "192.168.1.20", "10.0.0.5", "my-pc.lan", ""]
+)
+def test_serve_refuses_a_non_loopback_host_even_with_the_dev_opt_out(
+    monkeypatch, capsys, host
+):
+    from gaiapy import server
+
+    monkeypatch.setenv(caller_auth.ALLOW_NO_TOKEN_ENV_VAR, "1")
+    started = []
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: started.append(a))
+    assert server.serve_http(["--host", host, "--port", "8139"]) == 2
+    assert not started
+    assert "loopback" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "[::1]", "localhost"])
+def test_serve_accepts_loopback_hosts(host):
+    from gaiapy import server
+
+    assert server._is_loopback_host(host)

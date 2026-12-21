@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """The image model, size and steps a user can pick, read off Lemonade's catalog.
 
-Each Lemonade image model publishes ``image_defaults``: its default width,
-height and steps, and a ``soft_pixel_cap`` past which it degrades. The sizes
-offered here stay under that cap, so a saved setting is one the model can run.
+Each Lemonade image model publishes its default width, height and steps, and a
+``soft_pixel_cap`` past which it degrades: as ``image_defaults`` up to Lemonade
+11.8, as ``recipe_options`` from 2026.50. The sizes offered here stay under that
+cap, so a saved setting is one the model can run.
 """
 
 from __future__ import annotations
@@ -36,10 +37,19 @@ CANDIDATE_SIZES = (
 IMAGE_RECIPES = frozenset({"sd-cpp", "thenoise"})
 
 
+def image_defaults(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """An image model's defaults, under either name Lemonade has given them."""
+    defaults = entry.get("image_defaults")
+    if isinstance(defaults, dict):
+        return defaults
+    options = entry.get("recipe_options")
+    return options if isinstance(options, dict) and options else None
+
+
 def _model_choice(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     from gaia.llm.lemonade_client import LemonadeClient
 
-    defaults = entry.get("image_defaults")
+    defaults = image_defaults(entry)
     labels = entry.get("labels") or []
     if not isinstance(defaults, dict) or "image" not in labels:
         return None
@@ -70,14 +80,39 @@ def _model_choice(entry: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
-def image_model_choices(catalog: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def unsupported_recipes(system_info: Optional[Dict[str, Any]]) -> frozenset:
+    """Engines Lemonade says can't run on its machine: every backend ``unsupported``.
+
+    TheNoise on Windows is one: its only backend, ROCm, needs Linux.
+    """
+    recipes = (system_info or {}).get("recipes") or {}
+    return frozenset(
+        name
+        for name, recipe in recipes.items()
+        if isinstance(recipe, dict)
+        and (recipe.get("backends") or {})
+        and all(
+            isinstance(b, dict) and b.get("state") == "unsupported"
+            for b in recipe["backends"].values()
+        )
+    )
+
+
+def image_model_choices(
+    catalog: Iterable[Dict[str, Any]],
+    system_info: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     """The models a user may pick to create images.
 
     A model qualifies when it is downloaded, or is a legacy SD model the SD
-    client downloads on first use. Upscalers are left out. Downloaded ones
-    come first.
+    client downloads on first use, and its engine can run on the server's
+    machine (*system_info* from Lemonade's ``/system-info``). Upscalers are
+    left out. Downloaded ones come first.
     """
-    choices = [c for c in map(_model_choice, catalog) if c]
+    cannot_run = unsupported_recipes(system_info)
+    choices = [
+        c for c in map(_model_choice, catalog) if c and c["recipe"] not in cannot_run
+    ]
     usable = [c for c in choices if c["downloaded"] or c["downloads_on_first_use"]]
     return sorted(usable, key=lambda c: (not c["downloaded"], c["id"].lower()))
 

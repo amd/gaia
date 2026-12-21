@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"sync"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -90,6 +92,13 @@ type FlagshipModel struct {
 	gateChatModel string
 	// launchNotice is shown once in the first chat frame.
 	launchNotice string
+	// launchTime is process start, handed to the first chat once for its
+	// ready-time clock (lastmodel.go). Zero when no caller set it.
+	launchTime time.Time
+	// daemonNotice collects deferred-restart notes from the daemon client,
+	// which calls back off the Update goroutine; drained into launchNotice
+	// when the chat opens.
+	daemonNotice *noticeBox
 	// updateCheck asks the first chat to check for a newer GAIA release.
 	updateCheck bool
 	// terminalVersion is the release stamped into this TUI binary.
@@ -160,6 +169,8 @@ type FlagshipModel struct {
 	featuresRelaunch *featuresRelaunch
 	// featuresNoticeShown keeps the one-time features notice to once per run.
 	featuresNoticeShown bool
+	// chatsPruned keeps the start-up /retention sweep to once per run.
+	chatsPruned bool
 	// programs, savedProgram and saveProgram stand in for the machine in tests.
 	programs     func(program string) (*catalog.Catalog, string, error)
 	savedProgram func() (preflight.FlagshipAgent, error)
@@ -424,6 +435,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.providerPanel != nil {
 		switch v := msg.(type) {
 		case providers.ClosedMsg:
+			m.restartLaunchClock()
 			m.providerPanel = nil
 			// Resizes while the panel was open reached only the panel.
 			if m.width > 0 && m.height > 0 {
@@ -433,6 +445,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, m.preflight.Init()
 		case providers.SelectedMsg:
+			m.restartLaunchClock()
 			m.providerPanel = nil
 			// The build the saved features run: the text-only twin while image reading is off.
 			id := featureChatModel(v.ID)
@@ -512,12 +525,15 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m.openSessions(msg.AllKinds)
 
 	case sessions.ClosedMsg:
+		m.restartLaunchClock()
 		return m.leaveSessions()
 
 	case sessions.SelectedMsg:
+		m.restartLaunchClock()
 		return m.resumeSession(msg.Session)
 
 	case sessions.StopAndSwitchMsg:
+		m.restartLaunchClock()
 		return m.reopen(msg.Session)
 
 	case sessionClosedMsg:
@@ -542,6 +558,7 @@ func (m FlagshipModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case preflight.ChatChosenMsg:
 		if m.gateIsFor(msg.AgentID) {
+			m.restartLaunchClock()
 			m.chatChoice = msg.Provider
 		}
 		return m, nil
@@ -735,6 +752,26 @@ func (m FlagshipModel) logf(format string, args ...any) {
 	control.DevLogf(format, args...)
 }
 
+// launchWorkspace is whether this launch starts in workspace mode: the user
+// trusted the folder GAIA runs in (/workspace always), and the agent is one
+// that has the mode. A trust list that can't be read trusts nothing.
+func (m FlagshipModel) launchWorkspace(agent catalog.Agent) bool {
+	// Only the flagship has the mode; another agent never hears of it.
+	if m.fullAccess || agent.Native || agent.ID != catalog.FlagshipID {
+		return false
+	}
+	folder, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	saved := preflight.ReadWorkspaceFolders()
+	if saved.Err != nil {
+		m.logf("could not read the trusted workspace folders: %v", saved.Err)
+		return false
+	}
+	return saved.WorkspaceTrusted(folder)
+}
+
 func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea.Model, tea.Cmd) {
 	resuming := m.resumeID != ""
 	m.settleChatModel(agent)
@@ -748,6 +785,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 			Model:       m.launchModel(agent),
 			Trace:       m.trace,
 			FullAccess:  m.fullAccess,
+			Workspace:   m.launchWorkspace(agent),
 			UseClaude:   m.useClaude,
 			ClaudeModel: m.claudeModel,
 			HistoryFile: plan.file,
@@ -819,6 +857,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		// It explains this launch only; an /agents switch must not repeat it.
 		m.fullAccessNotice = ""
 	}
+	m = m.drainDaemonNotice()
 	if m.launchNotice != "" {
 		chatModel = chatModel.WithNotice(m.launchNotice)
 		m.launchNotice = ""
@@ -826,6 +865,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 	if plan.notice != "" {
 		chatModel = chatModel.WithNotice(plan.notice)
 	}
+	chatModel = m.pruneOldChats(chatModel, plan.id)
 	chatModel = m.noteAutomaticFeatures(agent, chatModel)
 	if m.updateCheck {
 		// Once per launch; an /agents switch must not check again.
@@ -837,6 +877,7 @@ func (m FlagshipModel) launchAgent(agent catalog.Agent, setupVerified bool) (tea
 		} else if len(resumed) > 0 {
 			chatModel = chatModel.WithMessages(resumed)
 		}
+		chatModel = noteWhatsNew(chatModel)
 	}
 	chatModel = m.withStartupModel(agent, chatModel, m.gateChatModel)
 	m.gateChatModel = ""

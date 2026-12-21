@@ -178,7 +178,7 @@ def main() -> None:
     ap.add_argument(
         "--process",
         default="",
-        help="Owning executable, e.g. gaia-desktop.exe (packaged) or electron.exe (dev); default any",
+        help="Owning executable, e.g. gaia-ui.exe (packaged; gaia-desktop.exe before the rename) or electron.exe (dev); default any",
     )
     ap.add_argument(
         "--pid", type=int, help="Only the window of this process (the app you launched)"

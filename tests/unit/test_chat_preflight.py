@@ -12,8 +12,11 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 import pytest
+import requests
+import urllib3
 
 from gaia.ui._chat_helpers import _maybe_load_expected_model
+from gaia.ui.error_wording import looks_like_raw_exception
 
 # ---------------------------------------------------------------------------
 # Patch targets
@@ -272,13 +275,67 @@ def test_load_model_exception_ends_the_turn():
             _maybe_load_expected_model("Qwen3.5-35B-A3B-GGUF", sse_handler=_sse())
 
 
+def _load_fails_with(error):
+    """Run a pre-flight whose load raises *error*, as LemonadeClient wraps it."""
+    from gaia.llm.lemonade_client import LemonadeClientError
+
+    def load(*_a, **_k):
+        try:
+            raise error
+        except requests.exceptions.RequestException as e:
+            raise LemonadeClientError(f"Request failed: {str(e)}") from e
+
+    with (
+        patch(_LEMONADE_MANAGER) as mock_mgr,
+        patch(_HTTPX_GET, return_value=_health_ok([])),
+        patch(_LEMONADE_CLIENT) as mock_cls,
+    ):
+        mock_mgr.get_base_url.return_value = _BASE_URL
+        mock_cls.return_value.load_model.side_effect = load
+        _maybe_load_expected_model(_EXPECTED_LLM, sse_handler=_sse())
+
+
+def test_a_model_server_that_drops_the_load_says_so_plainly():
+    """#11028: the server died mid-load; the user reads a sentence, not a repr."""
+    from gaia.ui._chat_helpers import ModelServerStoppedError
+
+    reset = ConnectionResetError(10054, "An existing connection was forcibly closed")
+    dropped = requests.exceptions.ConnectionError(
+        urllib3.exceptions.ProtocolError("Connection aborted.", reset)
+    )
+    with pytest.raises(ModelServerStoppedError) as exc:
+        _load_fails_with(dropped)
+    said = str(exc.value)
+    assert said.startswith(
+        f"The model server stopped while loading {_EXPECTED_LLM}. Try again."
+    )
+    assert exc.value.failure == "model_server_down"
+    assert not looks_like_raw_exception(said)
+
+
+def test_a_refused_load_names_the_refusal_without_the_repr():
+    refused = requests.exceptions.ConnectionError(
+        "HTTPConnectionPool(host='127.0.0.1', port=13305): Max retries exceeded "
+        "(Caused by NewConnectionError('<urllib3.connection.HTTPConnection>: "
+        "Failed to establish a new connection: [WinError 10061]'))"
+    )
+    with pytest.raises(RuntimeError) as exc:
+        _load_fails_with(refused)
+    said = str(exc.value)
+    assert (
+        f"Could not load {_EXPECTED_LLM} before answering: the connection was refused."
+        in said
+    )
+    assert not looks_like_raw_exception(said)
+
+
 # ---------------------------------------------------------------------------
-# 9. SSE handler receives "Loading LLM model..." when load is triggered
+# 9. The SSE handler names the model while it loads
 # ---------------------------------------------------------------------------
 
 
 def test_sse_loading_message_emitted():
-    """When a load is triggered, an info SSE with 'Loading LLM model...' is sent."""
+    """A triggered load shows the loading_model phase the chat's live line reads."""
     health = _health_ok([])
     sse = _sse()
 
@@ -292,13 +349,9 @@ def test_sse_loading_message_emitted():
 
         _maybe_load_expected_model("Qwen3.5-35B-A3B-GGUF", sse_handler=sse)
 
-    info_calls = [
-        c
-        for c in sse._emit.call_args_list
-        if c.args[0].get("status") == "info"
-        and "Loading LLM model" in c.args[0].get("message", "")
-    ]
-    assert info_calls, "Expected 'Loading LLM model...' info SSE when triggering load"
+    sse.report_phase.assert_any_call(
+        "loading_model", "Loading Qwen3.5-35B-A3B-GGUF into memory"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -672,6 +725,7 @@ def test_a_turn_on_a_blocked_npu_model_says_why_instead_of_try_again(monkeypatch
     model = "gemma4-it-e4b-FLM"
     monkeypatch.setattr(npu_linux, "_on_linux", lambda: True)
     monkeypatch.setattr(npu_linux, "problems", lambda: list(MEMLOCK))
+    monkeypatch.setattr(npu_linux, "_reported_npu_is_this_pcs", lambda: True)
     answers = {
         "system-info": linux_system_info(),
         "health": {"all_models_loaded": []},
@@ -735,3 +789,60 @@ def test_a_turn_on_an_npu_model_that_may_not_fit_still_loads(monkeypatch):
         _maybe_load_expected_model(model, sse_handler=_sse())
 
     mock_cls.return_value.load_model.assert_called_once()
+
+
+# ---------------------------------------------------------------------------
+# 10. A gaiacpp (sidecar) turn loads its model here first, so the wait shows
+# ---------------------------------------------------------------------------
+
+
+def _sidecar_status(loaded):
+    status = MagicMock(running=True)
+    client = MagicMock()
+    client.get_status.return_value = status
+    client._find_loaded_entry.return_value = {"model_name": loaded} if loaded else None
+    return client
+
+
+@pytest.mark.sidecar_preload
+@pytest.mark.parametrize("model", ["fireworks.deepseek-v4p1-flash", "hybrid", None, ""])
+def test_sidecar_turn_loads_nothing_for_a_cloud_or_hybrid_model(model):
+    from gaia.ui._chat_helpers import _load_for_sidecar_turn
+
+    with (
+        patch(_LEMONADE_CLIENT, return_value=_sidecar_status(None)),
+        patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
+        patch(
+            "gaia.ui._chat_helpers._ui_cloud_provider",
+            side_effect=lambda m: (
+                "fireworks" if str(m).startswith("fireworks.") else None
+            ),
+        ),
+    ):
+        _load_for_sidecar_turn(model, _sse(), threading.Event())
+    load.assert_not_called()
+
+
+@pytest.mark.sidecar_preload
+def test_sidecar_turn_leaves_a_loaded_model_alone():
+    from gaia.ui._chat_helpers import _load_for_sidecar_turn
+
+    with (
+        patch(_LEMONADE_CLIENT, return_value=_sidecar_status("gemma4-it-e4b-FLM")),
+        patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
+    ):
+        _load_for_sidecar_turn("gemma4-it-e4b-FLM", _sse(), threading.Event())
+    load.assert_not_called()
+
+
+@pytest.mark.sidecar_preload
+def test_sidecar_turn_loads_an_unloaded_model_with_the_turn_watching():
+    from gaia.ui._chat_helpers import _load_for_sidecar_turn
+
+    sse, cancel = _sse(), threading.Event()
+    with (
+        patch(_LEMONADE_CLIENT, return_value=_sidecar_status(None)),
+        patch("gaia.ui._chat_helpers._maybe_load_expected_model") as load,
+    ):
+        _load_for_sidecar_turn("gemma4-it-e4b-FLM", sse, cancel)
+    load.assert_called_once_with("gemma4-it-e4b-FLM", sse, cancel)

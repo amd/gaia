@@ -25,6 +25,14 @@ from gaia.mcp.servers.agent_ui_mcp import create_agent_ui_mcp
 from gaia.mcp.servers.tui_mcp import create_tui_mcp
 
 
+@pytest.fixture(autouse=True)
+def _isolated_gaia_home(tmp_path, monkeypatch):
+    """HTTP binds generate a token file in GAIA's home; keep it out of the real one."""
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_AGENT_UI_MCP_TOKEN", raising=False)
+    monkeypatch.delenv("GAIA_TUI_MCP_TOKEN", raising=False)
+
+
 class _EchoAgent(MCPAgent):
     """Minimal agent that does not need a model or external service."""
 
@@ -90,7 +98,11 @@ def test_agent_ui_main_http_passes_host_and_port_to_run():
     server = MCPServer(name="test")
     with (
         patch.object(agent_ui_mcp, "create_agent_ui_mcp", return_value=server),
-        patch.object(server, "run") as run,
+        patch.object(server, "run") as mcp_run,
+        patch("uvicorn.run") as run,
+        patch.object(
+            server, "streamable_http_app", wraps=server.streamable_http_app
+        ) as app,
         patch.object(
             agent_ui_mcp.sys,
             "argv",
@@ -99,7 +111,7 @@ def test_agent_ui_main_http_passes_host_and_port_to_run():
     ):
         agent_ui_mcp.main()
 
-    _assert_agent_ui_http_run(run, host="127.0.0.1", port=9877)
+    _assert_agent_ui_http_run(mcp_run, run, app, host="127.0.0.1", port=9877)
 
 
 def test_agent_ui_main_refuses_a_network_bind_without_opt_in(monkeypatch):
@@ -118,30 +130,52 @@ def test_agent_ui_main_refuses_a_network_bind_without_opt_in(monkeypatch):
     create.assert_not_called()
 
 
-def _assert_agent_ui_http_run(run, host, port):
-    """Bound as asked, and no web page can drive it (no origin is allowed)."""
+def _assert_agent_ui_http_run(mcp_run, run, app, host, port):
+    """Bound as asked through the guarded app, and no web page can drive it."""
+    mcp_run.assert_not_called()
     run.assert_called_once()
-    kwargs = run.call_args.kwargs
-    security = kwargs.pop("transport_security")
-    assert kwargs == {"transport": "streamable-http", "host": host, "port": port}
+    assert run.call_args.kwargs == {"host": host, "port": port}
+    app.assert_called_once()
+    security = app.call_args.kwargs["transport_security"]
     assert security.enable_dns_rebinding_protection is True
     assert security.allowed_origins == []
 
 
-def test_tui_main_http_passes_host_and_port_to_run():
+def test_tui_main_http_serves_loopback_through_the_guarded_app():
+    from gaia.mcp.servers.agent_ui_control import BearerTokenMiddleware
+
     server = MCPServer(name="test")
     with (
         patch.object(tui_mcp, "create_tui_mcp", return_value=server),
-        patch.object(server, "run") as run,
+        patch.object(server, "run") as mcp_run,
+        patch("uvicorn.run") as run,
+        patch.object(
+            server, "streamable_http_app", wraps=server.streamable_http_app
+        ) as app,
         patch.object(
             tui_mcp.sys,
             "argv",
-            ["tui_mcp", "--host", "0.0.0.0", "--port", "9878"],
+            ["tui_mcp", "--host", "127.0.0.1", "--port", "9878"],
         ),
     ):
         tui_mcp.main()
 
-    run.assert_called_once_with(transport="streamable-http", host="0.0.0.0", port=9878)
+    _assert_agent_ui_http_run(mcp_run, run, app, host="127.0.0.1", port=9878)
+    assert isinstance(run.call_args.args[0], BearerTokenMiddleware)
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20", "my-pc.lan"])
+def test_tui_main_refuses_a_network_bind(host):
+    with (
+        patch.object(tui_mcp, "create_tui_mcp") as create,
+        patch("uvicorn.run") as run,
+        patch.object(tui_mcp.sys, "argv", ["tui_mcp", "--host", host]),
+        pytest.raises(SystemExit) as exc,
+    ):
+        tui_mcp.main()
+    assert exc.value.code == 2
+    create.assert_not_called()
+    run.assert_not_called()
 
 
 def test_cli_agent_ui_http_passes_host_and_port_to_run():
@@ -154,23 +188,44 @@ def test_cli_agent_ui_http_passes_host_and_port_to_run():
             "gaia.mcp.servers.agent_ui_mcp.create_agent_ui_mcp",
             return_value=server,
         ),
-        patch.object(server, "run") as run,
+        patch.object(server, "run") as mcp_run,
+        patch("uvicorn.run") as run,
+        patch.object(
+            server, "streamable_http_app", wraps=server.streamable_http_app
+        ) as app,
     ):
         cli.handle_mcp_serve(args)
 
-    _assert_agent_ui_http_run(run, host="localhost", port=9879)
+    _assert_agent_ui_http_run(mcp_run, run, app, host="localhost", port=9879)
 
 
-def test_cli_tui_http_passes_host_and_port_to_run():
+def test_cli_tui_http_serves_loopback_through_the_guarded_app():
     server = MCPServer(name="test")
-    args = SimpleNamespace(stdio=False, host="0.0.0.0", port=9880)
+    args = SimpleNamespace(stdio=False, host="localhost", port=9880)
     with (
         patch(
             "gaia.mcp.servers.tui_mcp.create_tui_mcp",
             return_value=server,
         ),
-        patch.object(server, "run") as run,
+        patch.object(server, "run") as mcp_run,
+        patch("uvicorn.run") as run,
+        patch.object(
+            server, "streamable_http_app", wraps=server.streamable_http_app
+        ) as app,
     ):
         cli.handle_mcp_tui(args)
 
-    run.assert_called_once_with(transport="streamable-http", host="0.0.0.0", port=9880)
+    _assert_agent_ui_http_run(mcp_run, run, app, host="localhost", port=9880)
+
+
+def test_cli_tui_refuses_a_network_bind():
+    args = SimpleNamespace(stdio=False, host="0.0.0.0", port=9880)
+    with (
+        patch("gaia.mcp.servers.tui_mcp.create_tui_mcp") as create,
+        patch("uvicorn.run") as run,
+        pytest.raises(SystemExit) as exc,
+    ):
+        cli.handle_mcp_tui(args)
+    assert exc.value.code == 2
+    create.assert_not_called()
+    run.assert_not_called()

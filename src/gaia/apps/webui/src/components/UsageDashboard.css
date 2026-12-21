@@ -119,9 +119,10 @@
 .usage-part-tools { background: var(--accent-yellow); }
 .usage-part-other { background: var(--accent-purple); }
 
-.usage-math { display: grid; gap: 4px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 12.5px; }
-.usage-math div { display: grid; grid-template-columns: 6em minmax(0, 1fr); gap: 8px; }
-.usage-math dt { color: var(--text-secondary); }
+/* The label column fits the longest label ("wiederverwendet"), shared by every row. */
+.usage-math { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 4px 8px; margin: 0; padding: 10px 12px; border-radius: 8px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 12.5px; }
+.usage-math div { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
+.usage-math dt { color: var(--text-secondary); overflow-wrap: anywhere; }
 .usage-math dd { margin: 0; color: var(--text-primary); overflow-wrap: anywhere; }
 .usage-math-total { padding-top: 4px; border-top: 1px solid var(--border-light); font-weight: 600; }
 

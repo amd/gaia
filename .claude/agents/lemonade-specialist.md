@@ -44,6 +44,7 @@ The default chat model follows the hardware. `DEFAULT_MODEL_LADDER`, largest fir
 
 | Constant | Model | Where `gaia init` picks it |
 |----------|-------|----------------------------|
+| `LOOM_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-Loom` | Never: experimental (`EXPERIMENTAL_CHAT_MODELS`), offered tagged where Lemonade runs Loom and ~49 GB fits (128 GB Strix Halo); needs Lemonade 2026.50.10+ |
 | `LARGE_DEFAULT_MODEL_NAME` | `Qwen4-35B-A3B-GGUF` | A GPU that holds ~42 GB (64 GB+ Strix Halo, 48 GB GPU); needs Lemonade 2026.50.3+ |
 | `DEFAULT_MODEL_NAME` | `Gemma-4-E4B-it-GGUF` (~8.5 GB) | 24 GB+ PCs and 10 GB+ GPUs |
 | `SMALL_DEFAULT_MODEL_NAME` | `Qwen3.5-4B-GGUF` | An 8 GB GPU |
@@ -61,7 +62,7 @@ Context window is sized per model, not pinned per device: a model that declares 
 | llamacpp | llama.cpp | GPU via Vulkan |
 | FLM (FastFlowLM) | NPU-native LLM runtime | Ryzen AI NPU (`gemma4-it-e4b-FLM` chat; its `embed-gemma-300m-FLM` embedder isn't used: its search ranked at chance on FLM 1.0.7) |
 
-GAIA offers only what it has proven: llama.cpp on **Vulkan** for the GPU and **FastFlowLM** for the NPU (`GaiaConfig.TESTED_LLAMACPP_BACKENDS` in `src/gaia/config.py`). Lemonade may report ROCm, CPU or other backends; don't offer them to users. Documents and memory embed with the GGUF embedder even when chat runs on the NPU: FLM's embedder ranked text at chance on FLM 1.0.7, and Lemonade keeps one model per type, so the GGUF embedder loads beside the FLM chat model. While chat runs on the NPU, image reading is off rather than loading a second model.
+GAIA offers only what it has proven: llama.cpp on **Vulkan** for the GPU and **FastFlowLM** for the NPU (`GaiaConfig.TESTED_LLAMACPP_BACKENDS` in `src/gaia/config.py`). Lemonade may report ROCm, CPU or other backends; don't offer them to users, except behind the `experimental_backends` setting, tagged Untested backend. Documents and memory embed with the GGUF embedder even when chat runs on the NPU: FLM's embedder ranked text at chance on FLM 1.0.7, and Lemonade keeps one model per type, so the GGUF embedder loads beside the FLM chat model. While chat runs on the NPU, image reading is off rather than loading a second model.
 
 ## Python integration via GAIA
 
@@ -102,7 +103,7 @@ gaia llm "query" --base-url http://remote:13305/api/v1
 Lemonade Server ships a browser GUI at `http://localhost:13305` for interactive model management.
 
 There is no cross-platform "serve" command, so never hard-code one. Lemonade removed the
-`lemonade-server` CLI in 10.7; GAIA pins 2026.50.3, where Windows runs `LemonadeServer.exe
+`lemonade-server` CLI in 10.7; GAIA pins 2026.51.5, where Windows runs `LemonadeServer.exe
 --silent`, Linux runs the `lemond` systemd unit, and macOS runs `lemond` directly. Resolve
 it through `gaia.llm.lemonade_launcher` — `resolve_lemonade()` / `build_start_command()` to
 launch, `describe_start_hint()` for anything shown to a user. Modern Lemonade takes no

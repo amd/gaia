@@ -19,6 +19,7 @@ def test_a_deleted_chat_leaves_no_history_or_title_records(monkeypatch):
         ("_AUTO_TITLE_FAILURES", {SID: 2, OTHER: 1}),
         ("_AUTO_TITLE_ATTEMPTS", {SID: 3, OTHER: 1}),
         ("_AUTO_TITLE_SETTLED", {SID, OTHER}),
+        ("_AUTO_TITLE_NO_TOPIC", {SID, OTHER}),
         ("_relayed_contexts", {SID: {"usage": {}}, OTHER: {"usage": {}}}),
     ):
         monkeypatch.setattr(_chat_helpers, name, value)
@@ -31,6 +32,7 @@ def test_a_deleted_chat_leaves_no_history_or_title_records(monkeypatch):
         "_AUTO_TITLE_FAILURES",
         "_AUTO_TITLE_ATTEMPTS",
         "_AUTO_TITLE_SETTLED",
+        "_AUTO_TITLE_NO_TOPIC",
         "_relayed_contexts",
     ):
         kept = getattr(_chat_helpers, name)

@@ -22,7 +22,7 @@ import time
 import zipfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
 import numpy as np
 
@@ -55,6 +55,7 @@ from gaia.llm.vlm_client import VLMExtractionError
 from gaia.logger import get_logger
 from gaia.rag.arabic_text import extract_pdf_page_text, normalize_arabic_pdf_text
 from gaia.rag.docx_utils import WordReadError
+from gaia.rag.extraction_worker import OFFLOADABLE_EXTENSIONS
 from gaia.rag.html_utils import HTML_EXTENSIONS, extract_html_text
 from gaia.rag.normalize import search_form
 from gaia.rag.pdf_tables import looks_tabular, tables_as_rows
@@ -321,6 +322,9 @@ class SpreadsheetReadError(ValueError):
         super().__init__(message)
         self.status = status
 
+    def __reduce__(self):
+        return (type(self), (str(self), self.status))
+
 
 class PresentationReadError(ValueError):
     """A .pptx that is damaged or not a real presentation."""
@@ -330,6 +334,70 @@ class PresentationReadError(ValueError):
 
 # Legacy .xls and password-protected .xlsx are both OLE2 compound files.
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+# Bounds on what one .xlsx may unpack to: openpyxl holds every cell in memory,
+# and a few KB of zip can declare gigabytes of sheet XML.
+XLSX_MAX_UNCOMPRESSED_BYTES = 200 * 1024 * 1024
+XLSX_MAX_ROWS = 500_000
+XLSX_MAX_CELLS = 2_000_000
+
+_XLSX_SHEET_PART = re.compile(r"xl/worksheets/[^/]+\.xml")
+
+
+def _workbook_too_large(name: str, what: str) -> SpreadsheetReadError:
+    return SpreadsheetReadError(
+        f"Could not index {name}: it is too large to read safely ({what}). "
+        "Split it into smaller workbooks, or save a copy with only the sheets "
+        "you need, then index that.",
+        "workbook_too_large",
+    )
+
+
+def _check_xlsx_size(xlsx_path: str, name: str) -> None:
+    """Refuse a workbook whose unpacked size, rows or cells pass the caps.
+
+    Reads the zip's own size headers and streams the sheet XML, so nothing is
+    held in memory. zipfile never unpacks a member past its declared size, so
+    the declared sizes bound what the full read can unpack.
+
+    Raises:
+        SpreadsheetReadError: ``workbook_too_large`` past a cap.
+        zipfile.BadZipFile: The file is not a zip.
+        xml.etree.ElementTree.ParseError: A sheet is not valid XML.
+    """
+    from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+        iterparse,
+    )
+
+    with zipfile.ZipFile(xlsx_path) as zf:
+        members = zf.infolist()
+        unpacked = sum(m.file_size for m in members)
+        if unpacked > XLSX_MAX_UNCOMPRESSED_BYTES:
+            raise _workbook_too_large(
+                name,
+                f"{unpacked / 1024 / 1024:,.0f} MB unpacked, over the "
+                f"{XLSX_MAX_UNCOMPRESSED_BYTES // (1024 * 1024)} MB limit",
+            )
+        rows = cells = 0
+        for member in members:
+            if not _XLSX_SHEET_PART.fullmatch(member.filename):
+                continue
+            with zf.open(member) as sheet:
+                for _event, element in iterparse(sheet):
+                    tag = element.tag.rsplit("}", 1)[-1]
+                    if tag == "c":
+                        cells += 1
+                        if cells > XLSX_MAX_CELLS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_CELLS:,} cells"
+                            )
+                    elif tag == "row":
+                        rows += 1
+                        if rows > XLSX_MAX_ROWS:
+                            raise _workbook_too_large(
+                                name, f"over {XLSX_MAX_ROWS:,} rows"
+                            )
+                        element.clear()
 
 
 def _missing_package_hint(*packages: str) -> str:
@@ -734,6 +802,57 @@ def default_rag_cache_dir() -> str:
     return str(Path(gaia_config.GAIA_CONFIG_DIR) / "cache" / "rag")
 
 
+def _vectors_file_name(embedding_model: str, chunks: List[str]) -> str:
+    """``vectors_<digest>.npy`` for *chunks* embedded by *embedding_model*."""
+    digest = hashlib.sha256(embedding_model.encode("utf-8"))
+    for chunk in chunks:
+        digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
+    return f"vectors_{digest.hexdigest()[:24]}.npy"
+
+
+def forget_cached_document(
+    file_hash: str,
+    embedding_models: Iterable[str],
+    cache_dir: Optional[str] = None,
+) -> List[Path]:
+    """Delete the RAG cache files made from a document's bytes.
+
+    *file_hash* is the document's SHA-256 hex digest. Its extracted text, its
+    chunk caches (under any path and chunking) and the vectors
+    *embedding_models* made of those chunks are removed. Returns the removed
+    paths.
+
+    Raises:
+        ValueError: When *file_hash* is not a SHA-256 hex digest.
+        OSError: When a cache file cannot be read or removed.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", file_hash or ""):
+        raise ValueError(f"not a SHA-256 hex digest: {file_hash!r}")
+    folder = Path(cache_dir or default_rag_cache_dir())
+    if not folder.is_dir():
+        return []
+    content = file_hash[:32]
+    owned = re.compile(
+        rf"^[0-9a-f]{{16}}_{content}(?:_[0-9a-f]{{8}})?\.json(?:\.sig)?$"
+        rf"|^[0-9a-f]{{16}}_{content}_extracted\.md$"
+    )
+    removed: List[Path] = []
+    with file_lock(folder / _CACHE_LOCK_NAME):
+        entries = sorted(e for e in folder.iterdir() if owned.match(e.name))
+        vectors = set()
+        for entry in entries:
+            if entry.suffix != ".json" or entry.is_symlink():
+                continue
+            chunks = json.loads(entry.read_text(encoding="utf-8")).get("chunks", [])
+            for model in embedding_models:
+                vectors.add(folder / _vectors_file_name(model, chunks))
+        for path in [*entries, *sorted(vectors)]:
+            if path.is_symlink() or path.is_file():
+                path.unlink()
+                removed.append(path)
+    return removed
+
+
 @dataclass
 class JsonLoaderConfig:
     """Index each object of a JSON array as its own record.
@@ -764,6 +883,40 @@ class JsonLoaderConfig:
 _JSON_RECORD_MARKER = re.compile(r"^=== JSON record \d+ ===\n", re.MULTILINE)
 # Any content line that is exactly a marker, the last line included.
 _JSON_MARKER_LINE = re.compile(r"^(?==== JSON record \d+ ===$)", re.MULTILINE)
+
+_CSV_HEADER_PREFIX = "Columns: "
+#: Longest text the sentence splitter runs over in one call.
+_SENTENCE_SCAN_MAX_CHARS = 200_000
+
+
+def _one_line(text: str) -> str:
+    """``text`` with line breaks as spaces, so a quoted multi-line cell keeps its row on one line."""
+    if "\n" in text or "\r" in text:
+        return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+    return text
+
+
+def _cut_at_whitespace(text: str, max_chars: int) -> List[str]:
+    """``text`` cut into stripped parts of at most ``max_chars``, at a space where one is near.
+
+    Walks offsets instead of re-slicing the remainder, so a multi-megabyte
+    line costs one pass.
+    """
+    parts = []
+    start, end_of_text = 0, len(text)
+    while end_of_text - start > max_chars:
+        end = start + max_chars
+        cut = text.rfind(" ", start + max_chars // 2, end + 1)
+        if cut == -1:
+            cut = end
+        part = text[start:cut].strip()
+        if part:
+            parts.append(part)
+        start = cut
+    part = text[start:].strip()
+    if part:
+        parts.append(part)
+    return parts
 
 
 def _json_to_text_lines(obj, indent: int = 0) -> List[str]:
@@ -986,6 +1139,9 @@ class RAGSDK:
         self.embedder = None
         self.llm_client = None
         self.use_lemonade_embeddings = False
+        # Set by a host to read and chunk documents elsewhere (see
+        # gaia.rag.extraction_worker); None reads them on this thread.
+        self.extraction_runner: Optional[Callable[..., tuple]] = None
         self._embedding_cache = None  # content-keyed query-embed cache (lazy)
         self._reranking_model: Optional[str] = None
         self._reranking_checked = False
@@ -997,6 +1153,7 @@ class RAGSDK:
         # This enables efficient per-file searches
         self.file_to_chunk_indices = {}  # {file_path: [chunk_idx1, chunk_idx2, ...]}
         self._scripts_cache = {}  # {file_path: ((first_idx,), n_chunks), scripts)}
+        self._words_cache = {}  # {file_path: ((first_idx,), n_chunks), words)}
         self.chunk_to_file = {}  # {chunk_idx: file_path} for reverse lookup
 
         # Per-file vector indices and embeddings (CACHED for performance)
@@ -1418,6 +1575,27 @@ class RAGSDK:
         scripts = text_scripts("".join(chunks))
         self._scripts_cache[file_path] = (key, scripts)
         return list(scripts)
+
+    def document_words(self, file_path: str) -> FrozenSet[str]:
+        """Lower-case words of four or more letters in an indexed file.
+
+        Lets the agent tell a question about a document ("are contractors
+        eligible for health benefits?") from one it can answer without it.
+        """
+        with self._state_lock:
+            indices = list(self.file_to_chunk_indices.get(file_path, []))
+            chunks = [self.chunks[i] for i in indices if i < len(self.chunks)]
+        key = (tuple(indices[:1]), len(chunks))
+        cached = self._words_cache.get(file_path)
+        if cached and cached[0] == key:
+            return cached[1]
+        words = frozenset(
+            word
+            for chunk in chunks
+            for word in re.findall(r"[^\W\d_]{4,}", str(chunk).lower())
+        )
+        self._words_cache[file_path] = (key, words)
+        return words
 
     def _get_cache_path(self, file_path: str, content_key: Optional[str] = None) -> str:
         """Chunk-cache path: :meth:`_content_key` plus :meth:`_chunking_fingerprint`.
@@ -2814,18 +2992,18 @@ These positions indicate where to split the text."""
                     "  3. Try opening and re-saving in a text editor"
                 ) from exc
 
-            reader = csv.reader(StringIO(decoded), delimiter=delimiter)
-            rows = list(reader)
-
-            if not rows:
+            # Let csv handle record boundaries, including CR and quoted newlines.
+            reader = csv.reader(StringIO(decoded, newline=""), delimiter=delimiter)
+            header = next((row for row in reader if any(c.strip() for c in row)), None)
+            if header is None:
                 raise ValueError(f"{fmt} file is empty")
 
-            # Include header as context
-            header = rows[0]
-            text_parts.append(f"Columns: {', '.join(header)}\n")
+            text_parts.append(
+                _one_line(f"{_CSV_HEADER_PREFIX}{', '.join(header)}") + "\n"
+            )
 
             # Convert rows to readable text
-            for row in rows[1:]:
+            for row in reader:
                 # Create a readable row format
                 row_text = []
                 for i, cell in enumerate(row):
@@ -2833,17 +3011,20 @@ These positions indicate where to split the text."""
                         row_text.append(f"{header[i]}: {cell}")
                     else:
                         row_text.append(cell)
-                text_parts.append(" | ".join(row_text))
+                text_parts.append(_one_line(" | ".join(row_text)))
 
             text = "\n".join(text_parts)
 
+            row_count = len(text_parts)  # Header plus one entry per data record.
             if self.config.show_stats:
-                print(f"  ✅ Loaded CSV file ({len(rows)} rows, {len(header)} columns)")
+                print(
+                    f"  ✅ Loaded {fmt} file ({row_count} rows, {len(header)} columns)"
+                )
 
-            self.log.info(f"📊 Extracted {len(rows)} rows from CSV")
+            self.log.info(f"📊 Extracted {row_count} rows from {fmt}")
             return text
         except Exception as e:
-            self._log_read_failure(e, csv_path, f"Error reading CSV {csv_path}: {e}")
+            self._log_read_failure(e, csv_path, f"Error reading {fmt} {csv_path}: {e}")
             raise
 
     def _extract_text_from_json(self, json_path: str) -> str:
@@ -2930,13 +3111,82 @@ These positions indicate where to split the text."""
                     chunks.append(f"{header}\n{piece}" if header else piece)
         return chunks
 
+    def _chunk_csv_rows(self, text: str, source: str) -> List[str]:
+        """Chunk :meth:`_extract_text_from_csv` text by whole rows, header first.
+
+        Each chunk is the ``Columns: ...`` line and then consecutive rows up to
+        ``chunk_size`` tokens. A header wider than a quarter of a chunk is left
+        off: every row line already names its columns, and repeating it would
+        crowd the rows out.
+        """
+        header, _, body = text.partition("\n")
+        header = header.strip()
+        if not header.startswith(_CSV_HEADER_PREFIX):
+            raise ValueError(
+                f"{source}: expected the extracted table to start with a "
+                f"'{_CSV_HEADER_PREFIX}' line, got {header[:80]!r}. "
+                "This is a bug in GAIA's CSV reader; please report it at "
+                "https://github.com/amd/gaia/issues"
+            )
+        chunk_tokens = self.config.chunk_size
+        header_tokens = estimate_tokens(header)
+        if header_tokens * 4 > chunk_tokens or len(header) * 4 > EMBED_MAX_CHARS:
+            self.log.info(
+                f"{source}: its {len(header)}-char column list is too wide to "
+                "repeat in every chunk; each row already names its columns"
+            )
+            prefix = ""
+        else:
+            prefix = header + "\n"
+        row_tokens = chunk_tokens - (header_tokens if prefix else 0)
+        row_chars = EMBED_MAX_CHARS - len(prefix)
+
+        chunks: List[str] = []
+
+        def emit(rows: List[str]) -> None:
+            for piece in split_for_embedding("\n".join(rows), row_chars):
+                chunks.append(prefix + piece)
+
+        rows: List[str] = []
+        tokens = chars = 0
+        for line in body.split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            line_tokens = estimate_tokens(line)
+            if rows and (
+                tokens + line_tokens > row_tokens or chars + len(line) + 1 > row_chars
+            ):
+                emit(rows)
+                rows, tokens, chars = [], 0, 0
+            if line_tokens > row_tokens or len(line) > row_chars:
+                # One row longer than a chunk: cut it, header on every piece.
+                max_chars = row_chars
+                if line_tokens > row_tokens:
+                    max_chars = min(max_chars, row_tokens * len(line) // line_tokens)
+                for piece in _cut_at_whitespace(line, max(1, max_chars)):
+                    emit([piece])
+                continue
+            rows.append(line)
+            tokens += line_tokens
+            chars += len(line) + 1
+        if rows:
+            emit(rows)
+        if not chunks:
+            # Header-only file: its column names are all there is to search.
+            chunks = split_for_embedding(header)
+        self.log.info(f"📦 Created {len(chunks)} row chunks from {source}")
+        return chunks
+
     def _extract_text_from_xlsx(self, xlsx_path: str) -> str:
         """Extract text from an Excel .xlsx workbook using openpyxl.
 
         Raises:
             SpreadsheetReadError: The file is not a readable .xlsx workbook
                 (``corrupted``), is a legacy .xls or password-protected one
-                (``unsupported_workbook``), or has no cell values (``empty_file``).
+                (``unsupported_workbook``), unpacks past the size, row or cell
+                caps (``workbook_too_large``), or has no cell values
+                (``empty_file``).
             ImportError: openpyxl is not installed.
         """
         try:
@@ -2946,6 +3196,10 @@ These positions indicate where to split the text."""
                 "openpyxl is required to read Excel files. "
                 + _missing_package_hint("openpyxl")
             ) from e
+        from xml.etree.ElementTree import (  # pylint: disable=import-outside-toplevel
+            ParseError,
+        )
+
         from openpyxl.utils.exceptions import (  # pylint: disable=import-outside-toplevel
             InvalidFileException,
         )
@@ -2963,11 +3217,12 @@ These positions indicate where to split the text."""
             if magic == _OLE2_MAGIC or Path(xlsx_path).suffix.lower() == ".xls":
                 raise legacy
             try:
+                _check_xlsx_size(xlsx_path, name)
                 wb = openpyxl.load_workbook(xlsx_path, data_only=True)
             except InvalidFileException as e:
                 raise legacy from e
             # KeyError: the zip lacks a part every workbook has (xl/workbook.xml).
-            except (zipfile.BadZipFile, KeyError) as e:
+            except (zipfile.BadZipFile, KeyError, ParseError) as e:
                 self.log.warning(f"openpyxl could not open {xlsx_path}: {e!r}")
                 raise SpreadsheetReadError(
                     f"Could not read {name}: it is not a valid .xlsx workbook. "
@@ -2982,6 +3237,13 @@ These positions indicate where to split the text."""
                 return cell.strip().replace(".", "").replace("-", "").isdigit()
 
             for sheet in wb.worksheets:
+                # iter_rows walks the whole grid, so two far-apart cells are a bomb too.
+                if sheet.max_row * sheet.max_column > XLSX_MAX_CELLS:
+                    raise _workbook_too_large(
+                        name,
+                        f"sheet {sheet.title!r} spans {sheet.max_row:,} rows by "
+                        f"{sheet.max_column:,} columns",
+                    )
                 parts.append(f"Sheet: {sheet.title}")
 
                 # Collect rows, skipping entirely blank rows
@@ -3269,6 +3531,32 @@ These positions indicate where to split the text."""
         )
         return text
 
+    def _extract_and_chunk(self, file_path: str, file_type: str) -> tuple:
+        """Read *file_path* and cut it into chunks: ``(text, metadata, chunks)``.
+
+        Runs through ``self.extraction_runner`` when the host set one and the
+        format allows it (``runner(config, file_path, heartbeat)``), so a big
+        spreadsheet is read in another process; else here. ``chunks`` is
+        empty when the text is blank.
+        """
+        runner = self.extraction_runner
+        if runner is not None and file_type in OFFLOADABLE_EXTENSIONS:
+            return runner(self.config, file_path, _beat)
+        return self._extract_and_chunk_here(file_path, file_type)
+
+    def _extract_and_chunk_here(self, file_path: str, file_type: str) -> tuple:
+        """:meth:`_extract_and_chunk` in this process."""
+        text, file_metadata = self._extract_text_from_file(file_path)
+        if not text.strip():
+            return text, file_metadata, []
+        if file_type == ".json" and self.config.json_loader is not None:
+            new_chunks = self._chunk_json_records(text)
+        elif file_type in (".csv", ".tsv"):
+            new_chunks = self._chunk_csv_rows(text, Path(file_path).name)
+        else:
+            new_chunks = self._split_text_into_chunks(text)
+        return text, file_metadata, new_chunks
+
     def _extract_text_from_file(self, file_path: str) -> tuple:
         """
         Extract text from file based on type.
@@ -3524,8 +3812,7 @@ These positions indicate where to split the text."""
 
             # If single paragraph exceeds chunk size AND it's not VLM content, split by sentences
             if para_tokens > chunk_size_tokens and not is_vlm_content:
-                # Split into sentences
-                sentences = self._split_into_sentences(para)
+                sentences = self._split_long_paragraph(para)
 
                 for sentence in sentences:
                     sentence_tokens = estimate_tokens(sentence)
@@ -3635,12 +3922,72 @@ These positions indicate where to split the text."""
             )
         return fitted
 
+    def _split_long_paragraph(self, para: str) -> List[str]:
+        """Pieces of a paragraph longer than a chunk: sentences, or line groups.
+
+        A paragraph with no sentence break, or too long to scan whole, is cut
+        into groups of lines first, so the sentence splitter only ever sees a
+        bounded slice.
+        """
+        if len(para) <= _SENTENCE_SCAN_MAX_CHARS and SENTENCE_BREAK.search(para):
+            return self._split_into_sentences(para)
+
+        budget = max(1, self.config.chunk_size - self.config.chunk_overlap)
+        pieces: List[str] = []
+        group: List[str] = []
+        group_tokens = 0
+        for line in para.split("\n"):
+            line = line.strip()
+            if not line:
+                continue
+            line_tokens = estimate_tokens(line)
+            if group and group_tokens + line_tokens > budget:
+                pieces.append("\n".join(group))
+                group, group_tokens = [], 0
+            if line_tokens > budget:
+                pieces.extend(self._split_long_line(line, budget))
+                continue
+            group.append(line)
+            group_tokens += line_tokens
+        if group:
+            pieces.append("\n".join(group))
+        return pieces
+
+    def _split_long_line(self, line: str, budget: int) -> List[str]:
+        """A line longer than ``budget`` tokens cut into sentences or word-boundary parts."""
+        pieces: List[str] = []
+        for part in _cut_at_whitespace(line, _SENTENCE_SCAN_MAX_CHARS):
+            units = (
+                self._split_into_sentences(part)
+                if SENTENCE_BREAK.search(part)
+                else [part]
+            )
+            for unit in units:
+                unit_tokens = estimate_tokens(unit)
+                if unit_tokens > budget:
+                    # Scale by the unit's own chars per token: CJK runs ~1, Latin ~4.
+                    max_chars = max(1, budget * len(unit) // unit_tokens)
+                    pieces.extend(_cut_at_whitespace(unit, max_chars))
+                else:
+                    pieces.append(unit)
+        return pieces
+
     def _split_into_sentences(self, text: str) -> List[str]:
         """
         Split text into sentences using simple heuristics.
 
         Better than word splitting, doesn't require NLTK dependency.
+
+        Raises:
+            ValueError: ``text`` is longer than ``_SENTENCE_SCAN_MAX_CHARS``;
+                callers cut it first (:meth:`_split_long_paragraph`).
         """
+        if len(text) > _SENTENCE_SCAN_MAX_CHARS:
+            raise ValueError(
+                f"_split_into_sentences got {len(text):,} chars, over the "
+                f"{_SENTENCE_SCAN_MAX_CHARS:,}-char limit; cut the text with "
+                "_split_long_paragraph first"
+            )
         # Handle common abbreviations that shouldn't split
         text = text.replace("Dr.", "Dr<DOT>")
         text = text.replace("Mr.", "Mr<DOT>")
@@ -3679,11 +4026,9 @@ These positions indicate where to split the text."""
         embedded, so different text never reads them and the same text, indexed
         again from a new temp copy, adds no second file.
         """
-        digest = hashlib.sha256(self.config.embedding_model.encode("utf-8"))
-        for chunk in chunks:
-            digest.update(b"\x1e" + search_form(chunk).encode("utf-8"))
         return os.path.join(
-            self.config.cache_dir, f"vectors_{digest.hexdigest()[:24]}.npy"
+            self.config.cache_dir,
+            _vectors_file_name(self.config.embedding_model, chunks),
         )
 
     def _load_vectors(self, path: str, count: int) -> Optional["np.ndarray"]:
@@ -4303,7 +4648,8 @@ These positions indicate where to split the text."""
                 "error_type": str (some failures: "file_locked",
                     "cache_busy" or "embedding_unavailable"),
                 "xlsx_status": str (an unreadable workbook: "corrupted",
-                    "unsupported_workbook" or "empty_file"),
+                    "unsupported_workbook", "workbook_too_large" or
+                    "empty_file"),
                 "pptx_status": str ("readable", or "corrupted" for a damaged file)
             }
 
@@ -4655,9 +5001,11 @@ These positions indicate where to split the text."""
         self.log.info(f"📄 Indexing document: {file_path} ({file_type})")
 
         try:
-            # Extract text based on file type
+            # Extract text based on file type, and cut it into chunks
             try:
-                text, file_metadata = self._extract_text_from_file(file_path)
+                text, file_metadata, new_chunks = self._extract_and_chunk(
+                    file_path, file_type
+                )
             except Exception as e:
                 stop = _stop_behind(e)
                 if stop is not None:
@@ -4693,12 +5041,6 @@ These positions indicate where to split the text."""
                 )
                 stats["error"] = "No text content found"
                 raise ValueError(error_msg)
-
-            # Split into chunks
-            if file_type == ".json" and self.config.json_loader is not None:
-                new_chunks = self._chunk_json_records(text)
-            else:
-                new_chunks = self._split_text_into_chunks(text)
 
             new_index, _, file_embeddings = self._create_vector_index(
                 list(new_chunks),

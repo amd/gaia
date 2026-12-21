@@ -173,7 +173,7 @@ def test_restart_changes_the_file_only_while_the_server_is_stopped(tmp_path):
         def status(self):
             return type("S", (), {"port": 1234, "owner_pid": 7, "owner_started": 8.0})()
 
-        def stop(self):
+        def stop(self, allow_live_owner=False):
             order.append(("stop", known.is_active(tmp_path)))
 
         def start(self, **kwargs):
@@ -181,3 +181,38 @@ def test_restart_changes_the_file_only_while_the_server_is_stopped(tmp_path):
 
     known.use_known_models(Embedded())
     assert order == [("stop", False), ("start", True, 1234)]
+
+
+def test_restart_hands_the_server_back_even_while_its_owner_is_live(tmp_path):
+    """The UI server restarts it from its own process; the daemon is the owner."""
+    import os
+    import time
+
+    from gaia.llm.lemonade_embedded import EmbeddedLemonadeOwnedElsewhere
+
+    calls = []
+
+    class Embedded:
+        config_dir = tmp_path
+
+        def status(self):
+            return type(
+                "S",
+                (),
+                {
+                    "port": 1234,
+                    "owner_pid": os.getpid() + 1,
+                    "owner_started": time.time(),
+                },
+            )()
+
+        def stop(self, allow_live_owner=False):
+            if not allow_live_owner:
+                raise EmbeddedLemonadeOwnedElsewhere("owned by a live daemon")
+            calls.append("stop")
+
+        def start(self, **kwargs):
+            calls.append(("start", kwargs["owner_pid"]))
+
+    known.use_known_models(Embedded())
+    assert calls == ["stop", ("start", os.getpid() + 1)]

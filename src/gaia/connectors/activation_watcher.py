@@ -14,10 +14,11 @@ long-running server polls the ledger and emits one event per changed
 live without a manual refresh.
 
 In-process writes are de-duplicated: ``api`` calls :func:`note_local_write`
-after each write to advance the watcher snapshot, so the next poll sees no diff
-and the event fires exactly once. Writes are atomic (``os.replace`` under a
-per-process lock in :mod:`gaia.connectors.activations`), so each poll reads only
-fully-committed state — there is no torn-read race.
+after each write to advance the watcher snapshot, so the next poll sees no diff.
+The write runs in a thread, so a poll landing between the two repeats the event,
+which carries the same state and changes nothing. Writes are atomic renames
+under a per-process lock in :mod:`gaia.connectors.activations`, so each poll
+reads only fully-committed state — there is no torn-read race.
 """
 
 from __future__ import annotations

@@ -21,6 +21,7 @@
 #include <gaia/shell_guard.h>
 #include <gaia/tool_registry.h>
 #include <gaia/workspace.h>
+#include "support/env.h"
 
 using namespace gaia;
 namespace fs = std::filesystem;
@@ -43,14 +44,10 @@ void put(const fs::path& p, const std::string& text) {
 // The gate gaiacpp runs a shell command through before it skips the approval card, with a clean
 // shell environment. True means the command would run without asking.
 bool runsWithoutAsking(const std::string& command, const std::string& cwd, const Workspace& ws, bool posix = true) {
-    std::string padded = " " + command + " ";
-    if (!isReadOnlyShellCommand(padded, posix)) return false;
+    if (!isReadOnlyShellCommand(command, posix)) return false;
     if (posix && !judgeShellCommand(command, cwd, {}, &ws).inside()) return false;
-    for (const char* q : {" 2>/dev/null ", " >/dev/null ", " 2>nul ", " >nul ", " 2>&1 "}) {
-        for (size_t at; (at = padded.find(q)) != std::string::npos;) padded.replace(at, std::strlen(q), " ");
-    }
     std::vector<std::vector<std::string>> segments;
-    if (!splitShellCommand(padded, posix, segments)) return false;
+    if (!splitShellCommand(dropQuietRedirects(command, posix), posix, segments)) return false;
     return ws.readsStayInside(segments, cwd, posix);
 }
 
@@ -296,5 +293,139 @@ TEST(ReadGuards, AGitBashPathBeforeALaterPatternOptionAsks) {
         EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
     }
     fs::remove_all(dir);
+}
+
+// Windows sets no HOME, and Git Bash then works `~` out itself. The check reads it the same way.
+TEST(ReadGuards, TheHomeFolderIsKnownWhenHomeIsNotSet) {
+    const fs::path home = freshDir("userhome");
+    const fs::path work = home / "work";
+    put(work / "a" / "b" / "note.txt", "x\n");
+    put(home / "private.txt", "x\n");
+    testsupport::EnvGuard homeVar{"HOME"}, drive{"HOMEDRIVE"}, path{"HOMEPATH"}, profile{"USERPROFILE"};
+    homeVar.clear();
+    drive.clear();
+    path.clear();
+    profile.set(home.u8string());
+    const Workspace ws(std::vector<std::string>{work.u8string()});
+    const std::string cwd = work.u8string();
+
+    for (const char* cmd : {"cd ~/work/a/b && ls -la", "ls -la ~/work/a/b", "cat ~/work/a/b/note.txt"}) {
+        EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd << ": " << judgeShellCommand(cmd, cwd, {}, &ws).opaque;
+    }
+    for (const char* cmd : {"cat ~/private.txt", "ls ~", "cd ~ && cat private.txt", "cat \"$HOME/private.txt\""}) {
+        EXPECT_FALSE(judgeShellCommand(cmd, cwd, {}, &ws).outsideWord.empty()) << cmd;
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+
+    // With no home folder to be found, nothing is assumed.
+    profile.set((home / "missing").u8string());
+    EXPECT_FALSE(judgeShellCommand("ls ~/work", cwd, {}, &ws).opaque.empty());
+    fs::remove_all(home);
+}
+#endif
+
+namespace {
+
+// Runs `command` through the command check alone, in `cwd`.
+ShellJudgement judged(const std::string& command, const std::string& cwd, const Workspace& ws) {
+    return judgeShellCommand(command, cwd, {}, &ws);
+}
+
+}  // namespace
+
+// GNU tools take any start of a long option, so each spelling is judged as the option it means.
+TEST(ReadGuards, AShortenedLongOptionIsReadAsTheWholeOne) {
+    const fs::path dir = project("shortened");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+    for (const std::string& cmd : std::vector<std::string>{
+             "sort --outp=sorted.txt notes.txt", "sort --outp sorted.txt notes.txt",
+             "sort --compress-p=cat notes.txt", "sort --files0-f=notes.txt", "wc --files0=notes.txt",
+             "wc --file=notes.txt", "du --files0=notes.txt", "diff --from=notes.txt notes.txt",
+             "sort --compress=cat notes.txt"}) {
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    for (const std::string& cmd : std::vector<std::string>{
+             "wc --files0=notes.txt", "wc --file=notes.txt", "du --files0=notes.txt", "sort --files0=notes.txt",
+             "sort --compress=cat notes.txt", "diff --to-f=notes.txt notes.txt", "diff --to=notes.txt notes.txt",
+             "split --filt=cat notes.txt", "env --chdi=src ls", "env --spl='ls src'", "env '-Sls src'", "env -Csrc ls",
+             "env -iC src ls", "sudo --chdi=src ls", "sudo --login ls", "awk --source='BEGIN{print 1}'",
+             "gawk --sourc='BEGIN{print 1}'", "awk --exec=prog.awk", "awk --dump-variables=out.txt 1 notes.txt",
+             "awk -dout.txt 1 notes.txt", "awk -fprog.awk notes.txt", "awk -bf prog.awk notes.txt",
+             "sed --fil=prog.sed notes.txt", "sed -fprog.sed notes.txt", "sed --expr='1e ls' notes.txt",
+             "sed '-e1e ls' notes.txt", "sed -n --expressio '1e ls' notes.txt", "sed -l 9 '1e ls' notes.txt",
+             "tar -tf a.tar --to-com=cat", "tar -cf a.tar --info-script=run.sh src", "tar -cf a.tar --checkpoint-act=exec=ls src",
+             "tar -cf a.tar --use-comp=cat src", "tar --extr --file=a.tar && cat notes.txt", "git branch --edit-desc",
+             "git rev-list --show-sig HEAD", "git rev-list --pat HEAD", "zip --names-stdin a.zip",
+             "xz --files=notes.txt"}) {
+        EXPECT_FALSE(judged(cmd, cwd, ws).inside()) << cmd;
+    }
+    fs::remove_all(dir);
+}
+
+TEST(ReadGuards, AShortenedLongOptionStillHasItsFileChecked) {
+    const fs::path dir = project("shortfile");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+#ifdef _WIN32
+    const std::string elsewhere = "C:/Users/zz-app/y";
+#else
+    const std::string elsewhere = "/home/zz-app/y";
+#endif
+    for (std::string cmd : std::vector<std::string>{
+             "sort --outp=@ notes.txt", "sort --outp @ notes.txt",
+             "xargs --arg-file=@ echo", "xargs --arg-f @ echo", "xargs -a@ echo",
+             "xargs --replace cat @", "env --unse HOME cat @",
+             "timeout --sig KILL 5 cat @", "sed --expr=p @"}) {
+        cmd.replace(cmd.find('@'), 1, elsewhere);
+        EXPECT_FALSE(judged(cmd, cwd, ws).outsideWord.empty()) << cmd;
+    }
+    EXPECT_FALSE(runsWithoutAsking("grep --reg=hello " + elsewhere, cwd, ws));
+    EXPECT_FALSE(runsWithoutAsking("grep -r --reg=hello " + elsewhere, cwd, ws));
+    fs::remove_all(dir);
+}
+
+TEST(ReadGuards, OrdinaryLongOptionsStillRunWithoutAsking) {
+    const fs::path dir = project("longoptions");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+    for (const std::string& cmd : std::vector<std::string>{
+             "grep -r --include=*.cpp main .", "grep -r --exclude=*.md main .", "grep -rn --exclude-dir=docs main .",
+             "grep --files-with-matches hello notes.txt", "grep --regexp=hello notes.txt", "grep --ignore-case hello notes.txt",
+             "grep --line-number --max-count=2 hello notes.txt", "ls --color=never", "ls --file-type", "ls --all src",
+             "du --dereference-args src", "du --summarize --human-readable .", "du --exclude=*.md .", "wc --lines notes.txt", "head --lines=3 notes.txt",
+             "cat --number notes.txt", "tail --lines=2 notes.txt"}) {
+        EXPECT_TRUE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    for (const std::string& cmd : std::vector<std::string>{
+             "git rev-parse --short HEAD", "git rev-parse --short=7 HEAD", "git rev-list --count HEAD", "git branch --list",
+             "tar --create --file=a.tar --exclude=docs src", "tar --list --file=a.tar", "sort --output=sorted.txt notes.txt",
+             "sort --reverse notes.txt", "sort --unique --field-separator=, notes.txt", "stat --format=%s notes.txt",
+             "sed --quiet --expression=1p notes.txt", "sed -ne 1p notes.txt", "sed --in-place=.bak s/a/b/ notes.txt",
+             "awk --field-separator=, '{print $2}' notes.txt", "awk -F: '{print $1}' notes.txt", "awk -vx=1 '{print x}' notes.txt",
+             "gawk --csv '{print $2}' notes.txt", "touch --reference=notes.txt new.txt", "env -i ls src", "env -u HOME ls src",
+             "timeout --signal=KILL 5 ls src", "cp --recursive src copy", "diff --unified=3 notes.txt docs/readme.md",
+             "rg --files src"}) {
+        const ShellJudgement j = judged(cmd, cwd, ws);
+        EXPECT_TRUE(j.inside()) << cmd << ": outside '" << j.outsideWord << "', opaque '" << j.opaque << "'";
+    }
+    fs::remove_all(dir);
+}
+
+#ifndef _WIN32
+TEST(ReadGuards, ASearchToldToFollowLinksUnderAnySpellingAsks) {
+    const fs::path dir = project("followed");
+    const fs::path outside = freshDir("followedoutside");
+    put(outside / "other.txt", "hello\n");
+    fs::create_directory_symlink(outside, dir / "src" / "away");
+    const Workspace ws(std::vector<std::string>{dir.u8string()});
+    const std::string cwd = dir.u8string();
+    for (const char* cmd : {"grep -R hello .", "grep --dereference-recursive hello .", "grep --dereference-rec hello .",
+                            "grep --deref hello src", "du --deref src", "ls -R --deref src"}) {
+        EXPECT_FALSE(runsWithoutAsking(cmd, cwd, ws)) << cmd;
+    }
+    EXPECT_TRUE(runsWithoutAsking("grep -r hello .", cwd, ws));
+    fs::remove_all(dir);
+    fs::remove_all(outside);
 }
 #endif

@@ -11,9 +11,9 @@ import {
     chatPhases,
     ordinal,
 } from '../chatAlerts';
+import { translator } from '../../i18n/translator';
 import { DEFAULT_ALERT_SETTINGS } from '../../stores/notificationStore';
 import { stripIsolates, translate, type MessageKey } from '../../i18n/registry';
-import { translator } from '../../i18n/useT';
 import type { AlertEvent } from '../../stores/notificationStore';
 import type { Session } from '../../types';
 

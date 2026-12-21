@@ -540,6 +540,90 @@ class TestInitReviewRegressions:
         assert cmd._start_embedded_server() is starts
         assert GaiaConfig.load().lemonade_mode == ("gaia" if starts else "external")
 
+    @pytest.mark.parametrize(
+        "failure", ["exited immediately", OSError(193, "not a valid Win32 application")]
+    )
+    def test_a_damaged_install_is_reinstalled_once(self, monkeypatch, failure):
+        # Its lemond exists, so it counts as installed, but it won't start.
+        from gaia.llm import lemonade_embedded as emb
+
+        cmd = self._cmd(yes=True, gaia_lemonade=True)
+        assert cmd._choose_lemonade() is True
+        embedded = mock.Mock()
+        embedded.status.return_value = mock.Mock(
+            unresponsive_pid=None, running=False, version="1"
+        )
+        embedded.version = "1"
+        embedded.is_installed.return_value = True
+        error = (
+            emb.EmbeddedLemonadeExitedError(failure)
+            if isinstance(failure, str)
+            else failure
+        )
+        embedded.start.side_effect = [error, mock.Mock(version="1", port=1)]
+        monkeypatch.setattr(emb, "EmbeddedLemonade", lambda **k: embedded)
+        monkeypatch.setattr(cmd, "_hand_server_to_daemon", lambda: None)
+        assert cmd._start_embedded_server() is True
+        embedded.install.assert_called_once_with(force=True)
+
+    def test_a_port_or_timeout_failure_does_not_reinstall(self, monkeypatch):
+        from gaia.llm import lemonade_embedded as emb
+
+        cmd = self._cmd(yes=True, gaia_lemonade=True)
+        assert cmd._choose_lemonade() is True
+        embedded = mock.Mock()
+        embedded.status.return_value = mock.Mock(
+            unresponsive_pid=None, running=False, version="1"
+        )
+        embedded.version = "1"
+        embedded.is_installed.return_value = True
+        embedded.start.side_effect = emb.EmbeddedLemonadeError(
+            "Embedded Lemonade could not bind port 13305"
+        )
+        monkeypatch.setattr(emb, "EmbeddedLemonade", lambda **k: embedded)
+        monkeypatch.setattr(cmd, "_hand_server_to_daemon", lambda: None)
+        assert cmd._start_embedded_server() is False
+        embedded.install.assert_not_called()
+
+    def test_a_failed_repair_still_names_why_it_would_not_start(self, monkeypatch):
+        from gaia.llm import lemonade_embedded as emb
+
+        cmd = self._cmd(yes=True, gaia_lemonade=True)
+        assert cmd._choose_lemonade() is True
+        embedded = mock.Mock()
+        embedded.status.return_value = mock.Mock(
+            unresponsive_pid=None, running=False, version="1"
+        )
+        embedded.version = "1"
+        embedded.is_installed.return_value = True
+        embedded.start.side_effect = emb.EmbeddedLemonadeExitedError("exited: no GPU")
+        embedded.install.side_effect = emb.EmbeddedLemonadeError("offline")
+        monkeypatch.setattr(emb, "EmbeddedLemonade", lambda **k: embedded)
+        monkeypatch.setattr(cmd, "_hand_server_to_daemon", lambda: None)
+        assert cmd._start_embedded_server() is False
+        said = " ".join(cmd._printed)
+        assert "exited: no GPU" in said and "offline" in said
+
+    def test_a_fresh_install_that_will_not_start_is_not_downloaded_again(
+        self, monkeypatch
+    ):
+        from gaia.llm import lemonade_embedded as emb
+
+        cmd = self._cmd(yes=True, gaia_lemonade=True)
+        assert cmd._choose_lemonade() is True
+        embedded = mock.Mock()
+        embedded.status.return_value = mock.Mock(
+            unresponsive_pid=None, running=False, version="1"
+        )
+        embedded.version = "1"
+        embedded.is_installed.return_value = False
+        embedded.start.side_effect = emb.EmbeddedLemonadeError("port in use")
+        monkeypatch.setattr(emb, "EmbeddedLemonade", lambda **k: embedded)
+        monkeypatch.setattr(cmd, "_hand_server_to_daemon", lambda: None)
+        assert cmd._start_embedded_server() is False
+        assert embedded.install.call_count == 1
+        assert any("port in use" in line for line in cmd._printed)
+
     @pytest.mark.parametrize("download_works", [True, False])
     def test_a_new_version_is_downloaded_before_the_old_server_stops(
         self, monkeypatch, download_works

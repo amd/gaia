@@ -24,3 +24,32 @@ func TestHarnessLabelKeepsAnUnknownName(t *testing.T) {
 		t.Errorf("HarnessLabel(unknown) = %q, want %q", got, "unknown")
 	}
 }
+
+// With nothing saved, a PC a release builds gaiacpp for runs it; any other PC
+// runs the Python agent, since it could never download gaiacpp.
+func TestDefaultFlagshipChoiceFollowsTheReleaseBuilds(t *testing.T) {
+	for _, tc := range []struct{ goos, goarch, want string }{
+		{"windows", "amd64", NativeAgentBinary},
+		{"linux", "amd64", NativeAgentBinary},
+		{"darwin", "arm64", NativeAgentBinary},
+		{"darwin", "amd64", PythonAgentChoice},
+		{"linux", "arm64", PythonAgentChoice},
+		{"windows", "arm64", PythonAgentChoice},
+	} {
+		if got := defaultFlagshipChoiceFor(tc.goos, tc.goarch); got != tc.want {
+			t.Errorf("defaultFlagshipChoiceFor(%s, %s) = %q, want %q", tc.goos, tc.goarch, got, tc.want)
+		}
+	}
+}
+
+// gaiacpp is the recommended program and no longer beta; gaiapy stays runnable.
+func TestGaiacppIsRecommendedAndGaiapyStaysAvailable(t *testing.T) {
+	cpp, ok := HarnessNamed(NativeAgentBinary)
+	if !ok || cpp.Status != "recommended" || !cpp.Runnable {
+		t.Errorf("gaiacpp = %+v, want a runnable recommended harness", cpp)
+	}
+	py, ok := HarnessNamed(PythonAgentChoice)
+	if !ok || py.Status == "beta" || !py.Runnable {
+		t.Errorf("gaiapy = %+v, want a runnable, non-beta harness", py)
+	}
+}

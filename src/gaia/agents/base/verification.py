@@ -480,10 +480,22 @@ def build_verification_scope(
         body = reasons[0]
     else:
         body = ", ".join(reasons[:-1]) + ", and " + reasons[-1]
-    statement = f"{VERIFICATION_NOTE_OPENER} — {body}."
-    if len(statement) > VERIFICATION_SCOPE_MAX_CHARS:
-        statement = statement[: VERIFICATION_SCOPE_MAX_CHARS - 1].rstrip() + "…"
-    return statement
+    return _clip(f"{VERIFICATION_NOTE_OPENER} — {body}.")
+
+
+def _clip(statement: str) -> str:
+    """*statement* within ``VERIFICATION_SCOPE_MAX_CHARS``, cut between values.
+
+    A cut mid-value printed a figure the turn never wrote ("-32025.6 (publis…").
+    """
+    if len(statement) <= VERIFICATION_SCOPE_MAX_CHARS:
+        return statement
+    cut = statement[: VERIFICATION_SCOPE_MAX_CHARS - 1]
+    for separator in (", ", " "):
+        at = cut.rfind(separator)
+        if at >= VERIFICATION_SCOPE_MAX_CHARS // 2:
+            return cut[:at].rstrip(" ,;:—–-") + "…"
+    return cut.rstrip() + "…"
 
 
 def split_verification_scope(text: str) -> Tuple[str, str]:

@@ -461,13 +461,9 @@ def extract_loaded_ctx(loaded_models: List[dict], model_id: str) -> Optional[int
         if _model_ids_match(entry.get("model_name"), model_id) or _model_ids_match(
             entry.get("checkpoint"), model_id
         ):
-            recipe_options = entry.get("recipe_options")
-            if not isinstance(recipe_options, dict):
-                return None
-            ctx = recipe_options.get("ctx_size")
-            if isinstance(ctx, int) and not isinstance(ctx, bool) and ctx > 0:
-                return ctx
-            return None
+            from gaia.llm.model_server_info import entry_ctx_size
+
+            return entry_ctx_size(entry)
     return None
 
 

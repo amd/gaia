@@ -8,26 +8,19 @@ import { log } from '../../utils/logger';
 import { DEFAULT_MODEL_NAME } from '../../utils/constants';
 import { useModelActions } from '../../hooks/useModelActions';
 import { displayModelName, syncModelAfterSettingChange, useModelNames, useModelStore } from '../../stores/modelStore';
-import { formatGb } from '../../utils/modelLabels';
+import { formatGb, gpuNames } from '../../utils/modelLabels';
 import { useT, type Translate } from '../../i18n/useT';
 import { isolate, type MessageKey } from '../../i18n/registry';
 import { SaveAllLogs } from '../LogsDialog';
 import { useLogsStore } from '../../stores/logsStore';
-import type { SystemStatus, ModelStatus } from '../../types';
+import type { SystemStatus } from '../../types';
 import { LemonadeServerSection } from './LemonadeServerSection';
-import { ErrorNotice, namesSetupCommand, needsLocalSetup, SetUpLocalButton, startInstructionText } from './ErrorNotice';
+import { ErrorNotice, needsLocalSetup, SetUpLocalButton, startHintText } from './ErrorNotice';
+import { customModelNote } from '../../utils/modelServer.core';
 import { ModelServerPanel } from './ModelServerPanel';
 import { SaveError } from './SaveError';
 import { SettingsDisclosure } from './SettingsDisclosure';
 import '../SettingsModal.css';
-
-type CustomModelNote = { kind: 'unlisted' | 'unchecked'; id: string };
-
-/** The warning a saved custom ID carries: the model server doesn't list it, or couldn't be asked. */
-function customModelNote(id: string, status: ModelStatus | null | undefined): CustomModelNote | null {
-    if (!id || !status || status.found) return null;
-    return { kind: status.checked ? 'unlisted' : 'unchecked', id };
-}
 
 /** Model server status and choice, logs, and the custom model id. */
 export function AdvancedSettings() {
@@ -133,6 +126,9 @@ export function AdvancedSettings() {
     const smallContext = !cloudModel && !!(status?.lemonade_running && status.model_loaded && status.context_size_sufficient === false);
     const notDownloaded = !cloudModel && !!(status?.lemonade_running && !status.model_loaded && status.model_downloaded === false);
     const needsLoad    = (wrongModel || smallContext) && modelName !== null;
+    const stoppedHint  = status && !status.lemonade_running && !needsLocalSetup(status) && !status.lemonade_error
+        ? startHintText(t, status)
+        : null;
 
     return (
         <div className="settings-pane">
@@ -153,7 +149,7 @@ export function AdvancedSettings() {
                                 hint={!status.lemonade_running
                                     ? (needsLocalSetup(status) ? t('settings.advanced.notInstalledHint')
                                         : status.lemonade_error ? t('settings.advanced.queryFailed', { reason: status.lemonade_error })
-                                        : status.start_instruction && !namesSetupCommand(status.start_instruction) ? startInstructionText(t, status.start_instruction) ?? undefined : t('settings.advanced.notRunningHint'))
+                                        : stoppedHint ?? t('settings.advanced.notRunningHint'))
                                     : undefined}
                             />
                             {needsLocalSetup(status) && <SetUpLocalButton className="btn-primary" />}
@@ -238,9 +234,9 @@ export function AdvancedSettings() {
                                     <StatusRow label={t('settings.advanced.capabilities')} value={capabilitiesText(t, status.model_labels)} ok={true} />
                                 )}
                                 <StatusRow label={t('settings.advanced.embedding')} value={status.embedding_model_loaded ? t('settings.advanced.available') : t('settings.advanced.notLoaded')} ok={status.embedding_model_loaded} />
-                                {status.gpu_name && (
-                                    <StatusRow label="GPU" value={<bdi>{`${status.gpu_name}${status.gpu_vram_gb ? ` (${formatGb(status.gpu_vram_gb)})` : ''}`}</bdi>} ok={true} />
-                                )}
+                                {gpuNames(status).map((name) => (
+                                    <StatusRow key={name} label="GPU" value={<bdi>{`${name}${name === status.gpu_name && status.gpu_vram_gb ? ` (${formatGb(status.gpu_vram_gb)})` : ''}`}</bdi>} ok={true} />
+                                ))}
                                 <StatusRow
                                     label={t('settings.advanced.memory')}
                                     value={status.memory_available_gb != null ? <bdi dir="ltr">{status.memory_available_gb} GB</bdi> : t('settings.advanced.unknown')}

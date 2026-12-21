@@ -2,12 +2,17 @@ package chat
 
 import (
 	"strings"
+	"time"
 
 	"github.com/amd/gaia/tui/internal/control"
 )
 
 // IsStreaming reports whether a query is currently in flight.
 func (m ChatModel) IsStreaming() bool { return m.streaming }
+
+// LaunchTime is the process start handed to this chat for its first
+// warm-up's ready-time clock, or zero once that warm-up has consumed it.
+func (m ChatModel) LaunchTime() time.Time { return m.launchTime }
 
 // AgentID is the catalog id of the agent this chat is bound to.
 func (m ChatModel) AgentID() string { return m.agentID }

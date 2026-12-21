@@ -134,6 +134,25 @@ def test_unload_refused_while_a_document_indexes(app, client):
     cls.return_value.unload_model.assert_not_called()
 
 
+def test_unload_refused_while_a_folder_is_added(app, client):
+    from pathlib import Path
+
+    from gaia.ui.index_jobs import IndexJob, JobFile
+
+    app.state.index_jobs.add(
+        IndexJob(
+            folder=str(Path("C:/work/reports")),
+            recursive=False,
+            files=[JobFile(file="a.txt", path=Path("C:/work/reports/a.txt"))],
+        )
+    )
+    with patch("gaia.llm.lemonade_client.LemonadeClient") as cls:
+        resp = client.post("/api/system/unload-model", json=_BODY)
+    assert resp.status_code == 409
+    assert "still being indexed" in resp.json()["detail"]
+    cls.return_value.unload_model.assert_not_called()
+
+
 def test_unload_failure_says_why(client):
     with patch("gaia.llm.lemonade_client.LemonadeClient") as cls:
         cls.return_value.unload_model.side_effect = LemonadeClientError(
@@ -163,3 +182,24 @@ def test_quitting_warns_while_setup_or_a_model_download_runs(client, status, war
     with patch.object(sr.runner, "status", return_value=status):
         resp = client.get("/api/system/work-in-progress")
     assert resp.json()["setup"] is warned
+
+
+def test_a_folder_being_added_is_named(app, client):
+    from pathlib import Path
+
+    from gaia.ui.index_jobs import IndexJob, JobFile
+
+    job = app.state.index_jobs.add(
+        IndexJob(
+            folder=str(Path("C:/work/reports")),
+            recursive=False,
+            files=[JobFile(file="a.txt", path=Path("C:/work/reports/a.txt"))],
+        )
+    )
+    app.state.index_jobs.add(
+        IndexJob(folder=str(Path("C:/work/old")), recursive=False, files=[])
+    ).finish("done")
+
+    indexing = client.get("/api/system/work-in-progress").json()["indexing"]
+
+    assert indexing == [{"document_id": f"folder-job:{job.id}", "filename": "reports"}]

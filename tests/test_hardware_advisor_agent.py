@@ -235,3 +235,78 @@ class TestLinuxGpuMemory:
         assert gpu["available"] is True
         assert gpu["memory_mb"] == 0
         assert gpu["memory_source"] is None
+
+    def test_memory_is_named_after_the_gpu_lemonade_measured(self):
+        """Fit is checked on the discrete card llama.cpp loads on, not the iGPU."""
+        result = self._hardware(
+            {
+                "amd_gpu": [
+                    {
+                        "name": "AMD Radeon 8060S Graphics",
+                        "available": True,
+                        "integrated": True,
+                        "vram_gb": 0.5,
+                        "virtual_mem_gb": 62.5,
+                    },
+                    {
+                        "name": "AMD Radeon RX 7900 XTX",
+                        "available": True,
+                        "integrated": False,
+                        "vram_gb": 24,
+                    },
+                ]
+            }
+        )
+        gpu = result["amd_igpu"]
+        assert gpu["name"] == "AMD Radeon RX 7900 XTX"
+        assert gpu["memory_gb"] == 24.0
+        assert [(g["name"], g["memory_gb"]) for g in result["gpus"]] == [
+            ("AMD Radeon 8060S Graphics", 63.0),
+            ("AMD Radeon RX 7900 XTX", 24.0),
+        ]
+        assert result["gpu_error"] is None
+
+    def test_an_unnamed_igpu_beside_a_named_card_shows_the_cards_memory(self):
+        """The iGPU's 63 GB must not be shown under lspci's 7900 XTX name."""
+        result = self._hardware(
+            {
+                "amd_gpu": [
+                    {
+                        "available": True,
+                        "integrated": True,
+                        "vram_gb": 0.5,
+                        "virtual_mem_gb": 62.5,
+                    },
+                    {
+                        "name": "AMD Radeon RX 7900 XTX",
+                        "available": True,
+                        "integrated": False,
+                        "vram_gb": 24,
+                    },
+                ]
+            }
+        )
+        gpu = result["amd_igpu"]
+        assert gpu["name"] == "AMD Radeon RX 7900 XTX"
+        assert gpu["memory_mb"] == 24 * 1024
+        assert gpu["memory_source"] == "AMD GPU"
+        assert [(g["name"], g["memory_gb"]) for g in result["gpus"]] == [
+            ("AMD GPU", 63.0),
+            ("AMD Radeon RX 7900 XTX", 24.0),
+        ]
+
+    def test_an_unnamed_gpu_leaves_its_memory_unknown(self):
+        result = self._hardware({"amd_dgpu": [{"available": True, "vram_gb": 24}]})
+        gpu = result["amd_igpu"]
+        assert gpu["name"] == "AMD Radeon RX 7900 XTX"  # lspci's, with no memory
+        assert gpu["memory_mb"] == 0
+        assert gpu["memory_source"] is None
+        assert result["gpus"] == [
+            {"name": "AMD GPU", "integrated": False, "memory_gb": 24.0}
+        ]
+
+    def test_an_unreadable_report_says_why(self):
+        result = self._hardware({"amd_dgpu": [{"name": "X", "available": True}]})
+        assert result["gpus"] == [{"name": "X", "integrated": False, "memory_gb": None}]
+        assert "memory" in result["gpu_error"]
+        assert result["amd_igpu"]["memory_source"] is None

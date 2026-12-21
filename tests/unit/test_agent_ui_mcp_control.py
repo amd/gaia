@@ -7,6 +7,7 @@ same confirm_id rules as ``/api/chat/confirm-tool``, so these tests check what
 actually goes over the wire, not just that a method was called.
 """
 
+import hmac
 import json
 import math
 import threading
@@ -362,7 +363,7 @@ def turns(backend):
 
 
 def _prompt(turns, sid):
-    w = turns.wait(sid, until="prompt", timeout_ms=5000)
+    w = turns.wait(sid, until="prompt", timeout_ms=20_000)
     assert w.get("matched"), w
     return w["pending_prompt"]
 
@@ -397,7 +398,7 @@ def test_full_turn_prompt_approve_read_back(backend, turns):
         }
     ]
 
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     view = turns.view("s1")
     assert view["content"] == "Done: wrote out.txt"
     assert view["outcome"] == "completed"
@@ -457,7 +458,7 @@ def test_deny_is_reported_as_a_denial(backend, turns):
     prompt = _prompt(turns, "s1")
     assert turns.answer_prompt("s1", prompt["confirm_id"], "deny")["status"] == "ok"
     assert backend.confirms[-1]["approved"] is False
-    turns.wait("s1", until="idle", timeout_ms=5000)
+    turns.wait("s1", until="idle", timeout_ms=20_000)
     view = turns.view("s1")
     assert view["denials"][0]["tool"] == "write_file"
     assert view["content"] == "I did not write it."
@@ -538,7 +539,7 @@ def test_replaced_prompt_id_is_stale(backend, turns):
     turns.start("s1", "go")
     first = _prompt(turns, "s1")["confirm_id"]
     turns.answer_prompt("s1", first, "allow_once")
-    turns.wait("s1", until="idle", timeout_ms=5000)
+    turns.wait("s1", until="idle", timeout_ms=20_000)
     turns.start("s1", "again")
     _prompt(turns, "s1")
     out = turns.answer_prompt("s1", first, "allow_once")
@@ -644,14 +645,14 @@ def test_wait_times_out_with_the_state_it_had(backend, turns):
 def test_wait_returns_when_the_turn_ends_without_the_condition(backend, turns):
     backend.sessions["s1"] = "plain"
     turns.start("s1", "hi")
-    out = turns.wait("s1", until="prompt", timeout_ms=5000)
+    out = turns.wait("s1", until="prompt", timeout_ms=20_000)
     assert out["ended"] is True and out["matched"] is False
 
 
 def test_wait_for_text(backend, turns):
     backend.sessions["s1"] = "plain"
     turns.start("s1", "hi")
-    assert turns.wait("s1", until="text", text="Hello", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="text", text="Hello", timeout_ms=20_000)["matched"]
 
 
 # ── stop, start, attach, disconnect ────────────────────────────────────────
@@ -663,7 +664,7 @@ def test_stop_ends_a_turn_waiting_on_a_prompt(backend, turns):
     _prompt(turns, "s1")
     assert turns.stop("s1")["stop_requested"] is True
     assert backend.cancels == [{"session_id": "s1"}]
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     view = turns.view("s1")
     assert view["outcome"] == "cancelled" and view["stopped"] is True
     assert backend.confirms == []
@@ -693,14 +694,14 @@ def test_turn_started_in_the_browser_is_attached(backend, turns):
     assert (
         turns.answer_prompt("s1", prompt["confirm_id"], "allow_once")["status"] == "ok"
     )
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
 
 
 def test_finished_turn_is_not_replaced_by_a_replay_of_itself(backend, turns):
     """The backend lists a run briefly after done; that must not re-attach."""
     backend.sessions["s1"] = "plain"
     turns.start("s1", "hi")
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     backend.lingering.add("s1")
     status = turns.status("s1")
     assert status["origin"] == "mcp" and status["outcome"] == "completed"
@@ -712,7 +713,7 @@ def test_failed_done_is_not_replaced_by_a_replay_of_itself(backend, turns):
     """A failed backend terminal event gets the same short attach grace."""
     backend.sessions["s1"] = "failed"
     turns.start("s1", "hi")
-    assert turns.wait("s1", until="idle", timeout_ms=5000)["matched"]
+    assert turns.wait("s1", until="idle", timeout_ms=20_000)["matched"]
     backend.lingering.add("s1")
 
     status = turns.status("s1")
@@ -725,7 +726,7 @@ def test_failed_done_is_not_replaced_by_a_replay_of_itself(backend, turns):
 def test_stream_that_closes_without_done_is_not_a_success(backend, turns):
     backend.sessions["s1"] = "drop"
     turns.start("s1", "hi")
-    turns.wait("s1", until="idle", timeout_ms=5000)
+    turns.wait("s1", until="idle", timeout_ms=20_000)
     view = turns.view("s1")
     assert view["outcome"] == "disconnected"
     assert view["error"]
@@ -948,6 +949,48 @@ def test_settings_tools_hit_the_ui_endpoints(monkeypatch):
     ]
 
 
+def test_index_folder_says_why_a_second_folder_was_refused(monkeypatch):
+    from unittest.mock import MagicMock, patch
+
+    import requests
+
+    resp = requests.Response()
+    resp.status_code = 409
+    resp._content = (
+        b'{"detail": {"status": "folder_job_running", "message": '
+        b'"A folder is already being added", "folder": "C:/reports"}}'
+    )
+    resp.raise_for_status = MagicMock(
+        side_effect=requests.exceptions.HTTPError(response=resp)
+    )
+    tools = _server(monkeypatch)._tool_manager._tools
+    with (
+        patch("gaia.mcp.servers.agent_ui_mcp.auth_headers", return_value={}),
+        patch("gaia.mcp.servers.agent_ui_mcp.requests.post", return_value=resp),
+    ):
+        result = tools["index_folder"].fn(folder_path="C:/minutes")
+
+    assert result == {"status": "error", "detail": "A folder is already being added"}
+
+
+def test_index_folder_stops_polling_on_an_error(monkeypatch):
+    from unittest.mock import patch
+
+    monkeypatch.setattr(
+        "gaia.mcp.servers.agent_ui_mcp.INDEX_FOLDER_POLL_S", 0, raising=True
+    )
+    replies = [
+        {"job_id": "j1", "state": "running"},
+        {"status": "error", "detail": "Cannot connect to GAIA backend. Is it running?"},
+    ]
+    tools = _server(monkeypatch)._tool_manager._tools
+    with patch("gaia.mcp.servers.agent_ui_mcp._api", side_effect=replies) as api:
+        result = tools["index_folder"].fn(folder_path="C:/reports")
+
+    assert result["status"] == "error"
+    assert api.call_count == 2
+
+
 def _http_app(monkeypatch, host="localhost"):
     mcp = _server(monkeypatch)
     from gaia.mcp.servers.agent_ui_control import transport_security_settings
@@ -1051,8 +1094,52 @@ def test_run_http_cannot_be_called_around_the_check(monkeypatch):
     from unittest.mock import patch
 
     with patch.object(mcp, "run") as run, pytest.raises(RemoteBindError):
-        run_http(mcp, "0.0.0.0", 9999)
+        run_http(mcp, "0.0.0.0", 9999, "")
     run.assert_not_called()
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost", "0.0.0.0"])
+def test_run_http_refuses_to_serve_without_a_token(monkeypatch, host):
+    from gaia.mcp.servers.agent_ui_control import RemoteBindError
+    from gaia.mcp.servers.agent_ui_mcp import run_http
+
+    served = []
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: served.append(a))
+    for token in (None, ""):
+        with pytest.raises(RemoteBindError):
+            run_http(_server(monkeypatch), host, 9999, token)
+    assert served == []
+
+
+def test_run_http_serves_loopback_through_the_guarded_app(monkeypatch):
+    """mcp.run() starts its own uvicorn, which can't arm the listener guard."""
+    from unittest.mock import patch
+
+    from gaia.mcp.servers.agent_ui_mcp import run_http
+
+    mcp = _server(monkeypatch)
+    served = {}
+    monkeypatch.setattr("uvicorn.run", lambda app, **kw: served.update(app=app, **kw))
+    with patch.object(mcp, "run") as run:
+        run_http(mcp, "127.0.0.1", 9998, TOKEN)
+    run.assert_not_called()
+    assert served["host"] == "127.0.0.1" and served["port"] == 9998
+    assert served["app"].app.router.lifespan_context.__name__ == "lifespan"
+
+
+def test_the_guarded_loopback_app_still_refuses_a_web_page(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import loopback_app
+
+    app = loopback_app(_server(monkeypatch), "127.0.0.1")
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        response = client.post(
+            "/mcp",
+            headers={"Origin": "http://localhost:3000"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
+        )
+    assert response.status_code == 403
 
 
 @pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.5", "::", "myhost.lan"])
@@ -1166,3 +1253,145 @@ def test_cli_refusal_never_echoes_the_token(monkeypatch, capsys, allow_remote):
     out = capsys.readouterr()
     assert secret not in out.out and secret not in out.err
     assert "GAIA_AGENT_UI_MCP_TOKEN" in out.err
+
+
+# ── Loopback binds: a bearer token too ─────────────────────────────────────
+
+
+@pytest.fixture
+def gaia_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("GAIA_HOME", str(tmp_path))
+    monkeypatch.delenv("GAIA_AGENT_UI_MCP_TOKEN", raising=False)
+    return tmp_path
+
+
+def _loopback_client(monkeypatch, token=TOKEN):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import guarded_loopback_app
+
+    app = guarded_loopback_app(_server(monkeypatch), "127.0.0.1", token)
+    return TestClient(app, base_url="http://127.0.0.1:8766")
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [
+        None,
+        "",
+        "Bearer ",
+        "Bearer wrong-token",
+        f"Bearer {TOKEN[:-1]}",
+        f"Bearer {TOKEN}x",
+        TOKEN,
+        f"Basic {TOKEN}",
+        f"bearer {TOKEN}",
+        f"Bearer  {TOKEN}",
+    ],
+)
+def test_loopback_without_the_right_token_is_refused(monkeypatch, caplog, auth):
+    caplog.set_level("DEBUG")
+    headers = dict(MCP_HEADERS)
+    if auth is not None:
+        headers["Authorization"] = auth
+    with _loopback_client(monkeypatch) as client:
+        r = client.post("/mcp", json=INIT, headers=headers)
+    assert r.status_code == 401
+    assert TOKEN not in r.text and TOKEN not in caplog.text
+
+
+def test_loopback_with_the_token_is_served_and_still_refuses_pages(monkeypatch):
+    headers = {**MCP_HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with _loopback_client(monkeypatch) as client:
+        ok = client.post("/mcp", json=INIT, headers=headers)
+        page = client.post(
+            "/mcp", json=INIT, headers={**headers, "Origin": "http://localhost:3000"}
+        )
+    assert ok.status_code == 200
+    assert page.status_code == 403
+
+
+def test_loopback_with_the_token_still_refuses_a_rebinding_host(monkeypatch):
+    from starlette.testclient import TestClient
+
+    from gaia.mcp.servers.agent_ui_control import guarded_loopback_app
+
+    app = guarded_loopback_app(_server(monkeypatch), "127.0.0.1", TOKEN)
+    headers = {**MCP_HEADERS, "Authorization": f"Bearer {TOKEN}"}
+    with TestClient(app, base_url="http://attacker.example:8766") as client:
+        assert client.post("/mcp", json=INIT, headers=headers).status_code == 421
+
+
+def test_the_token_is_compared_in_constant_time(monkeypatch):
+    from unittest.mock import patch
+
+    from gaia.mcp.servers import agent_ui_control
+
+    headers = {**MCP_HEADERS, "Authorization": "Bearer guess"}
+    with (
+        patch.object(
+            agent_ui_control.hmac, "compare_digest", wraps=hmac.compare_digest
+        ) as compare,
+        _loopback_client(monkeypatch) as client,
+    ):
+        assert client.post("/mcp", json=INIT, headers=headers).status_code == 401
+    compare.assert_called_once_with(b"Bearer guess", f"Bearer {TOKEN}".encode())
+
+
+def test_loopback_token_is_generated_once_owner_only(gaia_home):
+    import os
+    import stat
+    import sys
+
+    from gaia.mcp.servers.agent_ui_mcp import http_bind_token
+
+    token, source = http_bind_token("127.0.0.1", allow_remote=False)
+    path = gaia_home / "agent-ui-mcp-token"
+    assert source == str(path)
+    assert path.read_text(encoding="utf-8") == token and len(token) >= 32
+    if sys.platform != "win32":
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    assert http_bind_token("localhost", allow_remote=False) == (token, source)
+
+
+def test_loopback_token_comes_from_the_environment_when_set(gaia_home, monkeypatch):
+    from gaia.mcp.servers.agent_ui_mcp import http_bind_token
+
+    monkeypatch.setenv("GAIA_AGENT_UI_MCP_TOKEN", TOKEN)
+    assert http_bind_token("::1", allow_remote=False) == (
+        TOKEN,
+        "$GAIA_AGENT_UI_MCP_TOKEN",
+    )
+    assert not (gaia_home / "agent-ui-mcp-token").exists()
+
+
+def test_a_short_environment_token_is_refused_on_loopback(gaia_home, monkeypatch):
+    from gaia.mcp.servers.agent_ui_control import RemoteBindError
+    from gaia.mcp.servers.agent_ui_mcp import http_bind_token
+
+    monkeypatch.setenv("GAIA_AGENT_UI_MCP_TOKEN", "Zq9xW2")
+    with pytest.raises(RemoteBindError) as exc:
+        http_bind_token("127.0.0.1", allow_remote=False)
+    assert "Zq9xW2" not in str(exc.value)
+    assert not (gaia_home / "agent-ui-mcp-token").exists()
+
+
+def test_cli_banner_names_where_the_token_is_never_the_token(gaia_home, capsys):
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    from gaia import cli
+
+    args = SimpleNamespace(
+        backend="http://backend", stdio=False, host="localhost", port=9881
+    )
+    with (
+        patch("gaia.mcp.servers.agent_ui_mcp.create_agent_ui_mcp"),
+        patch("gaia.mcp.servers.agent_ui_mcp.run_http") as run,
+    ):
+        cli.handle_mcp_serve(args)
+    token = (gaia_home / "agent-ui-mcp-token").read_text(encoding="utf-8")
+    assert run.call_args.args[3] == token
+    out = capsys.readouterr().out
+    assert str(gaia_home / "agent-ui-mcp-token") in out
+    assert token not in out

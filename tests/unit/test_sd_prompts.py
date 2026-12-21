@@ -111,6 +111,23 @@ def test_list_image_models_from_catalog(tmp_path, restore_tool_registry):
     assert "recommended_steps" not in listed[thenoise["id"]]
 
 
+def test_list_image_models_reads_2026_50_recipe_options(
+    tmp_path, restore_tool_registry
+):
+    model = {
+        "id": "Z-Image-Turbo",
+        "recipe": "sd-cpp",
+        "labels": ["image"],
+        "recipe_options": {"width": 1024, "height": 1024, "steps": 9},
+    }
+    with patch("gaia.sd.mixin.LemonadeClient") as client_class:
+        client_class.return_value.list_sd_models.return_value = [model]
+        SDToolsMixin().init_sd(output_dir=str(tmp_path))
+    result = tool_registry._TOOL_REGISTRY["list_sd_models"]["function"]()
+    (listed,) = result["models"]
+    assert listed["image_defaults"] == model["recipe_options"]
+
+
 def test_empty_image_catalog_does_not_advertise_legacy(tmp_path, restore_tool_registry):
     with patch("gaia.sd.mixin.LemonadeClient") as client_class:
         client_class.return_value.list_sd_models.return_value = []

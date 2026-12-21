@@ -395,6 +395,7 @@ func loadCatalog(ctx context.Context, c *lemonade.Client, provider string) model
 			note = "The model you chose last isn't listed: " + cerr.Error()
 		}
 		entries = lemonade.OnlyProvenNPU(entries, chosen)
+		entries = lemonade.OnlyTestedEngines(entries, chosen, readExperimental())
 	}
 	return modelsMsg{source: c, entries: entries, capacity: line, err: err, note: note}
 }
@@ -1089,6 +1090,13 @@ func (m Model) View() string {
 			if e.Featured() && !e.Recommended.Custom {
 				label = "★ " + label
 			}
+			// Plain text: the whole row takes one style below.
+			if e.BackendUntested() {
+				label += " · " + lemonade.UntestedBackendTag
+			}
+			if e.Experimental() {
+				label += " · " + lemonade.ExperimentalTag
+			}
 			if rank, note, ok := lemonade.Rank(e.Model.ID); ok {
 				label += fmt.Sprintf(" · #%d %s", rank, note)
 			}
@@ -1130,6 +1138,9 @@ func (m Model) View() string {
 			}
 			if len(details) > 0 {
 				lines = append(lines, strings.Join(details, " · "))
+			}
+			if selected.Experimental() {
+				lines = append(lines, lipgloss.NewStyle().Foreground(theme.Warning).Render(lemonade.ExperimentalWarning))
 			}
 			if selected.Recommended != nil && selected.Recommended.Note != "" && selected.Selectable() {
 				lines = append(lines, dim.Render(selected.Recommended.Note))

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 #include "gaia/mcp_stdio_server.h"
+#include "gaia/json_utils.h"
 
 #include "gaia/agent.h"
 #include "gaia/tool_registry.h"
@@ -36,7 +37,7 @@ void McpStdioServer::run() {
         json response;
         json message;
         try {
-            message = json::parse(line);
+            message = parseBoundedJson(line);
         } catch (const json::parse_error& e) {
             response = rpcError(nullptr, -32700, std::string("Parse error: ") + e.what());
         }

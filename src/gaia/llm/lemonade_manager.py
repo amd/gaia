@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 from enum import Enum
-from typing import Any, Dict, Iterator, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from gaia.credential_shapes import redact_url_userinfo
 from gaia.llm.lemonade_client import (
@@ -21,6 +21,7 @@ from gaia.llm.lemonade_client import (
     PROBE_TIMEOUT,
     ContextReloadUnverifiedError,
     InsufficientMemoryError,
+    LemonadeAuthError,
     LemonadeClient,
     LemonadeClientError,
     LemonadeStatus,
@@ -82,7 +83,7 @@ _DEVICE_REMEDY = {
     ),
     "gpu": (
         "No AMD GPU available on this host; run `gaia init` to set up GPU "
-        "acceleration, or choose --device cpu"
+        "acceleration"
     ),
     "cpu": "CPU is unavailable on this host",
 }
@@ -236,6 +237,17 @@ def gpu_display_info(devices) -> Tuple[Optional[str], Optional[float]]:
     best = max(available, key=_gpu_rank)
     name = str(best.get("name") or "").strip() or None
     return name, _coerce_vram_gb(best.get("vram_gb"))
+
+
+def gpu_names(devices) -> List[str]:
+    """Names of every available GPU in ``get_system_info()``'s ``devices``.
+
+    Ordered like :func:`gpu_display_info` (the discrete card first); nameless
+    entries are left out rather than shown blank.
+    """
+    available = [e for e in _iter_gpu_entries(devices) if _device_is_available(e)]
+    ranked = sorted(available, key=_gpu_rank, reverse=True)
+    return [n for n in (str(e.get("name") or "").strip() for e in ranked) if n]
 
 
 def _format_device_error(
@@ -1632,8 +1644,8 @@ class LemonadeManager:
                 prompt=False,
                 auto_download=True,
             )
-        except InsufficientMemoryError:
-            # Already says how much memory is needed; a restart would not help.
+        except (InsufficientMemoryError, LemonadeAuthError):
+            # Each names its own remedy (memory, the server's key); a restart would not help.
             raise
         except Exception as e:
             raise LemonadeClientError(
@@ -1713,6 +1725,21 @@ class LemonadeManager:
             return False
         if own_window_of and not _model_ids_match(model_id, own_window_of):
             # The window is the incoming model's; its load replaces this one.
+            return True
+
+        from gaia.llm.lemonade_choice import is_users_server
+
+        if is_users_server(client.base_url):
+            # "Use mine": the owner picked this window; a reload would evict their load.
+            message = (
+                f"'{model_id}' is loaded on your Lemonade Server at "
+                f"{cls._context_size} tokens; GAIA asks for {min_context_size} "
+                "but does not reload models on your server. Long chats may not "
+                "fit: reload it there with a larger ctx_size if they don't."
+            )
+            cls._log.warning(message)
+            if not quiet:
+                print(f"\n⚠️  {message}", file=sys.stderr, flush=True)
             return True
 
         # Proactive clamp (#2992): the model is already loaded, so its
@@ -1872,7 +1899,7 @@ class LemonadeManager:
             f"ctx_size={requested_ctx}, but reports a {reported_ctx}-token "
             f"window after {attempts} reload(s); GAIA needs {min_context_size}. "
             "Free memory by closing other models or apps, or lower the context "
-            "size in Settings > Agent & model; GAIA tries the reload again after about "
+            "size in Settings > Agent; GAIA tries the reload again after about "
             f"a minute. {lemonade_log_hint(base_url)}"
         )
 

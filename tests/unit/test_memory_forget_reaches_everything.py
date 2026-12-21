@@ -38,7 +38,7 @@ def store(tmp_path):
 
 
 def test_a_filterless_recall_says_what_it_held_back(store):
-    _Host(store, [])
+    host = _Host(store, [])
     store.store(category="fact", content="User's name is Jordan")
     store.store(category="fact", content="User's bank PIN is 4821", sensitive=True)
 
@@ -46,7 +46,11 @@ def test_a_filterless_recall_says_what_it_held_back(store):
 
     assert out["count"] == 1
     assert out["sensitive_withheld"] == 1
-    assert "category" in out["note"]
+    assert "sensitive or private" in out["note"]
+    assert _tool("recall")(category="fact")["count"] == 1
+    assert _tool("recall")(time_from="2000-01-01")["count"] == 1
+
+    host._memory_turn_query = "forget my bank PIN"
     assert _tool("recall")(category="fact")["count"] == 2
     assert _tool("recall")(time_from="2000-01-01")["count"] == 2
 

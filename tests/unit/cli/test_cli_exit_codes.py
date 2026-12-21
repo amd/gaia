@@ -224,6 +224,38 @@ def test_stats_with_none_recorded_is_an_empty_state_not_an_error(
     assert "No stats yet" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "error, down",
+    [
+        ("Request failed: connection refused", True),
+        ("Request failed with status 500: boom", False),
+    ],
+)
+def test_stats_says_start_a_chat_only_when_the_server_is_down(
+    stub_llm, monkeypatch, capsys, error, down
+):
+    stub_llm(cli.LemonadeClientError(error))
+
+    assert _stats(monkeypatch) == 1
+    said = capsys.readouterr().err
+    assert error in said
+    assert ("start a chat first" in said) is down
+
+
+def test_stats_leaves_the_model_server_alone(stub_llm, monkeypatch, capsys):
+    stub_llm({"tokens_per_second": 42.0})
+    started = []
+    monkeypatch.setattr(
+        cli,
+        "initialize_lemonade_for_agent",
+        lambda **kwargs: started.append(kwargs) or (True, None),
+    )
+
+    assert _run_main(monkeypatch, "stats") == 0
+    assert "tokens_per_second" in capsys.readouterr().out
+    assert started == []
+
+
 def test_stats_prints_recorded_stats(stub_llm, monkeypatch, capsys):
     stub_llm({"tokens_per_second": 42.0})
 

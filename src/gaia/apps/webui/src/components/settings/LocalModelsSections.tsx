@@ -230,7 +230,7 @@ export function LocalModelsSections({ downloadsSlot }: { downloadsSlot?: HTMLEle
 
     return (
         <>
-            <SettingsDisclosure title={t('settings.models.manage')} hint={t('settings.models.manageHint')} forceOpen={!!planError || notice?.ok === false}>
+            <SettingsDisclosure title={t('settings.models.manage')} hint={t('settings.models.manageHint')} forceOpen={!!planError || notice?.ok === false} targetId="manage-models">
                 <section className="settings-field models-pane-section" aria-labelledby="settings-models-title">
                     <span className="visually-hidden" id="settings-models-title">{t('settings.models.title')}</span>
                     <p className="settings-hint">{t('settings.models.lede')}</p>

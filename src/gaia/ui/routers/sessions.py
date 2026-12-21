@@ -10,10 +10,14 @@ and session-document attachments.
 import asyncio
 import json
 import logging
+import os
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Annotated, Any, Dict, List, Literal, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from pydantic import Field
 
 from gaia.agents.base import file_snapshots
 from gaia.agents.base.history_compaction import forget_chat
@@ -50,15 +54,84 @@ from ..models import (
     SessionResponse,
     SessionSearchResponse,
     UpdateSessionRequest,
+    WireModel,
 )
 from ..run_manager import run_manager
-from ..security import flagship_only
-from ..utils import UPLOAD_LINK_RE, message_to_response, session_to_response
+from ..security import (
+    allowed_device,
+    audit_approval,
+    flagship_only,
+    from_local_pc,
+)
+from ..utils import (
+    UPLOAD_LINK_RE,
+    forget_document_cache,
+    message_to_response,
+    session_to_response,
+)
 from .memory import _get_store as get_memory_store
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(tags=["sessions"])
+
+
+class SessionDeleteResponse(WireModel):
+    """Confirmation that a session was deleted."""
+
+    deleted: bool
+
+
+class SessionAttachResponse(WireModel):
+    """Confirmation that a document was attached to a session."""
+
+    attached: bool
+
+
+class SessionDetachResponse(WireModel):
+    """Confirmation that a document was detached from a session."""
+
+    detached: bool
+
+
+class SessionActivateResponse(WireModel):
+    """The Agent UI was told to switch to this session."""
+
+    activated: Literal[True]
+    session_id: str
+
+
+class MessageDeleteResponse(WireModel):
+    """Confirmation that a message was deleted."""
+
+    deleted: Literal[True]
+
+
+class MessagesDeleteResponse(WireModel):
+    """Confirmation that a message and every later one were deleted."""
+
+    deleted: Literal[True]
+    count: int
+
+
+class MarkdownExportResponse(WireModel):
+    """The session as one markdown document."""
+
+    content: str
+    format: Literal["markdown"]
+
+
+class JsonExportResponse(WireModel):
+    """The session's row and messages as the database stores them."""
+
+    session: Dict[str, Any]
+    messages: List[Dict[str, Any]]
+    format: Literal["json"]
+
+
+SessionExportResponse = Annotated[
+    Union[MarkdownExportResponse, JsonExportResponse], Field(discriminator="format")
+]
 
 
 def _reject_if_turn_running(http_request: Request, session_id: str) -> None:
@@ -170,6 +243,15 @@ class _SystemSseEmitter:
 
 _system_emitter = _SystemSseEmitter()
 
+#: Marks an event only the PC's own windows may receive.
+_PC_ONLY = "pc_only"
+
+
+async def emit_pc_event(event: dict) -> None:
+    """Tell the PC's windows something no remote caller may see, such as a
+    device pairing; the stream drops it for everyone else."""
+    await _system_emitter.emit({**event, _PC_ONLY: True})
+
 
 # ── Session CRUD ─────────────────────────────────────────────────────────────
 
@@ -237,7 +319,12 @@ async def create_session(
     http_request: Request,
     db: ChatDatabase = Depends(get_db),
 ):
-    """Create a new chat session."""
+    """Create a new chat session.
+
+    A paired device may give it folders and documents as the PC can. Each one
+    goes to the audit log under that device, and the PC is told.
+    """
+    device = allowed_device(http_request)
     request.agent_type = flagship_only(http_request, request.agent_type)
     _reject_unknown_agent_type(request.agent_type)
     try:
@@ -266,6 +353,11 @@ async def create_session(
         session_permissions.seed_new_session(session["id"], start_mode)
         for folder in request.folders:
             session_environment.grant_folder(db, session["id"], folder)
+            audit_approval(
+                http_request, f"folder {folder} given to chat {session['id']}"
+            )
+        if device is not None and (request.folders or request.document_ids):
+            await _note_device_grants(http_request, device.device_id, session, request)
         return await _session_response(db, session)
     except Exception as e:
         if session is not None:
@@ -294,14 +386,41 @@ async def create_session(
         ) from e
 
 
+async def _note_device_grants(
+    http_request: Request, device_id: str, session: dict, request: CreateSessionRequest
+) -> None:
+    """Audit what a paired device gave a new chat, and tell the PC."""
+    session_id = session["id"]
+    folders = [
+        str(Path(os.path.expanduser(folder)).resolve()) for folder in request.folders
+    ]
+    for doc_id in request.document_ids:
+        audit_approval(http_request, f"document {doc_id} given to chat {session_id}")
+    await emit_pc_event(
+        {
+            "type": "device_granted",
+            "device_id": device_id,
+            "session_id": session_id,
+            "title": session.get("title"),
+            "folders": folders,
+            "documents": len(request.document_ids),
+        }
+    )
+
+
 @router.get("/api/sessions/events")
-async def session_events():
+async def session_events(request: Request):
     """SSE stream for system-level session events (activation etc.).
 
-    Frontend subscribes on mount; events are emitted by activate_session().
-    Event shape: {"type": "set_active_session", "session_id": "<id>"}
+    Frontend subscribes on mount. activate_session() emits
+    {"type": "set_active_session", "session_id": "<id>"}; remove_session()
+    emits {"type": "session_deleted", "session_id": "<id>"} so a window with
+    that chat open leaves it. The PC also gets the events :func:`emit_pc_event`
+    sends.
     """
     from fastapi.responses import StreamingResponse
+
+    at_the_pc = from_local_pc(request)
 
     async def generate():
         q = await _system_emitter.subscribe()
@@ -310,6 +429,8 @@ async def session_events():
             while True:
                 try:
                     event = await asyncio.wait_for(q.get(), timeout=30.0)
+                    if event.get(_PC_ONLY) and not at_the_pc:
+                        continue
                     yield f"data: {json.dumps(event)}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"  # prevent proxy timeout
@@ -340,7 +461,12 @@ async def search_sessions(
     return SessionSearchResponse(query=q, results=results, truncated=truncated)
 
 
-@router.post("/api/sessions/{session_id}/activate", status_code=200)
+@router.post(
+    "/api/sessions/{session_id}/activate",
+    status_code=200,
+    response_model=SessionActivateResponse,
+    response_model_exclude_unset=True,
+)
 async def activate_session(session_id: str, db: ChatDatabase = Depends(get_db)):
     """Signal the frontend to switch to this session (MCP automation support).
 
@@ -445,11 +571,13 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     gone, so a failure is logged, not raised: the sidecar still closes the
     session once it idles out.
     """
+    import requests
+
     from gaia.daemon.sidecars.errors import SidecarError, SidecarHTTPError
 
     from ..sidecar import daemon_client
     from ..sidecar.profiles import end_session_supported, profile_for
-    from ..sidecar.proxy import SidecarTimeoutError
+    from ..sidecar.proxy import END_SESSION_TIMEOUT, SidecarTimeoutError
 
     profile = profile_for(agent_type)
     if profile is None or profile.min_end_session_api_version is None:
@@ -457,9 +585,16 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
     agent = profile.display_name
     try:
         handle = daemon_client.running_handle(profile.agent_id)
-        if handle is None or not end_session_supported(profile, handle.api_version):
+        if handle is None:
             return
-        handle.proxy().end_session(session_id)
+        proxy = handle.proxy(timeout=END_SESSION_TIMEOUT)
+        # gaiacpp's contract version is older than the route, so it lists it apart.
+        if not (
+            end_session_supported(profile, handle.api_version)
+            or proxy.capabilities().get("end_session") is True
+        ):
+            return
+        proxy.end_session(session_id)
     except SidecarHTTPError as e:
         if e.status_code == 404:  # the sidecar never had this chat
             return
@@ -473,7 +608,7 @@ def _end_sidecar_session(session_id: str, agent_type: str) -> None:
             _log_unended(logger.error, session_id, agent, "the agent refused", e)
     except SidecarTimeoutError as e:
         _log_unended(logger.warning, session_id, agent, "it did not answer", e)
-    except SidecarError as e:
+    except (SidecarError, requests.exceptions.RequestException) as e:
         _log_unended(logger.error, session_id, agent, "the call failed", e)
 
 
@@ -488,23 +623,20 @@ def _log_unended(log, session_id: str, agent: str, reason: str, error) -> None:
     )
 
 
-@router.delete("/api/sessions/{session_id}")
-async def delete_session(
-    session_id: str,
-    http_request: Request,
-    db: ChatDatabase = Depends(get_db),
-):
-    """Delete a session and its messages.
+class SessionDeleteError(Exception):
+    """A chat could not be deleted; it is left in place to delete again."""
+
+
+async def remove_session(app, db: ChatDatabase, session: dict) -> bool:
+    """Delete *session* with everything kept about it. False when already gone.
 
     A turn still running on the session is stopped first, and the delete waits
     for it to finish: the turn is still using the session's agent and will
     persist its answer to the session row.
     """
-    session = db.get_session(session_id)
-    if session is None:
-        raise HTTPException(status_code=404, detail="Session not found")
+    session_id = session["id"]
     run_manager.cancel(session_id)
-    session_locks = http_request.app.state.session_locks
+    session_locks = app.state.session_locks
     # Every turn and goal tick holds this lock for its whole run.
     async with session_locks.setdefault(session_id, asyncio.Lock()):
         # First, so a failure leaves the chat in place to delete again.
@@ -512,17 +644,20 @@ async def delete_session(
             await asyncio.to_thread(get_memory_store().delete_session, session_id)
         except (sqlite3.Error, OSError) as e:
             logger.error("Could not delete the memory of %s: %s", session_id, e)
-            raise HTTPException(
-                status_code=500,
-                detail=(
-                    f"The chat was not deleted: its conversation in Memory "
-                    f"could not be removed ({e}). Try again; the GAIA log has "
-                    f"the details."
-                ),
+            raise SessionDeleteError(
+                f"The chat was not deleted: its conversation in Memory "
+                f"could not be removed ({e}). Try again; the GAIA log has "
+                f"the details."
             ) from e
+        uploads = db.session_upload_hashes(session_id)
         if not db.delete_session(session_id):
-            raise HTTPException(status_code=404, detail="Session not found")
+            return False
+        # Every window closes the chat if it has it open, instead of waiting on its list poll.
+        await _system_emitter.emit(
+            {"type": "session_deleted", "session_id": session_id}
+        )
         session_locks.pop(session_id, None)
+        app.state.document_locks.pop(session_id, None)
         evict_session_agent(session_id)
         forget_relayed_context(session_id)
         session_permissions.forget_session(session_id)
@@ -543,6 +678,40 @@ async def delete_session(
     except OSError as e:
         # The chat is gone; its undo copies expire with the retention limit.
         logger.error("Could not remove undo history of %s: %s", session_id, e)
+    # An upload no document or other chat still holds leaves no search cache.
+    for file_hash in db.unreferenced_hashes(uploads):
+        try:
+            await asyncio.to_thread(forget_document_cache, file_hash)
+        except (OSError, ValueError) as e:
+            logger.error(
+                "Could not remove the search cache of a file from %s: %s. "
+                "Delete GAIA's cache/rag folder to remove it.",
+                session_id,
+                e,
+            )
+    return True
+
+
+@router.delete(
+    "/api/sessions/{session_id}",
+    response_model=SessionDeleteResponse,
+    response_model_exclude_unset=True,
+)
+async def delete_session(
+    session_id: str,
+    http_request: Request,
+    db: ChatDatabase = Depends(get_db),
+):
+    """Delete a session and its messages."""
+    session = db.get_session(session_id)
+    if session is None:
+        raise HTTPException(status_code=404, detail="Session not found")
+    try:
+        deleted = await remove_session(http_request.app, db, session)
+    except SessionDeleteError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from e
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Session not found")
     return {"deleted": True}
 
 
@@ -606,21 +775,71 @@ async def get_messages(
     )
 
 
-@router.delete("/api/sessions/{session_id}/messages/{message_id}")
+def _stored_time(stamp: str) -> datetime:
+    """A message's stored time; the database's own default is naive UTC."""
+    dt = datetime.fromisoformat(stamp)
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
+async def _forget_deleted_turns(
+    db: ChatDatabase, session_id: str, message_id: int, and_below: bool
+) -> None:
+    """Delete from memory the turns of the messages about to be deleted.
+
+    First, like a chat delete, so a failure leaves the messages in place to
+    delete again rather than gone from the chat but still searchable.
+    """
+    from gaia.agents.base.memory import MemoryMixin
+
+    # A question with no saved answer has no turn end to match against.
+    turns = [
+        (
+            m["role"],
+            [MemoryMixin._mask_credentials(m["content"] or ""), m["content"] or ""],
+            _stored_time(m["turn_ended_at"]),
+        )
+        for m in db.get_conversation_messages(session_id, message_id, and_below)
+        if m["turn_ended_at"]
+    ]
+    if not turns:
+        return
+    try:
+        await asyncio.to_thread(get_memory_store().delete_turns, session_id, turns)
+    except (sqlite3.Error, OSError) as e:
+        logger.error("Could not delete the memory of %s: %s", session_id, e)
+        raise HTTPException(
+            status_code=500,
+            detail=(
+                f"The message was not deleted: its copy in Memory could not be "
+                f"removed ({e}). Try again; the GAIA log has the details."
+            ),
+        ) from e
+
+
+@router.delete(
+    "/api/sessions/{session_id}/messages/{message_id}",
+    response_model=MessageDeleteResponse,
+    response_model_exclude_unset=True,
+)
 async def delete_message(
     session_id: str, message_id: int, db: ChatDatabase = Depends(get_db)
 ):
-    """Delete a single message from a session."""
+    """Delete a single message from a session, and its turn in memory."""
     session = db.get_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _forget_deleted_turns(db, session_id, message_id, and_below=False)
     if not db.delete_message(session_id, message_id):
         raise HTTPException(status_code=404, detail="Message not found")
     return {"deleted": True}
 
 
-@router.delete("/api/sessions/{session_id}/messages/{message_id}/and-below")
+@router.delete(
+    "/api/sessions/{session_id}/messages/{message_id}/and-below",
+    response_model=MessagesDeleteResponse,
+    response_model_exclude_unset=True,
+)
 async def delete_messages_from(
     session_id: str, message_id: int, db: ChatDatabase = Depends(get_db)
 ):
@@ -633,6 +852,7 @@ async def delete_messages_from(
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
 
+    await _forget_deleted_turns(db, session_id, message_id, and_below=True)
     count = db.delete_messages_from(session_id, message_id)
     if count == 0:
         raise HTTPException(status_code=404, detail="Message not found")
@@ -666,7 +886,11 @@ def _plain_attachments(content: str) -> str:
     return UPLOAD_LINK_RE.sub(lambda m: f"Attached: {m['label']}", content)
 
 
-@router.get("/api/sessions/{session_id}/export")
+@router.get(
+    "/api/sessions/{session_id}/export",
+    response_model=SessionExportResponse,
+    response_model_exclude_unset=True,
+)
 async def export_session(
     session_id: str,
     format: str = "markdown",  # noqa: A002
@@ -725,7 +949,11 @@ async def export_session(
 # ── Session-Document Attachments ─────────────────────────────────────────────
 
 
-@router.post("/api/sessions/{session_id}/documents")
+@router.post(
+    "/api/sessions/{session_id}/documents",
+    response_model=SessionAttachResponse,
+    response_model_exclude_unset=True,
+)
 async def attach_document(
     session_id: str,
     request: AttachDocumentRequest,
@@ -751,7 +979,11 @@ async def attach_document(
     return {"attached": True}
 
 
-@router.delete("/api/sessions/{session_id}/documents/{doc_id}")
+@router.delete(
+    "/api/sessions/{session_id}/documents/{doc_id}",
+    response_model=SessionDetachResponse,
+    response_model_exclude_unset=True,
+)
 async def detach_document(
     session_id: str,
     doc_id: str,

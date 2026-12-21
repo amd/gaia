@@ -48,17 +48,19 @@ TUI_DOCS = "https://amd-gaia.ai/docs/guides/tui"
 SETTINGS_TABS: Dict[str, str] = {
     "general": "General",
     "setup": "Setup",
-    "mode": "Run mode",
-    "model": "Agent & model",
+    "agent": "Agent",
+    "model": "Model provider",
     "features": "Features",
     "images": "Image creation",
     "permissions": "Permissions",
     "skills": "Skills",
     "connectors": "Connectors",
     "messaging": "Messaging",
+    "devices": "Phones and tablets",
     "automations": "Automations",
     "memory": "Memory",
     "privacy": "Privacy",
+    "browser": "Browser",
     "notifications": "Notifications",
     "voice": "Read aloud",
     "advanced": "Advanced",
@@ -164,16 +166,19 @@ PLACES: Dict[str, Place] = {
     ),
     "settings.general": _tab("general", "shortcut", "color", "palette", "tray"),
     "settings.setup": _tab("setup", "setup again", "run setup"),
-    "settings.mode": _tab(
-        "mode",
+    "settings.agent": _tab(
+        "agent", "context size", "thinking level", "gaiacpp", "agent program"
+    ),
+    "settings.model": _tab(
+        "model",
+        "model provider",
         "run mode",
         "where gaia runs",
         "switch to cloud",
         "switch to local",
         "local or cloud",
-    ),
-    "settings.model": _tab(
-        "model", "model", "context size", "gaiacpp", "agent program"
+        "gateway",
+        "model",
     ),
     "settings.features": _tab(
         "features", "features", "light mode", "lightweight", "use less memory"
@@ -193,8 +198,12 @@ PLACES: Dict[str, Place] = {
         "github",
     ),
     "settings.messaging": _tab("messaging", "discord", "messaging"),
+    "settings.devices": _tab("devices", "pair a phone", "paired device", "tablet"),
     "settings.automations": _tab("automations", "automation", "reminder", "alert"),
     "settings.memory": _tab("memory"),
+    "settings.browser": _tab(
+        "browser", "browser logins", "browsing history", "browser settings"
+    ),
     "settings.privacy": _tab("privacy", "privacy", "delete all chats", "undo history"),
     "settings.notifications": _tab(
         "notifications", "notification", "banner", "badge", "keep awake"
@@ -214,7 +223,7 @@ PLACES: Dict[str, Place] = {
         "docs.title",
     ),
     "page.schedules": Place(
-        "Scheduled tasks",
+        "Scheduled",
         ("schedule", "scheduled task", "every morning"),
         "sidebar.schedules",
     ),
@@ -240,12 +249,22 @@ CONTROLS: Dict[str, Control] = {
         "Language",
         "settings.language",
         "settings.general",
-        ("language", "arabic", "portuguese", "right to left", "spanish", "español"),
+        (
+            "language",
+            "arabic",
+            "portuguese",
+            "right to left",
+            "spanish",
+            "español",
+            "german",
+            "deutsch",
+        ),
         (
             "English",
             "العربية (Arabic)",
             "Português do Brasil",
             "Español Latino Americano",
+            "Deutsch",
         ),
     ),
     "resource_usage": Control(
@@ -355,7 +374,8 @@ def search(
     *prefer* names places the topic is about: their tab's name joins the search
     words, and the guide's own section on that tab ranks first.
     """
-    tabs = {tab_of(pid) for pid in prefer}
+    # In order, so the query is the same on every run (and in gaiacpp's port).
+    tabs = list(dict.fromkeys(tab_of(pid) for pid in prefer))
     # A topic that names a tab by another word ("Gmail") is also about the tab.
     labels = " ".join(SETTINGS_TABS.get(tab.partition(".")[2], "") for tab in tabs)
     query = list(dict.fromkeys(_tokens(f"{topic} {labels}")))
@@ -377,7 +397,7 @@ def search(
             score += weight * seen * 2.2 / (seen + long)
             if word in section.title_words:
                 score += weight * 1.5
-        if tabs.intersection(section.title_places):
+        if any(tab in section.title_places for tab in tabs):
             score = score * 1.5 + 2 * max(idf.values(), default=1.0)
         if score > 0:
             scored.append((score, section))
@@ -415,7 +435,7 @@ def tab_of(place: str) -> str:
 
 def _tabs_named(text: str) -> Tuple[str, ...]:
     """Settings tabs *text* names as "Settings › Tab", in order."""
-    # Longest first, so "Agent & model" is not read as a tab named "Agent".
+    # Longest first, so a label that starts another is never read as it.
     labels = sorted(SETTINGS_TABS.items(), key=lambda pair: -len(pair[1]))
     found = []
     for mention in _SETTINGS_MENTION.findall(text):

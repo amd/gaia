@@ -8,7 +8,10 @@ from. Anything else a page tries to run or connect to is refused, so markup or
 a script that reaches the page some other way cannot load code from, or send
 data to, another site.
 
-``img-src`` stays open to http(s) because chat answers may embed remote images.
+Images load only from this server, ``data:`` and ``blob:``. A remote image in
+a chat answer is shown as a link, so a reply cannot send data to another site
+just by being displayed. The desktop app's bundled page carries the same policy
+in a ``<meta>`` tag (``src/gaia/apps/webui/src/csp/desktopCsp.ts``).
 """
 
 import base64
@@ -39,7 +42,7 @@ def content_security_policy(html: str) -> str:
             f"script-src {scripts}",
             # React sets inline style attributes, so styles cannot be hashed.
             "style-src 'self' 'unsafe-inline'",
-            "img-src 'self' data: blob: http: https:",
+            "img-src 'self' data: blob:",
             "font-src 'self' data:",
             "connect-src 'self'",
             "media-src 'self' data: blob:",

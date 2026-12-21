@@ -157,7 +157,8 @@ def build_clients_router(token: str, clients, owner) -> APIRouter:
     @router.delete("/{client_id}")
     async def release(client_id: str) -> dict:
         try:
-            return await run_in_threadpool(clients.release, client_id)
+            # Answered before the agents stop: an app that is quitting waits on this.
+            return await run_in_threadpool(clients.release, client_id, wait=False)
         except KeyError as e:
             raise HTTPException(
                 status_code=404,

@@ -225,3 +225,75 @@ TEST(GlobMatchTest, AHugeRunOfStarsNeitherOverflowsNorChangesMeaning) {
         << "an overlong rule is skipped";
     EXPECT_TRUE(matcher.isIgnored((fs::temp_directory_path() / "build.log").string(), false));
 }
+
+TEST(GitignoreMatcherTest, HonorsGitInfoExclude) {
+    const fs::path root = fs::temp_directory_path() / "gaia_test_git_info_exclude";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root / ".git" / "info");
+    fs::create_directories(root / ".claude" / "worktrees" / "wt1");
+    fs::create_directories(root / "src");
+
+    {
+        std::ofstream out(root / ".git" / "info" / "exclude");
+        out << ".claude/worktrees/\n*.scratch\n";
+    }
+    {
+        std::ofstream out(root / ".claude" / "worktrees" / "wt1" / "mobile.cpp");
+        out << "// worktree copy\n";
+    }
+    {
+        std::ofstream out(root / "src" / "mobile.cpp");
+        out << "// real source\n";
+    }
+
+    GitignoreMatcher matcher = GitignoreMatcher::forDirectory(root.string());
+    EXPECT_TRUE(matcher.isIgnored((root / ".claude" / "worktrees").string(), true));
+    EXPECT_TRUE(matcher.isIgnored((root / ".claude" / "worktrees" / "wt1" / "mobile.cpp").string(), false));
+    EXPECT_TRUE(matcher.isIgnored((root / "notes.scratch").string(), false));
+    EXPECT_FALSE(matcher.isIgnored((root / "src" / "mobile.cpp").string(), false));
+
+    // Negation in .gitignore overrides .git/info/exclude, matching Git precedence.
+    {
+        std::ofstream out(root / ".gitignore");
+        out << "!keep.scratch\n";
+    }
+    GitignoreMatcher withGitignore = GitignoreMatcher::forDirectory(root.string());
+    EXPECT_FALSE(withGitignore.isIgnored((root / "keep.scratch").string(), false));
+    EXPECT_TRUE(withGitignore.isIgnored((root / "drop.scratch").string(), false));
+
+    fs::remove_all(root, ec);
+}
+
+TEST(GitignoreMatcherTest, HonorsGitInfoExcludeInLinkedWorktree) {
+    const fs::path base = fs::temp_directory_path() / "gaia_test_linked_worktree_exclude";
+    std::error_code ec;
+    fs::remove_all(base, ec);
+
+    const fs::path mainGit = base / "main-repo" / ".git";
+    const fs::path wtGitDir = mainGit / "worktrees" / "wt1";
+    const fs::path wtRoot = base / "wt1";
+    fs::create_directories(mainGit / "info");
+    fs::create_directories(wtGitDir);
+    fs::create_directories(wtRoot / ".claude" / "worktrees");
+    fs::create_directories(wtRoot / "src");
+
+    {
+        std::ofstream out(mainGit / "info" / "exclude");
+        out << ".claude/worktrees/\n";
+    }
+    {
+        std::ofstream out(wtGitDir / "commondir");
+        out << "../..\n";
+    }
+    {
+        std::ofstream out(wtRoot / ".git");
+        out << "gitdir: " << wtGitDir.u8string() << "\n";
+    }
+
+    GitignoreMatcher matcher = GitignoreMatcher::forDirectory(wtRoot.string());
+    EXPECT_TRUE(matcher.isIgnored((wtRoot / ".claude" / "worktrees").string(), true));
+    EXPECT_FALSE(matcher.isIgnored((wtRoot / "src" / "app.cpp").string(), false));
+
+    fs::remove_all(base, ec);
+}
