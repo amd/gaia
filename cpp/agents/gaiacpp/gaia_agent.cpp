@@ -1276,6 +1276,15 @@ bool windowImageInspection(const std::string& request) {
     return namedWindowImage(text) && desktopImageRequest(text) && inspectDesktopOnly(request);
 }
 
+// Only finish early for a standalone dismissal. A request to continue
+// editing the slide needs the full workflow after the chooser closes.
+bool dismissImpressPicker(const std::string& request) {
+    if (request.size() > 180) return false;
+    static const std::regex command(
+        R"(^(?:please |can you |could you )?(?:close|dismiss|cancel) (?:the )?(?:select a template (?:dialog|window)|template (?:picker|chooser|dialog)) in (?:libreoffice )?impress(?:[.,]? (?:and )?(?:leave|keep) the (?:blank )?presentation open)?[.!?]?$)");
+    return std::regex_match(detail::lowerAscii(detail::trim(request)), command);
+}
+
 // Only standalone launches with a known Windows identity. A file, extra
 // action or qualifier must retain normal planning and tool selection.
 std::string standaloneLaunch(const std::string& request) {
@@ -1558,6 +1567,17 @@ void GaiaAgent::registerTools() {
                     if (!turnToolCalls().empty() || (args != read && args != echo))
                         throw std::invalid_argument("Only check the current Clock section once.");
                     return read;
+                }
+                if (dismissImpressPicker(turnRequest())) {
+                    if (turnToolCalls().empty() && args.size() == 3 && op == "controls" &&
+                        args.value("app", "") == "LibreOffice Impress" && args.value("query", "") == "Select a Template")
+                        return args;
+                    static const std::regex picker(R"(Select a Template \[[0-9a-f]{12}\])");
+                    if (turnToolCalls().size() != 1 || args.size() != 3 || op != "dismiss" ||
+                        args.value("app", "") != "app:simpress" ||
+                        !std::regex_match(args.value("control", ""), picker))
+                        throw std::invalid_argument("Inspect the Impress picker once, then dismiss only its listed control.");
+                    // Continue through the same-turn reference validation below.
                 }
                 if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
                     if (op != "open" || args.size() != 2 || args.value("query", "") != app || !turnToolCalls().empty())
@@ -3010,6 +3030,10 @@ std::string GaiaAgent::getSystemPrompt() const {
         if (desktopLayoutRequest(request))
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nCall pc_app find once with query 'desktop layout' to check current app windows by display.";
+        if (dismissImpressPicker(request) && !options_.scheduledDesktop)
+            return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
+                   "\nUse pc_app controls with app 'LibreOffice Impress' and query 'Select a Template'. "
+                   "Then dismiss once with the returned app address and full control reference. Stop on error.";
         if (const auto app = standaloneLaunch(request); !app.empty() && !options_.scheduledDesktop)
             return "You are GAIA. " + inferenceLocation(cfg.modelId, cfg.baseUrl, cloudProvider) + safety +
                    "\nUse pc_app once with operation open and query " + app + ". Stop on error.";
@@ -3904,7 +3928,7 @@ bool desktopLookupRequest(const std::string& request) {
     if (!calculatorExpression(request).empty() || !calculatorAmount(request).empty() ||
         !overviewApp(request).empty() ||
         !settingsSearch(request).empty() || !tabRoute(request).steps.empty() || !navigationLabel(request).empty() || !visualOutcome(request).expected.empty() ||
-        !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
+        dismissImpressPicker(request) || !standaloneLaunch(request).empty() || desktopInventoryHint(request) || settingsAppRequest(request) || !settingsNavigationLabel(request).empty() ||
         !wheelDirection(request).empty()) return true;
     const auto text = detail::lowerAscii(detail::trim(request));
     static const std::regex starts(R"(^(please +)?(open|launch|start|find|locate|show|look for|where is|select|switch|click|press|toggle|which apps|what apps|list)\b)");
@@ -4067,6 +4091,22 @@ json GaiaAgent::nativeToolSchemas() const {
         return schemas;
     }
     const bool layout = !primaryScreenRequest(turnRequest()) && desktopLayoutRequest(turnRequest());
+    if (desktopLookup_ && !options_.scheduledDesktop && dismissImpressPicker(turnRequest())) {
+        for (auto& schema : schemas) {
+            auto& fn = schema.at("function");
+            if (fn.at("name") != "pc_app") continue;
+            fn["description"] = "Inspect the template picker, then dismiss its listed control.";
+            auto& params = fn["parameters"];
+            params["properties"] = {
+                {"operation", {{"type", "string"}, {"enum", {"controls", "dismiss"}}}},
+                {"app", {{"type", "string"}, {"enum", {"LibreOffice Impress", "app:simpress"}}}},
+                {"query", {{"type", "string"}, {"enum", {"Select a Template"}}}},
+                {"control", {{"type", "string"}, {"description", "Full returned reference for dismiss only."}}}
+            };
+            params["required"] = {"operation", "app"};
+        }
+        return schemas;
+    }
     const auto launch = standaloneLaunch(turnRequest());
     if (const auto name = !launch.empty() ? launch : layout ? std::string("desktop layout") : runningAppName(turnRequest());
         desktopLookup_ && !options_.scheduledDesktop && !name.empty()) {
@@ -4432,6 +4472,14 @@ std::string GaiaAgent::completedToolAnswer() const {
             page["navigation_open"].is_boolean() && page["section"] == "Stopwatch")
             return stopwatchAnswer(page);
         return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
+    }
+    if (dismissImpressPicker(turnRequest()) && last.args.value("operation", "") == "dismiss") {
+        const auto page = json::parse(last.output, nullptr, false);
+        if (page.is_object() && !page.contains("error") && !page.contains("unconfirmed_change") &&
+            page.contains("confirmed") && page.at("confirmed") == true &&
+            page.contains("address") && page.at("address") == last.args.at("control"))
+            return "I closed the template picker and left the presentation open.";
+        return "I couldn't verify that the template picker closed. I didn't try again.";
     }
     if (const auto app = standaloneLaunch(turnRequest()); !app.empty()) {
         const auto page = json::parse(last.output, nullptr, false);
@@ -4827,7 +4875,7 @@ void GaiaAgent::onTurnStart() {
             (!settingsSearch(turnRequest()).empty() || !activeTabRoute(turnRequest(), *this).steps.empty() ||
              !navigationLabel(turnRequest()).empty() || !screenshotClickLabel(turnRequest()).empty() ||
              desktopLayoutRequest(turnRequest()) || !runningAppName(turnRequest()).empty() ||
-             !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
+             dismissImpressPicker(turnRequest()) || !standaloneLaunch(turnRequest()).empty() || (resume && pausedStopwatch(turnRequest(), priorMessages)) ||
              inspectDesktopOnly(turnRequest()) ||
              !wheelDirection_.empty() || !namedMenuOperation(detail::lowerAscii(turnRequest())).empty() ||
              !calculatorExpression(turnRequest()).empty() ||

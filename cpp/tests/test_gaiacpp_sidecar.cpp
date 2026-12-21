@@ -7858,6 +7858,33 @@ TEST_F(GaiacppSidecar, DesktopLookupOpensCalculatorWithOneModelCall) {
     EXPECT_EQ(props.at("query").at("enum"), json::array({"Calculator"}));
 }
 
+TEST_F(GaiacppSidecar, DesktopLookupDismissesImpressPickerWithoutCheckingClosedWindowAgain) {
+    ASSERT_NO_FATAL_FAILURE(startSidecar({
+        {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
+        {"FAKE_GAIA_DESKTOP_REPLY", R"({"app":"app:simpress","results":[{"address":"Select a Template [abcdef123456]","actions":["dismiss"]}],"address":"Select a Template [abcdef123456]","confirmed":true})"}
+    }));
+    const json opts = {{"surface", "agent_ui"}, {"session_id", "picker"}, {"model", "Qwen4-35B-A3B-GGUF"}};
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "controls"}, {"app", "LibreOffice Impress"},
+                                                  {"query", "Select a Template"}}));
+    mock().pushResponse(nativeToolReply("pc_app", {{"operation", "dismiss"}, {"app", "app:simpress"},
+                                                  {"control", "Select a Template [abcdef123456]"}}));
+    mock().pushResponse(answerReply("Unexpected extra model call."));
+    Turn run(port_, queryBody("picker", "Dismiss the Select a Template dialog in LibreOffice Impress. Leave the blank presentation open.", opts));
+    auto card = run.waitType("needs_confirmation");
+    ASSERT_TRUE(card) << run.describe();
+    auto decision = decideFor("picker", "allow", (*card)["confirm_id"].get<std::string>());
+    ASSERT_TRUE(decision && decision->status == 200);
+    ASSERT_TRUE(run.waitDone(seconds(20))) << run.describe();
+    auto result = run.waitType("final");
+    ASSERT_TRUE(result) << run.describe();
+    EXPECT_EQ(result->value("answer", ""), "I closed the template picker and left the presentation open.") << run.describe();
+    ASSERT_EQ(modelRequests().size(), 2u);
+    const auto tools = modelRequests().front().at("tools");
+    ASSERT_EQ(tools.size(), 1u);
+    EXPECT_EQ(tools.at(0).at("function").at("parameters").at("properties").at("operation").at("enum"),
+              json::array({"controls", "dismiss"}));
+}
+
 TEST_F(GaiacppSidecar, DesktopLookupOpensImpressWithOneModelCall) {
     ASSERT_NO_FATAL_FAILURE(startSidecar({
         {"GAIA_COMPUTER_BACKEND", "sim"}, {"GAIA_COMPUTER_USE_CLI", FAKE_GAIA_CLI_BIN},
