@@ -364,7 +364,11 @@ def _credential() -> str:
         if token:
             return token
     token = os.environ.get(BROKER_TOKEN_ENV_VAR, "").strip()
-    if not token and _worker_discovery and os.environ.get(BROKER_URL_ENV_VAR, "").strip():
+    if (
+        not token
+        and _worker_discovery
+        and os.environ.get(BROKER_URL_ENV_VAR, "").strip()
+    ):
         return _worker_credential()
     if not token and _attached is not None:
         # Discovered in-process by attach_broker_env (never exported to env —

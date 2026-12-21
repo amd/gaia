@@ -1755,9 +1755,12 @@ def test_visual_outcome_ignores_subtitle_without_weakening_pointer_match(monkeyp
     ).standalone
     lines[:] = lines[1:2]
     assert visual.read(image, (0, 0), "Display", verify=True, whole_line=True) is None
-    assert visual.read(
-        image, (0, 0), "Display", verify=True, whole_line=True, presence_only=True
-    ) is None
+    assert (
+        visual.read(
+            image, (0, 0), "Display", verify=True, whole_line=True, presence_only=True
+        )
+        is None
+    )
 
 
 def test_window_label_coordinates_and_partial_matches():
@@ -2461,7 +2464,9 @@ def test_desktop_worker_verifies_broker_before_using_host_token(monkeypatch, mat
     monkeypatch.setattr(broker, "_attached", None)
     monkeypatch.setattr(broker, "_worker_discovery", False)
     monkeypatch.setattr(broker, "_discovery_enabled", False)
-    instance = SimpleNamespace(base_url=url if matching else url + "/other", token="test")
+    instance = SimpleNamespace(
+        base_url=url if matching else url + "/other", token="test"
+    )
     monkeypatch.setattr(client, "attach", lambda patient: instance)
     with pytest.raises(broker.BrokerUnavailableError):
         broker._credential()
@@ -3041,7 +3046,8 @@ def test_icon_discovery_rechecks_the_candidate_before_listing(monkeypatch, case)
             _, _, _, listed = provider._entry(target.address)
             assert listed.visual_frame == (*origin, *next_frame.size)
             assert listed.centre() == (
-                origin[0] + (95 if case == "changed" else 25), origin[1] + 25
+                origin[0] + (95 if case == "changed" else 25),
+                origin[1] + 25,
             )
     assert locate.call_count == (1 if case in ("translation", "unrelated") else 2)
     provider._win.click.assert_not_called()
