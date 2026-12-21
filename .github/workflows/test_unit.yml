@@ -44,6 +44,7 @@ on:
       - '.github/dependabot.yml'
       - 'docs/Dockerfile'
       - 'workers/agent-hub/Dockerfile'
+      - '.devcontainer/Dockerfile'
       # C++ files the gaiacpp release, model-table, hidden-text and CI-coverage tests read.
       - 'cpp/CMakeLists.txt'
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
@@ -157,6 +158,7 @@ on:
       - '.github/dependabot.yml'
       - 'docs/Dockerfile'
       - 'workers/agent-hub/Dockerfile'
+      - '.devcontainer/Dockerfile'
       # C++ files the gaiacpp release, model-table, hidden-text and CI-coverage tests read.
       - 'cpp/CMakeLists.txt'
       - 'cpp/agents/gaiacpp/gaia-agent.yaml'
