@@ -12,6 +12,11 @@
    "speech": "Seattle S E A to Las Vegas L A S, five nights each. Press TAB → Settings."
   },
   {
+   "id": "spell out airport codes with a spoken route separator",
+   "markdown": "From Seattle (SEA) to Las Vegas (LAS), round trip. Press (TAB) to Settings.",
+   "speech": "From Seattle (S E A) to Las Vegas (L A S), round trip. Press (TAB) to Settings."
+  },
+  {
    "id": "read named flight routes without saying right arrow",
    "markdown": "**Seattle (SEA) → Las Vegas (LAS)**, round trip. Seattle (SEA) → Settings.",
    "speech": "Seattle (S E A) to Las Vegas (L A S), round trip. Seattle (SEA) → Settings."

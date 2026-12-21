@@ -57,7 +57,7 @@ var weekdayNames = map[string]string{
 }
 
 // Keep menu navigation arrows literal. Spell out the airport codes on named routes.
-var namedRoute = regexp.MustCompile(`\(([A-Z])([A-Z])([A-Z])\) *→ *([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)`)
+var namedRoute = regexp.MustCompile(`\(([A-Z])([A-Z])([A-Z])\)(?: *→ *| +to +)([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)`)
 
 var plainRoute = regexp.MustCompile(`\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b`)
 

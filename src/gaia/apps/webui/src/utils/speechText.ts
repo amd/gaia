@@ -26,7 +26,7 @@ const dateRange = new RegExp(String.raw`(${dateLabel}(?:,? +\d{4})?) *[→–] *
 const spokenDate = new RegExp(dateLabel, 'g');
 const trailingWeekday = new RegExp('(' + dateLabel + ') +\\((Mon|Tue|Wed|Thu|Fri|Sat|Sun)\\.?\\)', 'g');
 // Keep menu navigation arrows literal. Spell out the airport codes on named routes.
-const namedRoute = /\(([A-Z])([A-Z])([A-Z])\) *→ *([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)/g;
+const namedRoute = /\(([A-Z])([A-Z])([A-Z])\)(?: *→ *| +to +)([A-Z][A-Za-z.'-]*(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +\(([A-Z])([A-Z])([A-Z])\)/g;
 const plainRoute = /\b([A-Z][a-z]+) +([A-Z])([A-Z])([A-Z]) *→ *([A-Z][a-z]+(?: +[A-Za-z][A-Za-z.'-]*){0,5}) +([A-Z])([A-Z])([A-Z])\b/g;
 function spokenDates(text: string): string {
     text = text.replace(plainRoute, '$1 $2 $3 $4 to $5 $6 $7 $8');
