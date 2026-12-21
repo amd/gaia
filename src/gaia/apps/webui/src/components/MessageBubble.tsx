@@ -326,11 +326,18 @@ function formatCutOffTools(
 export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActive, cards, onDelete, onResend, extraActions, onTryAgain, onContinue, desktopPaused, onResumeDesktop, onRegenerate, onEditStart, editing = false, editDraft = null, onEditDraft, onEdit, onEditCancel, laterCount = 0, latest = false, latencyMs, fixShownBelow = false, liveStatus, toolStatus, awaitingUser, turnStartedAt }: MessageBubbleProps) {
     const t = useT();
     useModelNames();
+    const stopState = message.role === 'assistant'
+        ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
+        : undefined;
     const echo = useMemo(() => {
         if (message.role !== 'assistant' || !agentSteps) return { steps: agentSteps, echoed: false, endedBy: null };
-        const steps = dropAnswerDrafts(agentSteps, message.content);
+        // Stopping during approval can leave a tool start without an outcome,
+        // even after history reload marks it inactive. Don't count it as done.
+        const observed = stopState ? agentSteps.filter(s => s.type !== 'tool' || s.success != null
+            || s.result || s.skipped || s.refused || s.declined || s.autoDeclined || s.timedOut) : agentSteps;
+        const steps = dropAnswerDrafts(observed, message.content);
         return isStreaming ? { steps, echoed: false, endedBy: null } : dropErrorsEchoedInAnswer(steps, message.content);
-    }, [agentSteps, message.content, message.role, isStreaming]);
+    }, [agentSteps, message.content, message.role, isStreaming, stopState]);
     const isError = message.role === 'assistant'
         && (echo.echoed || message.failed === true || message.stalled === true || isErrorContent(message.content));
     const place = useInferencePlace();
@@ -341,9 +348,6 @@ export function MessageBubble({ message, isStreaming, agentSteps, agentStepsActi
         () => (isError && !isStreaming ? describeFailedTurn(message.content) : null),
         [isError, isStreaming, message.content],
     );
-    const stopState = message.role === 'assistant'
-        ? message.stopState ?? (message.content.trim() === SERVER_CANCELLED_TEXT ? 'stopped' : undefined)
-        : undefined;
     const cutOff = useMemo(
         () => (message.role === 'assistant' && !isStreaming ? splitCutOff(message.content) : null),
         [message.content, message.role, isStreaming],
