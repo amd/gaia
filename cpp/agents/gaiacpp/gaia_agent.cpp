@@ -1740,6 +1740,21 @@ void GaiaAgent::registerTools() {
                     std::lock_guard<std::mutex> turnLock(turnListingMu_);
                     params["_turn"] = turnCount_;
                 }
+                if (desktopLookup_ && !options_.scheduledDesktop && pausedStopwatch(turnRequest(), history())) {
+                    // The trace retains the model's proposal. Send only a fresh
+                    // inspection and confirm only the already selected section.
+                    const json read = {{"operation", "controls"}, {"app", "Clock"},
+                                       {"query", "clock navigation"}, {"_turn", params.at("_turn")}};
+                    auto page = pipe->sendRequest("app.dispatch", read).at("result");
+                    if (page.contains("error")) return page;
+                    if (!page.is_object() || page.contains("unconfirmed_change") || page["app"] != "app:time" ||
+                        !page["navigation_open"].is_boolean() || page["section"] != "Stopwatch")
+                        return {{"status", "error"}, {"error", "Could not verify the paused Stopwatch tab."}};
+                    page["action"] = "controls";
+                    page["already_selected"] = true;
+                    page["confirmed"] = true;
+                    return page;
+                }
                 if ((args.at("operation") == "click" || args.at("operation") == "navigate" ||
                      args.at("operation") == "settings_search") && desktopLookup_ && !options_.scheduledDesktop &&
                     !args.contains("control")) {
@@ -4182,6 +4197,8 @@ std::string GaiaAgent::toolPauseAnswer(const std::string& name, const json& resu
     }
     // A desktop permission prompt needs the person. End the turn before
     // error recovery can retry the action or try to answer it for them.
+    if (error == "Could not verify the paused Stopwatch tab.")
+        return "I couldn't verify the Stopwatch tab in Clock. I didn't repeat the click.";
     if (error == kBlankAppWindow) return kBlankAppWindow;
     if (desktopLookup_ && !options_.scheduledDesktop && !settingsNavigationLabel(turnRequest()).empty() &&
         error == "More than one visual match. Specify a longer label.")
@@ -4310,8 +4327,7 @@ std::string GaiaAgent::completedToolAnswer() const {
         options_.scheduledDesktop) return {};
     const auto& last = turnToolCalls().back();
     if (!last.succeeded || last.name != "pc_app" || !last.args.is_object()) return {};
-    if (last.args.value("operation", "") == "controls" && last.args.value("query", "") == "clock navigation" &&
-        pausedStopwatch(turnRequest(), history())) {
+    if (pausedStopwatch(turnRequest(), history())) {
         auto page = json::parse(last.output, nullptr, false);
         if (page.is_object() && !page.contains("error") && page["app"] == "app:time" &&
             page["navigation_open"].is_boolean() && page["section"] == "Stopwatch")
