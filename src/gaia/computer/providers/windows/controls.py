@@ -1892,6 +1892,15 @@ class _Uia:
         return p.QueryInterface(iface)
 
 
+# Paint exposes drawing tools and shapes as identical toggle buttons.
+_PAINT_SHAPES = frozenset(
+    "Line|Curve|Oval|Rectangle|Rounded rectangle|Polygon|Triangle|Right triangle|"
+    "Diamond|Pentagon|Hexagon|Right arrow|Left arrow|Up arrow|Down arrow|"
+    "Four-point star|Five-point star|Six-point star|Rounded rectangular callout|"
+    "Oval callout|Cloud callout|Heart|Lightning".split("|")
+)
+
+
 class ControlProvider(Provider):
     """Buttons, switches, fields and list items inside open app windows."""
 
@@ -2441,9 +2450,7 @@ class ControlProvider(Provider):
             raise Refused("Cannot verify this menu's state.")
         return item, bool(state["expanded"]), el
 
-    def _capture_window(self, info):
-        from gaia.computer.providers.windows import visual
-
+    def _window_guard(self, info):
         if self._require_visible(info.hwnd) != info.app:
             raise ComputerError("The target app changed.")
 
@@ -2454,6 +2461,12 @@ class ControlProvider(Provider):
             ):
                 raise ComputerError("The window changed during the visual check.")
 
+        return check_owner
+
+    def _capture_window(self, info):
+        from gaia.computer.providers.windows import visual
+
+        check_owner = self._window_guard(info)
         chromium = info.class_name.startswith("Chrome_WidgetWin")
         for attempt in range(2):
             self._check_window(info.hwnd)
@@ -2467,9 +2480,70 @@ class ControlProvider(Provider):
             time.sleep(0.25)
         return frame, origin, check_owner
 
+    def _selected_control(self, info, question):
+        """Only answer explicit selection questions with one visible, typed match."""
+        match = re.fullmatch(
+            r"(?:please )?(?:which|what) (tab|shape tool) is (?:currently )?"
+            r"(?:selected|active) (?:in|on) (?:the )?[a-z0-9-]+(?: [a-z0-9-]+)? window[?.!]?",
+            question.strip(), re.I,
+        )
+        if not match:
+            return None
+        tab = match[1].lower() == "tab"
+        if not tab and info.app != "mspaint":
+            return None
+
+        def read(ui):
+            rows = ui.walk(info.hwnd, listing=True)
+            if len(rows) >= MAX_CONTROLS_PER_WINDOW * 3:
+                return None
+            matches = []
+            for item, state, _ in rows:
+                if state.get("offscreen") is not False:
+                    continue
+                if tab:
+                    if item.control_type != TABITEM or state.get("selected") is not True:
+                        continue
+                elif (
+                    item.control_type != BUTTON
+                    or item.class_name != "ToggleButton"
+                    or state.get("toggle") != 1
+                    or item.name not in _PAINT_SHAPES
+                ):
+                    continue
+                matches.append(item)
+            if len(matches) != 1:
+                return None
+            item = matches[0]
+            if (
+                item.is_password
+                or not re.fullmatch(r"[\w ()+.-]{1,60}", item.name)
+                or not item.name.strip()
+                or looks_secret(item.name, item.automation_id)
+            ):
+                return None
+            return item.name
+
+        self._check_window(info.hwnd)
+        check_owner = self._window_guard(info)
+        check_owner()
+        name = self._com(read)
+        check_owner()
+        self._check_window(info.hwnd)
+        if not name:
+            return None
+        kind = "tab" if tab else "shape tool"
+        row = self._visual_resource(info, Identity(name="Selection", visual=True))[0]
+        row.properties["value"] = f"The selected {kind} is {name}."
+        row.properties["source"] = "Windows UI Automation"
+        return [row]
+
     def _visual_question(self, info, question):
         from gaia.computer.providers.windows import icons
 
+        selection = self._selected_control(info, question)
+        if selection:
+            return selection
         frame, (x, y), check_owner = self._capture_window(info)
         if info.app == "mspaint" and re.search(
             r"\b(canvas|drawing|picture)\b", question, re.I

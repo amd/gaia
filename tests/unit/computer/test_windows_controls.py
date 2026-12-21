@@ -1643,6 +1643,61 @@ def test_visual_canvas_crop_clips_to_the_window(monkeypatch):
     assert reader.call_args.args[0] == frame.crop.return_value
 
 
+def test_selection_uses_only_the_visible_requested_control_type(monkeypatch):
+    from types import SimpleNamespace
+
+    provider, _, captures = _window_ocr(monkeypatch)
+    provider._require_visible = lambda hwnd: "mspaint"
+    info = WindowInfo(10, provider.win.pid(10), "mspaint")
+    rows = [
+        (ident("Black", c.RADIOBUTTON), {"selected": True, "offscreen": False}, None),
+        (ident("Rectangle", class_name="ToggleButton"), {"toggle": 1, "offscreen": False}, None),
+        (ident("Oval", class_name="ToggleButton"), {"toggle": 1, "offscreen": True}, None),
+        (ident("Tools", c.TABITEM), {"selected": True, "offscreen": False}, None),
+    ]
+    provider._com = lambda fn: fn(SimpleNamespace(walk=lambda hwnd, listing: rows))
+    for kind, name in [("shape tool", "Rectangle"), ("tab", "Tools")]:
+        row, = provider._visual_question(info, f"Which {kind} is currently selected in the Paint window?")
+        assert row.properties["value"] == f"The selected {kind} is {name}."
+        assert row.properties["source"] == "Windows UI Automation"
+        assert not row.actions
+    assert captures == []
+    assert not provider._selected_control(info, "What color is the selected shape in the Paint window?")
+    rows[2][1]["offscreen"] = False
+    assert not provider._selected_control(info, "Which shape tool is selected in the Paint window?")
+
+
+@pytest.mark.parametrize("name", ["Password", "Title\\ntext", "[link]", " "])
+def test_unsafe_selected_tab_is_not_a_direct_answer(monkeypatch, name):
+    from types import SimpleNamespace
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    rows = [(ident(name, c.TABITEM), {"selected": True, "offscreen": False}, None)]
+    provider._com = lambda fn: fn(SimpleNamespace(walk=lambda hwnd, listing: rows))
+    info = WindowInfo(10, provider.win.pid(10), "app")
+    assert not provider._selected_control(info, "What tab is active in the App window?")
+
+
+def test_selection_rejects_ambiguous_tabs_and_replaced_window(monkeypatch):
+    from types import SimpleNamespace
+
+    provider, _, _ = _window_ocr(monkeypatch)
+    rows = [(ident(name, c.TABITEM), {"selected": True, "offscreen": False}, None)
+            for name in ("Notes", "Project")]
+    info = WindowInfo(10, provider.win.pid(10), "app")
+    query = "Which tab is selected in the App window?"
+    provider._com = lambda fn: fn(SimpleNamespace(walk=lambda hwnd, listing: rows))
+    assert not provider._selected_control(info, query)
+
+    def replaced(fn):
+        provider.win.pids[10] += 1
+        return "Notes"
+
+    provider._com = replaced
+    with pytest.raises(ComputerError, match="window changed"):
+        provider._visual_question(info, query)
+
+
 def test_visual_question_is_read_only_and_rechecks_owner(monkeypatch):
     from unittest.mock import Mock
 

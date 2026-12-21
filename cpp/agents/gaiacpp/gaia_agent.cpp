@@ -757,7 +757,7 @@ std::string visualQuestionApp(const std::string& request) {
     if (request.empty() || request.size() > 180) return {};
     const auto text = detail::trim(request);
     static const std::regex visual(
-        R"(\b(colou?rs?|shapes?|icons?|drawing|canvas|diagram|picture|chart|palette|highlighted|dark|light|illustration|photo|graph|layout)\b)",
+        R"(\b(colou?rs?|shapes?|icons?|drawing|canvas|diagram|picture|chart|palette|highlighted|dark|light|illustration|photo|graph|layout|tab (?:is )?(?:currently )?(?:selected|active))\b)",
         std::regex::icase);
     static const std::regex other(
         R"(\b(attached|saved|previous|uploaded|pasted|click|press|type|delete|send|close|open|save|select|toggle|change|download|then|password|secret|token|code)\b)",
@@ -3831,7 +3831,8 @@ std::string GaiaAgent::completedToolAnswer() const {
         if (!visualQuestionApp(turnRequest()).empty()) {
             auto page = json::parse(last.output, nullptr, false);
             const std::string unknown = "I couldn't verify the image in this window.";
-            if (!page.is_object() || page.contains("error") || page["source"] != "local vision" ||
+            if (!page.is_object() || page.contains("error") ||
+                (page["source"] != "local vision" && page["source"] != "Windows UI Automation") ||
                 !page["observation"].is_string()) return unknown;
             const auto text = detail::trim(page["observation"].get<std::string>());
             if (text.empty() || text.size() > 1200 || text.find_first_of("\r\n<>[]`") != std::string::npos ||
