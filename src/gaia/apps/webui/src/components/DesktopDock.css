@@ -53,6 +53,18 @@
     padding: 0 0 5px;
     height: auto;
 }
+/* Keep the target still when elapsed time appears or gains a digit. */
+.desktop-dock section > .desktop-progress[data-reading] {
+    padding-inline-end: 48px;
+}
+.desktop-dock .desktop-progress[data-reading] [role="status"] {
+    text-wrap: balance;
+}
+.desktop-dock .desktop-read-time {
+    position: absolute;
+    inset-inline-end: 0;
+    white-space: nowrap;
+}
 .desktop-dock .flow-tool-chevron { display: none; }
 .desktop-dock section > .dock-stop { color: var(--action-fill-text); background: var(--action-fill); }
 .desktop-dock section > .dock-stop:hover { background: var(--action-fill-hover); }

@@ -39,7 +39,7 @@ export function DesktopProgress({ label, urgent, open, toggle, readingSince, now
     const Icon = urgent ? PauseCircle : reading ? Eye : MousePointer2;
     return (
         <button className={`flow-steps-summary desktop-progress${urgent ? ' attention' : ' is-live'}`}
-            aria-expanded={open} onClick={toggle}>
+            data-reading={reading || undefined} aria-expanded={open} onClick={toggle}>
             <Icon size={15} aria-hidden="true" />
             <span role="status" aria-atomic="true"><span key={shown}>{shown}</span></span>
             {elapsed >= 3000 && (

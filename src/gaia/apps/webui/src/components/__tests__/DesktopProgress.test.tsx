@@ -251,6 +251,8 @@ it('times long visual reads without repeating status announcements or timing per
     const row = { ...reads[0], active: true, timestamp: Date.now(), detail: 'operation: controls, app: Paint, query: visual question' };
     const progress = (waiting = false) => <DesktopProgress {...desktopProgress([row], waiting)!} open={false} toggle={vi.fn()} />;
     const { rerender } = render(progress());
+    const button = screen.getByRole('button');
+    expect(button.hasAttribute('data-reading')).toBe(true);
     act(() => vi.advanceTimersByTime(2999));
     expect(screen.queryByText('2s')).toBeNull();
     act(() => vi.advanceTimersByTime(1001));
@@ -262,6 +264,7 @@ it('times long visual reads without repeating status announcements or timing per
     act(() => vi.advanceTimersByTime(60000));
     expect(screen.getByText('1m 00s')).toBeTruthy();
     rerender(progress(true));
+    expect(button.hasAttribute('data-reading')).toBe(false);
     expect(screen.queryByText('1m 00s')).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
 });
