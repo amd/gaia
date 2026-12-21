@@ -51,6 +51,12 @@ function visualLookup(args: Record<string, unknown>): boolean {
         || /^visual (?:label|icon|menu|overview|question)(?:\s|$)/i.test(windowQuery(args.query)));
 }
 
+function templateDismissal(detail = ''): boolean {
+    const args = desktopArgs(detail);
+    return args.operation === 'dismiss' && knownApp(args.app) === 'LibreOffice Impress'
+        && typeof args.control === 'string' && /^Select a Template \[[0-9a-f]{12}\]$/.test(args.control);
+}
+
 export function desktopVisualRead(detail = ''): boolean {
     const args = desktopArgs(detail);
     // Local models can pass the literal dialog question instead of the visual query tag.
@@ -356,6 +362,7 @@ export function desktopProgress(rows: ActivityRow[], waiting: boolean, t: Transl
         const app = desktopAppName(last.detail ?? '');
         return { label: t('activity.desktopScreen') + (app ? ' · ' + app : ''), urgent, readingSince: last.timestamp };
     }
+    if (last.active && templateDismissal(last.detail)) return { label: t('activity.closingTemplatePicker'), urgent };
     const op = desktopOperation(last.detail);
     const route = desktopRoute(last.detail);
     if (route) return { label: last.active ? t('activity.desktopRead', { app: route }) : toolRowText(last, t), urgent };
@@ -452,6 +459,9 @@ export function getToolLabels(toolName?: string, mcp?: McpIdentity): ToolLabels 
     // A skill's tool is "skill/tool"; its labels and fallback name the tool alone.
     if (toolName === 'pc_app') {
         const args = desktopArgs(mcp?.detail);
+        if (templateDismissal(mcp?.detail)) return {
+            label: ref('activity.closedTemplatePicker'), activeLabel: ref('activity.closingTemplatePicker'),
+        };
         if (visualLookup(args)) {
             if (primaryScreen(args)) return {
                 label: ref('activity.primaryScreenDone'), activeLabel: ref('activity.primaryScreen'),
@@ -1184,6 +1194,10 @@ function desktopActionSummary(rows: ActivityRow[], t: Translate): string | undef
     if (!performed && located && !rejected && failures === 1) {
         return t('activity.desktopScreenFailed', { text: t('activity.desktopChecked', { app }) });
     }
+    if (performed === 'dismiss' && !failures && !rejected
+        && rows.some(row => row.success && templateDismissal(row.detail))
+        && !rows.some(row => row.desktopObservation === 'unconfirmed'))
+        return t('activity.closedTemplatePicker');
     if (app === 'Calculator' && !checked && clicks > 1 && !failures && !rejected && !imageRequired)
         return t('activity.desktopClicks', { app, count: clicks });
     // A single image match has a measured region. Retain it after the

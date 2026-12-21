@@ -979,6 +979,8 @@ const messages: Messages = {
     'activity.desktop_select.done': 'Element ausgewählt',
     'activity.desktop_calculate.active': 'Tasten im Rechner werden angeklickt',
     'activity.desktop_calculate.done': 'Rechneranzeige überprüft',
+    'activity.closingTemplatePicker': 'Schließe die Vorlagenauswahl in Impress',
+    'activity.closedTemplatePicker': 'Vorlagenauswahl in Impress geschlossen',
     'activity.desktopDismissedIn': 'Dropdown in {app} geschlossen',
     'activity.desktop_dismiss.active': 'Dropdown wird geschlossen',
     'activity.desktop_dismiss.done': 'Dropdown geschlossen',

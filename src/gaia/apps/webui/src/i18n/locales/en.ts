@@ -1175,6 +1175,8 @@ export const enMessages = {
     'activity.desktop_select.done': 'Selected item',
     'activity.desktop_calculate.active': 'Clicking Calculator buttons',
     'activity.desktop_calculate.done': 'Checked the Calculator display',
+    'activity.closingTemplatePicker': 'Closing the Impress template picker',
+    'activity.closedTemplatePicker': 'Closed the Impress template picker',
     'activity.desktopDismissedIn': 'Dismissed the dropdown in {app}',
     'activity.desktop_dismiss.active': 'Dismissing dropdown',
     'activity.desktop_dismiss.done': 'Dismissed dropdown',

@@ -939,6 +939,17 @@ it('summarizes a single visual click with follow-up checks but preserves failed 
     expect(stepsSummary([icon, { ...click, success: false }, check])).not.toContain(label);
 });
 
+it('distinguishes closing the Impress template picker from a dropdown', () => {
+    const lookup = { ...reads[0], detail: 'app: app:simpress, operation: controls' };
+    const row = { ...reads[1], detail: JSON.stringify({
+        operation: 'dismiss', app: 'app:simpress', control: 'Select a Template [0123456789ab]',
+    }) };
+    expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Closing the Impress template picker');
+    expect(stepsSummary([lookup, row])).toBe('Closed the Impress template picker');
+    expect(stepsSummary([lookup, row, lookup])).toBe('Closed the Impress template picker');
+    expect(stepsSummary([{ ...row, success: false, desktopObservation: 'unconfirmed' }])).toBe('Couldn’t verify the change');
+});
+
 it('labels dropdown dismissal without showing the query or claiming an uncertain result', () => {
     const row = { ...reads[0], detail: JSON.stringify({ operation: 'dismiss', app: 'Slack', control: 'private' }) };
     expect(desktopProgress([{ ...row, active: true }], false)?.label).toBe('Dismissing dropdown');
